@@ -615,3 +615,24 @@ def test_a_release_that_fails_while_a_take_reads_the_lease_is_kept(store: object
     (a,) = raced
     taken = lease.take(Holder("d" * 32 + "-1"), _tries(clock), True, _absent)
     assert taken.took is None and taken.held.lease.count == a.lease.count + 1
+
+
+def test_a_late_release_the_store_refused_leaves_a_kept_tag_that_still_stands(
+    store: object,
+) -> None:
+    # X stalls past its expiry, and another thread of this process takes the lease over as Z,
+    # whose release the store does not answer. X then wakes and lets go on its old tag, which a
+    # 412 refuses. That tag no longer stands, so it must not replace Z's, which does.
+    clock = Clock()
+    lease = _lease(store, clock)
+    x = lease.take(A, _tries(clock), False, _absent).held
+    clock.at += PERIOD + MARGIN + timedelta(seconds=1)
+    z = lease.take(B, _tries(clock), True, _absent)
+    assert z.took is not None
+    lost = _down_while(store, lambda: lease.release(z.held, _tries(clock)))
+    assert lost is not None and lost.unanswered
+    late = lease.release(x, _tries(clock))
+    assert late is not None and not late.unanswered
+    taken = lease.take(Holder("d" * 32 + "-1"), _tries(clock), True, _absent)
+    # Z's takeover was never settled, so the take on its tag still owes it.
+    assert taken.tag == z.held.tag and taken.held.lease.count == z.held.lease.count + 1

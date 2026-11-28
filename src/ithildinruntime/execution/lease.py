@@ -14,23 +14,23 @@ who takes over a lease` give the rules. In short:
    again, and a 404 means the lease is absent. Every write's bytes are its own,
    so a write whose reply is lost is settled by reading the lease back.
    A take that finds the lease at exactly the tag of this process's last
-   release that did not land takes it on that tag, whatever its expiry, since
+   release the store did not answer takes it on that tag, whatever its expiry, since
    no other handler has written since. It owes a takeover only where that lease
    carries `owed`. A process keeps that one tag in memory alone, so a restart
    forgets it, and any other process waits for the expiry and the margin.
-3. **A takeover** is a take of an expired lease, of a free one with `owed`
-   set, or of one at this process's kept tag with `owed` set. The take
-   writes `owed`, and the order path then stores the broker's
-   order list and journals a `takeover` entry before it acts, and clears `owed`
-   with one more rewrite. A release leaves `owed` as it found it, so a takeover
-   that failed is still owed to the next take.
+3. **A takeover** is a take of an expired lease another handler held, or of
+   any lease it takes whose `owed` is set. The take writes `owed`, and the
+   order path then stores the broker's order list and journals a `takeover`
+   entry before it acts, and clears `owed` with one more rewrite. A release
+   leaves `owed` as it found it, so a takeover that failed is still owed to the
+   next take.
 4. **The renewal** is the check right before each broker call. It rewrites the
    lease on the holder's own last tag and moves its expiry `PERIOD` ahead, so a
    handler that lost the lease cannot read its way back.
 5. **A release** rewrites the lease on the holder's own last tag and clears the
    holder. It reads no clock, so it runs on a thread that has no time. One the
-   store refused or did not answer keeps that tag for the next take, as rule 2
-   says.
+   store did not answer keeps that tag for the next take, as rule 2 says. A 412
+   or a missing lease proves the tag no longer stands, so nothing is kept.
 6. **An absent lease** never reads as free. Where the journal holds a `sending`
    entry the lease once existed, so an absent one halts new orders, raises one
    account halt and pages. The journal is read before the lease, since the other
@@ -211,9 +211,9 @@ class AccountLease:
         self._account = account
         self._clock = clock
         self.key = account_lease_key(account)
-        # The lease as this process last wrote it, where the release of it did not land. A take
-        # that reads the lease at exactly this tag takes it on that tag. The lock is held only to
-        # read or swap the slot, never across a store's call.
+        # The lease as this process last wrote it, where the store did not answer its release.
+        # A take that reads the lease at exactly this tag takes it on that tag. The lock is held
+        # only to read or swap the slot, never across a store's call.
         self._left: Held | None = None
         self._lock = threading.Lock()
 
@@ -250,8 +250,8 @@ class AccountLease:
         another handler holds raises `LeaseHeld`. A store that never answers
         raises its last refusal, for the caller to halt on.
 
-        A lease at exactly the tag of this process's last release that did not
-        land is this process's own, so it is taken on that tag whatever its
+        A lease at exactly the tag of this process's last release the store did
+        not answer is this process's own, so it is taken on that tag whatever its
         expiry, and owes a takeover only where it carries `owed`. A take that
         read the lease forgets that tag, and one the store did not answer keeps it.
         """
@@ -345,17 +345,20 @@ class AccountLease:
         """Clear the holder on this handler's own tag, and say why not where it could not.
 
         A lease another handler took over, or a store that stays down, is left
-        as it is. Its tag is kept, so this process's next take that reads the
-        lease still at it takes it on that tag, and any other process's take
-        waits for the expiry and the margin and is a takeover.
+        as it is. Where the store did not answer, the tag is kept, so this
+        process's next take that reads the lease still at it takes it on that
+        tag, and any other process's take waits for the expiry and the margin
+        and is a takeover. A 412 or a missing lease proves the tag no longer
+        stands, so keeping it could only replace a kept tag that still does.
         """
         was = held.lease
         lease = free_lease(was.count + 1, was.owed, was.owed_from, was.owed_expired)
         try:
             self._rewrite(held, lease, "release", tries)
         except LeaseLost as lost:
-            with self._lock:
-                self._left = held
+            if lost.unanswered:
+                with self._lock:
+                    self._left = held
             return lost
         return None
 

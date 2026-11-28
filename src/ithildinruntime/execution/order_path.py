@@ -1444,10 +1444,16 @@ class OrderPath:
                 f"{reason}. Whether it landed is unknown. Where it landed, the lease is free. "
                 "Where it did not, this process's next order takes it on the tag this release "
                 "was sent on, and another process, or this one after a restart, meets it as held "
-                f"and takes it over{after} with an alarm. A write of this handler's own whose "
-                "answer was lost would leave it at a tag this process never learned, so its next "
-                "order would meet it as held too"
+                f"and takes it over{after} with an alarm"
             )
+            if paged:
+                # Only an outage that already paged can follow a write of this handler's own
+                # whose answer was lost, as a renewal's.
+                reason = (
+                    f"{reason}. A write of this handler's own whose answer was lost would leave it "
+                    "at a tag this process never learned, so its next order would meet it as held "
+                    "too"
+                )
         if refused.unanswered and paged:
             return f"{reason[:1].upper()}{reason[1:]}"
         if refused.unanswered:
