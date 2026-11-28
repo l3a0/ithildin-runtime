@@ -218,8 +218,11 @@ def _write(path: Path, text: str, mode: int = _OWNER_ONLY) -> None:
 class ForwarderState:
     """The forwarder's files in memory-backed storage: its cursor, its count and its marker."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(
+        self, directory: Path, now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    ) -> None:
         self.directory = directory
+        self._now = now
         self._cursor = directory / "cursor"
         self.refused_file = directory / "refused.json"
         self.count_file = directory / "pages.json"
@@ -235,7 +238,19 @@ class ForwarderState:
         _write(self._cursor, cursor)
 
     def mark_refused(self, refusal: Refusal) -> None:
-        body = {"cause": refusal.cause, "at": refusal.at.isoformat(), "answer": refusal.answer}
+        """Write the latest refusal, timed by the forwarder's clock as it learned of it.
+
+        `at` is when the push was refused, not the refused line's own time, which can
+        be long before it while the forwarder catches up. So no withhold monitoring
+        recorded before the refusal can read as one after it. `line_at` keeps the
+        line's time for a person reading the journal.
+        """
+        body = {
+            "cause": refusal.cause,
+            "at": self._now().isoformat(),
+            "line_at": refusal.at.isoformat(),
+            "answer": refusal.answer,
+        }
         _write(self.refused_file, json.dumps(body, sort_keys=True), _GROUP_READS)
 
     def refused_at(self) -> datetime | None:

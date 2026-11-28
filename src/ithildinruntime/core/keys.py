@@ -217,9 +217,14 @@ def timestamp_part(at: datetime) -> str:
     return _utc(at).strftime("%Y%m%dT%H%M%SZ")
 
 
+# A UTC time to the microsecond in a key, which `utc_time_part` writes and
+# `read_heartbeat_time` reads.
+_UTC_TIME = "%Y%m%dT%H%M%S.%fZ"
+
+
 def utc_time_part(at: datetime) -> str:
     """A UTC time to the microsecond, as `20261102T204001.123456Z`."""
-    return _utc(at).strftime("%Y%m%dT%H%M%S.%fZ")
+    return _utc(at).strftime(_UTC_TIME)
 
 
 def _run_prefix(deployment: str, run: str) -> str:
@@ -439,9 +444,7 @@ def read_heartbeat_time(key: str) -> datetime | None:
     if not name.endswith(".json"):
         return None
     try:
-        return datetime.strptime(name.removesuffix(".json"), "%Y%m%dT%H%M%S.%fZ").replace(
-            tzinfo=UTC
-        )
+        return datetime.strptime(name.removesuffix(".json"), _UTC_TIME).replace(tzinfo=UTC)
     except ValueError:
         return None
 

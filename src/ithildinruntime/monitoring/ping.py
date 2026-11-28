@@ -25,6 +25,17 @@ channel refused. The answer is this withhold, in two cases.
    refusal. A refusal older than `SETTLED_AFTER`, six days, withholds nothing,
    because the bucket keeps these records a week and its withhold has passed.
 
+3. **A push of monitoring's own refused with no claim behind it**, because the
+   store would not take the claim either, counts as a refusal the forwarder
+   marked, timed when it was refused, since nothing can push it again.
+
+The hour is measured on each instance's own clock against records any instance
+wrote, so it assumes their clocks agree within the clock watch's bound, which
+pages long before a skew that matters. It also assumes every instance reads one
+forwarder's marker, as on slice 1's one VM. On the cluster of three, an instance
+whose host's forwarder refused nothing reads no refusal, so the scale-out has
+each instance withhold while any recorded withhold is younger than the hour.
+
 The price is a dead-man page that means a dead run or a channel that refuses.
 The check's description says to read the host's journal for a refused push,
 which tells the two apart.
@@ -57,8 +68,10 @@ WRITER = "monitoring"
 # it above.
 WITHHOLD_FOR = timedelta(hours=1)
 _FORMAT = 1
-# The bucket keeps heartbeats a week, so a refusal older than this has had its withhold and
-# its record may be gone. It withholds nothing, or each expiry would start a fresh hour.
+# The bucket keeps heartbeats a week, under the lifecycle rule design.md's `### Rule 1: Object
+# Lock and the lifecycle rules` names, so a refusal older than this has had its withhold and its
+# record may be gone. It withholds nothing, or each expiry would start a fresh hour. A rule that
+# kept heartbeats less than this would page once more at each expiry, which fails safe.
 SETTLED_AFTER = timedelta(days=6)
 
 
@@ -66,7 +79,9 @@ SETTLED_AFTER = timedelta(days=6)
 class PingRecord:
     """One decision's last step: who recorded it, when, and whether it withheld the ping.
 
-    It is written before the ping, so a ping that went has its record first.
+    It is written before the ping is tried. Only a withhold counts for anything, so
+    a ping that went with its record refused, or a record of a ping that then
+    failed, changes nothing the next decision decides.
     """
 
     format: int
@@ -128,7 +143,7 @@ class DeadMan:
                 return at
         return None
 
-    def finish(self, owed: Sequence[str]) -> Pinged:
+    def finish(self, owed: Sequence[str], refused_here: datetime | None = None) -> Pinged:
         """Ping, unless a page is owed or a refused push still holds the ping back.
 
         A refusal holds it back until a withhold is recorded after it, and for
@@ -151,6 +166,9 @@ class DeadMan:
                     f"{type(error).__name__}"
                 )
                 refused = None
+            if refused_here is not None and (refused is None or refused_here > refused):
+                # A push of monitoring's own refused with no claim to push it again.
+                refused = refused_here
             if refused is not None and now - refused <= SETTLED_AFTER:
                 try:
                     first = self.first_withheld(refused)
@@ -161,7 +179,10 @@ class DeadMan:
                     )
                 else:
                     if first is None or now - first < WITHHOLD_FOR:
-                        why = f"the forwarder's push was refused at {refused:%Y-%m-%dT%H:%M:%S}Z"
+                        why = (
+                            "a push to the alert channel was refused at "
+                            f"{refused:%Y-%m-%dT%H:%M:%S}Z"
+                        )
         record = encode(
             PingRecord(format=_FORMAT, writer=self._instance, at=now, withheld=bool(why))
         )
@@ -169,10 +190,11 @@ class DeadMan:
             self._store.create(
                 heartbeat_key(self._deployment, WRITER, now), record, sha256_of(record)
             )
-        except StoreError:
-            # With no record of a withhold, the next decision withholds again, which at worst
-            # takes the check down once more.
-            pass
+        except StoreError as error:
+            # With no record of a withhold, each later decision withholds again until one is
+            # written, which holds the check down, so the journal line says why.
+            if why:
+                why += f", and its record could not be written: {type(error).__name__}"
         if why:
             return Pinged(False, why)
         try:

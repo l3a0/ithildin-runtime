@@ -137,7 +137,16 @@ class Pages:
         self._settled: set[str] = set()
         # Each claim this instance cannot read, which it has paged once.
         self._unreadable: set[str] = set()
+        # When this instance last had a push refused with no claim behind it to push again,
+        # which the dead-man ping treats as a refusal the forwarder marked.
+        self._refused_unclaimed: datetime | None = None
         self._lock = threading.Lock()
+
+    @property
+    def refused_unclaimed(self) -> datetime | None:
+        """When a push with no claim behind it was last refused, which nothing can push again."""
+        with self._lock:
+            return self._refused_unclaimed
 
     @property
     def owed(self) -> tuple[str, ...]:
@@ -254,9 +263,11 @@ class Pages:
         try:
             self._alerts.push(alarm)
         except Exception:
-            if claim is not None:
-                with self._lock:
+            with self._lock:
+                if claim is not None:
                     self._owed.add(claim)
+                else:
+                    self._refused_unclaimed = self._now()
             return Paged.REFUSED
         if claim is None:
             return Paged.SENT

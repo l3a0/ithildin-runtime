@@ -819,7 +819,15 @@ def test_a_refused_push_with_no_claim_behind_it_withholds_the_ping(world: World)
     world.channel.refuse = True
     world.decide(FIRST, data_halt(world, FIRST))
     assert world.pages.owed == () and world.channel.pings == 0
-    assert "page(s) are still owed" in world.lines[-1]
+    assert "a push to the alert channel was refused" in world.lines[-1]
+    # It holds the ping back for the hour, as a refusal the forwarder marked does.
+    world.store.refused = None
+    world.timer.move(5 * 60)
+    world.decide(SECOND)
+    assert world.channel.pings == 0
+    world.timer.move(WITHHOLD_FOR.total_seconds())
+    world.decide(THIRD)
+    assert world.channel.pings == 1
 
 
 def test_a_cause_naming_its_own_stage_or_a_stage_not_read_is_no_halt_passed_on(
@@ -998,3 +1006,11 @@ def test_a_page_owed_while_the_sweep_lists_is_still_owed_after_it(world: World) 
     world.store.list = list_then_refuse  # type: ignore[method-assign]
     world.pages.resend(prefix)
     assert world.pages.owed == (claim,)
+
+
+def test_a_withhold_whose_record_the_store_refuses_says_so(world: World) -> None:
+    world.refused_at = world.timer.now() - timedelta(minutes=1)
+    world.store.refused = f"heartbeats/{DEPLOYMENT}/monitoring/"
+    pinged = world.dead_man.finish([])
+    assert pinged.sent is False
+    assert pinged.why.endswith("and its record could not be written: StoreUnavailable")

@@ -903,16 +903,16 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
 
     from ithildinruntime.adapters.ntfy import Refusal
     from ithildinruntime.core import Kind
-    from ithildinruntime.runtime.forwarder import FileDayCount, ForwarderState
+    from ithildinruntime.runtime.forwarder import ForwarderState
     from ithildinruntime.runtime.settings import read_monitoring_settings
 
     at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
     values = _monitoring_values(tmp_path)
     settings = read_monitoring_settings(_write(tmp_path, values), boot)
-    forwarder = ForwarderState(settings.forwarder_state)
+    forwarder = ForwarderState(settings.forwarder_state, now=lambda: at)
     assert entry.refused_since(settings.forwarder_state)() is None
     # The forwarder's own writers, so a change to either file's form fails here.
-    count = FileDayCount(forwarder.count_file)
+    count = forwarder.count()
     for _ in range(186):
         count.add(at.date())
     forwarder.mark_refused(Refusal("c", at, "HTTP 429"))
@@ -967,3 +967,17 @@ def test_execution_starts_its_time_servers_and_waits_for_no_answer(monkeypatch) 
     )
     entry.run_monitoring(object(), clock=object(), servers=object())  # type: ignore[arg-type]
     assert waits == [False, True, True]
+
+
+def test_a_forwarder_state_monitoring_cannot_read_is_refused(tmp_path: Path, boot: Path) -> None:
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads any directory")
+    values = _monitoring_values(tmp_path)
+    (tmp_path / "forwarder").chmod(0)
+    try:
+        with pytest.raises(SettingError, match="not a directory monitoring can read"):
+            read_monitoring_settings(_write(tmp_path, values), boot)
+    finally:
+        (tmp_path / "forwarder").chmod(0o750)

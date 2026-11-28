@@ -340,11 +340,9 @@ class MonitoringStage:
             )
             outcomes.append(self._pages.page(alarm, claim))
         if self._dead_man is not None:
-            owed = list(self._pages.owed)
-            if Paged.REFUSED in outcomes and not owed:
-                # A push refused with no claim behind it, after the store would not take one.
-                owed.append("a page of this decision")
-            pinged = self._dead_man.finish(owed)
+            # A push refused with no claim behind it counts as a refusal the forwarder marked,
+            # so it holds the ping back for the same hour.
+            pinged = self._dead_man.finish(self._pages.owed, self._pages.refused_unclaimed)
             if not pinged.sent:
                 said = {"decision": at.isoformat(), "ping": "withheld", "why": pinged.why}
                 self._record("MONITORING " + json.dumps(said, sort_keys=True))

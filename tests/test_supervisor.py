@@ -523,14 +523,14 @@ def test_a_tick_that_halts_on_an_order_in_doubt_writes_no_beat_before_it(world: 
 
 
 class _BeatRefused(FolderStore):
-    """A store that refuses heartbeat writes on the first two tries, then takes them."""
+    """A store that refuses the first two heartbeat writes, takes one, then refuses another."""
 
     tries = 0
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         if key.startswith("heartbeats/"):
             self.tries += 1
-            if self.tries <= 2:
+            if self.tries in (1, 2, 4):
                 raise StoreUnavailable(key, "no answer")
         return super().create(key, data, sha256)
 
@@ -543,7 +543,9 @@ def test_a_beat_the_store_refuses_is_named_once_as_its_fault_starts(world: World
     world.on_tick = lambda w: w.results() if w.ticks == 0 else None
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     lines = [line for line in capsys.readouterr().err.splitlines() if "heartbeat" in line]
-    assert lines == ["ithildin-supervisor: the heartbeat was not written: StoreUnavailable"]
+    # One line as each fault starts: the first two refusals are one fault, and the fourth,
+    # after a beat that landed, is another.
+    assert lines == ["ithildin-supervisor: the heartbeat was not written: StoreUnavailable"] * 2
     assert world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None)
 
 

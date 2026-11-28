@@ -185,11 +185,15 @@ def test_a_refused_push_writes_its_marker_with_no_address(settings_file, tmp_pat
     journal.add("ithildin-data.service", line("data", "a stall"))
     forwarder(settings_file, journal, topic).run()
     marker = (tmp_path / "state" / "refused.json").read_text()
-    assert json.loads(marker) == {
-        "cause": "test.stall",
-        "at": "2026-11-27T14:00:00+00:00",
-        "answer": "HTTP 429",
-    }
+    held = json.loads(marker)
+    # `at` is the forwarder's own clock as it learned of the refusal, and `line_at` the line's.
+    assert set(held) == {"cause", "at", "line_at", "answer"}
+    assert (held["cause"], held["line_at"], held["answer"]) == (
+        "test.stall",
+        "2026-11-27T14:00:00+00:00",
+        "HTTP 429",
+    )
+    assert datetime.fromisoformat(held["at"]) > datetime.fromisoformat(held["line_at"])
     assert "secret-topic-name" not in marker
     assert (tmp_path / "state" / "cursor").read_text() == "c0", "the line counts as handled"
 
@@ -533,3 +537,22 @@ def test_a_marker_monitoring_cannot_trust_raises_rather_than_reading_as_none(
     state.refused_file.write_text(held)
     with pytest.raises((ValueError, KeyError)):
         state.refused_at()
+
+
+def test_a_refusal_is_marked_with_the_forwarders_clock_not_the_lines(tmp_path) -> None:
+    # A forwarder catching up from its cursor refuses a line written long before, and the
+    # marker must not read as older than a withhold monitoring recorded meanwhile.
+    marked = START + timedelta(hours=2)
+    state = ForwarderState(tmp_path, now=lambda: marked)
+    state.mark_refused(Refusal("x", START, "HTTP 429"))
+    assert state.refused_at() == marked
+    held = json.loads(state.refused_file.read_text())
+    assert held["line_at"] == START.isoformat()
+
+
+def test_a_count_file_monitoring_cannot_read_raises_rather_than_reading_as_none(tmp_path) -> None:
+    state = ForwarderState(tmp_path)
+    assert state.pages_on(START.date()) == 0
+    state.count_file.write_text("{not json")
+    with pytest.raises(ValueError):
+        state.pages_on(START.date())

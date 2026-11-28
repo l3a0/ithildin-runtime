@@ -306,7 +306,8 @@ class Watch:
             f"no supervisor instance of {self._deployment} has beaten in the last "
             f"{self._supervisor_limit.total_seconds():.0f} seconds of {self._run}: {seen}. So "
             "nothing watches orders in doubt or writes the run's stop. Read the supervisor's "
-            "journal, which names a heartbeat it could not write, then start its unit again",
+            "journal, which names its exit or any heartbeat it could not write, then start its "
+            "unit again",
             scope=self._deployment,
         )
         part = utc_time_part(newest.at) if newest is not None else "none"

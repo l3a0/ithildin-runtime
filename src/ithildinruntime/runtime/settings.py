@@ -259,8 +259,9 @@ def read_monitoring_settings(
        pages a day.
     4. `forwarder_state`, the forwarder's state directory, mounted read-only,
        whose marker of a refused push and count of pages a day monitoring reads.
-       #202 mounts it. It is required, because without it a push the forwarder
-       refused would read as none, and the dead-man check would stay up.
+       #202 mounts it. It is required, and one monitoring cannot read is refused,
+       because without it a push the forwarder refused would read as none, and
+       the dead-man check would stay up.
 
     An error about an address names the key, never what the file holds.
     """
