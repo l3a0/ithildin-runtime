@@ -320,7 +320,7 @@ def test_a_release_the_store_does_not_answer_leaves_the_lease_held_to_another_pr
     assert lease.handler is not None and lease.expires == NOW + PERIOD
     (said,) = [a for a in world.alarms.sent if "release was not stored" in a]
     assert f"It expires no earlier than {(NOW + PERIOD).isoformat()}" in said
-    assert "or this one after a restart, meets it as held and takes it over" in said
+    assert "Any other take meets it as held until" in said
     # A new `Account` is another process, or this one after a restart, which kept no tag. It
     # meets the lease as held until the expiry and the margin, and the page above says why.
     with pytest.raises(Halt, match="held by"):
@@ -491,12 +491,10 @@ def test_an_outage_at_the_renewal_pages_once_and_its_halt_names_the_lease_left_h
     assert f"It expires no earlier than {(NOW + PERIOD).isoformat()}" in reason
     assert "The account's lease's release was not stored" in reason
     assert reason.endswith(
-        "Whether it landed is unknown. Where it landed, the lease is free. Where it did not, this "
-        "process's next order takes it on the tag this release was sent on, and another process, "
-        "or this one after a restart, meets it as held and takes it over after "
-        f"{(NOW + PERIOD + MARGIN).isoformat()} with an alarm. A write of this handler's own whose "
-        "answer was lost would leave it at a tag this process never learned, so its next order "
-        "would meet it as held too"
+        "Whether it landed is unknown. Any take that finds the lease free takes it at once, and "
+        "so does this process's next take where the lease still stands at the tag this process "
+        f"kept. Any other take meets it as held until {(NOW + PERIOD + MARGIN).isoformat()}, then "
+        "takes it over with an alarm"
     )
 
 

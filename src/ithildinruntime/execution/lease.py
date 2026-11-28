@@ -29,8 +29,9 @@ who takes over a lease` give the rules. In short:
    handler that lost the lease cannot read its way back.
 5. **A release** rewrites the lease on the holder's own last tag and clears the
    holder. It reads no clock, so it runs on a thread that has no time. One the
-   store did not answer keeps that tag for the next take, as rule 2 says. A 412
-   or a missing lease proves the tag no longer stands, so nothing is kept.
+   store did not answer may leave the lease at the holder's tag, so the process
+   keeps it for the next take, as rule 2 says, and `release` says which tag the
+   process keeps.
 6. **An absent lease** never reads as free. Where the journal holds a `sending`
    entry the lease once existed, so an absent one halts new orders, raises one
    account halt and pages. The journal is read before the lease, since the other
@@ -348,10 +349,12 @@ class AccountLease:
         as it is. Where the store did not answer, the tag is kept, so this
         process's next take that reads the lease still at it takes it on that
         tag, and any other process's take waits for the expiry and the margin
-        and is a takeover. A 412 or a missing lease proves the tag no longer
-        stands, so keeping it could only replace a kept tag that still does,
-        and nor does an unanswered release replace a kept tag of a higher
-        count.
+        and is a takeover. So the tag this process kept is that of the newest
+        lease whose release the store did not answer. A 412 or a missing lease
+        proves the tag no longer stands, so nothing is kept, and an unanswered
+        release never replaces a kept tag of a higher count, which is a later
+        write. A lease created anew would start its count again, so this rests
+        on nothing deleting the lease.
         """
         was = held.lease
         lease = free_lease(was.count + 1, was.owed, was.owed_from, was.owed_expired)
@@ -360,8 +363,9 @@ class AccountLease:
         except LeaseLost as lost:
             if lost.unanswered:
                 with self._lock:
-                    # `count` rises on every write of the lease, so a kept tag of a higher count
-                    # is a later write, and a late release of an older one cannot replace it.
+                    # `count` rises on every write of the lease, and nothing deletes the lease, so
+                    # a kept tag of a higher count is a later write, and a late release of an older
+                    # one cannot replace it.
                     if self._left is None or self._left.lease.count < held.lease.count:
                         self._left = held
             return lost

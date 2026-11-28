@@ -1439,21 +1439,13 @@ class OrderPath:
         if refused.unanswered:
             # The release may have landed with its answer lost, so nothing here promises an alarm
             # that a free lease would never send.
-            after = f" after {(ends + MARGIN).isoformat()}" if ends is not None else ""
+            until = f" until {(ends + MARGIN).isoformat()}" if ends is not None else ""
             reason = (
-                f"{reason}. Whether it landed is unknown. Where it landed, the lease is free. "
-                "Where it did not, this process's next order takes it on the tag this release "
-                "was sent on, and another process, or this one after a restart, meets it as held "
-                f"and takes it over{after} with an alarm"
+                f"{reason}. Whether it landed is unknown. Any take that finds the lease free takes "
+                "it at once, and so does this process's next take where the lease still stands at "
+                f"the tag this process kept. Any other take meets it as held{until}, then takes it "
+                "over with an alarm"
             )
-            if paged:
-                # Of the store's failures, only an outage that already paged can follow a write of
-                # this handler's own whose answer was lost, as a renewal's.
-                reason = (
-                    f"{reason}. A write of this handler's own whose answer was lost would leave it "
-                    "at a tag this process never learned, so its next order would meet it as held "
-                    "too"
-                )
         if refused.unanswered and paged:
             return f"{reason[:1].upper()}{reason[1:]}"
         if refused.unanswered:
