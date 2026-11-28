@@ -96,6 +96,10 @@ def latched(made: SendWorld, result: DecisionResult, paged: int, upstream: str) 
     assert f"read after the decision halted: {upstream}" in entry.reason
     (page,) = made.alarms.sent[paged:]
     assert FIRED in page
+    # A reading past its stop pages under its own kind and row, not the firing with no reading.
+    (raised,) = made.alarms.alarms[paged:]
+    assert raised.cause == f"execution.loss-past:{ACCOUNT}"
+    assert raised.row == "The day's loss read past its stop"
     assert stop_kinds(made) == ["stop_fired", "stop_stored"]
     assert "decision" not in made.kinds(made.before) and "intent" not in made.kinds(made.before)
     assert len(made.submits()) == 1
@@ -417,6 +421,8 @@ def test_an_outage_during_the_reading_fires_only_on_a_claim_with_no_plan(path: s
         # The outage pages, and so does the firing.
         assert len(sent) == 2 and "did not answer" in sent[0]
         assert "the loss stop fired with no reading" in sent[1]
+        causes = [a.cause for a in made.alarms.alarms[paged:]]
+        assert causes == ["storage.outage", f"execution.loss-stop:{ACCOUNT}"]
         return
     assert stop_kinds(made) == []
     assert not any("loss stop fired" in s or FIRED in s for s in sent)

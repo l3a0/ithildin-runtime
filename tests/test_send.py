@@ -218,9 +218,14 @@ def test_a_claim_names_an_order_in_doubt_and_alarms_on_it() -> None:
     result = made.send_attempt()
     assert result.halt is not None
     made.alarms.sent.clear()
+    made.alarms.alarms.clear()
     again = made.send_attempt(made.sender(writer="f" * 32))
     assert again.halt is not None and "in doubt" in again.halt.reason
     assert any("in doubt" in reason for reason in made.alarms.sent)
+    # Each order in doubt pages under a cause of its own, scoped to the claim and its place.
+    key = claim_key(DEPLOYMENT, made.run, made.at)
+    claimed = [a.cause for a in made.alarms.alarms if a.cause.startswith("execution.claim")]
+    assert claimed == [f"execution.claim-taken:{key}#0:{ACCOUNT}"]
 
 
 # Asking about the whole plan
