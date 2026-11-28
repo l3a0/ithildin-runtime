@@ -266,8 +266,12 @@ class Pager:
         # The address is the topic's only password, so no repr or log line shows it.
         return f"Pager({self._environment!r})"
 
-    def offer(self, component: str, alarm: Alarm, at: datetime) -> Sent:
-        """Page `alarm` now, or hold it as a repeat of a cause that paged within its interval."""
+    def offer(self, component: str, alarm: Alarm, at: datetime, hold: bool = True) -> Sent:
+        """Page `alarm` now, or hold it as a repeat of a cause that paged within its interval.
+
+        With `hold` false it pages whatever the interval, for a caller whose own
+        record already decides that this page is due, as monitoring's claims do.
+        """
         key = alarm.cause
         cause = self._causes.get(key)
         if cause is not None and at - cause.seen >= 2 * self._repeats.ends_after:
@@ -287,7 +291,7 @@ class Pager:
         cause.seen, cause.alarms = at, cause.alarms + 1
         young = at - cause.began < self._repeats.first_for
         interval = self._repeats.first if young else self._repeats.later
-        if at - cause.paged < interval:
+        if hold and at - cause.paged < interval:
             cause.since_page += 1
             return Sent.HELD
         again = (
@@ -388,9 +392,21 @@ class NtfyAlerts:
         return f"NtfyAlerts({self._pager!r})"
 
     def alarm(self, alarm: Alarm) -> None:
+        self._offer(alarm, hold=True)
+
+    def push(self, alarm: Alarm) -> None:
+        """Page `alarm` now, never held as a repeat, raising `PushRefused` on a refused push.
+
+        Monitoring's claims decide that a page is due, so a page they let through
+        must be posted, or the claim's sent record would name a post that never
+        happened.
+        """
+        self._offer(alarm, hold=False)
+
+    def _offer(self, alarm: Alarm, hold: bool) -> None:
         if not isinstance(alarm, Alarm):
             raise TypeError(f"an alarm is a core.Alarm, not {type(alarm).__name__}")
-        if self._pager.offer(self._component, alarm, self._now()) is Sent.REFUSED:
+        if self._pager.offer(self._component, alarm, self._now(), hold) is Sent.REFUSED:
             raise PushRefused(f"the push server refused the page of {alarm.cause}")
 
     def heartbeat(self) -> None:

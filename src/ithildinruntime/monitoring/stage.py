@@ -21,18 +21,21 @@ handler takes five steps, in order.
    rule, under `flags/`, and it pages once.
 4. **Store its status**: whether this decision succeeded, and the last one that did.
 5. **Ping the dead-man check**, last, unless a page is owed, as
-   `monitoring/ping.py` says. A watch gone silent pages here first, since
-   the watch cannot page its own silence.
+   `monitoring/ping.py` says, and record a withheld ping as one `MONITORING`
+   line of the host's journal with its reason. A watch gone silent pages here
+   first, once per silence, since the watch cannot page its own.
 
 The decision's report, which 08-crosscutting-concepts.md's `#### Decision
 reports` says monitoring writes before the ping, is #204's, and goes between
 steps 4 and 5. A halt of monitoring's own, such as a result it cannot read,
-becomes its result and sends no ping, so the dead-man check pages.
+pages with its reason, becomes its result and sends no ping, so the dead-man
+check pages too. The ping goes before the loop stores the result.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -44,7 +47,6 @@ from ithildinruntime.core import (
     SNAPSHOT_OUTPUT,
     BlobRef,
     Clears,
-    CodecError,
     DecisionResult,
     Halt,
     Snapshot,
@@ -53,14 +55,15 @@ from ithildinruntime.core import (
     StageRun,
     Storage,
     decision_part,
-    decode_output,
     encode,
     flag_claim_key,
     is_name,
     output_key,
     page_claim_key,
+    read_result_key,
     result_key,
     sha256_of,
+    utc_time_part,
 )
 
 from .alarms import BELOW_LOW_FLAG, HALT_STORED, MOVE_FLAG, WATCH_SILENT
@@ -78,7 +81,8 @@ __all__ = [
 ]
 
 STATUS_OUTPUT = "status"
-# Seconds without a watch tick after which a decision pages the watch as silent.
+# Seconds without a watch tick, or since its start where none has ended, after which a
+# decision pages the watch as silent.
 WATCH_SILENT_AFTER = 60.0
 _FORMAT = 1
 # The two rules a flag pages on, by the words data's spike rules record, and a word for each key.
@@ -93,7 +97,6 @@ _VARIES = re.compile(
     r"(?:[T ][0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?(?:Z|[+-][0-9]{2}:?[0-9]{2})?)?"
     r"|[0-9]{2}:[0-9]{2}(?::[0-9]{2}(?:\.[0-9]+)?)?Z?|(?<![A-Za-z_])[0-9]+(?:\.[0-9]+)?"
 )
-_RESULT = re.compile(r"runs/[^/]+/[^/]+/[0-9]{8}T[0-9]{6}Z/(?P<stage>.+)/result\.json")
 
 
 class _Item(Protocol):
@@ -129,8 +132,8 @@ def passed_on(cause: BlobRef | None, own: str, stages: Sequence[str]) -> bool:
     """Whether a halt's `cause` names another stage's result, so it was passed on."""
     if cause is None:
         return False
-    found = _RESULT.fullmatch(cause.key)
-    return found is not None and found["stage"] != own and found["stage"] in stages
+    found = read_result_key(cause.key)
+    return found is not None and found[1] != own and found[1] in stages
 
 
 def flag_name(flag: SpikeFlag) -> str | None:
@@ -160,7 +163,8 @@ class MonitoringStage:
         config_hashes: Mapping[str, str],
         live: bool,
         dead_man: DeadMan | None = None,
-        watch_silent_for: Callable[[], float | None] = lambda: None,
+        watch_silence: Callable[[], tuple[float, datetime] | None] = lambda: None,
+        record: Callable[[str], None] = lambda line: None,
     ) -> None:
         self._storage = storage
         self._pages = pages
@@ -171,7 +175,8 @@ class MonitoringStage:
         self._plan_run = run
         self._live = live
         self._dead_man = dead_man
-        self._watch_silent_for = watch_silent_for
+        self._watch_silence = watch_silence
+        self._record = record
         self._run = StageRun(
             storage,
             format=_FORMAT,
@@ -201,7 +206,20 @@ class MonitoringStage:
             outcomes += self._page_flags(snapshot)
             stored = decision.put(STATUS_OUTPUT, MonitoringStatus, (status,))
         except Halt as halt:
+            # Its own halt pages, so the owner learns why no ping comes, and sends no ping.
+            alarm = HALT_STORED(
+                f"monitoring stored a halt at the decision of {at:%Y-%m-%dT%H:%M}Z, so the "
+                "halts and flags of that decision are not paged and no ping is sent: "
+                f"{halt.reason}",
+                scope=f"monitoring:{halt_digest(halt.reason)}",
+                clears=Clears.on(self._live),
+            )
+            # Once per reason in a run, as a stage's own halts page.
+            name = f"monitoring-{halt_digest(halt.reason)}"
+            self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))
             return decision.halted(halt)
+        # The ping goes before the loop stores this result. A result that cannot be stored
+        # then leaves the run with no stop, which the supervisor's stall alarm pages.
         self._finish(at, outcomes)
         return decision.done(stored)
 
@@ -226,6 +244,8 @@ class MonitoringStage:
         for earlier in reversed(self._decisions[:index]):
             key = result_key(self._deployment, self._plan_run, earlier, self._stage)
             found = self._storage.read_result(key, earlier)
+            # A halted result lists no status, so the second check below would skip it too.
+            # The first says why, rather than resting on what a halt lists.
             if found is None or found.halt is not None:
                 continue
             want = output_key(self._deployment, self._plan_run, earlier, self._stage, STATUS_OUTPUT)
@@ -240,19 +260,21 @@ class MonitoringStage:
         return None
 
     def _snapshot(self, decision, data: DecisionResult | None, at: datetime) -> Snapshot | None:  # noqa: ANN001
-        """The snapshot data's stage stored for the decision, a halted one's too, or `None`."""
+        """The snapshot data's stage stored for the decision, a halted one's too, or `None`.
+
+        It reads through `Storage.read_output`'s checks. A snapshot they refuse
+        pages no flag here, and halts every stage that reads it, which pages.
+        """
         if data is None:
             return None
+        key = result_key(self._deployment, self._plan_run, at, DATA_STAGE)
         want = output_key(self._deployment, self._plan_run, at, DATA_STAGE, SNAPSHOT_OUTPUT)
         listed = [ref for ref in data.outputs if ref.key == want]
         if len(listed) != 1:
             return None
-        blob = self._storage.find_blob(want)
-        if blob is None or sha256_of(blob) != listed[0].sha256:
-            return None
         try:
-            file = decode_output(blob, Snapshot)
-        except CodecError:
+            file = self._storage.read_output(key, data, listed[0], at, Snapshot, of_a_halt=True)
+        except Halt:
             return None
         decision.names(listed[0])
         return file.entries[0] if len(file.entries) == 1 else None
@@ -304,15 +326,17 @@ class MonitoringStage:
         return outcomes
 
     def _finish(self, at: datetime, outcomes: list[Paged]) -> None:
-        silent = self._watch_silent_for()
-        if silent is not None and silent > WATCH_SILENT_AFTER:
+        silence = self._watch_silence()
+        if silence is not None and silence[0] > WATCH_SILENT_AFTER:
+            silent, since = silence
             alarm = WATCH_SILENT(
                 f"monitoring's watch of the clock and the supervisor has not run for "
                 f"{silent:.0f} seconds at the decision of {at:%Y-%m-%dT%H:%M}Z, so neither is "
                 "watched. Restart monitoring's unit",
             )
+            # One silence pages once, whichever decisions meet it.
             claim = page_claim_key(
-                self._deployment, self._plan_run, f"watch-silent-{decision_part(at)}"
+                self._deployment, self._plan_run, f"watch-silent-{utc_time_part(since)}"
             )
             outcomes.append(self._pages.page(alarm, claim))
         if self._dead_man is not None:
@@ -320,7 +344,10 @@ class MonitoringStage:
             if Paged.REFUSED in outcomes and not owed:
                 # A push refused with no claim behind it, after the store would not take one.
                 owed.append("a page of this decision")
-            self._dead_man.finish(owed)
+            pinged = self._dead_man.finish(owed)
+            if not pinged.sent:
+                said = {"decision": at.isoformat(), "ping": "withheld", "why": pinged.why}
+                self._record("MONITORING " + json.dumps(said, sort_keys=True))
 
 
 def _day(session: date) -> str:

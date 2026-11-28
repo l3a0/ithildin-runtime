@@ -107,6 +107,7 @@ class MonitoringWorker:
                 config_hashes=table.hashes_for(row.name),
                 live=Mode(mode) is Mode.LIVE,
                 dead_man=dead_man,
-                watch_silent_for=watch.silent_for if watch is not None else lambda: None,
+                watch_silence=watch.silence if watch is not None else lambda: None,
+                record=record,
             )
         }

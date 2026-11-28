@@ -24,7 +24,7 @@ The file is TOML with these keys, each a machine value no tracked file holds.
 
 The forwarder on the host reads a file of its own, through
 `read_forwarder_settings`, whose keys that function lists. It needs none of a
-worker's keys, and it holds the push topic's address, which no worker's does.
+worker's keys, and it holds the push topic's address, which no other worker's does.
 Monitoring reads a worker's keys and four of its own, through
 `read_monitoring_settings`, since it alone of the workers holds that address
 and the dead-man check's.
@@ -226,11 +226,11 @@ class MonitoringSettings:
     push_address: str = field(repr=False)
     dead_man_address: str = field(repr=False)
     state: Path
-    forwarder_state: Path | None = None
+    forwarder_state: Path
 
 
-_MONITORING_REQUIRED = ("push_topic", "dead_man", "state")
-_MONITORING_OPTIONAL = ("forwarder_state",)
+_MONITORING_REQUIRED = ("push_topic", "dead_man", "state", "forwarder_state")
+_MONITORING_OPTIONAL: tuple[str, ...] = ()
 
 
 def _address(values: Mapping[str, str], key: str) -> str:
@@ -259,7 +259,8 @@ def read_monitoring_settings(
        pages a day.
     4. `forwarder_state`, the forwarder's state directory, mounted read-only,
        whose marker of a refused push and count of pages a day monitoring reads.
-       Optional, and monitoring reads neither without it.
+       #202 mounts it. It is required, because without it a push the forwarder
+       refused would read as none, and the dead-man check would stay up.
 
     An error about an address names the key, never what the file holds.
     """
@@ -272,7 +273,9 @@ def read_monitoring_settings(
     state = Path(values["state"])
     if not state.is_dir():
         raise SettingError("the directory the key state names is not a directory")
-    forwarder = Path(values["forwarder_state"]) if "forwarder_state" in values else None
+    forwarder = Path(values["forwarder_state"])
+    if not forwarder.is_dir():
+        raise SettingError("the directory the key forwarder_state names is not a directory")
     return MonitoringSettings(
         worker=worker,
         push_address=_address(values, "push_topic"),

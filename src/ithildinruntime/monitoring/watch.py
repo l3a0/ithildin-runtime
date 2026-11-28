@@ -62,6 +62,7 @@ from .alarms import CLOCK_FAULT, CLOCK_NEAR, SUPERVISOR_STALE
 from .pages import Paged, Pages
 
 __all__ = [
+    "FUTURE_ALLOWANCE",
     "NEAR_AGE",
     "NEAR_OFFSET",
     "SUPERVISOR_LIMIT",
@@ -74,13 +75,18 @@ __all__ = [
 
 WATCH_EVERY = 10.0
 SWEEP_EVERY = 60.0
-# The supervisor beats on each tick of its watch, every 10 seconds.
+# The supervisor beats on each tick of its watch, every 10 seconds. The limit is a working
+# value until #11 sets it above the delivery delay measured on paper.
 SUPERVISOR_WRITER = "supervisor"
 SUPERVISOR_LIMIT = timedelta(seconds=60)
 NEAR_OFFSET = CLOCK_BOUND / 4
 NEAR_AGE = SYNC_BOUND / 2
-# How far back the watch lists the supervisor's heartbeats.
-_WINDOW = timedelta(hours=2)
+# How far back the watch lists the supervisor's heartbeats, a few limits, so a list returns
+# a few dozen keys rather than hours of them.
+_WINDOW = 5 * SUPERVISOR_LIMIT
+# How far past now a heartbeat's own time may be and still count, for two clocks' difference.
+# A later one is skipped, so a record that names a time to come hides no silence.
+FUTURE_ALLOWANCE = timedelta(seconds=30)
 _MICROSECOND = timedelta(microseconds=1)
 
 
@@ -157,20 +163,37 @@ class Watch:
         self._sweep_every = sweep_every
         self._supervisor_limit = supervisor_limit
         self._started: datetime | None = None
+        self._started_moment: float | None = None
         self._last_tick: float | None = None
+        self._last_tick_at: datetime | None = None
         self._last_sweep = float("-inf")
         self._ended = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
     def silent_for(self) -> float | None:
-        """Seconds since the last tick ended, or `None` before the first."""
-        last = self._last_tick
-        return None if last is None else self._timer.monotonic() - last
+        """Seconds since the last tick ended, or since the start where none has, or `None`."""
+        silence = self.silence()
+        return None if silence is None else silence[0]
+
+    def silence(self) -> tuple[float, datetime] | None:
+        """Seconds without a finished tick, and the time that silence began, or `None` unstarted.
+
+        Before the first tick ends it counts from the start, so a first tick that
+        hangs still reads as silent.
+        """
+        last, began = self._last_tick, self._last_tick_at
+        if last is None:
+            last, began = self._started_moment, self._started
+        if last is None or began is None:
+            return None
+        return self._timer.monotonic() - last, began
 
     def start(self) -> None:
         if self._thread is not None:
             raise RuntimeError("monitoring's watch is already started")
+        self._started = self._timer.now()
+        self._started_moment = self._timer.monotonic()
         self._thread = threading.Thread(target=self._loop, name="monitoring-watch", daemon=True)
         self._thread.start()
 
@@ -203,6 +226,7 @@ class Watch:
                     )
                 )
         self._last_tick = self._timer.monotonic()
+        self._last_tick_at = self._timer.now()
         return outcomes
 
     def _watch_clock(self, now: datetime) -> list[Paged]:
@@ -264,10 +288,13 @@ class Watch:
         newest: Heartbeat | None = None
         for key in reversed(sorted(self._store.list(prefix, after))):
             try:
-                newest = decode(self._store.get(key), Heartbeat)
-                break
+                beat = decode(self._store.get(key), Heartbeat)
             except (StoreError, CodecError):
                 continue
+            if beat.at - now > FUTURE_ALLOWANCE:
+                continue
+            newest = beat
+            break
         if newest is not None and now - newest.at <= self._supervisor_limit:
             return []
         seen = (

@@ -13,10 +13,13 @@ channel refused. The answer is this withhold, in two cases.
 2. **A push the forwarder had refused.** The forwarder on the host writes the
    latest refusal to a marker and never removes it. Monitoring withholds its
    next ping after each refusal newer than its own last ping or withheld ping,
-   so one refusal withholds one ping, the check goes down once and pages, and
-   the next decision's ping brings it back up. Each ping and each withhold is
-   recorded at `heartbeat_key(deployment, "monitoring", at)`, which the next
-   decision reads back.
+   and every ping for `WITHHOLD_FOR` after the refusal, which exceeds the
+   check's 45-minute grace. So the check goes down once and pages whether the
+   decisions are a minute or a day apart, and the first ping after that brings
+   it back up. Each ping and each withhold is recorded at
+   `heartbeat_key(deployment, "monitoring", at)`, which the next decision reads
+   back. A marker that cannot be read withholds the ping too, since it could
+   hide a refusal.
 
 The price is a dead-man page that means a dead run or a channel that refuses.
 The check's description says to read the host's journal for a refused push,
@@ -42,12 +45,17 @@ from ithildinruntime.core import (
     sha256_of,
 )
 
-__all__ = ["DeadMan", "Pinged", "WRITER"]
+__all__ = ["WITHHOLD_FOR", "WRITER", "DeadMan", "Pinged"]
 
 WRITER = "monitoring"
+# How long after a refused push every ping is withheld: past the dead-man check's
+# 45-minute grace, `HEARTBEAT_GRACE`, which tests/test_monitoring.py holds it above.
+WITHHOLD_FOR = timedelta(hours=1)
 _FORMAT = 1
 # How far back monitoring looks for its own last ping. The bucket keeps heartbeats a week.
 _LOOK_BACK = timedelta(days=8)
+# How far past now a record's time may be and still count, for two clocks' difference.
+_FUTURE_ALLOWANCE = timedelta(seconds=30)
 
 
 @dataclass(frozen=True)
@@ -88,9 +96,12 @@ class DeadMan:
             return None
         for key in reversed(keys):
             try:
-                return decode(self._store.get(key), Heartbeat).at
+                at = decode(self._store.get(key), Heartbeat).at
             except (StoreError, CodecError):
                 continue
+            # A record that names a time to come would hide every later refusal, so it is skipped.
+            if at - now <= _FUTURE_ALLOWANCE:
+                return at
         return None
 
     def finish(self, owed: Sequence[str]) -> Pinged:
@@ -102,12 +113,16 @@ class DeadMan:
         else:
             try:
                 refused = self._refused_at()
-            except Exception:
-                # A marker that cannot be read says nothing, so one bad file stops no ping.
+            except Exception as error:
+                # A marker that cannot be read could hide a refusal, so it withholds the ping.
+                why = (
+                    "the forwarder's marker of a refused push cannot be read: "
+                    f"{type(error).__name__}"
+                )
                 refused = None
             if refused is not None:
                 last = self.last(now)
-                if last is None or refused > last:
+                if last is None or refused > last or now - refused < WITHHOLD_FOR:
                     why = f"the forwarder's push was refused at {refused:%Y-%m-%dT%H:%M:%S}Z"
         record = encode(Heartbeat(format=_FORMAT, writer=self._instance, at=now))
         try:

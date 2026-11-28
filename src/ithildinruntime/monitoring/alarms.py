@@ -12,6 +12,7 @@ from ithildinruntime.core import EXPLAIN, Clears, Kind
 
 __all__ = [
     "BELOW_LOW_FLAG",
+    "CLAIM_UNREAD",
     "CLOCK_FAULT",
     "CLOCK_NEAR",
     "HALT_STORED",
@@ -49,5 +50,8 @@ CLOCK_NEAR = Kind(
     "monitoring.clock-near",
     _MONITORING,
     "The machine's clock nears its bound of a time server",
+)
+CLAIM_UNREAD = Kind(
+    "monitoring.claim-unread", _MONITORING, "A claim on a page that monitoring cannot read"
 )
 WATCH_SILENT = Kind("monitoring.watch-silent", _MONITORING, "Monitoring's watch has gone silent")

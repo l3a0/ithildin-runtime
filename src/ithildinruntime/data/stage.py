@@ -48,7 +48,7 @@ things, in order.
    data's result that names the stored snapshot, as hard limit 3 asks. A
    close or a midpoint past the written multiple, or a
    close below its bar's low, halts nothing. Its flag stays in the stored snapshot beside the
-   price, monitoring alerts the owner, which #11 builds, and the decision
+   price, monitoring pages the owner once per flag, and the decision
    trades on the price as it arrived.
 5. **It returns the result**, which the loop stores last. The result lists
    the snapshot that counts first, and the attempt that differed after it.

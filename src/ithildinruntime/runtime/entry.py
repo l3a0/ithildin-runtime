@@ -17,10 +17,12 @@ How a worker runs, in order.
    says. The supervisor writes that file only after its hold check.
    `ReceiveLoop` and every handler take the plan's run and release when they
    are built, so they are built once it is read.
-2. **It builds its handlers and its loop.** Data's and execution's entry points
-   start the time servers first and stop them after, and data's measures its
-   clock outside a backtest, so no trading decision halts on "no time server
-   was asked".
+2. **It builds its handlers and its loop.** Data's, execution's and
+   monitoring's entry points start the time servers first and stop them after,
+   and data's measures its clock outside a backtest, so no trading decision
+   halts on "no time server was asked". Data and monitoring wait up to
+   `SERVERS_WAIT` for both servers' first answers, and execution, which serves
+   a cancel from its start, does not.
 3. **It runs the loop to the run's stop.** SIGTERM asks the loop to stop, and
    the process exits once the loop has drained.
 
@@ -439,7 +441,7 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
         one_storage(made[0], loop)
         made[0].run(loop)
 
-    return _with_servers(servers, lambda: _serve(worker, "execution", handlers, run))
+    return _with_servers(servers, lambda: _serve(worker, "execution", handlers, run), wait=False)
 
 
 def one_storage(execution: ExecutionWorker, loop: ReceiveLoop) -> None:
@@ -515,13 +517,20 @@ def _record(line: str) -> None:
     print(line, file=sys.stderr, flush=True)
 
 
-def _with_servers(servers: TimeServers | None, serve: Callable[[], int]) -> int:
+def _with_servers(servers: TimeServers | None, serve: Callable[[], int], wait: bool = True) -> int:
+    """Start `servers`, serve, and stop them, waiting first for their answers where `wait` asks.
+
+    A first decision before both servers answer would halt on "no answer yet", so data
+    and monitoring, which judge the clock, wait up to `SERVERS_WAIT`. One that still has
+    none then halts on it, as it should. Execution passes no wait, because it serves a
+    cancel and the kill switch from its start and judges no reading yet, and no cancel
+    waits on a first answer.
+    """
     if servers is None:
         return serve()
     servers.start()
-    # A first decision before both servers answer would halt on "no answer yet". One that
-    # still has none after the wait halts on it, as it should.
-    servers.wait(SERVERS_WAIT)
+    if wait:
+        servers.wait(SERVERS_WAIT)
     try:
         return serve()
     finally:
@@ -785,31 +794,9 @@ def _pager(
     )
 
 
-def refused_since(forwarder_state: Path | None) -> Callable[[], datetime | None]:
-    """When the forwarder's marker says its latest push was refused, or `None` without one."""
-
-    def read() -> datetime | None:
-        if forwarder_state is None:
-            return None
-        try:
-            held = json.loads(ForwarderState(forwarder_state).refused_file.read_text())
-            return datetime.fromisoformat(held["at"])
-        except FileNotFoundError:
-            return None
-
-    return read
-
-
-def _forwarder_pages(forwarder_state: Path | None) -> Callable[[date], int]:
-    """The pages the forwarder's count file says it sent on a day, or 0 where it cannot say."""
-
-    def read(day: date) -> int:
-        if forwarder_state is None:
-            return 0
-        held = json.loads(ForwarderState(forwarder_state).count_file.read_text())
-        return int(held["pages"]) if held.get("day") == day.isoformat() else 0
-
-    return read
+def refused_since(forwarder_state: Path) -> Callable[[], datetime | None]:
+    """When the forwarder's marker says its latest push was refused, read through its own reader."""
+    return ForwarderState(forwarder_state).refused_at
 
 
 def monitoring_alerts(
@@ -818,12 +805,21 @@ def monitoring_alerts(
     """Monitoring's channel: the push topic, with its count beside the forwarder's, and its ping.
 
     Its pages count in a file in monitoring's own state directory, with the
-    forwarder's added for the warning, since both post from one address.
+    forwarder's added for the warning, since both post from one address. Each
+    push the server refuses is one `MONITORING` line of the host's journal, naming
+    the cause, the time and the answer and never the address, which is where the
+    dead-man check's description sends the owner.
     """
     count = SummedDayCount(
-        FileDayCount(settings.state / "pages.json"), _forwarder_pages(settings.forwarder_state)
+        FileDayCount(settings.state / "pages.json"),
+        ForwarderState(settings.forwarder_state).pages_on,
     )
-    pager = _pager(settings.worker.environment.name, settings.push_address, post, count)
+
+    def refused(refusal: Refusal) -> None:
+        said = {"refused": refusal.cause, "at": refusal.at.isoformat(), "answer": refusal.answer}
+        _record("MONITORING " + json.dumps(said, sort_keys=True))
+
+    pager = _pager(settings.worker.environment.name, settings.push_address, post, count, refused)
     return NtfyAlerts(pager, timer.now, ping=dead_man_ping(settings.dead_man_address, post))
 
 

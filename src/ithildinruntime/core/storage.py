@@ -581,6 +581,8 @@ class Storage:
         listed: BlobRef,
         decision_at: datetime,
         entry: type[T],
+        *,
+        of_a_halt: bool = False,
     ) -> OutputFile[T]:
         """An output file that `result` lists, after the reader's checks.
 
@@ -588,8 +590,11 @@ class Storage:
         halts, and so does a file the result does not list, and one whose
         header names other configuration hashes than the result's, so one
         strategy's version cannot pass from one stage to the next as another's.
+        `of_a_halt` reads a capture a halted result lists, under the same checks,
+        for a reader that trades on none of it, as monitoring reads a halted
+        snapshot's flags to page them.
         """
-        if result.halt is not None:
+        if result.halt is not None and not of_a_halt:
             raise self._halt(f"{result_key} holds a halt: {result.halt.reason}")
         if listed not in result.outputs:
             raise self._halt(f"{listed.key} is not an output file {result_key} lists")

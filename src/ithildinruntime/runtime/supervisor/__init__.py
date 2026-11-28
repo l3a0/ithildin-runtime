@@ -458,10 +458,11 @@ class Supervisor:
         while True:
             now = self._timer.now()
             if self._trading:
-                self._beat(now)
                 late = self._late(journal, now)
                 if late:
                     return self._halt_run(plan, stages, decisions, late)
+                # After the check of orders in doubt, so a slow or failing beat delays no halt.
+                self._beat(self._timer.now())
             missing = self._missing(plan.run, stages, decisions, first_open)
             if not missing and (not self._trading or now >= close + STOP_AFTER_CLOSE):
                 return self._stop(plan, stages, decisions)
@@ -493,14 +494,17 @@ class Supervisor:
         Every instance writes under the one writer `supervisor`, so the newest key
         is the newest beat of any instance, and the blob names the instance. One
         try and no retry, since a beat the store does not take is the next tick's
-        to make, and the tick must not wait on it.
+        to make. It runs after the tick's check of orders in doubt, and any error
+        it meets is dropped, because a beat is only a signal and must never stop a
+        halt: monitoring pages when beats stop, whatever stopped them.
         """
         beat = encode(Heartbeat(format=1, writer=f"{_COMPONENT}@{self._boot}", at=now))
         try:
             self._store.create(
                 heartbeat_key(self._deployment, _COMPONENT, now), beat, sha256_of(beat)
             )
-        except StoreError:
+        except Exception:
+            # Whatever the beat meets, the tick goes on, and monitoring pages the silence.
             pass
 
     def _missing(

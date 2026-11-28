@@ -789,7 +789,7 @@ A machine's clock drifts, and nothing on the machine can see it. The clock dates
 
 [Both smear a leap second](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/set-time.html), meaning each spreads it out rather than jumping, so they agree through one. An ask that fails is asked again after 2 seconds, then 4, doubling up to the server's own interval.
 
-Each process that judges the clock asks for itself, on one thread per server, and keeps each server's last answer in memory. The code that does this is the sampler, `TimeServers` in `adapters/time_servers.py`. So no handler waits on the network, and a name lookup that hangs holds up neither the other server nor the order path. No cancel waits on a first answer. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) and [#165](https://github.com/l3a0/ithildin-runtime/issues/165) hold when each process starts its threads, waits for a first answer and stops them. [Who judges the clock](#who-judges-the-clock-and-who-records-it) names the processes.
+Each process that judges the clock asks for itself, on one thread per server, and keeps each server's last answer in memory. The code that does this is the sampler, `TimeServers` in `adapters/time_servers.py`. So no handler waits on the network, and a name lookup that hangs holds up neither the other server nor the order path. No cancel waits on a first answer. Each process starts its threads before its loop and stops them after it, and data and monitoring wait up to 5 seconds for both servers' first answers before their first decision, which [#258](https://github.com/l3a0/ithildin-runtime/issues/258) built. Execution waits for none, and [#165](https://github.com/l3a0/ithildin-runtime/issues/165) and [#269](https://github.com/l3a0/ithildin-runtime/issues/269) hold its checks of the clock. [Who judges the clock](#who-judges-the-clock-and-who-records-it) names the processes.
 
 #### How one answer is read
 
@@ -855,7 +855,7 @@ The bound on an answer's age, 300 seconds, is about four asks of the slower serv
 | --- | --- | --- | --- |
 | Data's stage | Once a decision, after the last answer its read waits on | `Snapshot.clock`, stored before the halt | [#134](https://github.com/l3a0/ithildin-runtime/issues/134) |
 | Execution | At both reads of each submit's controls | As [#165](https://github.com/l3a0/ithildin-runtime/issues/165) proposes | [#165](https://github.com/l3a0/ithildin-runtime/issues/165) |
-| Monitoring | From Startup through the session | As [#11](https://github.com/l3a0/ithildin-runtime/issues/11) proposes | [#11](https://github.com/l3a0/ithildin-runtime/issues/11) |
+| Monitoring | From its start through the session, every 10 seconds | Each reading as one `CLOCK` line of the host's journal, with each server's asks and failures | [#258](https://github.com/l3a0/ithildin-runtime/issues/258) |
 
 Until [#165](https://github.com/l3a0/ithildin-runtime/issues/165) is built, nothing judges the clock against a time server between data's read and a submit. A later capture whose own clock is past a bound halts nothing in data, because the first capture counts. It raises the alarm that names the difference, and the check [#165](https://github.com/l3a0/ithildin-runtime/issues/165) holds is what stops an order then. The receive loop judges no clock, because it serves cancels and the stages that read no clock, and a halt there would stop both.
 

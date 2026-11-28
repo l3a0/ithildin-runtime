@@ -15,8 +15,8 @@ import signal
 import subprocess
 import sys
 import textwrap
-import types
 import time
+import types
 from importlib.metadata import entry_points
 from pathlib import Path
 
@@ -732,7 +732,7 @@ def test_each_command_ends_with_the_code_its_core_returns(command: str, monkeypa
     monkeypatch.setattr(
         entry,
         "read_monitoring_settings",
-        lambda: types.SimpleNamespace(worker="settings", forwarder_state=None),
+        lambda: types.SimpleNamespace(worker="settings", forwarder_state=Path("forwarder")),
     )
     monkeypatch.setattr(entry, "monitoring_alerts", lambda settings, timer: "alerts")
     monkeypatch.setattr(entry, "supervise", lambda settings, stop: Outcome(4, "stalled"))
@@ -850,10 +850,12 @@ def _monitoring_values(tmp_path: Path) -> dict[str, object]:
     (tmp_path / "topic").write_text("https://ntfy.example/secret-topic\n")
     (tmp_path / "dead-man").write_text("https://hc-ping.example/secret-uuid\n")
     (tmp_path / "state").mkdir()
+    (tmp_path / "forwarder").mkdir()
     return GOOD | {
         "push_topic": str(tmp_path / "topic"),
         "dead_man": str(tmp_path / "dead-man"),
         "state": str(tmp_path / "state"),
+        "forwarder_state": str(tmp_path / "forwarder"),
     }
 
 
@@ -867,7 +869,7 @@ def test_monitorings_settings_hold_a_workers_and_its_two_addresses(
     assert read.worker.environment is ENVIRONMENTS["shadow"]
     assert read.push_address == "https://ntfy.example/secret-topic"
     assert read.dead_man_address == "https://hc-ping.example/secret-uuid"
-    assert (read.state, read.forwarder_state) == (tmp_path / "state", None)
+    assert (read.state, read.forwarder_state) == (tmp_path / "state", tmp_path / "forwarder")
     assert "secret" not in repr(read)
     # A worker's own reader refuses monitoring's keys, so no other worker holds the addresses.
     with pytest.raises(SettingError, match="holds keys no reader knows"):
@@ -876,26 +878,36 @@ def test_monitorings_settings_hold_a_workers_and_its_two_addresses(
     with pytest.raises(SettingError) as raised:
         read_monitoring_settings(_write(tmp_path, values), boot)
     assert str(raised.value) == "the file the key dead_man names holds no one https address"
+    # Without the forwarder's state a push it refused would read as none, so it is required.
+    (tmp_path / "dead-man").write_text("https://hc-ping.example/secret-uuid\n")
+    del values["forwarder_state"]
+    with pytest.raises(SettingError, match="has no forwarder_state"):
+        read_monitoring_settings(_write(tmp_path, values), boot)
+    values["forwarder_state"] = str(tmp_path / "nowhere")
+    with pytest.raises(SettingError, match="forwarder_state names is not a directory"):
+        read_monitoring_settings(_write(tmp_path, values), boot)
 
 
 def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
     tmp_path: Path, boot: Path
 ) -> None:
-    import json
     from datetime import UTC, datetime
 
+    from ithildinruntime.adapters.ntfy import Refusal
     from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.forwarder import FileDayCount, ForwarderState
     from ithildinruntime.runtime.settings import read_monitoring_settings
 
-    forwarder = tmp_path / "forwarder"
-    forwarder.mkdir()
     at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
-    (forwarder / "pages.json").write_text(json.dumps({"day": "2026-12-01", "pages": 186}))
-    (forwarder / "refused.json").write_text(
-        json.dumps({"cause": "c", "at": at.isoformat(), "answer": "HTTP 429"})
-    )
-    values = _monitoring_values(tmp_path) | {"forwarder_state": str(forwarder)}
+    values = _monitoring_values(tmp_path)
     settings = read_monitoring_settings(_write(tmp_path, values), boot)
+    forwarder = ForwarderState(settings.forwarder_state)
+    assert entry.refused_since(settings.forwarder_state)() is None
+    # The forwarder's own writers, so a change to either file's form fails here.
+    count = FileDayCount(forwarder.count_file)
+    for _ in range(186):
+        count.add(at.date())
+    forwarder.mark_refused(Refusal("c", at, "HTTP 429"))
     posts: list[tuple[str, bytes]] = []
 
     def post(address: str, body: bytes, headers: object) -> int:
@@ -903,6 +915,7 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
         return 200
 
     alerts = entry.monitoring_alerts(settings, FixedTimer(at), post)
+    assert "secret" not in repr(alerts)
     kind = Kind("test.kind", "Alarms on operations", "A worker restarted")
     alerts.alarm(kind("one", scope="1"))
     alerts.alarm(kind("two", scope="2"))
@@ -910,5 +923,39 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
     assert b"188 pages went out today" in posts[-1][1]
     alerts.heartbeat()
     assert posts[-1] == ("https://hc-ping.example/secret-uuid", b"")
-    assert entry.refused_since(forwarder)() == at
-    assert entry.refused_since(None)() is None
+    assert entry.refused_since(settings.forwarder_state)() == at
+    forwarder.refused_file.write_text("{not json")
+    with pytest.raises(ValueError):
+        entry.refused_since(settings.forwarder_state)()
+
+
+def test_monitorings_refused_push_is_one_line_of_the_hosts_journal(
+    tmp_path: Path, boot: Path, capsys
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import PushRefused
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    alerts = entry.monitoring_alerts(settings, FixedTimer(at), lambda a, b, h: 429)
+    with pytest.raises(PushRefused):
+        alerts.alarm(Kind("test.kind", "Alarms on operations", "A worker restarted")("one"))
+    line = capsys.readouterr().err.strip()
+    assert line.startswith("MONITORING ") and '"refused": "test.kind"' in line
+    assert "secret" not in line
+
+
+def test_execution_starts_its_time_servers_and_waits_for_no_answer(monkeypatch) -> None:
+    waits: list[bool] = []
+    monkeypatch.setattr(
+        entry, "_with_servers", lambda servers, serve, wait=True: waits.append(wait)
+    )
+    entry.run_execution(object(), clock=object(), servers=object())  # type: ignore[arg-type]
+    entry.run_data(  # type: ignore[arg-type]
+        object(), clock=object(), measured=True, lake=object(), mirror=Path("m"), servers=object()
+    )
+    entry.run_monitoring(object(), clock=object(), servers=object())  # type: ignore[arg-type]
+    assert waits == [False, True, True]

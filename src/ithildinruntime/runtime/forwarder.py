@@ -24,8 +24,8 @@ forwarder that reads it ship together. #202 builds its unit.
    is not of this release's form and could hold anything.
 5. **A push the server refuses** writes `refused.json` beside the cursor,
    naming the cause, the time and the answer, which monitoring reads before
-   each dead-man ping, as `monitoring/ping.py` says. The line counts as handled, and the cause's next
-   alarm tries again at its interval.
+   each dead-man ping, as `monitoring/ping.py` says. The line counts as
+   handled, and the cause's next alarm tries again at its interval.
 6. **Its count of pages a day** is kept beside the cursor too, so a restart of
    its unit does not start the day's count again.
 7. **It beats while it makes progress.** It beats as it starts and then every
@@ -223,6 +223,29 @@ class ForwarderState:
     def mark_refused(self, refusal: Refusal) -> None:
         body = {"cause": refusal.cause, "at": refusal.at.isoformat(), "answer": refusal.answer}
         _write(self.refused_file, json.dumps(body, sort_keys=True))
+
+    def refused_at(self) -> datetime | None:
+        """When the latest refused push was, or `None` where no marker has been written.
+
+        A marker that cannot be read or parsed raises, so its reader cannot take
+        it for no refusal.
+        """
+        try:
+            text = self.refused_file.read_text()
+        except FileNotFoundError:
+            return None
+        at = datetime.fromisoformat(json.loads(text)["at"])
+        if at.utcoffset() is None:
+            raise ValueError("the marker of a refused push holds a time with no offset")
+        return at
+
+    def pages_on(self, day: date) -> int:
+        """The pages the forwarder's count file says it sent on `day`, 0 where it holds none."""
+        try:
+            held = json.loads(self.count_file.read_text())
+        except FileNotFoundError:
+            return 0
+        return int(held["pages"]) if held.get("day") == day.isoformat() else 0
 
 
 class FileDayCount(DayCount):

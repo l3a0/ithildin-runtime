@@ -55,6 +55,7 @@ __all__ = [
     "plan_lease_key",
     "promotion_record_key",
     "read_order_id",
+    "read_result_key",
     "release_key",
     "release_pin_key",
     "restart_key",
@@ -256,6 +257,22 @@ def supervisor_start_key(deployment: str, run: str, boot: str, count: int) -> st
 
 def result_key(deployment: str, run: str, decision_at: datetime, stage: str) -> str:
     return f"{_stage_prefix(deployment, run, decision_at, stage)}/result.json"
+
+
+# A result key as `result_key` builds it, which `read_result_key` reads back.
+_RESULT_KEY = re.compile(
+    r"runs/[^/]+/[^/]+/(?P<decision>[0-9]{8}T[0-9]{6}Z)/(?P<stage>.+)/result\.json"
+)
+
+
+def read_result_key(key: str) -> tuple[str, str] | None:
+    """The decision part and the stage a result key names, or `None` for any other key.
+
+    It reads the key's form only. A caller checks the decision and the stage
+    against the plan and the table it holds.
+    """
+    found = _RESULT_KEY.fullmatch(key)
+    return None if found is None else (found["decision"], found["stage"])
 
 
 def output_key(deployment: str, run: str, decision_at: datetime, stage: str, name: str) -> str:

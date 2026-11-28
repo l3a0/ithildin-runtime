@@ -6,7 +6,7 @@ The flag never replaces the price, which stays as it arrived. A flag from the
 first rule halts the decision, because no real trade produces one, and
 `source.LakeSource.read` adds that halt, and `source.judge` adds it to a
 redelivered decision's first capture. A flag from the second or third rule
-halts nothing: monitoring alerts the owner, which #11 builds, and the decision
+halts nothing: monitoring pages the owner once per flag, and the decision
 trades on the price as it arrived. A backtest meets all three as a live
 decision does.
 

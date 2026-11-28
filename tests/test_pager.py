@@ -340,6 +340,9 @@ def test_a_count_with_another_writers_pages_added_warns_once_as_it_crosses() -> 
     # A count the other writer's file cannot give reads as none of its pages.
     broken = SummedDayCount(DayCount(), lambda day: 1 // 0)
     assert broken.add(START.date()) == 1
+    # A count below zero from the other writer takes nothing off this one's own.
+    below = SummedDayCount(DayCount(), lambda day: -3)
+    assert below.add(START.date()) == 1
 
 
 def test_the_dead_man_ping_raises_on_any_answer_but_200_and_shows_no_address() -> None:
@@ -347,6 +350,10 @@ def test_the_dead_man_ping_raises_on_any_answer_but_200_and_shows_no_address() -
     ping = dead_man_ping("https://hc-ping.example/secret-uuid", topic)
     ping()
     assert topic.posts == [("https://hc-ping.example/secret-uuid", "", {})]
+    for status in (201, 204, 302):
+        topic.status = status
+        with pytest.raises(PingRefused, match=f"HTTP {status}"):
+            ping()
     topic.status = 404
     with pytest.raises(PingRefused, match="HTTP 404") as raised:
         ping()

@@ -59,6 +59,7 @@ from ithildinruntime.monitoring import (
     STATUS_OUTPUT,
     SUPERVISOR_STALE,
     WATCH_SILENT,
+    WITHHOLD_FOR,
     DeadMan,
     MonitoringStage,
     Paged,
@@ -149,6 +150,7 @@ class World:
         self.channel = Channel()
         self.refused_at: datetime | None = None
         self.silent: float | None = None
+        self.lines: list[str] = []
         self.pages = self.pages_of("monitoring@a")
         self.dead_man = DeadMan(
             store=self.store,
@@ -183,7 +185,8 @@ class World:
             config_hashes=TABLE.hashes_for(row.name),
             live=live,
             dead_man=self.dead_man,
-            watch_silent_for=lambda: self.silent,
+            watch_silence=lambda: None if self.silent is None else (self.silent, FIRST),
+            record=self.lines.append,
         )
 
     def header(self, stage: str, at: datetime) -> BlobHeader:
@@ -420,16 +423,46 @@ def test_a_flag_on_a_quotes_midpoint_and_a_close_below_the_low_page_apart(world:
 # The dead-man ping
 
 
-def test_a_refusal_the_forwarder_marked_withholds_one_ping(world: World) -> None:
+def test_a_refusal_the_forwarder_marked_withholds_every_ping_for_an_hour(world: World) -> None:
     world.decide(FIRST)
     assert world.channel.pings == 1
     world.refused_at = world.timer.now() + timedelta(seconds=30)
     world.timer.move(60)
     world.decide(SECOND)
     assert world.channel.pings == 1
-    world.timer.move(60)
+    # Decisions a few minutes apart are still withheld, so the check goes down past its grace.
+    world.timer.move(30 * 60)
     world.decide(THIRD)
+    assert world.channel.pings == 1
+    assert json.loads(world.lines[-1].removeprefix("MONITORING "))["ping"] == "withheld"
+    world.timer.move(WITHHOLD_FOR.total_seconds())
+    world.decide(FOURTH)
     assert world.channel.pings == 2
+
+
+def test_the_withhold_outlasts_the_dead_man_checks_grace() -> None:
+    from ithildinruntime.runtime.supervisor.deadline import HEARTBEAT_GRACE
+
+    assert WITHHOLD_FOR > HEARTBEAT_GRACE
+
+
+def test_a_marker_that_cannot_be_read_withholds_the_ping(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    world.dead_man._refused_at = unreadable
+    world.decide(FIRST)
+    assert world.channel.pings == 0
+    assert "cannot be read: ValueError" in world.lines[-1]
+
+
+def test_a_record_that_names_a_time_to_come_hides_no_refusal(world: World) -> None:
+    future = FIRST + timedelta(days=3)
+    data = encode(Heartbeat(format=1, writer="forged", at=future))
+    world.store.create(heartbeat_key(DEPLOYMENT, "monitoring", future), data, sha256_of(data))
+    world.refused_at = FIRST - timedelta(days=2)
+    world.decide(FIRST)
+    assert world.channel.pings == 0
 
 
 def test_the_ping_and_its_withhold_are_recorded_for_the_next_decision(world: World) -> None:
@@ -438,7 +471,7 @@ def test_the_ping_and_its_withhold_are_recorded_for_the_next_decision(world: Wor
     # No record of an earlier ping, so the old refusal withholds this one.
     assert world.channel.pings == 0
     assert world.dead_man.last(world.timer.now()) == FIRST
-    world.timer.move(60)
+    world.timer.move(WITHHOLD_FOR.total_seconds())
     world.decide(SECOND)
     assert world.channel.pings == 1
 
@@ -449,6 +482,11 @@ def test_a_monitoring_that_cannot_read_a_result_halts_and_sends_no_ping(world: W
         result.halt is not None and "is not stored, and monitoring reads it" in result.halt.reason
     )
     assert world.channel.pings == 0
+    # Its own halt pages, once in the run, so the owner learns why no ping came.
+    (alarm,) = world.channel.alarms
+    assert alarm.reason.startswith("monitoring stored a halt at the decision of 2026-11-30T20:40Z")
+    world.run(FIRST)
+    assert len(world.channel.alarms) == 1
 
 
 def test_a_silent_watch_pages_before_the_ping(world: World) -> None:
@@ -456,6 +494,9 @@ def test_a_silent_watch_pages_before_the_ping(world: World) -> None:
     world.decide(FIRST)
     assert [a.row for a in world.channel.alarms] == [WATCH_SILENT.row]
     assert world.channel.pings == 1
+    # One silence pages once, whichever decisions meet it.
+    world.decide(SECOND)
+    assert len(world.channel.alarms) == 1
 
 
 # The watch
@@ -634,3 +675,179 @@ def test_the_dead_man_checks_grace_covers_the_longest_wait_before_a_ping() -> No
     # the watch's silence. The stage deadlines #11 builds join this sum when they land.
     longest = IN_DOUBT_LIMIT + CLAIM_LIMIT + timedelta(seconds=WATCH_SILENT_AFTER)
     assert longest < HEARTBEAT_GRACE
+
+
+# The real channel under the claims
+
+
+class Topic:
+    """A stand-in push server answering each post with the next status it is given."""
+
+    def __init__(self, *answers: int) -> None:
+        self.answers = list(answers)
+        self.posts: list[str] = []
+
+    def __call__(self, address: str, body: bytes, headers: object) -> int:
+        self.posts.append(body.decode())
+        return self.answers.pop(0) if self.answers else 200
+
+
+def real_channel(world: World, topic: Topic) -> None:
+    from ithildinruntime.adapters.ntfy import Load, NtfyAlerts, Pager, Repeats
+    from ithildinruntime.runtime.supervisor.deadline import (
+        CAUSE_ENDS_AFTER,
+        PAGE_AGAIN_FIRST,
+        PAGE_AGAIN_FIRST_FOR,
+        PAGE_AGAIN_LATER,
+    )
+
+    pager = Pager(
+        environment="shadow",
+        address="https://ntfy.example/secret",
+        post=topic,
+        repeats=Repeats(PAGE_AGAIN_FIRST, PAGE_AGAIN_FIRST_FOR, PAGE_AGAIN_LATER, CAUSE_ENDS_AFTER),
+        load=Load(250, 188),
+    )
+    world.pinged = False
+    alerts = NtfyAlerts(pager, world.timer.now, ping=lambda: setattr(world, "pinged", True))
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=alerts,
+        instance="monitoring@a",
+        now=world.timer.now,
+    )
+    world.dead_man._alerts = alerts
+
+
+def test_a_refused_page_is_posted_again_through_the_real_pager_before_any_ping(
+    world: World,
+) -> None:
+    topic = Topic(503)
+    real_channel(world, topic)
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert len(topic.posts) == 1 and world.pages.owed and not world.pinged
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    # Inside the pager's own 15 minutes, which would have held the repeat and read as sent.
+    ((key, paged),) = world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/")
+    assert paged is Paged.SENT and len(topic.posts) == 2
+    assert world.store.get(key.replace("claim.json", "sent.json"))
+    world.decide(SECOND)
+    assert world.pinged
+
+
+def test_a_halt_that_returns_after_a_success_is_posted_however_soon(world: World) -> None:
+    topic = Topic()
+    real_channel(world, topic)
+    world.decide(FIRST, data_halt(world, FIRST))
+    world.decide(SECOND)
+    world.decide(THIRD, data_halt(world, THIRD))
+    assert len(topic.posts) == 2
+
+
+def test_a_claim_that_cannot_be_read_pages_once_and_withholds_the_ping(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.SENT]
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.QUIET]
+    (alarm,) = world.channel.alarms
+    assert alarm.row == "A claim on a page that monitoring cannot read" and key in alarm.reason
+    world.decide(FIRST)
+    assert world.channel.pings == 0
+
+
+def test_a_watch_whose_first_tick_hangs_reads_as_silent_from_its_start(world: World) -> None:
+    made, _ = watch(world)
+    assert made.silence() is None
+    made._started, made._started_moment = world.timer.now(), world.timer.monotonic()
+    world.timer.move(61)
+    assert made.silence() == (61.0, FIRST)
+    made.tick()
+    assert made.silence() == (0.0, FIRST + timedelta(seconds=61))
+
+
+def test_a_supervisor_beat_that_names_a_time_to_come_is_skipped(world: World) -> None:
+    made, _ = watch(world)
+    made.tick()
+    beat(world, FIRST + timedelta(hours=1))
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+
+
+# Edges the claims and the limits turn on
+
+
+def test_a_refused_push_with_no_claim_behind_it_withholds_the_ping(world: World) -> None:
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert world.pages.owed == () and world.channel.pings == 0
+    assert "page(s) the channel refused" in world.lines[-1]
+
+
+def test_a_cause_naming_its_own_stage_or_a_stage_not_read_is_no_halt_passed_on(
+    world: World,
+) -> None:
+    own = result_key(DEPLOYMENT, RUN, FIRST, "risk")
+    stranger = result_key(DEPLOYMENT, RUN, FIRST, "nowhere")
+    assert not passed_on(BlobRef(own, "c" * 64), "risk", READS)
+    assert not passed_on(BlobRef(stranger, "c" * 64), "risk", READS)
+    assert passed_on(BlobRef(own, "c" * 64), "portfolio", READS)
+    world.decide(
+        FIRST,
+        {
+            "risk": ("its own result", BlobRef(own, "c" * 64)),
+            "portfolio": ("a stage nothing reads", BlobRef(stranger, "c" * 64)),
+        },
+    )
+    assert sorted(a.reason.split(" stored")[0] for a in world.channel.alarms) == [
+        "portfolio",
+        "risk",
+    ]
+
+
+def test_a_watch_silent_exactly_at_its_limit_pages_nothing(world: World) -> None:
+    from ithildinruntime.monitoring import WATCH_SILENT_AFTER
+
+    world.silent = WATCH_SILENT_AFTER
+    world.decide(FIRST)
+    assert world.channel.alarms == []
+    world.silent = WATCH_SILENT_AFTER + 0.001
+    world.decide(SECOND)
+    assert [a.row for a in world.channel.alarms] == [WATCH_SILENT.row]
+
+
+def test_a_supervisor_beat_exactly_at_its_limit_is_fresh(world: World) -> None:
+    from ithildinruntime.monitoring import SUPERVISOR_LIMIT
+
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(SUPERVISOR_LIMIT.total_seconds())
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.at += timedelta(microseconds=1)
+    assert made.tick() == [Paged.SENT]
+
+
+@pytest.mark.parametrize(("after", "pinged"), [(0, True), (1, False)], ids=["equal", "later"])
+def test_a_refusal_newer_than_the_last_ping_withholds_and_one_at_it_does_not(
+    world: World, after: int, pinged: bool
+) -> None:
+    world.dead_man.finish([])
+    last = world.dead_man.last(world.timer.now())
+    assert last is not None and world.channel.pings == 1
+    # Past the hour's withhold, so only the comparison with the last ping decides.
+    world.timer.move(WITHHOLD_FOR.total_seconds() + 1)
+    world.refused_at = last + timedelta(microseconds=after)
+    assert world.dead_man.finish([]).sent is pinged
+
+
+def test_a_heartbeat_dated_exactly_at_the_allowance_still_counts(world: World) -> None:
+    from ithildinruntime.monitoring import FUTURE_ALLOWANCE
+
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(61)
+    beat(world, world.timer.now() + FUTURE_ALLOWANCE)
+    assert made.tick() == []

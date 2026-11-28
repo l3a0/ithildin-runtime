@@ -16,7 +16,10 @@ process. So each page here goes through three steps.
    for any reason but an existing key, still pushes, and its page says another
    instance may page it too and names the broker's console.
 3. **Record the push.** A sent record beside the claim says the push went. A
-   push the channel refused leaves no sent record, and the page is owed.
+   push the channel refused leaves no sent record, and the page is owed. A
+   channel that collapses repeats of a cause is asked through its `push`,
+   which posts whatever the cause's interval, because the claim has already
+   decided the page is due and a held page would read as sent.
 
 `resend` finds each claim with no sent record older than `CLAIM_LIMIT` and
 pushes it again, which is how a monitoring killed between its claim and its
@@ -42,9 +45,12 @@ from ithildinruntime.core import (
     CodecError,
     Halt,
     Storage,
+    StoreError,
     decode,
     encode,
 )
+
+from .alarms import CLAIM_UNREAD
 
 __all__ = ["CLAIM_LIMIT", "PAGE_FORMAT", "PageClaim", "PageSent", "Paged", "Pages"]
 
@@ -114,6 +120,8 @@ class Pages:
         self._owed: set[str] = set()
         # Each claim this instance pushed or found another's, which it asks about no more.
         self._settled: set[str] = set()
+        # Each claim this instance cannot read, which it has paged once.
+        self._unreadable: set[str] = set()
         self._lock = threading.Lock()
 
     @property
@@ -173,8 +181,11 @@ class Pages:
                 continue
             try:
                 record = decode(self._store.get(key), PageClaim)
+            except StoreError:
+                # One key the store will not give hides none of the claims after it.
+                continue
             except CodecError:
-                # A claim this release cannot read was written by no monitoring of it.
+                done.append((key, self._unread(key)))
                 continue
             if self._now() - record.claimed_at < self._limit:
                 continue
@@ -188,9 +199,31 @@ class Pages:
             done.append((key, self._push(again, key)))
         return done
 
+    def _unread(self, key: str) -> Paged:
+        """Page once that a claim cannot be read, and hold it owed, so the ping is withheld.
+
+        Its page may never have gone, and nothing here can push it again. A person
+        reads the claim, pages by hand what it held, and deletes it.
+        """
+        with self._lock:
+            self._owed.add(key)
+            if key in self._unreadable:
+                return Paged.QUIET
+            self._unreadable.add(key)
+        alarm = CLAIM_UNREAD(
+            f"monitoring cannot read its claim {key}, so the page it held may never have gone "
+            "and the dead-man ping is withheld until a person reads it, pages what it held "
+            "and deletes it"
+        )
+        return self._push(alarm, None)
+
     def _push(self, alarm: Alarm, claim: str | None) -> Paged:
+        # A channel that collapses repeats, as `adapters.ntfy.NtfyAlerts` does, would hold a page
+        # the claim has let through, and the sent record would name a post that never happened.
+        # So a channel with `push` posts it whatever its interval.
+        push = getattr(self._alerts, "push", None) or self._alerts.alarm
         try:
-            self._alerts.alarm(alarm)
+            push(alarm)
         except Exception:
             if claim is not None:
                 with self._lock:
