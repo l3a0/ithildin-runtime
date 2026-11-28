@@ -183,6 +183,7 @@ from .inputs import Inputs, read_inputs, read_measured
 from .latch import Latch
 from .lease import (
     FORMAT,
+    MARGIN,
     AbsentHalt,
     AccountLease,
     Held,
@@ -1425,22 +1426,27 @@ class OrderPath:
         refused = self._shared.lease.release(held, self._shared.patience.tries(self._report))
         if refused is None:
             return ""
-        # The lease expires, and the next order of this process or any other halts on it as held
-        # until then, so the cause is paged here, or after an outage that paged, said in its
-        # halt. An exception that cut short the answer to this handler's own last rewrite leaves
-        # that write unknown here, so the page can then name it as another handler's.
+        # The lease keeps this handler's tag where nothing else wrote it, and this process's next
+        # take takes it on that tag. Any other process halts on it as held until it expires, so the
+        # cause is paged here, or after an outage that paged, said in its halt. An exception that
+        # cut short the answer to this handler's own last rewrite leaves that write unknown here,
+        # so the page can then name it as another handler's.
         ends = held.lease.expires
         reason = refused.reason
         if ends is not None and not refused.gone:
             # A write of this handler's own that landed unanswered moved the expiry further on.
             reason = f"{reason}. It expires no earlier than {ends.isoformat()}"
-        if refused.unanswered and paged:
-            # The release may have landed with its answer lost, so the halt does not promise an
-            # alarm that a free lease would never send.
-            return (
-                f"{reason[:1].upper()}{reason[1:]}. Whether it landed is unknown. If it did not, "
-                "the next take after that takes it over and alarms"
+        if refused.unanswered:
+            # The release may have landed with its answer lost, so nothing here promises an alarm
+            # that a free lease would never send.
+            after = f" after {(ends + MARGIN).isoformat()}" if ends is not None else ""
+            reason = (
+                f"{reason}. Whether it landed is unknown. This process's next order takes the "
+                "lease either way, on the tag this release was sent on or as free, and another "
+                f"process's take{after} takes it over and alarms where the release did not land"
             )
+        if refused.unanswered and paged:
+            return f"{reason[:1].upper()}{reason[1:]}"
         if refused.unanswered:
             self._shared.outage(reason)
         else:

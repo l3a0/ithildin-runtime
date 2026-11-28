@@ -405,3 +405,132 @@ def test_a_lease_of_another_format_or_none_this_release_reads_halts(store: objec
     store.create(KEY, bad, sha256_of(bad))  # type: ignore[attr-defined]
     with pytest.raises(Halt, match="of the format 2"):
         _lease(store, clock).take(A, _tries(clock), True, _absent)
+
+
+# A release that did not land (#256)
+
+
+def _down_while(store: object, call):  # type: ignore[no-untyped-def]
+    """Run `call` with every rewrite of the lease unanswered, then put the store right."""
+    real = store.replace_if_match  # type: ignore[attr-defined]
+
+    def down(*args: object) -> str:
+        raise StoreUnavailable(KEY, "SlowDown: the store's own text")
+
+    store.replace_if_match = down  # type: ignore[attr-defined]
+    try:
+        return call()
+    finally:
+        store.replace_if_match = real  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "after", [timedelta(0), PERIOD + MARGIN + timedelta(seconds=1)], ids=["held", "past its margin"]
+)
+def test_a_take_at_the_tag_of_its_own_release_that_did_not_land_takes_it_on_that_tag(
+    store: object, after: timedelta
+) -> None:
+    clock = Clock()
+    lease = _lease(store, clock)
+    held = lease.take(A, _tries(clock), False, _absent).held
+    lost = _down_while(store, lambda: lease.release(held, _tries(clock)))
+    assert lost is not None and lost.unanswered and _stored(store) == held.lease
+    clock.at += after
+    taken = lease.take(B, _tries(clock), True, _absent)
+    # The tag standing proves no other handler wrote, so the take owes no takeover from itself.
+    assert taken.took is None and taken.tag is None
+    assert taken.held.lease.handler == B.handler and not taken.held.lease.owed
+    assert taken.held.lease.count == held.lease.count + 1
+    assert _stored(store) == taken.held.lease
+    # A take that won on the kept tag forgets it. No later read can show that, since every write
+    # raises the count and a tag never stands twice, so the slot itself is read.
+    assert lease._left is None
+
+
+def test_a_take_at_its_own_tag_still_owes_a_takeover_the_lease_carries(store: object) -> None:
+    clock = Clock()
+    lease = _lease(store, clock)
+    lease.take(A, _tries(clock), False, _absent)
+    clock.at += PERIOD + MARGIN + timedelta(seconds=1)
+    # B takes it over and fails before its takeover settles, and its release is not answered.
+    owing = lease.take(B, _tries(clock), True, _absent).held
+    _down_while(store, lambda: lease.release(owing, _tries(clock)))
+    taken = lease.take(Holder("c" * 32 + "-1"), _tries(clock), True, _absent)
+    assert taken.took == owing.lease and taken.tag == owing.tag
+    lease_now = taken.held.lease
+    assert (lease_now.owed, lease_now.owed_from, lease_now.owed_expired) == (
+        True,
+        A.handler,
+        AT + PERIOD,
+    )
+
+
+def test_another_processs_write_after_a_release_that_did_not_land_leaves_the_lease_held(
+    store: object,
+) -> None:
+    clock = Clock()
+    lease = _lease(store, clock)
+    held = lease.take(A, _tries(clock), False, _absent).held
+    _down_while(store, lambda: lease.release(held, _tries(clock)))
+    # Another process waits for the expiry and the margin, then takes the lease over.
+    other = _lease(store, clock)
+    for at in (AT, AT + PERIOD + MARGIN):
+        clock.at = at
+        with pytest.raises(LeaseHeld, match=f"held by {A.handler}"):
+            other.take(B, _tries(clock), True, _absent)
+    clock.at = AT + PERIOD + MARGIN + timedelta(seconds=1)
+    over = other.take(B, _tries(clock), True, _absent)
+    assert over.took is not None and over.took.handler == A.handler
+    # This process's next take reads another tag, so B holds the lease and the take halts.
+    with pytest.raises(LeaseHeld, match=f"held by {B.handler}"):
+        lease.take(Holder("c" * 32 + "-1"), _tries(clock), True, _absent)
+    assert _stored(store) == over.held.lease and lease._left is None
+
+
+def test_the_tag_decides_and_never_the_name_of_the_holder(store: object) -> None:
+    clock = Clock()
+    lease = _lease(store, clock)
+    first = lease.take(A, _tries(clock), False, _absent).held
+    # A write of this handler's own lands after the one it keeps, as a renewal whose answer was
+    # lost leaves it. The lease names A at a tag this process never kept.
+    renewed = lease.renew(first, _tries(clock))
+    lost = lease.release(first, _tries(clock))
+    assert lost is not None and not lost.unanswered
+    with pytest.raises(LeaseHeld, match=f"held by {A.handler}"):
+        lease.take(Holder(A.handler[:32] + "-2"), _tries(clock), True, _absent)
+    assert _stored(store) == renewed.lease
+
+
+def test_a_restart_forgets_the_tag_its_release_left(store: object) -> None:
+    clock = Clock()
+    lease = _lease(store, clock)
+    held = lease.take(A, _tries(clock), False, _absent).held
+    _down_while(store, lambda: lease.release(held, _tries(clock)))
+    with pytest.raises(LeaseHeld, match=f"held by {A.handler}"):
+        _lease(store, clock).take(B, _tries(clock), True, _absent)
+
+
+def test_two_takes_of_one_process_at_its_kept_tag_are_settled_by_the_if_match(
+    store: object,
+) -> None:
+    clock = Clock()
+    lease = _lease(store, clock)
+    held = lease.take(A, _tries(clock), False, _absent).held
+    _down_while(store, lambda: lease.release(held, _tries(clock)))
+    real, raced = store.replace_if_match, []  # type: ignore[attr-defined]
+    C = Holder("c" * 32 + "-1")
+
+    def racing(*args: object) -> str:
+        # B has read the kept tag and is about to rewrite it. C takes the lease first, on another
+        # thread of the same process, which would block here if a lock were held across the call.
+        if not raced:
+            raced.append(None)
+            raced[0] = lease.take(C, _tries(clock), True, _absent)
+        return real(*args)
+
+    store.replace_if_match = racing  # type: ignore[attr-defined]
+    with pytest.raises(LeaseHeld, match="between this handler's read and its rewrite"):
+        lease.take(B, _tries(clock), True, _absent)
+    store.replace_if_match = real  # type: ignore[attr-defined]
+    (won,) = raced
+    assert won.held.lease.handler == C.handler and _stored(store) == won.held.lease

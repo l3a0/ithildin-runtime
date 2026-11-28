@@ -54,7 +54,14 @@ from ithildinruntime.core import (
     sha256_of,
     takeover_key,
 )
-from ithildinruntime.execution.lease import MARGIN, PERIOD, AbsentHalt, TakeoverRead, free_lease
+from ithildinruntime.execution.lease import (
+    MARGIN,
+    PERIOD,
+    AbsentHalt,
+    LeaseHeld,
+    TakeoverRead,
+    free_lease,
+)
 from ithildinruntime.execution.order_path import Outage
 from ithildinruntime.execution.outside import fill_entry, order_entry
 from ithildinruntime.journal import (
@@ -296,7 +303,7 @@ def test_the_lease_is_released_when_a_control_stands() -> None:
     assert _lease(world) == free_lease(2, False)
 
 
-def test_a_release_the_store_does_not_answer_leaves_the_lease_to_expire() -> None:
+def test_a_release_the_store_does_not_answer_leaves_the_lease_held_to_another_process() -> None:
     world = World()
     replaced: list[int] = []
 
@@ -313,10 +320,80 @@ def test_a_release_the_store_does_not_answer_leaves_the_lease_to_expire() -> Non
     assert lease.handler is not None and lease.expires == NOW + PERIOD
     (said,) = [a for a in world.alarms.sent if "release was not stored" in a]
     assert f"It expires no earlier than {(NOW + PERIOD).isoformat()}" in said
-    # The next order of this process meets the lease as held, and the page above says why.
+    assert "This process's next order takes the lease either way" in said
+    # A new `Account` is another process, or this one after a restart, which kept no tag. It
+    # meets the lease as held until the expiry and the margin, and the page above says why.
     with pytest.raises(Halt, match="held by"):
         world.path().send(world.orders[0].client_order_id)
     assert world.submits == 1
+
+
+@pytest.mark.parametrize("landed", [False, True], ids=["not landed", "landed unanswered"])
+def test_a_release_the_store_does_not_answer_leaves_the_lease_to_this_processs_next_order(
+    landed: bool,
+) -> None:
+    # One `Account` is one process. Its first order's release is not answered, whether or not
+    # it landed, and its next order takes the lease, on the kept tag or as free.
+    world = _two()
+    account = world.account()
+    replaced: list[int] = []
+    down = [True]
+
+    def no_answer(key: str) -> None:
+        raise StoreUnavailable(key, "SlowDown: the store's own text")
+
+    def before(number: int, op: str, key: str) -> None:
+        if key != KEY:
+            return
+        if op == "replace":
+            replaced.append(number)
+        if not down[0] or len(replaced) < 2:
+            return
+        # The release is the second rewrite, after the renewal. Where it lands, its answer and
+        # every read back of it are lost, so whether it landed stays unknown.
+        first_release = op == "replace" and number == replaced[1]
+        if (op == "replace" and not (landed and first_release)) or (op == "head" and landed):
+            no_answer(key)
+
+    def after(number: int, op: str, key: str) -> None:
+        if down[0] and landed and op == "replace" and len(replaced) > 1 and number == replaced[1]:
+            no_answer(key)
+
+    world.store.before, world.store.after = before, after
+    assert world.send(1, account) is OrderState.ACKNOWLEDGED
+    down[0] = False
+    left = _lease(world)
+    assert left == free_lease(3, False) if landed else left.handler is not None and left.count == 2
+    (said,) = world.alarms.sent
+    assert "release was not stored" in said and "Whether it landed is unknown" in said
+    assert world.send(2, account) is OrderState.ACKNOWLEDGED
+    assert world.submits == 2
+    # No takeover: the second order's take found the lease as this process last wrote it.
+    assert world.alarms.sent == [said]
+    assert "takeover" not in world.kinds()
+    assert _lease(world).handler is None and not _lease(world).owed
+
+
+def test_a_release_another_handler_refused_leaves_this_processs_next_order_halting() -> None:
+    # Another handler's rewrite after this process's last write moves the tag, so the next take
+    # of this same process reads the lease as that handler's and halts on it.
+    world = _two()
+    account = world.account()
+    replaced: list[int] = []
+    other = "e" * 32 + "-1"
+
+    def before(number: int, op: str, key: str) -> None:
+        if (op, key) == ("replace", KEY):
+            replaced.append(number)
+            if len(replaced) == 2:
+                _plant(world, _held(other, expires=timedelta(seconds=30)))
+
+    world.store.before = before
+    assert world.send(1, account) is OrderState.ACKNOWLEDGED
+    with pytest.raises(LeaseHeld, match=f"held by {other}"):
+        world.send(2, account)
+    assert world.submits == 1
+    assert _lease(world) == _held(other, expires=timedelta(seconds=30))
 
 
 def test_a_release_the_store_refuses_after_a_send_that_halted_still_pages() -> None:
@@ -412,8 +489,10 @@ def test_an_outage_at_the_renewal_pages_once_and_its_halt_names_the_lease_left_h
     assert f"It expires no earlier than {(NOW + PERIOD).isoformat()}" in reason
     assert "The account's lease's release was not stored" in reason
     assert reason.endswith(
-        "Whether it landed is unknown. If it did not, the next take after that takes it over and "
-        "alarms"
+        "Whether it landed is unknown. This process's next order takes the lease either way, on "
+        "the tag this release was sent on or as free, and another process's take after "
+        f"{(NOW + PERIOD + MARGIN).isoformat()} takes it over and alarms where the release did "
+        "not land"
     )
 
 

@@ -13,6 +13,11 @@ who takes over a lease` give the rules. In short:
    412 means another handler won, a 409 means nothing landed, so the take writes
    again, and a 404 means the lease is absent. Every write's bytes are its own,
    so a write whose reply is lost is settled by reading the lease back.
+   A take that finds the lease at exactly the tag of this process's last
+   release that did not land takes it on that tag, whatever its expiry, since
+   no other handler has written since. It owes a takeover only where that lease
+   carries `owed`. A process keeps that one tag in memory alone, so a restart
+   forgets it, and any other process waits for the expiry and the margin.
 3. **A takeover** is a take of an expired lease, or of a free one with `owed`
    set. The take writes `owed`, and the order path then stores the broker's
    order list and journals a `takeover` entry before it acts, and clears `owed`
@@ -22,7 +27,9 @@ who takes over a lease` give the rules. In short:
    lease on the holder's own last tag and moves its expiry `PERIOD` ahead, so a
    handler that lost the lease cannot read its way back.
 5. **A release** rewrites the lease on the holder's own last tag and clears the
-   holder. It reads no clock, so it runs on a thread that has no time.
+   holder. It reads no clock, so it runs on a thread that has no time. One the
+   store refused or did not answer keeps that tag for the next take, as rule 2
+   says.
 6. **An absent lease** never reads as free. Where the journal holds a `sending`
    entry the lease once existed, so an absent one halts new orders, raises one
    account halt and pages. The journal is read before the lease, since the other
@@ -31,6 +38,7 @@ who takes over a lease` give the rules. In short:
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
@@ -202,6 +210,11 @@ class AccountLease:
         self._account = account
         self._clock = clock
         self.key = account_lease_key(account)
+        # The lease as this process last wrote it, where the release of it did not land. A take
+        # that reads the lease at exactly this tag takes it on that tag. The lock is held only to
+        # read or swap the slot, never across a store's call.
+        self._left: Held | None = None
+        self._lock = threading.Lock()
 
     def read(self, tries: Tries) -> tuple[str, Lease] | None:
         """The lease and its tag, or `None` where no blob stands at its key.
@@ -235,11 +248,18 @@ class AccountLease:
         entry, and `absent` raises the absent lease's halt where it does. A lease
         another handler holds raises `LeaseHeld`. A store that never answers
         raises its last refusal, for the caller to halt on.
+
+        A lease at exactly the tag of this process's last release that did not
+        land is this process's own, so it is taken on that tag whatever its
+        expiry, and owes a takeover only where it carries `owed`. A take that
+        read the lease forgets that tag, and one the store did not answer keeps it.
         """
         for _ in range(_READS):
             found = self.read(tries)
+            left = self._kept()
             now = self._clock.now()
             if found is None:
+                self._forget(left)
                 if sent:
                     raise absent()
                 lease = self._holding(free_lease(0, False), holder, now, None)
@@ -250,8 +270,14 @@ class AccountLease:
                     continue
                 return Taken(Held(tag, lease), None, None)
             tag, lease = found
+            # The tag standing proves no handler wrote since this process's own last write, so the
+            # lease is this process's, held or not, and its expiry decides nothing.
+            own = left is not None and left.tag == tag
+            if not own:
+                self._forget(left)
             expired = lease.expires is not None and lease.expires + MARGIN < now
-            if lease.handler is not None and not expired:
+            holder_owed = lease.handler is not None and not own
+            if holder_owed and not expired:
                 if lease.expires is None:
                     raise Halt(f"{self.key} names a holder and no expiry")
                 run = f" of the run {lease.run}" if lease.run else ""
@@ -262,7 +288,7 @@ class AccountLease:
                     f"is gone, the first take after {(lease.expires + MARGIN).isoformat()} takes "
                     "it over and alarms"
                 )
-            owes = lease.owed or lease.handler is not None
+            owes = lease.owed or holder_owed
             # The holder a takeover is owed from: the one whose lease ran out, or the one an
             # earlier takeover left owed was owed from, or none for a person's clear.
             # A takeover already owed keeps whom it is owed from, though a later taker then
@@ -270,7 +296,7 @@ class AccountLease:
             owed: tuple[str | None, datetime | None] | None
             if lease.owed:
                 owed = (lease.owed_from, lease.owed_expired)
-            elif lease.handler is not None:
+            elif holder_owed:
                 owed = (lease.handler, lease.expires)
             else:
                 owed = None
@@ -279,16 +305,19 @@ class AccountLease:
                 new = self._write(tag, mine, tries)
             except StaleTag:
                 # Another handler wrote it after this one read it, and won.
+                self._forget(left)
                 raise LeaseHeld(
                     "another handler took the account's lease between this handler's read and "
                     "its rewrite, so this handler does not act"
                 ) from None
             except BlobMissing:
+                self._forget(left)
                 if sent:
                     raise absent() from None
                 # Gone between the read and the rewrite, on a journal with no `sending`: read
                 # again, which finds a first use.
                 continue
+            self._forget(left)
             took = lease if owes else None
             return Taken(Held(new, mine), took, tag if owes else None)
         raise Halt(f"{self.key} could not be taken: {_READS} reads in a row met another write")
@@ -313,15 +342,31 @@ class AccountLease:
         """Clear the holder on this handler's own tag, and say why not where it could not.
 
         A lease another handler took over, or a store that stays down, is left
-        as it is: it expires, and the next take is a takeover.
+        as it is. Its tag is kept, so this process's next take that reads the
+        lease still at it takes it on that tag, and any other process's take
+        waits for the expiry and the margin and is a takeover.
         """
         was = held.lease
         lease = free_lease(was.count + 1, was.owed, was.owed_from, was.owed_expired)
         try:
             self._rewrite(held, lease, "release", tries)
         except LeaseLost as lost:
+            with self._lock:
+                self._left = held
             return lost
         return None
+
+    def _kept(self) -> Held | None:
+        with self._lock:
+            return self._left
+
+    def _forget(self, left: Held | None) -> None:
+        """Forget the kept tag, only where it is still the one a take read."""
+        if left is None:
+            return
+        with self._lock:
+            if self._left is left:
+                self._left = None
 
     def _rewrite(self, held: Held, lease: Lease, what: str, tries: Tries) -> Held:
         try:
