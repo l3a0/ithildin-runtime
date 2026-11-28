@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     Alarm,
     BeforeClose,
     Clears,
+    Heartbeat,
     Mode,
     OrderIntent,
     Plan,
@@ -40,6 +41,7 @@ from ithildinruntime.core import (
     SupervisorStart,
     decode,
     encode,
+    heartbeats_prefix,
     journal_entry_key,
     load_sessions,
     plan_key,
@@ -51,6 +53,7 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
     supervisor_start_key,
     to_utc,
+    utc_time_part,
 )
 from ithildinruntime.core.strategy import STRATEGIES
 from ithildinruntime.execution.controls import Controls
@@ -257,6 +260,25 @@ def test_the_stop_waits_for_every_result_and_five_minutes_past_the_close(world: 
     five = timedelta(minutes=5)
     assert CLOSE + five <= stop.stopped_at < CLOSE + five + timedelta(seconds=TICK)
     assert world.alarms() == []
+
+
+def test_each_tick_stores_a_heartbeat_monitoring_reads_and_a_backtest_none(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.timer.at = CLOSE - timedelta(minutes=1)
+    world.on_tick = lambda w: w.results() if w.ticks == 0 else None
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    keys = world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None)
+    assert len(keys) >= 2
+    beat = decode(world.store.get(keys[-1]), Heartbeat)
+    assert beat.writer == "supervisor@boot-a"
+    assert keys[-1].endswith(f"{utc_time_part(beat.at)}.json")
+    # A backtest's supervisor writes none, since no monitoring watches it.
+    other = World(world.root / "again")
+    other.timer.at = DECIDED[TODAY]
+    other.results(run=f"{TODAY}_{TODAY}")
+    other.supervisor(mode=Mode.BACKTEST, span=(TODAY, TODAY)).run(TODAY)
+    assert other.store.list("heartbeats/", None) == []
 
 
 def test_a_backtest_stores_its_stop_once_every_result_is_stored(world: World) -> None:

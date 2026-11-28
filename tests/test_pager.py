@@ -20,11 +20,14 @@ from ithildinruntime.adapters.ntfy import (
     Load,
     NtfyAlerts,
     Pager,
+    PingRefused,
     PushRefused,
     Refusal,
     Repeats,
     Sent,
+    SummedDayCount,
     anchor,
+    dead_man_ping,
     https_post,
     page_of,
 )
@@ -315,6 +318,46 @@ def test_the_page_that_reaches_75_percent_of_the_limit_is_followed_by_one_that_s
     assert sum("pages went out today" in body for body in topic.bodies) == 1
     # The page about the count is counted too.
     assert paging._count.add(START.date()) == PAGES_WARN_AT + 10 + 2
+
+
+def test_a_count_with_another_writers_pages_added_warns_once_as_it_crosses() -> None:
+    topic = Topic()
+    others = [0]
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=topic,
+        repeats=REPEATS,
+        load=Load(10, 5),
+        count=SummedDayCount(DayCount(), lambda day: others[0]),
+    )
+    paging.offer("monitoring", OTHER("restarted", scope="0"), START)
+    # The forwarder's pages carry the sum past 5 without ever landing on it.
+    others[0] = 7
+    paging.offer("monitoring", OTHER("restarted", scope="1"), START + timedelta(seconds=1))
+    paging.offer("monitoring", OTHER("restarted", scope="2"), START + timedelta(seconds=2))
+    assert sum("pages went out today" in body for body in topic.bodies) == 1
+    # A count the other writer's file cannot give reads as none of its pages.
+    broken = SummedDayCount(DayCount(), lambda day: 1 // 0)
+    assert broken.add(START.date()) == 1
+
+
+def test_the_dead_man_ping_raises_on_any_answer_but_200_and_shows_no_address() -> None:
+    topic = Topic()
+    ping = dead_man_ping("https://hc-ping.example/secret-uuid", topic)
+    ping()
+    assert topic.posts == [("https://hc-ping.example/secret-uuid", "", {})]
+    topic.status = 404
+    with pytest.raises(PingRefused, match="HTTP 404") as raised:
+        ping()
+    topic.error = OSError("https://hc-ping.example/secret-uuid is down")
+    with pytest.raises(PingRefused, match="OSError") as again:
+        ping()
+    assert "secret-uuid" not in f"{raised.value} {again.value}"
+    alerts = NtfyAlerts(pager(Topic()), lambda: START, ping=ping)
+    with pytest.raises(PingRefused):
+        alerts.heartbeat()
+    NtfyAlerts(pager(Topic()), lambda: START).heartbeat()
 
 
 def test_the_count_of_pages_starts_again_each_utc_day() -> None:

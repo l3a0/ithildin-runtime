@@ -32,7 +32,11 @@ __all__ = [
     "comparison_key",
     "decision_part",
     "deploy_record_key",
+    "flag_claim_key",
+    "flag_sent_key",
+    "flags_prefix",
     "heartbeat_key",
+    "heartbeats_prefix",
     "journal_entry_key",
     "kill_switch_key",
     "load_claim_key",
@@ -43,6 +47,9 @@ __all__ = [
     "order_id",
     "output_key",
     "override_key",
+    "page_claim_key",
+    "page_sent_key",
+    "pages_prefix",
     "pin_change_key",
     "plan_key",
     "plan_lease_key",
@@ -372,6 +379,40 @@ def load_claim_key(parameter: str, level: str) -> str:
 
 def load_sent_key(parameter: str, level: str) -> str:
     return f"load/{_word(parameter, 'parameter')}-{_word(level, 'level')}/sent.json"
+
+
+def pages_prefix(deployment: str, run: str) -> str:
+    """Where monitoring's claims on its pages of one run live, outside every decision's stage."""
+    return f"{_run_prefix(deployment, run)}/monitoring/pages/"
+
+
+def page_claim_key(deployment: str, run: str, page: str) -> str:
+    return f"{pages_prefix(deployment, run)}{_name(page, 'page')}/claim.json"
+
+
+def page_sent_key(deployment: str, run: str, page: str) -> str:
+    return f"{pages_prefix(deployment, run)}{_name(page, 'page')}/sent.json"
+
+
+def flags_prefix(deployment: str) -> str:
+    """Where monitoring's claims on a flag's page live, which outlive every run."""
+    return f"flags/{_name(deployment, 'deployment')}/"
+
+
+def _flag_folder(deployment: str, instrument: str, flag: str) -> str:
+    return f"{flags_prefix(deployment)}{_name(instrument, 'instrument')}/{_name(flag, 'flag')}"
+
+
+def flag_claim_key(deployment: str, instrument: str, flag: str) -> str:
+    return f"{_flag_folder(deployment, instrument, flag)}/claim.json"
+
+
+def flag_sent_key(deployment: str, instrument: str, flag: str) -> str:
+    return f"{_flag_folder(deployment, instrument, flag)}/sent.json"
+
+
+def heartbeats_prefix(deployment: str, writer: str) -> str:
+    return f"heartbeats/{_name(deployment, 'deployment')}/{_name(writer, 'writer')}/"
 
 
 def heartbeat_key(deployment: str, writer: str, at: datetime) -> str:

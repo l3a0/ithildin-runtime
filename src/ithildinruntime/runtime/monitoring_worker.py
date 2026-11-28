@@ -1,0 +1,112 @@
+"""Monitoring's row in the stage table and its handler and watch, which `runtime.entry` starts.
+
+Monitoring's stage reads every other stage's result, so its row is built from
+the rest of the table, and it keeps the plan's order. The worker builds one
+`Pages`, which its stage and its watch share, so a page the watch owes withholds
+the stage's ping too. A backtest runs the stage alone, with no watch and no
+ping, because its clock is history's and no dead-man check watches it.
+"""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Callable, Mapping, Sequence
+from datetime import datetime
+
+from ithildinruntime.core import (
+    MONITORING_STAGE,
+    Alerts,
+    BlobStore,
+    Clock,
+    Mode,
+    Plan,
+    StageKind,
+    Storage,
+    Timer,
+)
+from ithildinruntime.monitoring import DeadMan, MonitoringStage, Pages, Watch
+
+from .loop import Stage, Table
+
+__all__ = ["MonitoringWorker", "monitoring_row"]
+
+
+def monitoring_row(rows: Sequence[Stage]) -> Stage:
+    """Monitoring's row, which reads every stage of `rows` and keeps the plan's order."""
+    return Stage(
+        MONITORING_STAGE,
+        StageKind.DETERMINISTIC,
+        inputs=tuple(row.name for row in rows),
+        keeps_order=True,
+    )
+
+
+class MonitoringWorker:
+    """Monitoring's handler and its watch for one plan."""
+
+    def __init__(
+        self,
+        *,
+        mode: Mode,
+        storage: Storage,
+        store: BlobStore,
+        alerts: Alerts,
+        timer: Timer,
+        clock: Clock | None,
+        plan: Plan,
+        deployment: str,
+        table: Table,
+        record: Callable[[str], None],
+        counts: Callable[[], Mapping[str, tuple[int, int]]] = dict,
+        refused_at: Callable[[], datetime | None] = lambda: None,
+    ) -> None:
+        instance = f"monitoring@{deployment}-{secrets.token_hex(4)}"
+        self.pages = Pages(
+            storage=storage, store=store, alerts=alerts, instance=instance, now=timer.now
+        )
+        trading = Mode(mode) is not Mode.BACKTEST
+        self.watch = (
+            Watch(
+                pages=self.pages,
+                store=store,
+                deployment=deployment,
+                run=plan.run,
+                timer=timer,
+                clock=clock,
+                record=record,
+                counts=counts,
+            )
+            if trading
+            else None
+        )
+        dead_man = (
+            DeadMan(
+                store=store,
+                alerts=alerts,
+                deployment=deployment,
+                instance=instance,
+                now=timer.now,
+                refused_at=refused_at,
+            )
+            if trading
+            else None
+        )
+        row = table.stage(MONITORING_STAGE)
+        watch = self.watch
+        self.handlers = {
+            MONITORING_STAGE: MonitoringStage(
+                storage,
+                pages=self.pages,
+                stage=row.name,
+                kind=row.kind,
+                reads=row.inputs,
+                decisions=[d.at for d in plan.decisions],
+                deployment=deployment,
+                run=plan.run,
+                release=plan.release,
+                config_hashes=table.hashes_for(row.name),
+                live=Mode(mode) is Mode.LIVE,
+                dead_man=dead_man,
+                watch_silent_for=watch.silent_for if watch is not None else lambda: None,
+            )
+        }

@@ -1,0 +1,213 @@
+"""A page monitoring owes, claimed create-only before it is pushed, so two tries page once.
+
+Rule 7 of design.md, `### Rule 7: monitoring tells the owner once`, asks for one
+page per fault, whichever instance meets it and however often it restarts. The
+pager in memory, `adapters.ntfy.Pager`, collapses repeats only within one
+process. So each page here goes through three steps.
+
+1. **Claim.** Monitoring creates a claim at a key that names the fault, not
+   the decision that met it, holding the alarm it is about to push. A key that
+   already holds another claim means another try owns the page, and this one
+   stays quiet. The claim's bytes name this instance, the time and a random
+   attempt, so no other call's claim reads as this one's, and a try of this
+   call whose answer was lost and that landed does. An instance also remembers
+   each claim it has settled, and asks the store about it no more.
+2. **Push.** The alarm goes to the channel. A claim the store would not take,
+   for any reason but an existing key, still pushes, and its page says another
+   instance may page it too and names the broker's console.
+3. **Record the push.** A sent record beside the claim says the push went. A
+   push the channel refused leaves no sent record, and the page is owed.
+
+`resend` finds each claim with no sent record older than `CLAIM_LIMIT` and
+pushes it again, which is how a monitoring killed between its claim and its
+push still pages. It can repeat a page, rarely, and never drops one, a repeat
+being the cheaper failure. While a page is owed, `owed` says so, and monitoring
+withholds its dead-man ping, as `monitoring/ping.py` says.
+"""
+
+from __future__ import annotations
+
+import secrets
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import datetime, timedelta
+from enum import StrEnum
+
+from ithildinruntime.core import (
+    Alarm,
+    Alerts,
+    BlobStore,
+    Clears,
+    CodecError,
+    Halt,
+    Storage,
+    decode,
+    encode,
+)
+
+__all__ = ["CLAIM_LIMIT", "PAGE_FORMAT", "PageClaim", "PageSent", "Paged", "Pages"]
+
+PAGE_FORMAT = 1
+# How old a claim with no sent record is before an instance pushes it again.
+CLAIM_LIMIT = timedelta(minutes=2)
+_CLAIM = "claim.json"
+_SENT = "sent.json"
+
+
+@dataclass(frozen=True)
+class PageClaim:
+    """A page one instance is about to push: who claimed it, when, and the alarm whole."""
+
+    format: int
+    claimed_by: str
+    claimed_at: datetime
+    attempt: str
+    cause: str
+    reason: str
+    section: str
+    row: str
+    first: str
+    clears: str
+
+    def alarm(self) -> Alarm:
+        return Alarm(
+            self.cause, self.reason, self.section, self.row, self.first, Clears(self.clears)
+        )
+
+
+@dataclass(frozen=True)
+class PageSent:
+    """That a claimed page was pushed, by whom and when."""
+
+    format: int
+    sent_by: str
+    sent_at: datetime
+
+
+class Paged(StrEnum):
+    SENT = "sent"
+    QUIET = "quiet"
+    REFUSED = "refused"
+
+
+class Pages:
+    """Claims each page before it pushes it, and pushes again a claim left unsent."""
+
+    def __init__(
+        self,
+        *,
+        storage: Storage,
+        store: BlobStore,
+        alerts: Alerts,
+        instance: str,
+        now: Callable[[], datetime],
+        limit: timedelta = CLAIM_LIMIT,
+    ) -> None:
+        self._storage = storage
+        self._store = store
+        self._alerts = alerts
+        self._instance = instance
+        self._now = now
+        self._limit = limit
+        # Each claim whose push the channel refused and no later push has sent.
+        self._owed: set[str] = set()
+        # Each claim this instance pushed or found another's, which it asks about no more.
+        self._settled: set[str] = set()
+        self._lock = threading.Lock()
+
+    @property
+    def owed(self) -> tuple[str, ...]:
+        """Each claim whose push was refused and is not yet sent, by its key."""
+        with self._lock:
+            return tuple(sorted(self._owed))
+
+    def page(self, alarm: Alarm, claim: str) -> Paged:
+        """Claim `alarm` at `claim`, a key ending `claim.json`, and push it if the claim is ours."""
+        if not claim.endswith(f"/{_CLAIM}"):
+            raise ValueError(f"a page's claim key ends /{_CLAIM}, not {claim}")
+        with self._lock:
+            if claim in self._settled:
+                return Paged.QUIET
+        record = PageClaim(
+            format=PAGE_FORMAT,
+            claimed_by=self._instance,
+            claimed_at=self._now(),
+            attempt=secrets.token_hex(8),
+            cause=alarm.cause,
+            reason=alarm.reason,
+            section=alarm.section,
+            row=alarm.row,
+            first=alarm.first,
+            clears=alarm.clears.value,
+        )
+        try:
+            mine = self._storage.claim(claim, encode(record))
+        except Exception as error:
+            said = error.reason if isinstance(error, Halt) else type(error).__name__
+            unclaimed = replace(
+                alarm,
+                reason=(
+                    f"{alarm.reason}. Monitoring could not store its claim on this page, so "
+                    f"another instance may page it too: {said}. Until the store answers, "
+                    f"{self._storage.owner_step}"
+                ),
+            )
+            return self._push(unclaimed, None)
+        with self._lock:
+            self._settled.add(claim)
+        if not mine:
+            return Paged.QUIET
+        return self._push(alarm, claim)
+
+    def resend(self, prefix: str) -> list[tuple[str, Paged]]:
+        """Push again each claim under `prefix` older than the limit with no sent record."""
+        keys = set(self._store.list(prefix, None))
+        done = []
+        for key in sorted(keys):
+            if not key.endswith(f"/{_CLAIM}"):
+                continue
+            if _sent_of(key) in keys:
+                with self._lock:
+                    self._owed.discard(key)
+                continue
+            try:
+                record = decode(self._store.get(key), PageClaim)
+            except CodecError:
+                # A claim this release cannot read was written by no monitoring of it.
+                continue
+            if self._now() - record.claimed_at < self._limit:
+                continue
+            again = replace(
+                record.alarm(),
+                reason=(
+                    f"{record.reason}. Pushed again: {record.claimed_by} claimed this page at "
+                    f"{record.claimed_at:%Y-%m-%dT%H:%M:%S}Z and recorded no push"
+                ),
+            )
+            done.append((key, self._push(again, key)))
+        return done
+
+    def _push(self, alarm: Alarm, claim: str | None) -> Paged:
+        try:
+            self._alerts.alarm(alarm)
+        except Exception:
+            if claim is not None:
+                with self._lock:
+                    self._owed.add(claim)
+            return Paged.REFUSED
+        if claim is None:
+            return Paged.SENT
+        with self._lock:
+            self._owed.discard(claim)
+        sent = PageSent(format=PAGE_FORMAT, sent_by=self._instance, sent_at=self._now())
+        try:
+            self._storage.claim(_sent_of(claim), encode(sent))
+        except Exception:
+            # The page went. With no sent record a later sweep pushes it again, a repeat.
+            pass
+        return Paged.SENT
+
+
+def _sent_of(claim: str) -> str:
+    return claim[: -len(_CLAIM)] + _SENT

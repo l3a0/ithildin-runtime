@@ -13,7 +13,8 @@ those lines and pages each.
    turned into a space.
 2. **A line that cannot be written raises.** The caller then knows the alarm
    went nowhere, as it would from a channel that refused it.
-3. **`heartbeat` sends nothing.** Monitoring's dead-man ping is #258's.
+3. **`heartbeat` sends nothing.** Only monitoring pings the dead-man check,
+   through `adapters.ntfy.NtfyAlerts`.
 
 `RecordedAlerts` is the backtest's channel, which keeps each alarm and sends
 nothing, as the `Alerts` column of 05-building-blocks.md's table of modes says.

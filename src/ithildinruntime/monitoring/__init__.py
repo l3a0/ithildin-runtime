@@ -1,0 +1,21 @@
+"""Monitoring: the last stage of each decision, its pages, its dead-man ping and its watch.
+
+`stage.py` holds the stage, `pages.py` the claim in front of every page,
+`ping.py` the dead-man ping and `watch.py` the timer that watches the clock and
+the supervisor's heartbeat between decisions. It imports only `core`, as
+05-building-blocks.md's diagram of imports draws it, and `runtime` hands it its
+adapters.
+"""
+
+from .alarms import *  # noqa: F403
+from .alarms import __all__ as _alarms
+from .pages import *  # noqa: F403
+from .pages import __all__ as _pages
+from .ping import *  # noqa: F403
+from .ping import __all__ as _ping
+from .stage import *  # noqa: F403
+from .stage import __all__ as _stage
+from .watch import *  # noqa: F403
+from .watch import __all__ as _watch
+
+__all__ = [*_alarms, *_pages, *_ping, *_stage, *_watch]

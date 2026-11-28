@@ -13,7 +13,8 @@ an alert channel and never the environment's name.
    public. marketlake's bucket and prefix are machine values the provisioning
    step writes, as `runtime/settings.py` says.
 2. **The one stage table.** `stage_table` puts every worker's rows together
-   for the strategies a deployment names, with a `Hears` row of the run's stop
+   for the strategies a deployment names, monitoring's last, since it reads
+   every other row, with a `Hears` row of the run's stop
    for each worker. Every worker builds its table here, and #202 generates a
    deployment's routes file from the same one, so no second table drifts.
 3. **Schedules live here.** design.md's `### Strategies, schedules and
@@ -44,6 +45,7 @@ from .cost_worker import cost_rows
 from .data_worker import DATA_ROW
 from .execution_worker import RECOVER_ROW, SEND_ROW
 from .loop import Hears, Table
+from .monitoring_worker import monitoring_row
 from .portfolio_worker import portfolio_row
 from .risk_worker import RISK_ROW
 
@@ -61,7 +63,7 @@ __all__ = [
 # The route of the run's stop, which every worker hears.
 STOP_ROUTE = "runs/{deployment}/*/stop.json"
 # Every worker, by the component its rows name, in the order a person reads them.
-WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution")
+WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
 
 
 @dataclass(frozen=True)
@@ -137,6 +139,7 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
         RECOVER_ROW,
         SEND_ROW,
     )
+    rows = (*rows, monitoring_row(rows))
     hears = tuple(Hears(component, EventKind.CREATED, STOP_ROUTE) for component in WORKERS)
     return Table(stages=rows, hears=hears, strategies=strategies)
 

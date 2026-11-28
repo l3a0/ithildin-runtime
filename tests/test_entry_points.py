@@ -76,7 +76,7 @@ KINDS = QuoteKinds(
 )
 # A record of splits that covers the made-up dates, as test_captured_bars.py's does.
 SPLITS = all_covered(WALKS)
-START_ORDER = ("data", "alpha", "cost", "risk", "portfolio", "execution")
+START_ORDER = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
 
 
 @pytest.fixture(scope="module")
@@ -191,6 +191,10 @@ class Run:
             "portfolio": lambda: entry.run_portfolio(self.worker("portfolio")),
             "execution": lambda: entry.run_execution(
                 self.worker("execution"), clock=HistoryClock(readings=None), servers=None
+            ),
+            # A backtest's monitoring runs its stage alone, with no watch and no ping.
+            "monitoring": lambda: entry.run_monitoring(
+                self.worker("monitoring"), clock=None, servers=None
             ),
             "supervisor": lambda: (
                 Supervisor(

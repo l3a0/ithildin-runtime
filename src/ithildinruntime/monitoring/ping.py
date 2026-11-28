@@ -1,0 +1,127 @@
+"""The dead-man ping, sent as each decision's last step unless a page is owed.
+
+healthchecks.io's check for a deployment pages the owner when its pings stop,
+through its own route, outside AWS. healthchecks.io notifies only when a check
+changes state, so monitoring sends success pings alone, and a decision that dies
+or hangs before this step sends none. 07-deployment.md's `#### Environment rule
+9: what each CloudWatch check guarantees` asks how the owner learns of a push the
+channel refused. The answer is this withhold, in two cases.
+
+1. **A page monitoring owes.** While a page it claimed has no sent record
+   because the channel refused it, monitoring sends no ping, so the dead-man
+   check pages through healthchecks.io's own route.
+2. **A push the forwarder had refused.** The forwarder on the host writes the
+   latest refusal to a marker and never removes it. Monitoring withholds its
+   next ping after each refusal newer than its own last ping or withheld ping,
+   so one refusal withholds one ping, the check goes down once and pages, and
+   the next decision's ping brings it back up. Each ping and each withhold is
+   recorded at `heartbeat_key(deployment, "monitoring", at)`, which the next
+   decision reads back.
+
+The price is a dead-man page that means a dead run or a channel that refuses.
+The check's description says to read the host's journal for a refused push,
+which tells the two apart.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from ithildinruntime.core import (
+    Alerts,
+    BlobStore,
+    CodecError,
+    Heartbeat,
+    StoreError,
+    decode,
+    encode,
+    heartbeat_key,
+    heartbeats_prefix,
+    sha256_of,
+)
+
+__all__ = ["DeadMan", "Pinged", "WRITER"]
+
+WRITER = "monitoring"
+_FORMAT = 1
+# How far back monitoring looks for its own last ping. The bucket keeps heartbeats a week.
+_LOOK_BACK = timedelta(days=8)
+
+
+@dataclass(frozen=True)
+class Pinged:
+    """Whether the ping went, and why not where it did not."""
+
+    sent: bool
+    why: str
+
+
+class DeadMan:
+    """Pings the deployment's dead-man check through `alerts.heartbeat`, or withholds it."""
+
+    def __init__(
+        self,
+        *,
+        store: BlobStore,
+        alerts: Alerts,
+        deployment: str,
+        instance: str,
+        now: Callable[[], datetime],
+        refused_at: Callable[[], datetime | None] = lambda: None,
+    ) -> None:
+        self._store = store
+        self._alerts = alerts
+        self._deployment = deployment
+        self._instance = instance
+        self._now = now
+        self._refused_at = refused_at
+
+    def last(self, now: datetime) -> datetime | None:
+        """When monitoring last pinged or withheld its ping, from its newest record."""
+        prefix = heartbeats_prefix(self._deployment, WRITER)
+        after = heartbeat_key(self._deployment, WRITER, now - _LOOK_BACK)
+        try:
+            keys = sorted(self._store.list(prefix, after))
+        except StoreError:
+            return None
+        for key in reversed(keys):
+            try:
+                return decode(self._store.get(key), Heartbeat).at
+            except (StoreError, CodecError):
+                continue
+        return None
+
+    def finish(self, owed: Sequence[str]) -> Pinged:
+        """Ping, unless a page is owed or a refused push is newer than the last ping."""
+        now = self._now()
+        why = ""
+        if owed:
+            why = f"{len(owed)} page(s) the channel refused are still owed"
+        else:
+            try:
+                refused = self._refused_at()
+            except Exception:
+                # A marker that cannot be read says nothing, so one bad file stops no ping.
+                refused = None
+            if refused is not None:
+                last = self.last(now)
+                if last is None or refused > last:
+                    why = f"the forwarder's push was refused at {refused:%Y-%m-%dT%H:%M:%S}Z"
+        record = encode(Heartbeat(format=_FORMAT, writer=self._instance, at=now))
+        try:
+            self._store.create(
+                heartbeat_key(self._deployment, WRITER, now), record, sha256_of(record)
+            )
+        except StoreError:
+            # With no record, the next decision compares a refusal with an older ping, and at
+            # worst withholds once more, which pages once more.
+            pass
+        if why:
+            return Pinged(False, why)
+        try:
+            self._alerts.heartbeat()
+        except Exception as error:
+            return Pinged(False, f"the ping failed: {type(error).__name__}")
+        return Pinged(True, "")

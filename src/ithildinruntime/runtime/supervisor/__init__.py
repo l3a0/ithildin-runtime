@@ -28,8 +28,9 @@ One start runs in this order.
    done, and a different one ends the start.
 6. It writes the local release file, naming the plan's release, the run and
    this boot.
-7. On each tick, outside a backtest, it checks the deadline of each order in
-   doubt, as `deadline` says, and halts the run past it.
+7. On each tick, outside a backtest, it stores its heartbeat, which monitoring
+   reads, and checks the deadline of each order in doubt, as `deadline` says,
+   and halts the run past it.
 8. It stores the run's stop once every stage has a result for every decision
    and, outside a backtest, the close has passed by `STOP_AFTER_CLOSE`. #151
    adds a third condition, that the run has read the day's fills. Outside a
@@ -66,6 +67,7 @@ from ithildinruntime.core import (
     CodecError,
     DecisionResult,
     Halt,
+    Heartbeat,
     Kind,
     Mode,
     Plan,
@@ -81,12 +83,14 @@ from ithildinruntime.core import (
     build_plan,
     decode,
     encode,
+    heartbeat_key,
     load_sessions,
     plan_key,
     result_key,
     run_halt_key,
     run_part,
     run_stop_key,
+    sha256_of,
     starts_prefix,
     strategy_halts_prefix,
     supervisor_start_key,
@@ -454,6 +458,7 @@ class Supervisor:
         while True:
             now = self._timer.now()
             if self._trading:
+                self._beat(now)
                 late = self._late(journal, now)
                 if late:
                     return self._halt_run(plan, stages, decisions, late)
@@ -481,6 +486,22 @@ class Supervisor:
                     "again. If its unit shows stopped, start the supervisor's unit again",
                 )
                 return Outcome(EXIT_ASKED, f"asked to stop before {plan.run} stopped")
+
+    def _beat(self, now: datetime) -> None:
+        """Store this instance's heartbeat, which monitoring reads to tell that a supervisor runs.
+
+        Every instance writes under the one writer `supervisor`, so the newest key
+        is the newest beat of any instance, and the blob names the instance. One
+        try and no retry, since a beat the store does not take is the next tick's
+        to make, and the tick must not wait on it.
+        """
+        beat = encode(Heartbeat(format=1, writer=f"{_COMPONENT}@{self._boot}", at=now))
+        try:
+            self._store.create(
+                heartbeat_key(self._deployment, _COMPONENT, now), beat, sha256_of(beat)
+            )
+        except StoreError:
+            pass
 
     def _missing(
         self, run: str, stages: list[str], decisions: list[datetime], first_open: dict[str, int]

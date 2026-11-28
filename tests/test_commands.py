@@ -15,6 +15,7 @@ import signal
 import subprocess
 import sys
 import textwrap
+import types
 import time
 from importlib.metadata import entry_points
 from pathlib import Path
@@ -183,6 +184,10 @@ class Servers:
     def stop(self) -> None:
         self.calls.append("stop")
 
+    def wait(self, timeout: float) -> bool:
+        self.calls.append(f"wait {timeout}")
+        return False
+
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_time_servers_start_before_the_loop_and_stop_after_it(fails: bool) -> None:
@@ -199,7 +204,8 @@ def test_the_time_servers_start_before_the_loop_and_stop_after_it(fails: bool) -
             entry._with_servers(Servers(calls), serve)  # type: ignore[arg-type]
     else:
         assert entry._with_servers(Servers(calls), serve) == 0  # type: ignore[arg-type]
-    assert calls == ["start", "loop", "stop"]
+    # The first decision waits a short while for both servers' first answers, and no longer.
+    assert calls == ["start", f"wait {entry.SERVERS_WAIT}", "loop", "stop"]
 
 
 CHILD = textwrap.dedent(
@@ -476,9 +482,11 @@ def test_each_command_wires_its_environments_adapters(
     worker.beat()
     assert (tmp_path / "beat").exists()
     assert parts.measured is True and parts.mirror == tmp_path / "mirror"
-    if component in ("data", "execution"):
+    if component in ("data", "execution", "monitoring"):
         assert isinstance(parts.clock, WallClock) and parts.clock._servers is parts.servers
         assert parts.servers is not None
+        # The clock and its servers read one timer's wall time.
+        assert parts.servers._now == timer.now and parts.clock._timer is timer
     else:
         assert (parts.clock, parts.servers) == (None, None)
     if component == "data":
@@ -614,6 +622,9 @@ def test_each_command_hands_its_core_the_parts_it_built(
         assert "splits" not in handed and "quote_kinds" not in handed
     elif component == "execution":
         assert handed["servers"] is not None and handed["clock"]._servers is handed["servers"]
+    elif component == "monitoring":
+        assert handed["servers"] is not None and handed["clock"]._servers is handed["servers"]
+        assert handed["refused_at"]() is None
     else:
         assert set(handed) == {"worker"}
 
@@ -714,7 +725,16 @@ def test_each_command_ends_with_the_code_its_core_returns(command: str, monkeypa
 
     monkeypatch.setattr(entry, "_settings", lambda component="ithildin": "settings")
     monkeypatch.setattr(entry, "_stop_on_sigterm", lambda: "stop")
-    monkeypatch.setattr(entry, "serve", lambda settings, component, stop: 40 + len(component))
+    monkeypatch.setattr(
+        entry, "serve", lambda settings, component, stop, **more: 40 + len(component)
+    )
+    # Monitoring reads its own settings, which hold a worker's.
+    monkeypatch.setattr(
+        entry,
+        "read_monitoring_settings",
+        lambda: types.SimpleNamespace(worker="settings", forwarder_state=None),
+    )
+    monkeypatch.setattr(entry, "monitoring_alerts", lambda settings, timer: "alerts")
     monkeypatch.setattr(entry, "supervise", lambda settings, stop: Outcome(4, "stalled"))
     with pytest.raises(SystemExit) as ended:
         getattr(entry, COMMANDS[command])()
@@ -824,3 +844,71 @@ def test_a_command_whose_credential_file_cannot_be_read_names_itself(
             entry.parts_for(settings, command, threading.Event())
     assert ended.value.code == entry.EXIT_SETTING
     assert f"ALARM {command} {{" in capsys.readouterr().err
+
+
+def _monitoring_values(tmp_path: Path) -> dict[str, object]:
+    (tmp_path / "topic").write_text("https://ntfy.example/secret-topic\n")
+    (tmp_path / "dead-man").write_text("https://hc-ping.example/secret-uuid\n")
+    (tmp_path / "state").mkdir()
+    return GOOD | {
+        "push_topic": str(tmp_path / "topic"),
+        "dead_man": str(tmp_path / "dead-man"),
+        "state": str(tmp_path / "state"),
+    }
+
+
+def test_monitorings_settings_hold_a_workers_and_its_two_addresses(
+    tmp_path: Path, boot: Path
+) -> None:
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    values = _monitoring_values(tmp_path)
+    read = read_monitoring_settings(_write(tmp_path, values), boot)
+    assert read.worker.environment is ENVIRONMENTS["shadow"]
+    assert read.push_address == "https://ntfy.example/secret-topic"
+    assert read.dead_man_address == "https://hc-ping.example/secret-uuid"
+    assert (read.state, read.forwarder_state) == (tmp_path / "state", None)
+    assert "secret" not in repr(read)
+    # A worker's own reader refuses monitoring's keys, so no other worker holds the addresses.
+    with pytest.raises(SettingError, match="holds keys no reader knows"):
+        read_settings(_write(tmp_path, values), boot)
+    (tmp_path / "dead-man").write_text("hc-ping.example/secret-uuid\n")
+    with pytest.raises(SettingError) as raised:
+        read_monitoring_settings(_write(tmp_path, values), boot)
+    assert str(raised.value) == "the file the key dead_man names holds no one https address"
+
+
+def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
+    tmp_path: Path, boot: Path
+) -> None:
+    import json
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    forwarder = tmp_path / "forwarder"
+    forwarder.mkdir()
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    (forwarder / "pages.json").write_text(json.dumps({"day": "2026-12-01", "pages": 186}))
+    (forwarder / "refused.json").write_text(
+        json.dumps({"cause": "c", "at": at.isoformat(), "answer": "HTTP 429"})
+    )
+    values = _monitoring_values(tmp_path) | {"forwarder_state": str(forwarder)}
+    settings = read_monitoring_settings(_write(tmp_path, values), boot)
+    posts: list[tuple[str, bytes]] = []
+
+    def post(address: str, body: bytes, headers: object) -> int:
+        posts.append((address, body))
+        return 200
+
+    alerts = entry.monitoring_alerts(settings, FixedTimer(at), post)
+    kind = Kind("test.kind", "Alarms on operations", "A worker restarted")
+    alerts.alarm(kind("one", scope="1"))
+    alerts.alarm(kind("two", scope="2"))
+    assert [a for a, _ in posts] == ["https://ntfy.example/secret-topic"] * 3
+    assert b"188 pages went out today" in posts[-1][1]
+    alerts.heartbeat()
+    assert posts[-1] == ("https://hc-ping.example/secret-uuid", b"")
+    assert entry.refused_since(forwarder)() == at
+    assert entry.refused_since(None)() is None

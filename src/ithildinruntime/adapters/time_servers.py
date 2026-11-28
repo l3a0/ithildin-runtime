@@ -239,6 +239,9 @@ class TimeServers:
         # One immutable value per server, replaced whole, so a reading on
         # another thread never sees half of one. The lock spans no ask.
         self._states = {server.name: _State() for server in servers}
+        # Each server's asks and failed asks since the start, which #166's drills read.
+        self._asks = dict.fromkeys(names, 0)
+        self._failures = dict.fromkeys(names, 0)
         self._changed = threading.Condition()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
@@ -260,6 +263,9 @@ class TimeServers:
             said = _State(at + every, 0, last, None)
         with self._changed:
             self._states[server.name] = said
+            self._asks[server.name] += 1
+            # Only a failed ask leaves `failed` set on the state it writes.
+            self._failures[server.name] += said.failed is not None
             self._changed.notify_all()
 
     def start(self) -> None:
@@ -281,6 +287,11 @@ class TimeServers:
         until = time.monotonic() + _STOP_SECONDS
         for thread in self._threads:
             thread.join(max(0.0, until - time.monotonic()))
+
+    def counts(self) -> dict[str, tuple[int, int]]:
+        """Each server's asks and failed asks since the start, by its name."""
+        with self._changed:
+            return {name: (self._asks[name], self._failures[name]) for name in self._asks}
 
     def wait(self, timeout: float) -> bool:
         """Whether every server has an answer, waiting up to `timeout` seconds for it."""

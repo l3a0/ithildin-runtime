@@ -234,6 +234,8 @@ The hard caps blob can be written or deleted only by the owner's credential. An 
 | The role that raises a halt | `accounts/<account>/strategies/<strategy>/halts/` and `accounts/<account>/halts/` | Create, never delete |
 | The runtime's credential | `heartbeats/` and `restarts/` | Create |
 | Monitoring's role alone | `load/`, a rewrite-planning page's records, which outlive every run and release | Create and read |
+| Monitoring's role alone | `flags/<deployment>/`, the claim and sent record of each flag's page, which outlive every run, and `runs/<deployment>/<run>/monitoring/pages/`, those of each other page it claims in a run | Create, read and list |
+| Monitoring's and the supervisor's roles | `heartbeats/<deployment>/monitoring/` and `heartbeats/<deployment>/supervisor/`, each written by its own role, and the supervisor's read by monitoring | Read and list, beside the create every runtime role holds there |
 | Execution's role alone among the runtime's roles | `leases/accounts/` | Rewrite, only with `If-Match`, a take on the tag it read and a renewal or a release on the tag its own last write returned. Create with `If-None-Match`, only where an absent lease allows it, as this doc proposes for [#10](https://github.com/l3a0/ithildin-runtime/issues/10). No principal deletes a lease |
 | The owner's role alone, on every account | The owner's records, under a prefix [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names | Create. No role deletes one |
 | Execution's and monitoring's roles | The owner's records | Read |
@@ -1212,7 +1214,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
    On the promotion check and the live drill check the email still reaches the owner, while the subscription lives.
 
-   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it, including when monitoring is down or the topic refuses monitoring's own push.
+   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and once after each refusal the forwarder marks, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A monitoring that is down sends no ping, which pages the same way.
 5. Each SNS topic's policy admits only its own account's alarm of the two.
 
 #### Environment rule 10: what the drills check
