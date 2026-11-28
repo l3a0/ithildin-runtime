@@ -1427,10 +1427,11 @@ class OrderPath:
         if refused is None:
             return ""
         # The lease keeps this handler's tag where nothing else wrote it, and this process's next
-        # take takes it on that tag. Any other process halts on it as held until it expires, so the
-        # cause is paged here, or after an outage that paged, said in its halt. An exception that
-        # cut short the answer to this handler's own last rewrite leaves that write unknown here,
-        # so the page can then name it as another handler's.
+        # take takes it on that tag. Any other process halts on it as held at least until it
+        # expires and the margin passes, so the cause is paged here, or after an outage that paged,
+        # said in its halt. An exception that cut short the answer to this handler's own last
+        # rewrite leaves that write unknown here, so the page can then name it as another
+        # handler's.
         ends = held.lease.expires
         reason = refused.reason
         if ends is not None and not refused.gone:

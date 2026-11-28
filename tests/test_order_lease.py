@@ -517,8 +517,9 @@ def test_a_renewal_that_landed_unanswered_holds_the_lease_past_the_time_the_page
             raise StoreUnavailable(key, "SlowDown: the store's own text")
 
     world.store.before, world.store.after = before, after
+    account = world.account()
     with pytest.raises(Outage) as raised:
-        world.send()
+        world.send(account=account)
     assert world.submits == 0
     given = NOW + PERIOD + MARGIN
     assert f"Any other take meets it as held at least until {given.isoformat()}" in (
@@ -526,11 +527,15 @@ def test_a_renewal_that_landed_unanswered_holds_the_lease_past_the_time_the_page
     )
     lease = _lease(world)
     assert lease.expires == NOW + timedelta(seconds=10) + PERIOD
-    # Another process at the time the page gives still meets the lease as held.
+    # Another process at the time the page gives still meets the lease as held, and so does this
+    # one, since the renewal moved the lease off the tag it kept.
     world.store.before = world.store.after = lambda n, op, key: None
     world.clock.at = given + timedelta(seconds=1)
     with pytest.raises(LeaseHeld, match="held by"):
         world.send()
+    with pytest.raises(LeaseHeld, match="held by"):
+        world.send(account=account)
+    assert world.submits == 0
 
 
 def test_a_release_another_handler_refused_after_an_outage_still_pages() -> None:
