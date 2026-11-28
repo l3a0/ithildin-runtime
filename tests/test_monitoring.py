@@ -37,6 +37,7 @@ from ithildinruntime.core import (
     Storage,
     StoreUnavailable,
     TimeAnswer,
+    decode,
     encode,
     encode_output,
     flag_claim_key,
@@ -64,6 +65,7 @@ from ithildinruntime.monitoring import (
     MonitoringStage,
     Paged,
     Pages,
+    PingRecord,
     Watch,
     clock_alarms,
     halt_digest,
@@ -133,7 +135,7 @@ class Refusing(FolderStore):
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         if self.refused is not None and key.startswith(self.refused):
-            raise StoreUnavailable("no answer")
+            raise StoreUnavailable(key, "no answer")
         return super().create(key, data, sha256)
 
 
@@ -472,12 +474,42 @@ def test_a_record_that_names_a_time_to_come_hides_no_refusal(world: World) -> No
 def test_the_ping_and_its_withhold_are_recorded_for_the_next_decision(world: World) -> None:
     world.refused_at = FIRST - timedelta(days=1)
     world.decide(FIRST)
-    # No record of an earlier ping, so the old refusal withholds this one.
+    # No withhold is recorded after the refusal yet, so this decision withholds and records it.
     assert world.channel.pings == 0
-    assert world.dead_man.last(world.timer.now()) == FIRST
+    record = decode(world.store.get(heartbeat_key(DEPLOYMENT, "monitoring", FIRST)), PingRecord)
+    assert (record.at, record.withheld) == (FIRST, True)
     world.timer.move(WITHHOLD_FOR.total_seconds())
     world.decide(SECOND)
     assert world.channel.pings == 1
+
+
+def test_a_ping_that_raced_the_forwarders_marker_starts_no_hour(world: World) -> None:
+    # The forwarder marks a refusal with its journal line's time, seconds after which a ping
+    # can go. That ping is no withhold, so the next decision still withholds.
+    world.dead_man.finish([])
+    world.refused_at = world.timer.now() - timedelta(seconds=5)
+    world.timer.move(24 * 3600)
+    assert world.dead_man.finish([]).sent is False
+
+
+def test_a_refusal_older_than_the_records_are_kept_withholds_nothing(world: World) -> None:
+    from ithildinruntime.monitoring import SETTLED_AFTER
+
+    world.refused_at = world.timer.now() - SETTLED_AFTER - timedelta(seconds=1)
+    assert world.dead_man.finish([]).sent is True
+    world.refused_at = world.timer.now() - SETTLED_AFTER
+    assert world.dead_man.finish([]).sent is False
+
+
+def test_a_list_of_the_ping_records_the_store_will_not_give_withholds(world: World) -> None:
+    world.refused_at = world.timer.now() - timedelta(days=1)
+
+    def refuse(prefix: str, after: str | None) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    world.store.list = refuse  # type: ignore[method-assign]
+    pinged = world.dead_man.finish([])
+    assert pinged.sent is False and "could not be listed" in pinged.why
 
 
 def test_a_monitoring_that_cannot_read_a_result_halts_and_sends_no_ping(world: World) -> None:
@@ -837,16 +869,29 @@ def test_a_supervisor_beat_exactly_at_its_limit_is_fresh(world: World) -> None:
 @pytest.mark.parametrize(
     ("after", "pinged"), [(-1, True), (0, False)], ids=["just-before", "same-moment"]
 )
-def test_a_refusal_at_or_after_the_last_ping_withholds_and_one_before_it_does_not(
+def test_a_refusal_before_the_first_withhold_is_settled_by_it_and_one_at_it_is_not(
     world: World, after: int, pinged: bool
 ) -> None:
-    world.dead_man.finish([])
-    last = world.dead_man.last(world.timer.now())
-    assert last is not None and world.channel.pings == 1
-    # Past the hour's withhold, so only the comparison with the last ping decides.
+    world.refused_at = world.timer.now() - timedelta(days=1)
+    assert world.dead_man.finish([]).sent is False
+    withheld = world.timer.now()
+    # Past the hour, so only whether the withhold came after the refusal decides.
     world.timer.move(WITHHOLD_FOR.total_seconds() + 1)
-    world.refused_at = last + timedelta(microseconds=after)
+    world.refused_at = withheld + timedelta(microseconds=after)
     assert world.dead_man.finish([]).sent is pinged
+
+
+def test_a_withhold_record_dated_in_the_future_cannot_end_a_withhold_early(world: World) -> None:
+    from ithildinruntime.monitoring import FUTURE_ALLOWANCE
+
+    world.refused_at = world.timer.now() - timedelta(minutes=1)
+    later = world.timer.now() + FUTURE_ALLOWANCE + timedelta(seconds=1)
+    data = encode(PingRecord(format=1, writer="forged", at=later, withheld=True))
+    world.store.create(heartbeat_key(DEPLOYMENT, "monitoring", later), data, sha256_of(data))
+    assert world.dead_man.finish([]).sent is False
+    real = world.timer.now()
+    world.timer.at = real + WITHHOLD_FOR
+    assert world.dead_man.finish([]).sent is True
 
 
 def test_a_heartbeat_dated_exactly_at_the_allowance_still_counts(world: World) -> None:
@@ -917,3 +962,39 @@ def test_the_withhold_ends_exactly_an_hour_after_the_first_one_withheld(world: W
     assert world.dead_man.finish([]).sent is False
     world.timer.at = first + WITHHOLD_FOR
     assert world.dead_man.finish([]).sent is True
+
+
+def test_a_channel_with_no_push_is_refused_at_the_start(world: World) -> None:
+    class Plain:
+        def alarm(self, alarm: Alarm) -> None:
+            pass
+
+        def heartbeat(self) -> None:
+            pass
+
+    with pytest.raises(TypeError, match="need a channel with push"):
+        Pages(
+            storage=world.storage,
+            store=world.store,
+            alerts=Plain(),  # type: ignore[arg-type]
+            instance="monitoring@a",
+            now=world.timer.now,
+        )
+
+
+def test_a_page_owed_while_the_sweep_lists_is_still_owed_after_it(world: World) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    listed = world.store.list
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-race-none")
+
+    def list_then_refuse(prefix_: str, after: str | None) -> list[str]:
+        keys = listed(prefix_, after)
+        # A decision's page is refused on the stage's thread while the watch's sweep lists.
+        world.channel.refuse = True
+        world.pages.page(HALT_STORED("a halt"), claim)
+        world.channel.refuse = False
+        return keys
+
+    world.store.list = list_then_refuse  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    assert world.pages.owed == (claim,)

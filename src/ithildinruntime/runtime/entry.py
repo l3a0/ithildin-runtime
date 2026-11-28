@@ -850,7 +850,7 @@ def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwa
         settings.environment.name,
         settings.address,
         post,
-        FileDayCount(state.count_file),
+        state.count(),
         refused=state.mark_refused,
     )
     return Forwarder(

@@ -11,15 +11,19 @@ channel refused. The answer is this withhold, in two cases.
    because the channel refused it, monitoring sends no ping, so the dead-man
    check pages through healthchecks.io's own route.
 2. **A push the forwarder had refused.** The forwarder on the host writes the
-   latest refusal to a marker and never removes it. Monitoring withholds the
-   first ping after each refusal, and every ping for `WITHHOLD_FOR` after that
-   first withhold, which exceeds the check's 45-minute grace. So every ping due
-   within the grace of the first missed one is withheld, the check goes down
-   once and pages whatever the spacing of the decisions, and the first ping
-   after the hour brings it back up. Each ping and each withhold is recorded at
-   `heartbeat_key(deployment, "monitoring", at)`, whose keys the next decision
-   lists from the refusal on. A marker that cannot be read withholds the ping
-   too, since it could hide a refusal.
+   latest refusal to a marker and never removes it. Each ping and each withhold
+   is a `PingRecord` at `heartbeat_key(deployment, "monitoring", at)`, which
+   says whether it withheld. Monitoring withholds every ping until it has
+   recorded a withhold after the refusal, and then every ping for
+   `WITHHOLD_FOR` from that first withhold, which exceeds the check's 45-minute
+   grace. A ping sent after the refusal but before the forwarder wrote its
+   marker therefore starts nothing. So every ping due within the grace of the
+   first missed one is withheld, the check goes down once and pages whatever
+   the spacing of the decisions, and the first ping after the hour brings it
+   back up. A marker that cannot be read, and a list of the records that the
+   store does not give, withhold the ping too, since either could hide a
+   refusal. A refusal older than `SETTLED_AFTER`, six days, withholds nothing,
+   because the bucket keeps these records a week and its withhold has passed.
 
 The price is a dead-man page that means a dead run or a channel that refuses.
 The check's description says to read the host's journal for a refused push,
@@ -30,32 +34,45 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
     Alerts,
     BlobStore,
     CodecError,
-    Heartbeat,
     StoreError,
     decode,
     encode,
     heartbeat_key,
     heartbeats_prefix,
+    read_heartbeat_time,
     sha256_of,
 )
 
-__all__ = ["WITHHOLD_FOR", "WRITER", "DeadMan", "Pinged"]
+__all__ = ["SETTLED_AFTER", "WITHHOLD_FOR", "WRITER", "DeadMan", "PingRecord", "Pinged"]
 
 WRITER = "monitoring"
-# How long after a refused push every ping is withheld: past the dead-man check's
-# 45-minute grace, `HEARTBEAT_GRACE`, which tests/test_monitoring.py holds it above.
+# How long every ping is withheld from the first withhold after a refused push: past the
+# dead-man check's 45-minute grace, `HEARTBEAT_GRACE`, which tests/test_monitoring.py holds
+# it above.
 WITHHOLD_FOR = timedelta(hours=1)
 _FORMAT = 1
-# How far back monitoring looks for its own last ping. The bucket keeps heartbeats a week.
-_LOOK_BACK = timedelta(days=8)
-# How far past now a record's time may be and still count, for two clocks' difference.
-_FUTURE_ALLOWANCE = timedelta(seconds=30)
+# The bucket keeps heartbeats a week, so a refusal older than this has had its withhold and
+# its record may be gone. It withholds nothing, or each expiry would start a fresh hour.
+SETTLED_AFTER = timedelta(days=6)
+
+
+@dataclass(frozen=True)
+class PingRecord:
+    """One decision's last step: who recorded it, when, and whether it withheld the ping.
+
+    It is written before the ping, so a ping that went has its record first.
+    """
+
+    format: int
+    writer: str
+    at: datetime
+    withheld: bool
 
 
 @dataclass(frozen=True)
@@ -86,50 +103,37 @@ class DeadMan:
         self._now = now
         self._refused_at = refused_at
 
-    def last(self, now: datetime) -> datetime | None:
-        """When monitoring last pinged or withheld its ping, from its newest record."""
-        prefix = heartbeats_prefix(self._deployment, WRITER)
-        after = heartbeat_key(self._deployment, WRITER, now - _LOOK_BACK)
-        try:
-            keys = sorted(self._store.list(prefix, after))
-        except StoreError:
-            return None
-        for key in reversed(keys):
-            try:
-                at = decode(self._store.get(key), Heartbeat).at
-            except (StoreError, CodecError):
-                continue
-            # A record that names a time to come would hide every later refusal, so it is skipped.
-            if at - now <= _FUTURE_ALLOWANCE:
-                return at
-        return None
+    def first_withheld(self, refused: datetime) -> datetime | None:
+        """The first withhold monitoring recorded after `refused`, or `None` if none was.
 
-    def first_after(self, refused: datetime, now: datetime) -> datetime | None:
-        """The first ping or withhold monitoring recorded after `refused`, or `None` if none was.
-
-        The time is the one each record's key names, which only monitoring's role
-        writes, and a key that names a time to come is skipped.
+        It reads the records from the refusal on, in time order, and stops at the
+        first that withheld, so it reads past only the pings that raced the
+        forwarder's marker. A record it cannot read is skipped. A withhold dated in
+        the future can only lengthen the withhold, which is the safe side, and the
+        first decision after a refusal records a withhold of its own before it, so
+        no time is checked against now. A list the store does not give raises
+        `StoreError`.
         """
         prefix = heartbeats_prefix(self._deployment, WRITER)
-        try:
-            keys = sorted(
-                self._store.list(prefix, heartbeat_key(self._deployment, WRITER, refused))
-            )
-        except StoreError:
-            return None
+        keys = sorted(self._store.list(prefix, heartbeat_key(self._deployment, WRITER, refused)))
         for key in keys:
-            try:
-                at = datetime.strptime(
-                    key.removeprefix(prefix).removesuffix(".json"), "%Y%m%dT%H%M%S.%fZ"
-                ).replace(tzinfo=UTC)
-            except ValueError:
+            at = read_heartbeat_time(key)
+            if at is None or at <= refused:
                 continue
-            if at > refused and at - now <= _FUTURE_ALLOWANCE:
+            try:
+                record = decode(self._store.get(key), PingRecord)
+            except (StoreError, CodecError):
+                continue
+            if record.withheld:
                 return at
         return None
 
     def finish(self, owed: Sequence[str]) -> Pinged:
-        """Ping, unless a page is owed or a refused push is newer than the last ping."""
+        """Ping, unless a page is owed or a refused push still holds the ping back.
+
+        A refusal holds it back until a withhold is recorded after it, and for
+        `WITHHOLD_FOR` from that first withhold.
+        """
         now = self._now()
         why = ""
         if owed:
@@ -147,18 +151,27 @@ class DeadMan:
                     f"{type(error).__name__}"
                 )
                 refused = None
-            if refused is not None:
-                first = self.first_after(refused, now)
-                if first is None or now - first < WITHHOLD_FOR:
-                    why = f"the forwarder's push was refused at {refused:%Y-%m-%dT%H:%M:%S}Z"
-        record = encode(Heartbeat(format=_FORMAT, writer=self._instance, at=now))
+            if refused is not None and now - refused <= SETTLED_AFTER:
+                try:
+                    first = self.first_withheld(refused)
+                except StoreError as error:
+                    why = (
+                        "monitoring's records of its pings could not be listed, so a refused "
+                        f"push cannot be ruled out: {type(error).__name__}"
+                    )
+                else:
+                    if first is None or now - first < WITHHOLD_FOR:
+                        why = f"the forwarder's push was refused at {refused:%Y-%m-%dT%H:%M:%S}Z"
+        record = encode(
+            PingRecord(format=_FORMAT, writer=self._instance, at=now, withheld=bool(why))
+        )
         try:
             self._store.create(
                 heartbeat_key(self._deployment, WRITER, now), record, sha256_of(record)
             )
         except StoreError:
-            # With no record, the next decision compares a refusal with an older ping, and at
-            # worst withholds once more, which pages once more.
+            # With no record of a withhold, the next decision withholds again, which at worst
+            # takes the check down once more.
             pass
         if why:
             return Pinged(False, why)

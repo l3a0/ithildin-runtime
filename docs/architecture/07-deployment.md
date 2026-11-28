@@ -102,7 +102,7 @@ The figure draws slice 1, where the environment has one VM, separate from market
 
 1. Each runtime unit is named `ithildin-<component>[@<instance>].service`. A line from a unit named otherwise pages nothing.
 2. Each container's standard error reaches the journal under its own unit, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202) arranges.
-3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is written by its own user alone. Monitoring's user reads the forwarder's marker of a refused push and its count of pages a day there, through the forwarder's group and a read-only mount into monitoring's container, and the cursor stays the forwarder's alone.
+3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is written by its own user alone. Monitoring's user reads the forwarder's marker of a refused push and its count of pages a day there, through the forwarder's group, which holds monitoring's user and no other, and a read-only mount into monitoring's container. The directory is the forwarder's to write and its group's to enter, and the cursor stays the forwarder's alone.
 4. The host's watchdog reads the forwarder's heartbeat file as it reads each worker's.
 
 Once the environment scales out, each of three VMs across availability zones runs these pieces, and three of each container and supervisor are spread across the three VMs, as [An environment scales out to a cluster of three VMs](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says.
@@ -1214,7 +1214,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
    On the promotion check and the live drill check the email still reaches the owner, while the subscription lives.
 
-   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and from the first ping after each refusal the forwarder marks for an hour, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A monitoring that is down sends no ping, which pages the same way.
+   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and from each refusal the forwarder marks until it has recorded a withhold after it, then for an hour from that withhold, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A monitoring that is down sends no ping, which pages the same way.
 5. Each SNS topic's policy admits only its own account's alarm of the two.
 
 #### Environment rule 10: what the drills check

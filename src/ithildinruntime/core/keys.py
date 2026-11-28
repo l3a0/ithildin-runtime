@@ -54,6 +54,7 @@ __all__ = [
     "plan_key",
     "plan_lease_key",
     "promotion_record_key",
+    "read_heartbeat_time",
     "read_order_id",
     "read_result_key",
     "release_key",
@@ -430,6 +431,19 @@ def flag_sent_key(deployment: str, instrument: str, flag: str) -> str:
 
 def heartbeats_prefix(deployment: str, writer: str) -> str:
     return f"heartbeats/{_name(deployment, 'deployment')}/{_name(writer, 'writer')}/"
+
+
+def read_heartbeat_time(key: str) -> datetime | None:
+    """The UTC time a heartbeat key names, as `heartbeat_key` writes it, or `None` for any other."""
+    name = key.rsplit("/", 1)[-1]
+    if not name.endswith(".json"):
+        return None
+    try:
+        return datetime.strptime(name.removesuffix(".json"), "%Y%m%dT%H%M%S.%fZ").replace(
+            tzinfo=UTC
+        )
+    except ValueError:
+        return None
 
 
 def heartbeat_key(deployment: str, writer: str, at: datetime) -> str:

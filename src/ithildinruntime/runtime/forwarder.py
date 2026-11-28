@@ -42,7 +42,9 @@ forwarder that reads it ship together. #202 builds its unit.
    on a schedule is proposed on #268.
 
 The marker of a refused push holds the latest refusal and is never removed:
-monitoring compares its time with that of its own last ping. Every file the
+monitoring withholds its ping from that refusal until it has recorded a
+withhold after it, and for an hour from that withhold, as `monitoring/ping.py`
+says. Every file the
 forwarder writes replaces the old one whole, and is never written through a
 link planted in the state directory.
 
@@ -54,8 +56,9 @@ The forwarder needs four things of #202, which `07-deployment.md`'s
 2. Each container's standard error reaches the journal under its own unit.
 3. A journal it reads from a mounted directory is mounted read-only, and its
    state directory is written by its own user alone. Its marker and its count
-   are readable by its group, which holds monitoring's user, because monitoring
-   reads both through a read-only mount, and its cursor by its own user alone.
+   are readable by its group, which holds monitoring's user and no other,
+   because monitoring reads both through a read-only mount, and its cursor by
+   its own user alone.
 4. The host's watchdog reads its heartbeat file as it reads each worker's.
 
 A journal that ends, or an entry it cannot read, ends the process with an
@@ -191,7 +194,8 @@ class Journalctl:
 
 
 # The cursor is the forwarder's alone. The marker and the count are readable by its group
-# too, which holds monitoring's user, since monitoring reads both and neither holds an address.
+# too, which holds monitoring's user and no other, since monitoring reads both and neither
+# holds an address.
 _OWNER_ONLY = 0o600
 _GROUP_READS = 0o640
 
@@ -249,23 +253,40 @@ class ForwarderState:
             raise ValueError("the marker of a refused push holds a time with no offset")
         return at
 
+    def count(self) -> FileDayCount:
+        """The forwarder's count of pages a day, which monitoring reads through its group."""
+        return FileDayCount(self.count_file, _GROUP_READS)
+
     def pages_on(self, day: date) -> int:
-        """The pages the forwarder's count file says it sent on `day`, 0 where it holds none."""
+        """The pages the forwarder's count file says it sent on `day`, 0 where it holds none.
+
+        A count file that cannot be read raises, through the one reader `FileDayCount` uses.
+        """
         try:
-            held = json.loads(self.count_file.read_text())
+            held, pages = _read_count(self.count_file)
         except FileNotFoundError:
             return 0
-        return int(held["pages"]) if held.get("day") == day.isoformat() else 0
+        return pages if held == day else 0
+
+
+def _read_count(path: Path) -> tuple[date, int]:
+    """The day and the pages a count file holds, raising on one that is absent or unreadable."""
+    held = json.loads(path.read_text())
+    return date.fromisoformat(held["day"]), int(held["pages"])
 
 
 class FileDayCount(DayCount):
-    """A `DayCount` kept in a file, so a restart of the forwarder keeps the day's count."""
+    """A `DayCount` kept in a file, so a restart keeps the day's count.
 
-    def __init__(self, path: Path) -> None:
+    The forwarder's count is written with `mode` 0o640, for monitoring to read,
+    as `ForwarderState.count` builds it, and any other with the owner's alone.
+    """
+
+    def __init__(self, path: Path, mode: int = _OWNER_ONLY) -> None:
         self._path = path
+        self._mode = mode
         try:
-            held = json.loads(path.read_text())
-            super().__init__(date.fromisoformat(held["day"]), int(held["pages"]))
+            super().__init__(*_read_count(path))
         except (OSError, ValueError, KeyError, TypeError):
             # A count that is absent or cannot be read starts at zero, which undercounts rather
             # than stops the forwarder.
@@ -273,7 +294,7 @@ class FileDayCount(DayCount):
 
     def add(self, day: date) -> int:
         pages = super().add(day)
-        _write(self._path, json.dumps({"day": day.isoformat(), "pages": pages}), _GROUP_READS)
+        _write(self._path, json.dumps({"day": day.isoformat(), "pages": pages}), self._mode)
         return pages
 
 

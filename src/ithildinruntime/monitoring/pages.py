@@ -16,10 +16,10 @@ process. So each page here goes through three steps.
    for any reason but an existing key, still pushes, and its page says another
    instance may page it too and names the broker's console.
 3. **Record the push.** A sent record beside the claim says the push went. A
-   push the channel refused leaves no sent record, and the page is owed. A
-   channel that collapses repeats of a cause is asked through its `push`,
-   which posts whatever the cause's interval, because the claim has already
-   decided the page is due and a held page would read as sent.
+   push the channel refused leaves no sent record, and the page is owed. Every
+   channel `Pages` takes has `push`, which posts whatever a cause's interval,
+   because the claim has already decided the page is due and a channel that
+   collapses repeats would hold it, and a held page would read as sent.
 
 `resend` finds each claim with no sent record older than `CLAIM_LIMIT` and
 pushes it again, which is how a monitoring killed between its claim and its
@@ -36,7 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Protocol
+from typing import Protocol, runtime_checkable
 
 from ithildinruntime.core import (
     Alarm,
@@ -98,6 +98,7 @@ class Paged(StrEnum):
     REFUSED = "refused"
 
 
+@runtime_checkable
 class Pushes(Alerts, Protocol):
     """An `Alerts` that also posts a page now, never held as a repeat, raising if it went nowhere.
 
@@ -120,13 +121,17 @@ class Pages:
         now: Callable[[], datetime],
         limit: timedelta = CLAIM_LIMIT,
     ) -> None:
+        if not isinstance(alerts, Pushes):
+            # One with no push would refuse every page and hold every one owed.
+            raise TypeError(f"monitoring's pages need a channel with push, not {alerts!r}")
         self._storage = storage
         self._store = store
         self._alerts = alerts
         self._instance = instance
         self._now = now
         self._limit = limit
-        # Each claim whose push the channel refused and no later push has sent.
+        # Each claim whose push the channel refused, or that monitoring cannot read, and that
+        # no later push has sent.
         self._owed: set[str] = set()
         # Each claim this instance pushed or found another's, which it asks about no more.
         self._settled: set[str] = set()
@@ -136,7 +141,7 @@ class Pages:
 
     @property
     def owed(self) -> tuple[str, ...]:
-        """Each claim whose push was refused and is not yet sent, by its key."""
+        """Each claim whose push was refused, or that cannot be read, and is not yet sent."""
         with self._lock:
             return tuple(sorted(self._owed))
 
@@ -180,11 +185,15 @@ class Pages:
 
     def resend(self, prefix: str) -> list[tuple[str, Paged]]:
         """Push again each claim under `prefix` older than the limit with no sent record."""
+        with self._lock:
+            # Taken before the listing, so a page owed while the store lists is never
+            # compared with a listing older than it.
+            held = {k for k in self._owed | self._unreadable if k.startswith(prefix)}
         keys = set(self._store.list(prefix, None))
         with self._lock:
             # A claim a person deleted, as the runbook says to do with one that cannot be
             # read, is owed no more, so the ping comes back without a restart.
-            gone = {k for k in self._owed | self._unreadable if k.startswith(prefix)} - keys
+            gone = held - keys
             self._owed -= gone
             self._unreadable -= gone
         done = []

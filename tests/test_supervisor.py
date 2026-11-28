@@ -487,7 +487,7 @@ def test_a_heartbeat_that_raises_stops_no_halt_on_an_order_in_doubt(world: World
 
 
 def test_a_beat_that_raises_ends_no_tick_and_a_later_order_in_doubt_still_halts(
-    world: World,
+    world: World, capsys
 ) -> None:
     order = planned(1, 3)
     world.opened(order)
@@ -506,6 +506,7 @@ def test_a_beat_that_raises_ends_no_tick_and_a_later_order_in_doubt_still_halts(
     world.most_ticks = 3
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+    assert "the heartbeat was not written: TypeError" in capsys.readouterr().err
 
 
 def test_a_tick_that_halts_on_an_order_in_doubt_writes_no_beat_before_it(world: World) -> None:
@@ -519,6 +520,31 @@ def test_a_tick_that_halts_on_an_order_in_doubt_writes_no_beat_before_it(world: 
     assert world.supervisor().run(TODAY).code == EXIT_HALTED
     # The check of orders in doubt comes first on a tick, so a halting tick never beats.
     assert world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None) == []
+
+
+class _BeatRefused(FolderStore):
+    """A store that refuses heartbeat writes on the first two tries, then takes them."""
+
+    tries = 0
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if key.startswith("heartbeats/"):
+            self.tries += 1
+            if self.tries <= 2:
+                raise StoreUnavailable(key, "no answer")
+        return super().create(key, data, sha256)
+
+
+def test_a_beat_the_store_refuses_is_named_once_as_its_fault_starts(world: World, capsys) -> None:
+    world.opened()
+    world.ran()
+    world.store = _BeatRefused(world.root)
+    world.timer.at = CLOSE - timedelta(minutes=1)
+    world.on_tick = lambda w: w.results() if w.ticks == 0 else None
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    lines = [line for line in capsys.readouterr().err.splitlines() if "heartbeat" in line]
+    assert lines == ["ithildin-supervisor: the heartbeat was not written: StoreUnavailable"]
+    assert world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None)
 
 
 def test_a_journal_that_cannot_be_read_halts_the_run_on_the_first_tick(world: World) -> None:

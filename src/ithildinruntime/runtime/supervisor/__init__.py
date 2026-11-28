@@ -220,6 +220,8 @@ class Supervisor:
         self._sessions = sessions or load_sessions()
         self._span = span
         self._say = say
+        # The type of the error the last beat met, so each fault is named once as it starts.
+        self._beat_fault: str | None = None
 
     @property
     def _trading(self) -> bool:
@@ -497,23 +499,24 @@ class Supervisor:
         try and no retry, since a beat the store does not take is the next tick's
         to make. It runs after the tick's check of orders in doubt, and any error
         it meets is dropped, because a beat is only a signal and must never stop a
-        halt: monitoring pages when beats stop, whatever stopped them.
+        halt: monitoring pages when beats stop, whatever stopped them. One line of
+        standard error names the error's type each time a fault starts, so a
+        stale-heartbeat page on a running supervisor has its cause in the journal.
         """
         beat = encode(Heartbeat(format=1, writer=f"{_COMPONENT}@{self._boot}", at=now))
         try:
             self._store.create(
                 heartbeat_key(self._deployment, _COMPONENT, now), beat, sha256_of(beat)
             )
-        except StoreError:
-            # The next tick beats again, and monitoring pages a silence that lasts.
-            pass
         except Exception as error:
-            # Whatever else the beat meets, the tick goes on, and one line names it, so a
-            # stale-heartbeat page on a running supervisor has its cause in the journal.
-            print(
-                f"ithildin-supervisor: the heartbeat was not written: {type(error).__name__}",
-                file=sys.stderr,
-            )
+            fault = type(error).__name__
+            if fault != self._beat_fault:
+                print(
+                    f"ithildin-supervisor: the heartbeat was not written: {fault}", file=sys.stderr
+                )
+            self._beat_fault = fault
+        else:
+            self._beat_fault = None
 
     def _missing(
         self, run: str, stages: list[str], decisions: list[datetime], first_open: dict[str, int]

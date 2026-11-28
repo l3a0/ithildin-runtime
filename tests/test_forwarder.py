@@ -223,7 +223,7 @@ def _the_state_files(tmp_path) -> None:
     state = ForwarderState(tmp_path)
     state.save_cursor("c9")
     state.mark_refused(Refusal("x", START, "HTTP 429"))
-    FileDayCount(state.count_file).add(START.date())
+    state.count().add(START.date())
     assert (tmp_path / "cursor").stat().st_mode & 0o077 == 0
     # Monitoring's user reads the marker and the count through the forwarder's group.
     for name in ("refused.json", "pages.json"):

@@ -274,8 +274,10 @@ def read_monitoring_settings(
     if not state.is_dir():
         raise SettingError("the directory the key state names is not a directory")
     forwarder = Path(values["forwarder_state"])
-    if not forwarder.is_dir():
-        raise SettingError("the directory the key forwarder_state names is not a directory")
+    if not forwarder.is_dir() or not os.access(forwarder, os.R_OK | os.X_OK):
+        raise SettingError(
+            "the directory the key forwarder_state names is not a directory monitoring can read"
+        )
     return MonitoringSettings(
         worker=worker,
         push_address=_address(values, "push_topic"),
