@@ -1447,8 +1447,8 @@ class OrderPath:
                 f"and takes it over{after} with an alarm"
             )
             if paged:
-                # Only an outage that already paged can follow a write of this handler's own
-                # whose answer was lost, as a renewal's.
+                # Of the store's failures, only an outage that already paged can follow a write of
+                # this handler's own whose answer was lost, as a renewal's.
                 reason = (
                     f"{reason}. A write of this handler's own whose answer was lost would leave it "
                     "at a tag this process never learned, so its next order would meet it as held "

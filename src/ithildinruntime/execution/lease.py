@@ -18,8 +18,8 @@ who takes over a lease` give the rules. In short:
    no other handler has written since. It owes a takeover only where that lease
    carries `owed`. A process keeps that one tag in memory alone, so a restart
    forgets it, and any other process waits for the expiry and the margin.
-3. **A takeover** is a take of an expired lease another handler held, or of
-   any lease it takes whose `owed` is set. The take writes `owed`, and the
+3. **A takeover** is a take of an expired lease at any tag but the one this
+   process kept, or of any lease it takes whose `owed` is set. The take writes `owed`, and the
    order path then stores the broker's order list and journals a `takeover`
    entry before it acts, and clears `owed` with one more rewrite. A release
    leaves `owed` as it found it, so a takeover that failed is still owed to the
@@ -349,7 +349,9 @@ class AccountLease:
         process's next take that reads the lease still at it takes it on that
         tag, and any other process's take waits for the expiry and the margin
         and is a takeover. A 412 or a missing lease proves the tag no longer
-        stands, so keeping it could only replace a kept tag that still does.
+        stands, so keeping it could only replace a kept tag that still does,
+        and nor does an unanswered release replace a kept tag of a higher
+        count.
         """
         was = held.lease
         lease = free_lease(was.count + 1, was.owed, was.owed_from, was.owed_expired)
@@ -358,7 +360,10 @@ class AccountLease:
         except LeaseLost as lost:
             if lost.unanswered:
                 with self._lock:
-                    self._left = held
+                    # `count` rises on every write of the lease, so a kept tag of a higher count
+                    # is a later write, and a late release of an older one cannot replace it.
+                    if self._left is None or self._left.lease.count < held.lease.count:
+                        self._left = held
             return lost
         return None
 

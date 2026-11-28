@@ -411,7 +411,7 @@ def test_2_a_store_down_from_a_call_on(at: int, lost: bool) -> None:
     owed = account.unstored()
     assert bool(owed) == (at >= CREATES[2])
     world.store.before = world.store.after = lambda n, op, key: None
-    # This `account` keeps the tag of a release the store refused, so its next send takes the
+    # This `account` keeps the tag of a release the store did not answer, so its next send takes the
     # lease on that tag. The clock moves past the lease's expiry all the same, so a release whose
     # renewal landed unanswered is taken over too, and no case here waits on the lease.
     world.clock.at += LEASE_GONE

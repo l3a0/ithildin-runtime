@@ -1605,8 +1605,8 @@ class Lease(_Record):
     only on a plan's lease, where it holds the run's status. `count` rises by one
     on every rewrite, so no two writes hold the same bytes and S3's tag, which can
     be a hash of them, never repeats. `owed` is set only on an account's lease,
-    from a take of an expired lease another handler held, or a person's clear,
-    until the takeover is journaled, so a release in between leaves the takeover
+    from a take of an expired lease at a tag the taker's process did not keep, or
+    a person's clear, until the takeover is journaled, so a release in between leaves the takeover
     owed. `owed_from` and
     `owed_expired` name the holder the takeover is owed from and when its lease
     ran out, kept across that release and through a later taker that holds

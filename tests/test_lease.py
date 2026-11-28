@@ -636,3 +636,30 @@ def test_a_late_release_the_store_refused_leaves_a_kept_tag_that_still_stands(
     taken = lease.take(Holder("d" * 32 + "-1"), _tries(clock), True, _absent)
     # Z's takeover was never settled, so the take on its tag still owes it.
     assert taken.tag == z.held.tag and taken.held.lease.count == z.held.lease.count + 1
+
+
+def test_a_late_release_the_store_did_not_answer_leaves_a_kept_tag_of_a_higher_count(
+    store: object,
+) -> None:
+    # As above, but the store answers neither X's late release nor its read back, so nothing
+    # proves X's tag dead. X's count is lower than Z's, since every write raises the count, so
+    # X's tag is the older write and does not replace Z's.
+    clock = Clock()
+    lease = _lease(store, clock)
+    x = lease.take(A, _tries(clock), False, _absent).held
+    clock.at += PERIOD + MARGIN + timedelta(seconds=1)
+    z = lease.take(B, _tries(clock), True, _absent)
+    _down_while(store, lambda: lease.release(z.held, _tries(clock)))
+    real_head = store.head  # type: ignore[attr-defined]
+
+    def no_head(key: str) -> object:
+        raise StoreUnavailable(KEY, "SlowDown: the store's own text")
+
+    store.head = no_head  # type: ignore[attr-defined]
+    try:
+        late = _down_while(store, lambda: lease.release(x, _tries(clock)))
+    finally:
+        store.head = real_head  # type: ignore[attr-defined]
+    assert late is not None and late.unanswered
+    taken = lease.take(Holder("d" * 32 + "-1"), _tries(clock), True, _absent)
+    assert taken.tag == z.held.tag and taken.held.lease.count == z.held.lease.count + 1
