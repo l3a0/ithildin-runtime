@@ -13,8 +13,8 @@ who takes over a lease` give the rules. In short:
    412 means another handler won, a 409 means nothing landed, so the take writes
    again, and a 404 means the lease is absent. Every write's bytes are its own,
    so a write whose reply is lost is settled by reading the lease back.
-   A take that finds the lease at exactly the tag of this process's last
-   release the store did not answer takes it on that tag, whatever its expiry, since
+   A take that finds the lease at exactly the tag this process kept, the
+   newest whose release the store did not answer, takes it on that tag, whatever its expiry, since
    no other handler has written since. It owes a takeover only where that lease
    carries `owed`. A process keeps that one tag in memory alone, so a restart
    forgets it, and any other process waits for the expiry and the margin.
@@ -251,8 +251,8 @@ class AccountLease:
         another handler holds raises `LeaseHeld`. A store that never answers
         raises its last refusal, for the caller to halt on.
 
-        A lease at exactly the tag of this process's last release the store did
-        not answer is this process's own, so it is taken on that tag whatever its
+        A lease at exactly the tag this process kept, as `release` says, is
+        this process's own, so it is taken on that tag whatever its
         expiry, and owes a takeover only where it carries `owed`. A take that
         read the lease forgets that tag, and one the store did not answer keeps it.
         """

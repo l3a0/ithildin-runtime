@@ -1439,7 +1439,9 @@ class OrderPath:
         if refused.unanswered:
             # The release may have landed with its answer lost, so nothing here promises an alarm
             # that a free lease would never send.
-            until = f" until {(ends + MARGIN).isoformat()}" if ends is not None else ""
+            # A write of this handler's own whose answer was lost, as a renewal's, may have moved
+            # the expiry on, so the time is a lower bound.
+            until = f" at least until {(ends + MARGIN).isoformat()}" if ends is not None else ""
             reason = (
                 f"{reason}. Whether it landed is unknown. Any take that finds the lease free takes "
                 "it at once, and so does this process's next take where the lease still stands at "

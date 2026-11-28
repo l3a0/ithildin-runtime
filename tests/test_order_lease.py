@@ -320,7 +320,7 @@ def test_a_release_the_store_does_not_answer_leaves_the_lease_held_to_another_pr
     assert lease.handler is not None and lease.expires == NOW + PERIOD
     (said,) = [a for a in world.alarms.sent if "release was not stored" in a]
     assert f"It expires no earlier than {(NOW + PERIOD).isoformat()}" in said
-    assert "Any other take meets it as held until" in said
+    assert "Any other take meets it as held at least until" in said
     # A new `Account` is another process, or this one after a restart, which kept no tag. It
     # meets the lease as held until the expiry and the margin, and the page above says why.
     with pytest.raises(Halt, match="held by"):
@@ -493,9 +493,44 @@ def test_an_outage_at_the_renewal_pages_once_and_its_halt_names_the_lease_left_h
     assert reason.endswith(
         "Whether it landed is unknown. Any take that finds the lease free takes it at once, and "
         "so does this process's next take where the lease still stands at the tag this process "
-        f"kept. Any other take meets it as held until {(NOW + PERIOD + MARGIN).isoformat()}, then "
-        "takes it over with an alarm"
+        "kept. Any other take meets it as held at least until "
+        f"{(NOW + PERIOD + MARGIN).isoformat()}, then takes it over with an alarm"
     )
+
+
+def test_a_renewal_that_landed_unanswered_holds_the_lease_past_the_time_the_page_gives() -> None:
+    # The clock moves 10 seconds after the take, so the renewal moves the expiry 10 seconds on.
+    # It lands with its answer lost and the store then stops answering, so the release's page can
+    # name only the take's expiry, and gives it as a time no take can pass before.
+    world = World()
+    down: list[int] = []
+
+    def before(number: int, op: str, key: str) -> None:
+        if down and key == KEY:
+            raise StoreUnavailable(key, "SlowDown: the store's own text")
+
+    def after(number: int, op: str, key: str) -> None:
+        if (op, key) == ("create", KEY):
+            world.clock.at += timedelta(seconds=10)
+        elif (op, key) == ("replace", KEY) and not down:
+            down.append(number)
+            raise StoreUnavailable(key, "SlowDown: the store's own text")
+
+    world.store.before, world.store.after = before, after
+    with pytest.raises(Outage) as raised:
+        world.send()
+    assert world.submits == 0
+    given = NOW + PERIOD + MARGIN
+    assert f"Any other take meets it as held at least until {given.isoformat()}" in (
+        raised.value.reason
+    )
+    lease = _lease(world)
+    assert lease.expires == NOW + timedelta(seconds=10) + PERIOD
+    # Another process at the time the page gives still meets the lease as held.
+    world.store.before = world.store.after = lambda n, op, key: None
+    world.clock.at = given + timedelta(seconds=1)
+    with pytest.raises(LeaseHeld, match="held by"):
+        world.send()
 
 
 def test_a_release_another_handler_refused_after_an_outage_still_pages() -> None:

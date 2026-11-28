@@ -1057,8 +1057,9 @@ automatic, so any process, on any VM, takes
 over a lease that has gone unrenewed past its expiry and a margin for
 clock skew, by the same conditional write naming the expired lease's
 tag, which a revived holder's renewal can then never overwrite. The one
-exception is a lease at a tag the taker's own process kept, which that process
-takes as its own, as [who may send](#rule-9-who-may-send-the-accounts-lease) says. A
+exception is a lease still at the tag of the taker's process's newest release
+the store did not answer, which that process takes without waiting for the
+expiry, and which owes a takeover only where it carries `owed`, as [who may send](#rule-9-who-may-send-the-accounts-lease) says. A
 handler frozen on the lease holder's own VM is taken over this way too,
 without waiting for the host to show its container gone. The takeover is
 journaled and alarms. A frozen holder that wakes finds its renewal

@@ -376,8 +376,8 @@ def test_2_a_store_down_from_a_call_on(at: int, lost: bool) -> None:
     world.store.before, world.store.after = before, after
     if at == CALLS:
         # Only the lease's release meets the store down. The order went out and its answer is
-        # journaled, so nothing halts, and the page says this process's next order takes the
-        # lease on the tag the release was sent on.
+        # journaled, so nothing halts, and the page says this process's next take takes the lease
+        # where it still stands at the tag this process kept.
         assert world.send(account=account) is OrderState.ACKNOWLEDGED
         (said,) = world.alarms.sent
         assert "release was not stored: StoreUnavailable AccessDenied" in said
