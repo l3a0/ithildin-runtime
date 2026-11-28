@@ -486,6 +486,41 @@ def test_a_heartbeat_that_raises_stops_no_halt_on_an_order_in_doubt(world: World
     assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is not None
 
 
+def test_a_beat_that_raises_ends_no_tick_and_a_later_order_in_doubt_still_halts(
+    world: World,
+) -> None:
+    order = planned(1, 3)
+    world.opened(order)
+    world.ran()
+    world.store = _BeatFails(world.root)
+    world.timer.at = OPEN
+
+    def tick(w: World) -> None:
+        # The first tick finds no order in doubt and beats, which raises. The order goes in
+        # doubt before the second tick, which must still run and halt.
+        if w.ticks == 0:
+            for record in route("Sending", order):
+                add(w.journal, record)
+
+    world.on_tick = tick
+    world.most_ticks = 3
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+
+
+def test_a_tick_that_halts_on_an_order_in_doubt_writes_no_beat_before_it(world: World) -> None:
+    order = planned(1, 3)
+    world.opened(order)
+    world.ran()
+    for record in route("Sending", order):
+        add(world.journal, record)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    assert world.supervisor().run(TODAY).code == EXIT_HALTED
+    # The check of orders in doubt comes first on a tick, so a halting tick never beats.
+    assert world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None) == []
+
+
 def test_a_journal_that_cannot_be_read_halts_the_run_on_the_first_tick(world: World) -> None:
     world.opened()
     world.ran()

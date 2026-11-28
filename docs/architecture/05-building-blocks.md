@@ -1248,7 +1248,7 @@ classDiagram
         +read_blob(key) bytes
         +find_blob(key) bytes or None
         +read_result(key, decision_at) DecisionResult
-        +read_output(result_key, DecisionResult, BlobRef, decision_at, entry) OutputFile
+        +read_output(result_key, DecisionResult, BlobRef, decision_at, entry, of_a_halt) OutputFile
         +announce(key) bool
         +retry_held() list
         +unstored() list

@@ -28,9 +28,9 @@ One start runs in this order.
    done, and a different one ends the start.
 6. It writes the local release file, naming the plan's release, the run and
    this boot.
-7. On each tick, outside a backtest, it stores its heartbeat, which monitoring
-   reads, and checks the deadline of each order in doubt, as `deadline` says,
-   and halts the run past it.
+7. On each tick, outside a backtest, it checks the deadline of each order in
+   doubt, as `deadline` says, and halts the run past it, and then stores its
+   heartbeat, which monitoring reads.
 8. It stores the run's stop once every stage has a result for every decision
    and, outside a backtest, the close has passed by `STOP_AFTER_CLOSE`. #151
    adds a third condition, that the run has read the day's fills. Outside a
@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -503,9 +504,16 @@ class Supervisor:
             self._store.create(
                 heartbeat_key(self._deployment, _COMPONENT, now), beat, sha256_of(beat)
             )
-        except Exception:
-            # Whatever the beat meets, the tick goes on, and monitoring pages the silence.
+        except StoreError:
+            # The next tick beats again, and monitoring pages a silence that lasts.
             pass
+        except Exception as error:
+            # Whatever else the beat meets, the tick goes on, and one line names it, so a
+            # stale-heartbeat page on a running supervisor has its cause in the journal.
+            print(
+                f"ithildin-supervisor: the heartbeat was not written: {type(error).__name__}",
+                file=sys.stderr,
+            )
 
     def _missing(
         self, run: str, stages: list[str], decisions: list[datetime], first_open: dict[str, int]

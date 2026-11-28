@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -209,12 +210,24 @@ def test_a_count_that_cannot_be_read_starts_at_zero(tmp_path, held) -> None:
     assert FileDayCount(path).add(START.date()) == 1
 
 
-def test_the_state_files_are_the_owners_alone(tmp_path) -> None:
+def test_the_cursor_is_the_owners_alone_and_monitoring_reads_the_rest(tmp_path) -> None:
+    # A unit's umask of 077 would strip the group's read from a mode passed to open alone.
+    old = os.umask(0o077)
+    try:
+        _the_state_files(tmp_path)
+    finally:
+        os.umask(old)
+
+
+def _the_state_files(tmp_path) -> None:
     state = ForwarderState(tmp_path)
     state.save_cursor("c9")
     state.mark_refused(Refusal("x", START, "HTTP 429"))
-    for name in ("cursor", "refused.json"):
-        assert (tmp_path / name).stat().st_mode & 0o077 == 0
+    FileDayCount(state.count_file).add(START.date())
+    assert (tmp_path / "cursor").stat().st_mode & 0o077 == 0
+    # Monitoring's user reads the marker and the count through the forwarder's group.
+    for name in ("refused.json", "pages.json"):
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o640
     assert ForwarderState(tmp_path).cursor() == "c9"
     (tmp_path / "none").mkdir()
     assert ForwarderState(tmp_path / "none").cursor() is None
@@ -505,3 +518,18 @@ def test_the_forwarder_beats_again_once_a_line_is_done(settings_file) -> None:
     made.run()
     late = [b for b in beats if b - started > 0.3]
     assert len(late) >= 3, "a forwarder waiting on a quiet journal after a line still beats"
+
+
+@pytest.mark.parametrize(
+    "held",
+    ['{"at": "2026-11-27T14:00:00"}', '{"cause": "c"}', "{not json"],
+    ids=["no offset", "no time", "not JSON"],
+)
+def test_a_marker_monitoring_cannot_trust_raises_rather_than_reading_as_none(
+    tmp_path, held
+) -> None:
+    state = ForwarderState(tmp_path)
+    assert state.refused_at() is None
+    state.refused_file.write_text(held)
+    with pytest.raises((ValueError, KeyError)):
+        state.refused_at()

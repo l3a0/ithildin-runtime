@@ -206,6 +206,14 @@ def test_the_time_servers_start_before_the_loop_and_stop_after_it(fails: bool) -
         assert entry._with_servers(Servers(calls), serve) == 0  # type: ignore[arg-type]
     # The first decision waits a short while for both servers' first answers, and no longer.
     assert calls == ["start", f"wait {entry.SERVERS_WAIT}", "loop", "stop"]
+    # Execution's start passes no wait, and then none happens.
+    calls.clear()
+    if fails:
+        with pytest.raises(RuntimeError):
+            entry._with_servers(Servers(calls), serve, wait=False)  # type: ignore[arg-type]
+    else:
+        assert entry._with_servers(Servers(calls), serve, wait=False) == 0  # type: ignore[arg-type]
+    assert calls == ["start", "loop", "stop"]
 
 
 CHILD = textwrap.dedent(

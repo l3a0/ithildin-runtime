@@ -36,6 +36,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Protocol
 
 from ithildinruntime.core import (
     Alarm,
@@ -52,7 +53,7 @@ from ithildinruntime.core import (
 
 from .alarms import CLAIM_UNREAD
 
-__all__ = ["CLAIM_LIMIT", "PAGE_FORMAT", "PageClaim", "PageSent", "Paged", "Pages"]
+__all__ = ["CLAIM_LIMIT", "PAGE_FORMAT", "PageClaim", "PageSent", "Paged", "Pages", "Pushes"]
 
 PAGE_FORMAT = 1
 # How old a claim with no sent record is before an instance pushes it again.
@@ -97,6 +98,15 @@ class Paged(StrEnum):
     REFUSED = "refused"
 
 
+class Pushes(Alerts, Protocol):
+    """An `Alerts` that also posts a page now, never held as a repeat, raising if it went nowhere.
+
+    `Pages` needs it because its claim has already decided a page is due.
+    """
+
+    def push(self, alarm: Alarm) -> None: ...
+
+
 class Pages:
     """Claims each page before it pushes it, and pushes again a claim left unsent."""
 
@@ -105,7 +115,7 @@ class Pages:
         *,
         storage: Storage,
         store: BlobStore,
-        alerts: Alerts,
+        alerts: Pushes,
         instance: str,
         now: Callable[[], datetime],
         limit: timedelta = CLAIM_LIMIT,
@@ -171,6 +181,12 @@ class Pages:
     def resend(self, prefix: str) -> list[tuple[str, Paged]]:
         """Push again each claim under `prefix` older than the limit with no sent record."""
         keys = set(self._store.list(prefix, None))
+        with self._lock:
+            # A claim a person deleted, as the runbook says to do with one that cannot be
+            # read, is owed no more, so the ping comes back without a restart.
+            gone = {k for k in self._owed | self._unreadable if k.startswith(prefix)} - keys
+            self._owed -= gone
+            self._unreadable -= gone
         done = []
         for key in sorted(keys):
             if not key.endswith(f"/{_CLAIM}"):
@@ -203,27 +219,31 @@ class Pages:
         """Page once that a claim cannot be read, and hold it owed, so the ping is withheld.
 
         Its page may never have gone, and nothing here can push it again. A person
-        reads the claim, pages by hand what it held, and deletes it.
+        reads the claim, pages by hand what it held, and deletes it, and the next
+        sweep that no longer lists it owes it no more.
         """
         with self._lock:
             self._owed.add(key)
             if key in self._unreadable:
                 return Paged.QUIET
-            self._unreadable.add(key)
         alarm = CLAIM_UNREAD(
             f"monitoring cannot read its claim {key}, so the page it held may never have gone "
             "and the dead-man ping is withheld until a person reads it, pages what it held "
-            "and deletes it"
+            "and deletes it. A claim written by another release's format reads this way too"
         )
-        return self._push(alarm, None)
+        paged = self._push(alarm, None)
+        if paged is Paged.SENT:
+            # Only a page that went is not tried again, so a refused one goes at the next sweep.
+            with self._lock:
+                self._unreadable.add(key)
+        return paged
 
     def _push(self, alarm: Alarm, claim: str | None) -> Paged:
         # A channel that collapses repeats, as `adapters.ntfy.NtfyAlerts` does, would hold a page
         # the claim has let through, and the sent record would name a post that never happened.
-        # So a channel with `push` posts it whatever its interval.
-        push = getattr(self._alerts, "push", None) or self._alerts.alarm
+        # So every channel `Pages` takes has `push`, which posts whatever its interval.
         try:
-            push(alarm)
+            self._alerts.push(alarm)
         except Exception:
             if claim is not None:
                 with self._lock:

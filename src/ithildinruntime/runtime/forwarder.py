@@ -53,7 +53,9 @@ The forwarder needs four things of #202, which `07-deployment.md`'s
    which `RUNTIME_UNIT` reads.
 2. Each container's standard error reaches the journal under its own unit.
 3. A journal it reads from a mounted directory is mounted read-only, and its
-   state directory is its own user's alone.
+   state directory is written by its own user alone. Its marker and its count
+   are readable by its group, which holds monitoring's user, because monitoring
+   reads both through a read-only mount, and its cursor by its own user alone.
 4. The host's watchdog reads its heartbeat file as it reads each worker's.
 
 A journal that ends, or an entry it cannot read, ends the process with an
@@ -188,15 +190,23 @@ class Journalctl:
         raise JournalEnded(f"journalctl ended with exit code {code}")
 
 
-def _write(path: Path, text: str) -> None:
+# The cursor is the forwarder's alone. The marker and the count are readable by its group
+# too, which holds monitoring's user, since monitoring reads both and neither holds an address.
+_OWNER_ONLY = 0o600
+_GROUP_READS = 0o640
+
+
+def _write(path: Path, text: str, mode: int = _OWNER_ONLY) -> None:
     """Replace `path` with `text` whole, so a crash leaves the old file or the new one.
 
-    The part file is made afresh, owner-only, and never through a link planted in its place.
+    The part file is made afresh with `mode`, and never through a link planted in its place.
     """
     part = path.with_name(f".{path.name}.part")
     part.unlink(missing_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    with open(part, "w", opener=lambda p, _: os.open(p, flags, 0o600)) as file:
+    with open(part, "w", opener=lambda p, _: os.open(p, flags, mode)) as file:
+        # The process's umask can take bits off `mode`, so the mode is set again whole.
+        os.fchmod(file.fileno(), mode)
         file.write(text)
     os.replace(part, path)
 
@@ -222,7 +232,7 @@ class ForwarderState:
 
     def mark_refused(self, refusal: Refusal) -> None:
         body = {"cause": refusal.cause, "at": refusal.at.isoformat(), "answer": refusal.answer}
-        _write(self.refused_file, json.dumps(body, sort_keys=True))
+        _write(self.refused_file, json.dumps(body, sort_keys=True), _GROUP_READS)
 
     def refused_at(self) -> datetime | None:
         """When the latest refused push was, or `None` where no marker has been written.
@@ -263,7 +273,7 @@ class FileDayCount(DayCount):
 
     def add(self, day: date) -> int:
         pages = super().add(day)
-        _write(self._path, json.dumps({"day": day.isoformat(), "pages": pages}))
+        _write(self._path, json.dumps({"day": day.isoformat(), "pages": pages}), _GROUP_READS)
         return pages
 
 

@@ -11,15 +11,15 @@ channel refused. The answer is this withhold, in two cases.
    because the channel refused it, monitoring sends no ping, so the dead-man
    check pages through healthchecks.io's own route.
 2. **A push the forwarder had refused.** The forwarder on the host writes the
-   latest refusal to a marker and never removes it. Monitoring withholds its
-   next ping after each refusal newer than its own last ping or withheld ping,
-   and every ping for `WITHHOLD_FOR` after the refusal, which exceeds the
-   check's 45-minute grace. So the check goes down once and pages whether the
-   decisions are a minute or a day apart, and the first ping after that brings
-   it back up. Each ping and each withhold is recorded at
-   `heartbeat_key(deployment, "monitoring", at)`, which the next decision reads
-   back. A marker that cannot be read withholds the ping too, since it could
-   hide a refusal.
+   latest refusal to a marker and never removes it. Monitoring withholds the
+   first ping after each refusal, and every ping for `WITHHOLD_FOR` after that
+   first withhold, which exceeds the check's 45-minute grace. So every ping due
+   within the grace of the first missed one is withheld, the check goes down
+   once and pages whatever the spacing of the decisions, and the first ping
+   after the hour brings it back up. Each ping and each withhold is recorded at
+   `heartbeat_key(deployment, "monitoring", at)`, whose keys the next decision
+   lists from the refusal on. A marker that cannot be read withholds the ping
+   too, since it could hide a refusal.
 
 The price is a dead-man page that means a dead run or a channel that refuses.
 The check's description says to read the host's journal for a refused push,
@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 
 from ithildinruntime.core import (
     Alerts,
@@ -104,12 +104,39 @@ class DeadMan:
                 return at
         return None
 
+    def first_after(self, refused: datetime, now: datetime) -> datetime | None:
+        """The first ping or withhold monitoring recorded after `refused`, or `None` if none was.
+
+        The time is the one each record's key names, which only monitoring's role
+        writes, and a key that names a time to come is skipped.
+        """
+        prefix = heartbeats_prefix(self._deployment, WRITER)
+        try:
+            keys = sorted(
+                self._store.list(prefix, heartbeat_key(self._deployment, WRITER, refused))
+            )
+        except StoreError:
+            return None
+        for key in keys:
+            try:
+                at = datetime.strptime(
+                    key.removeprefix(prefix).removesuffix(".json"), "%Y%m%dT%H%M%S.%fZ"
+                ).replace(tzinfo=UTC)
+            except ValueError:
+                continue
+            if at > refused and at - now <= _FUTURE_ALLOWANCE:
+                return at
+        return None
+
     def finish(self, owed: Sequence[str]) -> Pinged:
         """Ping, unless a page is owed or a refused push is newer than the last ping."""
         now = self._now()
         why = ""
         if owed:
-            why = f"{len(owed)} page(s) the channel refused are still owed"
+            why = (
+                f"{len(owed)} page(s) are still owed, refused by the channel or held by a claim "
+                "monitoring cannot read"
+            )
         else:
             try:
                 refused = self._refused_at()
@@ -121,8 +148,8 @@ class DeadMan:
                 )
                 refused = None
             if refused is not None:
-                last = self.last(now)
-                if last is None or refused > last or now - refused < WITHHOLD_FOR:
+                first = self.first_after(refused, now)
+                if first is None or now - first < WITHHOLD_FOR:
                     why = f"the forwarder's push was refused at {refused:%Y-%m-%dT%H:%M:%S}Z"
         record = encode(Heartbeat(format=_FORMAT, writer=self._instance, at=now))
         try:

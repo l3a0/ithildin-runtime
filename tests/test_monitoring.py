@@ -112,6 +112,9 @@ class Channel:
         self.refuse = False
 
     def alarm(self, alarm: Alarm) -> None:
+        raise AssertionError("monitoring's pages post through push, which never holds a repeat")
+
+    def push(self, alarm: Alarm) -> None:
         if self.refuse:
             raise RuntimeError("the push server refused it")
         self.alarms.append(alarm)
@@ -136,6 +139,7 @@ class Refusing(FolderStore):
 
 class World:
     def __init__(self, root: Path) -> None:
+        self.root = root
         self.timer = Timer()
         self.store = Refusing(root)
         self.logged = Channel()
@@ -783,7 +787,7 @@ def test_a_refused_push_with_no_claim_behind_it_withholds_the_ping(world: World)
     world.channel.refuse = True
     world.decide(FIRST, data_halt(world, FIRST))
     assert world.pages.owed == () and world.channel.pings == 0
-    assert "page(s) the channel refused" in world.lines[-1]
+    assert "page(s) are still owed" in world.lines[-1]
 
 
 def test_a_cause_naming_its_own_stage_or_a_stage_not_read_is_no_halt_passed_on(
@@ -830,8 +834,10 @@ def test_a_supervisor_beat_exactly_at_its_limit_is_fresh(world: World) -> None:
     assert made.tick() == [Paged.SENT]
 
 
-@pytest.mark.parametrize(("after", "pinged"), [(0, True), (1, False)], ids=["equal", "later"])
-def test_a_refusal_newer_than_the_last_ping_withholds_and_one_at_it_does_not(
+@pytest.mark.parametrize(
+    ("after", "pinged"), [(-1, True), (0, False)], ids=["just-before", "same-moment"]
+)
+def test_a_refusal_at_or_after_the_last_ping_withholds_and_one_before_it_does_not(
     world: World, after: int, pinged: bool
 ) -> None:
     world.dead_man.finish([])
@@ -851,3 +857,63 @@ def test_a_heartbeat_dated_exactly_at_the_allowance_still_counts(world: World) -
     world.timer.move(61)
     beat(world, world.timer.now() + FUTURE_ALLOWANCE)
     assert made.tick() == []
+
+
+def test_a_deleted_claim_is_owed_no_more_and_the_ping_comes_back(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.pages.resend(prefix)
+    assert world.pages.owed == (key,)
+    # As the runbook's row says: a person reads it, pages what it held, and deletes it.
+    (world.root / key).unlink()
+    world.pages.resend(prefix)
+    assert world.pages.owed == ()
+    world.decide(FIRST)
+    assert world.channel.pings == 1
+
+
+def test_a_refused_page_about_an_unreadable_claim_goes_at_the_next_sweep(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.REFUSED]
+    world.channel.refuse = False
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.SENT]
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.QUIET]
+
+
+def test_a_flag_on_a_halted_decisions_snapshot_still_pages(world: World) -> None:
+    flags = {"GLD": (flag("close-to-close move past the written multiple"),)}
+    world.decide(FIRST, data_halt(world, FIRST), flags=flags)
+    rows = sorted(a.row for a in world.channel.alarms)
+    assert rows == sorted([HALT_STORED.row, MOVE_FLAG.row])
+
+
+def test_decisions_forty_minutes_apart_still_take_the_check_down_after_a_refusal(
+    world: World,
+) -> None:
+    from ithildinruntime.runtime.supervisor.deadline import HEARTBEAT_GRACE
+
+    sent = [world.dead_man.finish([]).sent]
+    world.refused_at = world.timer.now() + timedelta(minutes=1)
+    for _ in range(4):
+        world.timer.move(40 * 60)
+        sent.append(world.dead_man.finish([]).sent)
+    # Minutes 0, 40, 80, 120 and 160. The withhold runs an hour from the first one withheld,
+    # so no ping lands within the check's grace of the slot missed at minute 40.
+    assert sent == [True, False, False, True, True]
+    assert timedelta(minutes=80) - timedelta(minutes=40) < HEARTBEAT_GRACE
+
+
+def test_the_withhold_ends_exactly_an_hour_after_the_first_one_withheld(world: World) -> None:
+    world.dead_man.finish([])
+    world.refused_at = world.timer.now() + timedelta(seconds=1)
+    world.timer.move(60)
+    assert world.dead_man.finish([]).sent is False
+    first = world.timer.now()
+    world.timer.at = first + WITHHOLD_FOR - timedelta(microseconds=1)
+    assert world.dead_man.finish([]).sent is False
+    world.timer.at = first + WITHHOLD_FOR
+    assert world.dead_man.finish([]).sent is True

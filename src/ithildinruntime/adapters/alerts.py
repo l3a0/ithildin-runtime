@@ -48,6 +48,10 @@ class LogAlerts:
         stream.write(f"{_checked(alarm).line(self._component)}\n")
         stream.flush()
 
+    def push(self, alarm: Alarm) -> None:
+        """The same as `alarm`, since a journal line is never held as a repeat."""
+        self.alarm(alarm)
+
     def heartbeat(self) -> None:
         pass
 
@@ -60,6 +64,10 @@ class RecordedAlerts:
 
     def alarm(self, alarm: Alarm) -> None:
         self.alarms.append(_checked(alarm))
+
+    def push(self, alarm: Alarm) -> None:
+        """The same as `alarm`, since this channel holds no repeat."""
+        self.alarm(alarm)
 
     def heartbeat(self) -> None:
         pass

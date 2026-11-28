@@ -102,7 +102,7 @@ The figure draws slice 1, where the environment has one VM, separate from market
 
 1. Each runtime unit is named `ithildin-<component>[@<instance>].service`. A line from a unit named otherwise pages nothing.
 2. Each container's standard error reaches the journal under its own unit, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202) arranges.
-3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is its own user's alone.
+3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is written by its own user alone. Monitoring's user reads the forwarder's marker of a refused push and its count of pages a day there, through the forwarder's group and a read-only mount into monitoring's container, and the cursor stays the forwarder's alone.
 4. The host's watchdog reads the forwarder's heartbeat file as it reads each worker's.
 
 Once the environment scales out, each of three VMs across availability zones runs these pieces, and three of each container and supervisor are spread across the three VMs, as [An environment scales out to a cluster of three VMs](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says.
@@ -235,7 +235,7 @@ The hard caps blob can be written or deleted only by the owner's credential. An 
 | The runtime's credential | `heartbeats/` and `restarts/` | Create |
 | Monitoring's role alone | `load/`, a rewrite-planning page's records, which outlive every run and release | Create and read |
 | Monitoring's role alone | `flags/<deployment>/`, the claim and sent record of each flag's page, which outlive every run, and `runs/<deployment>/<run>/monitoring/pages/`, those of each other page it claims in a run | Create, read and list |
-| Monitoring's role alone | `heartbeats/<deployment>/monitoring/` and `heartbeats/<deployment>/supervisor/` | Read and list. Each prefix is created by its own writer's role alone, monitoring's and the supervisor's, which narrows the create on `heartbeats/` above for these two |
+| Monitoring's role alone | `heartbeats/<deployment>/monitoring/` and `heartbeats/<deployment>/supervisor/` | Read and list. Each prefix is created by its own writer's role alone, monitoring's and the supervisor's, which narrows the create on `heartbeats/` above for these two. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds each role's exact grant |
 | Execution's role alone among the runtime's roles | `leases/accounts/` | Rewrite, only with `If-Match`, a take on the tag it read and a renewal or a release on the tag its own last write returned. Create with `If-None-Match`, only where an absent lease allows it, as this doc proposes for [#10](https://github.com/l3a0/ithildin-runtime/issues/10). No principal deletes a lease |
 | The owner's role alone, on every account | The owner's records, under a prefix [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names | Create. No role deletes one |
 | Execution's and monitoring's roles | The owner's records | Read |
@@ -1214,7 +1214,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
    On the promotion check and the live drill check the email still reaches the owner, while the subscription lives.
 
-   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and for an hour after each refusal the forwarder marks, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A monitoring that is down sends no ping, which pages the same way.
+   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and from the first ping after each refusal the forwarder marks for an hour, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A monitoring that is down sends no ping, which pages the same way.
 5. Each SNS topic's policy admits only its own account's alarm of the two.
 
 #### Environment rule 10: what the drills check

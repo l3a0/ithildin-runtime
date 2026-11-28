@@ -15,7 +15,6 @@ from datetime import datetime
 
 from ithildinruntime.core import (
     MONITORING_STAGE,
-    Alerts,
     BlobStore,
     Clock,
     Mode,
@@ -24,7 +23,7 @@ from ithildinruntime.core import (
     Storage,
     Timer,
 )
-from ithildinruntime.monitoring import DeadMan, MonitoringStage, Pages, Watch
+from ithildinruntime.monitoring import DeadMan, MonitoringStage, Pages, Pushes, Watch
 
 from .loop import Stage, Table
 
@@ -50,7 +49,7 @@ class MonitoringWorker:
         mode: Mode,
         storage: Storage,
         store: BlobStore,
-        alerts: Alerts,
+        alerts: Pushes,
         timer: Timer,
         clock: Clock | None,
         plan: Plan,
