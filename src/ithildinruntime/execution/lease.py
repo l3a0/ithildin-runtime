@@ -18,8 +18,9 @@ who takes over a lease` give the rules. In short:
    no other handler has written since. It owes a takeover only where that lease
    carries `owed`. A process keeps that one tag in memory alone, so a restart
    forgets it, and any other process waits for the expiry and the margin.
-3. **A takeover** is a take of an expired lease, or of a free one with `owed`
-   set. The take writes `owed`, and the order path then stores the broker's
+3. **A takeover** is a take of an expired lease, of a free one with `owed`
+   set, or of one at this process's kept tag with `owed` set. The take
+   writes `owed`, and the order path then stores the broker's
    order list and journals a `takeover` entry before it acts, and clears `owed`
    with one more rewrite. A release leaves `owed` as it found it, so a takeover
    that failed is still owed to the next take.
@@ -255,8 +256,10 @@ class AccountLease:
         read the lease forgets that tag, and one the store did not answer keeps it.
         """
         for _ in range(_READS):
-            found = self.read(tries)
+            # The slot is read before the lease, so a release that fails after this read cannot
+            # be forgotten by it: the lease, read later, shows the kept tag or a newer one.
             left = self._kept()
+            found = self.read(tries)
             now = self._clock.now()
             if found is None:
                 self._forget(left)
@@ -361,7 +364,13 @@ class AccountLease:
             return self._left
 
     def _forget(self, left: Held | None) -> None:
-        """Forget the kept tag, only where it is still the one a take read."""
+        """Forget the kept tag, only where it is still the one a take read.
+
+        A kept tag that no longer stands never stands again, since every write
+        raises `count`, so a forget after a miss frees memory and changes no
+        take. The check keeps a tag that another path's failed release kept
+        since this take read the slot.
+        """
         if left is None:
             return
         with self._lock:

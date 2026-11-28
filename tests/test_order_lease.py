@@ -320,7 +320,7 @@ def test_a_release_the_store_does_not_answer_leaves_the_lease_held_to_another_pr
     assert lease.handler is not None and lease.expires == NOW + PERIOD
     (said,) = [a for a in world.alarms.sent if "release was not stored" in a]
     assert f"It expires no earlier than {(NOW + PERIOD).isoformat()}" in said
-    assert "This process's next order takes the lease either way" in said
+    assert "or this one after a restart, meets it as held and takes it over" in said
     # A new `Account` is another process, or this one after a restart, which kept no tag. It
     # meets the lease as held until the expiry and the margin, and the page above says why.
     with pytest.raises(Halt, match="held by"):
@@ -366,6 +366,8 @@ def test_a_release_the_store_does_not_answer_leaves_the_lease_to_this_processs_n
     assert left == free_lease(3, False) if landed else left.handler is not None and left.count == 2
     (said,) = world.alarms.sent
     assert "release was not stored" in said and "Whether it landed is unknown" in said
+    # A release the store did not answer pages as an outage, with the owner's step.
+    assert [a.cause.split(":")[0] for a in world.alarms.alarms] == ["storage.outage"]
     assert world.send(2, account) is OrderState.ACKNOWLEDGED
     assert world.submits == 2
     # No takeover: the second order's take found the lease as this process last wrote it.
@@ -489,10 +491,12 @@ def test_an_outage_at_the_renewal_pages_once_and_its_halt_names_the_lease_left_h
     assert f"It expires no earlier than {(NOW + PERIOD).isoformat()}" in reason
     assert "The account's lease's release was not stored" in reason
     assert reason.endswith(
-        "Whether it landed is unknown. This process's next order takes the lease either way, on "
-        "the tag this release was sent on or as free, and another process's take after "
-        f"{(NOW + PERIOD + MARGIN).isoformat()} takes it over and alarms where the release did "
-        "not land"
+        "Whether it landed is unknown. Where it landed, the lease is free. Where it did not, this "
+        "process's next order takes it on the tag this release was sent on, and another process, "
+        "or this one after a restart, meets it as held and takes it over after "
+        f"{(NOW + PERIOD + MARGIN).isoformat()} with an alarm. A write of this handler's own whose "
+        "answer was lost would leave it at a tag this process never learned, so its next order "
+        "would meet it as held too"
     )
 
 

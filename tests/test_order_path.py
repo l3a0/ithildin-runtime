@@ -376,7 +376,8 @@ def test_2_a_store_down_from_a_call_on(at: int, lost: bool) -> None:
     world.store.before, world.store.after = before, after
     if at == CALLS:
         # Only the lease's release meets the store down. The order went out and its answer is
-        # journaled, so nothing halts, and the lease is left to expire with a page that says so.
+        # journaled, so nothing halts, and the page says this process's next order takes the
+        # lease on the tag the release was sent on.
         assert world.send(account=account) is OrderState.ACKNOWLEDGED
         (said,) = world.alarms.sent
         assert "release was not stored: StoreUnavailable AccessDenied" in said
@@ -410,7 +411,9 @@ def test_2_a_store_down_from_a_call_on(at: int, lost: bool) -> None:
     owed = account.unstored()
     assert bool(owed) == (at >= CREATES[2])
     world.store.before = world.store.after = lambda n, op, key: None
-    # A lease whose release the store refused expires before the next send.
+    # This `account` keeps the tag of a release the store refused, so its next send takes the
+    # lease on that tag. The clock moves past the lease's expiry all the same, so a release whose
+    # renewal landed unanswered is taken over too, and no case here waits on the lease.
     world.clock.at += LEASE_GONE
     if at < CREATES[0] or (at == CREATES[0] and not lost):
         assert world.send(account=account) is OrderState.ACKNOWLEDGED

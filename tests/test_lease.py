@@ -7,6 +7,7 @@ path's tests use, so the two agree on what a rewrite answers.
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from ithildinruntime.execution.lease import (
     MARGIN,
     PERIOD,
     AccountLease,
+    Held,
     Holder,
     LeaseHeld,
     LeaseLost,
@@ -484,6 +486,8 @@ def test_another_processs_write_after_a_release_that_did_not_land_leaves_the_lea
     # This process's next take reads another tag, so B holds the lease and the take halts.
     with pytest.raises(LeaseHeld, match=f"held by {B.handler}"):
         lease.take(Holder("c" * 32 + "-1"), _tries(clock), True, _absent)
+    # The take read another tag, so it forgot the one it kept. No read can show that, since that
+    # tag never stands again, so the slot itself is read.
     assert _stored(store) == over.held.lease and lease._left is None
 
 
@@ -510,6 +514,20 @@ def test_a_restart_forgets_the_tag_its_release_left(store: object) -> None:
         _lease(store, clock).take(B, _tries(clock), True, _absent)
 
 
+def _on_its_own_thread(call):  # type: ignore[no-untyped-def]
+    """Run `call` on another thread, as a second handler of the process would, or fail in 5s.
+
+    A lock held across a store's call would block it, and the test then fails rather than hangs.
+    """
+    done: list[object] = []
+    thread = threading.Thread(target=lambda: done.append(call()), daemon=True)
+    thread.start()
+    thread.join(timeout=5)
+    assert not thread.is_alive(), "a second handler of the process was blocked"
+    (result,) = done
+    return result
+
+
 def test_two_takes_of_one_process_at_its_kept_tag_are_settled_by_the_if_match(
     store: object,
 ) -> None:
@@ -521,11 +539,10 @@ def test_two_takes_of_one_process_at_its_kept_tag_are_settled_by_the_if_match(
     C = Holder("c" * 32 + "-1")
 
     def racing(*args: object) -> str:
-        # B has read the kept tag and is about to rewrite it. C takes the lease first, on another
-        # thread of the same process, which would block here if a lock were held across the call.
+        # B has read the kept tag and is about to rewrite it. C takes the lease first.
         if not raced:
             raced.append(None)
-            raced[0] = lease.take(C, _tries(clock), True, _absent)
+            raced[0] = _on_its_own_thread(lambda: lease.take(C, _tries(clock), True, _absent))
         return real(*args)
 
     store.replace_if_match = racing  # type: ignore[attr-defined]
@@ -534,3 +551,67 @@ def test_two_takes_of_one_process_at_its_kept_tag_are_settled_by_the_if_match(
     store.replace_if_match = real  # type: ignore[attr-defined]
     (won,) = raced
     assert won.held.lease.handler == C.handler and _stored(store) == won.held.lease
+
+
+def test_a_take_that_loses_the_race_keeps_the_tag_of_a_release_that_failed_meanwhile(
+    store: object,
+) -> None:
+    # B reads the kept tag, and C takes the lease on it first, sends, and its release is not
+    # answered. B's rewrite then loses, and must not forget C's tag, or this process's next order
+    # would meet its own lease as held.
+    clock = Clock()
+    lease = _lease(store, clock)
+    held = lease.take(A, _tries(clock), False, _absent).held
+    _down_while(store, lambda: lease.release(held, _tries(clock)))
+    real, raced = store.replace_if_match, []  # type: ignore[attr-defined]
+    C = Holder("c" * 32 + "-1")
+
+    def c_sends_and_fails_to_release() -> Held:
+        store.replace_if_match = real  # type: ignore[attr-defined]
+        c = lease.take(C, _tries(clock), True, _absent).held
+        _down_while(store, lambda: lease.release(c, _tries(clock)))
+        store.replace_if_match = racing  # type: ignore[attr-defined]
+        return c
+
+    def racing(*args: object) -> str:
+        if not raced:
+            raced.append(_on_its_own_thread(c_sends_and_fails_to_release))
+        return real(*args)
+
+    store.replace_if_match = racing  # type: ignore[attr-defined]
+    with pytest.raises(LeaseHeld, match="between this handler's read and its rewrite"):
+        lease.take(B, _tries(clock), True, _absent)
+    store.replace_if_match = real  # type: ignore[attr-defined]
+    (c,) = raced
+    taken = lease.take(Holder("d" * 32 + "-1"), _tries(clock), True, _absent)
+    assert taken.took is None and taken.held.lease.count == c.lease.count + 1
+
+
+def test_a_release_that_fails_while_a_take_reads_the_lease_is_kept(store: object) -> None:
+    # B reads the lease while it is free. Before B reaches its rewrite, A takes the lease, sends,
+    # and its release is not answered. B then loses its rewrite, and A's tag must still be kept,
+    # so the slot is read before the lease.
+    clock = Clock()
+    lease = _lease(store, clock)
+    lease.release(lease.take(A, _tries(clock), False, _absent).held, _tries(clock))
+    real_get, raced = store.get, []  # type: ignore[attr-defined]
+
+    def a_sends_and_fails_to_release() -> Held:
+        store.get = real_get  # type: ignore[attr-defined]
+        a = lease.take(A, _tries(clock), True, _absent).held
+        _down_while(store, lambda: lease.release(a, _tries(clock)))
+        return a
+
+    def reading(key: str) -> bytes:
+        data = real_get(key)
+        if key == KEY and not raced:
+            raced.append(_on_its_own_thread(a_sends_and_fails_to_release))
+        return data
+
+    store.get = reading  # type: ignore[attr-defined]
+    with pytest.raises(LeaseHeld, match="between this handler's read and its rewrite"):
+        lease.take(B, _tries(clock), True, _absent)
+    store.get = real_get  # type: ignore[attr-defined]
+    (a,) = raced
+    taken = lease.take(Holder("d" * 32 + "-1"), _tries(clock), True, _absent)
+    assert taken.took is None and taken.held.lease.count == a.lease.count + 1

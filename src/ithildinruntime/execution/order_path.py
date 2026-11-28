@@ -1441,9 +1441,12 @@ class OrderPath:
             # that a free lease would never send.
             after = f" after {(ends + MARGIN).isoformat()}" if ends is not None else ""
             reason = (
-                f"{reason}. Whether it landed is unknown. This process's next order takes the "
-                "lease either way, on the tag this release was sent on or as free, and another "
-                f"process's take{after} takes it over and alarms where the release did not land"
+                f"{reason}. Whether it landed is unknown. Where it landed, the lease is free. "
+                "Where it did not, this process's next order takes it on the tag this release "
+                "was sent on, and another process, or this one after a restart, meets it as held "
+                f"and takes it over{after} with an alarm. A write of this handler's own whose "
+                "answer was lost would leave it at a tag this process never learned, so its next "
+                "order would meet it as held too"
             )
         if refused.unanswered and paged:
             return f"{reason[:1].upper()}{reason[1:]}"
