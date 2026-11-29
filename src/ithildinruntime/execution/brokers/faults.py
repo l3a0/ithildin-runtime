@@ -149,16 +149,17 @@ class Faults:
     """Every failure one simulated broker is to make, and none by default.
 
     - `orders` maps a client order id to what happens to that order.
-    - `cancels` maps a client order id to what happens to a cancel of it, apart
-      from `orders`, so an order can both strand and lose its cancel's answer.
     - `reads` maps a read's name and its count among that read's calls to its failure.
     - `events` maps a count of every call to what someone does to the account just before it.
+    - `cancels` maps a client order id to what happens to a cancel of it, apart
+      from `orders`, so an order can both strand and lose its cancel's answer.
     """
 
     orders: Mapping[str, OrderFault | Late | FillPart] = field(default_factory=dict)
-    cancels: Mapping[str, CancelFault] = field(default_factory=dict)
     reads: Mapping[tuple[str, int], ReadFault] = field(default_factory=dict)
     events: Mapping[int, AccountEvent] = field(default_factory=dict)
+    # Last, so a caller that names the others by place is unchanged.
+    cancels: Mapping[str, CancelFault] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, order in self.orders.items():

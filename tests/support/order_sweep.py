@@ -78,6 +78,8 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("tests/support/relay_broker.py", "call"): frozenset({"submit", "cancel"}),
     ("tests/test_broker_cases.py", "call"): frozenset({"cancel", "find_order"}),
     ("tests/test_simulated_log.py", "call"): frozenset({"cancel", "find_order"}),
+    # The fake broker's fifth refusal, met by a cancel called by hand with no entry stored.
+    ("tests/test_cancel.py", "call"): frozenset({"broker.cancel"}),
     # A watcher of the simulated broker's submit and cancel, which calls each through once a call.
     ("tests/support/watched_broker.py", "call"): frozenset({"submit", "cancel"}),
     # A list read that breaks the journal first, handed to recover in place of the broker's.
