@@ -120,10 +120,11 @@ class PingRecord:
 
 @dataclass(frozen=True)
 class Pinged:
-    """Whether the ping went, and why not where it did not."""
+    """Whether the ping went, why not where it did not, and whether it was sent and failed."""
 
     sent: bool
     why: str
+    failed: bool = False
 
 
 class DeadMan:
@@ -242,5 +243,5 @@ class DeadMan:
         try:
             self._alerts.heartbeat()
         except Exception as error:
-            return Pinged(False, f"the ping failed: {type(error).__name__}")
+            return Pinged(False, f"the ping failed: {type(error).__name__}", failed=True)
         return Pinged(True, "")

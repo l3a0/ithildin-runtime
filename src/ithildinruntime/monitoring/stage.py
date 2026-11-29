@@ -22,8 +22,8 @@ handler takes five steps, in order.
 4. **Store its status**: whether this decision succeeded, and the last one that did.
 5. **Ping the dead-man check**, last, unless a page is owed or a refused push
    holds it back, as
-   `monitoring/ping.py` says, and record a withheld ping as one `MONITORING`
-   line of the host's journal with its reason. A watch gone silent pages here
+   `monitoring/ping.py` says, and record a withheld or failed ping as one
+   `MONITORING` line of the host's journal with its reason. A watch gone silent pages here
    first, once per silence, since the watch cannot page its own.
 
 The decision's report, which 08-crosscutting-concepts.md's `#### Decision
@@ -333,7 +333,8 @@ class MonitoringStage:
             alarm = WATCH_SILENT(
                 f"monitoring's watch of the clock and the supervisor has not run for "
                 f"{silent:.0f} seconds at the decision of {at:%Y-%m-%dT%H:%M}Z, so neither is "
-                "watched. Restart monitoring's unit",
+                "watched. Restart monitoring's unit, unless a withheld ping's line says a refused "
+                "push's time could not be kept across a restart, which a restart drops",
             )
             # One silence pages once, whichever decisions meet it.
             claim = page_claim_key(
@@ -346,7 +347,8 @@ class MonitoringStage:
             refused, why = self._pages.refused_unclaimed_with_why
             pinged = self._dead_man.finish(self._pages.owed, refused, why)
             if not pinged.sent:
-                said = {"decision": at.isoformat(), "ping": "withheld", "why": pinged.why}
+                ping = "failed" if pinged.failed else "withheld"
+                said = {"decision": at.isoformat(), "ping": ping, "why": pinged.why}
                 self._record("MONITORING " + json.dumps(said, sort_keys=True))
 
 

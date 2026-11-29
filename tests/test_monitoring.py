@@ -1046,7 +1046,15 @@ def test_a_ping_the_heartbeat_service_refuses_is_named_and_withholds_nothing(
 
     world.channel.heartbeat = refused  # type: ignore[method-assign]
     pinged = world.dead_man.finish([])
-    assert (pinged.sent, pinged.why) == (False, "the ping failed: RuntimeError")
+    assert (pinged.sent, pinged.why, pinged.failed) == (
+        False,
+        "the ping failed: RuntimeError",
+        True,
+    )
+    # The stage's line says the ping failed rather than that it was withheld.
+    world.decide(FIRST)
+    said = json.loads(world.lines[-1].removeprefix("MONITORING "))
+    assert (said["ping"], said["why"]) == ("failed", "the ping failed: RuntimeError")
     del world.channel.heartbeat
     assert world.dead_man.finish([]).sent is True and world.channel.pings == 1
 
