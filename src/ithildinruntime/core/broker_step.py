@@ -15,9 +15,14 @@ open or fully filled with no cancel pending means the pair is whole, and
 cancelling one leg of it by hand would leave the other alone. Any other mix
 means the pair is broken, so each leg still open is cancelled. A leg pending
 cancel is about to leave the pair, so it does not count toward a whole one.
-A cancel the platform sent that never reached the broker shows no cancel
-pending, and the rule reads that leg by what the site shows, since the platform
-judged the pair broken from the journal and the broker may hold it whole.
+
+A cancel the platform sent and has no answer for changes the rule, because the
+site cannot tell a cancel that was lost from one the broker still holds and may
+act on later. Reading such a pair as whole leaves the partner open alone when
+the cancel lands, and cancelling the order leaves a filled partner alone. So
+where the site shows any leg fully filled, the rest are left to fill, since no
+cancel can make the pair whole and one may make it worse. Otherwise each leg
+still open is cancelled, and the pair ends with nothing open.
 """
 
 from __future__ import annotations
@@ -27,14 +32,28 @@ from .records import OrderIntent
 __all__ = ["leg_name", "pair_step"]
 
 
-def pair_step(names: list[str]) -> str:
-    """The rule for the legs `names`, as a page gives it, with no cutoff."""
-    return (
+def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) -> str:
+    """The rule for the legs `names`, as a page gives it, with no cutoff.
+
+    `unanswered` names each of them whose cancel the platform sent and has no
+    answer for, and its rule replaces the test for a whole pair.
+    """
+    opened = (
         f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
         "and does not show it fully filled, cancelled, rejected or expired, so a leg partly filled "
-        "is open and one it does not list is neither open nor filled. Where every one is open or "
-        "fully filled and none has a cancel pending, the pair is whole and needs no step there. "
-        "Otherwise cancel each one still open at once, since the platform does not resend"
+        "is open and one it does not list is neither open nor filled. "
+    )
+    if unanswered:
+        return (
+            f"{opened}The platform's cancel of {' and '.join(unanswered)} has no answer, so the "
+            "broker may still act on it. Where the site shows any of them fully filled, leave the "
+            "rest to fill and take no step there. Otherwise cancel each one still open at once, "
+            "since the platform does not resend"
+        )
+    return (
+        f"{opened}Where every one is open or fully filled and none has a cancel pending, the pair "
+        "is whole and needs no step there. Otherwise cancel each one still open at once, since "
+        "the platform does not resend"
     )
 
 

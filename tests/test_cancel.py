@@ -72,19 +72,29 @@ CUTOFF = "The platform's cancel cutoff is 2026-11-03 20:50 UTC"
 CANCEL = "cancel each one still open at once"
 
 
-def step_of(*names: str) -> str:
+def step_of(*names: str, unanswered: tuple[str, ...] = ()) -> str:
     """The step at the broker a leg page gives for the legs `names`, with the cutoff.
 
     It copies the code's own words, so it catches a change to them and not a
-    wrong rule. The rule is argued in `_by_hand`'s docstring.
+    wrong rule. The rule is argued in `core/broker_step.py`'s module docstring.
+    `unanswered` names each leg whose cancel has no answer.
     """
-    return (
+    opened = (
         f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
         "and does not show it fully filled, cancelled, rejected or expired, so a leg partly filled "
-        "is open and one it does not list is neither open nor filled. Where every one is open or "
-        "fully filled and none has a cancel pending, the pair is whole and needs no step there. "
-        "Otherwise cancel each one still open at once, since the platform does not resend. "
-        f"{CUTOFF}"
+        "is open and one it does not list is neither open nor filled. "
+    )
+    if unanswered:
+        return (
+            f"{opened}The platform's cancel of {' and '.join(unanswered)} has no answer, so the "
+            "broker may still act on it. Where the site shows any of them fully filled, leave the "
+            "rest to fill and take no step there. Otherwise cancel each one still open at once, "
+            f"since the platform does not resend. {CUTOFF}"
+        )
+    return (
+        f"{opened}Where every one is open or fully filled and none has a cancel pending, the pair "
+        "is whole and needs no step there. Otherwise cancel each one still open at once, since "
+        f"the platform does not resend. {CUTOFF}"
     )
 
 
@@ -438,7 +448,8 @@ def test_the_page_keeps_the_step_whatever_the_legs_and_the_rest_say() -> None:
     # The step the code itself wrote leads, so a plan of many legs after it cannot push it out.
     page = made.alarms.sent[-1].removeprefix(f"account {ACCOUNT}: ")
     step = page[: page.index(CUTOFF) + len(CUTOFF)]
-    assert step == step_of(*legs_of("sim-o-1"))
+    # The cancel was lost before it reached the broker, so it has no answer.
+    assert step == step_of(*legs_of("sim-o-1"), unanswered=("sim-o-1",))
     rest = page[len(step) :]
     assert rest.startswith(". The plan's orders stand so:")
     alarm = LEGS_STAND(f"{step}. The plan's orders stand so: {'x' * PAGE_BYTES}{rest}", scope=FIRST)

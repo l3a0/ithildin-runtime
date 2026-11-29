@@ -936,15 +936,22 @@ def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: s
         )
         for order, one in zip(legs, found, strict=True)
     ]
-    return _by_hand(names, at)
+    # A leg whose cancel the platform sent and has no answer for, which the broker may still act on.
+    unanswered = [
+        str(one.broker_order_id)
+        for one in found
+        if one is not None and one.state is OrderState.CANCEL_SENT and one.broker_order_id
+    ]
+    return _by_hand(names, at, unanswered)
 
 
-def _by_hand(names: list[str], at: datetime) -> str:
+def _by_hand(names: list[str], at: datetime, unanswered: list[str] | None = None) -> str:
     """The step for the failing strategy's legs, named as `names`, with the cancel cutoff.
 
-    `core.broker_step` holds the rule and says why it reads so.
+    `unanswered` names each whose cancel has no answer. `core.broker_step` holds
+    the rule and says why it reads so.
     """
-    return f"{pair_step(names)}{_cutoff(at)}"
+    return f"{pair_step(names, unanswered or [])}{_cutoff(at)}"
 
 
 def _what(order: OrderIntent, name: str) -> str:

@@ -487,7 +487,7 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     # Its own alarm, whose page leads with the person's step at the broker.
     (alarm,) = world.alarms()
     # The leg page's own rule, over this order, so the two pages never disagree on a pair.
-    step = pair_step(["b1 to buy 5 GLD"])
+    step = pair_step(["b1 to buy 5 GLD"], ["b1"])
     assert alarm.index(step) < alarm.index("the supervisor")
     assert "clearing the hold alone does not end this halt" in alarm
     # The orders of a pair share the start of their client order id, written out by hand.
@@ -2029,5 +2029,9 @@ def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> N
     alarms = [one for one in world.alarms() if "the cancel of" in one]
     (alarm,) = alarms
     names = ["b1 to buy 5 GLD", "b2 to buy 3 GLD", f"{unsent.client_order_id} to sell 4 GLD"]
-    assert pair_step(names) in alarm
+    assert pair_step(names, ["b1"]) in alarm
+    # The cancel has no answer, so no leg reads as whole: any fill leaves the rest to fill.
+    assert "The platform's cancel of b1 has no answer, so the broker may still act on it" in alarm
+    assert "Where the site shows any of them fully filled, leave the rest to fill" in alarm
+    assert "the pair is whole" not in alarm
     assert other.client_order_id not in alarm.split("The platform's cancel cutoff")[0]

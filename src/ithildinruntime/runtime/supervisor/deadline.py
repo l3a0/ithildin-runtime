@@ -130,16 +130,17 @@ def past_deadline(
                 # Dated, since a cancel left by an earlier session has a cutoff already past. The
                 # cutoff is the platform's own, set early, so the step reads true at any time.
                 # The step states the leg page's rule over this order and its partners, so the
-                # two pages never tell a person two things about one pair. The platform judged
-                # the pair broken from the journal, and the broker may still hold it whole. The
-                # rule reads a cancel pending as a pair breaking, which holds while the send
+                # two pages never tell a person two things about one pair, with this order's
+                # cancel as one that has no answer. The rule leaves the rest to fill where any
+                # leg filled, and otherwise cancels each open leg, which holds while the send
                 # stage is the cancel's one caller. The plan's own cancels of #272 and the kill
                 # switch's repeats of #150 cancel legs of a whole pair on purpose, so whichever
                 # lands first changes this step.
                 pair = name.rsplit("-", 1)[0] + "-"
                 shown = leg_name(order.intent, str(order.broker_order_id))
                 step = (
-                    f"{pair_step([shown, *partners.get(name, [])])}. Every order of the pair has a "
+                    f"{pair_step([shown, *partners.get(name, [])], [str(order.broker_order_id)])}. "
+                    "Every order of the pair has a "
                     f"client order id starting {pair}. The platform's cancel cutoff is "
                     f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this "
                     "halt while the cancel stays unsettled"
