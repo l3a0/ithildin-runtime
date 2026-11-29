@@ -373,7 +373,9 @@ def test_a_refused_push_is_owed_withholds_the_ping_and_is_pushed_again(world: Wo
     world.timer.move(CLAIM_LIMIT.total_seconds())
     ((key, paged),) = world.pages.resend(prefix)
     assert paged is Paged.SENT and world.pages.owed == ()
-    assert world.channel.alarms[0].reason.endswith("and recorded no push")
+    assert "and recorded no push. A MONITORING line naming this page" in (
+        world.channel.alarms[0].reason
+    )
     assert world.store.get(key.replace("claim.json", "sent.json"))
     world.decide(SECOND)
     assert world.channel.pings == 1
@@ -502,7 +504,7 @@ def test_a_sweep_after_an_unlisted_start_holds_a_page_met_again_but_not_one_it_s
 
 
 class Racing(Pages):
-    """Pages whose every read the stage can make lets the watch's sweep run before it returns."""
+    """Pages whose every read of owed pages and unlisted prefixes lets a sweep run first."""
 
     sweep: Callable[[], object] = staticmethod(lambda: None)
     swept = 0
@@ -577,7 +579,7 @@ def test_a_sweep_does_not_push_again_a_page_this_instance_saw_go(world: World) -
     page = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
     assert world.pages.page(HALT_STORED("a halt"), page) is Paged.SENT
     said = json.loads(world.lines[-1].removeprefix("MONITORING "))
-    assert said == {"page": page, "sent_record": "not written", "error": "StoreUnavailable"}
+    assert said == {"page": page, "sent_record": "not confirmed", "error": "StoreUnavailable"}
     world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
     assert world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == []
     assert len(world.channel.alarms) == 1 and world.pages.owed == ()
@@ -596,6 +598,64 @@ def test_an_owed_page_another_instance_sends_is_owed_no_more(world: World) -> No
     assert world.pages.owed == () and len(world.channel.alarms) == 1
     world.decide(SECOND)
     assert world.channel.pings == 1
+
+
+def test_a_claim_the_store_will_not_give_in_a_sweep_is_owed_and_named(world: World) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.channel.refuse = True
+    world.pages_of("monitoring@dead").page(HALT_STORED("a halt"), claim)
+    world.channel.refuse = False
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=world.lines.append,
+    )
+    get = world.store.get
+
+    def refused(key: str) -> bytes:
+        if key == claim:
+            raise StoreUnavailable(key, "no answer")
+        return get(key)
+
+    world.store.get = refused  # type: ignore[method-assign]
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    world.pages.resend(prefix)
+    assert world.pages.owed == (claim,)
+    said = json.loads(world.lines[-1].removeprefix("MONITORING "))
+    assert said == {"page": claim, "claim": "not read", "error": "StoreUnavailable"}
+    # Once the store gives it, the sweep pushes it and it is owed no more.
+    world.store.get = get  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    assert world.pages.owed == () and len(world.channel.alarms) == 1
+
+
+def test_a_journal_that_cannot_be_written_undoes_no_page_that_went(world: World) -> None:
+    def broken(line: str) -> None:
+        raise BrokenPipeError("stderr")
+
+    claim = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return claim(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=broken,
+    )
+    page = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    assert pages.page(HALT_STORED("a halt"), page) is Paged.SENT
+    assert pages.owed == ()
 
 
 def test_a_claim_left_unsent_by_a_dead_instance_is_pushed_again(world: World) -> None:
@@ -1495,7 +1555,7 @@ def test_monitorings_worker_holds_an_unsent_claim_owed_as_it_starts(world: World
     world.storage.claim = no_sent_record  # type: ignore[method-assign]
     other = page_claim_key(DEPLOYMENT, RUN, "watch-silent-x")
     assert made.pages.page(HALT_STORED("another"), other) is Paged.SENT
-    assert '"sent_record": "not written"' in world.lines[-1]
+    assert '"sent_record": "not confirmed"' in world.lines[-1]
 
 
 def test_a_new_refusal_clears_an_earlier_faults_reason(world: World) -> None:

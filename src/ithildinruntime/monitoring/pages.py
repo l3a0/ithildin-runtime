@@ -291,9 +291,8 @@ class Pages:
             if prefix in self._unlisted:
                 # The start could not hold these, so this listing does what it would have.
                 self._unlisted.discard(prefix)
-                # A page this instance saw go is left out, so no read between this lock
-                # and the loop's below holds it owed.
-                self._owed |= _unsent(keys) - self._sent
+                # The loop below drops each page this instance saw go.
+                self._owed |= _unsent(keys)
             # A claim a person deleted, as the runbook says to do with one that cannot be
             # read, is owed no more, so the ping comes back without a restart.
             gone = held - keys
@@ -310,8 +309,12 @@ class Pages:
                     continue
             try:
                 record = decode(self._store.get(key), PageClaim)
-            except StoreError:
-                # One key the store will not give hides none of the claims after it.
+            except StoreError as error:
+                # One key the store will not give hides none of the claims after it. Its
+                # page may be another instance's that never went, so it is owed until read.
+                with self._lock:
+                    self._owed.add(key)
+                self._journal({"page": key, "claim": "not read", "error": type(error).__name__})
                 continue
             except CodecError:
                 done.append((key, self._unread(key)))
@@ -322,7 +325,9 @@ class Pages:
                 record.alarm(),
                 reason=(
                     f"{record.reason}. Pushed again: {record.claimed_by} claimed this page at "
-                    f"{record.claimed_at:%Y-%m-%dT%H:%M:%S}Z and recorded no push"
+                    f"{record.claimed_at:%Y-%m-%dT%H:%M:%S}Z and recorded no push. A "
+                    "MONITORING line naming this page with a sent record not confirmed means "
+                    "the first push went"
                 ),
             )
             done.append((key, self._push(again, key)))
@@ -401,10 +406,19 @@ class Pages:
         except Exception as error:
             # The page went, and this instance pushes it no more. With no sent record a
             # restart's or another instance's sweep pushes it again, a repeat, so the
-            # journal says the record could not be written.
-            said = {"page": claim, "sent_record": "not written", "error": type(error).__name__}
-            self._record("MONITORING " + json.dumps(said, sort_keys=True))
+            # journal says the record is not confirmed.
+            # An answer that timed out may still have landed, so it is not confirmed.
+            self._journal(
+                {"page": claim, "sent_record": "not confirmed", "error": type(error).__name__}
+            )
         return Paged.SENT
+
+    def _journal(self, said: dict[str, str]) -> None:
+        """One `MONITORING` line, whose failure undoes nothing a push did."""
+        try:
+            self._record("MONITORING " + json.dumps(said, sort_keys=True))
+        except Exception:
+            pass
 
 
 def _later(held: datetime | None, at: datetime) -> bool:
