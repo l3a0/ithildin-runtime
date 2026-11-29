@@ -75,6 +75,7 @@ __all__ = [
     "StopClearedEntry",
     "StopFiredEntry",
     "StopStoredEntry",
+    "SwitchDoneEntry",
     "TakeoverEntry",
     "UnmatchedFillEntry",
     "UnmatchedOrderEntry",
@@ -481,6 +482,22 @@ class TakeoverEntry:
     late: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class SwitchDoneEntry:
+    """The kill switch's cancels are done, for the pull its blob's tag names.
+
+    The execution worker journals it only when a read of the broker listed no
+    open order and the journal held no order that had not ended, as
+    `execution/switch.py` says.
+
+    - `switch` is the tag of the switch's blob the pass read.
+    - `read` is the number of the `read` entry whose list held no open order.
+    """
+
+    switch: str
+    read: int
+
+
 Record = (
     OpeningEntry
     | ReadEntry
@@ -509,6 +526,7 @@ Record = (
     | CancelledEntry
     | CancelRefusedEntry
     | CancelAnswerEntry
+    | SwitchDoneEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -540,6 +558,7 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "cancelled": CancelledEntry,
         "cancel_refused": CancelRefusedEntry,
         "cancel_answer": CancelAnswerEntry,
+        "switch_done": SwitchDoneEntry,
     }
 )
 _NAMES: Mapping[type, str] = MappingProxyType({kind: name for name, kind in KINDS.items()})
@@ -673,6 +692,11 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield f"it names entry {record.fired}, which no journal holds"
             if isinstance(record, StopStoredEntry) and not record.etag:
                 yield "it names no tag"
+        case SwitchDoneEntry():
+            if not record.switch:
+                yield "it names no tag"
+            if record.read < 1:
+                yield f"it names entry {record.read}, which no journal holds"
         case TakeoverEntry():
             yield from _blobs(record.orders)
             if not record.tag:

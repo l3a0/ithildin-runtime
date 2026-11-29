@@ -111,12 +111,15 @@ def past_deadline(
     now: datetime,
     sessions: SessionTable,
     partners: Mapping[str, list[str]],
+    switched: bool = False,
 ) -> list[str]:
     """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says.
 
     `partners` names, by an unsettled cancel's client order id, each other leg
     of its strategy's decision as a step names it, by broker id where the
-    journal holds one.
+    journal holds one. `switched` says the account's kill switch is pulled, or
+    could not be read, and then an unsettled cancel's step is to cancel every
+    order still open, since the switch cancels legs of a whole pair on purpose.
     """
     late = []
     for order, decision_at in doubtful:
@@ -131,15 +134,23 @@ def past_deadline(
                 # The step states the leg page's rule over this order and its partners, so the
                 # two pages never tell a person two things about one pair, with this order's
                 # cancel as one that has no answer. The rule leaves the rest to fill where any
-                # leg fully filled, and otherwise cancels each open leg, which holds while the send
-                # stage is the cancel's one caller. The plan's own cancels of #272 and the kill
-                # switch's repeats of #150 cancel legs of a whole pair on purpose, so whichever
-                # lands first changes this step.
+                # leg fully filled, and otherwise cancels each open leg. Under a pulled kill
+                # switch the cancel may be the switch's, of a leg of a whole pair, so the step
+                # is the switch's own: cancel every order still open. The plan's own cancels of
+                # #272 cancel legs of a whole pair on purpose too, and change this step.
                 pair = name.rsplit("-", 1)[0] + "-"
                 shown = leg_name(order.intent, str(order.broker_order_id))
+                if switched:
+                    rule = (
+                        "The account's kill switch is pulled, so on the broker's site cancel "
+                        f"{shown} and every other order still open in the account at once, a leg "
+                        "of a pair with a filled partner included, since the platform does not "
+                        "resend"
+                    )
+                else:
+                    rule = pair_step([shown, *partners.get(name, [])], [str(order.broker_order_id)])
                 step = (
-                    f"{pair_step([shown, *partners.get(name, [])], [str(order.broker_order_id)])}. "
-                    "Every order of the pair has a "
+                    f"{rule}. Every order of the pair has a "
                     f"client order id starting {pair}. The platform's cancel cutoff is "
                     f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this "
                     "halt while the cancel stays unsettled"

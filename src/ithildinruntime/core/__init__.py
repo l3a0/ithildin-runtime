@@ -23,7 +23,7 @@ from .codec import (
 )
 from .exact import *  # noqa: F403
 from .exact import __all__ as _exact
-from .halt import Halt, Outage, Stopped
+from .halt import Halt, Outage, Stopped, Waiting
 from .keys import *  # noqa: F403
 from .keys import __all__ as _keys
 from .limits import *  # noqa: F403
@@ -46,6 +46,7 @@ from .names import (
     SIGNALS_OUTPUT,
     SIZING_OUTPUT,
     SNAPSHOT_OUTPUT,
+    SWITCH_STAGE,
     TARGET_OUTPUT,
     UNSTATED,
     VALUATION_OUTPUT,
@@ -103,6 +104,7 @@ __all__ = [
     "RISK_STAGE",
     "SCHEDULE_OUTPUT",
     "SEND_STAGE",
+    "SWITCH_STAGE",
     "SIGNALS_OUTPUT",
     "SIZING_OUTPUT",
     "SNAPSHOT_OUTPUT",
@@ -125,6 +127,7 @@ __all__ = [
     "TARGET_OUTPUT",
     "UNSTATED",
     "VALUATION_OUTPUT",
+    "Waiting",
     "build_plan",
     "decode",
     "encode",

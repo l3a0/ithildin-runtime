@@ -99,7 +99,30 @@ _READS = 5
 
 
 class LeaseHeld(Halt):
-    """The lease is held by another handler that has not expired, so this one does not act."""
+    """The lease is held by another handler that has not expired, so this one does not act.
+
+    `holder` is the holder's words, `taken` when it took the lease and `seen`
+    this handler's clock at the take. The take that lost a race between its read
+    and its rewrite read no lease of the winner's, so it carries none of the three.
+    The kill switch's handler hands them to the receive loop as a `core.Waiting`.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        holder: str | None = None,
+        taken: datetime | None = None,
+        seen: datetime | None = None,
+    ) -> None:
+        super().__init__(reason)
+        self.holder = holder
+        self.taken = taken
+        self.seen = seen
+
+    def joined(self, reason: str) -> LeaseHeld:
+        """The same held lease, with `reason` in place of its own."""
+        return LeaseHeld(reason, holder=self.holder, taken=self.taken, seen=self.seen)
 
 
 class LeaseLost(Halt):
@@ -307,11 +330,15 @@ class AccountLease:
                     raise Halt(f"{self.key} names a holder and no expiry")
                 run = f" of the run {lease.run}" if lease.run else ""
                 release = f" on the release {lease.release}" if lease.release else ""
+                holder_said = f"{lease.handler}{run}{release}"
                 raise LeaseHeld(
-                    f"the account's lease is held by {lease.handler}{run}{release} until "
+                    f"the account's lease is held by {holder_said} until "
                     f"{lease.expires.isoformat()}, so this handler does not act. If that holder "
                     f"is gone, the first take after {(lease.expires + MARGIN).isoformat()} takes "
-                    "it over and alarms"
+                    "it over and alarms",
+                    holder=holder_said,
+                    taken=lease.taken,
+                    seen=now,
                 )
             owes = lease.owed or holder_owed
             # The holder a takeover is owed from: the one whose lease ran out, or the one an

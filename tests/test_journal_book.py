@@ -241,12 +241,14 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     stop = {"stop_fired", "stop_stored", "stop_cleared"}
     # A pause moves no order, as an opening, a read and a decision move none.
     # A takeover names late orders and moves none, and tests/test_order_lease.py folds it.
+    # The kill switch's done entry moves none, and tests/test_kill_switch.py folds it.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
         "decision",
         "pause",
         "takeover",
+        "switch_done",
         *unowned,
         *stop,
     }

@@ -15,7 +15,7 @@ import re
 from datetime import UTC, date, datetime, timedelta
 
 from .halt import Halt
-from .names import RECOVER_STAGE, SEND_STAGE, VALUATION_OUTPUT, is_name, is_sha256
+from .names import RECOVER_STAGE, SEND_STAGE, SWITCH_STAGE, VALUATION_OUTPUT, is_name, is_sha256
 from .records import Mode
 
 __all__ = [
@@ -60,6 +60,7 @@ __all__ = [
     "strategy_halt_key",
     "strategy_halts_prefix",
     "supervisor_start_key",
+    "switch_read_key",
     "takeover_key",
     "timestamp_part",
     "utc_time_part",
@@ -263,6 +264,12 @@ def valuation_key(deployment: str, run: str, decision_at: datetime) -> str:
 def broker_read_key(deployment: str, run: str, decision_at: datetime, attempt: int) -> str:
     n = _count(attempt, "attempt")
     return f"{_stage_prefix(deployment, run, decision_at, SEND_STAGE)}/broker-read-{n}.json"
+
+
+def switch_read_key(deployment: str, run: str, decision_at: datetime, attempt: int) -> str:
+    """A kill switch's pass's read of the broker's open orders, under the decision it read at."""
+    n = _count(attempt, "attempt")
+    return f"{_stage_prefix(deployment, run, decision_at, SWITCH_STAGE)}/orders-{n}.json"
 
 
 def lookup_key(deployment: str, run: str, decision_at: datetime, stage: str, attempt: int) -> str:

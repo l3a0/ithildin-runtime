@@ -16,6 +16,7 @@ __all__ = [
     "CLAIM_TAKEN",
     "IN_DOUBT",
     "LEASE_ABSENT",
+    "LEASE_HELD_LONG",
     "LEASE_RELEASE",
     "LEASE_REWRITE",
     "LEASE_TAKEN",
@@ -29,6 +30,7 @@ __all__ = [
     "OTHER_PLAN",
     "PROCESS_ENDING",
     "PROCESS_ENDS",
+    "SWITCH_NOT_DONE",
     "TAKEOVER_FAILED",
     "UNJOURNALED",
 ]
@@ -149,4 +151,19 @@ LEASE_ABSENT = Kind(
 )
 LEASE_RELEASE = Kind(
     "execution.lease-release", _LEASE, "A release of the account's lease that did not land"
+)
+
+SWITCH_NOT_DONE = Kind(
+    "execution.switch-not-done",
+    _ORDER,
+    "The kill switch's pass met a fault",
+    STATUS,
+    Clears.BY_MODE,
+)
+LEASE_HELD_LONG = Kind(
+    "execution.lease-held-long",
+    _LEASE,
+    "The kill switch's cancels wait on an account's lease held for more than 70 seconds",
+    STATUS,
+    Clears.BY_MODE,
 )

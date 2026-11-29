@@ -7,7 +7,7 @@ journal has not taken. `path` gives the `OrderPath` for one decision's broker.
 A stage reads the journal through `view`, and reads the day's loss of a
 decision that has halted through `loss`, with no broker. It adds what the
 broker said of an order, the send stage its plan, a record the broker booked or
-what the platform did not send through `record`, which takes the ten kinds a
+what the platform did not send through `record`, which takes the eleven kinds a
 stage may write and no entry of the path's own.
 
 Nothing here raises while it is built. A worker whose start raises is restarted
@@ -44,6 +44,7 @@ from ithildinruntime.journal import (
     OutsideRecordEntry,
     ReadEntry,
     RejectedEntry,
+    SwitchDoneEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
     UnmatchedRecordEntry,
@@ -55,12 +56,12 @@ from .controls import Controls
 from .latch import Latch
 from .lease import AccountLease, Holder
 from .order_path import Named, OrderPath, Shared, Unread, Unstored, quietly, read_loss
-from .patience import Patience, code_of
+from .patience import Patience, Tries, code_of
 
 __all__ = ["Account", "StageRecord"]
 
 # What a stage may record: a read of the broker, what it says became of an order, a plan, a
-# record the broker booked, and what the platform did not send.
+# record the broker booked, what the platform did not send, and the kill switch's cancels done.
 StageRecord = (
     ReadEntry
     | FillEntry
@@ -72,6 +73,7 @@ StageRecord = (
     | UnmatchedRecordEntry
     | UnmatchedFillEntry
     | UnmatchedOrderEntry
+    | SwitchDoneEntry
 )
 
 
@@ -177,6 +179,10 @@ class Account:
             what = f"a {kind_of(record)} was not stored in the journal"
             raise shared.outage(f"{what}: {code_of(error)}") from None
         return after
+
+    def tries(self, report: Callable[[], None]) -> Tries:
+        """The account's patience with a store, calling `report` between tries."""
+        return self._held().patience.tries(quietly(report))
 
     def alarm(self, alarm: Alarm, report: Callable[[], None]) -> str:
         """Send one alarm that names the account, and say what a halt adds where it could not.

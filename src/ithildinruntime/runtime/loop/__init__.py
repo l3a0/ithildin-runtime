@@ -4,13 +4,15 @@
 supervisor reaches no worker module through it.
 """
 
-from .receive import Handler, Item, LoopFailed, ReceiveLoop
+from .receive import Handler, Item, Kept, KeptHandler, LoopFailed, ReceiveLoop
 from .table import Hears, QueueSettings, Stage, Table, event_pattern, routes, routes_file
 
 __all__ = [
     "Handler",
     "Hears",
     "Item",
+    "Kept",
+    "KeptHandler",
     "LoopFailed",
     "QueueSettings",
     "ReceiveLoop",

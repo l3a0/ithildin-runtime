@@ -193,6 +193,7 @@ from .lease import (
     AccountLease,
     Held,
     Holder,
+    LeaseHeld,
     LeaseLost,
     Taken,
     TakeoverRead,
@@ -1264,7 +1265,11 @@ class OrderPath:
             raise again from None
         except Halt as halt:
             if joined:
-                raise Halt(". ".join([halt.reason, *joined])) from None
+                said = ". ".join([halt.reason, *joined])
+                # A held lease keeps its type, so the kill switch's handler can wait on it.
+                if isinstance(halt, LeaseHeld):
+                    raise halt.joined(said) from None
+                raise Halt(said) from None
             raise
         finally:
             self._let_go()

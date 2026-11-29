@@ -1,0 +1,343 @@
+"""#237: the handler a receive loop keeps for a control blob, and its wait on a held lease.
+
+Each case runs a real `ReceiveLoop` over a stub queue, with a stand-in kept
+handler that a case scripts, so the loop's rules are read one at a time. The
+kill switch's own pass is `tests/test_kill_switch.py`'s.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from ithildinruntime.core import EventKind, Halt, Kind, Waiting, result_key
+from ithildinruntime.runtime.loop import Hears, Item, Kept, ReceiveLoop, Table
+from tests.support.queues import (
+    DEPLOYMENT,
+    FIRST,
+    RUN,
+    TABLE,
+    Alarms,
+    Calls,
+    Folder,
+    StubQueue,
+    SystemTimer,
+    handlers,
+    plan,
+    storage,
+)
+
+KEY = "accounts/a-1/switch.json"
+LEASE = "leases/accounts/a-1.json"
+FAILED = Kind("execution.switch-not-done", "Alarms on the order path", "The kill switch")
+HELD = Kind("execution.lease-held-long", "Alarms on leases and takeover", "The kill switch")
+WITH_KEPT = Table(
+    stages=TABLE.stages,
+    hears=(*TABLE.hears, Hears("alpha", EventKind.CREATED, KEY)),
+    strategies=TABLE.strategies,
+)
+TAKEN = datetime(2026, 11, 29, 20, 40, tzinfo=UTC)
+
+
+class Script:
+    """A kept handler that gives each answer in turn, and the last one for ever after."""
+
+    def __init__(self, *answers: object) -> None:
+        self.answers = list(answers)
+        self.calls = 0
+        self.lock = threading.Lock()
+        self.gate: threading.Event | None = None
+
+    def __call__(self, report) -> bool:
+        if self.gate is not None:
+            assert self.gate.wait(10)
+        with self.lock:
+            self.calls += 1
+            answer = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        report()
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer  # type: ignore[return-value]
+
+
+def waiting(taken: datetime | None, held_for: float, holder: str = "the send of decision 1"):
+    seen = None if taken is None else taken + timedelta(seconds=held_for)
+    return Waiting("the lease is held", key=LEASE, holder=holder, taken=taken, seen=seen)
+
+
+def made_loop(tmp_path, script, *, queue=None, alpha=None, pool_size=4, **limits):
+    folder = Folder(tmp_path / "store", tmp_path / "queues")
+    alarms = Alarms()
+    store = storage(folder.store(announce=False), alarms)
+    the_plan = plan(1)
+    by_stage = handlers(store, the_plan, Calls())
+    if alpha is not None:
+        by_stage["alpha"] = alpha
+    kept = Kept(
+        key=KEY,
+        handler=script,
+        failed=FAILED,
+        held=HELD,
+        held_after=limits.pop("held_after", 70.0),
+        again_after=limits.pop("again_after", 0.05),
+        wake_after=limits.pop("wake_after", 0.05),
+    )
+    queue = queue or StubQueue()
+    made = ReceiveLoop(
+        worker="alpha-1",
+        component="alpha",
+        table=WITH_KEPT,
+        plan=the_plan,
+        queue=queue,
+        storage=store,
+        bucket=folder.bucket,
+        handlers={"alpha": by_stage["alpha"]},
+        alerts=alarms,
+        timer=SystemTimer(),
+        beat=lambda: None,
+        pool_size=pool_size,
+        kept=kept,
+        tick=limits.pop("tick", 0.01),
+        extend_every=limits.pop("extend_every", 0.05),
+        stop_timeout=limits.pop("stop_timeout", 2.0),
+        **limits,
+    )
+    return made, queue, alarms, store, the_plan
+
+
+def in_thread(made: ReceiveLoop) -> tuple[threading.Thread, list[BaseException]]:
+    failures: list[BaseException] = []
+
+    def run() -> None:
+        try:
+            made.run()
+        except BaseException as error:  # noqa: BLE001 - the test reads it
+            failures.append(error)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    return thread, failures
+
+
+def until(check, timeout: float = 10.0) -> bool:
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if check():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def stopped(made: ReceiveLoop, thread: threading.Thread, failures: list) -> None:
+    made.stop()
+    thread.join(10)
+    assert not thread.is_alive() and failures == []
+
+
+# #150 item 2: a start runs the kept handler, so a switch pulled while down is served
+
+
+def test_every_start_runs_the_kept_handler_once_with_no_event(tmp_path) -> None:
+    script = Script(True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 1)
+    time.sleep(0.2)
+    stopped(made, thread, failures)
+    # Done with nothing owed, so it is not run again on a clock.
+    assert script.calls == 1 and alarms.reasons == []
+
+
+def test_a_pool_that_keeps_a_handler_holds_one_more(tmp_path) -> None:
+    with pytest.raises(ValueError, match="one more for the stages"):
+        made_loop(tmp_path, Script(True), pool_size=1)
+
+
+# An event of the key is held until the work is done
+
+
+def test_an_event_of_the_key_runs_it_and_is_deleted_only_once_it_is_done(tmp_path) -> None:
+    script = Script(True, False, False, True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 1)
+    queue.put(KEY)
+    assert until(lambda: script.calls >= 2)
+    assert queue.done_keys == []
+    assert until(lambda: queue.done_keys == [KEY])
+    stopped(made, thread, failures)
+    assert script.calls == 4 and queue.released == []
+
+
+def test_an_event_while_it_runs_runs_it_again_before_its_message_goes(tmp_path) -> None:
+    script = Script(True)
+    script.gate = threading.Event()
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    # The start's run is held open while a new pull's event arrives.
+    queue.put(KEY)
+    time.sleep(0.2)
+    script.gate.set()
+    assert until(lambda: queue.done_keys == [KEY])
+    stopped(made, thread, failures)
+    assert script.calls == 2
+
+
+# #237 items 1 to 3: a wait takes no handler, holds its message and wakes on the ticker
+
+
+def test_a_wait_holds_its_message_extends_it_and_is_tried_again_on_the_ticker(tmp_path) -> None:
+    script = Script(*[waiting(TAKEN, 1)] * 6, True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 1)
+    queue.put(KEY)
+    assert until(lambda: KEY in queue.extended)
+    assert queue.done_keys == []
+    assert until(lambda: queue.done_keys == [KEY])
+    stopped(made, thread, failures)
+    assert script.calls == 7 and alarms.reasons == []
+
+
+def test_a_wait_takes_no_handler_the_stages_use(tmp_path) -> None:
+    """Item 2: with a pool of two, one handler serves the stages whatever the kept one does."""
+    script = Script(waiting(TAKEN, 1))
+    made, queue, alarms, store, the_plan = made_loop(tmp_path, script, pool_size=2)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls >= 2)
+    assert made._free() == 1
+    feed = handlers(store, the_plan, Calls())["feed"]
+    store.put_result(
+        result_key(DEPLOYMENT, RUN, FIRST, "feed"), feed(Item(FIRST, "feed"), lambda: None)
+    )
+    queue.put(result_key(DEPLOYMENT, RUN, FIRST, "feed"))
+    alpha = result_key(DEPLOYMENT, RUN, FIRST, "alpha")
+    assert until(lambda: store.exists(alpha))
+    stopped(made, thread, failures)
+
+
+def test_its_event_is_received_while_every_stage_handler_is_busy(tmp_path) -> None:
+    release = threading.Event()
+    running = threading.Event()
+
+    def alpha(item, report):
+        running.set()
+        while not release.wait(0.02):
+            report()
+        raise Halt("the stand-in ends")
+
+    script = Script(True)
+    made, queue, alarms, store, the_plan = made_loop(tmp_path, script, alpha=alpha, pool_size=2)
+    feed = handlers(store, the_plan, Calls())["feed"]
+    store.put_result(
+        result_key(DEPLOYMENT, RUN, FIRST, "feed"), feed(Item(FIRST, "feed"), lambda: None)
+    )
+    thread, failures = in_thread(made)
+    assert until(running.is_set)
+    assert made._free() == 0
+    queue.put(KEY)
+    assert until(lambda: queue.done_keys == [KEY])
+    assert script.calls == 2
+    release.set()
+    stopped(made, thread, failures)
+
+
+# #237 item 6: a holder past 70 seconds alarms once for each `taken`, with the holder named
+
+
+def test_a_holder_past_the_bound_alarms_once_for_each_taken(tmp_path) -> None:
+    later = TAKEN + timedelta(minutes=5)
+    script = Script(
+        waiting(TAKEN, 60),
+        waiting(TAKEN, 71),
+        waiting(TAKEN, 75),
+        waiting(TAKEN, 90),
+        waiting(later, 71, "the takeover of decision 2"),
+        waiting(later, 80, "the takeover of decision 2"),
+        True,
+    )
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 7)
+    stopped(made, thread, failures)
+    assert [alarm.cause.split(":", 1)[0] for alarm in alarms.alarms] == [HELD.cause] * 2
+    first, second = alarms.alarms
+    assert "held by the send of decision 1 for 71 seconds" in first.reason
+    assert TAKEN.isoformat() in first.reason and LEASE in first.reason
+    assert "held by the takeover of decision 2 for 71 seconds" in second.reason
+    assert first.cause != second.cause
+
+
+def test_a_wait_from_a_lost_race_counts_toward_no_bound(tmp_path) -> None:
+    script = Script(*[waiting(None, 0)] * 5, True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script, held_after=0.0)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 6)
+    stopped(made, thread, failures)
+    assert alarms.alarms == []
+
+
+def test_a_restart_alarms_again_on_a_holder_still_past_the_bound(tmp_path) -> None:
+    for _ in range(2):
+        script = Script(waiting(TAKEN, 80))
+        made, queue, alarms, *_ = made_loop(tmp_path, script)
+        thread, failures = in_thread(made)
+        assert until(lambda s=script: s.calls >= 3)
+        stopped(made, thread, failures)
+        assert len(alarms.alarms) == 1
+
+
+# #237 item 5: anything but a held lease alarms, and the work is tried again
+
+
+def test_a_run_that_fails_alarms_and_is_tried_again(tmp_path) -> None:
+    script = Script(Halt("kill switch unreadable: AccessDenied"), True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 2)
+    stopped(made, thread, failures)
+    (alarm,) = alarms.alarms
+    assert alarm.cause.startswith(f"{FAILED.cause}:{KEY}")
+    assert "kill switch unreadable: AccessDenied" in alarm.reason
+
+
+def test_a_stage_handler_that_raises_a_wait_halts_its_decision(tmp_path) -> None:
+    def alpha(item, report):
+        raise waiting(TAKEN, 1)
+
+    made, queue, alarms, store, the_plan = made_loop(tmp_path, Script(True), alpha=alpha)
+    feed = handlers(store, the_plan, Calls())["feed"]
+    store.put_result(
+        result_key(DEPLOYMENT, RUN, FIRST, "feed"), feed(Item(FIRST, "feed"), lambda: None)
+    )
+    thread, failures = in_thread(made)
+    key = result_key(DEPLOYMENT, RUN, FIRST, "alpha")
+    assert until(lambda: store.exists(key))
+    stopped(made, thread, failures)
+    halt = store.read_result(key, FIRST).halt
+    assert halt is not None and "error it did not handle: Waiting" in halt.reason
+
+
+# #237 item 7: a restart finds the waiting pull again
+
+
+def test_a_stop_while_waiting_returns_its_message_and_a_restart_serves_the_pull(
+    tmp_path,
+) -> None:
+    script = Script(waiting(TAKEN, 1))
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    queue.put(KEY)
+    assert until(lambda: script.calls >= 3)
+    stopped(made, thread, failures)
+    assert queue.released == [KEY] and queue.done_keys == []
+    # The restarted instance hears no event, since a named pipe drops one, and its start
+    # runs the pass, which finds the lease free.
+    again = Script(True)
+    restarted, queue2, *_ = made_loop(tmp_path, again)
+    thread, failures = in_thread(restarted)
+    assert until(lambda: again.calls == 1)
+    stopped(restarted, thread, failures)

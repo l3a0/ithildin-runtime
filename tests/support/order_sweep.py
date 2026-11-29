@@ -74,6 +74,10 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     (_JOURNAL, "text"): frozenset({"cancel"}),
     # The pair-keeping cancel, which goes through the path like every other.
     ("src/ithildinruntime/execution/send.py", "call"): frozenset({"path.cancel"}),
+    # The kill switch's cancel, which goes through the path the same way.
+    ("src/ithildinruntime/execution/switch.py", "call"): frozenset({"path.cancel"}),
+    # The path's own cancel, which a test wraps to take the lease between two of the pass's.
+    ("tests/test_kill_switch.py", "call"): frozenset({"OrderPath.cancel"}),
     ("tests/support/broken_paths.py", "call"): frozenset({"_broker", "submit", "_submit"}),
     ("tests/support/relay_broker.py", "call"): frozenset({"submit", "cancel"}),
     ("tests/test_broker_cases.py", "call"): frozenset({"cancel", "find_order"}),

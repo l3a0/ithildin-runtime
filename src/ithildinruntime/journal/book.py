@@ -70,6 +70,7 @@ from .entries import (
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
+    SwitchDoneEntry,
     TakeoverEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -205,6 +206,8 @@ class _Shared:
         # Each entry the loss stop's state is worked out from, by its number.
         self.stops: _Kept[int, Record] = _Kept()
         self.pauses: _Kept[int, PauseEntry] = _Kept()
+        # Each kill switch's tag whose cancels a `switch_done` entry says are done, by its number.
+        self.switched: _Kept[str, int] = _Kept()
         # Each order a takeover found late, by its client order id, with the takeover's number.
         self.late: _Kept[str, int] = _Kept()
 
@@ -263,6 +266,11 @@ class View:
     @property
     def reads(self) -> Mapping[int, ReadEntry]:
         return _Upto(self._shared.reads, self.through.seq)
+
+    @property
+    def switched(self) -> Mapping[str, int]:
+        """The number of the first `switch_done` entry of each kill switch's tag."""
+        return _Upto(self._shared.switched, self.through.seq)
 
     @property
     def pauses(self) -> Mapping[int, PauseEntry]:
@@ -584,6 +592,12 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # pause of one run, such as two supervisors could write, is kept
             # beside the first and halts nothing.
             step.add(view._shared.pauses, seq, record)
+        case SwitchDoneEntry():
+            # It moves no order. A second one for one tag, such as two instances could write
+            # after one pull, is kept by its first number and halts nothing.
+            _require_read(step, record.read)
+            if record.switch not in view.switched:
+                step.add(view._shared.switched, record.switch, seq)
         case _:
             raise Halt(f"entry {seq} is of the kind {kind}, which the book does not read")
     return step

@@ -126,7 +126,7 @@ from .data_worker import DataBuckets, data_buckets, data_handler
 from .deployment import deployment_table
 from .execution_worker import ExecutionWorker
 from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
-from .loop import Handler, ReceiveLoop, Table
+from .loop import Handler, Kept, ReceiveLoop, Table
 from .portfolio_worker import portfolio_handler
 from .risk_worker import risk_handler
 from .settings import (
@@ -276,6 +276,7 @@ def _serve(
     component: str,
     handlers_for: Callable[[Plan], Mapping[str, Handler]],
     run: Callable[[ReceiveLoop], None] | None = None,
+    kept_for: Callable[[], Kept] | None = None,
 ) -> int:
     try:
         plan = wait_for_plan(worker)
@@ -292,6 +293,7 @@ def _serve(
         return EXIT_PLAN
     if plan is None:
         return 0
+    handlers = handlers_for(plan)
     loop = ReceiveLoop(
         worker=f"{component}@{worker.deployment}",
         component=component,
@@ -300,12 +302,13 @@ def _serve(
         queue=worker.queue,
         storage=worker.storage,
         bucket=worker.bucket,
-        handlers=handlers_for(plan),
+        handlers=handlers,
         alerts=worker.alerts,
         timer=worker.timer,
         beat=worker.beat,
         pool_size=worker.pool_size,
         stop_key=run_stop_key(worker.deployment, plan.run),
+        kept=None if kept_for is None else kept_for(),
     )
     done = threading.Event()
 
@@ -410,6 +413,7 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
                 release=plan.release,
                 table=worker.table,
                 stress_moves=worker.stress_moves,
+                decisions=tuple(decision.at for decision in plan.decisions),
             )
         )
         return made[0].handlers
@@ -418,7 +422,11 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
         one_storage(made[0], loop)
         made[0].run(loop)
 
-    return _with_servers(servers, lambda: _serve(worker, "execution", handlers, run))
+    def kept() -> Kept:
+        # One handler of the pool is kept for the account's kill switch alone.
+        return made[0].kept
+
+    return _with_servers(servers, lambda: _serve(worker, "execution", handlers, run, kept))
 
 
 def one_storage(execution: ExecutionWorker, loop: ReceiveLoop) -> None:

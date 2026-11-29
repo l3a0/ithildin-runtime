@@ -62,6 +62,7 @@ from ithildinruntime.core import (
     RUN_RECORD_FORMAT,
     Alerts,
     BlobHeader,
+    BlobMissing,
     BlobStore,
     CodecError,
     DecisionResult,
@@ -83,6 +84,7 @@ from ithildinruntime.core import (
     build_plan,
     decode,
     encode,
+    kill_switch_key,
     load_sessions,
     plan_key,
     result_key,
@@ -519,13 +521,24 @@ class Supervisor:
                 for order, _ in doubtful
                 if order.state is OrderState.CANCEL_SENT
             }
-            return past_deadline(doubtful, now, self._sessions, partners)
+            switched = self._switched() if partners else False
+            return past_deadline(doubtful, now, self._sessions, partners, switched)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [
                 "the journal or an order's deadline cannot be read, so no order in doubt can be "
                 f"ruled out: {_said(error)}"
             ]
+
+    def _switched(self) -> bool:
+        """Whether the account's kill switch is pulled, which any answer but no such blob reads."""
+        try:
+            self._store.head(kill_switch_key(self._account))
+        except BlobMissing:
+            return False
+        except Exception:
+            return True
+        return True
 
     def _halt_run(
         self, plan: Plan, stages: list[str], decisions: list[datetime], late: list[str]

@@ -38,6 +38,7 @@ __all__ = [
     "RISK_STAGE",
     "SCHEDULE_OUTPUT",
     "SEND_STAGE",
+    "SWITCH_STAGE",
     "SIGNALS_OUTPUT",
     "SIZING_OUTPUT",
     "SNAPSHOT_OUTPUT",
@@ -62,6 +63,8 @@ RISK_STAGE = "risk"
 CONSTRAINTS_OUTPUT = "constraints"
 RECOVER_STAGE = "execution/recover"
 SEND_STAGE = "execution/send"
+# What the kill switch's pass stores its broker reads under. It is no stage of the table.
+SWITCH_STAGE = "execution/switch"
 ACCOUNT_OUTPUT = "account"
 BOOK_OUTPUT = "book"
 VALUATION_OUTPUT = "valuation"
