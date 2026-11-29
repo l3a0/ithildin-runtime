@@ -332,3 +332,11 @@ def test_no_supervisor_alarm_says_who_clears_on_its_own() -> None:
             )
         ]
         assert len(mentions) == 1, (name, [ast.unparse(m) for m in mentions])
+
+
+def test_only_the_owner_clears_a_cancel_left_unsettled() -> None:
+    """Nothing a person runs settles the cancel yet, so its page names no operator to clear it."""
+    from ithildinruntime.core.alarms import Clears
+    from ithildinruntime.runtime.supervisor.alarms import CANCEL_UNSETTLED
+
+    assert CANCEL_UNSETTLED.clears is Clears.OWNER

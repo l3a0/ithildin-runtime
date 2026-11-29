@@ -52,7 +52,8 @@ nothing, and then works in this order. docs/architecture/06-runtime.md's
    `Acknowledged` ends that strategy's plan. An off switch with no leg of that
    strategy at the broker ends it as partly sent, and every other answer halts
    the stage, with each order not yet sent, from the one that failed on,
-   abandoned and an alarm naming every leg.
+   abandoned, the pair kept whole, and an alarm naming every leg, with the step
+   at the broker first where one is owed.
 9. `outcome.json`, and then the result.
 
 A halt of steps 2 to 4, and the halt of a run with no broker, reads the day's
@@ -631,8 +632,9 @@ class SendStage:
         The order at `place` is abandoned only where it has no entry or was
         left before its `sending`, as an error the path did not expect can leave
         it. Each accepted leg of the failing strategy whose partner did not go is
-        then cancelled, as `_kept_whole` says, and the alarm names each leg with
-        its cancel's result. An order the broker may hold is otherwise left as it
+        then cancelled, as `_kept_whole` says. The alarm opens with the step at
+        the broker from `_step` or `_by_hand` where one is owed, then names each
+        leg with its cancel's result. An order the broker may hold is otherwise left as it
         stands. `sent` names each
         order this call saw acknowledged. A store that did not answer has
         alarmed once already, so once one is met no other write or read is tried,
@@ -705,13 +707,14 @@ class SendStage:
             # client order id. A step is owed where any of them may be at the broker: one this
             # call saw acknowledged, or the one whose call failed, unless the path's halt is an
             # `Outage` or the state it returned says the order is not working there.
-            pair_legs = [o.client_order_id for o in orders if o.strategy == orders[place].strategy]
+            ours = [o for o in orders if o.strategy == orders[place].strategy]
+            pair_legs = [o.client_order_id for o in ours]
             there = answered is None or answered not in _NOT_THERE
             maybe = any(name in sent for name in pair_legs) or (
                 there and not isinstance(halt, Outage)
             )
             if len(pair_legs) > 1 and maybe:
-                step = _by_hand(pair_legs, pair.at)
+                step = _by_hand([_what(o, o.client_order_id) for o in ours], pair.at)
         else:
             legs = "; ".join(
                 _paged(
@@ -856,13 +859,13 @@ class _Pair(NamedTuple):
 
 # A leg the broker took and has not finished, which a cancel can reach.
 _ACCEPTED = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
-# A state the path returns that says the order is not working at the broker.
+# A state the path returns that says the order is not working at the broker. `Lost` is not
+# one, since a lost order's sending is unproved and the broker may still hold it.
 _NOT_THERE = frozenset(
     {
         OrderState.REFUSED,
         OrderState.ABANDONED,
         OrderState.REJECTED,
-        OrderState.LOST,
         OrderState.EXPIRED,
         OrderState.CANCELLED,
     }
@@ -921,9 +924,12 @@ def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: s
     if not any(one is not None and one.state in live for one in found):
         return ""
     names = [
-        one.broker_order_id
-        if one is not None and one.broker_order_id is not None
-        else order.client_order_id
+        _what(
+            order,
+            one.broker_order_id
+            if one is not None and one.broker_order_id is not None
+            else order.client_order_id,
+        )
         for order, one in zip(legs, found, strict=True)
     ]
     return _by_hand(names, at)
@@ -934,19 +940,25 @@ def _by_hand(names: list[str], at: datetime) -> str:
 
     The step states the rule rather than what the platform last read, since the
     broker's site is what a person checks and the journal may not know a leg's
-    fate. Some legs working or filled and the rest not taken means the pair is
-    broken, so each leg still working is cancelled. Every leg working or filled
-    means the pair is whole, the test `_WHOLE` puts, and cancelling one leg of
-    it by hand would leave the other alone. A rejected order still shows on the
-    broker's site, so the step names the statuses rather than whether an order
-    shows.
+    fate. Every leg working or filled with no cancel pending means the pair is
+    whole, the test `_WHOLE` puts, and cancelling one leg of it by hand would
+    leave the other alone. Any other mix means the pair is broken, so each leg
+    still working is cancelled. A leg pending cancel is about to leave the pair,
+    and so is a leg in any status the rule does not name, so neither counts as
+    whole.
     """
     return (
-        f"On the broker's site, where some of {' and '.join(names)} are working or filled and "
-        "the rest rejected, cancelled or not there at all, cancel each one still working at "
-        "once, since the platform does not resend. Where every one is working or filled, the "
-        f"pair is whole and needs no step there{_cutoff(at)}"
+        f"On the broker's site, unless every one of {' and '.join(names)} is working or filled "
+        "with no cancel pending, cancel each one still working at once, since the platform does "
+        "not resend. Where every one is, the pair is whole and needs no step there"
+        f"{_cutoff(at)}"
     )
+
+
+def _what(order: OrderIntent, name: str) -> str:
+    """A leg as a step names it: its id on the broker's site, its side, shares and instrument."""
+    side = "buy" if order.qty > 0 else "sell"
+    return f"{name} to {side} {abs(order.qty)} {order.instrument}"
 
 
 def _cutoff(at: datetime) -> str:

@@ -80,7 +80,7 @@ CANCEL_UNSETTLED = Kind(
     _ORDER,
     "A cancel left `CancelSent` past its deadline",
     EXPLAIN,
-    Clears.BY_MODE,
+    Clears.OWNER,
 )
 RUN_HALT_UNSTORED = Kind(
     "supervisor.run-halt-unstored",

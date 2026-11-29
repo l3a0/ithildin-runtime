@@ -279,7 +279,8 @@ def test_a_send_that_raises_is_named_by_the_order_and_the_errors_kind(monkeypatc
     monkeypatch.setattr(OrderPath, "send", send)
     result = made.send_attempt()
     assert result.halt is not None
-    # The page leads with the legs, so the order's own words follow them.
+    # No leg of this pair is still working, so no step is given, and the page opens with the
+    # legs, the order's own words after them.
     assert result.halt.reason.startswith("The plan's orders stand so: ")
     assert f". the call for {second} raised RuntimeError. " in result.halt.reason
     assert "the vendor's own words" not in result.halt.reason

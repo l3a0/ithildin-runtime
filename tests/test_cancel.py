@@ -73,13 +73,21 @@ CANCEL = "cancel each one still working at once"
 
 
 def step_of(*names: str) -> str:
-    """The step at the broker a leg page gives for the legs `names`, with the cutoff."""
+    """The step at the broker a leg page gives for the legs `names`, with the cutoff.
+
+    It copies the code's own words, so it catches a change to them and not a
+    wrong rule. The rule is argued in `_by_hand`'s docstring.
+    """
     return (
-        f"On the broker's site, where some of {' and '.join(names)} are working or filled and the "
-        "rest rejected, cancelled or not there at all, cancel each one still working at once, "
-        "since the platform does not resend. Where every one is working or filled, the pair is "
-        f"whole and needs no step there. {CUTOFF}"
+        f"On the broker's site, unless every one of {' and '.join(names)} is working or filled "
+        "with no cancel pending, cancel each one still working at once, since the platform does "
+        f"not resend. Where every one is, the pair is whole and needs no step there. {CUTOFF}"
     )
+
+
+def legs_of(first: str = FIRST, second: str = SECOND) -> tuple[str, str]:
+    """The pair's two legs as a step names them, by the ids given."""
+    return f"{first} to buy 3 GLD", f"{second} to sell 5 USO"
 
 
 def stranded(fault: CancelFault | None = None) -> SendWorld:
@@ -136,7 +144,7 @@ def test_a_refused_cancel_returns_the_leg_and_the_page_says_what_to_do(monkeypat
     assert page.index(f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1") < page.index(
         "was refused"
     )
-    assert step_of("sim-o-1", SECOND) in page
+    assert step_of(*legs_of("sim-o-1")) in page
 
 
 def test_a_cancel_whose_answer_is_lost_after_it_landed_is_settled_by_one_lookup(
@@ -189,7 +197,7 @@ def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> No
     # The leg nothing watches gets the step that removes it, and the page names what stands.
     page = made.alarms.sent[-1]
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
-    assert step_of("sim-o-1", SECOND) in page
+    assert step_of(*legs_of("sim-o-1")) in page
     assert "the journal could not be read" not in page
 
 
@@ -427,7 +435,7 @@ def test_the_page_keeps_the_step_whatever_the_legs_and_the_rest_say() -> None:
     # The step the code itself wrote leads, so a plan of many legs after it cannot push it out.
     page = made.alarms.sent[-1].removeprefix(f"account {ACCOUNT}: ")
     step = page[: page.index(CUTOFF) + len(CUTOFF)]
-    assert step == step_of("sim-o-1", SECOND)
+    assert step == step_of(*legs_of("sim-o-1"))
     rest = page[len(step) :]
     assert rest.startswith(". The plan's orders stand so:")
     alarm = LEGS_STAND(f"{step}. The plan's orders stand so: {'x' * PAGE_BYTES}{rest}", scope=FIRST)
@@ -564,7 +572,7 @@ def test_a_cancel_that_raises_joins_the_stages_halt_and_the_page_still_goes(monk
     # It joins the stage's own reason rather than replacing it.
     assert f"the order {SECOND} is Rejected" in result.halt.reason
     assert "the vendor's own words" not in result.halt.reason
-    assert step_of("sim-o-1", SECOND) in made.alarms.sent[-1]
+    assert step_of(*legs_of("sim-o-1")) in made.alarms.sent[-1]
 
 
 @pytest.mark.parametrize("end", ["Filled", "Expired"])
@@ -682,7 +690,7 @@ def test_an_outage_at_an_abandon_still_pages_each_leg_and_the_step() -> None:
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
     assert f"{SECOND} to sell 5 USO is Rejected" in page
     assert "as the journal last read them, before a later read or write failed" in page
-    assert step_of("sim-o-1", SECOND) in page
+    assert step_of(*legs_of("sim-o-1")) in page
 
 
 def test_a_settle_that_raises_joins_the_halt_and_the_leg_alone_is_cancelled(monkeypatch) -> None:
@@ -702,7 +710,7 @@ def test_a_settle_that_raises_joins_the_halt_and_the_leg_alone_is_cancelled(monk
     # The partner stays in doubt, so it reads as not accepted, and the first leg is cancelled.
     assert len(calls) == 1 and made.states()[FIRST] == "Cancelled"
     # The cancel may have left the leg in doubt alone, so the page names it by its id.
-    assert step_of("sim-o-1", SECOND) in made.alarms.sent[-1]
+    assert step_of(*legs_of("sim-o-1")) in made.alarms.sent[-1]
 
 
 def test_a_takeover_whose_rewrite_finds_another_handler_stops_the_cancel(monkeypatch) -> None:
@@ -784,7 +792,7 @@ def test_an_outage_at_a_cancels_own_write_pages_each_leg_as_last_read(monkeypatc
     page = made.alarms.sent[-1]
     assert len(calls) == 1
     assert "as the journal last read them, before a later read or write failed" in page
-    assert step_of("sim-o-1", SECOND) in page
+    assert step_of(*legs_of("sim-o-1")) in page
 
 
 def test_a_one_order_plan_in_doubt_gets_no_step_at_the_broker() -> None:
@@ -834,7 +842,7 @@ def test_a_page_with_no_read_after_both_legs_went_gives_the_rule_for_a_pair_left
     page = made.alarms.sent[-1]
     assert made.submits() == [FIRST, SECOND]
     assert calls == [] and f"{SECOND} not known, since the journal could not be read" in page
-    assert step_of(FIRST, SECOND) in page
+    assert step_of(*legs_of()) in page
 
 
 def test_a_page_with_no_read_names_a_first_leg_whose_partner_was_never_sent(monkeypatch) -> None:
@@ -846,7 +854,7 @@ def test_a_page_with_no_read_names_a_first_leg_whose_partner_was_never_sent(monk
     page = made.alarms.sent[-1]
     assert made.submits() == [FIRST]
     assert f"{FIRST} not known, {SECOND} not sent, since the journal could not be read" in page
-    assert step_of(FIRST, SECOND) in page
+    assert step_of(*legs_of()) in page
 
 
 def test_a_one_order_plan_with_no_read_gets_no_step_at_the_broker(monkeypatch) -> None:
@@ -873,7 +881,7 @@ def test_a_page_with_no_read_names_only_the_failing_strategys_legs(monkeypatch) 
     made.send_attempt()
     page = made.alarms.sent[-1]
     assert made.submits() == [FIRST, SECOND, third]
-    assert step_of(third, fourth) in page
+    assert step_of(f"{third} to buy 2 GLD", f"{fourth} to sell 1 USO") in page
     named = page[page.index("On the broker's site") : page.index(CUTOFF)]
     assert FIRST not in named and SECOND not in named
 
@@ -889,7 +897,7 @@ def test_a_page_with_no_read_names_a_rejected_leg_by_its_state(monkeypatch) -> N
     assert f"the order {SECOND} is Rejected" in page
     assert f"{FIRST} acknowledged, {SECOND} Rejected, since the journal could not be read" in page
     # A rejected order still shows on the broker's site, so the step names the statuses.
-    assert step_of(FIRST, SECOND) in page
+    assert step_of(*legs_of()) in page
 
 
 def test_a_page_from_an_earlier_read_gives_the_rule_where_both_legs_may_be_whole(
@@ -910,7 +918,7 @@ def test_a_page_from_an_earlier_read_gives_the_rule_where_both_legs_may_be_whole
     assert calls == [] and made.submits() == [FIRST, SECOND]
     assert "as the journal last read them, before a later read or write failed" in page
     # The broker may hold the pair whole, so the step cancels only where it does not.
-    assert step_of("sim-o-1", SECOND) in page
+    assert step_of(*legs_of("sim-o-1")) in page
 
 
 def test_a_page_with_no_read_gives_no_step_where_the_broker_rejected_the_first_leg(
@@ -942,3 +950,20 @@ def test_a_page_after_the_paths_outage_on_the_first_leg_gives_no_step(monkeypatc
     page = made.alarms.sent[-1]
     assert f"{FIRST} not sent, {SECOND} not sent, since a store stopped answering" in page
     assert CANCEL not in page
+
+
+def test_a_page_with_no_read_gives_the_step_for_a_first_leg_the_path_calls_lost(
+    monkeypatch,
+) -> None:
+    """A lost order's sending is unproved, so it may be working at the broker alone."""
+    from ithildinruntime.execution.order_path import OrderPath
+    from ithildinruntime.execution.send import SendStage
+
+    made = SendWorld(CLOSES)
+    made.ready(close_of(FULL), PAIR)
+    monkeypatch.setattr(OrderPath, "send", lambda self, name: OrderState.LOST)
+    monkeypatch.setattr(SendStage, "_read", lambda self, said, report: None)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert f"{FIRST} Lost" in page
+    assert step_of(*legs_of()) in page
