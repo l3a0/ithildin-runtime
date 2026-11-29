@@ -17,7 +17,8 @@ two never drift apart.
    stored as it came, and a `read` entry names it, before anything judges it.
    A `CancelSent` order's lookup goes through `OrderPath.cancel_lookup` and is
    judged by the cancel's own rule. Any other goes through
-   `OrderPath.ended_lookup`, and each halt names the stored answer.
+   `OrderPath.ended_lookup`, and each halt names the stored answer where one
+   was stored.
 
 What a person reads shows a broker's order or fill id where it is one the
 journal takes, and no other text of the broker's.
@@ -98,13 +99,18 @@ class Keep:
         self._decision = decision
         self._key: Callable[[int], str] = lambda n: lookup_key(deployment, run, at, stage, n)
         self._folder = self._key(1).rpartition("/")[0]
+        # What `quietly` stored, in order, which no read of the store is needed to list.
+        self.made: list[BlobRef] = []
 
     def __call__(self, found: OrderLookup) -> BlobRef:
         return self._stored(found, named=True)
 
     def quietly(self, found: OrderLookup) -> BlobRef:
         """Store the answer, listed in the result and named in no header until `listed` names it."""
-        return self._stored(found, named=False)
+        ref = self._stored(found, named=False)
+        if ref not in self.made:
+            self.made.append(ref)
+        return ref
 
     def _stored(self, found: OrderLookup, *, named: bool) -> BlobRef:
         try:
@@ -166,7 +172,10 @@ def journal_read(
     Once the lookups end, or one halts, every lookup a `read` entry of this
     stage at this decision names after the capture's own is listed in the
     decision's result, in the journal's order, whichever attempt or instance
-    stored it. An outage lists only what this attempt stored.
+    stored it, and then any this attempt stored that the journal does not
+    name. An outage reads the journal no more, so it lists from the view the
+    lookups last read, and passes through as an outage, one met while listing
+    after a halt included.
     """
     view = recorded(account, view, lambda v: _read_entry(v, stage, ref, read, at, clock), report)
     seq = next(n for n, entry in view.reads.items() if entry.ref == ref)
@@ -191,27 +200,37 @@ def journal_read(
             elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
                 view = _ended(account, name, order, path, report, keep, stage, at)
     except Outage:
+        # The journal is not read again, so the view the loop last read is listed.
+        _lookups(keep, view, seq, stage, at)
         raise
     except Halt:
         try:
-            _lookups(keep, account.view(report), seq, stage, at)
+            newest = account.view(report)
+        except Outage:
+            # An outage stays one, and stops the stage's other writes.
+            _lookups(keep, view, seq, stage, at)
+            raise
         except Halt:
-            # The halt that stopped the lookups is the one to tell, and this attempt's are listed.
-            pass
+            # The halt that stopped the lookups is the one to tell.
+            newest = view
+        _lookups(keep, newest, seq, stage, at)
         raise
     _lookups(keep, view, seq, stage, at)
     return view, seq
 
 
 def _lookups(keep: Keep, view: View, seq: int, stage: str, at: datetime) -> None:
-    """List the sync's lookups the journal names, after the capture's own `read`, in its order."""
-    keep.listed(
-        [
-            entry.ref
-            for n, entry in sorted(view.reads.items())
-            if n > seq and entry.stage == stage and entry.decision_at == at
-        ]
-    )
+    """List the sync's lookups `view` names after the capture's own `read`, in the journal's order.
+
+    Then each this attempt stored that `view` does not name, as an outage
+    leaves one, in the order it was stored.
+    """
+    named = [
+        entry.ref
+        for n, entry in sorted(view.reads.items())
+        if n > seq and entry.stage == stage and entry.decision_at == at
+    ]
+    keep.listed([*named, *(ref for ref in keep.made if ref not in named)])
 
 
 def recorded(

@@ -1547,3 +1547,38 @@ def test_an_outage_in_the_send_stages_sync_stays_an_outage_and_reads_no_loss(
         # The journal's own words, with no stored key joined on as a plain halt's are.
         assert "expired was not stored in the journal" in result.halt.reason
         assert "/execution/send/lookup-" not in result.halt.reason, result.halt.reason
+    if refused != "the lookup":
+        # The answer this attempt stored is listed and named, with no read of the store.
+        lookups = [ref.key.rpartition("/")[2] for ref in result.outputs if "/lookup-" in ref.key]
+        assert lookups == ["lookup-1.json"]
+        named = [k.rpartition("/")[2] for k in result.header.inputs if "/lookup-" in k]
+        assert named == ["lookup-1.json"]
+
+
+def test_an_outage_while_listing_after_a_lookup_halts_stays_an_outage(monkeypatch) -> None:
+    def lookup(self, broker_order_id):
+        return Ack(Outcome.NOT_FOUND, None, None, b"{}", self._stamp()[0])
+
+    made = _dropped_at_the_send(monkeypatch, lookup)
+    read = _watch_loss(monkeypatch)
+    # The send stage's read, then the lookup's `read`, after which the journal stops answering.
+    landed = journal_entry_key(ACCOUNT, len(made.rows()) + 2)
+    down = {"now": False}
+
+    def before(number: int, op: str, key: str) -> None:
+        if down["now"] and op == "list":
+            raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    def after(number: int, op: str, key: str) -> None:
+        if op == "create" and key == landed:
+            down["now"] = True
+
+    made.store.before, made.store.after = before, after
+    result = made.send_attempt()
+    made.store.before = made.store.after = lambda number, op, key: None
+    assert result.halt is not None
+    # The outage passes on, so the loss is not read against a journal that does not answer.
+    assert read == [], read
+    lookups = [ref.key.rpartition("/")[2] for ref in result.outputs if "/lookup-" in ref.key]
+    assert lookups == ["lookup-1.json"]
+    assert any("/lookup-1.json" in k for k in result.header.inputs)

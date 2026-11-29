@@ -86,6 +86,7 @@ from ithildinruntime.execution.sync import Keep
 from ithildinruntime.journal import (
     AbandonedEntry,
     AckEntry,
+    CancelEntry,
     ExpiredEntry,
     InDoubtEntry,
     IntentEntry,
@@ -1412,6 +1413,22 @@ def test_2_a_second_attempt_at_a_halting_lookup_stores_its_own_answer(case: str)
     assert found.asked_at == world.clock.at
 
 
+def test_2_an_outage_lists_the_earlier_lookup_its_view_names_and_its_own() -> None:
+    world = ready()
+    stage = unlisted_stage(world, not_found)
+    assert world.attempt(stage).halt is not None
+    first = stored_lookup(world)[0]
+    world.clock.at += timedelta(seconds=1)
+    # The second attempt's lookup is stored, and the journal refuses its `read` entry.
+    world.store.refuse(("create", journal_entry_key(ACCOUNT, len(world.rows()) + 1)))
+    again = world.attempt(stage)
+    world.store.before = lambda n, op, key: None
+    assert again.halt is not None and "was not stored in the journal" in again.halt.reason
+    second = stored_lookup(world, 2)[0]
+    assert [ref.key for ref in again.outputs if "/lookup-" in ref.key] == [first, second]
+    assert [k for k in again.header.inputs if "/lookup-" in k] == [first, second]
+
+
 def test_2_a_lookup_is_dated_by_when_it_was_asked() -> None:
     world = ready()
     asked = world.clock.at
@@ -2705,7 +2722,28 @@ def test_a_keep_lists_only_a_lookup_of_its_own_stage_and_decision() -> None:
         f"{folder}/account.json",
         f"{folder}/lookup-x.json",
         f"{folder}/lookup-.json",
+        f"{folder}/lookup-01.json",
+        f"{folder}/lookup-1",
         mine,
     ]
     keep.listed([BlobRef(key, "a" * 64) for key in refs])
     assert [ref.key for ref in decision.listed] == [mine]
+
+
+def test_a_cancels_lookup_in_the_sync_is_named_by_no_lookup_after_it() -> None:
+    """A stored answer's bytes hang on no lookup before it in the same sync, a cancel's included."""
+    world = two_ended()
+    first, second = list(world.view().live)
+    held = world.view().orders[first]
+    assert held.broker_order_id is not None
+    # The first order's cancel went out and its answer was lost, so the sync looks it up first.
+    world._record(CancelEntry(first, held.broker_order_id, 1, len(world.rows())))
+    result = world.attempt()
+    assert result.halt is None, result.halt.reason
+    assert world.view().orders[first].state is not OrderState.CANCEL_SENT
+    cancel, ended = stored_lookup(world, 1), stored_lookup(world, 2)
+    assert (cancel[1].client_order_id, ended[1].client_order_id) == (first, second)
+    (data,) = [world.store.blobs[ended[0]]]
+    named = decode_output(data, OrderLookup).header.inputs
+    assert not [key for key in named if "/lookup-" in key], named
+    assert [k for k in result.header.inputs if "/lookup-" in k] == [cancel[0], ended[0]]
