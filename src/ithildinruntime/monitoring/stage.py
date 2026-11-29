@@ -18,8 +18,9 @@ handler takes five steps, in order.
    with the instrument, the session and both prices. A flag stays in the
    lookback for up to 40 sessions, longer than any run, so its claim is keyed
    by the deployment, the instrument, the flagged session, the field and the
-   rule, under `flags/`, and it pages once. A flag whose instrument no key can
-   name halts monitoring's decision, whose own halt pages.
+   rule, under `flags/`, and it pages once. A flag whose instrument or field no
+   key can name halts monitoring's decision once every other flag has paged, and
+   that halt pages.
 4. **Store its status**: whether this decision succeeded, and the last one that did.
 5. **Ping the dead-man check**, last, unless a page is owed, a refused push
    holds it back or monitoring's claims could not be listed as it started, as
@@ -139,7 +140,11 @@ def passed_on(cause: BlobRef | None, own: str, stages: Sequence[str]) -> bool:
 
 
 def flag_name(flag: SpikeFlag) -> str | None:
-    """The part of a flag's claim key after its instrument, or `None` for a rule that halts."""
+    """The part of a flag's claim key after its instrument.
+
+    It is `None` for a rule that halts, and for a paged rule whose session and field
+    cannot form a key.
+    """
     rule = _RULES.get(flag.rule)
     if rule is None:
         return None
@@ -210,9 +215,9 @@ class MonitoringStage:
         except Halt as halt:
             # Its own halt pages, so the owner learns why no ping comes, and sends no ping.
             alarm = HALT_STORED(
-                f"monitoring stored a halt at the decision of {at:%Y-%m-%dT%H:%M}Z, so the "
-                "halts and flags of that decision are not paged and no ping is sent: "
-                f"{halt.reason}",
+                f"monitoring stored a halt at the decision of {at:%Y-%m-%dT%H:%M}Z, so what "
+                "it had not paged of that decision before the halt is not paged and no ping "
+                f"is sent: {halt.reason}",
                 scope=f"monitoring:{halt_digest(halt.reason)}",
                 clears=Clears.on(self._live),
             )
@@ -311,17 +316,15 @@ class MonitoringStage:
         if snapshot is None:
             return []
         outcomes = []
+        unnamed = 0
         for instrument in sorted(snapshot.flags):
             for flag in snapshot.flags[instrument]:
-                name = flag_name(flag)
-                if name is None:
+                if flag.rule not in _RULES:
                     continue
-                if not is_name(instrument):
-                    # Its own halt pages, so the flag is never dropped unseen.
-                    raise Halt(
-                        "a flag's instrument cannot form a storage key, so its page "
-                        "cannot be claimed once"
-                    )
+                name = flag_name(flag)
+                if name is None or not is_name(instrument):
+                    unnamed += 1
+                    continue
                 kind = _RULES[flag.rule][1]
                 alarm = kind(
                     f"{instrument}'s {flag.field} of {_day(flag.session)} is {flag.price} against "
@@ -331,6 +334,12 @@ class MonitoringStage:
                 )
                 claim = flag_claim_key(self._deployment, instrument, name)
                 outcomes.append(self._pages.page(alarm, claim))
+        if unnamed:
+            # Every flag that has a key has paged. Its own halt pages, so no flag goes unseen.
+            raise Halt(
+                f"{unnamed} flag(s) name an instrument or a field that cannot form a storage "
+                "key, so their pages cannot be claimed once"
+            )
         return outcomes
 
     def _finish(self, at: datetime, outcomes: list[Paged]) -> None:

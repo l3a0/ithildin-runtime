@@ -765,8 +765,26 @@ def test_a_flag_on_a_quotes_midpoint_and_a_close_below_the_low_page_apart(world:
     ]
 
 
-def test_a_flag_whose_instrument_no_key_can_name_halts_and_pages_the_halt(world: World) -> None:
-    flags = {"BRK/B": (flag("close-to-close move past the written multiple"),)}
+def test_a_flag_whose_instrument_no_key_can_name_halts_after_every_other_page(
+    world: World,
+) -> None:
+    move = flag("close-to-close move past the written multiple")
+    # "AAA/B" sorts before "GLD", so the halt cannot come before GLD's page.
+    flags = {"AAA/B": (move,), "GLD": (move,)}
+    result = world.decide(FIRST, {"risk": ("risk refused a thing", None)}, flags=flags)
+    assert result.halt is not None
+    assert result.halt.reason.startswith("1 flag(s) name an instrument or a field that")
+    reasons = sorted(a.reason for a in world.channel.alarms)
+    assert len(reasons) == 3
+    assert reasons[0].startswith("GLD's close of 2026-11-27 is 6.5 against 65")
+    assert reasons[1].startswith("monitoring stored a halt at the decision of")
+    assert "what it had not paged of that decision before the halt" in reasons[1]
+    assert reasons[2].startswith("risk stored a halt")
+    assert world.channel.pings == 0
+
+
+def test_a_paged_flag_whose_field_no_key_can_name_halts(world: World) -> None:
+    flags = {"GLD": (flag("close-to-close move past the written multiple", "close price"),)}
     result = world.decide(FIRST, flags=flags)
     assert result.halt is not None and "cannot form a storage key" in result.halt.reason
     (alarm,) = world.channel.alarms

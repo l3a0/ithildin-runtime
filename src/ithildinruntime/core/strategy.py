@@ -20,8 +20,8 @@ or zero one (hard limit 3). The reader refuses these.
 1. An empty list of names, a name the key builder refuses, a name given
    twice, a named strategy with no file, and a file that cannot be read,
    is not UTF-8 or is not TOML.
-2. A missing or empty `instruments`, one that is not a list of strings, and
-   a repeated or empty instrument.
+2. A missing or empty `instruments`, one that is not a list of strings, a
+   repeated or empty instrument, and an instrument no storage key can name.
 3. A top-level value other than `instruments` that is not a table.
 4. A number that is infinite, not a number, or past the codec's bounds,
    because an infinite maximum age would switch a staleness rule off.
