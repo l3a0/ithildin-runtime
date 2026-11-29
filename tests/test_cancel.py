@@ -794,3 +794,84 @@ def test_a_pair_that_settles_whole_gets_no_step_at_the_broker(monkeypatch) -> No
     made.send_attempt()
     assert calls == [] and made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
     assert "cancel it there at once" not in made.alarms.sent[-1]
+
+
+def test_a_refused_lookup_with_no_copy_says_whether_the_cancel_landed_is_unknown() -> None:
+    judged = cancel_entry(FIRST, ORDER, 9, Ack(R, None, None, b"{}", AT), None, AT, lookup=True)
+    assert type(judged.record) is CancelAnswerEntry
+    assert judged.halt is not None and "whether the cancel landed is unknown" in judged.halt
+    assert "contradicts the journal" not in judged.halt
+
+
+def _unread_after(monkeypatch, made: SendWorld, name: str) -> None:
+    """Refuse every read and write of the journal once the broker has answered `name`."""
+    from tests.support.watched_broker import watch_submits
+
+    def refuse(intent) -> None:
+        if intent.client_order_id == name:
+            made.store.refuse(("*", "journal/"))
+
+    watch_submits(monkeypatch, after=refuse)
+
+
+def test_a_page_with_no_read_after_both_legs_went_cancels_only_a_pair_left_alone(
+    monkeypatch,
+) -> None:
+    """Both legs may be at the broker, so the step cancels only where it holds some, not all."""
+    made = SendWorld(CLOSES)
+    made.ready(close_of(FULL), PAIR)
+    calls = watch_cancels(monkeypatch)
+    _unread_after(monkeypatch, made, SECOND)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert calls == [] and f"{SECOND} not known, since the journal could not be read" in page
+    assert (
+        f"If the broker's site holds orders for some of {FIRST} and {SECOND} and none for the "
+        "rest, cancel each one it holds there at once, since the platform does not resend. Where "
+        "it holds all of them, the pair is whole and needs no step there. The platform's cancel "
+        "cutoff is 2026-11-03 20:50 UTC" in page
+    )
+
+
+def test_a_page_with_no_read_names_a_first_leg_whose_partner_was_never_sent(monkeypatch) -> None:
+    """The first leg may be at the broker and the second never went, so it may stand alone."""
+    made = SendWorld(CLOSES)
+    made.ready(close_of(FULL), PAIR)
+    _unread_after(monkeypatch, made, FIRST)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert made.submits() == [FIRST]
+    assert f"{FIRST} not known, {SECOND} not sent, since the journal could not be read" in page
+    assert (
+        f"If the broker's site shows an order for {FIRST} working, cancel it there at once, since "
+        "the platform does not resend. The platform's cancel cutoff is 2026-11-03 20:50 UTC" in page
+    )
+
+
+def test_a_one_order_plan_with_no_read_gets_no_step_at_the_broker(monkeypatch) -> None:
+    made = SendWorld(CLOSES)
+    made.ready(close_of(FULL), {CHAN: {GLD: 3}})
+    _unread_after(monkeypatch, made, FIRST)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert f"{FIRST} not known, since the journal could not be read" in page
+    assert "at once" not in page
+
+
+def test_a_page_with_no_read_names_only_the_failing_strategys_legs(monkeypatch) -> None:
+    """The other strategy's pair went whole, so the step at the broker leaves it out."""
+    at = close_of(FULL)
+    third, fourth = order_id(TWO, at, 3), order_id(TWO, at, 4)
+    made = SendWorld(
+        CLOSES,
+        strategies=(strategy(), strategy(TWO)),
+        others=(gates.constraints(strategy=TWO),),
+    )
+    made.ready(at, {**PAIR, TWO: {GLD: 2, USO: -1}})
+    _unread_after(monkeypatch, made, third)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert made.submits() == [FIRST, SECOND, third]
+    step = page[page.index("If the broker's site") : page.index("The platform's cancel cutoff")]
+    assert f"shows an order for {third} working, cancel it there at once" in step
+    assert FIRST not in step and SECOND not in step and fourth not in step

@@ -696,17 +696,16 @@ class SendStage:
             named = ", ".join(stands(order.client_order_id) for order in orders)
             legs = f"{named}, since {why}"
             # No read gave a broker's id, so the failing strategy's legs that went are named by
-            # their client order id, since each may be at the broker alone.
-            alone = [
-                o.client_order_id
-                for o in orders
-                if o.strategy == orders[place].strategy and o.client_order_id in sent
-            ]
-            if alone:
-                legs = (
-                    f"{legs}. If the broker's site shows an order for {', '.join(alone)} working, "
-                    "cancel it there at once, since the platform does not resend"
-                )
+            # their client order id, since each may be at the broker alone. The leg whose call
+            # failed may be there too unless the path's halt is an `Outage`, and naming it keeps
+            # a person from cancelling one leg of a pair that is whole at the broker.
+            pair_legs = [o.client_order_id for o in orders if o.strategy == orders[place].strategy]
+            alone = [name for name in pair_legs if name in sent]
+            failing = orders[place].client_order_id
+            if not isinstance(halt, Outage) and failing not in alone:
+                alone.append(failing)
+            if len(pair_legs) > 1 and alone:
+                legs = f"{legs}{_by_hand(alone, len(alone) == len(pair_legs), pair.at)}"
         else:
             legs = "; ".join(
                 _paged(
@@ -912,8 +911,6 @@ def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: s
     ]
     if not working and not doubtful:
         return ""
-    sessions = load_sessions()
-    cutoff = to_utc(sessions.opened_by(at).day, BeforeClose(CANCEL_CUTOFF), sessions)
     shows = []
     if working:
         shows.append(f"{', '.join(working)} working")
@@ -923,8 +920,39 @@ def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: s
         )
     return (
         f". If the broker's site shows {' or '.join(shows)}, cancel it there at once, since the "
-        f"platform does not resend. The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC"
+        f"platform does not resend{_cutoff(at)}"
     )
+
+
+def _by_hand(names: list[str], every: bool, at: datetime) -> str:
+    """The step for a page no read succeeded for, naming each leg by its client order id.
+
+    `names` are the failing strategy's legs that may be at the broker, and
+    `every` says whether they are all of its legs. Where they are, the broker
+    may hold the pair whole, so the step is to cancel only where it holds some
+    legs and not the others, since cancelling one leg of a whole pair by hand
+    leaves the other alone. Where a leg was never sent, any leg the broker holds
+    working is alone.
+    """
+    if every:
+        step = (
+            f". If the broker's site holds orders for some of {' and '.join(names)} and none for "
+            "the rest, cancel each one it holds there at once, since the platform does not "
+            "resend. Where it holds all of them, the pair is whole and needs no step there"
+        )
+    else:
+        step = (
+            f". If the broker's site shows an order for {' or '.join(names)} working, cancel it "
+            "there at once, since the platform does not resend"
+        )
+    return f"{step}{_cutoff(at)}"
+
+
+def _cutoff(at: datetime) -> str:
+    """The platform's cancel cutoff for the session `at` falls in, as a step quotes it."""
+    sessions = load_sessions()
+    cutoff = to_utc(sessions.opened_by(at).day, BeforeClose(CANCEL_CUTOFF), sessions)
+    return f". The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC"
 
 
 def _leg(name: str, order: object) -> str:
