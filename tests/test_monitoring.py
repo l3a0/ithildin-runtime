@@ -399,7 +399,7 @@ def test_two_reasons_of_monitorings_own_halt_page_apart(world: World) -> None:
     assert len(_own_halts(world)) == 2
 
 
-def test_reads_the_store_does_not_answer_page_monitorings_halt_at_each_decision(
+def test_reads_the_store_does_not_answer_page_monitorings_halt_once_a_window(
     world: World,
 ) -> None:
     outages: list[Alarm] = []
@@ -431,8 +431,10 @@ def test_reads_the_store_does_not_answer_page_monitorings_halt_at_each_decision(
     down[0] = result_key(DEPLOYMENT, RUN, SECOND, MONITORING_STAGE)
     assert world.run(SECOND, held).halt is not None
     assert len(_own_halts(world)) == 2
-    # After a success on the same instance, the outage pages again, and only the success
-    # pinged.
+    # One outage alarm each for FIRST twice and SECOND, so no decision read the store again.
+    assert len(outages) == 3
+    # A success, then the outage again in SECOND's 15-minute window: that window has paged.
+    # Only the success pinged.
     down.clear()
     for stage in READS:
         result = DecisionResult(
@@ -444,16 +446,59 @@ def test_reads_the_store_does_not_answer_page_monitorings_halt_at_each_decision(
     assert world.run(THIRD, held).halt is None
     down.append(result_key(DEPLOYMENT, RUN, FOURTH, MONITORING_STAGE))
     assert world.run(FOURTH, held).halt is not None
-    assert len(_own_halts(world)) == 3
+    assert len(_own_halts(world)) == 2
     assert world.channel.pings == 1
 
 
-def test_a_status_write_the_store_does_not_answer_pages_at_each_decision(world: World) -> None:
-    # The outage comes after the last success was read, on the status write.
-    world.store.refused = output_key(DEPLOYMENT, RUN, SECOND, MONITORING_STAGE, STATUS_OUTPUT)
-    assert world.decide(SECOND).halt is not None
-    world.store.refused = output_key(DEPLOYMENT, RUN, THIRD, MONITORING_STAGE, STATUS_OUTPUT)
-    assert world.decide(THIRD).halt is not None
+def test_a_status_write_the_store_does_not_answer_pages_once_a_window(world: World) -> None:
+    # The outage comes after the last success was read, on the status write. FIRST falls in
+    # the window from 20:30, and SECOND and THIRD in the one from 20:45.
+    for at in (FIRST, SECOND, THIRD):
+        world.store.refused = output_key(DEPLOYMENT, RUN, at, MONITORING_STAGE, STATUS_OUTPUT)
+        assert world.decide(at).halt is not None
+    assert len(_own_halts(world)) == 2
+    # An outage met at another point in the same window, a read, pages no more.
+    world.store.refused = None
+    for stage in READS:
+        result = DecisionResult(
+            world.header(stage, FOURTH),
+            (world.snapshot(FOURTH),) if stage == DATA_STAGE else (),
+            None,
+        )
+        world.storage.put_result(result_key(DEPLOYMENT, RUN, FOURTH, stage), result)
+    get = world.store.get
+
+    def refused(key: str) -> bytes:
+        if key == result_key(DEPLOYMENT, RUN, FOURTH, DATA_STAGE):
+            raise StoreUnavailable(key, "no answer")
+        return get(key)
+
+    world.store.get = refused  # type: ignore[method-assign]
+    assert world.run(FOURTH).halt is not None
+    assert len(_own_halts(world)) == 2
+
+
+def test_an_outage_window_is_the_forwarders_first_repeat_and_bounds_a_session() -> None:
+    from ithildinruntime.monitoring import OUTAGE_PAGE_EVERY, outage_window
+    from ithildinruntime.runtime.supervisor.deadline import PAGE_AGAIN_FIRST
+
+    assert OUTAGE_PAGE_EVERY == PAGE_AGAIN_FIRST
+    # A session of 390 decisions a minute apart, starting off a window's edge.
+    start = datetime(2026, 11, 30, 14, 31, tzinfo=UTC)
+    windows = sorted({outage_window(start + timedelta(minutes=m)) for m in range(390)})
+    assert len(windows) == 27
+    assert all(b - a == OUTAGE_PAGE_EVERY for a, b in zip(windows, windows[1:], strict=False))
+    assert outage_window(FIRST) == datetime(2026, 11, 30, 20, 30, tzinfo=UTC)
+
+
+def test_a_halt_after_the_last_success_is_read_pages_once_until_a_success(world: World) -> None:
+    flags = {"AAA/B": (flag("close-to-close move past the written multiple"),)}
+    # FIRST and SECOND fall in two 15-minute windows, so a key by window would page twice.
+    world.decide(FIRST, flags=flags)
+    world.decide(SECOND, flags=flags)
+    assert len(_own_halts(world)) == 1
+    world.decide(THIRD)
+    world.decide(FOURTH, flags=flags)
     assert len(_own_halts(world)) == 2
 
 

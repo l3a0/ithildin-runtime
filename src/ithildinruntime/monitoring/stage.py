@@ -34,8 +34,9 @@ steps 4 and 5. A halt of monitoring's own, such as a result it cannot read,
 pages with its reason, once per reason in a run and again after a decision
 succeeds as step 2's halts do, becomes its result and sends no ping, so the
 dead-man check pages too. A halt whose last success cannot be read pages once in
-a run. A store outage pages at each decision it halts, because the store's own
-outage alarm holds a repeat and the dead-man check waits out its grace.
+a run. A store outage pages once in each `OUTAGE_PAGE_EVERY` window it halts a
+decision in, because the store's own outage alarm holds a repeat and the dead-man
+check waits out its grace.
 The ping goes before the loop stores the result.
 """
 
@@ -46,7 +47,7 @@ import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Protocol
 
 from ithildinruntime.core import (
@@ -80,11 +81,13 @@ from .ping import DeadMan
 
 __all__ = [
     "STATUS_OUTPUT",
+    "OUTAGE_PAGE_EVERY",
     "WATCH_SILENT_AFTER",
     "MonitoringStage",
     "MonitoringStatus",
     "flag_name",
     "halt_digest",
+    "outage_window",
     "passed_on",
 ]
 
@@ -92,6 +95,9 @@ STATUS_OUTPUT = "status"
 # Seconds without a watch tick, or since its start where none has ended, after which a
 # decision pages the watch as silent.
 WATCH_SILENT_AFTER = 60.0
+# The window an outage's own halt pages once in, the forwarder's first repeat interval,
+# `PAGE_AGAIN_FIRST`, so a later outage waits no longer than the store's own repeat does.
+OUTAGE_PAGE_EVERY = timedelta(minutes=15)
 _FORMAT = 1
 # The two rules a flag pages on, by the words data's spike rules record, and a word for each key.
 _RULES = {
@@ -142,6 +148,12 @@ def passed_on(cause: BlobRef | None, own: str, stages: Sequence[str]) -> bool:
         return False
     found = read_result_key(cause.key)
     return found is not None and found[1] != own and found[1] in stages
+
+
+def outage_window(at: datetime) -> datetime:
+    """The start of the `OUTAGE_PAGE_EVERY` window a decision falls in, in UTC."""
+    every = int(OUTAGE_PAGE_EVERY.total_seconds())
+    return at - timedelta(seconds=int(at.timestamp()) % every, microseconds=at.microsecond)
 
 
 def flag_name(flag: SpikeFlag) -> str | None:
@@ -231,12 +243,13 @@ class MonitoringStage:
             )
             # Keyed by the last success, so a reason pages once in a run and again after a
             # decision succeeds, as a stage's halts page. A last success that cannot be read
-            # keys it as none. An outage keys it by its own decision, which every instance
-            # computes alike without the store: the store's repeat alarm can be held and the
-            # dead-man check waits out its grace, so this is the page each outage gets, and
-            # a repeat is the cheaper failure.
+            # keys it as none. An outage keys it by the window its decision falls in, which
+            # every instance computes alike without the store: the store's repeat alarm can
+            # be held and the dead-man check waits out its grace, so a later outage waits at
+            # most one window for this page, and a session pages at most once a window.
             if isinstance(halt, Outage):
-                after = f"at-{decision_part(at)}"
+                # One name for any outage, so two outage points in a window page once.
+                name = f"monitoring-outage-{decision_part(outage_window(at))}"
             else:
                 if not known:
                     try:
@@ -244,7 +257,7 @@ class MonitoringStage:
                     except Halt:
                         since = None
                 after = decision_part(since) if since is not None else "none"
-            name = f"monitoring-{halt_digest(halt.reason)}-{after}"
+                name = f"monitoring-{halt_digest(halt.reason)}-{after}"
             self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))
             return decision.halted(halt)
         # The ping goes before the loop stores this result. A result that cannot be stored

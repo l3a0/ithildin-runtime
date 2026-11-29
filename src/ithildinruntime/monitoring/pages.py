@@ -6,7 +6,9 @@ pager in memory, `adapters.ntfy.Pager`, collapses repeats only within one
 process. So each page here goes through three steps.
 
 1. **Claim.** Monitoring creates a claim at a key that names the fault, not
-   the decision that met it, holding the alarm it is about to push. A key that
+   the decision that met it, holding the alarm it is about to push. Its own
+   halt on a store outage names the 15-minute window its decision falls in, as
+   that rule says. A key that
    already holds another claim means another try owns the page, and this one
    stays quiet. The claim's bytes name this instance, the time and a random
    attempt, so no other call's claim reads as this one's, and a try of this

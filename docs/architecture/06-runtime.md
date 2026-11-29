@@ -852,8 +852,9 @@ Every halt takes the same route.
 3. Monitoring, which reads every component's results, journals every halt,
    raises an alarm on the halt that names no earlier one, once per reason in
    a run until a decision succeeds, writes the decision's report and pings the
-   heartbeat service. [Monitoring tells the owner once](../design.md#rule-7-monitoring-tells-the-owner-once)
-   says how its own halt on a store outage pages.
+   heartbeat service. Its own halt on a store outage pages once in each
+   15-minute window instead, as [Monitoring tells the owner once](../design.md#rule-7-monitoring-tells-the-owner-once)
+   says.
 
 The same route runs in every mode, and the run goes on to its next decision,
 which halts again if the cause is still there. A single crash is not a
