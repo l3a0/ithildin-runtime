@@ -870,12 +870,13 @@ alarms once in each 15-minute window it halts a decision in, because the
 store's own outage alarm holds a repeat inside its interval and the
 dead-man check alarms only once its grace has passed. So an outage waits
 at most 15 minutes for its page, though a later one inside a window that
-has already paged gets none unless it lasts into the next window, and a session of 6.5 hours
+has already paged usually gets none unless it lasts into the next window, and a session of 6.5 hours
 pushes at most 27 of them, against the push server's limit of about 250 a
 day. Where the store will not take the page's claim either, each process
 pages a window once, so two instances push at most 54, and a restart of
-monitoring's unit counts as a new process. A push that got no answer is
-tried again at the window's next decision, so the count can run higher. Where monitoring's own result
+monitoring's unit counts as a new process. A push the server refused or did
+not answer, where the store would not take the claim, is tried again at the
+window's next decision, so the count can run higher. Where monitoring's own result
 cannot be stored either, it pages the outage once, then holds that halt and
 stops receiving, and the loop's alarms that it could not store that halt and
 that it holds it are the next pages. The price is a

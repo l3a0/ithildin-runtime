@@ -36,7 +36,7 @@ succeeds as step 2's halts do, becomes its result and sends no ping, so the
 dead-man check pages too. A halt whose last success cannot be read pages once in
 a run. A store outage pages once in each `OUTAGE_PAGE_EVERY` window it halts a
 decision in, once for each process where the store will not take the claim and
-again after a push that got no answer, because the store's own outage alarm holds
+again after a push the server refused or did not answer, because the store's own outage alarm holds
 a repeat and the dead-man check waits out its grace. The ping goes before the loop
 stores the result.
 """
@@ -247,8 +247,9 @@ class MonitoringStage:
             # keys it as none. An outage keys it by the window its decision falls in, which
             # every instance computes alike without the store: the store's repeat alarm can
             # be held and the dead-man check waits out its grace, so a later outage waits at
-            # most one window for this page, and a session pages at most once a window, for
-            # each process where the store will not take the claim either.
+            # most one window for this page, and a session pages about once a window: once
+            # for each process where the store will not take the claim either, and again
+            # after a push the server refused or did not answer there.
             if isinstance(halt, Outage):
                 # One name for any outage, so two outage points in a window page once.
                 name = f"monitoring-outage-{decision_part(outage_window(at))}"
