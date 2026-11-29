@@ -649,6 +649,9 @@ class SendStage:
         why = "a store stopped answering" if down else "the journal could not be read"
         # A journal that cannot be read takes no abandon either, and each would say why again.
         down = down or view is None
+        # The last view read, which the page falls back on where a later read or write fails, so
+        # it still names each leg's broker id and the step at the broker.
+        first = view
         left: list[str] = []
         for at, order in enumerate(orders[place:], start=place):
             name = order.client_order_id
@@ -671,14 +674,16 @@ class SendStage:
             except Halt as failed:
                 said.append(failed.reason)
         view = None if down else self._read(said, report)
+        fresh = view is not None
         if view is not None:
-            view = self._kept_whole(path, orders, place, view, said, report, pair)
+            view, fresh = self._kept_whole(path, orders, place, view, said, report, pair)
+        shown = view if view is not None else first
         if left:
             said.append(
                 f"{', '.join(left)} {'was' if len(left) == 1 else 'were'} not journaled abandoned "
                 f"by this stage, since {why}, and none of them was sent"
             )
-        if view is None:
+        if shown is None:
 
             def stands(name: str) -> str:
                 if name in sent:
@@ -689,9 +694,15 @@ class SendStage:
             legs = f"{named}, since {why}"
         else:
             legs = "; ".join(
-                _paged(order, view.orders.get(order.client_order_id)) for order in orders
+                _paged(
+                    order, shown.orders.get(order.client_order_id), order.client_order_id in left
+                )
+                for order in orders
             )
-            legs = f"{legs}{_step(orders, view, pair.at)}"
+            if not fresh:
+                # A cancel may have gone out after this read, so the page says the states are old.
+                legs = f"{legs}, as the journal last read them, before a later read or write failed"
+            legs = f"{legs}{_step(orders, shown, pair.at)}"
         # The legs come first, since a page keeps the end of its reason only as far as it fits.
         what = f"The plan's orders stand so: {legs}. {'. '.join(said)}"
         # The one alarm that names every leg, beside the outage's own where there was one.
@@ -708,7 +719,7 @@ class SendStage:
         said: list[str],
         report: Callable[[], None],
         pair: _Pair,
-    ) -> View | None:
+    ) -> tuple[View, bool]:
         """Cancel each accepted leg of the failing strategy whose partner did not go.
 
         Orders are sorted by strategy, so only the failing strategy can hold a
@@ -719,10 +730,11 @@ class SendStage:
         accepted, and the in-doubt one is left to its own deadline. A leg that
         filled has nothing to cancel. Each cancel is journaled first, its cause
         the failing leg's newest entry, and no clock or cutoff reading stops it.
-        What each says joins `said`, and the view after them is returned. A store
-        that stops answering ends the cancels, and the view read before it is
-        returned, so the page still names each leg's broker id and the step at the
-        broker, since a leg whose cancel was never sent is the one nothing watches.
+        What each says joins `said`, and the view after them is returned, with
+        whether it was read after them. A store that stops answering ends the
+        cancels, and the view read before it is returned, so the page still names
+        each leg's broker id and the step at the broker, since a leg whose cancel
+        was never sent is the one nothing watches.
         """
         strategy = orders[place].strategy
         legs = [order.client_order_id for order in orders if order.strategy == strategy]
@@ -732,22 +744,24 @@ class SendStage:
             return None if found is None else found.state
 
         if not any(state(name) in _ACCEPTED for name in legs):
-            return view
+            return view, True
         for name in legs:
             if state(name) is OrderState.IN_DOUBT:
                 try:
                     path.settle(name, pair.keep, pair.stage, pair.at)
                 except Outage as outage:
                     said.append(outage.reason)
-                    return view
+                    return view, False
                 except Halt as halt:
                     said.append(halt.reason)
+                except Exception as error:
+                    said.append(f"the settle of {name} raised {error_name(error)}")
             read = self._read(said, report)
             if read is None:
-                return view
+                return view, False
             view = read
         if all(state(name) in _WHOLE for name in legs):
-            return view
+            return view, True
         failing = view.orders.get(orders[place].client_order_id)
         cause = failing.entries[-1].seq if failing is not None else view.through.seq
         for name in legs:
@@ -757,7 +771,7 @@ class SendStage:
                 outcome = path.cancel(name, cause, pair.keep, pair.stage, pair.at)
             except Outage as outage:
                 said.append(outage.reason)
-                return view
+                return view, False
             except Halt as halt:
                 said.append(halt.reason)
                 continue
@@ -766,7 +780,8 @@ class SendStage:
                 said.append(f"the cancel of {name} raised {error_name(error)}")
                 continue
             said.append(outcome.said)
-        return self._read(said, report) or view
+        read = self._read(said, report)
+        return (read, True) if read is not None else (view, False)
 
     def _read(self, said: list[str], report: Callable[[], None]) -> View | None:
         """A view of the journal, or `None` with the reason it could not be read added to `said`."""
@@ -840,11 +855,13 @@ def _no_cancel_pending(view: View) -> None:
         raise Halt(f"{named}, so no plan is made until a lookup or a person settles it")
 
 
-def _paged(order: OrderIntent, found: object) -> str:
+def _paged(order: OrderIntent, found: object, unsent: bool = False) -> str:
     """One leg as a page names it: what it is, where it stands, and the broker's id."""
     name = order.client_order_id
     side = "buy" if order.qty > 0 else "sell"
     what = f"{name} to {side} {abs(order.qty)} {order.instrument}"
+    if unsent:
+        return f"{what} was not sent"
     if found is None:
         return f"{what} has no entry"
     state = found.state  # type: ignore[attr-defined]

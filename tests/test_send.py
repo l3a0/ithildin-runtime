@@ -933,7 +933,9 @@ def test_a_journal_that_turns_unreadable_after_the_abandons_names_the_legs_this_
     made.store.before = before
     result = made.send_attempt()
     reason = result.halt.reason
-    assert f"stand so: {first} acknowledged, {second} not known" in reason
+    # The page names each leg as the journal last read it, and says the read is old.
+    assert f"stand so: {first} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in reason
+    assert "as the journal last read them, before a later read or write failed" in reason
     assert "the store's own text" not in reason
     # The second leg was abandoned before the journal went, so nothing says it was not.
     assert "not journaled abandoned" not in reason
@@ -1261,7 +1263,8 @@ def test_an_outage_at_an_abandon_after_a_failed_send_names_a_store(monkeypatch) 
     reason = result.halt.reason
     down = "since a store stopped answering"
     assert f"{first}, {second} were not journaled abandoned by this stage, {down}" in reason
-    assert f"The plan's orders stand so: {first} not sent, {second} not sent, {down}" in reason
+    said = f"The plan's orders stand so: {first} to buy 3 GLD was not sent; {second} to sell 5 USO"
+    assert f"{said} was not sent, as the journal last read them" in reason
     # The abandon's own outage page and the one naming every leg.
     assert len(made.alarms.sent[alarms:]) == 2
 

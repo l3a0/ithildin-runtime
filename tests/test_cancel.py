@@ -178,7 +178,10 @@ def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> No
     # The leg nothing watches gets the step that removes it, and the page names what stands.
     page = made.alarms.sent[-1]
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
-    assert "If the broker's site shows sim-o-1 working, cancel it there before" in page
+    assert (
+        "If the broker's site shows sim-o-1 working, cancel it there before 2026-11-03 20:50 UTC"
+        in page
+    )
     assert "the journal could not be read" not in page
 
 
@@ -503,7 +506,7 @@ def test_a_cancel_left_unsettled_halts_the_next_plan_before_any_order(monkeypatc
     assert made.submits() == [FIRST]
 
 
-def test_the_next_sync_settles_a_cancel_whose_answer_and_lookup_were_both_lost(
+def test_the_next_recover_settles_a_cancel_whose_answer_and_lookup_were_both_lost(
     monkeypatch,
 ) -> None:
     made = stranded(CancelFault.LOSE_ANSWER)
@@ -544,6 +547,8 @@ def test_a_cancel_that_raises_joins_the_stages_halt_and_the_page_still_goes(monk
     monkeypatch.setattr(OrderPath, "cancel", cancel)
     result = made.send_attempt()
     assert f"the cancel of {FIRST} raised RuntimeError" in result.halt.reason
+    # It joins the stage's own reason rather than replacing it.
+    assert f"the order {SECOND} is Rejected" in result.halt.reason
     assert "the vendor's own words" not in result.halt.reason
     assert "If the broker's site shows sim-o-1 working" in made.alarms.sent[-1]
 
@@ -600,6 +605,12 @@ def test_a_lookup_that_is_refused_halts_and_keeps_the_order_cancel_sent() -> Non
     judged = cancel_entry(FIRST, ORDER, 9, _ack(R, _copy(ORDER)), None, AT, lookup=True)
     assert type(judged.record) is CancelAnswerEntry
     assert judged.halt is not None and "contradicts" in judged.halt
+    assert "is refused" in judged.said
+    # A refused lookup whose copy shows the order closed still settles the cancel.
+    closed = _ack(R, _copy(ORDER, state=S.CANCELLED))
+    assert (
+        type(cancel_entry(FIRST, ORDER, 9, closed, None, AT, lookup=True).record) is CancelledEntry
+    )
 
 
 @pytest.mark.parametrize(
@@ -633,3 +644,93 @@ def test_the_fold_refuses_a_confirmation_whose_fills_are_not_the_journals() -> N
     asked = journal.view().orders[order.client_order_id].entries[-1].seq
     with pytest.raises(Halt, match="was cancelled with 1 filled, and its fills come to 0"):
         journal.record(journal.view(), cancelled(order.client_order_id, asked, 1), close_of(FULL))
+
+
+def test_an_outage_at_an_abandon_still_pages_each_leg_and_the_step() -> None:
+    at = close_of(FULL)
+    made = SendWorld(
+        CLOSES,
+        strategies=(strategy(), strategy(TWO)),
+        others=(gates.constraints(strategy=TWO),),
+        faults=Faults(orders={SECOND: OrderFault.REJECT}),
+    )
+    made.ready(at, {**PAIR, TWO: {GLD: 2, USO: -1}})
+
+    def before(number: int, op: str, key: str) -> None:
+        # The journal stops taking writes once the second leg is rejected, so the abandons of
+        # the other strategy's orders fail first.
+        if op == "create" and key.startswith("journal/") and made.kinds()[-1:] == ["rejected"]:
+            raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
+    assert f"{SECOND} to sell 5 USO is Rejected" in page
+    assert "as the journal last read them, before a later read or write failed" in page
+    assert "If the broker's site shows sim-o-1 working, cancel it there before" in page
+
+
+def test_a_settle_that_raises_joins_the_halt_and_the_leg_alone_is_cancelled(monkeypatch) -> None:
+    from ithildinruntime.execution.order_path import OrderPath
+
+    faults = Faults(orders={SECOND: OrderFault.LOSE_ANSWER})
+    made = SendWorld(CLOSES, faults=faults)
+    made.ready(close_of(FULL), PAIR)
+    calls = watch_cancels(monkeypatch)
+
+    def settle(self, *args, **kwargs):
+        raise RuntimeError("the vendor's own words")
+
+    monkeypatch.setattr(OrderPath, "settle", settle)
+    result = made.send_attempt()
+    assert f"the settle of {SECOND} raised RuntimeError" in result.halt.reason
+    # The partner stays in doubt, so it reads as not accepted, and the first leg is cancelled.
+    assert len(calls) == 1 and made.states()[FIRST] == "Cancelled"
+
+
+def test_a_takeover_whose_rewrite_finds_another_handler_stops_the_cancel(monkeypatch) -> None:
+    from ithildinruntime.execution.lease import AccountLease, LeaseLost
+
+    made = stranded()
+    calls = watch_cancels(monkeypatch)
+    lease = account_lease_key(ACCOUNT)
+    dropped = []
+
+    def before(number: int, op: str, key: str) -> None:
+        if not dropped and made.kinds()[-1:] == ["rejected"] and lease in made.store.blobs:
+            if key != lease:
+                dropped.append(key)
+                made.store.drop(lease)
+
+    def settled(self, held, tries):
+        raise LeaseLost("another handler rewrote the lease")
+
+    made.store.before = before
+    monkeypatch.setattr(AccountLease, "settled", settled)
+    result = made.send_attempt()
+    assert dropped and calls == []
+    assert "cancel" not in kinds(made)
+    assert made.states()[FIRST] == "Acknowledged"
+    assert "another handler" in result.halt.reason
+
+
+def test_a_lookup_the_broker_refuses_is_journaled_with_its_bytes_and_halts(monkeypatch) -> None:
+    made = stranded(CancelFault.LOSE_ANSWER)
+    calls = watch_cancels(monkeypatch)
+
+    def lookup(self, broker_order_id):
+        working = BrokerOrder(
+            broker_order_id, FIRST, GLD, Decimal(3), Decimal(0), OrderType.MARKET_ON_CLOSE,
+            TimeInForce.CLS, BrokerState.WORKING, close_of(FULL),
+        )  # fmt: skip
+        return Ack(Outcome.REJECTED, broker_order_id, working, b'{"refused":1}', close_of(FULL))
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    result = made.send_attempt()
+    assert len(calls) == 1
+    assert made.states()[FIRST] == "CancelSent"
+    assert kinds(made)[-2:] == ["cancel_answer", "cancel_answer"]
+    assert made.rows()[-1]["body"]["raw"] is not None
+    assert "is refused" in result.halt.reason and "contradicts" in result.halt.reason
+    assert any("/execution/send/lookup-" in r.ref.key for r in made.view().reads.values())

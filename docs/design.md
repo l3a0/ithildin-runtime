@@ -1044,7 +1044,7 @@ is that one decision's orders may go out from different instances, and that an i
 
 1. An absent lease never reads as free. It halts new orders and pages the owner, as a lost store does, unless the account's journal holds no `sending` or cancel entry. Only a lease holder writes those, so with neither the lease never existed, and the first take creates it with a create-only write.
 2. Whoever finds it first raises that halt, a cancel included, and the halt stands whatever creates the lease afterwards.
-3. A cancel a halt does not stop still goes out, under its own rules, and creates the lease as a takeover, which stores the broker order list and journals a takeover entry before it acts.
+3. A cancel a halt does not stop still goes out, under its own rules, and creates the lease as a takeover, which tries to store the broker order list and journal a takeover entry before it acts. A takeover that fails pages, stays owed and stops no cancel.
 
 ### Rule 9: who takes over a lease
 

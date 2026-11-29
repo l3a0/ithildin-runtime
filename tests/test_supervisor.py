@@ -477,10 +477,13 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     assert outcome.code == EXIT_HALTED, outcome.line
     record = decode(halt, RunHalt)
     assert f"the cancel of {held}, the broker's b1" in record.reason
-    assert f"{deadline:%H:%M:%S}" in record.reason
-    # Its own alarm, whose page leads with the person's step at the broker.
+    assert f"{deadline:%Y-%m-%d %H:%M:%S}" in record.reason
+    # Its own alarm, whose page leads with the person's step at the broker. Past the cutoff the
+    # step says a cancel by hand can no longer land.
     (alarm,) = world.alarms()
-    assert alarm.index("If the broker's site shows b1 working") < alarm.index("the supervisor")
+    cutoff = CLOSE - timedelta(minutes=10)
+    step = "has passed" if deadline == cutoff else "If the broker's site shows b1 working"
+    assert alarm.index(step) < alarm.index("the supervisor")
 
 
 def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:
@@ -602,6 +605,23 @@ def test_a_working_adding_order_is_named_and_nothing_new_is_sent(world: World) -
     assert f"Working orders: {order.client_order_id} (the broker's bk-7)" in alarm
     assert "by 19:50 UTC today" in alarm
     assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
+
+
+def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_says_its_cutoff_passed(
+    world: World,
+) -> None:
+    order = planned(1, 3)
+    world.opened(order)
+    world.ran()
+    for record in route("CancelSent", order):
+        add(world.journal, record)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+    cutoff = SESSIONS.session(YESTERDAY).close - timedelta(minutes=10)
+    assert f"Its cancel cutoff of {cutoff:%Y-%m-%d %H:%M} UTC has passed" in outcome.line
+    assert "cancel it there before" not in outcome.line
 
 
 def test_a_cancel_sent_and_not_settled_is_named_apart_from_the_working_orders(

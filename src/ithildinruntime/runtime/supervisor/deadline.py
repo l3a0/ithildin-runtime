@@ -118,17 +118,26 @@ def past_deadline(
             if order.state is OrderState.CANCEL_SENT:
                 start, _ = _start(order, decision_at)
                 cutoff = cancel_cutoff(decision_at, sessions)
-                # Dated, since a cancel left by an earlier session shows a cutoff already past.
+                # Dated, since a cancel left by an earlier session has a cutoff already past.
+                if now < cutoff:
+                    step = (
+                        f"If the broker's site shows {order.broker_order_id} working, cancel it "
+                        f"there before {cutoff:%Y-%m-%d %H:%M} UTC; the platform does not resend"
+                    )
+                else:
+                    step = (
+                        f"Its cancel cutoff of {cutoff:%Y-%m-%d %H:%M} UTC has passed, so a "
+                        "cancel by hand can no longer land, and the order ends at its close"
+                    )
                 late.append(
                     f"the cancel of {name}, the broker's {order.broker_order_id}, has been "
                     f"unsettled since {start:%Y-%m-%d %H:%M:%S} UTC, past its deadline of "
-                    f"{deadline:%Y-%m-%d %H:%M:%S} UTC. If the broker's site shows "
-                    f"{order.broker_order_id} working, cancel it there before "
-                    f"{cutoff:%Y-%m-%d %H:%M} UTC; the platform does not resend"
+                    f"{deadline:%Y-%m-%d %H:%M:%S} UTC. {step}"
                 )
                 continue
             late.append(
-                f"{name} has been in doubt since {order.sent_at or decision_at:%H:%M:%S} UTC, "
-                f"past its deadline of {deadline:%H:%M:%S} UTC"
+                f"{name} has been in doubt since "
+                f"{order.sent_at or decision_at:%Y-%m-%d %H:%M:%S} UTC, "
+                f"past its deadline of {deadline:%Y-%m-%d %H:%M:%S} UTC"
             )
     return late

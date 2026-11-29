@@ -1609,7 +1609,9 @@ class OrderPath:
         """A takeover that failed: new orders halt, and the lease owes it or expires into one.
 
         A store that refused or did not answer is an `Outage`, which pages once
-        with the owner's step. The send then tries only the release of the lease.
+        with the owner's step. A send then tries only the release of the lease. A
+        cancel goes on, so it also tries its own entry, which pages again where
+        the store still refuses it.
         """
         reason = (
             f"the takeover of the account's lease failed: {what}{': ' if why else ''}{why}. No new "
@@ -2490,8 +2492,9 @@ def cancel_entry(
     1. A `cancelled` copy writes `cancelled`, and an `expired` one `expired`,
        where its fills are the journal's. Otherwise each waits for the fills.
     2. A `filled` copy writes a `cancel_answer`, and the fills end the order.
-    3. A refusal with a `working` copy writes `cancel_refused`, before or past
-       the close.
+    3. A refusal of the cancel with a `working` copy writes `cancel_refused`,
+       before or past the close. A refused lookup with a `working` copy halts as
+       rule 6 does, since it says nothing of whether the cancel was refused.
     4. A cancel taken with no copy, or with a `working` or `pending_cancel` copy,
        writes a `cancel_answer`, since the cancel is pending.
     5. A lost answer, one that is not plain bytes at a UTC time, one past
@@ -2532,10 +2535,6 @@ def cancel_entry(
     copy, outcome = ack.order, ack.outcome
     if outcome is Outcome.NOT_FOUND:
         return answer("is answered with no such order", raw, False, came, halts=True)
-    if lookup and outcome is Outcome.REJECTED:
-        # A lookup that is refused says nothing of whether the cancel was, so it never returns
-        # the order from `CancelSent`.
-        return answer("is refused", raw, False, came, halts=True)
     if outcome not in (Outcome.ACCEPTED, Outcome.REJECTED):
         return answer(f"is answered {_outcome(outcome)}", raw, False, came, lost=True)
     if copy is None:
@@ -2562,6 +2561,12 @@ def cancel_entry(
         return Judged(entry, f"{what} found it expired", None, False)
     if state is BrokerState.FILLED:
         return answer("found it filled before the cancel, so its fills end it", raw, False, came)
+    if state is BrokerState.WORKING and outcome is Outcome.REJECTED and lookup:
+        # A refused lookup says nothing of whether the cancel was refused, so it never returns
+        # the order from `CancelSent`. A copy that shows the order closed still settles it.
+        return answer(
+            "is refused, and its copy shows the order working", raw, False, came, halts=True
+        )
     if state is BrokerState.WORKING and outcome is Outcome.REJECTED:
         reason = "the broker refused the cancel, and the order is still working"
         entry = CancelRefusedEntry(name, cancel, reason, raw, False, came)
