@@ -88,6 +88,9 @@ def test_an_answer_lost_after_the_broker_took_the_order_is_found_and_acknowledge
         "lookup-2.json",
         "account.json",
     ]
+    # And named in its header, as settle stores each one named.
+    named = [k.rsplit("/", 1)[1] for k in result.header.inputs if "/lookup-" in k]
+    assert named == ["lookup-1.json", "lookup-2.json"]
 
 
 def test_a_request_that_never_arrived_is_lost_and_the_book_is_flat() -> None:

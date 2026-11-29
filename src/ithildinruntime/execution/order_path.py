@@ -1356,6 +1356,34 @@ class OrderPath:
             said = f"{said}. {looked}"
         return CancelOutcome(state, f"{said}{added}")
 
+    def ended_lookup(
+        self,
+        name: str,
+        broker: str,
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        at: datetime,
+    ) -> tuple[Ack, BlobRef]:
+        """Look up by the broker's id an order the broker no longer lists, and store the answer.
+
+        The answer is stored through `keep` as it came, and a `read` entry of
+        `stage` at the decision `at` names it, before the sync judges it, so it
+        is returned with the stored file. A lookup that fails halts naming the
+        order, and stores nothing. A store or journal that stops answering
+        raises its `Outage` unchanged.
+        """
+        self._one_account()
+        asked = self._shared.clock.now()
+        try:
+            ack = self.lookup(broker)
+        except (Halt, BrokerUnavailable) as failed:
+            raise Halt(
+                f"the lookup of {name} by the broker's {_shown(broker)} failed: {_said(failed)}, "
+                "so nothing settles it"
+            ) from None
+        ref, _ = self._kept(keep, OrderLookup(name, None, asked, None, ack), stage, at)
+        return ack, ref
+
     def cancel_lookup(
         self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
     ) -> tuple[OrderState, str]:
