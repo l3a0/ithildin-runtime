@@ -16,17 +16,23 @@ import pytest
 from ithildinruntime.core import (
     CAPS_OUTPUT,
     RECOVER_STAGE,
+    SEND_STAGE,
     VALUATION_OUTPUT,
+    Ack,
     Halt,
     Lease,
+    OrderLookup,
     OrderState,
+    Outcome,
     Stopped,
     StoreUnavailable,
     StrategyEnd,
     account_lease_key,
     caps_key,
     claim_key,
+    decode_output,
     encode,
+    journal_entry_key,
     kill_switch_key,
     loss_stop_key,
     off_switch_key,
@@ -35,7 +41,9 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Faults, OrderFault
+from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import Asked, OrderPath
+from ithildinruntime.execution.send import SendStage
 from ithildinruntime.journal import (
     DecisionEntry,
     Journal,
@@ -1415,3 +1423,188 @@ def test_a_journal_whose_fold_refuses_an_entry_names_its_cause_and_every_leg_in_
     assert made.submits() == []
     # No abandon is tried on a journal that cannot be read.
     assert tried == []
+
+
+# The sync's lookup of an order the broker no longer lists
+
+
+def _dropped_at_the_send(monkeypatch, lookup=None) -> SendWorld:
+    """A pair working at day 2's recover that the broker no longer lists at its send stage."""
+    first, second = order_id(CHAN, close_of(FULL), 1), order_id(CHAN, close_of(FULL), 2)
+    made = world(faults=Faults(orders={first: OrderFault.FILL_NONE, second: OrderFault.FILL_NONE}))
+    made.ready(close_of(FULL), PAIR)
+    assert made.send_attempt().halt is None
+    working = made.broker().open_orders().orders
+    assert {o.client_order_id for o in working} == {first, second}
+    real = SimulatedBroker.open_orders
+    shown = {"working": True}
+
+    def open_orders(self):
+        read = real(self)
+        return replace(read, orders=working) if shown["working"] else read
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", open_orders)
+    if lookup is not None:
+        monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    made.ready(close_of(DAYS[1]), {CHAN: {GLD: 0, USO: 0}})
+    # From here the broker lists neither: they expired at day 1's close.
+    shown["working"] = False
+    return made
+
+
+def _send_lookups(made: SendWorld) -> list[tuple[str, OrderLookup]]:
+    prefix = output_key(DEPLOYMENT, made.run, made.at, SEND_STAGE, "x").rpartition("/")[0]
+    keys = sorted(k for k in made.store.blobs if k.startswith(f"{prefix}/lookup-"))
+    return [(k, decode_output(made.store.blobs[k], OrderLookup).entries[0]) for k in keys]
+
+
+def test_the_send_stages_sync_stores_its_lookup_of_an_order_gone_from_the_list(
+    monkeypatch,
+) -> None:
+    made = _dropped_at_the_send(monkeypatch)
+    before = len(made.kinds())
+    result = made.send_attempt()
+    assert result.halt is None, result.halt.reason
+    # Each end follows the send stage's own `read` entry for its stored lookup.
+    assert made.kinds()[before:][:5] == ["read", "read", "expired", "read", "expired"]
+    stored = _send_lookups(made)
+    assert [k.rpartition("/")[2] for k, _ in stored] == ["lookup-1.json", "lookup-2.json"]
+    reads = list(made.view().reads.values())[-3:]
+    assert [r.stage for r in reads] == [SEND_STAGE] * 3
+    assert [r.ref.key for r in reads[1:]] == [k for k, _ in stored]
+    assert all(found.answer is not None and found.answer.raw for _, found in stored)
+    assert {k for k, _ in stored} <= {ref.key for ref in result.outputs}
+
+
+def test_the_send_stages_sync_halts_naming_the_lookup_it_stored(monkeypatch) -> None:
+    def lookup(self, broker_order_id):
+        return Ack(Outcome.NOT_FOUND, None, None, b"{}", self._stamp()[0])
+
+    made = _dropped_at_the_send(monkeypatch, lookup)
+    submits = made.submits()
+    result = made.send_attempt()
+    assert result.halt is not None
+    ((key, found),) = _send_lookups(made)
+    assert key.endswith("/execution/send/lookup-1.json")
+    assert f"its lookup found no such order, as {key}" in result.halt.reason
+    assert found.answer is not None and found.answer.raw == b"{}"
+    assert made.view().reads[max(made.view().reads)].stage == SEND_STAGE
+    assert made.submits() == submits
+
+
+def _watch_loss(monkeypatch) -> list[str]:
+    """Each reading of the day's loss after a halt, which an outage never reaches."""
+    calls: list[str] = []
+    real = SendStage._loss_after
+
+    def loss_after(self, halted, *args, **kwargs):
+        calls.append(halted)
+        return real(self, halted, *args, **kwargs)
+
+    monkeypatch.setattr(SendStage, "_loss_after", loss_after)
+    return calls
+
+
+def test_a_lookup_in_the_send_stages_sync_that_halts_reads_the_days_loss(monkeypatch) -> None:
+    def lookup(self, broker_order_id):
+        return Ack(Outcome.NOT_FOUND, None, None, b"{}", self._stamp()[0])
+
+    made = _dropped_at_the_send(monkeypatch, lookup)
+    read = _watch_loss(monkeypatch)
+    result = made.send_attempt()
+    assert result.halt is not None
+    assert len(read) == 1 and "found no such order, as " in read[0]
+
+
+@pytest.mark.parametrize("refused", ["the lookup", "its read", "the end"])
+def test_an_outage_in_the_send_stages_sync_stays_an_outage_and_reads_no_loss(
+    monkeypatch, refused: str
+) -> None:
+    made = _dropped_at_the_send(monkeypatch)
+    read = _watch_loss(monkeypatch)
+    # The send stage's read, then the first order's lookup and its `read`, then its end.
+    n = len(made.rows())
+    if refused == "the lookup":
+
+        def down(number: int, op: str, key: str) -> None:
+            if op == "create" and "/execution/send/lookup-" in key:
+                raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+        made.store.before = down
+    else:
+        made.store.refuse(
+            ("create", journal_entry_key(ACCOUNT, n + (2 if refused == "its read" else 3)))
+        )
+    submits = made.submits()
+    result = made.send_attempt()
+    made.store.before = lambda number, op, key: None
+    assert result.halt is not None
+    # An outage passes through the sync unchanged, so the loss is not read against a store
+    # that does not answer.
+    assert read == [], read
+    assert made.submits() == submits
+    if refused == "the end":
+        # The journal's own words, with no stored key joined on as a plain halt's are.
+        assert "expired was not stored in the journal" in result.halt.reason
+        assert "/execution/send/lookup-" not in result.halt.reason, result.halt.reason
+    if refused != "the lookup":
+        # The answer this attempt stored is listed and named, with no read of the store.
+        lookups = [ref.key.rpartition("/")[2] for ref in result.outputs if "/lookup-" in ref.key]
+        assert lookups == ["lookup-1.json"]
+        named = [k.rpartition("/")[2] for k in result.header.inputs if "/lookup-" in k]
+        assert named == ["lookup-1.json"]
+
+
+def test_a_journal_down_after_a_lookup_halts_keeps_the_halt_and_names_the_lookup(
+    monkeypatch,
+) -> None:
+    def lookup(self, broker_order_id):
+        return Ack(Outcome.NOT_FOUND, None, None, b"{}", self._stamp()[0])
+
+    made = _dropped_at_the_send(monkeypatch, lookup)
+    read = _watch_loss(monkeypatch)
+    # The send stage's read, then the lookup's `read`, after which the journal lists nothing.
+    landed = journal_entry_key(ACCOUNT, len(made.rows()) + 2)
+    down = {"now": False}
+
+    def before(number: int, op: str, key: str) -> None:
+        if down["now"] and op == "list":
+            raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    def after(number: int, op: str, key: str) -> None:
+        if op == "create" and key == landed:
+            down["now"] = True
+
+    made.store.before, made.store.after = before, after
+    result = made.send_attempt()
+    made.store.before = made.store.after = lambda number, op, key: None
+    assert result.halt is not None
+    # The lookup's own halt is the one told, naming where its answer is kept, and the loss is
+    # read after it as after any plain halt.
+    key = next(ref.key for ref in result.outputs if "/lookup-" in ref.key)
+    assert key.endswith("/execution/send/lookup-1.json")
+    assert f"its lookup found no such order, as {key}" in result.halt.reason, result.halt.reason
+    assert len(read) == 1
+    assert [k for k in result.header.inputs if "/lookup-" in k] == [key]
+
+
+def test_a_whole_store_down_after_the_lookup_still_names_it(monkeypatch) -> None:
+    made = _dropped_at_the_send(monkeypatch)
+    # The send stage's read and the first lookup's `read` land, then every call fails.
+    refused = journal_entry_key(ACCOUNT, len(made.rows()) + 3)
+    down = {"now": False}
+
+    def before(number: int, op: str, key: str) -> None:
+        if op == "create" and key == refused:
+            down["now"] = True
+        if down["now"]:
+            raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    made.store.before = before
+    result = made.send_attempt()
+    made.store.before = lambda number, op, key: None
+    assert result.halt is not None
+    # Listed and named with no read of the store, which answers nothing.
+    lookups = [ref.key.rpartition("/")[2] for ref in result.outputs if "/lookup-" in ref.key]
+    assert lookups == ["lookup-1.json"]
+    assert [k.rpartition("/")[2] for k in result.header.inputs if "/lookup-" in k] == lookups

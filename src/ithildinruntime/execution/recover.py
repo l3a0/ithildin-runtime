@@ -22,7 +22,8 @@ step` says why each comes where it does.
    cash, a fill of an order the platform sent moves its book, a repeat that
    differs is a dispute, and anything else is kept as unmatched and holds the
    account. A dispute or an unmatched entry halts here, ahead of any lookup.
-7. A lookup of each order the broker no longer lists, and the entry of its end.
+7. A lookup of each order the broker no longer lists, its answer stored before it
+   is judged, and the entry of its end.
 8. A second view, and `core.reconcile`.
 9. The hard caps.
 10. `caps.json`, `book.json`, `valuation.json` and the result.
