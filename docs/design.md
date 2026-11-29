@@ -865,7 +865,9 @@ halt with its reason and raises an alarm on the halt that names no
 earlier one. Within one run, a run of halts with the same reason alarms
 once, and again only after a decision succeeds, so a fault that persists
 through a day of frequent decisions alarms once that day, and once again
-on each later day it persists. Before it alarms, it writes an output file
+on each later day it persists. Monitoring's own halt on a store outage
+alarms once in a run whatever succeeds between, because the store's own
+outage alarm and the dead-man check alarm on each outage. Before it alarms, it writes an output file
 naming the halt it is handling, and after the push it writes a second
 create-only record saying the push was sent. A claim that fails for any reason other than an existing key still pushes, naming the broker's console. An instance that finds,
 when it starts or wakes, a claim older than a short limit with no sent

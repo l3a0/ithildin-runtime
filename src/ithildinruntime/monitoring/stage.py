@@ -33,9 +33,9 @@ reports` says monitoring writes before the ping, is #204's, and goes between
 steps 4 and 5. A halt of monitoring's own, such as a result it cannot read,
 pages with its reason, once per reason in a run and again after a decision
 succeeds as step 2's halts do, becomes its result and sends no ping, so the
-dead-man check pages too. An outage takes the last success from the status this
-instance last stored, without reading the store again, and a halt whose last
-success cannot be read pages once in a run.
+dead-man check pages too. A store outage, or a halt whose last success cannot be
+read, pages here once in a run whatever succeeds between, and the store's own
+outage alarm and the dead-man check page each outage.
 The ping goes before the loop stores the result.
 """
 
@@ -189,8 +189,6 @@ class MonitoringStage:
         self._dead_man = dead_man
         self._watch_silence = watch_silence
         self._record = record
-        # The last success of the newest status this instance stored, for an outage's claim.
-        self._seen: datetime | None = None
         self._run = StageRun(
             storage,
             format=_FORMAT,
@@ -222,7 +220,6 @@ class MonitoringStage:
             outcomes = self._page_halts(results, at, since)
             outcomes += self._page_flags(snapshot)
             stored = decision.put(STATUS_OUTPUT, MonitoringStatus, (status,))
-            self._seen = status.last_success
         except Halt as halt:
             # Its own halt pages, so the owner learns why no ping comes, and sends no ping.
             alarm = HALT_STORED(
@@ -233,11 +230,13 @@ class MonitoringStage:
                 clears=Clears.on(self._live),
             )
             # Once per reason in a run, and again after a decision succeeds, as a stage's
-            # own halts page. A last success that cannot be read keys it as none. After an
-            # outage the store is not read again, since the read would wait it out, and the
-            # last success this instance stored keys it instead.
+            # own halts page. A last success that cannot be read keys it as none. An outage
+            # keys it as none too, without reading the store again, which every instance
+            # and every restart agrees on. So an outage pages here once in a run whatever
+            # succeeds between, and the store's own outage alarm and the dead-man check
+            # page each outage.
             if not known and isinstance(halt, Outage):
-                since = self._seen
+                since = None
             elif not known:
                 try:
                     since = self._last_success(decision, at)

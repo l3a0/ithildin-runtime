@@ -222,7 +222,6 @@ class World:
         at: datetime,
         halts: dict[str, tuple[str, BlobRef | None]] | None = None,
         flags: dict | None = None,
-        monitoring: MonitoringStage | None = None,
     ) -> DecisionResult:
         """Store every stage's result for `at`, with `halts` by stage, and run monitoring."""
         halts = halts or {}
@@ -235,7 +234,7 @@ class World:
             outputs = (snapshot,) if stage == DATA_STAGE else ()
             result = DecisionResult(self.header(stage, at), outputs, halt)
             self.storage.put_result(result_key(DEPLOYMENT, RUN, at, stage), result)
-        return self.run(at, monitoring)
+        return self.run(at)
 
     def run(self, at: datetime, stage: MonitoringStage | None = None) -> DecisionResult:
         result = (stage or self.stage())(_Item(at), lambda: None)
@@ -420,26 +419,24 @@ def test_reads_the_store_does_not_answer_halt_monitoring_with_one_outage_alarm(
         return get(key)
 
     world.store.get = refused  # type: ignore[method-assign]
-    stage = world.stage()
-    down.append(result_key(DEPLOYMENT, RUN, SECOND, MONITORING_STAGE))
-    assert world.run(SECOND, stage).halt is not None
+    down.append(result_key(DEPLOYMENT, RUN, FIRST, MONITORING_STAGE))
+    assert world.run(FIRST).halt is not None
     # The outage alarmed once, and monitoring did not read the store again for its claim.
     assert len(outages) == 1
     assert len(_own_halts(world)) == 1
-    # The same outage at the next decision, with no success between, pages no more.
-    down[0] = result_key(DEPLOYMENT, RUN, THIRD, MONITORING_STAGE)
-    assert world.run(THIRD, stage).halt is not None
+    # The same outage on another instance pages no more.
+    down[0] = result_key(DEPLOYMENT, RUN, SECOND, MONITORING_STAGE)
+    assert world.run(SECOND, world.stage(world.pages_of("monitoring@b"))).halt is not None
     assert len(outages) == 2
     assert len(_own_halts(world)) == 1
-    # A success this instance stored, then the same outage: it pages again.
+    # After a success the store alarms again and the dead-man check stays down, while
+    # monitoring's own halt for an outage, keyed as none, has paged for the run.
     down.clear()
-    later = THIRD + timedelta(minutes=5)
-    world.decide(later, monitoring=stage)
-    last = later + timedelta(minutes=5)
-    down.append(result_key(DEPLOYMENT, RUN, last, MONITORING_STAGE))
-    assert world.run(last, stage).halt is not None
+    world.decide(THIRD)
+    down.append(result_key(DEPLOYMENT, RUN, FOURTH, MONITORING_STAGE))
+    assert world.run(FOURTH).halt is not None
     assert len(outages) == 3
-    assert len(_own_halts(world)) == 2
+    assert len(_own_halts(world)) == 1
 
 
 def test_monitorings_own_halt_pages_again_after_a_decision_succeeds(world: World) -> None:
