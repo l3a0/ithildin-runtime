@@ -1259,7 +1259,9 @@ class OrderPath:
         except Outage as outage:
             kept = self._let_go(paged=True)
             said = ". ".join([outage.reason, *([kept] if kept else []), *joined])
-            raise Outage(said) from None
+            again = Outage(said)
+            again.after_call = outage.after_call
+            raise again from None
         except Halt as halt:
             if joined:
                 raise Halt(". ".join([halt.reason, *joined])) from None
@@ -1345,7 +1347,12 @@ class OrderPath:
             raise Halt(f"{judged.halt}{added}")
         said = judged.said
         if judged.lost and state is OrderState.CANCEL_SENT:
-            state, looked = self.cancel_lookup(name, keep, stage, at)
+            try:
+                state, looked = self.cancel_lookup(name, keep, stage, at)
+            except Outage as outage:
+                # The cancel went out before the store stopped answering.
+                outage.after_call = True
+                raise
             said = f"{said}. {looked}"
         return CancelOutcome(state, f"{said}{added}")
 

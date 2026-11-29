@@ -86,10 +86,10 @@ def step_of(*names: str, unanswered: tuple[str, ...] = ()) -> str:
     )
     if unanswered:
         return (
-            f"{opened}The platform sent or tried to send a cancel of {' and '.join(unanswered)} "
-            "and has no answer, so the broker may still act on it. Where the site shows a fill on "
-            "any leg of the pair, partly or fully, leave the rest to fill and take no step there. "
-            "Otherwise cancel each one still open at once, "
+            f"{opened}The platform sent or tried to send a cancel of {' and '.join(unanswered)}, "
+            "and this page holds no answer to it, so the broker may still act on it. Where the "
+            "site shows any leg of the pair fully filled, leave the rest to fill and take no step "
+            "there. Otherwise cancel each one still open at once, "
             f"since the platform does not resend. {CUTOFF}"
         )
     return (
@@ -211,8 +211,8 @@ def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> No
     # The leg nothing watches gets the step that removes it, and the page names what stands.
     page = made.alarms.sent[-1]
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
-    # A store that stopped answering cannot say whether the cancel went out, so it counts.
-    assert step_of(*legs_of("sim-o-1"), unanswered=("sim-o-1",)) in page
+    # The path stopped the cancel before the broker's call, so the pair's own rule holds.
+    assert step_of(*legs_of("sim-o-1")) in page
     assert "the journal could not be read" not in page
 
 
@@ -984,3 +984,32 @@ def test_a_page_with_no_read_gives_the_step_for_a_first_leg_the_path_calls_lost(
     page = made.alarms.sent[-1]
     assert f"{FIRST} Lost" in page
     assert step_of(*legs_of()) in page
+
+
+@pytest.mark.parametrize(
+    ("fault", "ended", "unanswered"),
+    [(None, "Cancelled", ()), (CancelFault.LOSE_REQUEST, "CancelSent", ("sim-o-1",))],
+    ids=["a confirmed cancel is an answer", "a cancel still CancelSent has none"],
+)
+def test_a_cancel_whose_read_back_fails_counts_only_while_it_has_no_answer(
+    monkeypatch, fault: CancelFault | None, ended: str, unanswered: tuple[str, ...]
+) -> None:
+    """The cancel went out, then the journal could not be read, so the page names it from before."""
+    from ithildinruntime.execution.send import SendStage
+
+    made = stranded(fault)
+    calls = watch_cancels(monkeypatch)
+    real = SendStage._read
+
+    def read(self, said, report):
+        if len(calls) == 1:
+            said.append("the journal could not be read back")
+            return None
+        return real(self, said, report)
+
+    monkeypatch.setattr(SendStage, "_read", read)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert len(calls) == 1 and made.states()[FIRST] == ended
+    assert "as the journal last read them, before a later read or write failed" in page
+    assert step_of(*legs_of("sim-o-1"), unanswered=unanswered) in page

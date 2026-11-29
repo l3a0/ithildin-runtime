@@ -793,26 +793,32 @@ class SendStage:
             return view, True, []
         failing = view.orders.get(orders[place].client_order_id)
         cause = failing.entries[-1].seq if failing is not None else view.through.seq
-        # Each leg whose cancel this call tried, which the broker may still act on where the view
-        # returned was read before it.
+        # Each leg whose cancel may have reached the broker with no answer this call holds, which
+        # the page counts where the view it gives was read before the cancel. An `Outage` before
+        # the broker's call and a settled answer do not count.
         tried: list[str] = []
         for name in legs:
             if state(name) not in _ACCEPTED:
                 continue
             try:
-                tried.append(name)
                 outcome = path.cancel(name, cause, pair.keep, pair.stage, pair.at)
             except Outage as outage:
                 said.append(outage.reason)
+                if outage.after_call:
+                    tried.append(name)
                 return view, False, tried
             except Halt as halt:
                 said.append(halt.reason)
+                tried.append(name)
                 continue
             except Exception as error:
                 # It joins the stage's halt rather than replacing it, as a send's error does.
                 said.append(f"the cancel of {name} raised {error_name(error)}")
+                tried.append(name)
                 continue
             said.append(outcome.said)
+            if outcome.state is OrderState.CANCEL_SENT:
+                tried.append(name)
         read = self._read(said, report)
         return (read, True, []) if read is not None else (view, False, tried)
 

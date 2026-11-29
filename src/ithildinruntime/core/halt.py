@@ -45,7 +45,13 @@ class Outage(Halt):
     lease is gone, and one the store does not answer adds its words to the halt.
     A halt on an entry the journal did not take after a broker's answer is not
     one, because that answer is held only by the process that got it.
+
+    `after_call` is true on one raised after a broker's call went out, as a
+    cancel's lookup raises when the store refuses its capture, so a page can say
+    the broker may still act on that call.
     """
+
+    after_call = False
 
 
 class Stopped(BaseException):
