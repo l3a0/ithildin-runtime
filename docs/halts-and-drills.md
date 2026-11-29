@@ -522,33 +522,46 @@ These rows cover monitoring, the last stage of each decision, which `monitoring/
 
 #### What each reason of a withheld ping asks
 
-A withheld ping takes the dead-man check down, so that the owner hears of a push the channel refused, which may be a page about money. Each withheld ping writes one `MONITORING` line to the host's journal, and its reason names each cause below that holds, joined by "and".
+A withheld ping takes the dead-man check down, so that the owner hears of a push the channel refused, which may be a page about money. Each withheld ping writes one `MONITORING` line to the host's journal, and its reason names each cause below that holds, joined by "and". A line whose reason says the ping failed records a ping monitoring sent, not one it withheld.
 
-One rule holds for every cause. Read the refused push in the host's journal, from the forwarder's lines and monitoring's, before deleting a file or restarting a unit. The withhold exists only until that push is read, so deleting a file or restarting a unit first can let the ping out while its page is still unseen.
+One rule holds for every cause. Delete a file or restart monitoring's unit only once the dead-man check has paged since the latest refusal the journal shows, or once the journal shows no refusal in the last six days. That page is how the owner hears of the refused push, and deleting a file or restarting a unit before it can let the ping out first, while the push is still unseen. Read the refused push in the journal, from the forwarder's lines and monitoring's, so the page that reaches the owner can be followed.
 
 **Table:** What each cause of a withheld ping means, and what to do
 
 | The reason says | What it means | What to do |
 | --- | --- | --- |
-| page(s) are still owed | A page monitoring claimed was refused by the channel, or its claim cannot be read | Check the push channel and the broker's console. Monitoring pushes each owed page again before every ping, and the withhold ends once each is sent. A claim that cannot be read has its own row in the table above |
-| a push the forwarder sent was refused, or a push of monitoring's own was refused | The channel refused a push at the time named | Read that push in the journal. The withhold ends an hour after the first withheld ping that follows the refusal, with nothing more to do |
-| the forwarder's marker of a refused push cannot be read, it is corrupt | `refused.json` under `forwarder_state`, which the forwarder's user owns, holds something its reader rejects | Confirm with the reader below, read the forwarder's refused pushes in the journal, then delete the marker. The next refusal writes it again |
-| the forwarder's marker of a refused push cannot be read, monitoring cannot open it | Monitoring's user cannot read the marker or its directory | Check that the marker's mode is 0640, that monitoring's user is in the forwarder's group, and that `forwarder_state` is mounted into monitoring's container. Deleting the marker fixes none of these |
-| monitoring's kept time of a refused push could not be read at its start, it is corrupt | `refused.json` in the directory monitoring's settings name as `state` holds something its reader rejects | It holds back the first decision's ping after every start, and every ping for an hour after that. Confirm with the reader below, read monitoring's refused pushes in the journal, then delete it |
-| monitoring's kept time of a refused push could not be read at its start, monitoring cannot open it | Monitoring's user cannot read its own `refused.json` | Check that monitoring's user owns that directory and that the file's mode is 0640 |
-| its time could not be kept across a restart | Monitoring could not write the time of its own refused push | Check that monitoring's user can write its `state` directory. A restart drops this withhold, so read the refused push in the journal before restarting monitoring's unit |
+| page(s) are still owed | A page monitoring claimed was refused by the channel, or its claim cannot be read | Check the push channel and the broker's console. Monitoring's watch pushes each owed page again on its sweep, once a minute, and the withhold ends once each is sent. A claim that cannot be read has its own row in the table above |
+| a push the forwarder sent was refused, or a push of monitoring's own was refused | The channel refused a push at the time named | Read that push in the journal. The withhold ends an hour after the first withheld ping that follows the refusal, by when the check has paged, with nothing more to do unless the reason also says its time could not be kept across a restart |
+| the forwarder's marker of a refused push cannot be read, it is corrupt | `refused.json` under `forwarder_state`, which the forwarder's user owns, holds something its reader rejects | Confirm with the reader below and read the forwarder's refused pushes in the journal. Once the check has paged, delete the marker, and the next refusal writes it again |
+| the forwarder's marker of a refused push cannot be read, monitoring cannot open it | Monitoring's user cannot read the marker | Check that the marker's mode is 0640 and that monitoring's user is in the forwarder's group, as [Where it runs](architecture/07-deployment.md#where-it-runs) says must hold. Deleting the marker fixes neither |
+| monitoring's kept time of a refused push could not be read at its start, it is corrupt | `refused.json` in the directory monitoring's settings name as `state` holds something its reader rejects | It holds back the first decision's ping after every start, and every ping for an hour after that. Confirm with the reader below and read monitoring's refused pushes in the journal. Once the check has paged, delete the file |
+| monitoring's kept time of a refused push could not be read at its start, monitoring cannot open it | Monitoring's user cannot read its own `refused.json` | It holds back pings after every start as the row above says. Check that monitoring's user owns that directory and that file, and that the file's mode is 0640 |
+| its time could not be kept across a restart | Monitoring could not write the time of its own refused push | Check that monitoring's user can write its `state` directory. A restart drops this withhold, so restart monitoring's unit only once the check has paged |
 | monitoring's records of its pings could not be listed | The store would not list the records that time each withhold | Check the store credential of monitoring's unit and the bucket. The withhold lasts until the list works |
 | its record could not be written | The store would not take the record of this withhold | The same check. The hour after a refusal starts only from a recorded withhold, so the check stays down until one is written |
+| the ping failed | Monitoring sent the ping, and the heartbeat service refused it or gave no answer | Check the VM's outbound route and the heartbeat service's status, then that the file monitoring's settings name as `dead_man` holds the check's address. The next decision pings again |
 
-The reader is the code monitoring itself runs, so it rejects whatever monitoring rejects, a time with no offset included. It exits 0 on a file monitoring can use, and run where the runtime is installed it reads either directory:
+The reader is the code monitoring itself runs, so it rejects whatever monitoring rejects, a time with no offset included. Run it inside monitoring's container, as monitoring's user, on the directory its settings name:
 
 ```bash
 python3 -c 'import sys; from pathlib import Path; from ithildinruntime.runtime.forwarder import ForwarderState; print(ForwarderState(Path(sys.argv[1])).refused_at())' <directory>
 ```
 
+What it prints says what the file holds.
+
+1. A time means monitoring can use the file.
+2. `None` means no `refused.json` sits in that directory, so check the path.
+3. A `JSONDecodeError`, a `KeyError`, a `TypeError`, a `UnicodeDecodeError` or a `ValueError` is the corruption monitoring sees.
+4. Any other error, such as `ModuleNotFoundError`, `NotADirectoryError` or `PermissionError`, means the command failed, and proves nothing about the file.
+
 A refusal rewrites the file whole, so a file the reader rejects is one no refusal has replaced since.
 
-`test_a_marker_that_cannot_be_read_withholds_the_ping`, `test_a_kept_refusal_that_cannot_be_read_back_reads_as_now`, `test_an_unreadable_file_is_named_corrupt_or_unopened_by_its_error`, `test_a_kept_time_that_cannot_be_written_says_a_restart_would_drop_it`, `test_a_list_of_the_ping_records_the_store_will_not_give_withholds`, `test_a_withhold_whose_record_the_store_refuses_says_so`, `test_a_new_refusal_clears_an_earlier_faults_reason` and `test_an_older_refusal_that_lands_last_keeps_the_later_time` check these reasons.
+These tests check the table:
+
+- `test_a_marker_that_cannot_be_read_withholds_the_ping`, `test_a_kept_refusal_that_cannot_be_read_back_reads_as_now` and `test_an_unreadable_file_is_named_corrupt_or_unopened_by_its_error` check each reason a file that cannot be read gives, and the second checks the hour it holds back.
+- `test_a_kept_time_that_cannot_be_written_says_a_restart_would_drop_it`, `test_a_new_refusal_clears_an_earlier_faults_reason` and `test_an_older_refusal_that_lands_last_keeps_the_later_time` check a kept time that cannot be written and the later time kept.
+- `test_a_list_of_the_ping_records_the_store_will_not_give_withholds`, `test_a_withhold_whose_record_the_store_refuses_says_so` and `test_a_withhold_whose_record_is_never_written_keeps_the_check_down` check the store's two faults.
+- `test_a_ping_the_heartbeat_service_refuses_is_named_and_withholds_nothing` checks a failed ping.
 
 ### Alarms of the alert channel
 

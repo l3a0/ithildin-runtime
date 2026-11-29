@@ -1025,6 +1025,32 @@ def test_a_withhold_whose_record_the_store_refuses_says_so(world: World) -> None
     assert pinged.why.endswith("and its record could not be written: StoreUnavailable")
 
 
+def test_a_withhold_whose_record_is_never_written_keeps_the_check_down(world: World) -> None:
+    world.refused_at = world.timer.now() - timedelta(minutes=1)
+    world.store.refused = f"heartbeats/{DEPLOYMENT}/monitoring/"
+    assert world.dead_man.finish([]).sent is False
+    world.timer.move(2 * WITHHOLD_FOR.total_seconds())
+    # No withhold was recorded after the refusal, so the hour has not started.
+    assert world.dead_man.finish([]).sent is False
+    world.store.refused = None
+    assert world.dead_man.finish([]).sent is False
+    world.timer.move(WITHHOLD_FOR.total_seconds() + 1)
+    assert world.dead_man.finish([]).sent is True
+
+
+def test_a_ping_the_heartbeat_service_refuses_is_named_and_withholds_nothing(
+    world: World,
+) -> None:
+    def refused() -> None:
+        raise RuntimeError("no answer")
+
+    world.channel.heartbeat = refused  # type: ignore[method-assign]
+    pinged = world.dead_man.finish([])
+    assert (pinged.sent, pinged.why) == (False, "the ping failed: RuntimeError")
+    del world.channel.heartbeat
+    assert world.dead_man.finish([]).sent is True and world.channel.pings == 1
+
+
 def test_a_restart_within_the_hour_still_withholds_for_a_refused_unclaimed_push(
     world: World, tmp_path: Path
 ) -> None:
@@ -1087,6 +1113,17 @@ def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(
     assert pinged.why == (
         f"monitoring's kept time of a refused push could not be read at its start, {said}"
     )
+
+    # The first decision after the start is withheld, and so is every ping for an hour after it.
+    def finish() -> bool:
+        return world.dead_man.finish([], pages.refused_unclaimed, pages.refused_unclaimed_why).sent
+
+    world.timer.move(1)
+    assert finish() is False
+    world.timer.move(WITHHOLD_FOR.total_seconds() - 1)
+    assert finish() is False
+    world.timer.move(1)
+    assert finish() is True
 
 
 def test_an_unreadable_claims_refused_page_starts_no_hour(world: World) -> None:
