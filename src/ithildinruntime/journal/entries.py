@@ -394,7 +394,8 @@ class TakeoverEntry:
     """A take of the account's lease that another holder may still act under, journaled first.
 
     `execution/lease.py` gives the rules. A take writes one when the lease it read
-    had expired unrenewed, or was free with a takeover still owed, before it acts.
+    had expired unrenewed at any tag but the one its process kept, or carried a
+    takeover still owed, before it acts.
 
     - `tag` is the lease's tag the take rewrote, and `count` the count it wrote.
     - `holder` names the handler the takeover is owed from: the one whose lease
