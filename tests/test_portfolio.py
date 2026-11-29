@@ -2115,6 +2115,7 @@ def looped(
         mode=Mode.PAPER,
         release=RELEASE,
         decisions=(PlanDecision(DECISION, tuple(sorted(s.name for s in table.strategies))),),
+        pings=(),
     )
     loop = ReceiveLoop(
         worker="portfolio-1",

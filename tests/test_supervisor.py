@@ -229,7 +229,13 @@ class World:
 def _plan(day: date) -> Plan:
     at = to_utc(day, BeforeClose(20), SESSIONS)
     return Plan(
-        PLAN_FORMAT, DEPLOYMENT, day.isoformat(), Mode.PAPER, RELEASE, (PlanDecision(at, (CHAN,)),)
+        PLAN_FORMAT,
+        DEPLOYMENT,
+        day.isoformat(),
+        Mode.PAPER,
+        RELEASE,
+        (PlanDecision(at, (CHAN,)),),
+        (),
     )
 
 
@@ -373,7 +379,7 @@ def test_the_plan_and_the_release_file_name_the_release(world: World) -> None:
 def test_another_plan_already_stored_ends_the_start_and_starts_no_worker(world: World) -> None:
     world.opened()
     world.ran()
-    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.PAPER, "sha256:other", ())
+    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.PAPER, "sha256:other", (), ())
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(other))
     # The start that stored that plan, on this boot, recorded itself.
     _start_on(world, "boot-a")
@@ -385,7 +391,7 @@ def test_another_plan_already_stored_ends_the_start_and_starts_no_worker(world: 
 def test_a_stored_plan_of_another_mode_ends_the_start(world: World) -> None:
     world.opened()
     world.ran()
-    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.SHADOW, RELEASE, ())
+    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.SHADOW, RELEASE, (), ())
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(other))
     # The start that stored that plan, on this boot, recorded itself.
     _start_on(world, "boot-a")
@@ -941,7 +947,7 @@ def test_the_pause_record_reads_back_and_moves_nothing_in_the_book(world: World)
 def test_a_plan_that_cannot_be_stored_alarms(world: World) -> None:
     world.opened()
     world.ran()
-    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.PAPER, "sha256:other", ())
+    other = Plan(1, DEPLOYMENT, TODAY.isoformat(), Mode.PAPER, "sha256:other", (), ())
     world.put(plan_key(DEPLOYMENT, TODAY.isoformat()), encode(other))
     # The start that stored that plan, on this boot, recorded itself.
     _start_on(world, "boot-a")
@@ -1392,7 +1398,7 @@ def test_a_runs_halt_that_cannot_be_read_stores_no_stop(world: World) -> None:
 
 def test_an_unclean_run_whose_plan_holds_no_decision_holds_everything(world: World) -> None:
     world.opened(decided=False)
-    empty = Plan(1, DEPLOYMENT, YESTERDAY.isoformat(), Mode.PAPER, RELEASE, ())
+    empty = Plan(1, DEPLOYMENT, YESTERDAY.isoformat(), Mode.PAPER, RELEASE, (), ())
     world.put(plan_key(DEPLOYMENT, YESTERDAY.isoformat()), encode(empty))
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_HELD and "holds no entry" in outcome.line

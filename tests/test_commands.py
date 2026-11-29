@@ -343,7 +343,9 @@ def _store_plan(worker: entry.Worker, mode: Mode) -> None:
     )
 
     at = to_utc(date(2026, 11, 30), BeforeClose(20), load_sessions())
-    plan = Plan(1, "ci", "2026-11-30", mode, "sha256:r", (PlanDecision(at, ("chan_bollinger",)),))
+    plan = Plan(
+        1, "ci", "2026-11-30", mode, "sha256:r", (PlanDecision(at, ("chan_bollinger",)),), ()
+    )
     data = encode(plan)
     worker.store.create(plan_key("ci", "2026-11-30"), data, sha256_of(data))
 

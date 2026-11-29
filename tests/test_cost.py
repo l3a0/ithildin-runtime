@@ -865,6 +865,7 @@ def test_the_loop_stores_each_strategys_schedule_and_one_bad_files_halt(tmp_path
         mode=Mode.PAPER,
         release=RELEASE,
         decisions=(PlanDecision(AT, ("chan", "other")),),
+        pings=(),
     )
     made = ReceiveLoop(
         worker="cost-1",

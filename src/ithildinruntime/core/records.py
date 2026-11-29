@@ -1659,7 +1659,7 @@ class Plan(_Record):
     mode: Mode
     release: str
     decisions: tuple[PlanDecision, ...]
-    pings: tuple[datetime, ...] = ()
+    pings: tuple[datetime, ...]
 
 
 @dataclass(frozen=True)

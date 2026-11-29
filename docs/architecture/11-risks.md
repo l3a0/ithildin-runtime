@@ -46,6 +46,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What else the build pins and keeps out](07-deployment.md#what-else-the-build-pins-and-keeps-out)
 - [What says the marketlake pin is due a raise](07-deployment.md#what-says-the-marketlake-pin-is-due-a-raise)
 - [The price of four environments](07-deployment.md#the-price-of-four-environments)
+- [What the session-ready check catches](07-deployment.md#what-the-session-ready-check-catches)
 
 ## Prices in Crosscutting concepts
 
