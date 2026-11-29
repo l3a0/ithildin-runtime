@@ -1020,7 +1020,7 @@ to wait for it. Three rules carry it.
 
 1. **No handler waits.** A handler that finds the lease held puts its
    item back on the queue with a short visibility delay, two seconds
-   by this doc's proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10), and is free at once. Until [#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds that, a send that finds the lease held ends its order unsent: the order path journals nothing for it, the send stage journals it `Abandoned`, and the decision halts with the holder named. A send is the only work that takes the lease so far, and the claim stops a second send of one decision.
+   by this doc's proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10), and is free at once. Until [#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds that, a send that finds the lease held ends its order unsent: the order path journals nothing for it, the send stage journals it `Abandoned`, and the decision halts with the holder named. A send and the cancel that keeps a pair whole are the only work that takes the lease so far, and the claim stops a second send of one decision. A cancel that finds the lease held sends nothing and halts with the holder named, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) keeps that halt for it.
 2. **The release wakes the work.** A rewrite under `leases/accounts/` sends the
    write's S3 event, which reaches execution's queue, as every route
    does. A renewal and a take send the same event, so an instance that receives one reads the lease to see whether it is free, and goes on only if it is. It then checks the work that waits on
@@ -1198,7 +1198,7 @@ plan, while the order stays counted at its worst case and the kill
 switch can still cancel it. A check that fails journals the cancel as
 stopped, which returns the order to the state it was in, still
 counted, and ends the clock on a cancel whose answer is lost, because only a failed check proves
-nothing was sent. A plan's cancel
+nothing was sent. [#272](https://github.com/l3a0/ithildin-runtime/issues/272) builds a plan's own cancel, its four checks and the stop a failed check journals, so no cancel is stopped yet. A plan's cancel
 skips the strategy's off switch, so a switched-off strategy's
 cancels still go out, and the replacement itself is a submit, which
 checks all eight. A cancel skips the risk gate's limits on purpose: every open
@@ -1234,7 +1234,7 @@ send stage's event, acts in this order:
    cancel any accepted leg of a pair whose partner is not accepted,
    and write a halt as that send stage's
    result. It does this whether or not the supervisor has already
-   written a halt there. The leg's cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled.
+   written a halt there. The leg's cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds this takeover and the leg's cancel in it. Until then a send stage that finds another call's claim cancels nothing and halts naming each leg, because the other call may still be sending. The replacements and planned cancels this step settles are [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s, since no plan holds one yet.
 3. Write its restart record, if it restarted, and carry on with the
    next decision, which plans again from the book.
 
@@ -1290,9 +1290,8 @@ is three things.
    Where the gate is asked about the whole plan, it refuses the smaller leg
    before either goes. Only where the check right before the smaller leg's
    send refuses it, after the larger leg's exit was accepted, does the refusal
-   halt the decision with the larger leg's at the broker, and
-   [#149](https://github.com/l3a0/ithildin-runtime/issues/149) builds the
-   cancel of it. If that cancel is
+   halt the decision with the larger leg's at the broker, and the send
+   stage cancels it before it halts. If that cancel is
    late or lost, or the order filled first, the smaller leg is left alone,
    inside its limit or no larger than net was before.
 3. A leg held long whose price reads 100 times too high can have its exit
@@ -2155,13 +2154,16 @@ Five rules keep a day of decisions safe.
    3. **A pair is kept whole while cancels are still taken.** The cancel
       cutoff is the earlier of the broker's and the exchange's cutoff for
       cancelling a closing-auction order, which this doc takes as close−10,
-      15:50 on a full day, as architecture/06-runtime.md's kill switch section says. That close−10 is an assumption that errs early, and [#10](https://github.com/l3a0/ithildin-runtime/issues/10) confirms Alpaca's real one. After the order loop, execution
-      looks up each leg, through the broker's order list for a leg with no ack, until every leg is accepted or
-      the cancel cutoff passes. A leg the risk gate refuses when the whole plan is asked sends no leg at all, because the gate is asked about every order of the plan before any is journaled, as architecture/06-runtime.md's [Phase 3: send](architecture/06-runtime.md#phase-3-send) says. The gate is asked again right before each send, so a leg it refuses there, after its partner went, halts the decision with that partner at the broker. When one leg is rejected, unsent or past the cutoff while another is accepted, execution cancels the accepted legs, journaling each cancel first. The same holds for a pair whose legs are an order left resting and a replacement: when the replacement is refused, abandoned or past the cutoff, execution cancels the resting leg. So does a pair whose one leg's plan cancel is confirmed while the other's is stopped: execution cancels that leg with the cancel that keeps a pair whole, which a halt does not stop, before the stage writes its halt. A pair-keeping cancel whose answer is lost is looked up and resent by the pair step under the rule for a cancel whose answer is lost, inside the send stage's deadline and holding no lease between tries, because the pair step comes after the planned orders and holds none of them back. One still unsettled at that deadline stays `CancelSent`, and the written time for a lost cancel decides the rest. A leg whose plan cancel is left unsettled stays under the rule for a cancel whose answer is lost, and a leg whose partner's lost plan cancel settles later gets no pair check yet, deferred with that cancel's resend. When execution crashes with its send stage
+      15:50 on a full day, as architecture/06-runtime.md's kill switch section says. That close−10 is an assumption that errs early, and [#10](https://github.com/l3a0/ithildin-runtime/issues/10) confirms Alpaca's real one. A leg the risk gate refuses when the whole plan is asked sends no leg at all, because the gate is asked about every order of the plan before any is journaled, as architecture/06-runtime.md's [Phase 3: send](architecture/06-runtime.md#phase-3-send) says. The gate is asked again right before each send, so a leg it refuses there, after its partner went, ends the strategy's plan with that partner at the broker. When one leg is rejected, abandoned, unsent, refused by the gate or past the cutoff while another is accepted, execution cancels each accepted leg of that strategy before the decision halts, journaling each cancel first. A strategy switched off after its first leg went ends the same way, and the leg that went is cancelled. A partner left in doubt gets one settle first, which searches the broker's order list for it once and looks it up by the broker's id, with no wait on a clock. A partner that settle finds accepted leaves the pair whole, and nothing is cancelled. A partner still in doubt reads as not accepted, so the accepted legs are cancelled, and the leg in doubt is left to its own deadline, the smaller of 30 minutes and the time left before the cancel cutoff. A leg that already filled has nothing to cancel, and the next decision plans again from the book. Each leg passed the gate alone, which bounds what a leg left open can lose. A pair-keeping cancel whose answer is lost is looked up once by the broker's id, with the lookup stored before it is judged, and is never resent. The send stage holds no lease between tries. One still unsettled two minutes after its first `cancel` entry, or at the cancel cutoff where that comes first, halts the run and pages, by this doc's proposal. The resend the rule for a cancel whose answer is lost allows is [#273](https://github.com/l3a0/ithildin-runtime/issues/273)'s. Two more pairs are [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s, since it builds a plan's own cancel and its replacement.
+
+      1. A pair whose legs are an order left resting and its replacement, where execution cancels the resting leg once the replacement is refused, abandoned or past the cutoff.
+      2. A pair whose one leg's plan cancel is confirmed while the other's is stopped, where execution cancels the stopped leg with the cancel that keeps a pair whole, which a halt does not stop, before the stage writes its halt. A leg whose plan cancel is left unsettled stays under the rule for a cancel whose answer is lost, and a leg whose partner's lost plan cancel settles later gets no pair check yet, deferred with that cancel's resend.
+
+      When execution crashes with its send stage
       unfinished, the host restarts it within seconds, and the restarted
       execution sends nothing more for that decision, cancels any accepted leg whose
       partner was not accepted, and halts the decision, as [Who takes over a
-      dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. That cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled.
+      dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) says. That cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds the restarted execution's cancel. Until then the restarted send stage cancels nothing and halts naming each leg, for a person to cancel at the broker.
    4. **What stays open is bounded, not undone.** A cancel that arrives after
       the cancel cutoff, or a closing auction that fills a leg only in part,
       can leave a pair with one leg filled. The risk gate checks each leg
@@ -2699,7 +2701,7 @@ The **order path** runs from the target portfolio through the risk gate and the 
 ### Faults are expected, and the platform checks itself while it runs
 
 1. **Every fault the design says it handles is injected on purpose, in replay.** DDIA separates a fault, one part leaving its specification, from a failure, the whole system no longer serving (DDIA L293). It finds many critical bugs in poor error handling, and recommends causing faults on purpose to keep that handling exercised, and testing even unlikely ones (DDIA L300, L8461). This doc reads "poor" as handling that rarely runs. Here the simulated broker and the replay harness can inject twenty-six faults, the harness working on its own copy of every store and record it injects on, and a test runs each through the full loop and fails when the handling is removed. A fault a later change handles, such as those [#33](https://github.com/l3a0/ithildin-runtime/issues/33) proposes or [#50](https://github.com/l3a0/ithildin-runtime/issues/50) asks for, joins this list as it is built. The halt on a difference from the broker joins it when the tests in [#50](https://github.com/l3a0/ithildin-runtime/issues/50) are built.
-   1. An acknowledgment of an order or of a cancel that never arrives, and one that arrives late. For a cancel the test checks each branch of the rule for a cancel whose answer is lost: a lookup that settles the cancel, a resend journaled first, resends at one below the written number, at it and at one above, a run from another account, either way, opening no resend, a kill switch's repeat going out with no run and held back when the lookup shows a cancel pending and once the written number is used up, for every other outcome, a halt's or a pair's cancel with no run and a plan's cancel at any time among them, no resend, and, wherever the cancel stays unsettled, a resend included, a halt and a page past the written time counted from the first entry, its reason read back from the halt-state monitor, every cancel but a plan's own still passing during the halt, a pull after the last result and before the cancel cutoff still served, and a plan's own cancel stopped by it. For a plan's cancel the test also loses the answer and then fills the old order, and expects no resend, no replacement sent before the old order settles, and the old order counted at its worst case throughout. A halt stored between a plan's cancel entry and its broker call ends in no broker call, the stopped entry and no written-time halt, a pair whose one leg's cancel is confirmed while the other's is stopped has the second leg's cancel sent, landing before the cutoff in one run and going late in another, where the broker's refusal is journaled, and a pair-keeping cancel that loses its answer is looked up and resent inside the stage's deadline, then left to that rule's written time.
+   1. An acknowledgment of an order or of a cancel that never arrives, and one that arrives late. For a cancel the test checks each branch of the rule for a cancel whose answer is lost: a lookup that settles the cancel, a resend journaled first, resends at one below the written number, at it and at one above, a run from another account, either way, opening no resend, a kill switch's repeat going out with no run and held back when the lookup shows a cancel pending and once the written number is used up, for every other outcome, a halt's or a pair's cancel with no run and a plan's cancel at any time among them, no resend, and, wherever the cancel stays unsettled, a resend included, a halt and a page past the written time counted from the first entry, its reason read back from the halt-state monitor, every cancel but a plan's own still passing during the halt, a pull after the last result and before the cancel cutoff still served, and a plan's own cancel stopped by it. For a plan's cancel the test also loses the answer and then fills the old order, and expects no resend, no replacement sent before the old order settles, and the old order counted at its worst case throughout. A halt stored between a plan's cancel entry and its broker call ends in no broker call, the stopped entry and no written-time halt, a pair whose one leg's cancel is confirmed while the other's is stopped has the second leg's cancel sent, landing before the cutoff in one run and going late in another, where the broker's refusal is journaled, and a pair-keeping cancel that loses its answer is looked up once by the broker's id, never resent, and left to the deadline that halts the run. Of these branches, [#149](https://github.com/l3a0/ithildin-runtime/issues/149) built the pair-keeping cancel's: its lookup, no resend, and the run's halt and page past its deadline. [#273](https://github.com/l3a0/ithildin-runtime/issues/273) builds the branches that resend, [#150](https://github.com/l3a0/ithildin-runtime/issues/150) the kill switch's repeat, and [#272](https://github.com/l3a0/ithildin-runtime/issues/272) a plan's cancel and its stop.
    2. A fill delivered twice, a fill that arrives after a cancel was acknowledged, a fill the broker later corrects or busts, and a second message under one execution id that differs from the first.
    3. A process killed between the journal write and the broker call, and killed in the middle of a write to a local file.
    4. A lease holder paused after its tag check and before its request leaves, past the end of its lease.
@@ -2853,11 +2855,11 @@ A cancel whose answer is lost is looked up first. What the lookup shows decides 
 
 | The lookup shows | What follows |
 | --- | --- |
-| The order still working and no cancel pending, where the contract suite's latest scheduled run against that account shows the broker applies a repeated cancel at most once | A new cancel goes out, journaled first and sent under the lease, at most a written number of times for each cancel |
-| The order cancelled, filled or expired | The lookup settles the cancel and is journaled as received |
+| The order still working and no cancel pending, where the contract suite's latest scheduled run against that account shows the broker applies a repeated cancel at most once | A new cancel goes out, journaled first and sent under the lease, at most a written number of times for each cancel. This doc proposes the written number, and proposes the latest scheduled run as the evidence |
+| The order cancelled, filled or expired | The lookup settles the cancel and is journaled as received, by this doc's proposal |
 | Any other outcome | The cancel stays in doubt |
 
-No stage resends a plan's cancel yet, as `A plan changes or cancels its own unfilled orders` says.
+No stage resends a plan's cancel yet, as `A plan changes or cancels its own unfilled orders` says. No stage resends any cancel yet either: the pair-keeping cancel is looked up once and never sent again, and [#273](https://github.com/l3a0/ithildin-runtime/issues/273) builds the resend of the first row. The lookup that settles a cancel on a closed order is built, and the order path stores the lookup as it came before it judges it.
 
 A run of the contract suite counts only for the account it ran against, so paper and live stay independent. Until a run exists for a live account, every lost cancel there that no lookup or answer settles ends in the halt that [When an unsettled cancel halts new orders](#timeouts-and-breakers-when-an-unsettled-cancel-halts-new-orders) describes. The kill switch alone needs no run. Its repeat keeps the lookup and the written number, at paper and at live.
 
@@ -2872,18 +2874,20 @@ A resend does not end the doubt until a lookup or an answer shows the order canc
 
 #### Timeouts and breakers: when an unsettled cancel halts new orders
 
-The clock runs from the first cancel's journal entry, so a resend never resets it. Any cancel still unsettled past a written time halts new orders and pages the owner. That halt does four things.
+This doc proposes that the clock runs from the first cancel's journal entry, so a resend never resets it. Any cancel still unsettled past a written time halts new orders and pages the owner. That halt does four things.
 
 1. It names each unsettled cancel by client order id, or by the broker's order id where the order carries no stamp, with its age and any leg waiting on it, where the halt-state monitor reads it.
 2. It cancels nothing further and keeps every working order.
 3. It persists between sessions and waits for the owner.
 4. Its page names the owner's step in the broker's own interface.
 
+The supervisor builds this halt as the run's halt. A cancel still `CancelSent` past its deadline halts the run as an order in doubt past its own does, with an alarm of its own whose page leads with each such order's broker id and the step: if the broker's site shows it working, cancel it there before the cancel cutoff, since the platform does not resend. This doc proposes the deadline as 2 minutes from the first `cancel` entry, capped at the cancel cutoff, which leaves about 8 minutes for a cancel by hand in slice 1, where the decision is at close−20 and the cutoff at close−10. The next session's start then holds every strategy until the owner clears the hold with `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds. Until then the account sends no new order and still serves cancels. The price of 2 minutes is a false page whenever a broker takes longer than that to confirm a cancel, which [#153](https://github.com/l3a0/ithildin-runtime/issues/153) measures for Alpaca.
+
 A halt still stops no cancel except a plan's own, as [What a cancel checks](#rule-9-fourth-item-what-a-cancel-checks) says.
 
 #### Timeouts and breakers: an order in doubt, and a store that is down
 
-An order in doubt is first looked up, through the broker's order list, and cancelled once a row or the lookup gives its broker id.
+An order in doubt is first looked up, through the broker's order list, and cancelled once a row or the lookup gives its broker id. [#150](https://github.com/l3a0/ithildin-runtime/issues/150) builds that cancel, of a row a list returned while the order is still `InDoubt`. Until then a lookup settles the order first, and only an order it finds acknowledged can be cancelled.
 
 When the store itself is down, no cancel can be journaled, so none is sent. The page says so, and the owner's step is to cancel in the broker's own interface, which reconciliation later journals as outside entries once the owner confirms them.
 

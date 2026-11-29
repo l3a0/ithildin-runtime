@@ -334,7 +334,7 @@ the blob store to a worker is S3's event for a blob, arriving on that worker's q
 Alpaca [rejects a market-on-close order](https://docs.alpaca.markets/docs/orders-at-alpaca) "submitted after 3:50pm but before
 7:00pm ET", so every market-on-close order on paper goes out by the cutoff in the paper account's hard caps. This doc proposes close−12 for it, 15:48 New York time on a full day, which waits on a ruling in [Proposals awaiting a ruling](09-decisions.md#proposals-awaiting-a-ruling). A simulated account's cutoff is the close itself, as design.md's `### Strategies, schedules and decisions` says. That rule
 also checks the cutoff again just before each broker call, and keeps a pair
-whole by cancelling an accepted leg whose partner fails. The session's official daily bar arrives at marketlake's 18:30 sweep that evening. Monitoring then reports how far the decision's price and the fills sat from it.
+whole: the send stage cancels each accepted leg whose partner fails, before the decision halts. The session's official daily bar arrives at marketlake's 18:30 sweep that evening. Monitoring then reports how far the decision's price and the fills sat from it.
 
 The figure below is a C4 dynamic diagram.
 
@@ -414,13 +414,13 @@ sequenceDiagram
         Note over X,J: execution records the firing<br/>and halts the decision. The report, the ping<br/>and the read after the close still run
     end
     X->>X: the order manager plans the orders
-    X->>J: journals the whole target portfolio and its<br/>planned orders, cancels and replacements
+    X->>J: journals the whole target portfolio and its<br/>planned orders, and the cancels and replacements<br/>that #35;272 builds
     X->>X: asks the risk gate about every planned order,<br/>and sends nothing where one is refused
     X->>B: asks the broker for its clock
     B-->>X: returns the broker's time
     X->>X: does the VM's clock agree with the broker's?
     X->>X: is it before the cutoff?
-    opt a resting order the plan cancels or replaces
+    opt a resting order the plan cancels or replaces,<br/>which #35;272 builds
         X->>F: takes the account's lease
         X->>J: journals the cancel
         X->>F: is no run or account halt stored<br/>or on the plan's lease?
@@ -463,27 +463,25 @@ sequenceDiagram
         X->>J: journals the broker's answer
         X->>F: releases the account's lease
     end
-    X->>B: is every leg accepted?
-    alt a leg rejected or unsent while another is accepted,<br/>or a leg's plan cancel stopped<br/>after its partner's was confirmed
-        X->>F: takes the account's lease
-        X->>J: journals each cancel
-        loop each accepted leg
-            X->>F: is the lease tag unchanged?
-            X->>B: cancels the leg
-            X->>J: journals its answer or its doubt
+    alt a leg rejected, abandoned or unsent while another<br/>of its strategy is accepted, which #35;149 builds
+        opt a partner in doubt
+            X->>B: settles it once, by the broker's order list<br/>and a lookup by the broker's order id
         end
-        X->>F: releases the account's lease
-        loop a cancel's answer lost, inside the send stage's<br/>deadline, under design.md's rule<br/>for a cancel whose answer is lost
+        loop each accepted leg, unless the settle<br/>found every leg accepted
             X->>F: takes the account's lease
-            X->>B: looks up by the broker's order id
-            X->>J: journals the answer, and a new cancel<br/>when the rule for a cancel<br/>whose answer is lost allows one
-            opt a new cancel was journaled
-                X->>F: is the lease tag unchanged?
-                X->>B: sends the new cancel
-                X->>J: journals its answer or its doubt
+            X->>J: journals the cancel
+            X->>F: is the lease tag unchanged?
+            X->>B: cancels the leg by the broker's order id
+            B-->>X: answers cancelled, refused, filled first<br/>or pending, or gives no answer
+            X->>J: journals the entry the broker's copy decides
+            opt no answer
+                X->>B: looks up once by the broker's order id
+                X->>F: stores the lookup as it came
+                X->>J: journals what settles,<br/>and never sends the cancel again
             end
             X->>F: releases the account's lease
         end
+        X->>L: alarms naming each leg and its broker id,<br/>with the step to take before the cancel cutoff
     end
     X->>F: stores the send outcome<br/>and execution's send result
     F-->>M: sends an event for execution's result
@@ -596,12 +594,12 @@ The first recover of a session values the book at the official closes of the ses
 | Mode | What it builds | What lifts the halt |
 | --- | --- | --- |
 | A backtest over a folder | The simulated broker, with no fault | Nothing halts, unless the stage table's row of recover is not the one the worker declares, which halts both stages, or its row of send is not, which halts send alone |
-| Shadow | No broker. Every decision of each of its stages halts | Whichever of [#149](https://github.com/l3a0/ithildin-runtime/issues/149) to [#151](https://github.com/l3a0/ithildin-runtime/issues/151) and [#155](https://github.com/l3a0/ithildin-runtime/issues/155) closes last |
+| Shadow | No broker. Every decision of each of its stages halts | Whichever of [#150](https://github.com/l3a0/ithildin-runtime/issues/150) and [#151](https://github.com/l3a0/ithildin-runtime/issues/151) closes last |
 | Paper | The same | [#153](https://github.com/l3a0/ithildin-runtime/issues/153), once all of shadow's are closed |
 | Live | The same | Only the owner switches an account to live |
 | An unknown mode, and a backtest over any other store | The same | The configuration |
 
-A mode with no broker halts each decision with its reason stored, and the worker starts all the same, because a start that fails only restarts it. A deploy to shadow starts on a merge, and nothing yet serves a kill switch, a second instance or a lone leg there. A backtest's account goes to no real store, where its opening entry and its simulated fills could never be deleted.
+A mode with no broker halts each decision with its reason stored, and the worker starts all the same, because a start that fails only restarts it. A deploy to shadow starts on a merge, and nothing yet serves a kill switch or a second instance there. A backtest's account goes to no real store, where its opening entry and its simulated fills could never be deleted.
 
 ### Phase 2: decide
 
@@ -686,12 +684,12 @@ The steps run in this order.
 
 `execution/send.py` builds steps 1 to 5 and step 7 for market-on-close orders and market orders for the day, in the plan's order. Four parts wait on later issues.
 
-1. Cancels and replacements, and so an open order under a target that wants a change, which halts until [#149](https://github.com/l3a0/ithildin-runtime/issues/149) builds them.
+1. A plan's own cancels and replacements, and so an open order under a target that wants a change, which halts until [#272](https://github.com/l3a0/ithildin-runtime/issues/272) builds them.
 2. The clock's check against the broker, which is [#153](https://github.com/l3a0/ithildin-runtime/issues/153)'s and [#165](https://github.com/l3a0/ithildin-runtime/issues/165)'s.
 3. A late forecast read as no change, which is [#54](https://github.com/l3a0/ithildin-runtime/issues/54)'s.
 4. Taking a book that holds an order in doubt at the sync, which halts until [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds it. Recover settles every order in doubt before this stage runs.
 
-A send that answers anything but `Acknowledged` ends that strategy's plan, whichever leg it was, and each later order of the strategy is journaled `Abandoned`. A strategy switched off before any leg of its reached the broker ends as partly sent, and the other strategies' orders go on. Any other answer, a switch with a leg at the broker, and any error halt the stage once each order not yet sent, from the one that failed on, is journaled `Abandoned`, with an alarm naming each leg's state. A plan of this decision that another writer journaled, and that is not this stage's, halts the stage before anything is asked, with an alarm naming both plans. A leg already at the broker is [#149](https://github.com/l3a0/ithildin-runtime/issues/149)'s to cancel, so until it is built no mode but a backtest runs, as [Which modes build a broker](#which-modes-build-a-broker) says. The stage's result holds a halt or the decision's outcome, never both, and the outcome names each order's end state, each strategy's end and each part of a position no order of the account's share step can trade.
+Only an off switch ends one strategy's plan and lets the rest go on: a strategy switched off before any leg of its reached the broker ends as partly sent, and the other strategies' orders go on. Any other answer than `Acknowledged`, a switch found after a leg of the strategy went, and any error halt the stage once each order not yet sent, from the one that failed on, is journaled `Abandoned`. Before the halt, the stage keeps the pair whole: it cancels each accepted leg of the failing strategy, after one settle of a partner left in doubt, as [Finish, once per decision](#finish-once-per-decision) says. Its alarm then leads with each leg, by client order id, side, shares, instrument, state and broker id, and gives the step for a leg the broker may still fill: if the broker's site shows it working, cancel it there before the cancel cutoff in UTC, since the platform does not resend. A plan of this decision that another writer journaled, and that is not this stage's, halts the stage before anything is asked, with an alarm naming both plans. A send stage that finds another call's claim cancels nothing, because that call may still be sending, and [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds the cancel there. Before it plans, the stage halts on any order whose cancel is still `CancelSent`, naming its broker id, because the book counts such an order as one that will fill. The stage's result holds a halt or the decision's outcome, never both, and the outcome names each order's end state, each strategy's end and each part of a position no order of the account's share step can trade.
 
 #### Send, once per order
 
@@ -731,18 +729,30 @@ A cancel the plan asks for takes the same shape, as the sequence diagram above s
 
 #### The account's lease, around each submit
 
-`execution/lease.py` holds the account's lease, and `OrderPath.send` holds it for one order, from before its first view of the order until the send ends, with its answer, its doubt or only its `sending` journaled. The rules are design.md's [Who may send, the account's lease](../design.md#rule-9-who-may-send-the-accounts-lease), and the sequence of a take, a renewal refused and a takeover is drawn in [Alarms on leases and takeover](../halts-and-drills.md#alarms-on-leases-and-takeover). A send goes through six steps.
+`execution/lease.py` holds the account's lease, and `OrderPath.send` holds it for one order, from before its first view of the order until the send ends, with its answer, its doubt or only its `sending` journaled. The rules are design.md's [Who may send, the account's lease](../design.md#rule-9-who-may-send-the-accounts-lease), and the sequence of a take, a renewal refused and a takeover is drawn in [Alarms on leases and takeover](../halts-and-drills.md#alarms-on-leases-and-takeover). `OrderPath.cancel` holds it the same way for one cancel, as [A cancel, once per leg](#a-cancel-once-per-leg) says. A send goes through six steps.
 
-1. **Read the journal, then the lease.** That order keeps a first use apart from a lost lease. A lease that is absent while the journal holds a `sending` entry halts new orders and pages, and its one halt, an `AbsentHalt` of format 1 that holds the `HaltRecord`, is stored at `accounts/<account>/halts/execution-lease_absent-<t>-<n>.json`, where `n` is the journal's newest entry and `t` the newest `sending`'s time, so two handlers that find it raise one halt. A lease absent from a journal with no `sending` is a first use, and the take creates it.
+1. **Read the journal, then the lease.** That order keeps a first use apart from a lost lease. A lease that is absent while the journal holds a `sending` or a `cancel` entry halts new orders and pages, and its one halt, an `AbsentHalt` of format 1 that holds the `HaltRecord`, is stored at `accounts/<account>/halts/execution-lease_absent-<t>-<n>.json`, where `n` is the journal's newest entry and `t` the newest `sending`'s or `cancel`'s time, so two handlers that find it raise one halt. A lease absent from a journal with neither is a first use, and the take creates it. A cancel that finds the lease absent stores that halt first, then creates the lease with its takeover owed and goes on, so the takeover of step 3 runs before it acts.
 2. **Take it.** A free lease, or one whose holder's expiry is more than 5 seconds past, is rewritten on the tag that was read, naming this handler, with an expiry 30 seconds on. So is a lease at exactly the tag this process kept, the newest whose release the store did not answer, as `AccountLease.release` says, whatever its expiry, since no other handler wrote it since, and it owes a takeover only where it carries `owed`. A lease another handler holds ends the order with nothing journaled by the path, the send stage journals it `Abandoned`, and the decision halts with the holder named, until [#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds the waiting.
 3. **Take it over, where the take owes that.** A take of an expired lease at any tag but the one this process kept, or of any lease it takes whose `owed` is set, reads the broker's order list from the oldest `sending` still `Sending` or `InDoubt`, less 60 seconds, stores it at `runs/<deployment>/<run>/execution/takeovers/<UTC time>.json`, and journals a `takeover` entry naming it and each such order the list omits. It alarms, then clears `owed`, so a journaled takeover alarms even where that rewrite fails. A step that fails halts new orders, and `owed` stays set, or the lease expires into a takeover, so the next take does the takeover again. Where another handler rewrote the lease before the rewrite that clears `owed`, the halt says this handler's entry stands and the handler that took the lease over journals a takeover of its own if it has not already, and no release is tried, so that halt is the one page. The one exception is the rewrite that clears `owed` finding the lease gone: the entry stands journaled, and the next take halts on the lease as absent where the journal holds a `sending`, and otherwise starts it anew. A list stored by a takeover that then failed, because it did not come whole or its entry was not journaled, is named by no entry, only by that halt's reason and its alarm.
 4. **Renew it at the fifth check.** Right before the broker call the lease is rewritten on this handler's own last tag, a period ahead. A rewrite the store refuses, because another handler took the lease over, because a write of this handler's own landed with its answer lost, because the lease is gone from its key, or because the store did not answer, fails the check, so the order is journaled `Abandoned` and nothing is sent. No thread renews the lease on a clock, because a send holds it for one order and each step before the call has a deadline of its own.
 5. **Journal the answer.** An order a takeover named late can never be journaled `Acknowledged`, because the fold refuses its `ack`. That holds for the older holder's own answer, for a lookup's match and for any other writer.
 6. **Release it.** A rewrite on this handler's own last tag clears the holder, whatever ended the send, and keeps `owed` as it found it. The two branches of step 3 where the rewrite that clears `owed` finds the lease gone or rewritten by another handler leave nothing to release, so none is tried. A lease another handler took over meanwhile is left alone. A release the store refused or did not answer pages. Where the store did not answer, the process may keep its tag for step 2, as `AccountLease.release` says. A restart forgets it.
 
+#### A cancel, once per leg
+
+`OrderPath.cancel` is the one path a cancel takes, as `OrderPath.send` is for a submit. It cancels an order the journal holds `Acknowledged` or `PartlyFilled`, by the broker's order id, and never sends a second cancel of one order. It goes through five steps.
+
+1. **Take the account's lease**, as a send does. A lease another handler holds halts naming the holder, and nothing is sent. A lease that is absent stores its halt, and the cancel goes on, as step 1 of the lease's steps above says. A takeover that fails while the lease is still this handler's pages and stops no cancel.
+2. **Journal the `cancel` entry.** It names the client order id, the broker's order id, the attempt and the entry that caused the cancel, which for a pair is the failing leg's newest entry. A store that does not take it sends nothing, and the leg stays `Acknowledged` or `PartlyFilled`, so the page carries the step for a person.
+3. **Renew the lease** right before the broker's call. A renewal that fails journals a `cancel_answer` saying the cancel was not sent, halts, and sends nothing. The order stays `CancelSent`, so the supervisor's deadline pages while the leg may still be working.
+4. **Call the broker's cancel, and journal the answer.** The broker's copy of the order decides the entry, as [What becomes of an order after its cancel](#what-becomes-of-an-order-after-its-cancel) says.
+5. **Look a lost answer up once**, by the broker's order id. The lookup is stored as it came before it is judged, under the same rule as the cancel's own answer, and the cancel is never sent again. Then the lease is released.
+
+No cutoff, kill switch, stored halt, loss stop or off switch stops a cancel, and a failure to store what the account still owes its journal joins what the cancel says rather than stopping it. The account's clock still stamps each entry, so a clock that raises before the `cancel` entry stops the cancel, because no cancel goes out unjournaled. An order already `CancelSent` sends nothing, and [#273](https://github.com/l3a0/ithildin-runtime/issues/273) builds the resend.
+
 #### Finish, once per decision
 
-1. **Check every leg.** After the loop execution looks up each leg. It cancels any accepted leg whose partner was rejected or never sent, and any leg whose plan cancel was stopped after its partner's was confirmed.
+1. **Check every leg.** Where a leg failed while another of its strategy was accepted, execution settles a partner left in doubt once, by the broker's order list and a lookup by the broker's id. A partner that settle finds accepted leaves the pair whole. Otherwise execution cancels each accepted leg, journaling each cancel first, and looks a cancel whose answer is lost up once and never sends it again. The cancel of a leg whose plan cancel was stopped after its partner's was confirmed is [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s.
 2. **Store the send's outcome** and execution's send result.
 3. **Report, then ping.** Monitoring writes the decision's report. It reads the age of the jobs that run apart from a decision, and pages on one past its bound, as [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. It pings the heartbeat service last, so a decision that dies or hangs never pings.
 
@@ -818,7 +828,7 @@ Each answer is stored as it came before anything judges it, at `lookup-<n>.json`
 | One row that matches, whose lookup by the broker's id fails or answers anything but that order | It stays `InDoubt`, and the decision halts. A copy that differs is journaled as an `unmatched_order` |
 | One row that matches, and a lookup that matches | The `ack` is journaled with the lookup's bytes, and recover goes on to read the order's fills like any other |
 
-An order absent from a whole list stays `InDoubt` until its time in force has run out, because a request sent just before a crash can still arrive, and only a closing-auction order is given up then. The journal's fold holds both rules too, and refuses a `lost` whose list was asked for too early or of any other kind of order. A list that fails or stops early settles no order's state and halts new orders, a row already read is to serve every cancel but a plan's own once [#149](https://github.com/l3a0/ithildin-runtime/issues/149) builds cancels, and a row or an answer that disagrees with the `sending` entry halts, as design.md's `### Orders the platform did not send` says. Alpaca, the broker for paper and for live, names both ids in its [list of orders](https://docs.alpaca.markets/reference/getallorders-1), which returns at most 500 orders a call, and [#153](https://github.com/l3a0/ithildin-runtime/issues/153) confirms how the adapter pages through it.
+An order absent from a whole list stays `InDoubt` until its time in force has run out, because a request sent just before a crash can still arrive, and only a closing-auction order is given up then. The journal's fold holds both rules too, and refuses a `lost` whose list was asked for too early or of any other kind of order. A list that fails or stops early settles no order's state and halts new orders, a row already read is to serve every cancel but a plan's own once [#150](https://github.com/l3a0/ithildin-runtime/issues/150) builds the cancel of a row a list returned, and a row or an answer that disagrees with the `sending` entry halts, as design.md's `### Orders the platform did not send` says. Alpaca, the broker for paper and for live, names both ids in its [list of orders](https://docs.alpaca.markets/reference/getallorders-1), which returns at most 500 orders a call, and [#153](https://github.com/l3a0/ithildin-runtime/issues/153) confirms how the adapter pages through it.
 
 A broker that takes no client order id gets an adapter that pairs on the order's details instead. It takes a row the journal has not mapped, matching the order's instrument, side, quantity and type inside the same window. That match is close to unique, because an account holds one portfolio, one holder of the lease sends, and the gate refuses a second order beside one in doubt. The journal's mapping stands in for the stamp there, and more than one match halts. This adapter is designed and not built, and it passes the broker suite before any such broker is used, on the terms design.md's `### Orders the platform did not send` gives.
 
@@ -992,7 +1002,7 @@ order `Abandoned` with the reason and halts the decision.
 A refusal is final, and execution halts rather than sending the rest of its
 orders, because portfolio construction sized the rest assuming this one would
 go through. Nothing resizes the order to fit either, since an order cut down
-to pass the risk gate is a trade nobody chose. Clearing the halt sends nothing more for that decision. The gate is asked about the whole plan before any order of it is journaled, so a refusal there sends neither leg of a pair. If the check right before a pair's second leg refuses it after the first was accepted, the decision halts with the accepted leg at the broker, and execution cancels it, as for any pair left with one leg, once [#149](https://github.com/l3a0/ithildin-runtime/issues/149) builds that cancel. The cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. The next decision plans again from the book. On a shadow or paper account, holding
+to pass the risk gate is a trade nobody chose. Clearing the halt sends nothing more for that decision. The gate is asked about the whole plan before any order of it is journaled, so a refusal there sends neither leg of a pair. If the check right before a pair's second leg refuses it after the first was accepted, the send stage cancels the accepted leg before the decision halts, as for any pair left with one leg. The cancel aims to land before the cancel cutoff, and one that goes late is still sent and its refusal journaled. The next decision plans again from the book. On a shadow or paper account, holding
 the account after a refusal until a person clears it waits for a strategy
 that decides minutes apart, as design.md's
 `### Strategies, schedules and decisions` says. A refusal on live holds until the owner clears it.
@@ -1324,15 +1334,17 @@ stateDiagram-v2
     PartlyFilled --> Expired: the rest stay unfilled at the close
     Sending --> Rejected: the broker refuses the submit in an answer<br/>read whole, other than a refusal saying<br/>it already holds the id
     Acknowledged --> Rejected: broker rejects
-                Acknowledged --> CancelSent: execution journals the cancel, for the kill switch,<br/>a failed pair leg, a later plan or a sort
+    Acknowledged --> CancelSent: execution journals the cancel, for a failed pair leg,<br/>and for the kill switch, a later plan or a sort
     PartlyFilled --> CancelSent: execution journals a cancel of the rest,<br/>for the same reasons
     InDoubt --> InDoubt: execution journals the bytes of a later answer<br/>that does not settle it
-    InDoubt --> InDoubt: execution journals a cancel on a row a list returned,<br/>and the order stays blocked and counted<br/>until a lookup settles it
-    CancelSent --> CancelSent: execution journals a new cancel, under the rule<br/>for a cancel whose answer is lost
+    InDoubt --> InDoubt: execution journals a cancel on a row a list returned,<br/>and the order stays blocked and counted<br/>until a lookup settles it, which #35;150 builds
+    CancelSent --> CancelSent: execution journals an answer that settles nothing,<br/>or a part fill
+    CancelSent --> CancelSent: execution journals a new cancel, under the rule<br/>for a cancel whose answer is lost, which #35;273 builds
     CancelSent --> Cancelled: the broker confirms, or a lookup finds it cancelled
-    CancelSent --> Filled: it filled before the cancel landed
+    CancelSent --> Filled: the last shares fill, before the cancel landed
     CancelSent --> Expired: it stays unfilled at the close, because the exchange<br/>had stopped taking cancels
-    CancelSent --> Acknowledged: execution journals that the broker refused the cancel,<br/>or that a check before the broker call stopped it
+    CancelSent --> Acknowledged: execution journals that the broker refused the cancel,<br/>with no fill in the journal
+    CancelSent --> Acknowledged: execution journals that a check before<br/>the broker call stopped it, which #35;272 builds
     CancelSent --> PartlyFilled: the same, for an order already part filled
     Refused --> [*]
     Abandoned --> [*]
@@ -1347,7 +1359,7 @@ stateDiagram-v2
 `Refused` is the platform's own risk gate saying no. `Rejected` is the broker
 saying no.
 
-`journal/orders.py` holds the moves built so far as one table, and an entry that asks for a move it does not hold halts, naming the entry, the order and its state. The moves of `CancelSent` and `Cancelled` arrive with [#149](https://github.com/l3a0/ithildin-runtime/issues/149). Nothing moves a `Lost` order on, and an open order or a fill on its broker's id is kept as unmatched, because no `ack` mapped the id.
+`journal/orders.py` holds the moves built so far as one table, and an entry that asks for a move it does not hold halts, naming the entry, the order and its state. It holds every move of `CancelSent` and `Cancelled` but three: the cancel on a row a list returned, which is [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s, the new cancel under the rule for a cancel whose answer is lost, which is [#273](https://github.com/l3a0/ithildin-runtime/issues/273)'s, and the cancel a check stops, which is [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s. A refused cancel returns the order to `PartlyFilled` where the journal holds a fill of it, and to `Acknowledged` where it holds none, reading the journal's fills and never the broker's copy. Nothing moves a `Lost` order on, and an open order or a fill on its broker's id is kept as unmatched, because no `ack` mapped the id.
 
 ### How an order leaves `InDoubt`
 
@@ -1374,14 +1386,20 @@ An open order or a fill on an order the journal holds as `Lost` or `Abandoned` i
 
 **Table:** What happens to an order after each way its cancel can end
 
-| How the cancel ends | What happens to the order |
-| --- | --- |
-| The broker reports it as pending | It stays `CancelSent`, still counted at its worst case |
-| The broker refuses it | It returns to the state it was in, still counted, with the alarm for a cancel that failed |
-| The answer is lost | It stays `CancelSent` |
-| A check stops the cancel before the broker call | Execution journals that, and the order returns to the state it was in, still counted |
+| How the cancel ends | The entry | What happens to the order |
+| --- | --- | --- |
+| The broker's copy says cancelled, with the journal's fills | `cancelled` | It is `Cancelled` |
+| The broker's copy says expired, with the journal's fills | `expired` | It is `Expired` |
+| The broker's copy says cancelled or expired with other fills than the journal's | `cancel_answer` | It stays `CancelSent` until the fills arrive |
+| The broker's copy says filled, so it filled before the cancel | `cancel_answer`, saying so | It stays `CancelSent`, and its fills arrive through the sync and end it `Filled` |
+| The broker takes the cancel with no copy, or with a copy that says working or pending a cancel | `cancel_answer`, a cancel pending | It stays `CancelSent`, still counted at its worst case |
+| The broker refuses it, with a copy that says working, before or past the close | `cancel_refused` | It returns to `Acknowledged` or `PartlyFilled`, by the journal's own fills, still counted |
+| The answer is lost, is not plain bytes at a UTC time, or is cut past the journal's limit | `cancel_answer`, then one lookup by the broker's order id | It stays `CancelSent` until the lookup settles it, and the cancel is never sent again |
+| The lease's renewal failed, so the cancel was not sent | `cancel_answer`, saying it was not sent | It stays `CancelSent`, and the decision halts |
+| No such order, a refusal with no copy, a copy of another order, or a copy that says rejected or in no known state | `cancel_answer` with the broker's bytes | It stays `CancelSent`, and the decision halts naming the broker's order id |
+| A check stops the cancel before the broker call, which [#272](https://github.com/l3a0/ithildin-runtime/issues/272) builds | Execution journals that | It returns to the state it was in, still counted |
 
-For a cancel whose answer is lost, [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says when it is sent again and when it halts new orders. For a plan's cancel no stage resends yet, and the next recover stage settles what it can by lookup.
+The order path's cancel, its lookup and the sync all judge an answer by this one table, which `cancel_entry` in `execution/order_path.py` holds. A lookup is judged the same way, and the sync looks up a `CancelSent` order the broker no longer lists through the same lookup, which stores what it read before it judges it. For a cancel whose answer is lost, [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says when it is sent again and when it halts. No stage resends a cancel yet, which [#273](https://github.com/l3a0/ithildin-runtime/issues/273) builds, and a cancel still unsettled past its deadline halts the run. For a plan's cancel, the next recover stage settles what it can by lookup.
 
 ### How an order reaches `Cancelled`
 
@@ -1392,7 +1410,7 @@ For a cancel whose answer is lost, [Faults are expected](../design.md#faults-are
 3. When a later decision's plan no longer wants an unfilled order or replaces it, as design.md's `### Strategies, schedules and decisions` says.
 4. Through a sort, under a strategy's off switch or a halt that cancels this way, as [How a sort runs](../halts-and-drills.md#how-a-sort-runs) says.
 
-A replacement is a new order with a stamp of its own, sent only once the old order's cancel is confirmed. Each way the cancel is journaled first, and the sync then counts it as the platform's own.
+A replacement is a new order with a stamp of its own, sent only once the old order's cancel is confirmed. Each way the cancel is journaled first, and the sync then counts it as the platform's own. The second way is built. The kill switch's cancels and a sort are [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s, and a plan's own cancel is [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s. The sync halts on a `cancelled` copy of an order the journal holds no `cancel` entry for, as the broker's own cancel.
 
 ## The life of a run
 
