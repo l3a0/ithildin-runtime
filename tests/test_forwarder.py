@@ -526,8 +526,8 @@ def test_the_forwarder_beats_again_once_a_line_is_done(settings_file) -> None:
 
 @pytest.mark.parametrize(
     "held",
-    ['{"at": "2026-11-27T14:00:00"}', '{"cause": "c"}', "{not json"],
-    ids=["no offset", "no time", "not JSON"],
+    ['{"at": "2026-11-27T14:00:00"}', '{"cause": "c"}', "{not json", "[]", '{"at": 5}'],
+    ids=["no offset", "no time", "not JSON", "a list", "a number for a time"],
 )
 def test_a_marker_monitoring_cannot_trust_raises_rather_than_reading_as_none(
     tmp_path, held
@@ -535,7 +535,7 @@ def test_a_marker_monitoring_cannot_trust_raises_rather_than_reading_as_none(
     state = ForwarderState(tmp_path)
     assert state.refused_at() is None
     state.refused_file.write_text(held)
-    with pytest.raises((ValueError, KeyError)):
+    with pytest.raises((ValueError, KeyError, TypeError)):
         state.refused_at()
 
 

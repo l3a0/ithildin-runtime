@@ -33,8 +33,8 @@ channel refused. The answer is this withhold, in three cases.
    second instance does not read the first one's file, and a time that cannot
    be written is not kept, so any of these within the hour drops this case's
    withhold, and the last says so in the reason where monitoring's own refusal
-   is the later one. Three faults in a row reach
-   that. A kept time that cannot be read back reads as now and says so.
+   is the later one. Three faults in a row reach that. A kept time that cannot
+   be read back reads as now and says so, where it is the later one too.
 
 The hour is measured on each instance's own clock against records any instance
 wrote, so it assumes their clocks agree within the clock watch's bound, which
@@ -68,7 +68,15 @@ from ithildinruntime.core import (
     sha256_of,
 )
 
-__all__ = ["SETTLED_AFTER", "WITHHOLD_FOR", "WRITER", "DeadMan", "PingRecord", "Pinged"]
+__all__ = [
+    "SETTLED_AFTER",
+    "WITHHOLD_FOR",
+    "WRITER",
+    "DeadMan",
+    "PingRecord",
+    "Pinged",
+    "unreadable",
+]
 
 WRITER = "monitoring"
 # How long every ping is withheld from the first withhold after a refused push: past the
@@ -81,6 +89,18 @@ _FORMAT = 1
 # record may be gone. It withholds nothing, or each expiry would start a fresh hour. A rule that
 # kept heartbeats less than this would page once more at each expiry, which fails safe.
 SETTLED_AFTER = timedelta(days=6)
+
+
+def unreadable(error: BaseException) -> str:
+    """Why a file could not be read, in words a person acts on: it cannot be opened, or is corrupt.
+
+    An `OSError`, such as a `PermissionError`, means the file or its directory
+    cannot be opened, which an owner or a mount fixes. Any other error means
+    what is in it is no marker, which deleting or repairing it fixes.
+    """
+    if isinstance(error, OSError):
+        return f"monitoring cannot open it: {type(error).__name__}"
+    return f"it is corrupt: {type(error).__name__}"
 
 
 @dataclass(frozen=True)
@@ -164,7 +184,8 @@ class DeadMan:
         monitoring's own with no claim behind it was refused, and `refused_here_why`
         is what to say of it where its time is not that refusal's own. Every check
         runs, and every cause that holds the ping back is named, a refused push by
-        the later of the forwarder's and monitoring's own, which sets the hour.
+        the later of the forwarder's and monitoring's own, which sets the hour, and
+        the forwarder's on a tie.
         """
         now = self._now()
         causes: list[str] = []
@@ -178,7 +199,7 @@ class DeadMan:
         except Exception as error:
             # A marker that cannot be read could hide a refusal, so it withholds the ping.
             causes.append(
-                f"the forwarder's marker of a refused push cannot be read: {type(error).__name__}"
+                f"the forwarder's marker of a refused push cannot be read, {unreadable(error)}"
             )
             refused = None
         said = (

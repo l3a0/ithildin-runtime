@@ -459,7 +459,7 @@ def test_a_marker_that_cannot_be_read_withholds_the_ping(world: World) -> None:
     world.dead_man._refused_at = unreadable
     world.decide(FIRST)
     assert world.channel.pings == 0
-    assert "cannot be read: ValueError" in world.lines[-1]
+    assert "cannot be read, it is corrupt: ValueError" in world.lines[-1]
 
 
 def test_a_record_that_names_a_time_to_come_hides_no_refusal(world: World) -> None:
@@ -1073,7 +1073,8 @@ def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(world: World) -> N
     # The reason names the kept file, not a refusal that never happened.
     pinged = world.dead_man.finish([], pages.refused_unclaimed, pages.refused_unclaimed_why)
     assert pinged.why == (
-        "monitoring's kept time of a refused push could not be read at its start: ValueError"
+        "monitoring's kept time of a refused push could not be read at its start, "
+        "it is corrupt: ValueError"
     )
 
 
@@ -1092,7 +1093,7 @@ def test_two_causes_that_hold_the_ping_back_are_both_named(world: World) -> None
 
     world.dead_man._refused_at = unreadable
     pinged = world.dead_man.finish([], world.timer.now() - timedelta(seconds=5))
-    assert "cannot be read: ValueError, and a push of monitoring's own was refused" in pinged.why
+    assert "it is corrupt: ValueError, and a push of monitoring's own was refused" in pinged.why
 
 
 def test_the_later_of_the_markers_refusal_and_monitorings_own_holds_the_ping(
@@ -1141,7 +1142,7 @@ def test_an_owed_page_and_an_unreadable_marker_are_both_named(world: World) -> N
     world.dead_man._refused_at = unreadable
     pinged = world.dead_man.finish(["a claim"])
     assert "1 page(s) are still owed" in pinged.why
-    assert "marker of a refused push cannot be read: ValueError" in pinged.why
+    assert "marker of a refused push cannot be read, it is corrupt: ValueError" in pinged.why
 
 
 def test_the_reason_names_a_push_the_forwarder_sent(world: World) -> None:
@@ -1234,3 +1235,24 @@ def test_a_refusal_at_the_instant_held_is_kept_again_and_clears_the_reason(world
     with world.pages._lock:
         world.pages._keep_refused(held)
     assert kept == [held] and world.pages.refused_unclaimed_why is None
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (ValueError("bad time"), "it is corrupt: ValueError"),
+        (TypeError("a list, not a mapping"), "it is corrupt: TypeError"),
+        (
+            UnicodeDecodeError("utf-8", b"\\xff", 0, 1, "bad byte"),
+            "it is corrupt: UnicodeDecodeError",
+        ),
+        (PermissionError("denied"), "monitoring cannot open it: PermissionError"),
+        (IsADirectoryError("a directory"), "monitoring cannot open it: IsADirectoryError"),
+    ],
+)
+def test_an_unreadable_file_is_named_corrupt_or_unopened_by_its_error(
+    error: Exception, said: str
+) -> None:
+    from ithildinruntime.monitoring import unreadable
+
+    assert unreadable(error) == said

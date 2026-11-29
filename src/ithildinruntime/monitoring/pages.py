@@ -54,6 +54,7 @@ from ithildinruntime.core import (
 )
 
 from .alarms import CLAIM_UNREAD
+from .ping import unreadable
 
 __all__ = ["CLAIM_LIMIT", "PAGE_FORMAT", "PageClaim", "PageSent", "Paged", "Pages", "Pushes"]
 
@@ -154,8 +155,8 @@ class Pages:
         except Exception as error:
             self._refused_unclaimed = now()
             self._kept_fault = (
-                "monitoring's kept time of a refused push could not be read at its start: "
-                f"{type(error).__name__}"
+                "monitoring's kept time of a refused push could not be read at its start, "
+                f"{unreadable(error)}"
             )
         self._lock = threading.Lock()
 
