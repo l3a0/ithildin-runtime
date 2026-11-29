@@ -86,9 +86,10 @@ def step_of(*names: str, unanswered: tuple[str, ...] = ()) -> str:
     )
     if unanswered:
         return (
-            f"{opened}The platform's cancel of {' and '.join(unanswered)} has no answer, so the "
-            "broker may still act on it. Where the site shows any of them fully filled, leave the "
-            "rest to fill and take no step there. Otherwise cancel each one still open at once, "
+            f"{opened}The platform sent or tried to send a cancel of {' and '.join(unanswered)} "
+            "and has no answer, so the broker may still act on it. Where the site shows a fill on "
+            "any leg of the pair, partly or fully, leave the rest to fill and take no step there. "
+            "Otherwise cancel each one still open at once, "
             f"since the platform does not resend. {CUTOFF}"
         )
     return (
@@ -210,7 +211,8 @@ def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> No
     # The leg nothing watches gets the step that removes it, and the page names what stands.
     page = made.alarms.sent[-1]
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
-    assert step_of(*legs_of("sim-o-1")) in page
+    # A store that stopped answering cannot say whether the cancel went out, so it counts.
+    assert step_of(*legs_of("sim-o-1"), unanswered=("sim-o-1",)) in page
     assert "the journal could not be read" not in page
 
 
@@ -806,7 +808,8 @@ def test_an_outage_at_a_cancels_own_write_pages_each_leg_as_last_read(monkeypatc
     page = made.alarms.sent[-1]
     assert len(calls) == 1
     assert "as the journal last read them, before a later read or write failed" in page
-    assert step_of(*legs_of("sim-o-1")) in page
+    # The cancel went out after the last read, so the step counts it as one with no answer.
+    assert step_of(*legs_of("sim-o-1"), unanswered=("sim-o-1",)) in page
 
 
 def test_a_one_order_plan_in_doubt_gets_no_step_at_the_broker() -> None:

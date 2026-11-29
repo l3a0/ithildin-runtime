@@ -683,8 +683,9 @@ class SendStage:
                 said.append(failed.reason)
         view = None if down else self._read(said, report)
         fresh = view is not None
+        tried: list[str] = []
         if view is not None:
-            view, fresh = self._kept_whole(path, orders, place, view, said, report, pair)
+            view, fresh, tried = self._kept_whole(path, orders, place, view, said, report, pair)
         shown = view if view is not None else first
         if left:
             said.append(
@@ -726,7 +727,7 @@ class SendStage:
             if not fresh:
                 # A cancel may have gone out after this read, so the page says the states are old.
                 legs = f"{legs}, as the journal last read them, before a later read or write failed"
-            step = _step(orders, shown, pair.at, orders[place].strategy)
+            step = _step(orders, shown, pair.at, orders[place].strategy, tried)
         # The step comes first and the legs next, since a page keeps the end of its reason only
         # as far as it fits, and a plan of many orders would push the step past the cut.
         what = f"The plan's orders stand so: {legs}. {'. '.join(said)}"
@@ -746,7 +747,7 @@ class SendStage:
         said: list[str],
         report: Callable[[], None],
         pair: _Pair,
-    ) -> tuple[View, bool]:
+    ) -> tuple[View, bool, list[str]]:
         """Cancel each accepted leg of the failing strategy whose partner did not go.
 
         Orders are sorted by strategy, so only the failing strategy can hold a
@@ -761,7 +762,8 @@ class SendStage:
         whether it was read after them. A store that stops answering ends the
         cancels, and the view read before it is returned, so the page still names
         each leg's broker id and the step at the broker, since a leg whose cancel
-        was never sent is the one nothing watches.
+        was never sent is the one nothing watches. Where the view returned was read
+        before a cancel, the third value names each leg whose cancel was tried.
         """
         strategy = orders[place].strategy
         legs = [order.client_order_id for order in orders if order.strategy == strategy]
@@ -771,34 +773,38 @@ class SendStage:
             return None if found is None else found.state
 
         if not any(state(name) in _ACCEPTED for name in legs):
-            return view, True
+            return view, True, []
         for name in legs:
             if state(name) is OrderState.IN_DOUBT:
                 try:
                     path.settle(name, pair.keep, pair.stage, pair.at)
                 except Outage as outage:
                     said.append(outage.reason)
-                    return view, False
+                    return view, False, []
                 except Halt as halt:
                     said.append(halt.reason)
                 except Exception as error:
                     said.append(f"the settle of {name} raised {error_name(error)}")
             read = self._read(said, report)
             if read is None:
-                return view, False
+                return view, False, []
             view = read
         if all(state(name) in _WHOLE for name in legs):
-            return view, True
+            return view, True, []
         failing = view.orders.get(orders[place].client_order_id)
         cause = failing.entries[-1].seq if failing is not None else view.through.seq
+        # Each leg whose cancel this call tried, which the broker may still act on where the view
+        # returned was read before it.
+        tried: list[str] = []
         for name in legs:
             if state(name) not in _ACCEPTED:
                 continue
             try:
+                tried.append(name)
                 outcome = path.cancel(name, cause, pair.keep, pair.stage, pair.at)
             except Outage as outage:
                 said.append(outage.reason)
-                return view, False
+                return view, False, tried
             except Halt as halt:
                 said.append(halt.reason)
                 continue
@@ -808,7 +814,7 @@ class SendStage:
                 continue
             said.append(outcome.said)
         read = self._read(said, report)
-        return (read, True) if read is not None else (view, False)
+        return (read, True, []) if read is not None else (view, False, tried)
 
     def _read(self, said: list[str], report: Callable[[], None]) -> View | None:
         """A view of the journal, or `None` with the reason it could not be read added to `said`."""
@@ -908,7 +914,13 @@ def _paged(order: OrderIntent, found: object, unsent: bool = False) -> str:
     return f"{what} is {said}" + ("" if broker is None else f", the broker's {broker}")
 
 
-def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: str) -> str:
+def _step(
+    orders: tuple[OrderIntent, ...],
+    view: View,
+    at: datetime,
+    strategy: str,
+    tried: list[str] | tuple[str, ...] = (),
+) -> str:
     """The person's step at the broker for the failing strategy's pair, with the cancel cutoff.
 
     No step is given for a one-order plan, whose order in doubt is left to its
@@ -937,10 +949,13 @@ def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: s
         for order, one in zip(legs, found, strict=True)
     ]
     # A leg whose cancel the platform sent and has no answer for, which the broker may still act on.
+    # `tried` names each leg whose cancel was tried after `view` was read.
     unanswered = [
         str(one.broker_order_id)
         for one in found
-        if one is not None and one.state is OrderState.CANCEL_SENT and one.broker_order_id
+        if one is not None
+        and one.broker_order_id
+        and (one.state is OrderState.CANCEL_SENT or one.intent.client_order_id in tried)
     ]
     return _by_hand(names, at, unanswered)
 

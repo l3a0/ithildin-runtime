@@ -20,9 +20,13 @@ A cancel the platform sent and has no answer for changes the rule, because the
 site cannot tell a cancel that was lost from one the broker still holds and may
 act on later. Reading such a pair as whole leaves the partner open alone when
 the cancel lands, and cancelling the order leaves a filled partner alone. So
-where the site shows any leg fully filled, the rest are left to fill, since no
-cancel can make the pair whole and one may make it worse. Otherwise each leg
-still open is cancelled, and the pair ends with nothing open.
+where the site shows a fill on any leg, partly or fully, the rest are left to
+fill, since no cancel can make the pair whole and one may make it worse.
+Otherwise each leg still open is cancelled, and the pair ends with nothing
+open. Neither choice is right in every case: where a leg filled and the cancel
+lands later, the rest may still be cancelled under the person, and where no leg
+filled and the cancel was lost, a pair the broker held whole ends with nothing.
+The rule picks the outcome that leaves no leg open alone.
 """
 
 from __future__ import annotations
@@ -35,8 +39,11 @@ __all__ = ["leg_name", "pair_step"]
 def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) -> str:
     """The rule for the legs `names`, as a page gives it, with no cutoff.
 
-    `unanswered` names each of them whose cancel the platform sent and has no
-    answer for, and its rule replaces the test for a whole pair.
+    `unanswered` names each of them whose cancel the platform sent, or tried to
+    send after the page's last read, and has no answer for, and its rule replaces
+    the test for a whole pair. A cancel the journal refused is counted too, since
+    a store that stopped answering cannot say which, and the rule is safe for one
+    never sent.
     """
     opened = (
         f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
@@ -45,9 +52,10 @@ def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) ->
     )
     if unanswered:
         return (
-            f"{opened}The platform's cancel of {' and '.join(unanswered)} has no answer, so the "
-            "broker may still act on it. Where the site shows any of them fully filled, leave the "
-            "rest to fill and take no step there. Otherwise cancel each one still open at once, "
+            f"{opened}The platform sent or tried to send a cancel of {' and '.join(unanswered)} "
+            "and has no answer, so the broker may still act on it. Where the site shows a fill on "
+            "any leg of the pair, partly or fully, leave the rest to fill and take no step there. "
+            "Otherwise cancel each one still open at once, "
             "since the platform does not resend"
         )
     return (
