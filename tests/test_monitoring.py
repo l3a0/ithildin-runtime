@@ -765,6 +765,15 @@ def test_a_flag_on_a_quotes_midpoint_and_a_close_below_the_low_page_apart(world:
     ]
 
 
+def test_a_flag_whose_instrument_no_key_can_name_halts_and_pages_the_halt(world: World) -> None:
+    flags = {"BRK/B": (flag("close-to-close move past the written multiple"),)}
+    result = world.decide(FIRST, flags=flags)
+    assert result.halt is not None and "cannot form a storage key" in result.halt.reason
+    (alarm,) = world.channel.alarms
+    assert alarm.reason.startswith("monitoring stored a halt at the decision of")
+    assert world.channel.pings == 0
+
+
 # The dead-man ping
 
 

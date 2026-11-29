@@ -169,6 +169,10 @@ def _instruments(value: object, refuse) -> tuple[InstrumentId, ...]:
     for item in value:
         if not isinstance(item, str) or not item:
             raise refuse(f"lists the instrument {item!r}, which is not an instrument id")
+        # Monitoring keys a flag's page by its instrument, so an id no key takes
+        # would leave that page unsent.
+        if not is_name(item):
+            raise refuse(f"lists the instrument {item!r}, which no storage key can name")
         if item in found:
             raise refuse(f"lists the instrument {item} more than once")
         found.append(InstrumentId(item))

@@ -871,14 +871,23 @@ create-only record saying the push was sent. A claim that fails for any reason o
 when it starts or wakes, a claim older than a short limit with no sent
 record pushes again. So a
 monitoring killed between its claim and its push can repeat an alarm,
-rarely, and never drops one, a repeat being the cheaper failure. The dead-man check gets success
+rarely, and within its run never drops one, a repeat being the cheaper failure.
+A flag's page still owed is pushed again in the next run too. A run's own page
+still owed when the run ends is pushed again by no later run, which
+[#277](https://github.com/l3a0/ithildin-runtime/issues/277) builds, and until
+then the owner reads the host's journal before each session, as [What each
+reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says. The dead-man check gets success
 pings only. healthchecks.io [notifies only when a check changes state](https://healthchecks.io/docs/configuring_notifications/), so
 a failure ping to a check already down sends nothing, and a check left
 down by one halted day would never alarm on a dead VM the next. A halt's
 alarm therefore goes straight to the environment's push topic with its
-reason, and drills
-cover a halted day followed by a dead VM, two reasons in one run, and a
-fault that persists into a second day, each expecting its push. Alarms
+reason. The suite checks that halts of two reasons in one run page
+apart, and that a page's claim names its run, so a fault that persists into a
+second day pages again. Drills on shadow of three cases, each expecting its
+push, are still to be written: a halted day followed by a dead VM, two reasons
+in one run, and a fault that persists into a second day.
+[#260](https://github.com/l3a0/ithildin-runtime/issues/260) runs monitoring's
+drills on shadow. Alarms
 raised before monitoring runs, such as a lease taken over from another process, a pin
 the VM does not trust, a drill not clean, or the plan's own event not
 received, go out on the host's direct route, the one the `OnFailure`

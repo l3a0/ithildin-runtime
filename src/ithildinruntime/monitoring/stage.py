@@ -18,7 +18,8 @@ handler takes five steps, in order.
    with the instrument, the session and both prices. A flag stays in the
    lookback for up to 40 sessions, longer than any run, so its claim is keyed
    by the deployment, the instrument, the flagged session, the field and the
-   rule, under `flags/`, and it pages once.
+   rule, under `flags/`, and it pages once. A flag whose instrument no key can
+   name halts monitoring's decision, whose own halt pages.
 4. **Store its status**: whether this decision succeeded, and the last one that did.
 5. **Ping the dead-man check**, last, unless a page is owed, a refused push
    holds it back or monitoring's claims could not be listed as it started, as
@@ -313,8 +314,14 @@ class MonitoringStage:
         for instrument in sorted(snapshot.flags):
             for flag in snapshot.flags[instrument]:
                 name = flag_name(flag)
-                if name is None or not is_name(instrument):
+                if name is None:
                     continue
+                if not is_name(instrument):
+                    # Its own halt pages, so the flag is never dropped unseen.
+                    raise Halt(
+                        "a flag's instrument cannot form a storage key, so its page "
+                        "cannot be claimed once"
+                    )
                 kind = _RULES[flag.rule][1]
                 alarm = kind(
                     f"{instrument}'s {flag.field} of {_day(flag.session)} is {flag.price} against "
