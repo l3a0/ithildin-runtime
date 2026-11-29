@@ -574,23 +574,28 @@ def test_a_refused_pair_keeping_cancel_stops_none_of_the_switchs_own(monkeypatch
     assert calls.count("sim-o-1") == 1
 
 
-def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch) -> None:
-    """One order's refusal of this pull's cancel stops none of another order's cancel."""
+@pytest.mark.parametrize("before", [FIRST, SECOND])
+def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch, before) -> None:
+    """One order's refusal of this pull's cancel stops none of another order's cancel.
+
+    Each leg in turn is the one refused before the pull, so whichever order the pass
+    cancels the legs in, one case cancels that leg after the other leg's refusal.
+    """
     made = SendWorld(
         CLOSES, faults=Faults(cancels={FIRST: CancelFault.REFUSE, SECOND: CancelFault.REFUSE})
     )
     made.ready(close_of(FULL), PAIR)
     assert made.send_stage().halt is None
-    # The second leg's cancel that would keep the pair whole is refused, before any pull.
+    # One leg's cancel that would keep the pair whole is refused, before any pull.
     path = made.account.path(made.broker(), lambda: None)
     keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
-    path.cancel(SECOND, made.view().through.seq, keep, "execution/send", close_of(FULL))
+    path.cancel(before, made.view().through.seq, keep, "execution/send", close_of(FULL))
     pull(made)
     calls = watch_cancels(monkeypatch)
     with pytest.raises(Halt):
         switch(made)(lambda: None)
-    # The switch's refused cancel of the first leg names the pull's read, and the second
-    # leg's refusal names the pair's entry, so the second leg still gets the switch's one.
+    # The switch's refused cancel of one leg names the pull's read, and the other leg's
+    # earlier refusal names the pair's entry, so each leg gets the switch's one cancel.
     assert calls.count("sim-o-1") == 1
     assert calls.count("sim-o-2") == 1
 
