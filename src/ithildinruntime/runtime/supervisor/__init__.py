@@ -62,7 +62,6 @@ from ithildinruntime.core import (
     RUN_RECORD_FORMAT,
     Alerts,
     BlobHeader,
-    BlobMissing,
     BlobStore,
     CodecError,
     DecisionResult,
@@ -80,13 +79,14 @@ from ithildinruntime.core import (
     StoreError,
     StrategyHalt,
     SupervisorStart,
+    SwitchUnreadable,
     Timer,
     build_plan,
     decode,
     encode,
-    kill_switch_key,
     load_sessions,
     plan_key,
+    read_kill_switch,
     result_key,
     run_halt_key,
     run_part,
@@ -521,8 +521,7 @@ class Supervisor:
                 for order, _ in doubtful
                 if order.state is OrderState.CANCEL_SENT
             }
-            switched = self._switched() if partners else False
-            return past_deadline(doubtful, now, self._sessions, partners, switched)
+            return past_deadline(doubtful, now, self._sessions, partners, self._switched)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [
@@ -530,15 +529,17 @@ class Supervisor:
                 f"ruled out: {_said(error)}"
             ]
 
-    def _switched(self) -> bool:
-        """Whether the account's kill switch is pulled, which any answer but no such blob reads."""
+    def _switched(self) -> str | None:
+        """`"pulled"`, the reason the account's kill switch could not be read, or `None`.
+
+        Any answer but no such blob reads as pulled, by `core.read_kill_switch`.
+        """
         try:
-            self._store.head(kill_switch_key(self._account))
-        except BlobMissing:
-            return False
-        except Exception:
-            return True
-        return True
+            found = read_kill_switch(self._store, self._account)
+        except SwitchUnreadable as unread:
+            # The error's type alone, since a store's own words reach no page.
+            return f"kill switch unreadable: {type(unread.error).__name__}"
+        return None if found is None else "pulled"
 
     def _halt_run(
         self, plan: Plan, stages: list[str], decisions: list[datetime], late: list[str]

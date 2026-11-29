@@ -39,7 +39,7 @@ dead-man check #201 builds fires only once a deadline has had its chance.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
@@ -111,16 +111,26 @@ def past_deadline(
     now: datetime,
     sessions: SessionTable,
     partners: Mapping[str, list[str]],
-    switched: bool = False,
+    switched: Callable[[], str | None] = lambda: None,
 ) -> list[str]:
     """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says.
 
     `partners` names, by an unsettled cancel's client order id, each other leg
     of its strategy's decision as a step names it, by broker id where the
-    journal holds one. `switched` says the account's kill switch is pulled, or
-    could not be read, and then an unsettled cancel's step is to cancel every
-    order still open, since the switch cancels legs of a whole pair on purpose.
+    journal holds one. `switched` reads the account's kill switch, only once an
+    unsettled cancel is past its deadline, and gives `"pulled"`, the reason it
+    could not be read, or `None` where no blob stands. Under a pulled switch an
+    unsettled cancel's step is to cancel every order still open, since the
+    switch cancels legs of a whole pair on purpose. Under a switch that could
+    not be read the page gives both steps and says which applies when.
     """
+    read: list[str | None] = []
+
+    def switch() -> str | None:
+        if not read:
+            read.append(switched())
+        return read[0]
+
     late = []
     for order, decision_at in doubtful:
         deadline = in_doubt_deadline(order, decision_at, sessions)
@@ -140,15 +150,25 @@ def past_deadline(
                 # #272 cancel legs of a whole pair on purpose too, and change this step.
                 pair = name.rsplit("-", 1)[0] + "-"
                 shown = leg_name(order.intent, str(order.broker_order_id))
-                if switched:
-                    rule = (
-                        "The account's kill switch is pulled, so on the broker's site cancel "
-                        f"{shown} and every other order still open in the account at once, a leg "
-                        "of a pair with a filled partner included, since the platform does not "
-                        "resend"
-                    )
+                pair_rule = pair_step(
+                    [shown, *partners.get(name, [])], [str(order.broker_order_id)]
+                )
+                every = (
+                    f"on the broker's site cancel {shown} and every other order still open in the "
+                    "account at once, a leg of a pair with a filled partner included, since the "
+                    "platform does not resend"
+                )
+                state = switch()
+                if state is None:
+                    rule = pair_rule
+                elif state == "pulled":
+                    rule = f"The account's kill switch is pulled, so {every}"
                 else:
-                    rule = pair_step([shown, *partners.get(name, [])], [str(order.broker_order_id)])
+                    rule = (
+                        f"The account's kill switch could not be read ({state}). If the "
+                        f"switch shows pulled in `ithildin status`, {every}. Otherwise: "
+                        f"{pair_rule}"
+                    )
                 step = (
                     f"{rule}. Every order of the pair has a "
                     f"client order id starting {pair}. The platform's cancel cutoff is "

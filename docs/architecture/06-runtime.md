@@ -1264,7 +1264,7 @@ The kill switch is a command, not a running process. It creates a blob at one ke
 ##### What happens after a pull
 
 1. The blob's S3 event reaches the queues of execution, the supervisor and monitoring.
-2. Whichever execution instance receives that event takes the account's lease. The lease is free after at most one order in flight, or on the lease's release.
+2. Whichever execution instance receives that event takes the account's lease. The lease is free after at most one order in flight, or the pass waits on it and the loop's ticker tries it again every 2 seconds, as [Who may send](../design.md#rule-9-who-may-send-the-accounts-lease) says.
 3. That instance cancels every resting order in the account, stamped or not, through the order path and by the broker's order id: the union of the orders the journal holds open and the orders the broker lists, so an empty or failed answer never reads as nothing to cancel. Each cancel is journaled before it is sent and checks the lease's tag just before its broker call. A cancel whose answer is lost is looked up first, and repeated only when the lookup shows the order still working and no cancel pending, at most a written number of times, as rule 6 of [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. An order in doubt is cancelled once a row or a lookup gives its broker id. It reads the broker again, and cancels each order a later read lists that has no cancel pending or in doubt, until a successful read lists no open orders. It journals that the cancels are done only once that read lists none and a lookup has settled each journal order the broker no longer lists, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. If that entry is not journaled by the pull's deadline, monitoring raises its second alarm.
 4. `ithildin switch pull` reads the journal once at a deadline before the cancel cutoff, and names the broker's own console when the done entry is not there or cannot be read.
 
@@ -1276,7 +1276,7 @@ Monitoring's report says the switch is set.
 
 1. It reads the switch's blob, whose tag names the pull, and an absent switch ends the pass with nothing journaled.
 2. It reads the broker's open orders, stores them at `orders-<n>.json` under `execution/switch` of the decision the broker is built for, and journals a `read` naming them.
-3. It cancels each order the journal holds acknowledged or partly filled, once in each process for each pull, whatever the read listed, so a failed or empty list leaves none uncancelled.
+3. It cancels each order the journal holds acknowledged or partly filled, whatever the read listed, so a failed or empty list leaves none uncancelled. An order whose cancel the broker refused is named and never sent again, and the journal holds the refusal, so a restart sends none either.
 4. It reads the broker again where it cancelled anything, and looks up each order left `CancelSent` that the read no longer lists.
 5. It journals a `switch_done` entry naming the tag and the read, where that read came whole and listed no open order and the journal holds no order that has not ended.
 
@@ -1423,7 +1423,7 @@ The order path's cancel, its lookup and the sync all judge an answer by this one
 3. When a later decision's plan no longer wants an unfilled order or replaces it, as design.md's `### Strategies, schedules and decisions` says.
 4. Through a sort, under a strategy's off switch or a halt that cancels this way, as [How a sort runs](../halts-and-drills.md#how-a-sort-runs) says.
 
-A replacement is a new order with a stamp of its own, sent only once the old order's cancel is confirmed. Each way the cancel is journaled first, and the sync then counts it as the platform's own. The second way is built. The kill switch's cancels and a sort are [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s, and a plan's own cancel is [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s. The sync halts on a `cancelled` copy of an order the journal holds no `cancel` entry for, as the broker's own cancel.
+A replacement is a new order with a stamp of its own, sent only once the old order's cancel is confirmed. Each way the cancel is journaled first, and the sync then counts it as the platform's own. The second way is built, and so is the first for every order the journal holds acknowledged, by [#237](https://github.com/l3a0/ithildin-runtime/issues/237). The rest of the kill switch's cancels and a sort are [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s, and a plan's own cancel is [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s. The sync halts on a `cancelled` copy of an order the journal holds no `cancel` entry for, as the broker's own cancel.
 
 ## The life of a run
 

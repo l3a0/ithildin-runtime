@@ -85,6 +85,7 @@ from .storage import __all__ as _storage
 from .strategy import STRATEGIES, StrategyConfig, load_strategies, parse_strategy
 from .stress import *  # noqa: F403
 from .stress import __all__ as _stress
+from .switch import SwitchUnreadable, read_kill_switch
 from .valuing import *  # noqa: F403
 from .valuing import __all__ as _valuing
 
@@ -127,6 +128,7 @@ __all__ = [
     "TARGET_OUTPUT",
     "UNSTATED",
     "VALUATION_OUTPUT",
+    "SwitchUnreadable",
     "Waiting",
     "build_plan",
     "decode",
@@ -142,6 +144,7 @@ __all__ = [
     "parse_sessions",
     "parse_strategy",
     "places",
+    "read_kill_switch",
     "require_utc",
     "shows_instrument",
     "to_decimal",

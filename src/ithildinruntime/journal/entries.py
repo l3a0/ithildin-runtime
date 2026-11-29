@@ -484,17 +484,20 @@ class TakeoverEntry:
 
 @dataclass(frozen=True)
 class SwitchDoneEntry:
-    """The kill switch's cancels are done, for the pull its blob's tag names.
+    """The kill switch's cancels are done, for the pull its blob's tag and stored time name.
 
     The execution worker journals it only when a read of the broker listed no
     open order and the journal held no order that had not ended, as
     `execution/switch.py` says.
 
     - `switch` is the tag of the switch's blob the pass read.
+    - `pulled_at` is when the store says it stored that blob. A tag is a hash of
+      the body, so two pulls of the same bytes share one, and the time tells them apart.
     - `read` is the number of the `read` entry whose list held no open order.
     """
 
     switch: str
+    pulled_at: datetime
     read: int
 
 
@@ -693,6 +696,7 @@ def _past_bounds(record: Record) -> Iterator[str]:
             if isinstance(record, StopStoredEntry) and not record.etag:
                 yield "it names no tag"
         case SwitchDoneEntry():
+            # The codec already refuses a `pulled_at` that is not a UTC time.
             if not record.switch:
                 yield "it names no tag"
             if record.read < 1:

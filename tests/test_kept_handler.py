@@ -26,6 +26,7 @@ from tests.support.queues import (
     StubQueue,
     SystemTimer,
     handlers,
+    loop,
     plan,
     storage,
 )
@@ -86,6 +87,7 @@ def made_loop(tmp_path, script, *, queue=None, alpha=None, pool_size=4, **limits
         wake_after=limits.pop("wake_after", 0.05),
     )
     queue = queue or StubQueue()
+    beat = limits.pop("beat", lambda: None)
     made = ReceiveLoop(
         worker="alpha-1",
         component="alpha",
@@ -97,7 +99,7 @@ def made_loop(tmp_path, script, *, queue=None, alpha=None, pool_size=4, **limits
         handlers={"alpha": by_stage["alpha"]},
         alerts=alarms,
         timer=SystemTimer(),
-        beat=lambda: None,
+        beat=beat,
         pool_size=pool_size,
         kept=kept,
         tick=limits.pop("tick", 0.01),
@@ -179,7 +181,8 @@ def test_an_event_while_it_runs_runs_it_again_before_its_message_goes(tmp_path) 
     thread, failures = in_thread(made)
     # The start's run is held open while a new pull's event arrives.
     queue.put(KEY)
-    time.sleep(0.2)
+    kept = made._kept_run
+    assert kept is not None and until(lambda: kept.again)
     script.gate.set()
     assert until(lambda: queue.done_keys == [KEY])
     stopped(made, thread, failures)
@@ -341,3 +344,102 @@ def test_a_stop_while_waiting_returns_its_message_and_a_restart_serves_the_pull(
     thread, failures = in_thread(restarted)
     assert until(lambda: again.calls == 1)
     stopped(restarted, thread, failures)
+
+
+# Round 1 of the review of PR #279: each case below failed under a mutant no test caught
+
+
+def test_a_holder_held_for_exactly_the_bound_does_not_alarm(tmp_path) -> None:
+    """Ruling 3 on #237: the alarm fires once the lease has been held more than 70 seconds."""
+    script = Script(waiting(TAKEN, 70), waiting(TAKEN + timedelta(minutes=1), 70.000001), True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 3)
+    stopped(made, thread, failures)
+    (alarm,) = alarms.alarms
+    assert (TAKEN + timedelta(minutes=1)).isoformat() in alarm.reason
+
+
+def test_a_wait_comes_back_after_wake_after_and_not_again_after(tmp_path) -> None:
+    script = Script(waiting(TAKEN, 1), True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script, wake_after=0.05, again_after=30.0)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 2, timeout=5.0)
+    stopped(made, thread, failures)
+
+
+def test_a_run_that_is_not_done_comes_back_after_again_after(tmp_path) -> None:
+    script = Script(False, True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script, wake_after=30.0, again_after=0.05)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 2, timeout=5.0)
+    stopped(made, thread, failures)
+
+
+def test_a_kept_run_that_stops_reporting_stops_the_heartbeat(tmp_path) -> None:
+    beats: list[float] = []
+    script = Script(True)
+    script.gate = threading.Event()
+    made, queue, alarms, *_ = made_loop(
+        tmp_path, script, beat=lambda: beats.append(time.monotonic()), heartbeat_limit=0.2
+    )
+    thread, failures = in_thread(made)
+    time.sleep(0.6)
+    # The start's run has reported nothing past the limit, so nothing beat since.
+    last = beats[-1] if beats else 0.0
+    time.sleep(0.4)
+    assert (beats[-1] if beats else 0.0) == last
+    script.gate.set()
+    assert until(lambda: len(beats) > 0 and beats[-1] > last)
+    stopped(made, thread, failures)
+
+
+def test_a_stop_after_an_event_came_during_a_run_returns_that_event(tmp_path) -> None:
+    script = Script(True)
+    script.gate = threading.Event()
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    queue.put(KEY)
+    kept = made._kept_run
+    assert kept is not None and until(lambda: kept.again)
+    made.stop()
+    # The run then ends done, but the event came after it read the switch, so it is owed.
+    script.gate.set()
+    thread.join(10)
+    assert not thread.is_alive() and failures == []
+    assert queue.released == [KEY] and queue.done_keys == []
+
+
+def test_a_loop_that_keeps_no_handler_receives_again_as_soon_as_a_handler_frees(tmp_path) -> None:
+    """Only a loop that keeps a handler waits a tick after a receive that fills its pool."""
+    folder = Folder(tmp_path / "store", tmp_path / "queues")
+    alarms = Alarms()
+    store = storage(folder.store(announce=False), alarms)
+    the_plan = plan(2)
+    real = handlers(store, the_plan, Calls())
+    queue = StubQueue()
+    made = loop(
+        "alpha",
+        the_plan=the_plan,
+        queue=queue,
+        store=store,
+        bucket=folder.bucket,
+        alarms=alarms,
+        handlers_by_stage={"alpha": real["alpha"]},
+        pool_size=1,
+        tick=3.0,
+    )
+    thread, failures = in_thread(made)
+    assert made.wait_started(10)
+    feed = real["feed"]
+    for n in range(2):
+        at = FIRST + timedelta(minutes=n)
+        key = result_key(DEPLOYMENT, RUN, at, "feed")
+        store.put_result(key, feed(Item(at, "feed"), lambda: None))
+        queue.put(key)
+        alpha = result_key(DEPLOYMENT, RUN, at, "alpha")
+        start = time.monotonic()
+        assert until(lambda a=alpha: store.exists(a), timeout=10)
+        # Each is served well inside the 3-second tick.
+        assert time.monotonic() - start < 2.0
+    stopped(made, thread, failures)

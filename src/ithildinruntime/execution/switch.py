@@ -1,16 +1,19 @@
 """The kill switch's pass: once the account's switch is pulled, cancel what rests at the broker.
 
 docs/design.md's `### Rule 10: the kill switch is a blob` gives the rules, and
-docs/architecture/06-runtime.md's `##### What happens after a pull` the steps.
-The receive loop keeps one handler of each execution instance for this pass
-alone, runs it once at every start and on every event of the switch's key, and
-runs it again until it says the cancels are done, as `runtime/loop/receive.py`
-says. One pass goes in six steps.
+docs/architecture/06-runtime.md's `##### What is built of the pull` the steps
+built so far. The receive loop keeps one handler of each execution instance for
+this pass alone, runs it once at every start and on every event of the switch's
+key, and runs it again until it says the cancels are done, as
+`runtime/loop/receive.py` says. One pass goes in six steps, of which the fourth
+ends the pass early.
 
-1. **It reads the switch.** An absent switch ends the pass done, with nothing
-   journaled. Any other answer, a timeout included, reads as pulled and halts
-   with the reason "kill switch unreadable", which the loop alarms and tries
-   again. The blob's tag names the pull the pass serves.
+1. **It reads the switch**, through `core.read_kill_switch`. An absent switch
+   ends the pass done, with nothing journaled. Any other answer, a timeout
+   included, reads as pulled and halts with the reason "kill switch
+   unreadable", which the loop alarms and tries again. The blob's tag and the
+   time the store says it stored it name the pull, since a tag is a hash of the
+   body and two pulls of the same bytes share one.
 2. **It reads the broker's open orders**, stores the list under the decision
    the broker is built for, at `orders-<n>.json` under `SWITCH_STAGE`, and
    journals a `read` naming it before any value in it is used. A read that
@@ -20,37 +23,41 @@ says. One pass goes in six steps.
 3. **It cancels each order the journal holds acknowledged or partly filled**,
    whether or not the read lists it, through `OrderPath.cancel`, which journals
    the cancel before the broker's call. So a read that lists nothing, and one
-   that disagrees with the journal, leave no such order uncancelled. An
-   order is cancelled once in each process for each pull, since the repeat of
-   a cancel the broker refused or did not answer, with its written number, is
-   #150's. A cancel names as its cause the newest entry the pass read, because
-   no entry records the pull until #203's command journals it.
+   that disagrees with the journal, leave no such order uncancelled. An order
+   whose cancel the broker refused is named and never sent again, since that
+   repeat is #150's, and the journal holds the refusal, so a restart or a
+   second instance sends none either. A cancel that never reached its entry,
+   such as one whose lease the store would not take, leaves the order as it
+   was, so the next pass sends it. A cancel names as its cause the newest entry
+   the pass read, because no entry records the pull until #203's command
+   journals it.
 4. **A take that finds the account's lease held ends the pass with a wait.**
    `core.Waiting` carries the lease's key, the holder's words, the lease's
    `taken` and this handler's clock at the take, and the loop tries the pass
    again on its ticker. The take comes before the cancel's entry, so no answer
    of the broker's is left unjournaled. The pass after the wait reads the
    journal again, and an order whose cancel is journaled is not sent again.
-5. **It reads the broker again where it cancelled anything**, and looks up by
+5. **It reads the broker again where it tried any cancel**, and looks up by
    the broker's id each order left `CancelSent` that the read no longer lists,
-   storing each answer before it is judged.
-6. **It journals `switch_done`** naming the switch's tag and that read, only
-   where the read came whole and listed no open order and the journal holds no
-   order that has not ended. One already journaled for the tag is not written
-   again.
+   storing each answer before it is judged. A lookup that settles nothing is
+   named, since the broker lists no such order open.
+6. **It journals `switch_done`** naming the pull and that read, only where the
+   read came whole and listed no open order and the journal holds no order
+   that has not ended. One already journaled for the pull is not written again.
 
 A pass that is not done, because a cancel is pending, an order is in doubt or a
 send stopped at the switch has not journaled its orders `Abandoned` yet, says so,
-and the loop runs it again. A pass that meets a fault halts, naming each fault
-and the broker's own console, and the loop alarms and runs it again. Three
-faults are what the cut of #150's item 1 leaves to that issue, each needing an
-entry of a kind the fold does not hold yet.
+and the loop runs it again. A pass that meets a fault halts, naming each fault,
+and every halt that leaves the pass ends with the person's step at the broker's
+own site. The loop alarms it and runs the pass again. Three faults are what the
+cut of #150's item 1 leaves to that issue, each needing an entry of a kind the
+fold does not hold yet.
 
 1. A row the broker lists that the journal does not hold, stamped or not.
 2. A row whose order the journal holds in doubt, which a cancel could reach by the
    row's id.
-3. A cancel the broker refused, or one this process already sent for this pull,
-   which only a repeat would send again.
+3. A cancel the broker refused, or whose answer was lost, which only a repeat
+   would send again.
 
 Where the journal's entries cannot be read, or the store cannot take a write,
 no cancel goes out, because `OrderPath.cancel` journals every cancel first and
@@ -59,13 +66,11 @@ no cancel goes out, because `OrderPath.cancel` journals every cancel first and
 
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from datetime import datetime
 
 from ithildinruntime.core import (
     SWITCH_STAGE,
-    BlobMissing,
     BlobStore,
     Broker,
     BrokerUnavailable,
@@ -76,11 +81,12 @@ from ithildinruntime.core import (
     StageKind,
     StageRun,
     Storage,
-    StoreError,
+    SwitchUnreadable,
     Waiting,
     account_lease_key,
     error_name,
     kill_switch_key,
+    read_kill_switch,
     switch_read_key,
 )
 from ithildinruntime.journal import ReadEntry, SwitchDoneEntry, View
@@ -157,71 +163,74 @@ class KillSwitch:
             self._unnamed = Halt(
                 f"the account {account.alias!r} is no alias a switch is kept under"
             )
-        # Each order this process has cancelled, by the pull's tag, so no pass sends a second.
-        self._sent: set[tuple[str, str]] = set()
-        self._lock = threading.Lock()
 
     def __call__(self, report: Callable[[], None]) -> bool:
         """Run one pass, and say whether the switch is absent or its cancels are done.
 
         It raises `core.Waiting` on a lease another handler holds, and `Halt`
-        on any fault, naming each one and the broker's own console.
+        on any fault. Every halt that leaves the pass ends with the person's
+        step at the broker's own site, since a pass that halts may have
+        cancelled nothing.
         """
+        try:
+            return self._pass(report)
+        except Halt as halt:
+            if halt.reason.endswith(_CONSOLE):
+                raise
+            raise Halt(f"{halt.reason}. {_CONSOLE}") from None
+
+    def _pass(self, report: Callable[[], None]) -> bool:
         if self._unnamed is not None:
-            raise Halt(f"{self._unnamed.reason}. {_CONSOLE}")
-        tag = self._switch(report)
-        if tag is None:
+            raise self._unnamed
+        pull = self._switch(report)
+        if pull is None:
             return True
         if isinstance(self._brokers, Halt):
             raise Halt(
                 f"the kill switch is pulled and this run has no broker, since "
-                f"{self._brokers.reason}, so the platform cancels nothing. {_CONSOLE}"
+                f"{self._brokers.reason}, so the platform cancels nothing"
             )
         account = self._account
         at = self._at()
+        faults: list[str] = []
         try:
             account.settle(report)
         except Halt as halt:
             # What the account still owes its journal stops no cancel, as a cancel's own
             # settle says, and it joins the pass's faults.
-            owed = [halt.reason]
-        else:
-            owed = []
+            faults.append(halt.reason)
         path = account.path(self._brokers(at), report)
         decision = self._run.decision(at, report)
         keep = keeper(decision, self._deployment, self._run_name, SWITCH_STAGE, at)
         view = account.view(report)
-        faults: list[str] = list(owed)
-        view, first, seq = self._read(path, decision, view, at, faults, report)
+        view, read, seq = self._read(path, decision, view, at, faults, report)
         cause = view.through.seq if seq is None else seq
-        sent = self._cancel(path, view, tag, cause, keep, at, faults)
-        view = account.view(report)
-        read, seq = first, seq
-        if sent:
+        if self._cancel(path, view, cause, keep, at, faults):
+            view = account.view(report)
             view, read, seq = self._read(path, decision, view, at, faults, report)
         if read is not None:
             view = self._settle(path, view, read, keep, at, faults, report)
-            self._unserved(view, read, tag, faults)
+            self._unserved(view, read, faults)
         done = read is not None and read.whole and not read.orders and not view.live
-        if done and seq is not None and tag not in view.switched:
-            recorded(account, view, lambda v: _done(v, tag, seq), report)
+        if done and seq is not None and pull not in view.switched:
+            recorded(account, view, lambda v: _done(v, pull, seq), report)
         if faults:
-            raise Halt(f"the kill switch's cancels are not done: {'; '.join(faults)}. {_CONSOLE}")
+            raise Halt(f"the kill switch's cancels are not done: {'; '.join(faults)}")
         return done
 
     # The steps
 
-    def _switch(self, report: Callable[[], None]) -> str | None:
-        """The switch's tag where it is pulled, `None` where no blob stands, or a halt."""
-        tries = self._account.tries(report)
+    def _switch(self, report: Callable[[], None]) -> tuple[str, datetime] | None:
+        """The pull, as its blob's tag and stored time, `None` where no blob stands, or a halt.
+
+        A tag is a hash of the body, so two pulls of the same bytes share one, and
+        the stored time tells them apart.
+        """
         try:
-            return tries(lambda: self._store.head(self.key)).etag
-        except BlobMissing:
-            return None
-        except StoreError as error:
-            raise Halt(f"kill switch unreadable: {code_of(error)}") from None
-        except Exception as error:
-            raise Halt(f"kill switch unreadable: {code_of(error)}") from None
+            found = read_kill_switch(self._store, self._account.alias, self._account.tries(report))
+        except SwitchUnreadable as unread:
+            raise Halt(f"kill switch unreadable: {code_of(unread.error)}") from None
+        return None if found is None else (found.etag, found.stored_at)
 
     def _at(self) -> datetime:
         """The decision the broker is built for: the newest at or before now, or the first."""
@@ -252,10 +261,9 @@ class KillSwitch:
         except Halt as halt:
             faults.append(f"the broker's open orders were not stored: {halt.reason}")
             return view, None, None
-        try:
-            came = min([self._clock.now(), *(page.at for page in orders.received)])
-        except Exception:
-            came = orders.received[0].at
+        # Never later than now, whatever clock an adapter dates its pages by, as the sync's
+        # read entry is.
+        came = min([self._clock.now(), *(page.at for page in orders.received)])
 
         def entry(v: View) -> StageRecord | None:
             if any(one.ref == ref for one in v.reads.values()):
@@ -273,7 +281,6 @@ class KillSwitch:
         self,
         path: OrderPath,
         view: View,
-        tag: str,
         cause: int,
         keep,
         at: datetime,
@@ -281,19 +288,23 @@ class KillSwitch:
     ) -> bool:
         """Cancel each order the journal holds acknowledged, whatever the broker's read listed.
 
-        It says whether any cancel was tried, and raises `core.Waiting` on a held lease.
+        An order the broker refused a cancel of is named and not sent again, since
+        that repeat is #150's, and the journal says so after a restart too. A
+        cancel that never reached its entry, such as one whose lease could not be
+        taken, leaves the order as it was, so the next pass sends it. It says
+        whether any cancel was tried, and raises `core.Waiting` on a held lease.
         """
         tried = False
         for name, order in sorted(view.live.items()):
             if order.state not in _ACCEPTED or order.broker_order_id is None:
                 continue
-            with self._lock:
-                if (tag, name) in self._sent:
-                    faults.append(
-                        f"the order {name}, the broker's {order.broker_order_id}, is still "
-                        "working after this pull's cancel, which is not sent again"
-                    )
-                    continue
+            if any(entry.kind == "cancel_refused" for entry in order.entries):
+                faults.append(
+                    f"the broker refused a cancel of {name}, the broker's "
+                    f"{order.broker_order_id}, and it is still working, so the platform does not "
+                    "send it again"
+                )
+                continue
             try:
                 outcome = path.cancel(name, cause, keep, SWITCH_STAGE, at)
             except LeaseHeld as held:
@@ -307,16 +318,13 @@ class KillSwitch:
                 ) from None
             except Halt as halt:
                 tried = True
-                self._mark(tag, name)
                 faults.append(halt.reason)
                 continue
             except Exception as error:
                 tried = True
-                self._mark(tag, name)
                 faults.append(f"the cancel of {name} raised {error_name(error)}")
                 continue
             tried = True
-            self._mark(tag, name)
             if outcome.state in _ACCEPTED:
                 # The broker refused it, or the order's copy shows it working.
                 faults.append(outcome.said)
@@ -339,15 +347,22 @@ class KillSwitch:
             if order.state is not OrderState.CANCEL_SENT or order.broker_order_id in listed:
                 continue
             try:
-                path.cancel_lookup(name, keep, SWITCH_STAGE, at)
+                state, said = path.cancel_lookup(name, keep, SWITCH_STAGE, at)
             except Halt as halt:
                 faults.append(halt.reason)
             except Exception as error:
                 faults.append(f"the lookup of {name} raised {error_name(error)}")
+            else:
+                if state is OrderState.CANCEL_SENT:
+                    # The broker no longer lists it, and its lookup settles nothing.
+                    faults.append(
+                        f"the cancel of {name} is unsettled though the broker no longer lists "
+                        f"it: {said or 'its lookup settled nothing'}"
+                    )
             looked = True
         return self._account.view(report) if looked else view
 
-    def _unserved(self, view: View, read: OrdersRead, tag: str, faults: list[str]) -> None:
+    def _unserved(self, view: View, read: OrdersRead, faults: list[str]) -> None:
         """Name each row the read lists that no cancel of this pass can reach."""
         for row in read.orders:
             held = view.acknowledged(row.broker_order_id)
@@ -371,16 +386,12 @@ class KillSwitch:
                     "platform does not cancel it"
                 )
 
-    def _mark(self, tag: str, name: str) -> None:
-        with self._lock:
-            self._sent.add((tag, name))
 
-
-def _done(view: View, tag: str, read: int) -> StageRecord | None:
-    """The done entry, unless the journal holds one for the tag or an order has not ended."""
-    if tag in view.switched or view.live:
+def _done(view: View, pull: tuple[str, datetime], read: int) -> StageRecord | None:
+    """The done entry, unless the journal holds one for the pull or an order has not ended."""
+    if pull in view.switched or view.live:
         return None
-    return SwitchDoneEntry(tag, read)
+    return SwitchDoneEntry(pull[0], pull[1], read)
 
 
 def _said(error: BaseException) -> str:

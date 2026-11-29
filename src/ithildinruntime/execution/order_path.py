@@ -1370,8 +1370,8 @@ class OrderPath:
         it, before it is judged by the same rule as a cancel's own answer. An
         answer that settles nothing journals nothing, so the order stays
         `CancelSent` at its worst case, and the cancel is never sent again. The
-        sync calls it for a `CancelSent` order the broker no longer lists, and a
-        cancel for one whose answer was lost.
+        sync and the kill switch's pass call it for a `CancelSent` order the
+        broker no longer lists, and a cancel for one whose answer was lost.
         """
         self._one_account()
         view = self._view()

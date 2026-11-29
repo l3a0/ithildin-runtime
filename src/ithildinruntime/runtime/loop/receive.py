@@ -17,7 +17,8 @@ How the loop runs, in order.
    start, so a check slowed by a store outage never reads as a hung worker,
    and `stop` ends the check.
 2. **It receives only for free handlers.** It asks the queue for at most as
-   many events as it has handlers no event or check has taken, up to ten.
+   many events as it has handlers no event or check has taken, up to ten, and
+   one more where a handler is kept, as item 13 says.
 3. **An event is only a reason to wake.** The loop deletes an event from
    another bucket, outside its routes, or about a decision already stored or
    already in a handler. It reads only keys it builds from the plan and the
@@ -29,7 +30,8 @@ How the loop runs, in order.
    unanswered, so SQS hands it out again once its visibility runs out, and on
    a named pipe it is gone. A full check that met such a store runs again
    from the ticker until one completes. A heard control blob's event names
-   no decision, so it wakes a check and is deleted. The run's stop is the one
+   no decision, so it wakes a check and is deleted, apart from the kept
+   handler's, which item 13 holds. The run's stop is the one
    the loop acts on, as item 12 says, and no component may rely on hearing
    any other.
 4. **A stage that keeps the plan's order starts decision N only once its own
@@ -871,7 +873,7 @@ class ReceiveLoop:
                 handled = self._loop.create_future()
                 self._inbox.put_nowait(("events", (events, handled)))
                 await handled
-                if self._free() <= 0:
+                if self._kept is not None and self._free() <= 0:
                     # Only the kept handler's slot asked, so an event for a busy stage went
                     # back at once, and the next receive waits a tick rather than spin on it.
                     await asyncio.sleep(self._tick)
@@ -1309,10 +1311,9 @@ class ReceiveLoop:
         if not kept.messages:
             kept.extended = self._timer.monotonic()
         kept.messages.append(event)
-        if kept.running:
+        if kept.running or self._ending():
+            # A run owes this event, so the drain returns it rather than deleting it.
             kept.again = True
-        elif self._ending():
-            return
         else:
             self._start_kept()
 

@@ -16,6 +16,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     Halt,
     OrderState,
+    StoreUnavailable,
     Waiting,
     account_lease_key,
     kill_switch_key,
@@ -124,7 +125,8 @@ def test_a_pull_cancels_each_resting_order_journaled_first_and_journals_done(mon
     read = entries(made)[done.read - 1]
     assert isinstance(read, ReadEntry) and read.stage == "execution/switch"
     assert "/execution/switch/orders-" in read.ref.key
-    assert made.view().switched == {tag: len(entries(made))}
+    assert done.pulled_at == made.store.head(kill_switch_key(ACCOUNT)).stored_at
+    assert made.view().switched == {(tag, done.pulled_at): len(entries(made))}
 
 
 def test_a_second_pass_after_done_journals_nothing_more() -> None:
@@ -330,7 +332,216 @@ def test_a_read_that_lists_nothing_is_not_done_while_the_journal_holds_an_order_
         return replace(real(self), orders=())
 
     monkeypatch.setattr(SimulatedBroker, "open_orders", empty)
-    # The broker lists nothing, and the journal still holds the first leg's cancel pending.
-    assert switch(made)(lambda: None) is False
+    # The broker lists nothing, and its lookup finds the first leg working with its cancel
+    # pending, so the pass names it rather than reading the empty list as done.
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert f"the cancel of {FIRST} is unsettled though the broker no longer lists it" in (
+        halted.value.reason
+    )
     assert made.view().orders[FIRST].state is OrderState.CANCEL_SENT
     assert done_entries(made) == []
+
+
+# Round 1 of the review of PR #279: each case below failed under a mutant no test caught
+
+
+def test_an_unreadable_switch_as_a_store_answers_it_halts_and_cancels_nothing(
+    monkeypatch,
+) -> None:
+    """Hard limit 3: a switch the store will not read is no absent switch."""
+    made = resting()
+    pull(made)
+    real = made.store.head
+
+    def refused(key: str):
+        if key == kill_switch_key(ACCOUNT):
+            raise StoreUnavailable(key, "403 AccessDenied: no")
+        return real(key)
+
+    monkeypatch.setattr(made.store, "head", refused)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert halted.value.reason.startswith("kill switch unreadable: StoreUnavailable")
+    assert halted.value.reason.endswith("leave the kill switch pulled")
+    assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
+
+
+def test_a_take_that_fails_once_leaves_the_order_for_the_next_pass_to_cancel(
+    monkeypatch,
+) -> None:
+    """A cancel that never reached its entry is not counted as sent, so the next pass sends it."""
+    from ithildinruntime.execution.lease import AccountLease
+
+    made = resting()
+    pull(made)
+    calls = journaled_first(made, monkeypatch)
+    real = AccountLease.take
+    failed: list[bool] = []
+
+    def take_once(self, *args, **kwargs):
+        if not failed:
+            failed.append(True)
+            raise StoreUnavailable(self.key, "SlowDown: try again")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(AccountLease, "take", take_once)
+    stage = switch(made)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert "the account's lease could not be read or taken" in halted.value.reason
+    assert made.states() == {FIRST: "Acknowledged", SECOND: "Cancelled"}
+    assert stage(lambda: None) is True
+    assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
+    assert sorted(calls) == ["sim-o-1", "sim-o-2"]
+
+
+def test_a_refused_cancel_is_named_and_never_sent_again_even_after_a_restart(monkeypatch) -> None:
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert made.view().orders[FIRST].state is OrderState.ACKNOWLEDGED
+    assert calls.count("sim-o-1") == 1
+    # The same process, and a new one as after a restart, read the refusal from the journal.
+    for stage in (switch(made), switch(made)):
+        with pytest.raises(Halt) as again:
+            stage(lambda: None)
+        assert f"the broker refused a cancel of {FIRST}" in again.value.reason
+        assert "does not send it again" in again.value.reason
+    assert calls.count("sim-o-1") == 1
+    assert done_entries(made) == []
+    assert halted.value.reason.endswith("leave the kill switch pulled")
+
+
+def test_a_held_lease_with_an_owed_settle_still_ends_in_a_wait(monkeypatch) -> None:
+    """A cancel that joins the settle's failure to a held lease keeps the lease's type."""
+    from ithildinruntime.execution.order_path import Shared
+
+    made = resting()
+    pull(made)
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    taken = shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+
+    def owed(self, report):
+        raise Halt("the journal was not given an answer it owes")
+
+    monkeypatch.setattr(Shared, "settle", owed)
+    with pytest.raises(Waiting) as waited:
+        switch(made)(lambda: None)
+    assert "the journal was not given an answer it owes" in waited.value.reason
+    assert waited.value.taken == taken.held.lease.taken
+
+
+def test_a_settle_that_fails_stops_no_cancel_and_is_named(monkeypatch) -> None:
+    from ithildinruntime.execution.account import Account
+
+    made = resting()
+    pull(made)
+
+    def owed(self, report, *, stop=False):
+        raise Halt("an answer the journal owes was not stored")
+
+    monkeypatch.setattr(Account, "settle", owed)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert "an answer the journal owes was not stored" in halted.value.reason
+    assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
+
+
+def test_a_cancel_that_halts_is_named(monkeypatch) -> None:
+    made = resting()
+    pull(made)
+
+    def halts(self, name, *args):
+        raise Halt(f"the journal refused the cancel of {name}, so it is not sent")
+
+    monkeypatch.setattr(OrderPath, "cancel", halts)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert f"the journal refused the cancel of {FIRST}" in halted.value.reason
+    assert f"the journal refused the cancel of {SECOND}" in halted.value.reason
+
+
+def test_the_states_a_pass_cancels_are_the_two_a_cancel_reaches() -> None:
+    """No simulated fault leaves an order partly filled, so the set is pinned here."""
+    from ithildinruntime.execution import switch as module
+
+    assert module._ACCEPTED == frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
+
+
+def test_a_read_that_did_not_come_whole_is_named_and_journals_no_done(monkeypatch) -> None:
+    made = resting()
+    pull(made)
+    real = SimulatedBroker.open_orders
+
+    def cut(self):
+        return replace(real(self), orders=(), whole=False)
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", cut)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert "the broker's open orders did not come whole" in halted.value.reason
+    assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
+    assert done_entries(made) == []
+
+
+def test_a_cancel_the_broker_settles_out_of_sight_is_looked_up_and_the_pass_is_done(
+    monkeypatch,
+) -> None:
+    """The pass looks up a cancel left pending that the broker no longer lists."""
+    made = faulted(CancelFault.LOSE_REQUEST)
+    pull(made)
+    stage = switch(made)
+    assert stage(lambda: None) is False
+    assert made.view().orders[FIRST].state is OrderState.CANCEL_SENT
+    # The broker cancels the order by some other route, so its list no longer shows it.
+    sim = made.broker()
+    sim._faults = replace(sim._faults, cancels={})
+    sim.cancel("sim-o-1")
+    assert stage(lambda: None) is True
+    assert made.view().orders[FIRST].state is OrderState.CANCELLED
+    looked = [e for e in entries(made) if isinstance(e, ReadEntry) and "lookup-" in e.ref.key]
+    assert looked and all("/execution/switch/" in e.ref.key for e in looked)
+
+
+def test_a_row_of_an_order_the_journal_holds_ended_is_named(monkeypatch) -> None:
+    made = resting()
+    pull(made)
+    real = SimulatedBroker.open_orders
+    rows = real(made.broker()).orders
+    stage = switch(made)
+    assert stage(lambda: None) is True
+    monkeypatch.setattr(
+        SimulatedBroker, "open_orders", lambda self: replace(real(self), orders=rows)
+    )
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert f"the broker lists the order {FIRST}, the broker's sim-o-1, open" in halted.value.reason
+    assert "which the journal holds Cancelled" in halted.value.reason
+
+
+def test_a_second_pull_of_the_same_bytes_is_its_own_pull(monkeypatch) -> None:
+    """A tag is a hash of the body, so the pull is named by its tag and its stored time."""
+    from ithildinruntime.core import StoredBlob
+
+    made = resting()
+    tag = pull(made, b"{}")
+    assert switch(made)(lambda: None) is True
+    (first,) = done_entries(made)
+    real = made.store.head
+
+    def later(key: str):
+        found = real(key)
+        if key == kill_switch_key(ACCOUNT):
+            return StoredBlob(found.ref, found.etag, found.stored_at + timedelta(minutes=5))
+        return found
+
+    monkeypatch.setattr(made.store, "head", later)
+    assert made.store.head(kill_switch_key(ACCOUNT)).etag == tag
+    assert switch(made)(lambda: None) is True
+    second = done_entries(made)[-1]
+    assert len(done_entries(made)) == 2
+    assert (second.switch, second.pulled_at) != (first.switch, first.pulled_at)
