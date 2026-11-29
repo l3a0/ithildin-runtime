@@ -267,8 +267,8 @@ class Pages:
                 ),
             )
             pushed = self._push(unclaimed, None, unclaimed=True)
-            # This instance pushes a page with no claim once, so a store that will not
-            # take claims costs one page a key, not one at every try. The key is one this
+            # This instance pushes a page with no claim until one push goes, so a store that
+            # will not take claims costs one page a key, not one at every try. The key is one this
             # instance saw go, so its sweep skips the key, whether this instance's claim
             # landed with its answer lost or another instance left one unsent there: this
             # push paged the fault the key names. A restart or another instance pushes it
