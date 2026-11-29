@@ -301,11 +301,21 @@ def faulted(fault) -> SendWorld:
 
 
 def test_a_cancel_whose_answer_is_lost_is_looked_up_and_the_pass_is_done() -> None:
+    from ithildinruntime.core import SWITCH_STAGE, OrdersRead, decode_output
+
     made = faulted(CancelFault.LOSE_ANSWER)
     pull(made)
     assert switch(made)(lambda: None) is True
     assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
     assert len(done_entries(made)) == 1
+    # The lookup is stored and named in the header of the read the pass stores after it.
+    reads = [
+        e.ref.key for e in entries(made) if isinstance(e, ReadEntry) and e.stage == SWITCH_STAGE
+    ]
+    (lookup,) = [key for key in reads if "-lookup-" in key]
+    after = [key for key in reads if "-orders-" in key and reads.index(key) > reads.index(lookup)]
+    stored = decode_output(made.storage().read_blob(after[0]), OrdersRead)
+    assert lookup in stored.header.inputs
 
 
 def test_a_cancel_left_pending_leaves_the_pass_owed_again_with_no_fault(monkeypatch) -> None:
