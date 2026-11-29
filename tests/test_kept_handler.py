@@ -154,7 +154,7 @@ def test_every_start_runs_the_kept_handler_once_with_no_event(tmp_path) -> None:
 
 
 def test_a_start_runs_the_kept_handler_before_its_first_full_check_returns(tmp_path) -> None:
-    """A full check slowed by the store holds back no pass of the switch."""
+    """A first full check slowed by the store holds back no start's pass of the switch."""
     script = Script(True)
     made, *_ = made_loop(tmp_path, script)
     held = threading.Event()
@@ -168,11 +168,13 @@ def test_a_start_runs_the_kept_handler_before_its_first_full_check_returns(tmp_p
 
     made._ready_items = slow  # type: ignore[method-assign]
     thread, failures = in_thread(made)
-    assert until(checking.is_set)
-    # The first full check is still out, and the kept handler has already run.
-    assert until(lambda: script.calls == 1)
-    held.set()
-    stopped(made, thread, failures)
+    try:
+        assert until(checking.is_set)
+        # The first full check is still out, and the kept handler has already run.
+        assert until(lambda: script.calls == 1)
+    finally:
+        held.set()
+        stopped(made, thread, failures)
 
 
 def test_a_pool_that_keeps_a_handler_holds_one_more(tmp_path) -> None:

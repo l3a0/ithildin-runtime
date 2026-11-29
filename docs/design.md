@@ -1732,7 +1732,8 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
    kill switch's work alone, so a pull's cancels run while another handler
    is in the middle of a plan. The switch blob's event becomes an item of
    its own, the account's kill switch rather than a stage and a decision,
-   and only that handler takes it. The loop runs it at every start too,
+   and only that handler takes it. The loop runs it at every start before
+   the run's stop too,
    holds its message until a pass is done, and runs it again on its ticker
    after a pass that waits, is not done or fails. Any other message the loop receives for
    that handler goes back to the queue at once with visibility 0, so

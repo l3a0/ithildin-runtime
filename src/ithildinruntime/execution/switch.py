@@ -3,8 +3,8 @@
 docs/design.md's `### Rule 10: the kill switch is a blob` gives the rules, and
 docs/architecture/06-runtime.md's `##### What is built of the pull` the steps
 built so far. The receive loop keeps one handler of each execution instance for
-this pass alone, runs it once at every start and on every event of the switch's
-key, and runs it again until it says the cancels are done, as
+this pass alone, runs it once at every start before the run's stop and on every
+event of the switch's key, and runs it again until it says the cancels are done, as
 `runtime/loop/receive.py` says. One pass goes in six steps, of which the fourth
 ends the pass early.
 

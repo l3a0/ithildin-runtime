@@ -129,9 +129,9 @@ How the loop runs, in order.
     a receive always asks for one more event than the stages' free handlers,
     so the blob's event is heard while every other handler is busy. Any other
     event that then finds no free handler goes back at once, and the next
-    receive waits a tick. The loop runs it at every start, before the first
-    check, and on each event of the key, holding the event until a run is
-    done with nothing owed. An event that comes while it runs runs it again
+    receive waits a tick. The loop runs it at every start before its run's stop
+    is stored, before the first check, and on each event of the key, holding
+    the event until a run is done with nothing owed. An event that comes while it runs runs it again
     once it ends. A run that returns `False`, or raises anything but
     `core.Waiting`, is run again `again_after` later from the ticker, and one
     that raises alarms with its reason. One that raises `core.Waiting` is run
@@ -550,8 +550,8 @@ class ReceiveLoop:
                     # A loop started after its run's stop runs no handler.
                     self._stopping = True
                 else:
-                    # The kept handler runs at every start, so a switch pulled while this
-                    # instance was down is served once it is up.
+                    # The kept handler runs at every start before the run's stop, so a switch
+                    # pulled while this instance was down is served once it is up.
                     self._start_kept()
                     await self._check(full=True)
                     await self._in_io(self._announce_newest)
