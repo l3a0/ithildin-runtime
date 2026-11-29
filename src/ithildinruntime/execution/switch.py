@@ -31,11 +31,11 @@ ends the pass early.
    a restart or a second instance meets it too, sends no cancel in two cases,
    since the repeat of a refused cancel is #150's.
     1. A cancel of this pull's the broker refused. A cancel names as its cause
-       the pass's own `read`, or the pull's newest one where this pass's read
-       failed, chosen on that same view under the lease, so its refusal is
-       known as this pull's.
+       the pass's own `read`, or the pull's newest read of the broker's open
+       orders where this pass's read failed, chosen on that same view under the
+       lease, so its refusal is known as this pull's.
     2. Any refused cancel of the order while no read of the pull stands, as
-       while every read of the broker fails, since none can be told apart.
+       while every read of the broker's open orders fails, since none can be told apart.
    A cancel sent while no read of the pull stands names the journal's newest
    entry, so where the broker refuses it and a later read succeeds, that
    cancel goes out once more. Its cause and the rule are one step under the
@@ -199,8 +199,9 @@ class KillSwitch:
             raise
         except Exception as error:
             # An error the pass did not handle still tells the person where to cancel. Its
-            # traceback goes to the container's log, since a page carries no error's own words,
-            # each line behind a mark, so no line of an error's text can read as an alarm's.
+            # traceback goes to the host's journal, under execution's unit, since a page
+            # carries no error's own words, each line behind a mark, so no line of an
+            # error's text can read as an alarm's.
             told = "".join(traceback.format_exception(error))
             sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
             raise Halt(
@@ -452,7 +453,7 @@ def _of_pull(read: ReadEntry, part: str) -> bool:
 
 
 def _newest_read(view: View, part: str) -> int | None:
-    """The number of this pull's newest `read` entry, the cause of a cancel whose read failed."""
+    """The number of this pull's newest read of the open orders, a cause where a read failed."""
     mine = [seq for seq, read in view.reads.items() if _of_pull(read, part)]
     return max(mine) if mine else None
 
@@ -460,10 +461,11 @@ def _newest_read(view: View, part: str) -> int | None:
 def _refused_here(part: str) -> Callable[[View, ReadEntry | None], bool]:
     """Whether a refused cancel rules this pull's cancel out, asked by the order path.
 
-    A refused cancel whose cause names a `read` under this pull's folder is this
-    pull's own, and its repeat is #150's. Where no read of the pull stands, as
-    while every read of the broker fails, no refusal can be told apart, so any
-    refusal rules the cancel out, and the page still names the broker's own site.
+    A refused cancel whose cause names one of this pull's reads of the broker's
+    open orders is this pull's own, and its repeat is #150's. Where no read of the
+    pull stands, as while every read of the broker's open orders fails, no refusal
+    can be told apart, so any refusal rules the cancel out, and the page still
+    names the broker's own site.
     """
 
     def counts(view: View, read: ReadEntry | None) -> bool:

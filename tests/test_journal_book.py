@@ -1213,6 +1213,17 @@ def test_18_a_view_held_before_an_entry_shows_nothing_of_it_in_any_map() -> None
         after(held, entry)
 
 
+def test_18_a_view_held_before_a_cancel_holds_none_of_its_cause() -> None:
+    journal, name = at("Acknowledged")
+    held = journal.view()
+    _, newer = journal.record(held, cancel(name, cause=3), AT)
+    seq = newer.through.seq
+    assert dict(newer.causes) == {seq: 3}
+    assert seq not in held.causes and len(held.causes) == 0 and list(held.causes) == []
+    with pytest.raises(KeyError):
+        held.causes[seq]
+
+
 def test_18_the_newest_sent_at_is_the_latest_of_any_order() -> None:
     one, two = planned(1, 4), planned(2, 4)
     journal = started(one, two)

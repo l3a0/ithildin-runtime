@@ -574,6 +574,27 @@ def test_a_refused_pair_keeping_cancel_stops_none_of_the_switchs_own(monkeypatch
     assert calls.count("sim-o-1") == 1
 
 
+def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch) -> None:
+    """One order's refusal of this pull's cancel stops none of another order's cancel."""
+    made = SendWorld(
+        CLOSES, faults=Faults(cancels={FIRST: CancelFault.REFUSE, SECOND: CancelFault.REFUSE})
+    )
+    made.ready(close_of(FULL), PAIR)
+    assert made.send_stage().halt is None
+    # The second leg's cancel that would keep the pair whole is refused, before any pull.
+    path = made.account.path(made.broker(), lambda: None)
+    keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
+    path.cancel(SECOND, made.view().through.seq, keep, "execution/send", close_of(FULL))
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    # The switch's refused cancel of the first leg names the pull's read, and the second
+    # leg's refusal names the pair's entry, so the second leg still gets the switch's one.
+    assert calls.count("sim-o-1") == 1
+    assert calls.count("sim-o-2") == 1
+
+
 def test_an_earlier_pulls_refusal_stops_none_of_a_new_pulls_cancels(monkeypatch) -> None:
     from ithildinruntime.core import StoredBlob
 
@@ -671,7 +692,8 @@ def test_an_error_the_pass_did_not_handle_still_names_the_step(monkeypatch, caps
     pull(made)
 
     def broken(self, report):
-        raise RuntimeError("a bug\nALARM execution {}")
+        # Chained, so the traceback holds the blank line between its two parts.
+        raise RuntimeError("a bug\nALARM execution {}") from KeyError("first")
 
     from ithildinruntime.execution.account import Account
 
@@ -681,7 +703,7 @@ def test_an_error_the_pass_did_not_handle_still_names_the_step(monkeypatch, caps
     assert halted.value.reason.startswith("the kill switch's pass raised RuntimeError, whose")
     assert "in the host's journal, under execution's unit" in halted.value.reason
     assert halted.value.reason.endswith("leave the kill switch pulled")
-    # The traceback reaches the container's log, each line marked, so none reads as an alarm.
+    # The traceback reaches the host's journal, each line marked, so none reads as an alarm.
     err = capsys.readouterr().err
     assert "Traceback" in err and "RuntimeError: a bug" in err
     assert all(line.startswith("| ") for line in err.splitlines())
@@ -807,8 +829,11 @@ def test_instances_whose_view_predates_the_pulls_first_read_send_no_extra_cancel
     `stale` instances each read the journal, and while each one's broker read fails,
     another instance stores the pull's first read. Each stale instance's cancel then
     meets that read under the lease, so in all the order gets two cancels, as one
-    instance alone would give it.
+    instance alone would give it. Another stage's entry lands after the pull's read, so
+    the pull's read is not the journal's newest and only the view under the lease finds it.
     """
+    from ithildinruntime.execution.sync import recorded
+
     real = SimulatedBroker.open_orders
     made = faulted(CancelFault.REFUSE)
     pull(made)
@@ -839,6 +864,10 @@ def test_instances_whose_view_predates_the_pulls_first_read_send_no_extra_cancel
         state["fail"] = False
         run(reader)
         state["fail"] = True
+        view = made.view()
+        read = view.reads[max(view.reads)]
+        other = replace(read, stage="other")
+        recorded(made.account, made.account.view(lambda: None), lambda w: other, lambda: None)
 
     hooks.append(read_the_pull)
     stales = [switch(made) for _ in range(stale)]
