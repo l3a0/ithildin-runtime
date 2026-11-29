@@ -81,7 +81,7 @@ from ithildinruntime.execution.brokers.faults import (
     ReadFault,
 )
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
-from ithildinruntime.execution.recover import differences, fills_since
+from ithildinruntime.execution.recover import RecoverStage, differences, fills_since
 from ithildinruntime.execution.sync import Keep
 from ithildinruntime.journal import (
     AbandonedEntry,
@@ -2276,11 +2276,12 @@ class Other:
         self.world = world
         self.account, self.log = world.account, world.log
 
-    def attempt(self) -> DecisionResult:
+    def attempt(self, make: Callable[[RecoverWorld], RecoverStage] | None = None) -> DecisionResult:
+        """`make` builds the stage once the other's account and log stand in."""
         world, mine = self.world, (self.world.account, self.world.log)
         world.account, world.log = self.account, self.log
         try:
-            return world.attempt()
+            return world.attempt(None if make is None else make(world))
         finally:
             world.account, world.log = mine
 
@@ -2747,3 +2748,162 @@ def test_a_cancels_lookup_in_the_sync_is_named_by_no_lookup_after_it() -> None:
     named = decode_output(data, OrderLookup).header.inputs
     assert not [key for key in named if "/lookup-" in key], named
     assert [k for k in result.header.inputs if "/lookup-" in k] == [cancel[0], ended[0]]
+
+
+def cancel_unfound() -> RecoverWorld:
+    """`busy`, where the order that expired has a cancel out whose answer was lost.
+
+    The broker no longer lists it, so the sync looks it up by the cancel's rule.
+    """
+    world = busy()
+    first = next(iter(world.view().live))
+    held = world.view().orders[first]
+    assert held.broker_order_id is not None
+    world._record(CancelEntry(first, held.broker_order_id, 1, len(world.rows())))
+    return world
+
+
+# Each answer to a cancel's lookup that halts, by what the halt says, made from the simulator's.
+HALTING: dict[str, Callable[[Ack], Ack]] = {
+    "is answered with no such order": lambda found: Ack(
+        Outcome.NOT_FOUND, None, None, b"{}", found.received_at
+    ),
+    "was refused with no copy of the order": lambda found: Ack(
+        Outcome.REJECTED, None, None, b"{}", found.received_at
+    ),
+}
+
+
+def unfound(world: RecoverWorld, said: str = "is answered with no such order") -> RecoverStage:
+    """A stage whose broker answers every lookup as `HALTING[said]`, at the simulator's time."""
+
+    def lookup(broker: str) -> Ack:
+        return HALTING[said](world.broker().lookup(broker))
+
+    return world.stage(brokers=doctored(world, lookup=lookup))
+
+
+def halting_creates(world: RecoverWorld) -> list[str]:
+    """The keys one attempt of `cancel_unfound` creates, in order, which halts."""
+    world.store.calls.clear()
+    result = world.attempt(unfound(world))
+    assert result.halt is not None and "no such order" in result.halt.reason
+    return [key for op, key in world.store.calls if op == "create"]
+
+
+UNFOUND_WRITES = 8  # the simulator's call, two files and five entries
+
+
+def test_a_cancels_lookup_that_halts_writes_in_its_order() -> None:
+    world = cancel_unfound()
+    made = [key.rpartition("/")[2] for key in halting_creates(world)]
+    assert made[-3:] == ["lookup-1.json", made[-2], made[-1]], made
+    assert len(made) == UNFOUND_WRITES, made
+    # The lookup is stored, then its `read` entry, then the answer the cancel's rule halts on.
+    assert world.kinds()[-2:] == ["read", "cancel_answer"]
+
+
+@pytest.mark.parametrize("said", list(HALTING))
+@pytest.mark.parametrize("landed", [False, True])
+@pytest.mark.parametrize("at", range(1, UNFOUND_WRITES + 1))
+def test_3_a_kill_in_a_cancels_lookup_that_halts_then_a_rerun_journals_its_answer_once(
+    at: int, landed: bool, said: str
+) -> None:
+    """A rerun gets the same answer at the same time, so it journals no second `cancel_answer`."""
+    whole = cancel_unfound()
+    result = whole.attempt(unfound(whole, said))
+    assert result.halt is not None and said in result.halt.reason, result.halt
+    world = cancel_unfound()
+    count = 0
+
+    def hook(number: int, op: str, key: str) -> None:
+        nonlocal count
+        if op == "create":
+            count += 1
+            if count == at:
+                raise Kill
+
+    if landed:
+        world.store.after = hook
+    else:
+        world.store.before = hook
+    try:
+        world.attempt(unfound(world, said))
+    except Kill:
+        assert at > 1
+    else:
+        # The path turns whatever a broker's call raises into a halt, which dies with the process.
+        assert at == 1
+    world.store.before = world.store.after = lambda n, op, key: None
+    world.restart()
+    again = world.attempt(unfound(world, said))
+    assert again == result
+    assert world.stored() == whole.stored()
+    assert world.kinds() == whole.kinds()
+    assert world.kinds().count("cancel_answer") == 1
+
+
+def unfound_calls(world: RecoverWorld) -> int:
+    world.store.calls.clear()
+    assert world.attempt(unfound(world)).halt is not None
+    return len(world.store.calls)
+
+
+# A process that has just started: 37 calls, then the lookup's find and put, a view, its `read`,
+# a view, and the `cancel_answer`'s two calls.
+UNFOUND_CALLS = 42
+
+
+def test_7_the_calls_of_a_cancels_lookup_that_halts_are_counted() -> None:
+    world = cancel_unfound()
+    world.restart(sim_writer="d" * 32)
+    assert unfound_calls(world) == UNFOUND_CALLS
+
+
+@pytest.mark.parametrize("said", list(HALTING))
+@pytest.mark.parametrize("at", range(1, UNFOUND_CALLS + 1))
+def test_7_a_second_instance_ahead_of_any_store_call_of_a_cancels_lookup_that_halts(
+    at: int, said: str
+) -> None:
+    """The whole of the other's recover runs ahead of one store call of this one's."""
+    whole = cancel_unfound()
+    result = whole.attempt(unfound(whole, said))
+    assert result.halt is not None and said in result.halt.reason, result.halt
+    world = cancel_unfound()
+    other = Other(world)
+    world.restart(sim_writer="d" * 32)
+    found: list[DecisionResult] = []
+
+    def hook(number: int, op: str, key: str) -> None:
+        if number == at and not found:
+            world.store.quiet = True
+            found.append(other.attempt(lambda w: unfound(w, said)))
+            world.store.quiet = False
+
+    world.store.calls.clear()
+    world.store.before = hook
+    mine = world.attempt(unfound(world, said))
+    world.store.before = lambda n, op, key: None
+    assert found and found[0] == mine == result
+    assert world.stored() == whole.stored()
+    assert world.kinds() == whole.kinds()
+    assert world.kinds().count("cancel_answer") == 1
+
+
+def test_2_a_later_lookup_of_a_cancel_that_halts_journals_its_own_answer() -> None:
+    """A second later the broker's answer is another answer, so it is journaled beside the first."""
+    world = cancel_unfound()
+    first = world.attempt(unfound(world))
+    assert first.halt is not None
+    world.clock.at += timedelta(seconds=1)
+    again = world.attempt(unfound(world))
+    assert again.halt is not None
+    key, found = stored_lookup(world, 2)
+    assert again.halt.reason.endswith(f"The broker's answer is stored at {key}"), again.halt
+    assert world.kinds()[-4:] == ["read", "cancel_answer", "read", "cancel_answer"]
+    (name,) = [n for n, o in world.view().orders.items() if o.state is OrderState.CANCEL_SENT]
+    answers = [e.seq for e in world.view().orders[name].entries if e.kind == "cancel_answer"]
+    rows = world.rows()
+    times = [rows[seq - 1]["body"]["received_at"] for seq in answers]
+    assert times[1] > times[0], times
+    assert found.asked_at == world.clock.at
