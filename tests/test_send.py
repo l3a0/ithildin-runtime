@@ -1555,13 +1555,15 @@ def test_an_outage_in_the_send_stages_sync_stays_an_outage_and_reads_no_loss(
         assert named == ["lookup-1.json"]
 
 
-def test_an_outage_while_listing_after_a_lookup_halts_stays_an_outage(monkeypatch) -> None:
+def test_a_journal_down_after_a_lookup_halts_keeps_the_halt_and_names_the_lookup(
+    monkeypatch,
+) -> None:
     def lookup(self, broker_order_id):
         return Ack(Outcome.NOT_FOUND, None, None, b"{}", self._stamp()[0])
 
     made = _dropped_at_the_send(monkeypatch, lookup)
     read = _watch_loss(monkeypatch)
-    # The send stage's read, then the lookup's `read`, after which the journal stops answering.
+    # The send stage's read, then the lookup's `read`, after which the journal lists nothing.
     landed = journal_entry_key(ACCOUNT, len(made.rows()) + 2)
     down = {"now": False}
 
@@ -1577,8 +1579,32 @@ def test_an_outage_while_listing_after_a_lookup_halts_stays_an_outage(monkeypatc
     result = made.send_attempt()
     made.store.before = made.store.after = lambda number, op, key: None
     assert result.halt is not None
-    # The outage passes on, so the loss is not read against a journal that does not answer.
-    assert read == [], read
+    # The lookup's own halt is the one told, naming where its answer is kept, and the loss is
+    # read after it as after any plain halt.
+    key = next(ref.key for ref in result.outputs if "/lookup-" in ref.key)
+    assert key.endswith("/execution/send/lookup-1.json")
+    assert f"its lookup found no such order, as {key}" in result.halt.reason, result.halt.reason
+    assert len(read) == 1
+    assert [k for k in result.header.inputs if "/lookup-" in k] == [key]
+
+
+def test_a_whole_store_down_after_the_lookup_still_names_it(monkeypatch) -> None:
+    made = _dropped_at_the_send(monkeypatch)
+    # The send stage's read and the first lookup's `read` land, then every call fails.
+    refused = journal_entry_key(ACCOUNT, len(made.rows()) + 3)
+    down = {"now": False}
+
+    def before(number: int, op: str, key: str) -> None:
+        if op == "create" and key == refused:
+            down["now"] = True
+        if down["now"]:
+            raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    made.store.before = before
+    result = made.send_attempt()
+    made.store.before = lambda number, op, key: None
+    assert result.halt is not None
+    # Listed and named with no read of the store, which answers nothing.
     lookups = [ref.key.rpartition("/")[2] for ref in result.outputs if "/lookup-" in ref.key]
     assert lookups == ["lookup-1.json"]
-    assert any("/lookup-1.json" in k for k in result.header.inputs)
+    assert [k.rpartition("/")[2] for k in result.header.inputs if "/lookup-" in k] == lookups

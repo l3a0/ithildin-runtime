@@ -173,9 +173,10 @@ def journal_read(
     stage at this decision names after the capture's own is listed in the
     decision's result, in the journal's order, whichever attempt or instance
     stored it, and then any this attempt stored that the journal does not
-    name. An outage reads the journal no more, so it lists from the view the
-    lookups last read, and passes through as an outage, one met while listing
-    after a halt included.
+    name. The journal is read for this no more: the listing takes the view the
+    lookups last read, so a halt or an outage that stopped them goes on
+    unchanged. Another instance's lookup journaled after that view is left to
+    its own result.
     """
     view = recorded(account, view, lambda v: _read_entry(v, stage, ref, read, at, clock), report)
     seq = next(n for n, entry in view.reads.items() if entry.ref == ref)
@@ -199,21 +200,10 @@ def journal_read(
                 view = account.view(report)
             elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
                 view = _ended(account, name, order, path, report, keep, stage, at)
-    except Outage:
-        # The journal is not read again, so the view the loop last read is listed.
-        _lookups(keep, view, seq, stage, at)
-        raise
     except Halt:
-        try:
-            newest = account.view(report)
-        except Outage:
-            # An outage stays one, and stops the stage's other writes.
-            _lookups(keep, view, seq, stage, at)
-            raise
-        except Halt:
-            # The halt that stopped the lookups is the one to tell.
-            newest = view
-        _lookups(keep, newest, seq, stage, at)
+        # With no read of the journal, which may be what stopped answering, so the halt or the
+        # outage that stopped the lookups goes on unchanged.
+        _lookups(keep, view, seq, stage, at)
         raise
     _lookups(keep, view, seq, stage, at)
     return view, seq

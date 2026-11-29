@@ -212,7 +212,8 @@ class StageDecision:
 
         It is for captures the journal names, whichever attempt or instance
         stored them, such as the lookups of a sync, which `fresh` stores
-        without naming. Each goes after every other capture, in the order
+        without naming, and for those this attempt stored that the journal
+        does not name, as after an outage. Each goes after every other capture, in the order
         given, and is named in every header from here on. So the result and
         the headers are the same whichever attempt asked the broker.
         """
