@@ -122,7 +122,7 @@ Two credentials keep duties apart only if a different principal holds each. So a
 | Confirm a trade as the broker's own | The owner | The owner |
 | Read the log and state stores | The owner or the operator | The owner or the operator |
 | Write a page's sent record by hand, to free a claim monitoring cannot read, as [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says | The owner | The owner |
-| Delete a `refused.json`, or restart monitoring's unit while its kept time could not be written, under the rule in the same section | The owner | The owner |
+| Delete a `refused.json`, or restart monitoring's unit while its kept time could not be written, under the rule in [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks). That rule's third step, rebooting or replacing the VM, waits on who ends a VM, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) has still to say | The owner | The owner |
 
 The operator approves no apply to any environment.
 
