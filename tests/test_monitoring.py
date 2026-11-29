@@ -352,7 +352,16 @@ def test_monitorings_own_halt_on_live_is_cleared_by_the_owner_alone(world: World
     world.run(FIRST, world.stage(live=True))
     (alarm,) = world.channel.alarms
     assert alarm.reason.startswith("monitoring stored a halt")
+    assert "no ping is sent" in alarm.reason
     assert alarm.clears.value == "the owner alone"
+
+
+def test_monitorings_own_halt_on_shadow_is_cleared_by_the_owner_or_the_operator(
+    world: World,
+) -> None:
+    world.run(FIRST)
+    (alarm,) = world.channel.alarms
+    assert alarm.clears.value == "the operator or the owner"
 
 
 def test_monitorings_own_halt_pages_once_across_the_decisions_of_a_run(world: World) -> None:
@@ -360,6 +369,14 @@ def test_monitorings_own_halt_pages_once_across_the_decisions_of_a_run(world: Wo
     world.run(SECOND)
     (alarm,) = world.channel.alarms
     assert alarm.reason.startswith("monitoring stored a halt at the decision of 2026-11-30T20:40Z")
+
+
+def test_monitorings_own_halt_pages_again_after_a_decision_succeeds(world: World) -> None:
+    world.run(FIRST)
+    world.decide(SECOND)
+    world.run(THIRD)
+    halts = [a for a in world.channel.alarms if a.reason.startswith("monitoring stored a halt")]
+    assert len(halts) == 2
 
 
 def test_a_second_instance_finds_the_claim_and_stays_quiet(world: World) -> None:
@@ -804,7 +821,9 @@ def test_a_paged_flag_whose_field_no_key_can_name_halts(world: World) -> None:
     flags = {"AAA/B": (flag(rule),), "GLD": (flag(rule, "close price"),)}
     result = world.decide(FIRST, flags=flags)
     assert result.halt is not None
-    assert result.halt.reason.startswith("2 flag(s) name an instrument or a field that")
+    assert result.halt.reason.startswith(
+        "2 flag(s) name an instrument or a field that cannot form a storage key"
+    )
     (alarm,) = world.channel.alarms
     assert alarm.reason.startswith("monitoring stored a halt at the decision of")
     assert world.channel.pings == 0
@@ -924,6 +943,11 @@ def test_a_silent_watch_pages_before_the_ping(world: World) -> None:
     assert [a.row for a in world.channel.alarms] == [WATCH_SILENT.row]
     # The page holds back a restart where a withheld ping's line says a restart drops it.
     assert f"unless a withheld ping's line says {NOT_KEPT}" in world.channel.alarms[0].reason
+    # The page says who may restart, as the duty table does.
+    assert (
+        "on shadow and paper by the owner or the operator and on live by the owner"
+        in world.channel.alarms[0].reason
+    )
     assert world.channel.pings == 1
     # One silence pages once, whichever decisions meet it.
     world.decide(SECOND)

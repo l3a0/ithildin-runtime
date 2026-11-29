@@ -198,9 +198,12 @@ class MonitoringStage:
     def __call__(self, item: _Item, report: Callable[[], None]) -> DecisionResult:
         at = item.decision_at
         decision = self._run.decision(at, report)
+        since: datetime | None = None
+        known = False
         try:
             results = {stage: self._read(decision, stage, at) for stage in self._reads}
             since = self._last_success(decision, at)
+            known = True
             halted = tuple(sorted(s for s, r in results.items() if r.halt is not None))
             snapshot = self._snapshot(decision, results.get(DATA_STAGE), at)
             status = MonitoringStatus(
@@ -221,8 +224,15 @@ class MonitoringStage:
                 scope=f"monitoring:{halt_digest(halt.reason)}",
                 clears=Clears.on(self._live),
             )
-            # Once per reason in a run, as a stage's own halts page.
-            name = f"monitoring-{halt_digest(halt.reason)}"
+            # Once per reason in a run, and again after a decision succeeds, as a stage's
+            # own halts page. A last success that cannot be read keys it as none.
+            if not known:
+                try:
+                    since = self._last_success(decision, at)
+                except Halt:
+                    since = None
+            after = decision_part(since) if since is not None else "none"
+            name = f"monitoring-{halt_digest(halt.reason)}-{after}"
             self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))
             return decision.halted(halt)
         # The ping goes before the loop stores this result. A result that cannot be stored
