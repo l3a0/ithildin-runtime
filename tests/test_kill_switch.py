@@ -525,7 +525,7 @@ def test_a_row_of_an_order_the_journal_holds_ended_is_named(monkeypatch) -> None
 
 
 def test_a_second_pull_of_the_same_bytes_is_its_own_pull(monkeypatch) -> None:
-    """Two pulls of the same bytes can share a tag, so the pull is named by its tag and stored time."""
+    """Two pulls of the same bytes can share a tag, so a pull is named by its tag and time."""
     from ithildinruntime.core import StoredBlob
 
     made = resting()
