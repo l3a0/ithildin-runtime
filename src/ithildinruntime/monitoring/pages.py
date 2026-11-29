@@ -299,7 +299,7 @@ class Pages:
                 # reads the store does not see it owed.
                 self._owed |= _unsent(keys) - self._sent
             # A claim gone from the listing is owed no more, so the ping comes back without a
-            # restart. The bucket refuses a delete under `runs/`, so a person writes a sent
+            # restart. The bucket refuses a delete under `runs/`, so the owner writes a sent
             # record beside a claim there instead, which the loop below reads the same way.
             gone = held - keys
             self._owed -= gone

@@ -28,6 +28,7 @@ from ithildinruntime.core import (
     Alarm,
     BlobHeader,
     BlobRef,
+    Clears,
     ClockReading,
     DecisionResult,
     HaltRecord,
@@ -1140,6 +1141,7 @@ def test_a_claim_that_cannot_be_read_pages_once_and_withholds_the_ping(world: Wo
     assert alarm.row == "A claim on a page that monitoring cannot read" and key in alarm.reason
     # It tells the owner to write a sent record, since the bucket refuses a delete there.
     assert "the owner writes an empty sent record beside it" in alarm.reason
+    assert alarm.clears is Clears.OWNER
     world.decide(FIRST)
     assert world.channel.pings == 0
 
@@ -1277,7 +1279,7 @@ def test_a_deleted_claim_is_owed_no_more_and_the_ping_comes_back(world: World) -
     assert world.channel.pings == 1
 
 
-def test_a_sent_record_a_person_writes_frees_an_unreadable_claim(world: World) -> None:
+def test_a_sent_record_the_owner_writes_frees_an_unreadable_claim(world: World) -> None:
     key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
     world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
     prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
@@ -1287,6 +1289,7 @@ def test_a_sent_record_a_person_writes_frees_an_unreadable_claim(world: World) -
     # reads it and pages what it held, and the owner writes an empty sent record at the
     # claim's key with its last claim.json replaced by sent.json.
     sent = key[: -len("claim.json")] + "sent.json"
+    assert sent == page_sent_key(DEPLOYMENT, RUN, "halt-abc-none")
     world.store.create(sent, b"", sha256_of(b""))
     world.pages.resend(prefix)
     assert world.pages.owed == ()

@@ -52,6 +52,10 @@ CLOCK_NEAR = Kind(
     "The machine's clock nears its bound of a time server",
 )
 CLAIM_UNREAD = Kind(
-    "monitoring.claim-unread", _MONITORING, "A claim on a page that monitoring cannot read"
+    "monitoring.claim-unread",
+    _MONITORING,
+    "A claim on a page that monitoring cannot read",
+    # The sent record that frees the claim is the owner's alone to write.
+    clears=Clears.OWNER,
 )
 WATCH_SILENT = Kind("monitoring.watch-silent", _MONITORING, "Monitoring's watch has gone silent")
