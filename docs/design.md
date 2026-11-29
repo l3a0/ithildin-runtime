@@ -876,7 +876,8 @@ day. Where the store will not take the page's claim either, each process
 pages a window once, so two instances push at most 54, and a restart of
 monitoring's unit counts as a new process. Where monitoring's own result
 cannot be stored either, it pages the outage once, then holds that halt and
-stops receiving, and its holding alarm is the next page. The price is a
+stops receiving, and the loop's alarms that it could not store that halt and
+that it holds it are the next pages. The price is a
 page every 15 minutes while an outage lasts and monitoring still decides. Before it alarms, it writes an output file
 naming the halt it is handling, and after the push it writes a second
 create-only record saying the push was sent. A claim that fails for any reason other than an existing key still pushes, naming the broker's console. An instance that finds,
@@ -2342,11 +2343,13 @@ not.
    halts, an instance reads the key the deadline waits on once, as the
    supervisor's deadlines already do, and acts only if what it waits for is
    still missing.
-2. **One cause raises one alarm, or rarely two.** Monitoring writes the file naming
+2. **One cause raises one alarm, or rarely more.** Monitoring writes the file naming
    the halt it is handling before it alarms, as [Monitoring tells the owner once](#rule-7-monitoring-tells-the-owner-once) says,
    and that write is create-only. Only the instance whose write lands sends
-   the alarm, and an instance whose write S3 refuses sends nothing, so all the
-   instances that see one cause raise one alarm. The sent record that
+   the alarm, so all the instances that see one cause raise one alarm while
+   the store takes the write. An instance whose write S3 refuses or does not
+   answer still pushes, once for each process, so a restart of its unit can
+   push again. The sent record that
    follows the push lets another instance push again for a claim whose writer died before
    pushing, as [Monitoring tells the owner once](#rule-7-monitoring-tells-the-owner-once) says, so a cause can alarm twice
    and never not at all. A missed deadline's alarm goes through

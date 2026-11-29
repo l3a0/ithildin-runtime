@@ -259,18 +259,25 @@ class Pages:
                 alarm,
                 reason=(
                     f"{alarm.reason}. Monitoring could not store its claim on this page, so "
-                    f"another instance may page it too: {said}. Until the store answers, "
+                    "another instance, or this one after a restart, may page it too: "
+                    f"{said}. Until the store answers, "
                     f"{self._storage.owner_step}"
                 ),
             )
             pushed = self._push(unclaimed, None, unclaimed=True)
             # This instance pushes a page with no claim once, so a store that will not
-            # take claims costs one page a key, not one at every try. A claim that landed
-            # while its answer was lost is one this instance saw go, so the sweep skips it.
+            # take claims costs one page a key, not one at every try. The key is one this
+            # instance saw go, so its sweep skips the key, whether this instance's claim
+            # landed with its answer lost or another instance left one unsent there: this
+            # push paged the fault the key names. A restart or another instance pushes it
+            # again. The journal line is what such a repeat page points to.
             if pushed is Paged.SENT:
                 with self._lock:
                     self._settled.add(claim)
                     self._sent.add(claim)
+                self._journal(
+                    {"page": claim, "claim": "not stored", "sent_record": "not confirmed"}
+                )
             return pushed
         with self._lock:
             self._settled.add(claim)

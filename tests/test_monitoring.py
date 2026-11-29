@@ -493,12 +493,48 @@ def test_a_claim_that_lands_with_its_answer_lost_pages_once_an_instance(world: W
             pass
         raise StoreUnavailable(key, "the answer was lost")
 
+    lines: list[str] = []
+    pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=lines.append,
+    )
     world.store.create = lands_then_loses  # type: ignore[method-assign]
-    assert world.pages.page(HALT_STORED("a halt"), claim) is Paged.SENT
+    assert pages.page(HALT_STORED("a halt"), claim) is Paged.SENT
     world.store.create = create  # type: ignore[method-assign]
+    # The journal names the push, which a repeat page from a restart points to.
+    said = {"page": claim, "claim": "not stored", "sent_record": "not confirmed"}
+    assert lines == ["MONITORING " + json.dumps(said, sort_keys=True)]
     # The sweep lists the claim that landed, with no sent record, and pushes nothing again.
     world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
-    assert world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == []
+    assert pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == []
+    assert len(world.channel.alarms) == 1
+
+
+def test_a_refused_push_whose_claim_landed_is_pushed_by_the_sweep(world: World) -> None:
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-refused-none")
+    create = world.store.create
+
+    def lands_then_loses(key: str, data: bytes, sha256: str) -> str:
+        if key != claim:
+            return create(key, data, sha256)
+        try:
+            create(key, data, sha256)
+        except Exception:  # noqa: BLE001, S110 - a retry meets the claim it stored
+            pass
+        raise StoreUnavailable(key, "the answer was lost")
+
+    world.store.create = lands_then_loses  # type: ignore[method-assign]
+    world.channel.refuse = True
+    assert world.pages.page(HALT_STORED("a halt"), claim) is Paged.REFUSED
+    world.channel.refuse = False
+    world.store.create = create  # type: ignore[method-assign]
+    # A push that went nowhere is not one this instance saw go, so the sweep sends it.
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    assert world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == [(claim, Paged.SENT)]
     assert len(world.channel.alarms) == 1
 
 
