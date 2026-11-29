@@ -97,7 +97,6 @@ from ithildinruntime.core import (
     HardCaps,
     InstrumentId,
     JournalAck,
-    JournalEntry,
     KeyExists,
     Limit,
     LossReading,
@@ -1247,15 +1246,15 @@ class OrderPath:
         before the broker's call, and released after the answer is journaled.
 
         An order already `CancelSent` sends nothing, since no cancel is sent
-        again yet, which #273 builds. `refused` is asked, on the view read under
-        the lease, of each cancel of the order the broker refused, with the `read`
-        that cancel's cause names or `None`. Where it answers true the cancel ends
-        unsent with nothing journaled, so two callers that each read the journal
-        earlier cannot both send a cancel it rules out. The kill switch's pass
-        uses it so no refused cancel of its own pull goes out again. `cause_of`,
-        where given, names the cause from that same view in place of `cause`, so
-        the cause the rule later reads and the rule's own check are one step
-        under the lease.
+        again while one is pending, and a resend is #273's. `refused` is asked,
+        on the view read under the lease, of each cancel of the order the broker
+        refused, with the `read` that cancel's cause names or `None`. Where it
+        answers true, the cancel ends unsent with nothing journaled, so two
+        callers that each read the journal earlier cannot both send a cancel it
+        rules out. The kill switch's pass uses it so no refused cancel of its own
+        pull goes out again. `cause_of`, where given, names the cause from that
+        same view in place of `cause`, so the cause the rule later reads and the
+        rule's own check are one step under the lease.
 
         An answer that is lost is looked up once by the broker's id, stored
         through `keep` as a `read` of `stage` at the decision `at` before it is
@@ -1391,51 +1390,20 @@ class OrderPath:
         """Whether a cancel of the order the broker refused is one `counts` rules out sending past.
 
         A `cancel_refused` answers the order's `cancel` entry before it, and that
-        entry's cause names the entry it was sent on, a `read` where there is one.
+        entry's cause, which the view's fold kept from the checked chain, names the
+        entry it was sent on, a `read` where there is one. So the rule reads no
+        store under the lease.
         """
         last: int | None = None
         for entry in order.entries:
             if entry.kind == "cancel":
                 last = entry.seq
             elif entry.kind == "cancel_refused" and last is not None:
-                sent = self._record_at(last, view)
-                read = view.reads.get(sent.cause) if isinstance(sent, CancelEntry) else None
+                cause = view.causes.get(last)
+                read = view.reads.get(cause) if cause is not None else None
                 if counts(view, read):
                     return True
         return False
-
-    def _record_at(self, seq: int, view: View) -> Record:
-        """The record the journal's entry `seq` holds, checked down the chain to `view`'s head.
-
-        An entry's own link is checked against the one before it, and only the
-        next entry's link catches a change to its bytes. So the read goes on to
-        the entry `view` was read through and halts unless its hash is that one.
-        """
-        shared, through = self._shared, view.through
-        tries = shared.patience.tries(self._report)
-
-        def walk() -> JournalEntry | None:
-            found = None
-            for entry in shared.journal.read(after=seq - 1):
-                if found is None:
-                    found = entry
-                if entry.seq == through.seq:
-                    if entry.hash() != through.entry_hash:
-                        raise Halt(
-                            f"the journal's entry {through.seq} is not the one this view was "
-                            "read through"
-                        )
-                    return found
-            raise Halt(f"the journal does not reach entry {through.seq} from entry {seq}")
-
-        try:
-            found = tries(walk)
-        except StoreError as error:
-            what = f"the journal's entry {seq} could not be read: {code_of(error)}"
-            raise self._outage(what) from None
-        if found is None or found.seq != seq:
-            raise Halt(f"the journal holds no entry {seq}")
-        return record_of(found)
 
     def cancel_lookup(
         self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime

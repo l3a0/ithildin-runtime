@@ -66,6 +66,7 @@ __all__ = [
     "UNSETTLED",
     "Keep",
     "journal_read",
+    "keep_at",
     "keeper",
     "read_broker",
     "recorded",

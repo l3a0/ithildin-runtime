@@ -206,6 +206,8 @@ class _Shared:
         # Each entry the loss stop's state is worked out from, by its number.
         self.stops: _Kept[int, Record] = _Kept()
         self.pauses: _Kept[int, PauseEntry] = _Kept()
+        # Each `cancel` entry's cause, by the cancel's number, which a caller's refusal rule reads.
+        self.causes: _Kept[int, int] = _Kept()
         # Each kill switch's pull, its tag and stored time, whose cancels a `switch_done` entry
         # says are done, by its number.
         self.switched: _Kept[tuple[str, datetime], int] = _Kept()
@@ -267,6 +269,11 @@ class View:
     @property
     def reads(self) -> Mapping[int, ReadEntry]:
         return _Upto(self._shared.reads, self.through.seq)
+
+    @property
+    def causes(self) -> Mapping[int, int]:
+        """The cause each `cancel` entry names, by the cancel's own number."""
+        return _Upto(self._shared.causes, self.through.seq)
 
     @property
     def switched(self) -> Mapping[tuple[str, datetime], int]:
@@ -690,6 +697,7 @@ def _cancel(step: Step, record: CancelEntry) -> None:
         )
     first = step.at if order.cancel_at is None else order.cancel_at
     step.order("cancel", order, state, cancel_at=first)
+    step.add(step.view._shared.causes, seq, record.cause)
     _touched(step)
 
 

@@ -48,7 +48,8 @@ ends the pass early.
    `taken` and this handler's clock at the take, and the loop tries the pass
    again on its ticker. The take comes before the cancel's entry, so no answer
    of the broker's is left unjournaled. The pass after the wait reads the
-   journal again, and an order whose cancel is journaled is not sent again.
+   journal again, and an order whose cancel is pending is not sent again, while
+   step 3's rule decides one the broker refused.
 5. **It reads the broker again where it tried any cancel**, and looks up by
    the broker's id each order left `CancelSent` that the read no longer lists,
    storing each answer before it is judged. A lookup that settles nothing is
@@ -79,6 +80,7 @@ no cancel goes out, because `OrderPath.cancel` journals every cancel first and
 from __future__ import annotations
 
 import sys
+import textwrap
 import traceback
 from collections.abc import Callable
 from datetime import datetime
@@ -197,11 +199,13 @@ class KillSwitch:
             raise
         except Exception as error:
             # An error the pass did not handle still tells the person where to cancel. Its
-            # traceback goes to the container's log, since a page carries no error's own words.
-            traceback.print_exception(error, file=sys.stderr)
+            # traceback goes to the container's log, since a page carries no error's own words,
+            # each line behind a mark, so no line of an error's text can read as an alarm's.
+            told = "".join(traceback.format_exception(error))
+            sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
             raise Halt(
                 f"the kill switch's pass raised {error_name(error)}, whose traceback is in the "
-                f"execution container's log. {_CONSOLE}"
+                f"host's journal, under execution's unit. {_CONSOLE}"
             ) from None
 
     def _pass(self, report: Callable[[], None]) -> bool:
@@ -438,8 +442,13 @@ class KillSwitch:
 
 
 def _of_pull(read: ReadEntry, part: str) -> bool:
-    """Whether a `read` entry is one of this pull's own, by the folder its file is under."""
-    return read.stage == SWITCH_STAGE and f"/{part}/" in read.ref.key
+    """Whether a `read` entry is one of this pull's reads of the broker's open orders.
+
+    The pass's lookups of single orders sit in the same folder, and are none, so a
+    lookup of one order never stands as another's cause or as a read of the pull.
+    """
+    folder, _, name = read.ref.key.rpartition("/")
+    return read.stage == SWITCH_STAGE and folder.endswith(f"/{part}") and "-orders-" in name
 
 
 def _newest_read(view: View, part: str) -> int | None:

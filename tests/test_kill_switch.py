@@ -666,12 +666,12 @@ def test_an_order_left_sending_keeps_the_pass_from_reading_done(monkeypatch) -> 
     assert len(done_entries(made)) == before
 
 
-def test_an_error_the_pass_did_not_handle_still_names_the_step(monkeypatch) -> None:
+def test_an_error_the_pass_did_not_handle_still_names_the_step(monkeypatch, capsys) -> None:
     made = resting()
     pull(made)
 
     def broken(self, report):
-        raise RuntimeError("a bug")
+        raise RuntimeError("a bug\nALARM execution {}")
 
     from ithildinruntime.execution.account import Account
 
@@ -679,7 +679,13 @@ def test_an_error_the_pass_did_not_handle_still_names_the_step(monkeypatch) -> N
     with pytest.raises(Halt) as halted:
         switch(made)(lambda: None)
     assert halted.value.reason.startswith("the kill switch's pass raised RuntimeError, whose")
+    assert "in the host's journal, under execution's unit" in halted.value.reason
     assert halted.value.reason.endswith("leave the kill switch pulled")
+    # The traceback reaches the container's log, each line marked, so none reads as an alarm.
+    err = capsys.readouterr().err
+    assert "Traceback" in err and "RuntimeError: a bug" in err
+    assert all(line.startswith("| ") for line in err.splitlines())
+    assert "a bug" not in halted.value.reason
 
 
 def test_a_refused_cancel_goes_out_once_while_every_read_of_the_broker_fails(monkeypatch) -> None:
@@ -791,26 +797,6 @@ def test_a_cancel_refused_before_the_pulls_first_read_goes_out_once_more(monkeyp
     assert calls.count("sim-o-1") == 2
 
 
-def test_a_refused_cancels_cause_is_read_down_the_chain_to_the_views_head(monkeypatch) -> None:
-    """A changed `cancel` entry breaks the next entry's link, so the read halts on it."""
-    made = faulted(CancelFault.REFUSE)
-    pull(made)
-    with pytest.raises(Halt):
-        switch(made)(lambda: None)
-    order = made.view().orders[FIRST]
-    cancel_seq = next(e.seq for e in order.entries if e.kind == "cancel")
-    key = f"journal/{ACCOUNT}/{cancel_seq:012d}.json"
-    data = made.store.blobs[key]
-    import json
-
-    body = json.loads(data)
-    body["body"]["cause"] = 1
-    made.store.put(key, json.dumps(body, separators=(",", ":")).encode())
-    with pytest.raises(Halt) as halted:
-        switch(made)(lambda: None)
-    assert "prev_hash does not match" in halted.value.reason
-
-
 @pytest.mark.parametrize("stale", [1, 2])
 def test_instances_whose_view_predates_the_pulls_first_read_send_no_extra_cancel(
     monkeypatch, stale
@@ -865,3 +851,52 @@ def test_instances_whose_view_predates_the_pulls_first_read_send_no_extra_cancel
     for _ in range(3):
         run(switch(made))
     assert calls.count("sim-o-1") == 2
+
+
+def test_a_lookup_of_another_order_is_no_read_of_the_pull(monkeypatch) -> None:
+    """Only an open-orders read stands for the pull, so a lookup names no other order's cause."""
+    made = SendWorld(
+        CLOSES, faults=Faults(cancels={FIRST: CancelFault.REFUSE, SECOND: CancelFault.LOSE_ANSWER})
+    )
+    made.ready(close_of(FULL), PAIR)
+    assert made.send_stage().halt is None
+    pull(made)
+
+    def failed(self):
+        raise BrokerUnavailable("open_orders", TimeoutError)
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
+    calls = watch_cancels(monkeypatch)
+    stage = switch(made)
+    for _ in range(5):
+        with pytest.raises(Halt):
+            stage(lambda: None)
+        made.clock.at += timedelta(seconds=10)
+    # While every open-orders read fails, the refused cancel of FIRST goes out once.
+    assert calls.count("sim-o-1") == 1
+
+
+def test_the_refusal_rule_reads_the_cause_the_view_holds_and_no_store(monkeypatch) -> None:
+    """The fold keeps each cancel's cause from the checked chain, so the rule reads no entry.
+
+    So a refusal is recognised under the lease with no read of the store, however long the
+    journal has grown since it.
+    """
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    order = made.view().orders[FIRST]
+    cancel_seq = next(e.seq for e in order.entries if e.kind == "cancel")
+    assert made.view().causes[cancel_seq] in made.view().reads
+    shared = made.account._held()
+
+    def no_entry_reads(after: int = 0):
+        raise AssertionError("the refusal rule read a journal entry")
+
+    monkeypatch.setattr(shared.journal, "read", no_entry_reads)
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert f"the broker refused a cancel of {FIRST}" in halted.value.reason
+    assert calls.count("sim-o-1") == 0

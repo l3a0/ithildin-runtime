@@ -286,7 +286,8 @@ class CancelEntry:
       the broker cancels by its own id alone.
     - `attempt` counts the `cancel` entries on the order, this one with them.
     - `cause` is the number of the entry that caused it, such as a pair's failing
-      leg's newest entry.
+      leg's newest entry, or for the kill switch's cancel the pull's read of the
+      broker's open orders, which its refusal rule reads.
     """
 
     client_order_id: str
