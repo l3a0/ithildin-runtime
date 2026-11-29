@@ -837,7 +837,11 @@ def monitoring_alerts(
 
     def refused(refusal: Refusal) -> None:
         said = {"refused": refusal.cause, "at": refusal.at.isoformat(), "answer": refusal.answer}
-        _record("MONITORING " + json.dumps(said, sort_keys=True))
+        try:
+            _record("MONITORING " + json.dumps(said, sort_keys=True))
+        except Exception:
+            # A journal that cannot take the line changes no push's outcome.
+            pass
 
     pager = _pager(settings.worker.environment.name, settings.push_address, post, count, refused)
     return NtfyAlerts(pager, timer.now, ping=dead_man_ping(settings.dead_man_address, post))

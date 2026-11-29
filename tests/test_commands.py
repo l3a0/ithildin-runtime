@@ -961,6 +961,27 @@ def test_monitorings_refused_push_is_one_line_of_the_hosts_journal(
     assert "secret" not in line
 
 
+def test_a_journal_that_cannot_take_a_refused_push_changes_no_outcome(
+    tmp_path: Path, boot: Path, monkeypatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import PushRefused
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    def broken(line: str) -> None:
+        raise BrokenPipeError("stderr")
+
+    monkeypatch.setattr(entry, "_record", broken)
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    alerts = entry.monitoring_alerts(settings, FixedTimer(at), lambda a, b, h: 429)
+    # The push reads as refused, as it was, and not as the journal's fault.
+    with pytest.raises(PushRefused):
+        alerts.alarm(Kind("test.kind", "Alarms on operations", "A worker restarted")("one"))
+
+
 def test_execution_starts_its_time_servers_and_waits_for_no_answer(monkeypatch) -> None:
     waits: list[bool] = []
     monkeypatch.setattr(

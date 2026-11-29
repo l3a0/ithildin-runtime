@@ -1649,6 +1649,9 @@ def test_monitorings_worker_hands_out_a_journal_whose_failure_stops_nothing(
     # The sweep's error is journaled, and a journal that cannot take it stops no tick.
     assert made.watch is not None
     made.watch.tick()
+    # Pages, the watch and the stage all write through that one guarded writer.
+    stage = made.handlers[MONITORING_STAGE]
+    assert made.pages._record is made.watch._record is stage._record  # type: ignore[attr-defined]
 
 
 def test_a_new_refusal_clears_an_earlier_faults_reason(world: World) -> None:
