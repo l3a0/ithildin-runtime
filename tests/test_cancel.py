@@ -79,10 +79,11 @@ def step_of(*names: str) -> str:
     wrong rule. The rule is argued in `_by_hand`'s docstring.
     """
     return (
-        f"On the broker's site, {' and '.join(names)} each count as open unless shown filled, "
-        "cancelled, rejected or expired. Where every one is open or filled and none has a "
-        "cancel pending, the pair is whole and needs no step there. Otherwise cancel each one "
-        f"still open at once, since the platform does not resend. {CUTOFF}"
+        f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
+        "and does not show it filled, cancelled, rejected or expired. Where every one is open or "
+        "filled and none has a cancel pending, the pair is whole and needs no step there. "
+        "Otherwise cancel each one still open at once, since the platform does not resend. "
+        f"{CUTOFF}"
     )
 
 

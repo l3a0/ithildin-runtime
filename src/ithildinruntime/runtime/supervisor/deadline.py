@@ -119,14 +119,18 @@ def past_deadline(
                 start, _ = _start(order, decision_at)
                 cutoff = cancel_cutoff(decision_at, sessions)
                 # Dated, since a cancel left by an earlier session has a cutoff already past. The
-                # cutoff is the platform's own, set early, so the step reads true at any time.
+                # cutoff is the platform's own, set early, so the step reads true at any time. The
+                # send stage cancels a leg only where its pair is broken, so every open leg of the
+                # pair is cancelled, under the final statuses the leg page's rule names.
+                pair = name.rsplit("-", 1)[0]
                 step = (
-                    f"If the broker's site shows {order.broker_order_id} working, cancel it there "
-                    "at once, since the platform does not resend. Shown any other way, this order "
-                    "needs nothing more there, and the send stage's page of its pair gives the "
-                    "step for the pair's other legs. The platform's cancel cutoff is "
-                    f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this "
-                    "halt while the cancel stays unsettled"
+                    f"The platform cancels a leg only where its pair is broken, so on the broker's "
+                    f"site cancel at once {order.broker_order_id} and each other order whose "
+                    f"client order id starts {pair}, wherever the site lists it and does not show "
+                    "it filled, cancelled, rejected or expired, since the platform does not "
+                    f"resend. The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC, and "
+                    "clearing the hold alone does not end this halt while the cancel stays "
+                    "unsettled"
                 )
                 late.append(
                     f"the cancel of {name}, the broker's {order.broker_order_id}, has been "

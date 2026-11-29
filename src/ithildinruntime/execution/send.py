@@ -945,17 +945,19 @@ def _by_hand(names: list[str], at: datetime) -> str:
     broker's site is what a person checks and the journal may not know a leg's
     fate. It names only the final statuses, filled, cancelled, rejected and
     expired, since every broker uses them while its live ones, such as working,
-    accepted or queued, differ. Every other status reads as open. Every leg open
+    accepted or queued, differ. Every other status of a leg the site lists reads
+    as open, and a leg it does not list is neither open nor filled. Every leg open
     or filled with no cancel pending means the pair is whole, and cancelling one
     leg of it by hand would leave the other alone. Any other mix means the pair
     is broken, so each leg still open is cancelled. A leg pending cancel is about
     to leave the pair, so it does not count toward a whole one.
     """
     return (
-        f"On the broker's site, {' and '.join(names)} each count as open unless shown filled, "
-        "cancelled, rejected or expired. Where every one is open or filled and none has a "
-        "cancel pending, the pair is whole and needs no step there. Otherwise cancel each one "
-        f"still open at once, since the platform does not resend{_cutoff(at)}"
+        f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
+        "and does not show it filled, cancelled, rejected or expired. Where every one is open or "
+        "filled and none has a cancel pending, the pair is whole and needs no step there. "
+        "Otherwise cancel each one still open at once, since the platform does not resend"
+        f"{_cutoff(at)}"
     )
 
 

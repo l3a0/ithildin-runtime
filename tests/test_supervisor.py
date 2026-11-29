@@ -480,11 +480,12 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     assert f"{deadline:%Y-%m-%d %H:%M:%S}" in record.reason
     # Its own alarm, whose page leads with the person's step at the broker.
     (alarm,) = world.alarms()
-    assert alarm.index("If the broker's site shows b1 working") < alarm.index("the supervisor")
+    assert alarm.index("so on the broker's site cancel at once b1") < alarm.index("the supervisor")
     assert "clearing the hold alone does not end this halt" in alarm
-    # A cancel the broker's site shows settled needs nothing more, and its partner's step is
-    # on the send stage's page.
-    assert "Shown any other way, this order needs nothing more there, and the send stage's" in alarm
+    # The pair is broken, so every open leg of it is cancelled, named by the ids' common start.
+    pair = held.rsplit("-", 1)[0]
+    assert f"and each other order whose client order id starts {pair}, wherever" in alarm
+    assert "does not show it filled, cancelled, rejected or expired" in alarm
     # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
     assert "Clearing this alarm settles nothing" in alarm
     assert alarm.endswith("so the owner rules on the account until then")
@@ -626,7 +627,7 @@ def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
     cutoff = SESSIONS.session(YESTERDAY).close - timedelta(minutes=10)
     # Dated, so a cutoff already past reads as past.
     assert f"The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC" in outcome.line
-    assert "cancel it there at once" in outcome.line
+    assert "so on the broker's site cancel at once b1" in outcome.line
 
 
 def test_a_cancel_sent_and_not_settled_is_named_apart_from_the_working_orders(
