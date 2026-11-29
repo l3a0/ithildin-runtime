@@ -407,13 +407,55 @@ def test_a_listing_the_store_will_not_give_at_start_holds_the_ping_until_a_sweep
     listing = world.store.list
     world.store.list = refused  # type: ignore[method-assign]
     world.pages.hold_unsent(prefix)
-    assert world.pages.owed == (prefix,)
+    assert world.pages.unlisted == (prefix,) and world.pages.owed == ()
     world.decide(FIRST)
     assert world.channel.pings == 0
+    said = json.loads(world.lines[-1].removeprefix("MONITORING "))["why"]
+    assert said == (
+        f"monitoring's claims under {prefix} could not be listed as it started, so a page "
+        "refused before then cannot be ruled out"
+    )
     world.store.list = listing  # type: ignore[method-assign]
     world.pages.resend(prefix)
     world.decide(SECOND)
-    assert world.pages.owed == () and world.channel.pings == 1
+    assert world.pages.unlisted == () and world.channel.pings == 1
+
+
+def test_a_sweep_after_a_listing_that_failed_at_start_holds_each_unsent_claim(
+    world: World,
+) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.pages = world.pages_of("monitoring@b")
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    listing = world.store.list
+    world.store.list = refused  # type: ignore[method-assign]
+    world.pages.hold_unsent(prefix)
+    world.store.list = listing  # type: ignore[method-assign]
+    # The claim is younger than the limit, so the sweep pushes nothing, and still holds it.
+    world.timer.move(30)
+    assert world.pages.resend(prefix) == []
+    assert world.pages.unlisted == () and len(world.pages.owed) == 1
+    world.decide(SECOND)
+    assert world.channel.pings == 0
+
+
+def test_a_restart_holds_a_refused_flag_owed_and_not_a_sent_page(world: World) -> None:
+    flag = flag_claim_key(DEPLOYMENT, "GLD", "2026-11-27-close-move")
+    page = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.pages_of("monitoring@before").page(HALT_STORED("a halt"), page)
+    world.channel.refuse = True
+    world.pages_of("monitoring@before").page(MOVE_FLAG("a move"), flag)
+    world.pages = world.pages_of("monitoring@b")
+    watch(world)[0].hold_unsent()
+    # The flag the channel refused is owed, and the page that went is not.
+    assert world.pages.owed == (flag,)
+    world.decide(FIRST)
+    assert world.channel.pings == 0
 
 
 def test_a_claim_left_unsent_by_a_dead_instance_is_pushed_again(world: World) -> None:

@@ -320,8 +320,8 @@ class Pager:
             near = PAGES_NEAR_LIMIT(
                 f"{self._load.warn_at} pages went out today, of the push server's limit of about "
                 f"{self._load.limit} a day from one address. Past the limit the server refuses "
-                "each page, and each refusal is recorded only by the marker of a refused push or a "
-                "MONITORING line of the host's journal"
+                "each page, and each refusal is recorded by the marker of a refused push, a claim "
+                "with no sent record or a MONITORING line of the host's journal"
             )
             if self._push(near.cause, page_of(self._environment, "channel", near), at) is Sent.SENT:
                 self._count.add(at.date())

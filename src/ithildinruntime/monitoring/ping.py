@@ -9,7 +9,10 @@ channel refused. The answer is this withhold, in three cases.
 
 1. **A page monitoring owes.** While a page it claimed has no sent record
    because the channel refused it, monitoring sends no ping, so the dead-man
-   check pages through healthchecks.io's own route.
+   check pages through healthchecks.io's own route. As it starts, monitoring
+   holds owed every claim of its run, and every flag claim, with no sent
+   record, and a listing of them the store will not give withholds too, so a
+   restart forgets no refused page within a run. #277 covers the next run.
 2. **A push the forwarder had refused.** The forwarder on the host writes the
    latest refusal to a marker and never removes it. Each ping and each withhold
    is a `PingRecord` at `heartbeat_key(deployment, "monitoring", at)`, which
@@ -179,6 +182,7 @@ class DeadMan:
         owed: Sequence[str],
         refused_here: datetime | None = None,
         refused_here_why: str | None = None,
+        unlisted: Sequence[str] = (),
     ) -> Pinged:
         """Ping, unless a page is owed or a refused push still holds the ping back.
 
@@ -195,7 +199,12 @@ class DeadMan:
         if owed:
             causes.append(
                 f"{len(owed)} page(s) are still owed, refused by the channel or held by a claim "
-                "monitoring cannot read"
+                "monitoring cannot read, or found with no sent record as monitoring started"
+            )
+        if unlisted:
+            causes.append(
+                f"monitoring's claims under {', '.join(unlisted)} could not be listed as it "
+                "started, so a page refused before then cannot be ruled out"
             )
         try:
             refused = self._refused_at()

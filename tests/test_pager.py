@@ -313,6 +313,8 @@ def test_the_page_that_reaches_75_percent_of_the_limit_is_followed_by_one_that_s
     near = topic.bodies[-1]
     assert near.startswith("shadow channel: 188 pages went out today, of the push server's limit")
     assert "Pages a day reach 75% of the push server's daily limit" in near
+    # It names each record a refusal leaves, monitoring's journal line among them.
+    assert "a claim with no sent record or a MONITORING line of the host's journal" in near
     for n in range(PAGES_WARN_AT, PAGES_WARN_AT + 10):
         paging.offer("data", OTHER("restarted", scope=str(n)), START + timedelta(seconds=n))
     assert sum("pages went out today" in body for body in topic.bodies) == 1

@@ -148,9 +148,12 @@ class Pages:
         self._instance = instance
         self._now = now
         self._limit = limit
-        # Each claim whose push the channel refused, or that monitoring cannot read, and that
-        # no later push has sent.
+        # Each claim whose push the channel refused, that monitoring cannot read, or that had
+        # no sent record as monitoring started, and that no later push has sent.
         self._owed: set[str] = set()
+        # Each prefix whose claims the store would not list as monitoring started, which the
+        # next listing of it that succeeds clears.
+        self._unlisted: set[str] = set()
         # Each claim this instance pushed or found another's, which it asks about no more.
         self._settled: set[str] = set()
         # Each claim this instance cannot read, which it has paged once.
@@ -193,9 +196,16 @@ class Pages:
 
     @property
     def owed(self) -> tuple[str, ...]:
-        """Each claim whose push was refused, or that cannot be read, and is not yet sent."""
+        """Each claim whose push was refused, that cannot be read, or that had no sent record
+        as monitoring started, and is not yet sent."""
         with self._lock:
             return tuple(sorted(self._owed))
+
+    @property
+    def unlisted(self) -> tuple[str, ...]:
+        """Each prefix whose claims the store would not list as monitoring started."""
+        with self._lock:
+            return tuple(sorted(self._unlisted))
 
     def page(self, alarm: Alarm, claim: str) -> Paged:
         """Claim `alarm` at `claim`, a key ending `claim.json`, and push it if the claim is ours."""
@@ -241,18 +251,17 @@ class Pages:
         Which pages are owed lives in memory, so a restart would forget a refused page
         until the watch's sweep pushes it again, which waits for its claim's age. Each
         one held here withholds the ping until a sweep finds it sent or sends it. A
-        listing the store will not give holds `prefix` itself owed, which the next
-        sweep that lists it drops.
+        listing the store will not give holds `prefix` as unlisted, which withholds the
+        ping with a reason of its own until a listing of it succeeds.
         """
         try:
             keys = set(self._store.list(prefix, None))
         except StoreError:
             with self._lock:
-                self._owed.add(prefix)
+                self._unlisted.add(prefix)
             return
-        unsent = {k for k in keys if k.endswith(f"/{_CLAIM}") and _sent_of(k) not in keys}
         with self._lock:
-            self._owed |= unsent
+            self._owed |= _unsent(keys)
 
     def resend(self, prefix: str) -> list[tuple[str, Paged]]:
         """Push again each claim under `prefix` older than the limit with no sent record."""
@@ -262,6 +271,10 @@ class Pages:
             held = {k for k in self._owed | self._unreadable if k.startswith(prefix)}
         keys = set(self._store.list(prefix, None))
         with self._lock:
+            if prefix in self._unlisted:
+                # The start could not hold these, so this listing does what it would have.
+                self._unlisted.discard(prefix)
+                self._owed |= _unsent(keys)
             # A claim a person deleted, as the runbook says to do with one that cannot be
             # read, is owed no more, so the ping comes back without a restart.
             gone = held - keys
@@ -372,6 +385,11 @@ class Pages:
 
 def _later(held: datetime | None, at: datetime) -> bool:
     return held is None or at >= held
+
+
+def _unsent(keys: set[str]) -> set[str]:
+    """Each claim among `keys` with no sent record beside it."""
+    return {k for k in keys if k.endswith(f"/{_CLAIM}") and _sent_of(k) not in keys}
 
 
 def _sent_of(claim: str) -> str:
