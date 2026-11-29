@@ -80,8 +80,9 @@ def step_of(*names: str) -> str:
     """
     return (
         f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
-        "and does not show it filled, cancelled, rejected or expired. Where every one is open or "
-        "filled and none has a cancel pending, the pair is whole and needs no step there. "
+        "and does not show it fully filled, cancelled, rejected or expired, so a leg partly filled "
+        "is open and one it does not list is neither open nor filled. Where every one is open or "
+        "fully filled and none has a cancel pending, the pair is whole and needs no step there. "
         "Otherwise cancel each one still open at once, since the platform does not resend. "
         f"{CUTOFF}"
     )

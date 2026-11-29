@@ -430,10 +430,15 @@ def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
     assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
 
 
-def _cancel_pending(world: World, sent_at: datetime, cancel_at: datetime) -> str:
-    """An order of today's decision sent at `sent_at`, whose cancel at `cancel_at` is unsettled."""
+def _cancel_pending(
+    world: World, sent_at: datetime, cancel_at: datetime, *partners: OrderIntent
+) -> str:
+    """An order of today's decision sent at `sent_at`, whose cancel at `cancel_at` is unsettled.
+
+    `partners` join the decision as the order's other legs, with no entry of their own.
+    """
     order = planned(1, 5, at=DECIDED[TODAY])
-    add(world.journal, decision(order, at=DECIDED[TODAY], read=2))
+    add(world.journal, decision(order, *partners, at=DECIDED[TODAY], read=2))
     decided = world.journal.head().seq
     for record in route("Acknowledged", order, decided=decided):
         world.journal.record(world.journal.view(), placed(world.journal, record), sent_at)
@@ -480,12 +485,16 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     assert f"{deadline:%Y-%m-%d %H:%M:%S}" in record.reason
     # Its own alarm, whose page leads with the person's step at the broker.
     (alarm,) = world.alarms()
-    assert alarm.index("so on the broker's site cancel at once b1") < alarm.index("the supervisor")
+    assert alarm.index("Where the broker's site shows b1 fully filled") < alarm.index(
+        "the supervisor"
+    )
     assert "clearing the hold alone does not end this halt" in alarm
-    # The pair is broken, so every open leg of it is cancelled, named by the ids' common start.
-    pair = held.rsplit("-", 1)[0]
-    assert f"and each other order whose client order id starts {pair}, wherever" in alarm
-    assert "does not show it filled, cancelled, rejected or expired" in alarm
+    # Unless it filled, the pair is broken, so every open leg of it is cancelled.
+    assert "the pair needs no step there. Otherwise, since the platform cancels a leg" in alarm
+    assert "cancel at once b1, each wherever the site lists it and does not show it fully" in alarm
+    # The orders of a pair share the start of their client order id, written out by hand.
+    assert "client order id starting ith-chan_bollinger-" in alarm
+    assert f"starting {held[: -len('-01')]}-." in alarm
     # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
     assert "Clearing this alarm settles nothing" in alarm
     assert alarm.endswith("so the owner rules on the account until then")
@@ -627,7 +636,7 @@ def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
     cutoff = SESSIONS.session(YESTERDAY).close - timedelta(minutes=10)
     # Dated, so a cutoff already past reads as past.
     assert f"The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC" in outcome.line
-    assert "so on the broker's site cancel at once b1" in outcome.line
+    assert "Where the broker's site shows b1 fully filled" in outcome.line
 
 
 def test_a_cancel_sent_and_not_settled_is_named_apart_from_the_working_orders(
@@ -1997,3 +2006,16 @@ def test_a_stand_in_for_an_earlier_runs_halt_leaves_todays_stop_alone(world: Wor
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED and _stop_of(world) is not None
     assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None
     assert any("still held" in a for a in world.alarms())
+
+
+def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> None:
+    """The partner is named with its side, shares and instrument, by client order id here."""
+    partner = planned(2, -4, at=DECIDED[TODAY])
+    world.opened()
+    world.ran()
+    _cancel_pending(world, CLOSE - timedelta(minutes=40), CLOSE - timedelta(minutes=20), partner)
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.most_ticks = 1
+    world.supervisor().run(TODAY)
+    (alarm,) = world.alarms()
+    assert f"cancel at once b1 and {partner.client_order_id} to sell 4 GLD, each wherever" in alarm

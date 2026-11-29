@@ -68,6 +68,7 @@ from ithildinruntime.core import (
     Halt,
     Kind,
     Mode,
+    OrderRecord,
     OrderState,
     Plan,
     RunHalt,
@@ -92,7 +93,7 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
     supervisor_start_key,
 )
-from ithildinruntime.journal import DOUBTFUL, Journal
+from ithildinruntime.journal import DOUBTFUL, Journal, View
 from ithildinruntime.runtime.loop import Table
 
 from .alarms import (
@@ -512,7 +513,12 @@ class Supervisor:
                 for order in view.live.values()
                 if order.state in DOUBTFUL or order.state is OrderState.CANCEL_SENT
             ]
-            return past_deadline(doubtful, now, self._sessions)
+            partners = {
+                order.intent.client_order_id: _partners(view, order)
+                for order, _ in doubtful
+                if order.state is OrderState.CANCEL_SENT
+            }
+            return past_deadline(doubtful, now, self._sessions, partners)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [
@@ -736,3 +742,17 @@ class Supervisor:
 
 def _said(error: BaseException) -> str:
     return error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
+
+
+def _partners(view: View, order: OrderRecord) -> list[str]:
+    """Each other leg of `order`'s strategy in its decision, as the unsettled cancel names it."""
+    legs = []
+    for intent in view.decisions[order.decision].orders:
+        name = intent.client_order_id
+        if intent.strategy != order.intent.strategy or name == order.intent.client_order_id:
+            continue
+        found = view.orders.get(name)
+        shown = found.broker_order_id if found is not None and found.broker_order_id else name
+        side = "buy" if intent.qty > 0 else "sell"
+        legs.append(f"{shown} to {side} {abs(intent.qty)} {intent.instrument}")
+    return legs

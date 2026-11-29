@@ -40,7 +40,7 @@ dead-man check #201 builds fires only once a deadline has had its chance.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
@@ -107,9 +107,17 @@ def _start(order: OrderRecord, decision_at: datetime) -> tuple[datetime, timedel
 
 
 def past_deadline(
-    doubtful: Iterable[tuple[OrderRecord, datetime]], now: datetime, sessions: SessionTable
+    doubtful: Iterable[tuple[OrderRecord, datetime]],
+    now: datetime,
+    sessions: SessionTable,
+    partners: Mapping[str, list[str]] | None = None,
 ) -> list[str]:
-    """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says."""
+    """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says.
+
+    `partners` names, by an unsettled cancel's client order id, each other leg
+    of its strategy's decision as a step names it, by broker id where the
+    journal holds one.
+    """
     late = []
     for order, decision_at in doubtful:
         deadline = in_doubt_deadline(order, decision_at, sessions)
@@ -121,16 +129,24 @@ def past_deadline(
                 # Dated, since a cancel left by an earlier session has a cutoff already past. The
                 # cutoff is the platform's own, set early, so the step reads true at any time. The
                 # send stage cancels a leg only where its pair is broken, so every open leg of the
-                # pair is cancelled, under the final statuses the leg page's rule names.
-                pair = name.rsplit("-", 1)[0]
+                # pair is cancelled, under the final statuses the leg page's rule names. That
+                # holds while the send stage is the cancel's one caller. The plan's own cancels
+                # of #272 and the kill switch's repeats of #150 cancel legs of a whole pair, so
+                # whichever lands first changes this step.
+                # A leg that filled before its cancel landed keeps the pair as whole as it can be,
+                # as the leg page's rule says, so the step starts from this order's own status.
+                pair = name.rsplit("-", 1)[0] + "-"
+                others = (partners or {}).get(name, [])
+                legs = " and ".join([str(order.broker_order_id), *others])
                 step = (
-                    f"The platform cancels a leg only where its pair is broken, so on the broker's "
-                    f"site cancel at once {order.broker_order_id} and each other order whose "
-                    f"client order id starts {pair}, wherever the site lists it and does not show "
-                    "it filled, cancelled, rejected or expired, since the platform does not "
-                    f"resend. The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC, and "
-                    "clearing the hold alone does not end this halt while the cancel stays "
-                    "unsettled"
+                    f"Where the broker's site shows {order.broker_order_id} fully filled, the pair "
+                    "needs no step there. Otherwise, since the platform cancels a leg only where "
+                    f"its pair is broken, cancel at once {legs}, each wherever the site lists it "
+                    "and does not show it fully filled, cancelled, rejected or expired, since the "
+                    f"platform does not resend. Every order of the pair has a client order id "
+                    f"starting {pair}. The platform's cancel cutoff is "
+                    f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this "
+                    "halt while the cancel stays unsettled"
                 )
                 late.append(
                     f"the cancel of {name}, the broker's {order.broker_order_id}, has been "
