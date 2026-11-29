@@ -63,6 +63,7 @@ from ithildinruntime.core import (
     encode,
     encode_output,
     journal_entry_key,
+    lookup_key,
     output_key,
     parse_strategy,
     result_key,
@@ -81,6 +82,7 @@ from ithildinruntime.execution.brokers.faults import (
 )
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.recover import differences, fills_since
+from ithildinruntime.execution.sync import Keep
 from ithildinruntime.journal import (
     AbandonedEntry,
     AckEntry,
@@ -1297,6 +1299,10 @@ def fails(broker: SimulatedBroker, name: str) -> Ack:
     raise RuntimeError(SECRET)
 
 
+def refuses(broker: SimulatedBroker, name: str) -> Ack:
+    raise Halt("the adapter refused the lookup")
+
+
 OTHER = "its lookup found another order"
 LOOKUPS = {
     "still working": (says(), "its lookup says working with 0 filled"),
@@ -1332,9 +1338,13 @@ LOOKUPS = {
         "by the broker's sim-o-2 failed: the broker's lookup failed with RuntimeError, so nothing "
         "settles it",
     ),
+    "a lookup the adapter halts": (
+        refuses,
+        "by the broker's sim-o-2 failed: the adapter refused the lookup, so nothing settles it",
+    ),
 }
 # A lookup that fails has no answer to store.
-STORES_NOTHING = {"a lookup that fails"}
+STORES_NOTHING = {"a lookup that fails", "a lookup the adapter halts"}
 
 
 def stored_lookup(world: RecoverWorld, n: int = 1) -> tuple[str, OrderLookup]:
@@ -1382,9 +1392,10 @@ def unlisted_stage(world: RecoverWorld, answer: Callable[[SimulatedBroker, str],
     return world.stage(brokers=doctored(world, open_orders=lambda: none, lookup=lookup))
 
 
-def test_2_a_second_attempt_at_a_halting_lookup_stores_its_own_answer() -> None:
+@pytest.mark.parametrize("case", ["not found", "expired with a fill the journal lacks"])
+def test_2_a_second_attempt_at_a_halting_lookup_stores_its_own_answer(case: str) -> None:
     world = ready()
-    stage = unlisted_stage(world, not_found)
+    stage = unlisted_stage(world, LOOKUPS[case][0])
     first = world.attempt(stage)
     assert first.halt is not None
     held = world.store.blobs[stored_lookup(world)[0]]
@@ -1399,6 +1410,20 @@ def test_2_a_second_attempt_at_a_halting_lookup_stores_its_own_answer() -> None:
     reads = [entry.ref.key for entry in world.view().reads.values()]
     assert reads[-2:] == [stored_lookup(world)[0], key]
     assert found.asked_at == world.clock.at
+
+
+def test_2_a_lookup_is_dated_by_when_it_was_asked() -> None:
+    world = ready()
+    asked = world.clock.at
+
+    def slow(broker: SimulatedBroker, name: str) -> Ack:
+        # The broker answers a minute after it was asked.
+        world.clock.at += timedelta(minutes=1)
+        return not_found(broker, name)
+
+    assert world.attempt(unlisted_stage(world, slow)).halt is not None
+    _, found = stored_lookup(world)
+    assert found.asked_at == asked
 
 
 @pytest.mark.parametrize("state", [BrokerState.WORKING, BrokerState.EXPIRED])
@@ -1788,6 +1813,16 @@ def test_3_a_second_read_whose_pages_alone_came_later_goes_on_from_the_first() -
                 return {k: v for k, v in inputs.items() if "/lookup-" not in k}
 
             assert unlooked(again.header.inputs) == unlooked(result.header.inputs)
+            # The result and the header name every lookup the journal names, in its order, the
+            # first attempt's included where its `read` landed.
+            named = [
+                entry.ref
+                for _, entry in sorted(world.view().reads.items())
+                if "/lookup-" in entry.ref.key
+            ]
+            assert [ref for ref in again.outputs if "/lookup-" in ref.key] == named, at
+            looked = [k for k in again.header.inputs if "/lookup-" in k]
+            assert looked == [ref.key for ref in named], at
 
 
 def test_3_a_fill_the_first_capture_lacks_halts_a_second_attempt_and_is_not_journaled() -> None:
@@ -2240,7 +2275,7 @@ def calls_of(world: RecoverWorld) -> int:
 
 
 # A process that has just started, which reads its journal and its simulator's log whole.
-CALLS = 46
+CALLS = 46  # 41, then the lookup: its find and put, a view, its `read` and a view
 
 
 def test_7_the_calls_of_one_recover_are_counted() -> None:
@@ -2569,3 +2604,108 @@ def test_3_a_fill_gone_at_the_later_bound_itself_counts_as_a_move() -> None:
     gone = replace(first, fills=replace(read, fills=()))
     assert _moved(first, replace(gone, since=at)) == ["fills"]
     assert _moved(first, replace(gone, since=at + MICRO)) == []
+
+
+def two_ended() -> RecoverWorld:
+    """Decision 2 ready, where the broker no longer lists either of two orders.
+
+    The first expired after a fill of 3, and the broker rejected the second after it had taken it.
+    """
+    world = RecoverWorld(flat_prices())
+    at = close_of(DAYS[1])
+    made = world.decide(at, world.orders(at, [(10, GLD), (-20, USO)]))
+    world.faults = Faults(
+        orders={
+            made[0].client_order_id: FillPart(D(3)),
+            made[1].client_order_id: OrderFault.REJECT_LATER,
+        }
+    )
+    for order in made:
+        world.send(order)
+    world.prepare(close_of(DAYS[2]))
+    return world
+
+
+TWO_WRITES = 13  # the simulator's call, six files and six entries
+
+
+@pytest.mark.parametrize("landed", [False, True])
+@pytest.mark.parametrize("at", range(1, TWO_WRITES + 1))
+def test_3_a_kill_with_two_lookups_then_a_rerun_gives_the_same_files(at: int, landed: bool) -> None:
+    """Each stored answer's bytes, and the files after them, do not hang on which attempt asked."""
+    whole = two_ended()
+    result = whole.attempt()
+    assert len(creates(two_ended())) == TWO_WRITES
+    world = two_ended()
+    killed(world, at, landed)
+    again = world.attempt()
+    assert again == result
+    assert world.stored() == whole.stored()
+    assert world.kinds(12) == whole.kinds(12)
+
+
+def test_3_a_rerun_that_halts_lists_every_lookup_the_journal_names() -> None:
+    """The first order's end landed before the kill, and the second order's answer halts."""
+
+    def second_not_found(broker: SimulatedBroker, name: str) -> Ack:
+        found = broker.lookup(name)
+        assert found.order is not None
+        if found.order.state is BrokerState.REJECTED:
+            return Ack(Outcome.NOT_FOUND, None, None, b"{}", found.received_at)
+        return found
+
+    def stage(world: RecoverWorld):
+        return world.stage(
+            brokers=doctored(world, lookup=lambda b: second_not_found(world.broker(), b))
+        )
+
+    whole = two_ended()
+    result = whole.attempt(stage(whole))
+    assert result.halt is not None and "found no such order, as " in result.halt.reason
+    world = two_ended()
+
+    def hook(number: int, op: str, key: str) -> None:
+        # The first order's lookup and its end landed, and the second's answer is not stored.
+        if op == "create" and key.endswith("/lookup-2.json"):
+            raise Kill
+
+    world.store.before = hook
+    with pytest.raises(Kill):
+        world.attempt(stage(world))
+    world.store.before = lambda n, op, key: None
+    world.restart()
+    again = world.attempt(stage(world))
+    lookups = [ref.key.rpartition("/")[2] for ref in again.outputs if "/lookup-" in ref.key]
+    assert lookups == ["lookup-1.json", "lookup-2.json"]
+    assert again == result
+    assert world.stored() == whole.stored()
+
+
+class _Decision:
+    """What `Keep` lists through, and nothing else."""
+
+    def __init__(self) -> None:
+        self.listed: list[BlobRef] = []
+
+    def lists(self, refs) -> None:
+        self.listed.extend(refs)
+
+
+def test_a_keep_lists_only_a_lookup_of_its_own_stage_and_decision() -> None:
+    at, other = close_of(DAYS[1]), close_of(DAYS[2])
+    decision = _Decision()
+    run, later = "2026-11-04", "2026-11-05"
+    keep = Keep(decision, DEPLOYMENT, run, RECOVER_STAGE, at)  # type: ignore[arg-type]
+    mine = lookup_key(DEPLOYMENT, run, at, RECOVER_STAGE, 3)
+    folder = mine.rpartition("/")[0]
+    refs = [
+        lookup_key(DEPLOYMENT, run, other, RECOVER_STAGE, 1),
+        lookup_key(DEPLOYMENT, run, at, SEND_STAGE, 1),
+        lookup_key(DEPLOYMENT, later, at, RECOVER_STAGE, 1),
+        f"{folder}/account.json",
+        f"{folder}/lookup-x.json",
+        f"{folder}/lookup-.json",
+        mine,
+    ]
+    keep.listed([BlobRef(key, "a" * 64) for key in refs])
+    assert [ref.key for ref in decision.listed] == [mine]

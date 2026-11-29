@@ -19,7 +19,7 @@ Data's stage still stores its capture beside it, until #185 moves it here.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -207,16 +207,19 @@ class StageDecision:
         """Name in every later header a blob the stage read in an earlier attempt."""
         self._note(ref)
 
-    def lists(self, ref: BlobRef) -> None:
-        """List in the result, and name in every later header, a capture stored for this decision.
+    def lists(self, refs: Sequence[BlobRef]) -> None:
+        """List captures stored for this decision in the result, in `refs`' order, and name them.
 
-        It is for a capture an earlier attempt or another instance stored and
-        the journal names, such as a lookup that one stored before this attempt
-        could ask, so the result is the same whichever attempt asked the broker.
+        It is for captures the journal names, whichever attempt or instance
+        stored them, such as the lookups of a sync, which `fresh` stores
+        without naming. Each goes after every other capture, in the order
+        given, and is named in every header from here on. So the result and
+        the headers are the same whichever attempt asked the broker.
         """
-        if ref not in self._captures:
-            self._captures = (*self._captures, ref)
-        self._note(ref)
+        listed = tuple(dict.fromkeys(refs))
+        self._captures = (*(r for r in self._captures if r not in listed), *listed)
+        for ref in listed:
+            self._note(ref)
 
     def capture[T](
         self, name: str, kind: type[T], entry: T, explain: Callable[[T, T], str]
@@ -256,7 +259,9 @@ class StageDecision:
             return Own(stored.counts, self._header(), entry)
         return self._read_back(stored.counts, kind)
 
-    def fresh[T](self, key_of: Callable[[int], str], kind: type[T], entry: T) -> Own[T]:
+    def fresh[T](
+        self, key_of: Callable[[int], str], kind: type[T], entry: T, *, named: bool = True
+    ) -> Own[T]:
         """Store a capture made afresh on every attempt, at the first number its key leaves free.
 
         It is for a read that must be new each time, such as the send stage's
@@ -264,10 +269,13 @@ class StageDecision:
         counting would plan on what an earlier attempt saw. A number whose key
         holds these bytes already is this attempt's own, as after a try whose
         answer was lost. A capture that is not stored is held and named by
-        every later halt, as `put` holds one. The capture is named in every
-        header from here on, and the result lists it. In the send stage a second
-        attempt halts at its claim, so only a takeover (#211) reaches a number
-        above 1.
+        every later halt, as `put` holds one. The result lists the capture.
+        Where `named` holds, it is also named in every header from here on.
+        Where it does not, the caller names it through `lists`, so the capture's
+        own bytes do not hang on which captures came before it in this attempt.
+        In the send stage a second attempt halts at its claim, so of a capture
+        made once each attempt, such as the broker's read, only a takeover
+        (#211) reaches a number above 1.
         """
         run = self._run
         data = encode_output(kind, OutputFile(self._header(), (entry,), False))
@@ -279,7 +287,8 @@ class StageDecision:
                 continue
             ref = run.storage.put(run.kind, key, data).ref
             self._captures = (*self._captures, ref)
-            self._note(ref)
+            if named:
+                self._note(ref)
             return Own(ref, self._header(), entry)
         raise Halt(f"{key_of(1)} and the {_FRESH - 1} keys after it are each taken")
 

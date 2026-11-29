@@ -25,7 +25,7 @@ journal takes, and no other text of the broker's.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import datetime
 from decimal import Decimal
 
@@ -86,9 +86,10 @@ UNSETTLED = frozenset(OrderState) - ENDED - AT_THE_BROKER
 class Keep:
     """What stores one answer of a broker's about one order, as it came, and gives the stored file.
 
-    It also lists in the decision's result a lookup of this stage at this
-    decision that the journal names and an earlier attempt or another instance
-    stored, so the result is the same whichever of them asked the broker.
+    Called, it stores the answer and names it in every later header. The sync
+    stores through `quietly` instead, which leaves naming to `listed`, so each
+    stored answer's bytes, and the result and headers that follow, are the
+    same whichever attempt or instance asked the broker.
     """
 
     def __init__(
@@ -99,8 +100,15 @@ class Keep:
         self._folder = self._key(1).rpartition("/")[0]
 
     def __call__(self, found: OrderLookup) -> BlobRef:
+        return self._stored(found, named=True)
+
+    def quietly(self, found: OrderLookup) -> BlobRef:
+        """Store the answer, listed in the result and named in no header until `listed` names it."""
+        return self._stored(found, named=False)
+
+    def _stored(self, found: OrderLookup, *, named: bool) -> BlobRef:
         try:
-            return self._decision.fresh(self._key, OrderLookup, found).ref
+            return self._decision.fresh(self._key, OrderLookup, found, named=named).ref
         except CodecError:
             # Its text quotes a field, and the field came from the broker.
             raise Halt(
@@ -108,12 +116,14 @@ class Keep:
                 "is not stored and nothing settles the order"
             ) from None
 
-    def stored(self, ref: BlobRef) -> None:
-        """List a lookup stored under this stage's prefix at this decision, and nothing else."""
-        folder, _, name = ref.key.rpartition("/")
+    def listed(self, refs: Sequence[BlobRef]) -> None:
+        """List and name, in `refs`' order, each lookup of this stage at this decision alone."""
+        self._decision.lists([ref for ref in refs if self._mine(ref.key)])
+
+    def _mine(self, key: str) -> bool:
+        folder, _, name = key.rpartition("/")
         number = name.removeprefix("lookup-").removesuffix(".json")
-        if folder == self._folder and number.isdigit() and self._key(int(number)) == ref.key:
-            self._decision.lists(ref)
+        return folder == self._folder and number.isdigit() and self._key(int(number)) == key
 
 
 def keeper(decision: StageDecision, deployment: str, run: str, stage: str, at: datetime) -> Keep:
@@ -153,9 +163,10 @@ def journal_read(
     whole halts once its `read` entry is stored, and so does a fill in
     dispute or anything kept as unmatched, ahead of any lookup. `keep` stores
     the lookup of each order the broker no longer lists, before it is judged.
-    Each lookup a `read` entry of this stage at this decision names after the
-    capture's own is then listed in the decision's result, whichever attempt
-    or instance stored it.
+    Once the lookups end, or one halts, every lookup a `read` entry of this
+    stage at this decision names after the capture's own is listed in the
+    decision's result, in the journal's order, whichever attempt or instance
+    stored it. An outage lists only what this attempt stored.
     """
     view = recorded(account, view, lambda v: _read_entry(v, stage, ref, read, at, clock), report)
     seq = next(n for n, entry in view.reads.items() if entry.ref == ref)
@@ -171,18 +182,36 @@ def journal_read(
     # A fill in dispute, and anything kept as unmatched, halts here, ahead of any lookup.
     _ = view.book
     listed = {order.broker_order_id for order in read.open_orders.orders}
-    for name, order in view.live.items():
-        if order.state is OrderState.CANCEL_SENT and order.broker_order_id not in listed:
-            # A cancel's lookup is stored before it is judged, by the cancel's own rule.
-            path.cancel_lookup(name, keep, stage, at)
-            view = account.view(report)
-        elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
-            view = _ended(account, name, order, path, report, keep, stage, at)
-    # Where an uninterrupted run lists them, after the capture.
-    for n, entry in view.reads.items():
-        if n > seq and entry.stage == stage and entry.decision_at == at:
-            keep.stored(entry.ref)
+    try:
+        for name, order in view.live.items():
+            if order.state is OrderState.CANCEL_SENT and order.broker_order_id not in listed:
+                # A cancel's lookup is stored before it is judged, by the cancel's own rule.
+                path.cancel_lookup(name, keep.quietly, stage, at)
+                view = account.view(report)
+            elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
+                view = _ended(account, name, order, path, report, keep, stage, at)
+    except Outage:
+        raise
+    except Halt:
+        try:
+            _lookups(keep, account.view(report), seq, stage, at)
+        except Halt:
+            # The halt that stopped the lookups is the one to tell, and this attempt's are listed.
+            pass
+        raise
+    _lookups(keep, view, seq, stage, at)
     return view, seq
+
+
+def _lookups(keep: Keep, view: View, seq: int, stage: str, at: datetime) -> None:
+    """List the sync's lookups the journal names, after the capture's own `read`, in its order."""
+    keep.listed(
+        [
+            entry.ref
+            for n, entry in sorted(view.reads.items())
+            if n > seq and entry.stage == stage and entry.decision_at == at
+        ]
+    )
 
 
 def recorded(
@@ -232,7 +261,7 @@ def _ended(
     broker = order.broker_order_id
     if broker is None:
         raise Halt(f"the order {name} is {order.state} under no broker's id")
-    ack, ref = path.ended_lookup(name, broker, keep, stage, at)
+    ack, ref = path.ended_lookup(name, broker, keep.quietly, stage, at)
     record = _end_entry(name, order, ack, ref.key)
 
     def decide(v: View) -> StageRecord | None:

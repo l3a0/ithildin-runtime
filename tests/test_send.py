@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     claim_key,
     decode_output,
     encode,
+    journal_entry_key,
     kill_switch_key,
     loss_stop_key,
     off_switch_key,
@@ -42,6 +43,7 @@ from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Faults, OrderFault
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import Asked, OrderPath
+from ithildinruntime.execution.send import SendStage
 from ithildinruntime.journal import (
     DecisionEntry,
     Journal,
@@ -1488,3 +1490,60 @@ def test_the_send_stages_sync_halts_naming_the_lookup_it_stored(monkeypatch) -> 
     assert found.answer is not None and found.answer.raw == b"{}"
     assert made.view().reads[max(made.view().reads)].stage == SEND_STAGE
     assert made.submits() == submits
+
+
+def _watch_loss(monkeypatch) -> list[str]:
+    """Each reading of the day's loss after a halt, which an outage never reaches."""
+    calls: list[str] = []
+    real = SendStage._loss_after
+
+    def loss_after(self, halted, *args, **kwargs):
+        calls.append(halted)
+        return real(self, halted, *args, **kwargs)
+
+    monkeypatch.setattr(SendStage, "_loss_after", loss_after)
+    return calls
+
+
+def test_a_lookup_in_the_send_stages_sync_that_halts_reads_the_days_loss(monkeypatch) -> None:
+    def lookup(self, broker_order_id):
+        return Ack(Outcome.NOT_FOUND, None, None, b"{}", self._stamp()[0])
+
+    made = _dropped_at_the_send(monkeypatch, lookup)
+    read = _watch_loss(monkeypatch)
+    result = made.send_attempt()
+    assert result.halt is not None
+    assert len(read) == 1 and "found no such order, as " in read[0]
+
+
+@pytest.mark.parametrize("refused", ["the lookup", "its read", "the end"])
+def test_an_outage_in_the_send_stages_sync_stays_an_outage_and_reads_no_loss(
+    monkeypatch, refused: str
+) -> None:
+    made = _dropped_at_the_send(monkeypatch)
+    read = _watch_loss(monkeypatch)
+    # The send stage's read, then the first order's lookup and its `read`, then its end.
+    n = len(made.rows())
+    if refused == "the lookup":
+
+        def down(number: int, op: str, key: str) -> None:
+            if op == "create" and "/execution/send/lookup-" in key:
+                raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+        made.store.before = down
+    else:
+        made.store.refuse(
+            ("create", journal_entry_key(ACCOUNT, n + (2 if refused == "its read" else 3)))
+        )
+    submits = made.submits()
+    result = made.send_attempt()
+    made.store.before = lambda number, op, key: None
+    assert result.halt is not None
+    # An outage passes through the sync unchanged, so the loss is not read against a store
+    # that does not answer.
+    assert read == [], read
+    assert made.submits() == submits
+    if refused == "the end":
+        # The journal's own words, with no stored key joined on as a plain halt's are.
+        assert "expired was not stored in the journal" in result.halt.reason
+        assert "/execution/send/lookup-" not in result.halt.reason, result.halt.reason
