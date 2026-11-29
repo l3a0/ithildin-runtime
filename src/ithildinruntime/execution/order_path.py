@@ -97,6 +97,7 @@ from ithildinruntime.core import (
     HardCaps,
     InstrumentId,
     JournalAck,
+    JournalEntry,
     KeyExists,
     Limit,
     LossReading,
@@ -1235,6 +1236,7 @@ class OrderPath:
         at: datetime,
         *,
         refused: Callable[[View, ReadEntry | None], bool] | None = None,
+        cause_of: Callable[[View], int] | None = None,
     ) -> CancelOutcome:
         """Cancel one order the journal acknowledged, journaled before the broker is asked.
 
@@ -1250,7 +1252,10 @@ class OrderPath:
         that cancel's cause names or `None`. Where it answers true the cancel ends
         unsent with nothing journaled, so two callers that each read the journal
         earlier cannot both send a cancel it rules out. The kill switch's pass
-        uses it so no refused cancel of its own pull goes out again.
+        uses it so no refused cancel of its own pull goes out again. `cause_of`,
+        where given, names the cause from that same view in place of `cause`, so
+        the cause the rule later reads and the rule's own check are one step
+        under the lease.
 
         An answer that is lost is looked up once by the broker's id, stored
         through `keep` as a `read` of `stage` at the decision `at` before it is
@@ -1265,7 +1270,7 @@ class OrderPath:
             joined.append(halt.reason)
         try:
             joined += self._take(client_order_id, cancel=True)
-            outcome = self._cancel(client_order_id, cause, keep, stage, at, refused)
+            outcome = self._cancel(client_order_id, cause, keep, stage, at, refused, cause_of)
         except Outage as outage:
             kept = self._let_go(paged=True)
             said = ". ".join([outage.reason, *([kept] if kept else []), *joined])
@@ -1294,6 +1299,7 @@ class OrderPath:
         stage: str,
         at: datetime,
         refused: Callable[[View, ReadEntry | None], bool] | None = None,
+        cause_of: Callable[[View], int] | None = None,
     ) -> CancelOutcome:
         shared = self._shared
         for _ in range(_NUMBERS):
@@ -1313,13 +1319,14 @@ class OrderPath:
                 return CancelOutcome(
                     order.state,
                     f"the broker refused a cancel of {name}, the broker's "
-                    f"{order.broker_order_id}, and it is still working, so its cancel is not "
-                    "sent again",
+                    f"{order.broker_order_id}, and the journal holds it working, so this cancel "
+                    "is not sent",
                 )
             broker = order.broker_order_id
             attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
+            named = cause if cause_of is None else cause_of(view)
             try:
-                ack, view = self._record(view, CancelEntry(name, broker, attempt, cause))
+                ack, view = self._record(view, CancelEntry(name, broker, attempt, named))
             except NumberTaken:
                 continue
             except StoreError as error:
@@ -1391,18 +1398,38 @@ class OrderPath:
             if entry.kind == "cancel":
                 last = entry.seq
             elif entry.kind == "cancel_refused" and last is not None:
-                sent = self._record_at(last)
+                sent = self._record_at(last, view)
                 read = view.reads.get(sent.cause) if isinstance(sent, CancelEntry) else None
                 if counts(view, read):
                     return True
         return False
 
-    def _record_at(self, seq: int) -> Record:
-        """The record the journal's entry `seq` holds, read and checked from that entry on."""
-        shared = self._shared
+    def _record_at(self, seq: int, view: View) -> Record:
+        """The record the journal's entry `seq` holds, checked down the chain to `view`'s head.
+
+        An entry's own link is checked against the one before it, and only the
+        next entry's link catches a change to its bytes. So the read goes on to
+        the entry `view` was read through and halts unless its hash is that one.
+        """
+        shared, through = self._shared, view.through
         tries = shared.patience.tries(self._report)
+
+        def walk() -> JournalEntry | None:
+            found = None
+            for entry in shared.journal.read(after=seq - 1):
+                if found is None:
+                    found = entry
+                if entry.seq == through.seq:
+                    if entry.hash() != through.entry_hash:
+                        raise Halt(
+                            f"the journal's entry {through.seq} is not the one this view was "
+                            "read through"
+                        )
+                    return found
+            raise Halt(f"the journal does not reach entry {through.seq} from entry {seq}")
+
         try:
-            found = tries(lambda: next(iter(shared.journal.read(after=seq - 1)), None))
+            found = tries(walk)
         except StoreError as error:
             what = f"the journal's entry {seq} could not be read: {code_of(error)}"
             raise self._outage(what) from None

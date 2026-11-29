@@ -410,7 +410,7 @@ def test_a_refused_cancel_is_named_and_never_sent_again_even_after_a_restart(mon
         with pytest.raises(Halt) as again:
             stage(lambda: None)
         assert f"the broker refused a cancel of {FIRST}" in again.value.reason
-        assert "its cancel is not sent again" in again.value.reason
+        assert "so this cancel is not sent" in again.value.reason
     assert calls.count("sim-o-1") == 1
     assert done_entries(made) == []
     assert halted.value.reason.endswith("leave the kill switch pulled")
@@ -678,7 +678,7 @@ def test_an_error_the_pass_did_not_handle_still_names_the_step(monkeypatch) -> N
     monkeypatch.setattr(Account, "settle", broken)
     with pytest.raises(Halt) as halted:
         switch(made)(lambda: None)
-    assert halted.value.reason.startswith("the kill switch's pass raised RuntimeError")
+    assert halted.value.reason.startswith("the kill switch's pass raised RuntimeError, whose")
     assert halted.value.reason.endswith("leave the kill switch pulled")
 
 
@@ -736,3 +736,132 @@ def test_a_cancel_sent_after_a_failed_read_names_the_pulls_newest_read(monkeypat
             stage(lambda: None)
         made.clock.at += timedelta(seconds=10)
     assert calls.count("sim-o-1") == 1
+
+
+# Round 3 of the review of PR #279
+
+
+@pytest.mark.parametrize("bodies", [(b'{"pulled": "a"}', b'{"pulled": "a"}')], ids=["same-bytes"])
+def test_an_earlier_pull_of_the_same_bytes_leaves_a_new_pull_its_cancel(
+    monkeypatch, bodies
+) -> None:
+    """The pull's folder carries its stored time, so a pull of the same bytes is its own."""
+    from ithildinruntime.core import StoredBlob
+
+    made = faulted(CancelFault.REFUSE)
+    pull(made, bodies[0])
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    made.faults = Faults()
+    real = made.store.head
+
+    def later(key: str):
+        found = real(key)
+        if key == kill_switch_key(ACCOUNT):
+            return StoredBlob(found.ref, found.etag, found.stored_at + timedelta(minutes=5))
+        return found
+
+    monkeypatch.setattr(made.store, "head", later)
+    pull(made, bodies[1])
+    calls = watch_cancels(monkeypatch)
+    assert switch(made)(lambda: None) is True
+    assert calls == ["sim-o-1"]
+
+
+def test_a_cancel_refused_before_the_pulls_first_read_goes_out_once_more(monkeypatch) -> None:
+    """With no read of the pull its cancel names none, so one more goes out once a read stands."""
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    real_read = SimulatedBroker.open_orders
+    reads: list[bool] = []
+
+    def first_read_fails(self):
+        if not reads:
+            reads.append(True)
+            raise BrokerUnavailable("open_orders", TimeoutError)
+        return real_read(self)
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", first_read_fails)
+    calls = watch_cancels(monkeypatch)
+    stage = switch(made)
+    for _ in range(4):
+        with pytest.raises(Halt):
+            stage(lambda: None)
+        made.clock.at += timedelta(seconds=10)
+    assert calls.count("sim-o-1") == 2
+
+
+def test_a_refused_cancels_cause_is_read_down_the_chain_to_the_views_head(monkeypatch) -> None:
+    """A changed `cancel` entry breaks the next entry's link, so the read halts on it."""
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    order = made.view().orders[FIRST]
+    cancel_seq = next(e.seq for e in order.entries if e.kind == "cancel")
+    key = f"journal/{ACCOUNT}/{cancel_seq:012d}.json"
+    data = made.store.blobs[key]
+    import json
+
+    body = json.loads(data)
+    body["body"]["cause"] = 1
+    made.store.put(key, json.dumps(body, separators=(",", ":")).encode())
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert "prev_hash does not match" in halted.value.reason
+
+
+@pytest.mark.parametrize("stale", [1, 2])
+def test_instances_whose_view_predates_the_pulls_first_read_send_no_extra_cancel(
+    monkeypatch, stale
+) -> None:
+    """The cause is named on the view read under the lease, so a stale view adds no cancel.
+
+    One pass cancels while no read of the pull stands, and the broker refuses it. Then
+    `stale` instances each read the journal, and while each one's broker read fails,
+    another instance stores the pull's first read. Each stale instance's cancel then
+    meets that read under the lease, so in all the order gets two cancels, as one
+    instance alone would give it.
+    """
+    real = SimulatedBroker.open_orders
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    hooks: list = []
+    state = {"fail": True}
+
+    def hooked(self):
+        if hooks:
+            hooks.pop()()
+        if state["fail"]:
+            raise BrokerUnavailable("open_orders", TimeoutError)
+        return real(self)
+
+    def run(stage) -> None:
+        try:
+            stage(lambda: None)
+        except Halt:
+            pass
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", hooked)
+    run(switch(made))
+    reader = switch(made)
+    deferred: list = []
+    reader._cancel = lambda *a, **k: deferred.append((a, k)) or False
+
+    def read_the_pull() -> None:
+        state["fail"] = False
+        run(reader)
+        state["fail"] = True
+
+    hooks.append(read_the_pull)
+    stales = [switch(made) for _ in range(stale)]
+    for inner in reversed(stales[1:]):
+        hooks.append(lambda inner=inner: run(inner))
+    run(stales[0])
+    ((args, kwargs),) = deferred
+    KillSwitch._cancel(reader, *args, **kwargs)
+    state["fail"] = False
+    for _ in range(3):
+        run(switch(made))
+    assert calls.count("sim-o-1") == 2

@@ -86,13 +86,18 @@ UNSETTLED = frozenset(OrderState) - ENDED - AT_THE_BROKER
 
 def keeper(decision: StageDecision, deployment: str, run: str, stage: str, at: datetime) -> Keep:
     """Store each lookup of a decision afresh, at `lookup-<n>.json` under the stage's prefix."""
+    return keep_at(decision, lambda n: lookup_key(deployment, run, at, stage, n))
+
+
+def keep_at(decision: StageDecision, key_of: Callable[[int], str]) -> Keep:
+    """Store each lookup afresh, at the first number `key_of` leaves free.
+
+    The kill switch's pass hands it keys under the pull's own folder.
+    """
 
     def keep(found: OrderLookup) -> BlobRef:
-        def key(n: int) -> str:
-            return lookup_key(deployment, run, at, stage, n)
-
         try:
-            return decision.fresh(key, OrderLookup, found).ref
+            return decision.fresh(key_of, OrderLookup, found).ref
         except CodecError:
             # Its text quotes a field, and the field came from the broker.
             raise Halt(

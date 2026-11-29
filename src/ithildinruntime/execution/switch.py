@@ -24,18 +24,25 @@ ends the pass early.
 3. **It cancels each order the journal holds acknowledged or partly filled**,
    whether or not the read lists it, through `OrderPath.cancel`, which journals
    the cancel before the broker's call. So a read that lists nothing, and one
-   that disagrees with the journal, leave no such order uncancelled. An order
-   whose cancel of this pull's the broker refused is named and never sent
-   again, since that repeat is #150's. The order path checks that on the
-   journal it reads under the lease, so a restart or a second instance sends
-   none either. A refusal of any other cancel, such as one that kept a pair
-   whole or one of an earlier pull, stops none of this pull's. A cancel that
-   never reached its entry, such as one whose lease the store would not take,
-   leaves the order as it was, so the next pass sends it. A cancel names as its
-   cause the pass's own `read`, or the pull's newest one where this pass's read
-   failed, so its refusal is known as this pull's. With no read of the pull at
-   all, any refusal of the order's stops the cancel, since none can be told
-   apart.
+   that disagrees with the journal, leave no such order uncancelled. A cancel
+   that never reached its entry, such as one whose lease the store would not
+   take, leaves the order as it was, so the next pass sends it. The refusal
+   rule, which the order path asks on the journal it reads under the lease, so
+   a restart or a second instance meets it too, sends no cancel in two cases,
+   since the repeat of a refused cancel is #150's.
+    1. A cancel of this pull's the broker refused. A cancel names as its cause
+       the pass's own `read`, or the pull's newest one where this pass's read
+       failed, chosen on that same view under the lease, so its refusal is
+       known as this pull's.
+    2. Any refused cancel of the order while no read of the pull stands, as
+       while every read of the broker fails, since none can be told apart.
+   A cancel sent while no read of the pull stands names the journal's newest
+   entry, so where the broker refuses it and a later read succeeds, that
+   cancel goes out once more. Its cause and the rule are one step under the
+   lease, so a second instance meets the same read, and it goes out once more
+   and no more. Once a read of the pull stands, a
+   refusal of any other cancel, such as one that kept a pair whole or one of an
+   earlier pull, stops none of this pull's.
 4. **A take that finds the account's lease held ends the pass with a wait.**
    `core.Waiting` carries the lease's key, the holder's words, the lease's
    `taken` and this handler's clock at the take, and the loop tries the pass
@@ -71,19 +78,18 @@ no cancel goes out, because `OrderPath.cancel` journals every cancel first and
 
 from __future__ import annotations
 
+import sys
+import traceback
 from collections.abc import Callable
 from datetime import datetime
 
 from ithildinruntime.core import (
     SWITCH_STAGE,
-    BlobRef,
     BlobStore,
     Broker,
     BrokerUnavailable,
     Clock,
-    CodecError,
     Halt,
-    OrderLookup,
     OrdersRead,
     OrderState,
     StageKind,
@@ -104,7 +110,7 @@ from .account import Account, StageRecord
 from .lease import LeaseHeld
 from .order_path import OrderPath
 from .patience import code_of
-from .sync import recorded
+from .sync import keep_at, recorded
 
 __all__ = ["FORMAT", "KillSwitch"]
 
@@ -190,8 +196,13 @@ class KillSwitch:
         except Waiting:
             raise
         except Exception as error:
-            # An error the pass did not handle still tells the person where to cancel.
-            raise Halt(f"the kill switch's pass raised {error_name(error)}. {_CONSOLE}") from None
+            # An error the pass did not handle still tells the person where to cancel. Its
+            # traceback goes to the container's log, since a page carries no error's own words.
+            traceback.print_exception(error, file=sys.stderr)
+            raise Halt(
+                f"the kill switch's pass raised {error_name(error)}, whose traceback is in the "
+                f"execution container's log. {_CONSOLE}"
+            ) from None
 
     def _pass(self, report: Callable[[], None]) -> bool:
         if self._unnamed is not None:
@@ -226,13 +237,21 @@ class KillSwitch:
                 self._deployment, self._run_name, at, part, passed_at, name, n
             )
 
-        keep = _keeper(decision, lambda n: key("lookup", n))
+        keep = keep_at(decision, lambda n: key("lookup", n))
         view = account.view(report)
         view, read, seq = self._read(
             path, decision, view, lambda n: key("orders", n), at, faults, report
         )
-        cause = seq if seq is not None else _newest_read(view, part) or view.through.seq
-        if self._cancel(path, view, cause, keep, at, faults, _refused_here(part)):
+        read_seq = seq
+
+        def cause_of(under_lease: View) -> int:
+            # Named on the view the order path reads under the lease, so another instance's
+            # read of the pull stored meanwhile is the cause, and its refusal is this pull's.
+            if read_seq is not None:
+                return read_seq
+            return _newest_read(under_lease, part) or under_lease.through.seq
+
+        if self._cancel(path, view, cause_of, keep, at, faults, _refused_here(part)):
             view = account.view(report)
             view, read, seq = self._read(
                 path, decision, view, lambda n: key("orders", n), at, faults, report
@@ -310,7 +329,7 @@ class KillSwitch:
         self,
         path: OrderPath,
         view: View,
-        cause: int,
+        cause_of: Callable[[View], int],
         keep,
         at: datetime,
         faults: list[str],
@@ -318,22 +337,26 @@ class KillSwitch:
     ) -> bool:
         """Cancel each order the journal holds acknowledged, whatever the broker's read listed.
 
-        An order the broker refused a cancel of this pull's is named and not sent
-        again, since that repeat is #150's. `refused` asks that on the view the
-        order path reads under the lease, so a restart or a second instance that
-        read the journal earlier sends none either. A refusal of any other cancel,
-        such as one that kept a pair whole or one of an earlier pull, stops none
-        of this pull's. A cancel that never reached its entry, such as one whose
-        lease could not be taken, leaves the order as it was, so the next pass
-        sends it. It says whether any cancel was tried, and raises `core.Waiting`
-        on a held lease.
+        `refused` is the refusal rule the module docstring's step 3 states,
+        which the order path asks on the view it reads under the lease. A cancel
+        that never reached its entry, such as one whose lease could not be
+        taken, leaves the order as it was, so the next pass sends it. It says
+        whether any cancel was tried, and raises `core.Waiting` on a held lease.
         """
         tried = False
         for name, order in sorted(view.live.items()):
             if order.state not in _ACCEPTED or order.broker_order_id is None:
                 continue
             try:
-                outcome = path.cancel(name, cause, keep, SWITCH_STAGE, at, refused=refused)
+                outcome = path.cancel(
+                    name,
+                    cause_of(view),
+                    keep,
+                    SWITCH_STAGE,
+                    at,
+                    refused=refused,
+                    cause_of=cause_of,
+                )
             except LeaseHeld as held:
                 raise Waiting(
                     f"the kill switch's cancel of {name} waits on the account's lease: "
@@ -412,22 +435,6 @@ class KillSwitch:
                     f"{row.broker_order_id}, open, which the journal holds {held.state}, so the "
                     "platform does not cancel it"
                 )
-
-
-def _keeper(decision, key_of: Callable[[int], str]) -> Callable[[OrderLookup], BlobRef]:
-    """Store each lookup the pass makes afresh, at the first number `key_of` leaves free."""
-
-    def keep(found: OrderLookup) -> BlobRef:
-        try:
-            return decision.fresh(key_of, OrderLookup, found).ref
-        except CodecError:
-            # Its text quotes a field, and the field came from the broker.
-            raise Halt(
-                f"what the broker answered of {found.client_order_id} is no stored lookup, so it "
-                "is not stored and nothing settles the order"
-            ) from None
-
-    return keep
 
 
 def _of_pull(read: ReadEntry, part: str) -> bool:

@@ -740,7 +740,7 @@ A cancel the plan asks for takes the same shape, as the sequence diagram above s
 
 #### A cancel, once per leg
 
-`OrderPath.cancel` is the one path a cancel takes, as `OrderPath.send` is for a submit. It cancels an order the journal holds `Acknowledged` or `PartlyFilled`, by the broker's order id, and never sends a second cancel of one order. It goes through five steps.
+`OrderPath.cancel` is the one path a cancel takes, as `OrderPath.send` is for a submit. It cancels an order the journal holds `Acknowledged` or `PartlyFilled`, by the broker's order id, and never sends a second cancel of an order whose cancel is pending. A caller may also hand it a rule on refused cancels, which the kill switch's pass does, and an order whose refused cancel the rule rules out gets none, with nothing journaled. It goes through five steps, and the rule is asked on the journal read under the lease, after step 1.
 
 1. **Take the account's lease**, as a send does. A lease another handler holds halts naming the holder, and nothing is sent. A lease that is absent stores its halt, and the cancel goes on, as step 1 of the lease's steps above says. A takeover that fails while the lease is still this handler's pages and stops no cancel.
 2. **Journal the `cancel` entry.** It names the client order id, the broker's order id, the attempt and the entry that caused the cancel, which for a pair is the failing leg's newest entry. A store that does not take it sends nothing, and the leg stays `Acknowledged` or `PartlyFilled`, so the page carries the step for a person.
@@ -1276,7 +1276,7 @@ Monitoring's report says the switch is set.
 
 1. It reads the switch's blob, whose tag and stored time name the pull, since two pulls of the same bytes can share a tag, and an absent switch ends the pass with nothing journaled.
 2. It reads the broker's open orders, stores them under `execution/switch` of the decision the broker is built for, in a folder named for the pull, at the pass's own time, and journals a `read` naming them.
-3. It cancels each order the journal holds acknowledged or partly filled, whatever the read listed, so a failed or empty list leaves none uncancelled. An order whose cancel of this pull's the broker refused is named and never sent again, which the order path checks under the lease, so a restart or a second instance sends none either. A refusal of any other cancel stops none of the pull's own.
+3. It cancels each order the journal holds acknowledged or partly filled, whatever the read listed, so a failed or empty list leaves none uncancelled. The refusal rule of [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) decides which of those orders it sends no cancel: none whose cancel of this pull's the broker refused, checked under the lease, any whose cancel was refused while no read of the pull stands, and one cancel more, however many instances run, of an order refused before the pull's first read stood.
 4. It reads the broker again where it cancelled anything, and looks up each order left `CancelSent` that the read no longer lists.
 5. It journals a `switch_done` entry naming the pull and the read, where that read came whole and listed no open order and the journal holds no order that has not ended.
 
