@@ -35,9 +35,10 @@ pages with its reason, once per reason in a run and again after a decision
 succeeds as step 2's halts do, becomes its result and sends no ping, so the
 dead-man check pages too. A halt whose last success cannot be read pages once in
 a run. A store outage pages once in each `OUTAGE_PAGE_EVERY` window it halts a
-decision in, once for each process where the store will not take the claim, because
-the store's own outage alarm holds a repeat and the dead-man check waits out its
-grace. The ping goes before the loop stores the result.
+decision in, once for each process where the store will not take the claim and
+again after a push that got no answer, because the store's own outage alarm holds
+a repeat and the dead-man check waits out its grace. The ping goes before the loop
+stores the result.
 """
 
 from __future__ import annotations
