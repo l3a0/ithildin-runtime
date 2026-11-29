@@ -734,3 +734,18 @@ def test_a_lookup_the_broker_refuses_is_journaled_with_its_bytes_and_halts(monke
     assert made.rows()[-1]["body"]["raw"] is not None
     assert "is refused" in result.halt.reason and "contradicts" in result.halt.reason
     assert any("/execution/send/lookup-" in r.ref.key for r in made.view().reads.values())
+
+
+@pytest.mark.parametrize(
+    ("copy", "kind"),
+    [
+        (_copy(ORDER, state=S.EXPIRED), ExpiredEntry),
+        (_copy(ORDER, state=S.FILLED, filled=Decimal(3)), CancelAnswerEntry),
+        (_copy(ORDER, state=S.PENDING_CANCEL), CancelAnswerEntry),
+        (_copy(ORDER, state=S.CANCELLED, filled=Decimal(1)), CancelAnswerEntry),
+    ],
+    ids=["expired", "filled", "pending", "cancelled with other fills"],
+)
+def test_a_refused_lookup_whose_copy_is_not_working_is_judged_by_the_copy(copy, kind) -> None:
+    judged = cancel_entry(FIRST, ORDER, 9, _ack(R, copy), None, AT, lookup=True)
+    assert type(judged.record) is kind and judged.halt is None
