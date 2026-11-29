@@ -17,7 +17,8 @@ process. So each page here goes through three steps.
 2. **Push.** The alarm goes to the channel. A claim the store would not take,
    for any reason but an existing key, still pushes, and its page says another
    instance, or this one after a restart, may page it too and names the broker's
-   console. A push that went writes a `MONITORING` line naming the key.
+   console. That push, where the channel takes it, writes a `MONITORING` line
+   naming the key.
 3. **Record the push.** A sent record beside the claim says the push went. A
    push the channel refused leaves no sent record, and the page is owed. Every
    channel `Pages` takes has `push`, which posts whatever a cause's interval,

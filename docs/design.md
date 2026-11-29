@@ -2351,8 +2351,8 @@ not.
    answer still pushes, once for each process, so a restart of its unit can
    push again. The sent record that
    follows the push lets another instance push again for a claim whose writer died before
-   pushing, as [Monitoring tells the owner once](#rule-7-monitoring-tells-the-owner-once) says, so a cause can alarm twice
-   and never not at all. A missed deadline's alarm goes through
+   pushing, as [Monitoring tells the owner once](#rule-7-monitoring-tells-the-owner-once) says, so a cause can alarm more
+   than once and never not at all. A missed deadline's alarm goes through
    the same kind of file, named for the deadline and its decision.
 
 The price is twice the containers on slice 1's one VM and three times on
