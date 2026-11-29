@@ -291,8 +291,9 @@ class Pages:
             if prefix in self._unlisted:
                 # The start could not hold these, so this listing does what it would have.
                 self._unlisted.discard(prefix)
-                # The loop below drops each page this instance saw go.
-                self._owed |= _unsent(keys)
+                # A page this instance saw go is left out, so a read while the loop below
+                # reads the store does not see it owed.
+                self._owed |= _unsent(keys) - self._sent
             # A claim a person deleted, as the runbook says to do with one that cannot be
             # read, is owed no more, so the ping comes back without a restart.
             gone = held - keys
@@ -313,7 +314,8 @@ class Pages:
                 # One key the store will not give hides none of the claims after it. Its
                 # page may be another instance's that never went, so it is owed until read.
                 with self._lock:
-                    self._owed.add(key)
+                    if key not in self._sent:
+                        self._owed.add(key)
                 self._journal({"page": key, "claim": "not read", "error": type(error).__name__})
                 continue
             except CodecError:
@@ -326,7 +328,7 @@ class Pages:
                 reason=(
                     f"{record.reason}. Pushed again: {record.claimed_by} claimed this page at "
                     f"{record.claimed_at:%Y-%m-%dT%H:%M:%S}Z and recorded no push. A "
-                    "MONITORING line naming this page with a sent record not confirmed means "
+                    f"MONITORING line naming {key} with a sent record not confirmed means "
                     "the first push went"
                 ),
             )

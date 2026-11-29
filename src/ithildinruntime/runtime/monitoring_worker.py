@@ -62,6 +62,7 @@ class MonitoringWorker:
         remember: Callable[[datetime], None] = lambda at: None,
     ) -> None:
         instance = f"monitoring@{deployment}-{secrets.token_hex(4)}"
+        record = _guarded(record)
         self.pages = Pages(
             storage=storage,
             store=store,
@@ -122,3 +123,16 @@ class MonitoringWorker:
                 record=record,
             )
         }
+
+
+def _guarded(record: Callable[[str], None]) -> Callable[[str], None]:
+    """`record`, whose failure is swallowed, so a journal that cannot be written stops no
+    watch, sweep or decision. Pages, the watch and the stage all write through it."""
+
+    def line(text: str) -> None:
+        try:
+            record(text)
+        except Exception:
+            pass
+
+    return line

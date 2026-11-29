@@ -373,8 +373,9 @@ def test_a_refused_push_is_owed_withholds_the_ping_and_is_pushed_again(world: Wo
     world.timer.move(CLAIM_LIMIT.total_seconds())
     ((key, paged),) = world.pages.resend(prefix)
     assert paged is Paged.SENT and world.pages.owed == ()
-    assert "and recorded no push. A MONITORING line naming this page" in (
-        world.channel.alarms[0].reason
+    assert world.channel.alarms[0].reason.endswith(
+        f"and recorded no push. A MONITORING line naming {key} with a sent record not "
+        "confirmed means the first push went"
     )
     assert world.store.get(key.replace("claim.json", "sent.json"))
     world.decide(SECOND)
@@ -656,6 +657,62 @@ def test_a_journal_that_cannot_be_written_undoes_no_page_that_went(world: World)
     page = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
     assert pages.page(HALT_STORED("a halt"), page) is Paged.SENT
     assert pages.owed == ()
+
+
+def test_a_read_during_the_sweep_after_an_unlisted_start_sees_no_sent_page_owed(
+    world: World,
+) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    unlisted_start(world, prefix)
+    world.channel.refuse = False
+    claim = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return claim(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    sent = page_claim_key(DEPLOYMENT, RUN, "watch-silent-x")
+    assert world.pages.page(HALT_STORED("another"), sent) is Paged.SENT
+    world.storage.claim = claim  # type: ignore[method-assign]
+    seen: list[tuple[str, ...]] = []
+    get = world.store.get
+
+    def reading(key: str) -> bytes:
+        seen.append(world.pages.owed_with_unlisted[0])
+        return get(key)
+
+    world.store.get = reading  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    world.store.get = get  # type: ignore[method-assign]
+    assert seen and all(sent not in owed for owed in seen)
+
+
+def test_a_failed_read_of_a_page_this_instance_just_sent_holds_it_owed_no_more(
+    world: World,
+) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.channel.refuse = True
+    world.pages_of("monitoring@dead").page(HALT_STORED("a halt"), claim)
+    world.channel.refuse = False
+    get = world.store.get
+
+    def pushed_then_refused(key: str) -> bytes:
+        if key == claim:
+            # This instance's own push of the page lands while the sweep reads it.
+            world.pages._push(HALT_STORED("a halt"), claim)
+            raise StoreUnavailable(key, "no answer")
+        return get(key)
+
+    world.store.get = pushed_then_refused  # type: ignore[method-assign]
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    world.pages.resend(prefix)
+    world.store.get = get  # type: ignore[method-assign]
+    assert world.pages.owed == ()
 
 
 def test_a_claim_left_unsent_by_a_dead_instance_is_pushed_again(world: World) -> None:
@@ -1556,6 +1613,42 @@ def test_monitorings_worker_holds_an_unsent_claim_owed_as_it_starts(world: World
     other = page_claim_key(DEPLOYMENT, RUN, "watch-silent-x")
     assert made.pages.page(HALT_STORED("another"), other) is Paged.SENT
     assert '"sent_record": "not confirmed"' in world.lines[-1]
+
+
+def test_monitorings_worker_hands_out_a_journal_whose_failure_stops_nothing(
+    world: World,
+) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.core import Mode
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    def broken(line: str) -> None:
+        raise BrokenPipeError("stderr")
+
+    plan = SimpleNamespace(
+        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+    )
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,  # type: ignore[arg-type]
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=broken,
+    )
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable("runs/", "no answer")
+
+    world.store.list = refused  # type: ignore[method-assign]
+    # The sweep's error is journaled, and a journal that cannot take it stops no tick.
+    assert made.watch is not None
+    made.watch.tick()
 
 
 def test_a_new_refusal_clears_an_earlier_faults_reason(world: World) -> None:
