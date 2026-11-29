@@ -299,8 +299,8 @@ class Pages:
                 # reads the store does not see it owed.
                 self._owed |= _unsent(keys) - self._sent
             # A claim gone from the listing, however it went, is owed no more, so the ping comes
-            # back without a restart. No role deletes a claim, so to free one the owner writes a
-            # sent record beside it, which the loop below reads the same way.
+            # back without a restart. No grant lets a role delete a claim, so to free one the owner
+            # writes a sent record beside it, which the loop below reads the same way.
             gone = held - keys
             self._owed -= gone
             self._unreadable -= gone

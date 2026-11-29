@@ -1265,7 +1265,9 @@ def test_a_heartbeat_dated_exactly_at_the_allowance_still_counts(world: World) -
     assert made.tick() == []
 
 
-def test_a_deleted_claim_is_owed_no_more_and_the_ping_comes_back(world: World) -> None:
+def test_a_claim_gone_from_the_listing_is_owed_no_more_and_the_ping_comes_back(
+    world: World,
+) -> None:
     key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
     world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
     prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
