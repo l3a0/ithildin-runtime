@@ -414,11 +414,13 @@ def test_a_cancel_not_settled_halts_the_next_plan_naming_the_brokers_id() -> Non
 
 
 def test_the_page_keeps_each_leg_and_the_step_whatever_the_rest_says() -> None:
-    legs = (
-        f"The plan's orders stand so: {FIRST} to buy 3 GLD is CancelSent, the broker's sim-o-1; "
-        f"{SECOND} to sell 5 USO is Rejected. If the broker's site shows sim-o-1 working, cancel "
-        "it there before 20:50 UTC; the platform does not resend"
-    )
+    made = stranded(CancelFault.LOSE_REQUEST)
+    made.send_attempt()
+    # The legs and the step the code itself wrote, then more words than a page can hold.
+    page = made.alarms.sent[-1].removeprefix(f"account {ACCOUNT}: ")
+    cutoff = "The platform's cancel cutoff is 2026-11-03 20:50 UTC"
+    legs = page[: page.index(cutoff) + len(cutoff)]
+    assert legs.startswith("The plan's orders stand so:") and "cancel it there at once" in legs
     alarm = LEGS_STAND(f"{legs}. {'x' * PAGE_BYTES}", scope=FIRST)
     page = page_of("paper", "execution", alarm)
     assert len(page.body.encode()) <= PAGE_BYTES
@@ -479,6 +481,9 @@ def test_the_pair_cancel_touches_only_the_failing_strategys_legs(monkeypatch) ->
         rejected: "Rejected",
     }
     assert len(calls) == 1
+    # The other strategy's pair is whole and the failing one's leg is cancelled, so no step names
+    # a leg to cancel by hand.
+    assert "cancel it there at once" not in made.alarms.sent[-1]
 
 
 def test_a_cancel_left_unsettled_halts_the_next_plan_before_any_order(monkeypatch) -> None:
@@ -737,6 +742,8 @@ def test_a_lookup_the_broker_refuses_is_journaled_with_its_bytes_and_halts(monke
     assert made.rows()[-1]["body"]["raw"] is not None
     assert "is refused" in result.halt.reason
     assert "whether the cancel landed is unknown" in result.halt.reason
+    (stored,) = [r.ref.key for r in made.view().reads.values() if "/send/lookup-" in r.ref.key]
+    assert f"The broker's answer is stored at {stored}" in result.halt.reason
     assert any("/execution/send/lookup-" in r.ref.key for r in made.view().reads.values())
 
 
@@ -770,3 +777,20 @@ def test_an_outage_at_a_cancels_own_write_pages_each_leg_as_last_read(monkeypatc
     assert len(calls) == 1
     assert "as the journal last read them, before a later read or write failed" in page
     assert "If the broker's site shows sim-o-1 working, cancel it there at once" in page
+
+
+def test_a_one_order_plan_in_doubt_gets_no_step_at_the_broker() -> None:
+    made = SendWorld(CLOSES, faults=Faults(orders={FIRST: OrderFault.LOSE_ANSWER}))
+    made.ready(close_of(FULL), {CHAN: {GLD: 3}})
+    made.send_attempt()
+    # Nothing is left alone, and the order's own deadline settles it.
+    assert "cancel it there at once" not in made.alarms.sent[-1]
+
+
+def test_a_pair_that_settles_whole_gets_no_step_at_the_broker(monkeypatch) -> None:
+    made = SendWorld(CLOSES, faults=Faults(orders={SECOND: OrderFault.LOSE_ANSWER}))
+    made.ready(close_of(FULL), PAIR)
+    calls = watch_cancels(monkeypatch)
+    made.send_attempt()
+    assert calls == [] and made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
+    assert "cancel it there at once" not in made.alarms.sent[-1]

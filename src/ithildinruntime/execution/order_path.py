@@ -2503,7 +2503,8 @@ def cancel_entry(
        and the order is looked up.
     6. No such order, a refusal with no copy, a copy of another order, and a
        copy that says `rejected` or `unknown` write a `cancel_answer` with the
-       bytes, and halt, since each contradicts the journal.
+       bytes, and halt, since each contradicts the journal. A lookup refused with
+       no copy halts the same way, saying whether the cancel landed is unknown.
     """
     broker = order.broker_order_id
     what = f"the lookup of {name}" if lookup else f"the cancel of {name}"
@@ -2547,7 +2548,9 @@ def cancel_entry(
     if copy is None:
         if outcome is Outcome.ACCEPTED:
             return answer("was taken with no copy of the order, so it is pending", raw, False, came)
-        return answer("was refused with no copy of the order", raw, False, came, halts=True)
+        return answer(
+            "was refused with no copy of the order", raw, False, came, halts=True, unknown=lookup
+        )
     if ack.broker_order_id not in (None, broker) or copy_differs(order.intent, copy, broker):
         return answer("is answered with a copy of another order", raw, False, came, halts=True)
     state, filled = copy.state, copy.filled

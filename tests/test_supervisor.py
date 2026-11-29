@@ -620,6 +620,7 @@ def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
     cutoff = SESSIONS.session(YESTERDAY).close - timedelta(minutes=10)
     # Dated, so a cutoff already past reads as past.
     assert f"The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC" in outcome.line
+    assert "cancel it there at once" in outcome.line
 
 
 def test_a_cancel_sent_and_not_settled_is_named_apart_from_the_working_orders(

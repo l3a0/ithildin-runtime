@@ -695,6 +695,18 @@ class SendStage:
 
             named = ", ".join(stands(order.client_order_id) for order in orders)
             legs = f"{named}, since {why}"
+            # No read gave a broker's id, so the failing strategy's legs that went are named by
+            # their client order id, since each may be at the broker alone.
+            alone = [
+                o.client_order_id
+                for o in orders
+                if o.strategy == orders[place].strategy and o.client_order_id in sent
+            ]
+            if alone:
+                legs = (
+                    f"{legs}. If the broker's site shows an order for {', '.join(alone)} working, "
+                    "cancel it there at once, since the platform does not resend"
+                )
         else:
             legs = "; ".join(
                 _paged(
@@ -705,7 +717,7 @@ class SendStage:
             if not fresh:
                 # A cancel may have gone out after this read, so the page says the states are old.
                 legs = f"{legs}, as the journal last read them, before a later read or write failed"
-            legs = f"{legs}{_step(orders, shown, pair.at)}"
+            legs = f"{legs}{_step(orders, shown, pair.at, orders[place].strategy)}"
         # The legs come first, since a page keeps the end of its reason only as far as it fits.
         what = f"The plan's orders stand so: {legs}. {'. '.join(said)}"
         # The one alarm that names every leg, beside the outage's own where there was one.
@@ -873,15 +885,21 @@ def _paged(order: OrderIntent, found: object, unsent: bool = False) -> str:
     return f"{what} is {said}" + ("" if broker is None else f", the broker's {broker}")
 
 
-def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime) -> str:
+def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: str) -> str:
     """The person's step for each leg the broker may still fill alone, with the cancel cutoff.
 
-    A leg in doubt is named by its client order id, since the journal holds no
-    broker's id for it, and the stage's own cancel may have left it alone. The
-    step reads true at any time: the cutoff is the platform's own, set early, and
-    a broker may still take a cancel after it.
+    Only the failing strategy's legs are named, and only where its pair is not
+    whole, since cancelling one leg of a whole pair by hand leaves the other
+    alone. A one-order plan has no pair, and its order in doubt is left to its
+    own deadline. A leg in doubt is named by its client order id, since the
+    journal holds no broker's id for it. The step reads true at any time: the
+    cutoff is the platform's own, set early, and a broker may still take a cancel
+    after it.
     """
-    found = [view.orders.get(order.client_order_id) for order in orders]
+    legs = [order for order in orders if order.strategy == strategy]
+    found = [view.orders.get(order.client_order_id) for order in legs]
+    if len(legs) < 2 or all(one is not None and one.state in _WHOLE for one in found):
+        return ""
     working = [
         one.broker_order_id
         for one in found
