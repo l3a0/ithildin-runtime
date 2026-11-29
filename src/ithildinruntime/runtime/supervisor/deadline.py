@@ -122,8 +122,9 @@ def past_deadline(
                 # cutoff is the platform's own, set early, so the step reads true at any time.
                 step = (
                     f"If the broker's site shows {order.broker_order_id} working, cancel it there "
-                    "at once, since the platform does not resend, and if it shows it cancelled or "
-                    "filled, nothing more is needed there. The platform's cancel cutoff is "
+                    "at once, since the platform does not resend. Shown any other way, this order "
+                    "needs nothing more there, and the send stage's page of its pair gives the "
+                    "step for the pair's other legs. The platform's cancel cutoff is "
                     f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this "
                     "halt while the cancel stays unsettled"
                 )

@@ -69,7 +69,7 @@ PAIR = {CHAN: {GLD: 3, USO: -5}}
 TWO = "two"
 FIRST, SECOND = order_id(CHAN, close_of(FULL), 1), order_id(CHAN, close_of(FULL), 2)
 CUTOFF = "The platform's cancel cutoff is 2026-11-03 20:50 UTC"
-CANCEL = "cancel each one still working at once"
+CANCEL = "cancel each one still open at once"
 
 
 def step_of(*names: str) -> str:
@@ -79,9 +79,10 @@ def step_of(*names: str) -> str:
     wrong rule. The rule is argued in `_by_hand`'s docstring.
     """
     return (
-        f"On the broker's site, unless every one of {' and '.join(names)} is working or filled "
-        "with no cancel pending, cancel each one still working at once, since the platform does "
-        f"not resend. Where every one is, the pair is whole and needs no step there. {CUTOFF}"
+        f"On the broker's site, {' and '.join(names)} each count as open unless shown filled, "
+        "cancelled, rejected or expired. Where every one is open or filled and none has a "
+        "cancel pending, the pair is whole and needs no step there. Otherwise cancel each one "
+        f"still open at once, since the platform does not resend. {CUTOFF}"
     )
 
 

@@ -482,6 +482,9 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     (alarm,) = world.alarms()
     assert alarm.index("If the broker's site shows b1 working") < alarm.index("the supervisor")
     assert "clearing the hold alone does not end this halt" in alarm
+    # A cancel the broker's site shows settled needs nothing more, and its partner's step is
+    # on the send stage's page.
+    assert "Shown any other way, this order needs nothing more there, and the send stage's" in alarm
     # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
     assert "Clearing this alarm settles nothing" in alarm
     assert alarm.endswith("so the owner rules on the account until then")

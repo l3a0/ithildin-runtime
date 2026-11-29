@@ -914,7 +914,10 @@ def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: s
     own deadline, nor where the journal holds the pair whole, nor where no leg
     is working or in doubt. Otherwise each leg is named by its broker's id, or
     by its client order id where the journal holds none, and `_by_hand` says
-    what to do.
+    what to do. The journal's test, `_WHOLE`, counts a leg with the platform's
+    own cancel pending as whole, though the person's rule does not. They differ
+    on no pair this stage leaves, because `_kept_whole` cancels a leg only where
+    its partner was not accepted.
     """
     legs = [order for order in orders if order.strategy == strategy]
     found = [view.orders.get(order.client_order_id) for order in legs]
@@ -940,18 +943,19 @@ def _by_hand(names: list[str], at: datetime) -> str:
 
     The step states the rule rather than what the platform last read, since the
     broker's site is what a person checks and the journal may not know a leg's
-    fate. Every leg working or filled with no cancel pending means the pair is
-    whole, the test `_WHOLE` puts, and cancelling one leg of it by hand would
-    leave the other alone. Any other mix means the pair is broken, so each leg
-    still working is cancelled. A leg pending cancel is about to leave the pair,
-    and so is a leg in any status the rule does not name, so neither counts as
-    whole.
+    fate. It names only the final statuses, filled, cancelled, rejected and
+    expired, since every broker uses them while its live ones, such as working,
+    accepted or queued, differ. Every other status reads as open. Every leg open
+    or filled with no cancel pending means the pair is whole, and cancelling one
+    leg of it by hand would leave the other alone. Any other mix means the pair
+    is broken, so each leg still open is cancelled. A leg pending cancel is about
+    to leave the pair, so it does not count toward a whole one.
     """
     return (
-        f"On the broker's site, unless every one of {' and '.join(names)} is working or filled "
-        "with no cancel pending, cancel each one still working at once, since the platform does "
-        "not resend. Where every one is, the pair is whole and needs no step there"
-        f"{_cutoff(at)}"
+        f"On the broker's site, {' and '.join(names)} each count as open unless shown filled, "
+        "cancelled, rejected or expired. Where every one is open or filled and none has a "
+        "cancel pending, the pair is whole and needs no step there. Otherwise cancel each one "
+        f"still open at once, since the platform does not resend{_cutoff(at)}"
     )
 
 
