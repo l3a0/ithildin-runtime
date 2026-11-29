@@ -534,6 +534,11 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             _cancelled(step, record)
         case CancelRefusedEntry():
             order = _answered(step, record.client_order_id, record.answers)
+            if order.state in (OrderState.FILLED, OrderState.EXPIRED):
+                # The broker refused the cancel with the order still working, and the order filled
+                # or expired before the refusal reached the journal, so it moves nothing. Any
+                # other mismatch still halts.
+                return step
             move = Move.CANCEL_REFUSED if order.filled == 0 else Move.CANCEL_REFUSED_AFTER_FILL
             step.order(kind, order, moved(seq, record.client_order_id, move, order.state))
         case CancelAnswerEntry():

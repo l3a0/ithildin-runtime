@@ -37,8 +37,8 @@ who takes over a lease` give the rules. In short:
    raises one account halt and pages. The journal is read before the lease, since
    the other order halts a healthy account in 20 of 252 interleavings. A cancel
    still goes out: its take stores that halt first, then creates the lease with
-   its takeover owed, so the cancel journals a takeover before it acts and the
-   next send meets the stored halt.
+   its takeover owed, so the cancel tries to journal a takeover before it acts,
+   one that fails stays owed and pages, and the next send meets the stored halt.
 """
 
 from __future__ import annotations
@@ -263,8 +263,8 @@ class AccountLease:
         or a `cancel` entry, and `absent` gives the absent lease's halt where it
         does, which is raised. Under `create_owed`, which a cancel takes, the halt
         is stored and not raised, unless it is an `Outage`, and the lease is
-        created with its takeover owed, so the cancel journals a takeover before
-        it acts. A lease another handler holds raises `LeaseHeld`. A store that
+        created with its takeover owed, so the cancel tries to journal a takeover
+        before it acts. A lease another handler holds raises `LeaseHeld`. A store that
         never answers raises its last refusal, for the caller to halt on.
 
         A lease at exactly the tag this process kept, as `release` says, is

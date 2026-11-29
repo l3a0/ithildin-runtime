@@ -1449,12 +1449,12 @@ class OrderPath:
         if taken.took is not None:
             try:
                 self._takeover(name, taken)
-            except Outage:
-                raise
             except Halt as halt:
                 # A cancel goes on under a takeover that failed while the lease is still this
-                # handler's, which the takeover's own page names. One whose rewrite found another
-                # handler's dropped the lease, and halts.
+                # handler's, its stored list's outage included, which the takeover's own page
+                # names, and the takeover stays owed. One whose rewrite found another handler's
+                # dropped the lease, and halts. The renewal before the broker's call still stops
+                # a cancel whose lease is gone.
                 if not cancel or self._lease is None:
                     raise
                 said.append(halt.reason)
@@ -2532,6 +2532,10 @@ def cancel_entry(
     copy, outcome = ack.order, ack.outcome
     if outcome is Outcome.NOT_FOUND:
         return answer("is answered with no such order", raw, False, came, halts=True)
+    if lookup and outcome is Outcome.REJECTED:
+        # A lookup that is refused says nothing of whether the cancel was, so it never returns
+        # the order from `CancelSent`.
+        return answer("is refused", raw, False, came, halts=True)
     if outcome not in (Outcome.ACCEPTED, Outcome.REJECTED):
         return answer(f"is answered {_outcome(outcome)}", raw, False, came, lost=True)
     if copy is None:

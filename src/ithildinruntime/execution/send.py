@@ -719,7 +719,10 @@ class SendStage:
         accepted, and the in-doubt one is left to its own deadline. A leg that
         filled has nothing to cancel. Each cancel is journaled first, its cause
         the failing leg's newest entry, and no clock or cutoff reading stops it.
-        What each says joins `said`, and the view after them is returned.
+        What each says joins `said`, and the view after them is returned. A store
+        that stops answering ends the cancels, and the view read before it is
+        returned, so the page still names each leg's broker id and the step at the
+        broker, since a leg whose cancel was never sent is the one nothing watches.
         """
         strategy = orders[place].strategy
         legs = [order.client_order_id for order in orders if order.strategy == strategy]
@@ -736,12 +739,12 @@ class SendStage:
                     path.settle(name, pair.keep, pair.stage, pair.at)
                 except Outage as outage:
                     said.append(outage.reason)
-                    return None
+                    return view
                 except Halt as halt:
                     said.append(halt.reason)
             read = self._read(said, report)
             if read is None:
-                return None
+                return view
             view = read
         if all(state(name) in _WHOLE for name in legs):
             return view
@@ -754,12 +757,16 @@ class SendStage:
                 outcome = path.cancel(name, cause, pair.keep, pair.stage, pair.at)
             except Outage as outage:
                 said.append(outage.reason)
-                return None
+                return view
             except Halt as halt:
                 said.append(halt.reason)
                 continue
+            except Exception as error:
+                # It joins the stage's halt rather than replacing it, as a send's error does.
+                said.append(f"the cancel of {name} raised {error_name(error)}")
+                continue
             said.append(outcome.said)
-        return self._read(said, report)
+        return self._read(said, report) or view
 
     def _read(self, said: list[str], report: Callable[[], None]) -> View | None:
         """A view of the journal, or `None` with the reason it could not be read added to `said`."""
@@ -862,7 +869,7 @@ def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime) -> str:
     ids = ", ".join(f"{found.broker_order_id}" for found in working)
     return (
         f". If the broker's site shows {ids} working, cancel it there before "
-        f"{cutoff:%H:%M} UTC; the platform does not resend"
+        f"{cutoff:%Y-%m-%d %H:%M} UTC; the platform does not resend"
     )
 
 

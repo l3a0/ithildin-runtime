@@ -604,6 +604,22 @@ def test_a_working_adding_order_is_named_and_nothing_new_is_sent(world: World) -
     assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
 
 
+def test_a_cancel_sent_and_not_settled_is_named_apart_from_the_working_orders(
+    world: World,
+) -> None:
+    order = planned(1, 6, at=AT)
+    world.opened(order)
+    for record in route("CancelSent", order, broker="bk-7"):
+        add(world.journal, record)
+    world.ran(stopped=False)
+    world.results()
+    world.supervisor().run(TODAY)
+    (held,) = [alarm for alarm in world.alarms() if "stays held" in alarm]
+    said = f"Orders with a cancel sent and not settled: {order.client_order_id} (the broker's bk-7)"
+    assert said in held
+    assert "Working orders: none" in held
+
+
 def test_an_order_in_doubt_at_the_stop_is_named_by_its_client_order_id(world: World) -> None:
     order = planned(1, 1, at=AT)
     world.opened(order)

@@ -7,6 +7,7 @@ the stage cancels it. The rest read one rule at a time.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import timedelta
 from decimal import Decimal
@@ -18,6 +19,7 @@ from ithildinruntime.core import (
     Ack,
     BrokerOrder,
     BrokerState,
+    BrokerUnavailable,
     Halt,
     OrderIntent,
     OrderRecord,
@@ -35,6 +37,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.alarms import LEGS_STAND
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault
+from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import _doubted, _Kept, cancel_entry
 from ithildinruntime.execution.send import _no_cancel_pending
 from ithildinruntime.journal import (
@@ -45,6 +48,7 @@ from ithildinruntime.journal import (
     ExpiredEntry,
     Journal,
 )
+from tests.support import gates
 from tests.support.fake_broker import FakeBroker, Refused
 from tests.support.journals import ACCOUNT as PAPER
 from tests.support.journals import (
@@ -55,13 +59,14 @@ from tests.support.journals import (
     route,
     started,
 )
-from tests.support.send_world import CHAN, SendWorld
+from tests.support.send_world import CHAN, SendWorld, strategy
 from tests.support.sim_world import ACCOUNT, FULL, GLD, USO, after, close_of
 from tests.support.watched_broker import watch_cancels
 
 DAYS = [FULL, after(FULL), after(FULL, 2)]
 CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: {day: 20 for day in DAYS}}
 PAIR = {CHAN: {GLD: 3, USO: -5}}
+TWO = "two"
 FIRST, SECOND = order_id(CHAN, close_of(FULL), 1), order_id(CHAN, close_of(FULL), 2)
 
 
@@ -170,6 +175,11 @@ def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> No
     assert result.halt is not None and "the cancel of" in result.halt.reason
     assert "so it is not sent" in result.halt.reason
     assert made.states()[FIRST] == "Acknowledged"
+    # The leg nothing watches gets the step that removes it, and the page names what stands.
+    page = made.alarms.sent[-1]
+    assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
+    assert "If the broker's site shows sim-o-1 working, cancel it there before" in page
+    assert "the journal could not be read" not in page
 
 
 @pytest.mark.parametrize("control", ["kill switch", "off switch", "account halt"])
@@ -328,6 +338,18 @@ CASES = {
         0,
     ),
     "a cut answer": (_ack(A, _copy(ORDER, state=S.CANCELLED), CUT), CancelAnswerEntry, NO, 1),
+    "an answer of exactly the limit": (
+        _ack(A, _copy(ORDER, state=S.CANCELLED), b"x" * RAW_LIMIT),
+        CancelledEntry,
+        NO,
+        0,
+    ),
+    "an answer under another broker's id": (
+        Ack(A, "b-2", _copy(ORDER, state=S.CANCELLED), b"{}", AT),
+        CancelAnswerEntry,
+        "contradicts",
+        0,
+    ),
 }
 
 
@@ -408,3 +430,206 @@ def test_a_fake_broker_refuses_a_cancel_with_no_cancel_entry_stored() -> None:
         broker.cancel("b1")
     broker.take_refusals()
     assert journal.view().through.seq == 0
+
+
+# What a mutant of round 1 of the review left standing
+
+
+def test_a_cancel_whose_lease_is_lost_before_the_brokers_call_is_never_sent(monkeypatch) -> None:
+    made = stranded()
+    calls = watch_cancels(monkeypatch)
+    lease = account_lease_key(ACCOUNT)
+    taken = []
+
+    def after(number: int, op: str, key: str) -> None:
+        # Another handler rewrites the lease once the cancel's entry is stored.
+        if not taken and op == "create" and made.kinds()[-1:] == ["cancel"]:
+            taken.append(key)
+            held = json.loads(made.store.blobs[lease])
+            made.store.put(lease, json.dumps({**held, "handler": "another-handler"}).encode())
+
+    made.store.after = after
+    result = made.send_attempt()
+    assert taken and calls == []
+    assert made.states()[FIRST] == "CancelSent"
+    assert kinds(made)[-2:] == ["cancel", "cancel_answer"]
+    assert "was not sent" in made.rows()[-1]["body"]["reason"]
+    assert f"the cancel of {FIRST} was not sent" in result.halt.reason
+
+
+def test_the_pair_cancel_touches_only_the_failing_strategys_legs(monkeypatch) -> None:
+    at = close_of(FULL)
+    rejected = order_id(TWO, at, 4)
+    made = SendWorld(
+        CLOSES,
+        strategies=(strategy(), strategy(TWO)),
+        others=(gates.constraints(strategy=TWO),),
+        faults=Faults(orders={rejected: OrderFault.REJECT}),
+    )
+    made.ready(at, {**PAIR, TWO: {GLD: 2, USO: -1}})
+    calls = watch_cancels(monkeypatch)
+    made.send_attempt()
+    assert made.states() == {
+        order_id(CHAN, at, 1): "Acknowledged",
+        order_id(CHAN, at, 2): "Acknowledged",
+        order_id(TWO, at, 3): "Cancelled",
+        rejected: "Rejected",
+    }
+    assert len(calls) == 1
+
+
+def test_a_cancel_left_unsettled_halts_the_next_plan_before_any_order(monkeypatch) -> None:
+    faults = Faults(
+        orders={SECOND: OrderFault.REJECT, FIRST: OrderFault.FILL_NONE},
+        cancels={FIRST: CancelFault.LOSE_REQUEST},
+    )
+    made = SendWorld(CLOSES, faults=faults)
+    made.ready(close_of(FULL), PAIR)
+    made.send_attempt()
+    # The broker still lists the order working the next day, so nothing settles the cancel.
+    (listed,) = [o for o in made.broker().open_orders().orders if o.client_order_id == FIRST]
+    real = SimulatedBroker.open_orders
+
+    def open_orders(self):
+        read = real(self)
+        return replace(read, orders=(*read.orders, listed))
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", open_orders)
+    made.ready(close_of(DAYS[1]), PAIR)
+    before = len(made.kinds())
+    result = made.send_attempt()
+    assert f"the cancel of {FIRST}, the broker's sim-o-1, is not settled" in result.halt.reason
+    assert "decision" not in made.kinds()[before:]
+    assert made.submits() == [FIRST]
+
+
+def test_the_next_sync_settles_a_cancel_whose_answer_and_lookup_were_both_lost(
+    monkeypatch,
+) -> None:
+    made = stranded(CancelFault.LOSE_ANSWER)
+    calls = watch_cancels(monkeypatch)
+    real = SimulatedBroker.lookup
+
+    def lookup(self, broker_order_id):
+        raise BrokerUnavailable("lookup", TimeoutError)
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    made.send_attempt()
+    assert made.states()[FIRST] == "CancelSent"
+    monkeypatch.setattr(SimulatedBroker, "lookup", real)
+    # The next decision's recover finds the order gone from the broker's list and looks it up,
+    # storing the answer before it is judged.
+    made.ready(close_of(DAYS[1]), PAIR)
+    assert made.states()[FIRST] == "Cancelled"
+    assert kinds(made)[-2:] == ["cancel_answer", "cancelled"]
+    lookups = [r.ref.key for r in made.view().reads.values() if "lookup-" in r.ref.key]
+    assert any("/execution/recover/lookup-" in key for key in lookups), lookups
+    assert len(calls) == 1
+
+
+def test_the_page_names_a_sell_leg_by_its_side_and_size(monkeypatch) -> None:
+    made = stranded()
+    made.send_attempt()
+    assert f"{SECOND} to sell 5 USO is Rejected" in made.alarms.sent[-1]
+
+
+def test_a_cancel_that_raises_joins_the_stages_halt_and_the_page_still_goes(monkeypatch) -> None:
+    from ithildinruntime.execution.order_path import OrderPath
+
+    made = stranded()
+
+    def cancel(self, *args, **kwargs):
+        raise RuntimeError("the vendor's own words")
+
+    monkeypatch.setattr(OrderPath, "cancel", cancel)
+    result = made.send_attempt()
+    assert f"the cancel of {FIRST} raised RuntimeError" in result.halt.reason
+    assert "the vendor's own words" not in result.halt.reason
+    assert "If the broker's site shows sim-o-1 working" in made.alarms.sent[-1]
+
+
+@pytest.mark.parametrize("end", ["Filled", "Expired"])
+def test_a_refusal_that_reaches_the_journal_after_the_order_ended_moves_nothing(end: str) -> None:
+    from tests.support.journals import cancel_refused, expired, fill, filled
+
+    order = planned(1, 4)
+    journal = started(order)
+    for record in route("CancelSent", order):
+        add(journal, record)
+    asked = journal.view().orders[order.client_order_id].entries[-1].seq
+    if end == "Filled":
+        add(journal, filled(fill("b1-f1", "b1", 4)))
+    else:
+        add(journal, expired(order.client_order_id, 0))
+    add(journal, cancel_refused(order.client_order_id, asked))
+    assert journal.view().orders[order.client_order_id].state.value == end
+
+
+@pytest.mark.parametrize("fails", ["the list's read", "the list's store"])
+def test_a_takeover_that_fails_stops_no_cancel_and_stays_owed(fails: str, monkeypatch) -> None:
+    made = stranded()
+    calls = watch_cancels(monkeypatch)
+    lease = account_lease_key(ACCOUNT)
+    dropped = []
+
+    def before(number: int, op: str, key: str) -> None:
+        if not dropped and made.kinds()[-1:] == ["rejected"] and lease in made.store.blobs:
+            if key != lease:
+                dropped.append(key)
+                made.store.drop(lease)
+        if fails == "the list's store" and op == "create" and "/execution/takeovers/" in key:
+            raise StoreUnavailable(key, "the store's own text")
+
+    if fails == "the list's read":
+
+        def orders(self, since):
+            raise BrokerUnavailable("orders", TimeoutError)
+
+        monkeypatch.setattr(SimulatedBroker, "orders", orders)
+    made.store.before = before
+    result = made.send_attempt()
+    assert dropped and len(calls) == 1
+    assert made.states()[FIRST] == "Cancelled"
+    assert "takeover" not in made.kinds()
+    # The takeover stays owed, so the next take journals it.
+    assert json.loads(made.store.blobs[lease])["owed"] is True
+    assert "the takeover of the account's lease failed" in result.halt.reason
+
+
+def test_a_lookup_that_is_refused_halts_and_keeps_the_order_cancel_sent() -> None:
+    judged = cancel_entry(FIRST, ORDER, 9, _ack(R, _copy(ORDER)), None, AT, lookup=True)
+    assert type(judged.record) is CancelAnswerEntry
+    assert judged.halt is not None and "contradicts" in judged.halt
+
+
+@pytest.mark.parametrize(
+    ("entry", "refused"),
+    [
+        (lambda name, at: cancel(name, "b1", 2, 3), "is attempt 2 to cancel"),
+        (lambda name, at: cancel(name, "b1", 1, at), "as its cause, no entry before it"),
+        (lambda name, at: cancel(name, "b2", 1, 3), "not the one the journal acknowledged"),
+    ],
+    ids=["a second first attempt", "itself as its cause", "another broker's id"],
+)
+def test_the_fold_refuses_a_cancel_that_does_not_fit_its_order(entry, refused: str) -> None:
+    order = planned(1, 4)
+    journal = started(order)
+    for record in route("Acknowledged", order):
+        add(journal, record)
+    nxt = journal.view().through.seq + 1
+    with pytest.raises(Halt, match=refused):
+        journal.record(journal.view(), entry(order.client_order_id, nxt), close_of(FULL))
+    # One below its own number is a cause the journal holds.
+    journal.record(journal.view(), cancel(order.client_order_id, "b1", 1, nxt - 1), close_of(FULL))
+
+
+def test_the_fold_refuses_a_confirmation_whose_fills_are_not_the_journals() -> None:
+    from tests.support.journals import cancelled
+
+    order = planned(1, 4)
+    journal = started(order)
+    for record in route("CancelSent", order):
+        add(journal, record)
+    asked = journal.view().orders[order.client_order_id].entries[-1].seq
+    with pytest.raises(Halt, match="was cancelled with 1 filled, and its fills come to 0"):
+        journal.record(journal.view(), cancelled(order.client_order_id, asked, 1), close_of(FULL))
