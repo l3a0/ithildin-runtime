@@ -343,7 +343,11 @@ class MonitoringStage:
         if self._dead_man is not None:
             # A push refused with no claim behind it counts as a refusal the forwarder marked,
             # so it holds the ping back for the same hour.
-            pinged = self._dead_man.finish(self._pages.owed, self._pages.refused_unclaimed)
+            pinged = self._dead_man.finish(
+                self._pages.owed,
+                self._pages.refused_unclaimed,
+                self._pages.refused_unclaimed_why,
+            )
             if not pinged.sent:
                 said = {"decision": at.isoformat(), "ping": "withheld", "why": pinged.why}
                 self._record("MONITORING " + json.dumps(said, sort_keys=True))

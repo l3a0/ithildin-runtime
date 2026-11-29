@@ -633,6 +633,9 @@ def test_each_command_hands_its_core_the_parts_it_built(
     elif component == "monitoring":
         assert handed["servers"] is not None and handed["clock"]._servers is handed["servers"]
         assert handed["refused_at"]() is None
+        assert handed["own"] is None
+        entry.serve(settings, component, threading.Event(), StandInClients(), timer, own=tmp_path)
+        assert handed["own"] == tmp_path
     else:
         assert set(handed) == {"worker"}
 
@@ -983,3 +986,55 @@ def test_a_forwarder_state_monitoring_cannot_read_is_refused(tmp_path: Path, boo
             read_monitoring_settings(_write(tmp_path, values), boot)
     finally:
         (tmp_path / "forwarder").chmod(0o750)
+
+
+def test_monitorings_command_hands_its_own_state_down_to_its_pages(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`monitoring_main` -> `serve` -> `run_monitoring` -> `MonitoringWorker`, carrying `own`."""
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import Refusal
+    from ithildinruntime.runtime.forwarder import ForwarderState
+
+    own = tmp_path / "own"
+    own.mkdir()
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    ForwarderState(own, now=lambda: at).mark_refused(Refusal("c", at, "refused"))
+    served: dict[str, object] = {}
+    monkeypatch.setattr(
+        entry,
+        "read_monitoring_settings",
+        lambda: types.SimpleNamespace(worker="settings", forwarder_state=tmp_path, state=own),
+    )
+    monkeypatch.setattr(entry, "monitoring_alerts", lambda settings, timer: "alerts")
+    monkeypatch.setattr(entry, "_stop_on_sigterm", lambda: "stop")
+    monkeypatch.setattr(entry, "serve", lambda *args, **more: served.update(more) or 0)
+    with pytest.raises(SystemExit):
+        entry.monitoring_main()
+    assert served["own"] == own
+
+    built: dict[str, object] = {}
+
+    class Worker:
+        def __init__(self, **given: object) -> None:
+            built.update(given)
+            self.handlers: dict = {}
+            self.watch = None
+
+    monkeypatch.setattr(entry, "MonitoringWorker", Worker)
+    monkeypatch.setattr(
+        entry,
+        "_serve",
+        lambda worker, component, handlers_for, run=None: handlers_for("plan") and 0,
+    )
+    entry.run_monitoring(
+        types.SimpleNamespace(
+            **dict.fromkeys(("mode", "storage", "store", "alerts", "timer", "deployment", "table"))
+        ),
+        clock=None,
+        servers=None,
+        own=own,
+    )  # type: ignore[arg-type]
+    # The worker reads back the time kept in monitoring's own state directory.
+    assert built["recall"]() == at  # type: ignore[operator]

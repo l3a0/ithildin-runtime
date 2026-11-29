@@ -148,47 +148,57 @@ class DeadMan:
                 return at
         return None
 
-    def finish(self, owed: Sequence[str], refused_here: datetime | None = None) -> Pinged:
+    def finish(
+        self,
+        owed: Sequence[str],
+        refused_here: datetime | None = None,
+        refused_here_why: str | None = None,
+    ) -> Pinged:
         """Ping, unless a page is owed or a refused push still holds the ping back.
 
         A refusal holds it back until a withhold is recorded after it, and for
-        `WITHHOLD_FOR` from that first withhold.
+        `WITHHOLD_FOR` from that first withhold. `refused_here` is when a push of
+        monitoring's own with no claim behind it was refused, and `refused_here_why`
+        is what to say of it where its time is not that refusal's own. Every check
+        runs, and every cause that holds the ping back is named.
         """
         now = self._now()
-        # Every cause that holds the ping back, joined, so the journal names each.
         causes: list[str] = []
         if owed:
             causes.append(
                 f"{len(owed)} page(s) are still owed, refused by the channel or held by a claim "
                 "monitoring cannot read"
             )
-        else:
+        try:
+            refused = self._refused_at()
+        except Exception as error:
+            # A marker that cannot be read could hide a refusal, so it withholds the ping.
+            causes.append(
+                f"the forwarder's marker of a refused push cannot be read: {type(error).__name__}"
+            )
+            refused = None
+        said = (
+            f"a push the forwarder sent was refused at {refused:%Y-%m-%dT%H:%M:%S}Z"
+            if refused
+            else ""
+        )
+        if refused_here is not None and (refused is None or refused_here > refused):
+            # A push of monitoring's own refused with no claim to push it again.
+            refused = refused_here
+            said = refused_here_why or (
+                f"a push of monitoring's own was refused at {refused_here:%Y-%m-%dT%H:%M:%S}Z"
+            )
+        if refused is not None and now - refused <= SETTLED_AFTER:
             try:
-                refused = self._refused_at()
-            except Exception as error:
-                # A marker that cannot be read could hide a refusal, so it withholds the ping.
+                first = self.first_withheld(refused)
+            except StoreError as error:
                 causes.append(
-                    "the forwarder's marker of a refused push cannot be read: "
-                    f"{type(error).__name__}"
+                    "monitoring's records of its pings could not be listed, so a refused "
+                    f"push cannot be ruled out: {type(error).__name__}"
                 )
-                refused = None
-            if refused_here is not None and (refused is None or refused_here > refused):
-                # A push of monitoring's own refused with no claim to push it again.
-                refused = refused_here
-            if refused is not None and now - refused <= SETTLED_AFTER:
-                try:
-                    first = self.first_withheld(refused)
-                except StoreError as error:
-                    causes.append(
-                        "monitoring's records of its pings could not be listed, so a refused "
-                        f"push cannot be ruled out: {type(error).__name__}"
-                    )
-                else:
-                    if first is None or now - first < WITHHOLD_FOR:
-                        causes.append(
-                            "a push to the alert channel was refused at "
-                            f"{refused:%Y-%m-%dT%H:%M:%S}Z"
-                        )
+            else:
+                if first is None or now - first < WITHHOLD_FOR:
+                    causes.append(said)
         why = ", and ".join(causes)
         record = encode(
             PingRecord(format=_FORMAT, writer=self._instance, at=now, withheld=bool(why))

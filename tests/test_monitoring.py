@@ -819,7 +819,7 @@ def test_a_refused_push_with_no_claim_behind_it_withholds_the_ping(world: World)
     world.channel.refuse = True
     world.decide(FIRST, data_halt(world, FIRST))
     assert world.pages.owed == () and world.channel.pings == 0
-    assert "a push to the alert channel was refused" in world.lines[-1]
+    assert "a push of monitoring's own was refused" in world.lines[-1]
     # It holds the ping back for the hour, as a refusal the forwarder marked does.
     world.store.refused = None
     world.timer.move(5 * 60)
@@ -1036,6 +1036,8 @@ def test_a_restart_within_the_hour_still_withholds_for_a_refused_unclaimed_push(
     world.channel.refuse = True
     world.decide(FIRST, data_halt(world, FIRST))
     world.store.refused, world.channel.refuse = None, False
+    refused = world.pages.refused_unclaimed
+    assert refused is not None
     # A restart of monitoring's unit builds its pages afresh from the same state directory.
     world.pages = Pages(
         storage=world.storage,
@@ -1045,10 +1047,14 @@ def test_a_restart_within_the_hour_still_withholds_for_a_refused_unclaimed_push(
         now=world.timer.now,
         **_own_refusals(own),
     )
-    assert world.pages.refused_unclaimed is not None
+    # The time kept is the refusal's own, read back as it was handed over.
+    assert world.pages.refused_unclaimed == refused
     world.timer.move(5 * 60)
     world.decide(SECOND)
     assert world.channel.pings == 0
+    world.timer.move(WITHHOLD_FOR.total_seconds())
+    world.decide(THIRD)
+    assert world.channel.pings == 1
 
 
 def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(world: World) -> None:
@@ -1064,6 +1070,11 @@ def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(world: World) -> N
         recall=unreadable,
     )
     assert pages.refused_unclaimed == world.timer.now()
+    # The reason names the kept file, not a refusal that never happened.
+    pinged = world.dead_man.finish([], pages.refused_unclaimed, pages.refused_unclaimed_why)
+    assert pinged.why == (
+        "monitoring's kept time of a refused push could not be read at its start: ValueError"
+    )
 
 
 def test_an_unreadable_claims_refused_page_starts_no_hour(world: World) -> None:
@@ -1081,7 +1092,7 @@ def test_two_causes_that_hold_the_ping_back_are_both_named(world: World) -> None
 
     world.dead_man._refused_at = unreadable
     pinged = world.dead_man.finish([], world.timer.now() - timedelta(seconds=5))
-    assert "cannot be read: ValueError, and a push to the alert channel was refused" in pinged.why
+    assert "cannot be read: ValueError, and a push of monitoring's own was refused" in pinged.why
 
 
 def test_the_later_of_the_markers_refusal_and_monitorings_own_holds_the_ping(
@@ -1102,3 +1113,63 @@ def test_a_ping_whose_record_the_store_refuses_still_goes(world: World) -> None:
     world.store.refused = f"heartbeats/{DEPLOYMENT}/monitoring/"
     assert world.dead_man.finish([]).sent is True
     assert world.channel.pings == 1
+
+
+def test_a_kept_time_that_cannot_be_written_says_a_restart_would_drop_it(world: World) -> None:
+    def unwritable(at: datetime) -> None:
+        raise OSError("read-only")
+
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        remember=unwritable,
+    )
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert world.channel.pings == 0
+    assert "its time could not be kept across a restart: OSError" in world.lines[-1]
+
+
+def test_an_owed_page_and_an_unreadable_marker_are_both_named(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    world.dead_man._refused_at = unreadable
+    pinged = world.dead_man.finish(["a claim"])
+    assert "1 page(s) are still owed" in pinged.why
+    assert "marker of a refused push cannot be read: ValueError" in pinged.why
+
+
+def test_the_reason_names_a_push_the_forwarder_sent(world: World) -> None:
+    world.refused_at = world.timer.now() - timedelta(minutes=1)
+    assert world.dead_man.finish([]).why.startswith("a push the forwarder sent was refused at")
+
+
+def test_monitorings_worker_hands_its_pages_the_kept_time(world: World) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.core import Mode
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    kept = FIRST - timedelta(minutes=3)
+    plan = SimpleNamespace(
+        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+    )
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,  # type: ignore[arg-type]
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+        recall=lambda: kept,
+    )
+    assert made.pages.refused_unclaimed == kept

@@ -256,7 +256,8 @@ def read_monitoring_settings(
     2. `dead_man`, the file that holds the deployment's dead-man check's ping
        address, which is that check's only password.
     3. `state`, monitoring's own memory-backed directory, which holds its count of
-       pages a day.
+       pages a day and, in `refused.json`, the time of its last push refused with
+       no claim behind it, so a restart of its unit still holds the ping back.
     4. `forwarder_state`, the forwarder's state directory, mounted read-only,
        whose marker of a refused push and count of pages a day monitoring reads.
        #202 mounts it. It is required, and one monitoring cannot read is refused,

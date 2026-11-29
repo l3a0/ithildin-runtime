@@ -145,10 +145,16 @@ class Pages:
         # dead-man ping treats as a refusal the forwarder marked. `remember` keeps it where a
         # restart's `recall` reads it back, and one that cannot be read back reads as now.
         self._remember = remember
+        # What the kept time's reader or writer met, which the ping's reason names.
+        self._kept_fault: str | None = None
         try:
             self._refused_unclaimed: datetime | None = recall()
-        except Exception:
+        except Exception as error:
             self._refused_unclaimed = now()
+            self._kept_fault = (
+                "monitoring's kept time of a refused push could not be read at its start: "
+                f"{type(error).__name__}"
+            )
         self._lock = threading.Lock()
 
     @property
@@ -156,6 +162,12 @@ class Pages:
         """When a push with no claim behind it was last refused, which nothing can push again."""
         with self._lock:
             return self._refused_unclaimed
+
+    @property
+    def refused_unclaimed_why(self) -> str | None:
+        """What to say of `refused_unclaimed` where its time is not a refusal's own, or `None`."""
+        with self._lock:
+            return self._kept_fault
 
     @property
     def owed(self) -> tuple[str, ...]:
@@ -280,12 +292,19 @@ class Pages:
                     # Only a page no claim can push again. An unreadable claim's page goes at
                     # the next sweep, and its claim is owed meanwhile.
                     self._refused_unclaimed = at
+                    self._kept_fault = None
             if unclaimed:
                 try:
                     self._remember(at)
-                except Exception:
-                    # Kept in memory still. A restart before the hour ends reads none.
-                    pass
+                except Exception as error:
+                    # Kept in memory still, so this instance withholds, and its reason says a
+                    # restart before the hour ends would not.
+                    with self._lock:
+                        self._kept_fault = (
+                            f"a push of monitoring's own was refused at {at:%Y-%m-%dT%H:%M:%S}Z, "
+                            "and its time could not be kept across a restart: "
+                            f"{type(error).__name__}"
+                        )
             return Paged.REFUSED
         if claim is None:
             return Paged.SENT

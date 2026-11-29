@@ -522,12 +522,13 @@ def _own_refusals(own: Path | None) -> dict[str, Callable]:
     """
     if own is None:
         return {}
-    state = ForwarderState(own)
 
     def remember(at: datetime) -> None:
-        state.mark_refused(Refusal("monitoring.unclaimed", at, "refused with no claim"))
+        # Timed by the moment `Pages` hands it, the one its own clock gave the refusal.
+        kept = ForwarderState(own, now=lambda: at)
+        kept.mark_refused(Refusal("monitoring.unclaimed", at, "refused with no claim"))
 
-    return {"recall": state.refused_at, "remember": remember}
+    return {"recall": ForwarderState(own).refused_at, "remember": remember}
 
 
 def _record(line: str) -> None:
