@@ -349,7 +349,8 @@ class MonitoringStage:
             alarm = WATCH_SILENT(
                 f"monitoring's watch of the clock and the supervisor has not run for "
                 f"{silent:.0f} seconds at the decision of {at:%Y-%m-%dT%H:%M}Z, so neither is "
-                "watched. Restart monitoring's unit, unless a withheld ping's line says "
+                "watched. Restart monitoring's unit, on shadow and paper by the owner or the "
+                "operator and on live by the owner, unless a withheld ping's line says "
                 f"{NOT_KEPT}, since a restart drops that withhold",
             )
             # One silence pages once, whichever decisions meet it.

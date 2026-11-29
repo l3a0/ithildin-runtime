@@ -348,6 +348,20 @@ def test_a_halt_on_live_is_cleared_by_the_owner_alone(world: World) -> None:
     assert world.channel.alarms[0].clears.value == "the owner alone"
 
 
+def test_monitorings_own_halt_on_live_is_cleared_by_the_owner_alone(world: World) -> None:
+    world.run(FIRST, world.stage(live=True))
+    (alarm,) = world.channel.alarms
+    assert alarm.reason.startswith("monitoring stored a halt")
+    assert alarm.clears.value == "the owner alone"
+
+
+def test_monitorings_own_halt_pages_once_across_the_decisions_of_a_run(world: World) -> None:
+    world.run(FIRST)
+    world.run(SECOND)
+    (alarm,) = world.channel.alarms
+    assert alarm.reason.startswith("monitoring stored a halt at the decision of 2026-11-30T20:40Z")
+
+
 def test_a_second_instance_finds_the_claim_and_stays_quiet(world: World) -> None:
     world.decide(FIRST, data_halt(world, FIRST))
     other = world.stage(world.pages_of("monitoring@b"))
@@ -779,14 +793,18 @@ def test_a_flag_whose_instrument_no_key_can_name_halts_after_every_other_page(
     assert reasons[0].startswith("GLD's close of 2026-11-27 is 6.5 against 65")
     assert reasons[1].startswith("monitoring stored a halt at the decision of")
     assert "what it had not paged of that decision before the halt" in reasons[1]
+    assert result.halt.reason in reasons[1]
     assert reasons[2].startswith("risk stored a halt")
     assert world.channel.pings == 0
 
 
 def test_a_paged_flag_whose_field_no_key_can_name_halts(world: World) -> None:
-    flags = {"GLD": (flag("close-to-close move past the written multiple", "close price"),)}
+    rule = "close-to-close move past the written multiple"
+    # One flag has no key by its instrument and one by its field, so the halt counts two.
+    flags = {"AAA/B": (flag(rule),), "GLD": (flag(rule, "close price"),)}
     result = world.decide(FIRST, flags=flags)
-    assert result.halt is not None and "cannot form a storage key" in result.halt.reason
+    assert result.halt is not None
+    assert result.halt.reason.startswith("2 flag(s) name an instrument or a field that")
     (alarm,) = world.channel.alarms
     assert alarm.reason.startswith("monitoring stored a halt at the decision of")
     assert world.channel.pings == 0
