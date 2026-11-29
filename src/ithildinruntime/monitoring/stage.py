@@ -20,8 +20,8 @@ handler takes five steps, in order.
    by the deployment, the instrument, the flagged session, the field and the
    rule, under `flags/`, and it pages once.
 4. **Store its status**: whether this decision succeeded, and the last one that did.
-5. **Ping the dead-man check**, last, unless a page is owed or a refused push
-   holds it back, as
+5. **Ping the dead-man check**, last, unless a page is owed, a refused push
+   holds it back or monitoring's claims could not be listed as it started, as
    `monitoring/ping.py` says, and record a withheld or failed ping as one
    `MONITORING` line of the host's journal with its reason. A watch gone silent pages here
    first, once per silence, since the watch cannot page its own.

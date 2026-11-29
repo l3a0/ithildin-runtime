@@ -10,6 +10,7 @@ them, and reads what it pushed and pinged.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -498,6 +499,61 @@ def test_a_sweep_after_an_unlisted_start_holds_a_page_met_again_but_not_one_it_s
     world.pages.resend(prefix)
     # The page met again stays owed, and the page that went is not held.
     assert world.pages.owed == (before,)
+
+
+class Racing(Pages):
+    """Pages whose every read of `owed` lets the watch's sweep run before it returns."""
+
+    sweep: Callable[[], object] = staticmethod(lambda: None)
+
+    @property
+    def owed(self) -> tuple[str, ...]:
+        owed = super().owed
+        self.sweep()
+        return owed
+
+
+def test_a_sweep_between_the_stages_reads_cannot_let_the_ping_out(world: World) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    racing = Racing(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@b",
+        now=world.timer.now,
+    )
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    listing = world.store.list
+    world.store.list = refused  # type: ignore[method-assign]
+    racing.hold_unsent(prefix)
+    world.store.list = listing  # type: ignore[method-assign]
+    # The sweep moves the prefix from unlisted to owed while the stage reads.
+    racing.sweep = lambda: racing.resend(prefix)
+    world.pages = racing
+    world.timer.move(1)
+    world.decide(SECOND)
+    assert world.channel.pings == 0
+
+
+def test_a_sweep_does_not_push_again_a_page_this_instance_saw_go(world: World) -> None:
+    claim = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return claim(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    page = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    assert world.pages.page(HALT_STORED("a halt"), page) is Paged.SENT
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    assert world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == []
+    assert len(world.channel.alarms) == 1 and world.pages.owed == ()
 
 
 def test_a_claim_left_unsent_by_a_dead_instance_is_pushed_again(world: World) -> None:

@@ -23,10 +23,12 @@ process. So each page here goes through three steps.
 
 `resend` finds each claim with no sent record older than `CLAIM_LIMIT` and
 pushes it again, which is how a monitoring killed between its claim and its
-push still pages. It can repeat a page, rarely, and never drops one, a repeat
-being the cheaper failure. While a page is owed, `owed` says so, and
+push still pages. It skips a page this instance saw go. It can repeat a page,
+rarely, across a restart or another instance, and never drops one, a repeat
+being the cheaper failure. While a page is owed, `owed` says so, `unlisted`
+names a prefix the store would not list as monitoring started, and
 `refused_unclaimed` says when a push with no claim behind it was last refused,
-which a file in monitoring's own state directory keeps across a restart. Either
+which a file in monitoring's own state directory keeps across a restart. Each
 holds the dead-man ping back, as `monitoring/ping.py` says.
 """
 
@@ -157,7 +159,8 @@ class Pages:
         # Each claim this instance pushed or found another's, which it asks about no more.
         self._settled: set[str] = set()
         # Each claim whose page this instance pushed and saw go, whether or not its sent
-        # record was written, so a listing older than the push holds it owed no more.
+        # record was written, so a listing that shows no sent record for it, or is older
+        # than the push, neither holds it owed nor pushes it again.
         self._sent: set[str] = set()
         # Each claim this instance cannot read, which it has paged once.
         self._unreadable: set[str] = set()
@@ -294,10 +297,11 @@ class Pages:
         for key in sorted(keys):
             if not key.endswith(f"/{_CLAIM}"):
                 continue
-            if _sent_of(key) in keys:
-                with self._lock:
+            with self._lock:
+                if _sent_of(key) in keys or key in self._sent:
+                    # A page this instance saw go is not pushed again for want of its record.
                     self._owed.discard(key)
-                continue
+                    continue
             try:
                 record = decode(self._store.get(key), PageClaim)
             except StoreError:
