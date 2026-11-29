@@ -2348,8 +2348,8 @@ not.
    and that write is create-only. Only the instance whose write lands sends
    the alarm, so all the instances that see one cause raise one alarm while
    the store takes the write. An instance whose write S3 refuses or does not
-   answer still pushes, once for each process, so a restart of its unit can
-   push again. The sent record that
+   answer still pushes, once for each process and again after a push that got
+   no answer, so a restart of its unit can push again. The sent record that
    follows the push lets another instance push again for a claim whose writer died before
    pushing, as [Monitoring tells the owner once](#rule-7-monitoring-tells-the-owner-once) says, so a cause can alarm more
    than once and never not at all. A missed deadline's alarm goes through
