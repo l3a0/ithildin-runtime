@@ -261,7 +261,7 @@ This records that a person has looked at a halt and why it may be left behind. I
 
 A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. The next recover halts on the same entry, because nothing releases one until [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds the release on [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s release test, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
-A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the two checks in the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) come first.
+A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) says what to read before the clear and after it, and what a clear made too early costs.
 
 On an account that sets `release_needs_blob`, it first writes the release blob, whose body names the halt's id, which only the owner's role can do, and the journal entry names its hash.
 
