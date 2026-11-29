@@ -880,8 +880,9 @@ window's next decision, so the count can run higher. Where monitoring's own resu
 cannot be stored either, it pages the outage once, then holds that halt and
 stops receiving, and the loop's alarms that it could not store that halt and
 that it holds it are the next pages. The price is a
-page every 15 minutes while an outage lasts and monitoring still decides. Before it alarms, it writes an output file
-naming the halt it is handling, and after the push it writes a second
+page every 15 minutes while an outage lasts and monitoring still decides. Before it alarms, it creates a claim,
+create-only, at a key that names the fault and holds the alarm it is about
+to push, as [Where each blob is stored](architecture/08-crosscutting-concepts.md#where-each-blob-is-stored) lists, and after the push it writes a second
 create-only record saying the push was sent. A claim that fails for any reason other than an existing key still pushes, naming the broker's console. An instance that finds,
 when it starts or wakes, a claim older than a short limit with no sent
 record pushes again. So a

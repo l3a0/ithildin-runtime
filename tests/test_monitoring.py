@@ -1072,6 +1072,17 @@ def test_a_flag_whose_instrument_no_key_can_name_halts_after_every_other_page(
     assert world.channel.pings == 0
 
 
+def test_a_flag_after_an_unkeyed_one_of_the_same_instrument_still_pages(world: World) -> None:
+    rule = "close-to-close move past the written multiple"
+    # GLD's first flag has no key by its field, and its second pages all the same.
+    result = world.decide(FIRST, flags={"GLD": (flag(rule, "close price"), flag(rule))})
+    assert result.halt is not None
+    assert result.halt.reason.startswith("1 flag(s)")
+    reasons = sorted(a.reason for a in world.channel.alarms)
+    assert len(reasons) == 2
+    assert reasons[0].startswith("GLD's close of 2026-11-27 is 6.5 against 65")
+
+
 def test_a_paged_flag_whose_field_no_key_can_name_halts(world: World) -> None:
     rule = "close-to-close move past the written multiple"
     # One flag has no key by its instrument and one by its field, so the halt counts two.
