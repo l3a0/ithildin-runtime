@@ -27,7 +27,7 @@ right in every case. Where no leg filled and the cancel was lost, a pair the
 broker held whole ends with nothing. Where a leg is only partly filled, its
 cancel leaves that part alone, yet leaving it to fill would leave its remainder
 working alone where the partner did not go. The platform cancels only where the
-journal holds the partner rejected, gone or in doubt, so a partner in doubt that
+journal holds the partner in doubt, rejected, lost, abandoned or unsent, so one in doubt that
 the broker in fact took is the one case where cancelling breaks a pair that
 filling would have kept.
 """

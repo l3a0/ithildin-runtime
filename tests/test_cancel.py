@@ -987,12 +987,12 @@ def test_a_page_with_no_read_gives_the_step_for_a_first_leg_the_path_calls_lost(
 
 
 @pytest.mark.parametrize(
-    ("fault", "raised", "unanswered"),
+    ("fault", "raised", "ended", "unanswered"),
     [
-        (None, None, ()),
-        (CancelFault.LOSE_REQUEST, None, ("sim-o-1",)),
-        (None, Halt("the cancel's answer was not stored"), ("sim-o-1",)),
-        (None, RuntimeError("the vendor's own words"), ("sim-o-1",)),
+        (None, None, "Cancelled", ()),
+        (CancelFault.LOSE_REQUEST, None, "CancelSent", ("sim-o-1",)),
+        (None, Halt("the cancel's answer was not stored"), "Cancelled", ("sim-o-1",)),
+        (None, RuntimeError("the vendor's own words"), "Cancelled", ("sim-o-1",)),
     ],
     ids=[
         "a confirmed cancel is an answer",
@@ -1001,13 +1001,18 @@ def test_a_page_with_no_read_gives_the_step_for_a_first_leg_the_path_calls_lost(
         "an error after the call leaves it unknown",
     ],
 )
-def test_a_cancel_whose_read_back_fails_counts_only_while_it_has_no_answer(
+def test_a_cancel_whose_read_back_fails_counts_only_while_the_page_holds_no_answer(
     monkeypatch,
     fault: CancelFault | None,
     raised: Exception | None,
+    ended: str,
     unanswered: tuple[str, ...],
 ) -> None:
-    """The cancel went out, then the journal could not be read, so the page names it from before."""
+    """The cancel went out, then the journal could not be read, so the page names it from before.
+
+    Where the call raised after the broker answered, the journal holds the answer and this call
+    does not, so the page counts the cancel as one it holds no answer to.
+    """
     from ithildinruntime.execution.order_path import OrderPath
     from ithildinruntime.execution.send import SendStage
 
@@ -1031,6 +1036,6 @@ def test_a_cancel_whose_read_back_fails_counts_only_while_it_has_no_answer(
     monkeypatch.setattr(OrderPath, "cancel", cancel)
     made.send_attempt()
     page = made.alarms.sent[-1]
-    assert len(calls) == 1
+    assert len(calls) == 1 and made.states()[FIRST] == ended
     assert "as the journal last read them, before a later read or write failed" in page
     assert step_of(*legs_of("sim-o-1"), unanswered=unanswered) in page
