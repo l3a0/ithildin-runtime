@@ -451,12 +451,13 @@ def test_reads_the_store_does_not_answer_page_monitorings_halt_once_a_window(
 
 
 def test_a_status_write_the_store_does_not_answer_pages_once_a_window(world: World) -> None:
-    # The outage comes after the last success was read, on the status write. FIRST falls in
-    # the window from 20:30, and SECOND and THIRD in the one from 20:45.
-    for at in (FIRST, SECOND, THIRD):
+    # FIRST succeeds in the window from 20:30. The outages come after the last success was
+    # read, on the status write, at SECOND and THIRD in the window from 20:45.
+    assert world.decide(FIRST).halt is None
+    for at in (SECOND, THIRD):
         world.store.refused = output_key(DEPLOYMENT, RUN, at, MONITORING_STAGE, STATUS_OUTPUT)
         assert world.decide(at).halt is not None
-    assert len(_own_halts(world)) == 2
+    assert len(_own_halts(world)) == 1
     # An outage met at another point in the same window, a read, pages no more.
     world.store.refused = None
     for stage in READS:
@@ -474,11 +475,43 @@ def test_a_status_write_the_store_does_not_answer_pages_once_a_window(world: Wor
         return get(key)
 
     world.store.get = refused  # type: ignore[method-assign]
+    # This outage comes before the last success is read, and still shares the window's page.
     assert world.run(FOURTH).halt is not None
+    assert len(_own_halts(world)) == 1
+
+
+def test_a_store_that_takes_no_writes_pages_an_outage_window_once_an_instance(
+    world: World,
+) -> None:
+    for at in (SECOND, THIRD, FOURTH):
+        for stage in READS:
+            result = DecisionResult(
+                world.header(stage, at),
+                (world.snapshot(at),) if stage == DATA_STAGE else (),
+                None,
+            )
+            world.storage.put_result(result_key(DEPLOYMENT, RUN, at, stage), result)
+    # Every write gets no answer from here, the claims' included. SECOND to FOURTH share
+    # the window from 20:45.
+    world.store.refused = ""
+    stage = world.stage()
+    # The stage is called directly, since the loop's own store of its result would fail too.
+    # A push the channel refuses is not settled, so the next try in the window pushes it.
+    world.channel.refuse = True
+    assert stage(_Item(SECOND), lambda: None).halt is not None
+    assert _own_halts(world) == []
+    world.channel.refuse = False
+    for at in (SECOND, THIRD):
+        assert stage(_Item(at), lambda: None).halt is not None
+    assert len(_own_halts(world)) == 1
+    assert "could not store its claim" in _own_halts(world)[0].reason
+    # Another instance, with no claim to find, pages the window once more.
+    other = world.stage(world.pages_of("monitoring@b"))
+    assert other(_Item(FOURTH), lambda: None).halt is not None
     assert len(_own_halts(world)) == 2
 
 
-def test_an_outage_window_is_the_forwarders_first_repeat_and_bounds_a_session() -> None:
+def test_an_outage_window_is_the_forwarders_first_repeat_and_a_session_spans_27() -> None:
     from ithildinruntime.monitoring import OUTAGE_PAGE_EVERY, outage_window
     from ithildinruntime.runtime.supervisor.deadline import PAGE_AGAIN_FIRST
 

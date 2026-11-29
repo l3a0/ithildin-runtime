@@ -263,7 +263,13 @@ class Pages:
                     f"{self._storage.owner_step}"
                 ),
             )
-            return self._push(unclaimed, None, unclaimed=True)
+            pushed = self._push(unclaimed, None, unclaimed=True)
+            # This instance pushes a page with no claim once, so a store that will not
+            # take claims costs one page a key, not one at every try.
+            if pushed is Paged.SENT:
+                with self._lock:
+                    self._settled.add(claim)
+            return pushed
         with self._lock:
             self._settled.add(claim)
         if not mine:

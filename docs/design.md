@@ -868,10 +868,13 @@ through a day of frequent decisions alarms once that day, and once again
 on each later day it persists. Monitoring's own halt on a store outage
 alarms once in each 15-minute window it halts a decision in, because the
 store's own outage alarm holds a repeat inside its interval and the
-dead-man check alarms only once its grace has passed. So a later outage
-waits at most 15 minutes for its page, and a session of 390 decisions
+dead-man check alarms only once its grace has passed. So an outage waits
+at most 15 minutes for its page, though a later one inside a window that
+has already paged gets none unless it lasts into the next window, and a session of 6.5 hours
 pushes at most 27 of them, against the push server's limit of about 250 a
-day. The price is a page every 15 minutes while an outage lasts. Before it alarms, it writes an output file
+day. Where the store will not take the page's claim either, each instance
+pages a window once, so two instances push at most 54. The price is a page
+every 15 minutes while an outage lasts. Before it alarms, it writes an output file
 naming the halt it is handling, and after the push it writes a second
 create-only record saying the push was sent. A claim that fails for any reason other than an existing key still pushes, naming the broker's console. An instance that finds,
 when it starts or wakes, a claim older than a short limit with no sent
