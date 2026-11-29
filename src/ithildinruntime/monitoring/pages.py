@@ -156,6 +156,9 @@ class Pages:
         self._unlisted: set[str] = set()
         # Each claim this instance pushed or found another's, which it asks about no more.
         self._settled: set[str] = set()
+        # Each claim whose page this instance pushed and saw go, whether or not its sent
+        # record was written, so a listing older than the push holds it owed no more.
+        self._sent: set[str] = set()
         # Each claim this instance cannot read, which it has paged once.
         self._unreadable: set[str] = set()
         # When a push was last refused with no claim behind it to push again, which the
@@ -206,6 +209,13 @@ class Pages:
         """Each prefix whose claims the store would not list as monitoring started."""
         with self._lock:
             return tuple(sorted(self._unlisted))
+
+    @property
+    def owed_with_unlisted(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """`owed` and `unlisted` read together, under one lock, so a sweep between two
+        reads cannot move a claim from one to the other unseen."""
+        with self._lock:
+            return tuple(sorted(self._owed)), tuple(sorted(self._unlisted))
 
     def page(self, alarm: Alarm, claim: str) -> Paged:
         """Claim `alarm` at `claim`, a key ending `claim.json`, and push it if the claim is ours."""
@@ -274,7 +284,7 @@ class Pages:
             if prefix in self._unlisted:
                 # The start could not hold these, so this listing does what it would have.
                 self._unlisted.discard(prefix)
-                self._owed |= _unsent(keys)
+                self._owed |= _unsent(keys) - self._sent
             # A claim a person deleted, as the runbook says to do with one that cannot be
             # read, is owed no more, so the ping comes back without a restart.
             gone = held - keys
@@ -374,6 +384,7 @@ class Pages:
             return Paged.SENT
         with self._lock:
             self._owed.discard(claim)
+            self._sent.add(claim)
         sent = PageSent(format=PAGE_FORMAT, sent_by=self._instance, sent_at=self._now())
         try:
             self._storage.claim(_sent_of(claim), encode(sent))

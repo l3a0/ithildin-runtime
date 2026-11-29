@@ -184,7 +184,8 @@ class DeadMan:
         refused_here_why: str | None = None,
         unlisted: Sequence[str] = (),
     ) -> Pinged:
-        """Ping, unless a page is owed or a refused push still holds the ping back.
+        """Ping, unless a page is owed, a refused push still holds the ping back, or a
+        prefix of claims could not be listed as monitoring started (`unlisted`).
 
         A refusal holds it back until a withhold is recorded after it, and for
         `WITHHOLD_FOR` from that first withhold. `refused_here` is when a push of

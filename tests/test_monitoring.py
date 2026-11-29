@@ -458,6 +458,48 @@ def test_a_restart_holds_a_refused_flag_owed_and_not_a_sent_page(world: World) -
     assert world.channel.pings == 0
 
 
+def unlisted_start(world: World, prefix: str) -> None:
+    """Build pages afresh, as a restart does, with the start's listing of `prefix` refused."""
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    world.pages = world.pages_of("monitoring@b")
+    listing = world.store.list
+    world.store.list = refused  # type: ignore[method-assign]
+    world.pages.hold_unsent(prefix)
+    world.store.list = listing  # type: ignore[method-assign]
+
+
+def test_a_sweep_after_an_unlisted_start_holds_a_page_met_again_but_not_one_it_sent(
+    world: World,
+) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    (before,) = world.pages.owed
+    unlisted_start(world, prefix)
+    # A decision meets the refused page's claim again, which this instance did not make.
+    world.timer.move(1)
+    world.decide(SECOND, data_halt(world, SECOND))
+    # A page this instance pushes goes, and its sent record is not written.
+    world.channel.refuse = False
+    claim = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return claim(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    page = page_claim_key(DEPLOYMENT, RUN, "watch-silent-x")
+    assert world.pages.page(HALT_STORED("another"), page) is Paged.SENT
+    world.storage.claim = claim  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    # The page met again stays owed, and the page that went is not held.
+    assert world.pages.owed == (before,)
+
+
 def test_a_claim_left_unsent_by_a_dead_instance_is_pushed_again(world: World) -> None:
     claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
     world.channel.refuse = True
