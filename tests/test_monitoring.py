@@ -1267,8 +1267,24 @@ def test_a_deleted_claim_is_owed_no_more_and_the_ping_comes_back(world: World) -
     prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
     world.pages.resend(prefix)
     assert world.pages.owed == (key,)
-    # As the runbook's row says: a person reads it, pages what it held, and deletes it.
+    # A claim gone from the listing, as a deletion under flags/ leaves, is owed no more.
     (world.root / key).unlink()
+    world.pages.resend(prefix)
+    assert world.pages.owed == ()
+    world.decide(FIRST)
+    assert world.channel.pings == 1
+
+
+def test_a_sent_record_a_person_writes_frees_an_unreadable_claim(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.pages.resend(prefix)
+    assert world.pages.owed == (key,)
+    # As the runbook's row says, since the bucket refuses a delete under runs/: a person
+    # reads it, pages what it held, and writes an empty sent record beside it.
+    sent = key.replace("claim.json", "sent.json")
+    world.store.create(sent, b"", sha256_of(b""))
     world.pages.resend(prefix)
     assert world.pages.owed == ()
     world.decide(FIRST)

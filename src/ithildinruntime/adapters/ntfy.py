@@ -328,7 +328,13 @@ class Pager:
                 "each page, and each refusal is recorded by the marker of a refused push, a claim "
                 "with no sent record or a MONITORING line of the host's journal"
             )
-            if self._push(near.cause, page_of(self._environment, "channel", near), at) is Sent.SENT:
+            try:
+                near_sent = self._push(near.cause, page_of(self._environment, "channel", near), at)
+            except Exception:
+                # The page went. A warning whose refusal cannot be marked changes that for no
+                # caller, as a refused warning on monitoring's channel withholds nothing.
+                return Sent.SENT
+            if near_sent is Sent.SENT:
                 try:
                     self._count.add(at.date())
                 except Exception:

@@ -361,6 +361,29 @@ def test_a_count_that_cannot_be_written_after_the_warning_leaves_the_page_sent()
     assert len(topic.posts) == 2
 
 
+def test_a_refused_warning_whose_refusal_cannot_be_marked_leaves_the_page_sent() -> None:
+    topic = Topic()
+    answers = iter([200, 429])
+
+    def post(address, body, headers) -> int:
+        topic(address, body, headers)
+        return next(answers)
+
+    def unmarkable(refusal) -> None:
+        raise IsADirectoryError("refused.json")
+
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=post,
+        repeats=REPEATS,
+        load=Load(10, 1),
+        refused=unmarkable,
+    )
+    assert paging.offer("data", OTHER("restarted", scope="0"), START) is Sent.SENT
+    assert len(topic.posts) == 2
+
+
 def test_a_count_with_another_writers_pages_added_warns_once_as_it_crosses() -> None:
     topic = Topic()
     others = [0]

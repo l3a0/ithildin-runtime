@@ -207,6 +207,15 @@ def test_the_days_count_of_pages_outlives_a_restart(tmp_path) -> None:
     assert FileDayCount(path).add(day + timedelta(days=1)) == 1
 
 
+def test_a_count_file_that_cannot_be_written_still_counts_in_memory(tmp_path) -> None:
+    path = tmp_path / "pages.json"
+    path.mkdir()
+    count = FileDayCount(path)
+    day = START.date()
+    # The warning's count is still crossed, and only a restart undercounts.
+    assert [count.add(day), count.add(day), count.add(day)] == [1, 2, 3]
+
+
 @pytest.mark.parametrize("held", ["not json", '{"day": "x", "pages": 3}', "[]"])
 def test_a_count_that_cannot_be_read_starts_at_zero(tmp_path, held) -> None:
     path = tmp_path / "pages.json"

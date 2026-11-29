@@ -310,7 +310,12 @@ class FileDayCount(DayCount):
 
     def add(self, day: date) -> int:
         pages = super().add(day)
-        _write(self._path, json.dumps({"day": day.isoformat(), "pages": pages}), self._mode)
+        try:
+            _write(self._path, json.dumps({"day": day.isoformat(), "pages": pages}), self._mode)
+        except OSError:
+            # The count kept in memory still crosses the warning's count, so the warning goes,
+            # and only a restart undercounts.
+            pass
         return pages
 
 

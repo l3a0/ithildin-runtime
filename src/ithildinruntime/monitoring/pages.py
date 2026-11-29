@@ -294,8 +294,9 @@ class Pages:
                 # A page this instance saw go is left out, so a read while the loop below
                 # reads the store does not see it owed.
                 self._owed |= _unsent(keys) - self._sent
-            # A claim a person deleted, as the runbook says to do with one that cannot be
-            # read, is owed no more, so the ping comes back without a restart.
+            # A claim gone from the listing is owed no more, so the ping comes back without a
+            # restart. The bucket refuses a delete under `runs/`, so a person writes a sent
+            # record beside a claim there instead, which the loop below reads the same way.
             gone = held - keys
             self._owed -= gone
             self._unreadable -= gone
@@ -339,8 +340,8 @@ class Pages:
         """Page once that a claim cannot be read, and hold it owed, so the ping is withheld.
 
         Its page may never have gone, and nothing here can push it again. A person
-        reads the claim, pages by hand what it held, and deletes it, and the next
-        sweep that no longer lists it owes it no more.
+        reads the claim, pages by hand what it held, and writes an empty sent record
+        beside it, and the next sweep that lists that record owes it no more.
         """
         with self._lock:
             self._owed.add(key)
@@ -349,7 +350,8 @@ class Pages:
         alarm = CLAIM_UNREAD(
             f"monitoring cannot read its claim {key}, so the page it held may never have gone "
             "and the dead-man ping is withheld until a person reads it, pages what it held "
-            "and deletes it. A claim written by another release's format reads this way too"
+            "and writes an empty sent record beside it. A claim written by another release's "
+            "format reads this way too"
         )
         paged = self._push(alarm, None)
         if paged is Paged.SENT:

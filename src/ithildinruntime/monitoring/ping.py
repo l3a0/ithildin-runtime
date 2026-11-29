@@ -48,7 +48,8 @@ on any host must withhold every instance's ping, which the scale-out of
 07-deployment.md's `### Rule 11: an environment scales out to a cluster of three
 VMs` has to build.
 
-The price is a dead-man page that means a dead run or a channel that refuses.
+The price is a dead-man page that means a dead run, a channel that refuses, or a
+halt of monitoring's own, which pages why no ping comes.
 The check's description says to read the host's journal for a refused push,
 which tells the two apart. halts-and-drills.md's `#### What each reason of a
 withheld ping asks` says what to read, since the forwarder writes no line of its
