@@ -432,6 +432,9 @@ class StandInClients:
     def sqs(self):
         return self._real.sqs()
 
+    def cloudwatch(self):
+        return self._real.cloudwatch()
+
     def queue_url(self, sqs, name: str) -> str:
         self.asked.append(name)
         return f"https://sqs.example/{name}"
@@ -521,6 +524,8 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert dict(made._schedules) == {
         "chan_bollinger": ENVIRONMENTS["shadow"].deployment.schedules["chan_bollinger"]
     }
+    # It reports to its own deployment's session-ready check.
+    assert made._ready._deployment == "shadow"
 
 
 def test_every_setting_reaches_its_field(tmp_path: Path, boot: Path) -> None:

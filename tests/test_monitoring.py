@@ -1918,7 +1918,10 @@ def test_monitorings_worker_hands_its_pages_the_kept_time(world: World) -> None:
 
     kept = FIRST - timedelta(minutes=3)
     plan = SimpleNamespace(
-        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+        run=RUN,
+        release=RELEASE,
+        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        pings=(),
     )
     made = MonitoringWorker(
         mode=Mode.SHADOW,
@@ -1946,7 +1949,10 @@ def test_monitorings_worker_holds_an_unsent_claim_owed_as_it_starts(world: World
     world.channel.refuse = True
     world.pages_of("monitoring@before").page(HALT_STORED("a halt"), claim)
     plan = SimpleNamespace(
-        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+        run=RUN,
+        release=RELEASE,
+        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        pings=(),
     )
     made = MonitoringWorker(
         mode=Mode.SHADOW,
@@ -1988,7 +1994,10 @@ def test_monitorings_worker_hands_out_a_journal_whose_failure_stops_nothing(
         raise BrokenPipeError("stderr")
 
     plan = SimpleNamespace(
-        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+        run=RUN,
+        release=RELEASE,
+        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        pings=(),
     )
     made = MonitoringWorker(
         mode=Mode.SHADOW,
@@ -2095,3 +2104,112 @@ def test_an_unreadable_file_is_named_corrupt_or_unopened_by_its_error(
     from ithildinruntime.monitoring import unreadable
 
     assert unreadable(error) == said
+
+
+# Each ping-only entry, #259
+
+
+def _ping_only(world: World, pings=(FIRST,)):
+    from ithildinruntime.monitoring import PingOnly
+
+    return PingOnly(
+        store=world.store,
+        pages=world.pages,
+        dead_man=world.dead_man,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        pings=pings,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=world.lines.append,
+    )
+
+
+def _entry(world: World, at: datetime):
+    from ithildinruntime.core import PingEntry, decode, ping_entry_key
+
+    return decode(world.store.get(ping_entry_key(DEPLOYMENT, RUN, at)), PingEntry)
+
+
+def test_a_ping_only_entry_pings_once_its_time_has_come_and_records_it(world: World) -> None:
+    entries = _ping_only(world)
+    world.timer.at = FIRST - timedelta(seconds=1)
+    assert entries.take(world.timer.now()) == [] and world.channel.pings == 0
+    world.timer.at = FIRST
+    assert entries.take(world.timer.now()) == [FIRST] and world.channel.pings == 1
+    entry = _entry(world, FIRST)
+    assert (entry.at, entry.sent, entry.why, entry.writer) == (FIRST, True, "", "monitoring@a")
+    # Taken once: a later tick pings nothing more.
+    assert entries.take(world.timer.now()) == [] and world.channel.pings == 1
+
+
+def test_a_page_owed_withholds_the_entrys_ping_as_a_decisions(world: World) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    pings = world.channel.pings
+    world.timer.at = SECOND
+    assert _ping_only(world, (SECOND,)).take(SECOND) == [SECOND]
+    assert world.channel.pings == pings
+    entry = _entry(world, SECOND)
+    assert not entry.sent and "page(s) are still owed" in entry.why
+    (line,) = [line for line in world.lines if '"ping_only"' in line]
+    assert json.loads(line.removeprefix("MONITORING "))["ping"] == "withheld"
+
+
+def test_an_entry_already_recorded_is_not_pinged_again_after_a_restart(world: World) -> None:
+    world.timer.at = FIRST
+    assert _ping_only(world).take(FIRST) == [FIRST]
+    restarted = _ping_only(world)
+    assert restarted.take(FIRST) == [] and world.channel.pings == 1
+
+
+def test_a_record_the_store_will_not_take_is_written_again_and_not_pinged_again(
+    world: World,
+) -> None:
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    assert entries.take(FIRST) == [] and world.channel.pings == 1
+    world.store.refused = None
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+    assert _entry(world, FIRST).sent
+
+
+def test_the_watch_takes_each_ping_only_entry_on_its_tick(world: World) -> None:
+    watch = Watch(
+        pages=world.pages,
+        store=world.store,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        timer=world.timer,
+        clock=None,
+        record=world.lines.append,
+        ping_only=_ping_only(world),
+    )
+    world.timer.at = FIRST
+    watch.tick()
+    assert world.channel.pings == 1 and _entry(world, FIRST).sent
+
+
+def test_monitorings_worker_hands_its_watch_the_plans_ping_only_entries(world: World) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.core import Mode
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    plan = SimpleNamespace(run=RUN, release=RELEASE, decisions=[], pings=(FIRST,))
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,  # type: ignore[arg-type]
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+    )
+    world.timer.at = FIRST
+    made.watch.tick()
+    assert world.channel.pings == 1 and _entry(world, FIRST).sent

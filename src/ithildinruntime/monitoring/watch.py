@@ -2,7 +2,7 @@
 
 A decision runs a few times a day, and a fault between two of them must still
 page. So monitoring runs a watch beside its receive loop, every `WATCH_EVERY`
-seconds from its start through the session, and each tick does three things.
+seconds from its start through the session, and each tick does four things.
 
 1. **It reads the clock** through `Clock.reading`, from the time servers'
    answers in memory, and records each reading as one line of the host's
@@ -22,6 +22,9 @@ seconds from its start through the session, and each tick does three things.
 3. **It pushes again each claim left unsent** past `pages.CLAIM_LIMIT`, at its
    start and every `SWEEP_EVERY` seconds, under the run's pages and the
    deployment's flags.
+4. **It takes each ping-only entry whose time has come**, as
+   `monitoring/entries.py` says, after the sweep, so a page the sweep pushed
+   again no longer holds the entry's ping back.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
@@ -59,6 +62,7 @@ from ithildinruntime.core import (
 )
 
 from .alarms import CLOCK_FAULT, CLOCK_NEAR, SUPERVISOR_STALE
+from .entries import PingOnly
 from .pages import Paged, Pages
 
 __all__ = [
@@ -150,6 +154,7 @@ class Watch:
         every: float = WATCH_EVERY,
         sweep_every: float = SWEEP_EVERY,
         supervisor_limit: timedelta = SUPERVISOR_LIMIT,
+        ping_only: PingOnly | None = None,
     ) -> None:
         self._pages = pages
         self._store = store
@@ -162,6 +167,7 @@ class Watch:
         self._every = every
         self._sweep_every = sweep_every
         self._supervisor_limit = supervisor_limit
+        self._ping_only = ping_only
         self._started: datetime | None = None
         self._started_moment: float | None = None
         self._last_tick: float | None = None
@@ -214,7 +220,7 @@ class Watch:
         if self._started is None:
             self._started = now
         outcomes: list[Paged] = []
-        for part in (self._watch_clock, self._watch_supervisor, self._sweep):
+        for part in (self._watch_clock, self._watch_supervisor, self._sweep, self._take_pings):
             try:
                 outcomes += part(now)
             except Exception as error:
@@ -228,6 +234,11 @@ class Watch:
         self._last_tick = self._timer.monotonic()
         self._last_tick_at = self._timer.now()
         return outcomes
+
+    def _take_pings(self, now: datetime) -> list[Paged]:
+        if self._ping_only is not None:
+            self._ping_only.take(now)
+        return []
 
     def _watch_clock(self, now: datetime) -> list[Paged]:
         if self._clock is None:

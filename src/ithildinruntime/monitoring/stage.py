@@ -44,7 +44,6 @@ stores the result.
 from __future__ import annotations
 
 import hashlib
-import json
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -77,6 +76,7 @@ from ithildinruntime.core import (
 )
 
 from .alarms import BELOW_LOW_FLAG, HALT_STORED, MOVE_FLAG, WATCH_SILENT
+from .entries import ping_last
 from .pages import NOT_KEPT, Paged, Pages
 from .ping import DeadMan
 
@@ -397,15 +397,7 @@ class MonitoringStage:
             )
             outcomes.append(self._pages.page(alarm, claim))
         if self._dead_man is not None:
-            # A push refused with no claim behind it counts as a refusal the forwarder marked,
-            # so it holds the ping back for the same hour.
-            refused, why = self._pages.refused_unclaimed_with_why
-            owed, unlisted = self._pages.owed_with_unlisted
-            pinged = self._dead_man.finish(owed, refused, why, unlisted=unlisted)
-            if not pinged.sent:
-                ping = "failed" if pinged.failed else "withheld"
-                said = {"decision": at.isoformat(), "ping": ping, "why": pinged.why}
-                self._record("MONITORING " + json.dumps(said, sort_keys=True))
+            ping_last(self._dead_man, self._pages, self._record, at, "decision")
 
 
 def _day(session: date) -> str:

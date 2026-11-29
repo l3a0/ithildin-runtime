@@ -3,8 +3,10 @@
 Monitoring's stage reads every other stage's result, so its row is built from
 the rest of the table, and it keeps the plan's order. The worker builds one
 `Pages`, which its stage and its watch share, so a page the watch owes withholds
-the stage's ping too. A backtest runs the stage alone, with no watch and no
-ping, because its clock is history's and no dead-man check watches it.
+the stage's ping too. The watch also takes the plan's ping-only entries, so a
+holiday's run pings with no decision. A backtest runs the stage alone, with no
+watch and no ping, because its clock is history's and no dead-man check
+watches it.
 """
 
 from __future__ import annotations
@@ -23,7 +25,7 @@ from ithildinruntime.core import (
     Storage,
     Timer,
 )
-from ithildinruntime.monitoring import DeadMan, MonitoringStage, Pages, Pushes, Watch
+from ithildinruntime.monitoring import DeadMan, MonitoringStage, Pages, PingOnly, Pushes, Watch
 
 from .loop import Stage, Table
 
@@ -74,6 +76,33 @@ class MonitoringWorker:
             record=record,
         )
         trading = Mode(mode) is not Mode.BACKTEST
+        dead_man = (
+            DeadMan(
+                store=store,
+                alerts=alerts,
+                deployment=deployment,
+                instance=instance,
+                now=timer.now,
+                refused_at=refused_at,
+            )
+            if trading
+            else None
+        )
+        ping_only = (
+            PingOnly(
+                store=store,
+                pages=self.pages,
+                dead_man=dead_man,
+                deployment=deployment,
+                run=plan.run,
+                pings=plan.pings,
+                instance=instance,
+                now=timer.now,
+                record=record,
+            )
+            if dead_man is not None and plan.pings
+            else None
+        )
         self.watch = (
             Watch(
                 pages=self.pages,
@@ -84,18 +113,7 @@ class MonitoringWorker:
                 clock=clock,
                 record=record,
                 counts=counts,
-            )
-            if trading
-            else None
-        )
-        dead_man = (
-            DeadMan(
-                store=store,
-                alerts=alerts,
-                deployment=deployment,
-                instance=instance,
-                now=timer.now,
-                refused_at=refused_at,
+                ping_only=ping_only,
             )
             if trading
             else None

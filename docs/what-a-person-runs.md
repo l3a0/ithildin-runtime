@@ -415,6 +415,18 @@ To move the email to another address, subscribe and confirm the new address by s
 
 The drill rows for an email subscription under [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) read the subscription's `ConfirmationWasAuthenticated` attribute and expect `true`.
 
+#### Write the session-ready route's address
+
+The session-ready check's route posts to the environment's push topic, whose name is its only password, so `infra/modules/session_ready` creates the route's API destination with a stand-in address and never changes it again. The owner writes the real address by hand, once per environment after the first apply, so it enters no tracked file and no OpenTofu state, as [What the session-ready check catches](architecture/07-deployment.md#what-the-session-ready-check-catches) says.
+
+1. Under the owner's credential, signed in to the environment's account, find the destination's name, which the module's `api_destination` output gives, such as `ithildin-shadow-session-ready-shadow`.
+2. Run `aws events update-api-destination --name <name> --invocation-endpoint <address> --http-method POST --connection-arn <connection ARN>`, typing the environment's own topic address at the command line. `aws events describe-api-destination --name <name>` gives the connection's ARN.
+3. Run the drill row for the push topic in [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm), which sends a push through the route and checks that it names this environment's topic and never marketlake's.
+
+#### Set the dead-man check's schedule
+
+Each deployment's check on healthchecks.io runs by cron expression in the `America/New_York` zone, and `runtime/deployment.py` pins the expression beside the deployment, such as `40 15 * * 1-5` for shadow. The owner sets the check's schedule to that expression by hand when creating the check, and again whenever a pull request moves the pin, before that pull request merges, since `tests/test_schedules.py` fails a release whose schedules give another one.
+
 ### Measure a stress move
 
 The risk gate's net cap follows the stress move, m, and every order halts until the hard caps name a record of it. [How the stress move is measured](architecture/05-building-blocks.md#how-the-stress-move-is-measured) says what the command reads and why, and [The stress move's record](architecture/08-crosscutting-concepts.md#the-stress-moves-record) what each key holds.

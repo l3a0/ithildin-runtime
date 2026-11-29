@@ -25,8 +25,9 @@ timer ended stored none.
 3. **What it writes, in order.** First the halts of every stop it found: for
    each held strategy a `StrategyHalt` at `strategy_halt_key(account,
    strategy, "supervisor", "unclean_stop", at, n)`, created once, where `at` is
-   the run's last journaled decision, or the plan's first decision where the
-   journal names none, and `n` counts the run's pauses from 1, so each pause's
+   the run's last journaled decision, or the plan's first entry where the
+   journal names none, a decision or, on a holiday's plan, a ping-only entry,
+   and `n` counts the run's pauses from 1, so each pause's
    halts have keys of their own. Then for each stop, the oldest first, one
    `pause` journal entry and its alarm. A crash anywhere leaves halts a rerun
    finds, as #33 asks of every strategy halt, and a pause of a newer run never
@@ -38,11 +39,12 @@ timer ended stored none.
    still gets its pause.
 5. **A failure holds.** Only a store's answer of "missing" reads as absent.
    Any failure holds every strategy of the table at the open of today's
-   session, alarms with what failed and raises `HoldFailed`, so the supervisor
-   writes no plan and no release file. Workers this machine released before,
-   on a restart in the session, run on with no supervisor, and no other worker
-   starts. It journals no pause, because the check did not finish, and the
-   next start runs it all again.
+   session, or at midnight UTC of today where it has none, alarms with what
+   failed and raises `HoldFailed`, so the supervisor writes no plan and no
+   release file. Workers this machine released before, on a restart in the
+   session, run on with no supervisor, and no other worker starts. It journals
+   no pause, because the check did not finish, and the next start runs it all
+   again.
 
 Execution's `Controls.strategy` refuses every new order of a strategy whose
 halts folder holds a blob, at three points on the order path, so the halt is
@@ -55,7 +57,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime, time
 
 from ithildinruntime.core import (
     RUN_RECORD_FORMAT,
@@ -180,7 +182,7 @@ def hold_after_unclean_stops(
     except Exception as error:
         # Any failure holds, so an error nobody foresaw never reads as nothing to hold.
         reason = error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
-        at = sessions.session(today).open
+        at = _held_at(today, sessions)
         held = write_halts(
             storage,
             account,
@@ -374,9 +376,20 @@ def _judged(
         return Unclean(run, reason, max(decided), max(decided), boots, count)
     data = storage.read_blob(plan_key(deployment, run))
     plan = decode(data, Plan)
-    if not plan.decisions:
-        raise Halt(f"the plan of {run} holds no decision, so no halt can name one")
-    return Unclean(run, reason, None, plan.decisions[0].at, boots, count)
+    entries = [d.at for d in plan.decisions] + list(plan.pings)
+    if not entries:
+        raise Halt(f"the plan of {run} holds no entry, so no halt can name one")
+    return Unclean(run, reason, None, min(entries), boots, count)
+
+
+def _held_at(today: date, sessions: SessionTable) -> datetime:
+    """When a hold that could not finish holds: today's open, or midnight UTC on a day with none.
+
+    A fixed time of the day, so each retry on that day writes the same keys.
+    """
+    if today in sessions.sessions:
+        return sessions.session(today).open
+    return datetime.combine(today, time(0), UTC)
 
 
 def write_halts(
@@ -483,7 +496,14 @@ def _alarm(
         if o.state is OrderState.CANCEL_SENT
     ]
     doubtful = [o.intent.client_order_id for o in view.live.values() if o.state in DOUBTFUL]
-    cutoff = cancel_cutoff(sessions.session(today).close, sessions)
+    if today in sessions.sessions:
+        cutoff = cancel_cutoff(sessions.session(today).close, sessions)
+        cancel = f"An order to cancel goes out at the broker by {cutoff:%H:%M} UTC today"
+    else:
+        cancel = (
+            f"{today.isoformat()} has no session, so nothing trades today, and an order to "
+            "cancel goes out at the broker before the next session opens"
+        )
     parts = [
         f"{deployment}: {unclean.reason}, so {', '.join(strategies)} stays held and sends "
         "no new order",
@@ -491,7 +511,7 @@ def _alarm(
         f"Working orders: {'; '.join(working) or 'none'}",
         f"Orders with a cancel sent and not settled: {'; '.join(pending) or 'none'}",
         f"Orders in doubt, by client order id: {'; '.join(doubtful) or 'none'}",
-        f"An order to cancel goes out at the broker by {cutoff:%H:%M} UTC today",
+        cancel,
         who(mode),
     ]
     return ". ".join(parts)

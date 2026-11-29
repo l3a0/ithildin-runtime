@@ -143,6 +143,31 @@ class SessionTable:
             raise Halt("the session table holds no session")
         return max((s.close + s.utc_offset).time() for s in self.sessions.values())
 
+    def offset_on(self, day: date) -> timedelta:
+        """The exchange's offset from UTC on `day`, a session or a weekday with none.
+
+        A weekday market holiday has no row, so it takes the offset of a session
+        in its own Monday-to-Friday week. New York changes its clocks only on a
+        Sunday, so every weekday of one week shares an offset. A date outside the
+        table's range, a weekend, and a week with no session at all halt.
+        """
+        if not self.first <= day <= self.last:
+            raise Halt(
+                f"{day.isoformat()} is outside the session table's range, "
+                f"{self.first.isoformat()} to {self.last.isoformat()}"
+            )
+        found = self.sessions.get(day)
+        if found is not None:
+            return found.utc_offset
+        if day.weekday() >= 5:
+            raise Halt(f"{day.isoformat()} is a weekend, so no time of the exchange falls on it")
+        monday = day - timedelta(days=day.weekday())
+        for n in range(5):
+            near = self.sessions.get(monday + timedelta(days=n))
+            if near is not None:
+                return near.utc_offset
+        raise Halt(f"the session table holds no session in the week of {day.isoformat()}")
+
     def sessions_after(self, day: date) -> int:
         """How many sessions the table holds after `day`."""
         return sum(1 for d in self.sessions if d > day)

@@ -23,10 +23,12 @@ import pytest
 
 from ithildinruntime.adapters import FolderStore, LogAlerts, SystemTimer
 from ithildinruntime.core import (
+    PLAN_FORMAT,
     RUN_RECORD_FORMAT,
     Alarm,
     BeforeClose,
     Clears,
+    Halt,
     Heartbeat,
     Mode,
     OrderIntent,
@@ -44,6 +46,7 @@ from ithildinruntime.core import (
     heartbeats_prefix,
     journal_entry_key,
     load_sessions,
+    ping_entry_key,
     plan_key,
     result_key,
     run_halt_key,
@@ -225,7 +228,9 @@ class World:
 
 def _plan(day: date) -> Plan:
     at = to_utc(day, BeforeClose(20), SESSIONS)
-    return Plan(1, DEPLOYMENT, day.isoformat(), Mode.PAPER, RELEASE, (PlanDecision(at, (CHAN,)),))
+    return Plan(
+        PLAN_FORMAT, DEPLOYMENT, day.isoformat(), Mode.PAPER, RELEASE, (PlanDecision(at, (CHAN,)),)
+    )
 
 
 @pytest.fixture
@@ -343,7 +348,8 @@ def test_a_second_start_after_the_stop_writes_nothing_new(world: World) -> None:
 
 def test_a_day_with_no_session_starts_no_run(world: World) -> None:
     outcome = world.supervisor().run(date(2026, 10, 3))
-    assert outcome.code == EXIT_STOPPED and "no session on 2026-10-03" in outcome.line
+    assert outcome.code == EXIT_STOPPED
+    assert "no session and no ping due on 2026-10-03" in outcome.line
     assert not (world.root / "runs").exists() and not (world.root / "local").exists()
 
 
@@ -1389,22 +1395,16 @@ def test_an_unclean_run_whose_plan_holds_no_decision_holds_everything(world: Wor
     empty = Plan(1, DEPLOYMENT, YESTERDAY.isoformat(), Mode.PAPER, RELEASE, ())
     world.put(plan_key(DEPLOYMENT, YESTERDAY.isoformat()), encode(empty))
     outcome = world.supervisor().run(TODAY)
-    assert outcome.code == EXIT_HELD and "holds no decision" in outcome.line
+    assert outcome.code == EXIT_HELD and "holds no entry" in outcome.line
     assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, CAUSE, OPEN, 1)) is not None
 
 
-def test_a_plan_with_no_decision_is_not_stored(world: World) -> None:
-    from datetime import time
-
-    from ithildinruntime.core import ExchangeTime
-
-    # 2026-11-27 closes at 13:00 New York time, so a decision at 15:40 there is dropped.
-    half = date(2026, 11, 27)
-    world.timer.at = SESSIONS.session(half).open
-    late = {CHAN: (ExchangeTime(time(15, 40)),)}
-    outcome = world.supervisor(schedules=late).run(half)
-    assert outcome.code == EXIT_PLAN and "holds no decision" in outcome.line
-    assert world.blob(plan_key(DEPLOYMENT, half.isoformat())) is None
+def test_a_plan_with_no_decision_and_no_ping_is_not_stored(world: World) -> None:
+    world.timer.at = OPEN
+    outcome = world.supervisor(schedules={CHAN: ()}).run(TODAY)
+    assert outcome.code == EXIT_PLAN
+    assert "holds no decision and no ping-only entry" in outcome.line
+    assert world.blob(plan_key(DEPLOYMENT, TODAY.isoformat())) is None
 
 
 # Round 2: what a start that never finished its hold leaves
@@ -2145,3 +2145,159 @@ def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> N
     assert "Where the site shows any leg of the pair fully filled, leave the rest" in alarm
     assert "the pair is whole" not in alarm
     assert other.client_order_id not in alarm.split("The platform's cancel cutoff")[0]
+
+
+# The ping-only plan, #259
+
+
+HOLIDAY = date(2026, 11, 26)
+HALF = date(2026, 11, 27)
+# 15:40 in New York, the check's time on a full day, at November's offset.
+HOLIDAY_PING = datetime(2026, 11, 26, 20, 40, tzinfo=UTC)
+HALF_PING = datetime(2026, 11, 27, 20, 40, tzinfo=UTC)
+
+
+def _records_pings(world: World, run: str) -> None:
+    """Monitoring's record of each ping-only entry, written once the timer reaches it."""
+
+    def tick(world: World) -> None:
+        stored = world.blob(plan_key(DEPLOYMENT, run))
+        if stored is None:
+            return
+        for at in decode(stored, Plan).pings:
+            if world.timer.at >= at:
+                world.put(ping_entry_key(DEPLOYMENT, run, at), b"{}")
+
+    world.on_tick = tick
+    # A holiday's run waits from the morning to the afternoon's ping, longer than most tests.
+    world.most_ticks = 5000
+
+
+def test_a_market_holiday_stores_a_plan_of_one_ping_only_entry(world: World) -> None:
+    world.timer.at = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)
+    _records_pings(world, HOLIDAY.isoformat())
+    outcome = world.supervisor().run(HOLIDAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    plan = decode(world.blob(plan_key(DEPLOYMENT, HOLIDAY.isoformat())), Plan)
+    assert (plan.decisions, plan.pings) == ((), (HOLIDAY_PING,))
+    # The stop waits for monitoring's record of the entry, and for the entry plus the margin.
+    assert world.timer.at >= HOLIDAY_PING + STOP_AFTER_CLOSE
+    assert world.blob(run_stop_key(DEPLOYMENT, HOLIDAY.isoformat())) is not None
+
+
+def test_a_holiday_whose_ping_is_never_recorded_stalls_naming_the_entry(world: World) -> None:
+    world.timer.at = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)
+    world.most_ticks = 5000
+    outcome = world.supervisor().run(HOLIDAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    hour = timedelta(minutes=60)
+    assert hour <= world.timer.at - HOLIDAY_PING < hour + timedelta(seconds=TICK)
+    (alarm,) = world.alarms()
+    assert "monitoring's ping-only entry at 2026-11-26T20:40Z" in alarm
+    assert "an hour after its last ping-only entry" in alarm
+
+
+def test_an_early_close_waits_for_the_full_days_ping_after_its_decision(world: World) -> None:
+    world.timer.at = SESSIONS.session(HALF).open
+    _records_pings(world, HALF.isoformat())
+    decided = to_utc(HALF, BeforeClose(20), SESSIONS)
+
+    def tick(world: World, records=world.on_tick) -> None:
+        records(world)
+        if world.timer.at >= decided:
+            world.results(day=HALF)
+
+    DECIDED[HALF] = decided
+    try:
+        world.on_tick = tick
+        outcome = world.supervisor().run(HALF)
+    finally:
+        del DECIDED[HALF]
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    plan = decode(world.blob(plan_key(DEPLOYMENT, HALF.isoformat())), Plan)
+    assert [d.at for d in plan.decisions] == [decided] and plan.pings == (HALF_PING,)
+    # The close is 18:00 UTC, and the stop waits past it for the 20:40 ping.
+    assert world.timer.at >= HALF_PING + STOP_AFTER_CLOSE
+
+
+def test_a_lost_machine_on_a_holiday_is_held_at_its_ping_only_entry(world: World) -> None:
+    world.opened()
+    run = HOLIDAY.isoformat()
+    holiday = Plan(PLAN_FORMAT, DEPLOYMENT, run, Mode.PAPER, RELEASE, (), (HOLIDAY_PING,))
+    world.put(plan_key(DEPLOYMENT, run), encode(holiday))
+    _start_on(world, "boot-old", day=HOLIDAY)
+    world.timer.at = datetime(2026, 11, 26, 15, 0, tzinfo=UTC)
+    _records_pings(world, run)
+    outcome = world.supervisor(boot="boot-new").run(HOLIDAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    (pause,) = world.pauses()
+    assert pause.run == run and "was lost" in pause.reason
+    # No decision of the run is journaled, so the halt names the plan's ping-only entry.
+    cause = "unclean_stop"
+    assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, cause, HOLIDAY_PING, 1))
+    (alarm,) = [a for a in world.alarms() if "was lost" in a]
+    assert "2026-11-26 has no session, so nothing trades today" in alarm
+
+
+def test_a_hold_that_cannot_finish_on_a_holiday_holds_at_its_midnight(
+    world: World, monkeypatch
+) -> None:
+    from ithildinruntime.runtime.supervisor import hold
+
+    def broken(*args, **kwargs):
+        raise Halt("the journal cannot be read")
+
+    monkeypatch.setattr(hold, "_hold", broken)
+    world.timer.at = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)
+    outcome = world.supervisor().run(HOLIDAY)
+    assert outcome.code == EXIT_HELD, outcome.line
+    midnight = datetime(2026, 11, 26, tzinfo=UTC)
+    assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, CAUSE, midnight, 1)) is not None
+
+
+def test_a_date_past_the_session_table_writes_no_plan_and_alarms(world: World) -> None:
+    outcome = world.supervisor().run(date(2028, 1, 4))
+    assert outcome.code == EXIT_PLAN
+    (alarm,) = world.alarms()
+    assert "could not tell whether 2028-01-04 needs a run" in alarm
+    assert not (world.root / "runs").exists()
+
+
+# The session-ready report
+
+
+def test_the_supervisor_reports_ready_each_minute_once_its_plan_is_stored(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.timer.at = CLOSE - timedelta(minutes=30)
+    world.results()
+    reports: list[float] = []
+    outcome = world.supervisor(ready=lambda: reports.append(world.timer.mono)).run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    # The first tick reports, and each later report comes a minute after the one before.
+    assert reports[0] == 0.0
+    assert all(b - a == 60.0 for a, b in zip(reports, reports[1:], strict=False))
+    # The run ends at the close plus five minutes, 35 minutes on, so 35 reports and the first.
+    assert len(reports) == 36
+
+
+def test_a_failing_report_is_dropped_and_named_once_per_fault(world: World, capsys) -> None:
+    world.opened()
+    world.ran()
+    world.timer.at = CLOSE - timedelta(minutes=10)
+    world.results()
+
+    def refused() -> None:
+        raise ConnectionError("CloudWatch did not answer")
+
+    outcome = world.supervisor(ready=refused).run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    lines = [line for line in capsys.readouterr().err.splitlines() if "session-ready" in line]
+    assert lines == ["ithildin-supervisor: the session-ready report was not sent: ConnectionError"]
+
+
+def test_no_report_goes_before_the_plan_is_stored(world: World) -> None:
+    world.timer.at = OPEN
+    reports: list[int] = []
+    outcome = world.supervisor(schedules={CHAN: ()}, ready=lambda: reports.append(1)).run(TODAY)
+    assert outcome.code == EXIT_PLAN and reports == []

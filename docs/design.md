@@ -2135,14 +2135,15 @@ Five rules keep a day of decisions safe.
    deployment's schedule, a check by cron expression on the exchange's clock, one of the rules stated on the exchange's clock, as architecture/08-crosscutting-concepts.md's `### File formats and keys` says, with a grace period of the longest chain of worker deadlines. On a
    market holiday the supervisor writes a plan with no decisions, and
    monitoring pings anyway, at or after the check's scheduled time, from a
-   ping-only entry the plan carries at that time. The supervisor built so far
-   writes no plan on a day with no session and refuses a plan with no
-   decision, so the ping-only plan is [#201](https://github.com/l3a0/ithildin-runtime/issues/201)'s to build with the dead-man check. healthchecks.io expects a
+   ping-only entry the plan carries at that time. Monitoring's watch takes
+   the entry, withholding its ping on the same causes a decision's ping is
+   withheld on, and records it, and the run's stop waits for that record. A
+   weekend has no check time, so it starts no run. healthchecks.io expects a
    cron check's next ping at the first scheduled time after the last one, so
    a morning ping on an empty plan would still leave the check expecting
    one at the decision time. A period set to the longest gap between decisions
    would span a long weekend, so a run that died on a Tuesday would go
-   unheard until Saturday. On an early close the check's cron expression stays the full day's, so the plan carries a ping-only entry at that time as well, and the run's stop waits for it. A run that dies on an early close therefore alarms at the full day's time, after that day's close, which is the price. The vendor's cron expression stays in step with the `runtime` table: a release whose schedule differs from the check's expression is caught before its session, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how.
+   unheard until Saturday. On an early close the check's cron expression stays the full day's, so the plan carries a ping-only entry at that time as well, and the run's stop waits for it. A run that dies on an early close therefore alarms at the full day's time, after that day's close, which is the price. The vendor's cron expression stays in step with the `runtime` table. Each deployment in `runtime/deployment.py` pins the expression the owner set on healthchecks.io, and `tests/test_schedules.py` fails a release whose schedules give `core.check_cron` another one, so a moved schedule is caught before it merges, and so before its session. The same file holds the check's expression, the host's timer and the session-ready check's due time to `core`'s calendar across a clock change and a half day. Whether the check on healthchecks.io still carries the pinned expression is the promotion job's read, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds.
 5. **Market-on-close orders go out before the broker's cutoff, or not at
    all.** The skeleton trades the close with market-on-close orders, which
    [Alpaca rejects](https://docs.alpaca.markets/docs/orders-at-alpaca) when "submitted after 3:50pm", ten minutes before a full

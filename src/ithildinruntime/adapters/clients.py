@@ -1,4 +1,4 @@
-"""The AWS clients the entry points hand the S3 store, marketlake's bucket and SQS.
+"""The AWS clients the entry points hand the S3 store, marketlake's bucket, SQS and CloudWatch.
 
 boto3 is imported here and nowhere else, as the import rule says. Each client is
 built the way the adapter that takes it refuses otherwise.
@@ -122,6 +122,10 @@ class AwsClients:
         return self._session.client(
             "sqs", config=Config(read_timeout=LONGEST_WAIT + READ_MARGIN // 2)
         )
+
+    def cloudwatch(self) -> Any:
+        """The client of the supervisor's session-ready report, which sends each report once."""
+        return self._session.client("cloudwatch", config=Config(retries={"total_max_attempts": 1}))
 
     def queue_url(self, sqs: Any, name: str) -> str:
         """The URL of the queue `name`, which carries the account's id and so is never tracked."""

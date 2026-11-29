@@ -16,7 +16,9 @@ never waits on `Clock.wait_until`.
 
 One start runs in this order.
 
-1. A day with no session ends at once, with no plan and no release file.
+1. A day the dead-man check expects no ping, a weekend, ends at once, with no
+   plan and no release file. A weekday market holiday runs, with a plan of
+   ping-only entries and no decision, as `core/plan.py` says.
 2. It reads today's start records, so the hold can tell a lost machine from a
    restart.
 3. Outside a backtest it runs the hold after an unclean stop, as `hold` says,
@@ -30,9 +32,15 @@ One start runs in this order.
    this boot.
 7. On each tick, outside a backtest, it checks the deadline of each order in
    doubt, as `deadline` says, and halts the run past it, and then stores its
-   heartbeat, which monitoring reads.
-8. It stores the run's stop once every stage has a result for every decision
-   and, outside a backtest, the close has passed by `STOP_AFTER_CLOSE`. #151
+   heartbeat, which monitoring reads. It also reports to the session-ready
+   check every `READY_EVERY` seconds, from the first tick on, because the plan is
+   stored or read by then. The check is due each weekday morning, and a report
+   that fails is dropped as a beat is, since the check pages when reports stop.
+8. It stores the run's stop once every stage has a result for every decision,
+   monitoring has recorded every ping-only entry, and, outside a backtest, the
+   run's end has passed by `STOP_AFTER_CLOSE`. The run's end is the later of its
+   session's close and its last ping-only entry, so a holiday's run ends after
+   its ping and an early close's after the full day's ping. #151
    adds a third condition, that the run has read the day's fills. Outside a
    backtest it first reads the run's halt, and stores the stop only where the
    store answers that there is none. Where the run's halt could not be stored, a
@@ -42,8 +50,8 @@ One start runs in this order.
    halt from it and ends with 3, and halts the run where those halts cannot be
    read. The stop reads them again, and stores no stop and ends with 1 where it
    cannot.
-9. At `STALL_AFTER_CLOSE` past the close, a result still missing alarms and the
-   start ends with no stop.
+9. At `STALL_AFTER_CLOSE` past the run's end, a result or a record of a
+   ping-only entry still missing alarms and the start ends with no stop.
 
 It is safe as one instance, because each write it makes is create-only. A
 second instance acting on the same read of the run needs the plan's lease,
@@ -88,6 +96,8 @@ from ithildinruntime.core import (
     encode,
     heartbeat_key,
     load_sessions,
+    ping_entry_key,
+    ping_times,
     plan_key,
     result_key,
     run_halt_key,
@@ -132,6 +142,7 @@ __all__ = [
     "EXIT_PLAN",
     "EXIT_STALLED",
     "EXIT_STOPPED",
+    "READY_EVERY",
     "Outcome",
     "Supervisor",
     "read_release_file",
@@ -145,6 +156,9 @@ EXIT_STALLED = 4
 EXIT_HELD = 5
 EXIT_PLAN = 6
 EXIT_ASKED = 7
+# How often the supervisor reports to the session-ready check once its plan is stored or read.
+# The check's alarm reads five-minute periods, so this puts several reports in each.
+READY_EVERY = 60.0
 # The cause a strategy's halt names where it stands in for a run's halt that could not be stored.
 RUN_HALT_CAUSE = "run_halt"
 # How a strategy's halt that stands in for the run's own begins its reason.
@@ -199,6 +213,8 @@ class Supervisor:
         sessions: SessionTable | None = None,
         span: tuple[date, date] | None = None,
         say: Callable[[str], None] = print,
+        ready: Callable[[], None] | None = None,
+        ready_every: float = READY_EVERY,
     ) -> None:
         self._mode = Mode(mode)
         if (self._mode is Mode.BACKTEST) != (span is not None):
@@ -226,6 +242,10 @@ class Supervisor:
         self._say = say
         # The type of the error the last beat met, so each fault is named once as it starts.
         self._beat_fault: str | None = None
+        self._ready = ready
+        self._ready_every = ready_every
+        self._ready_last: float | None = None
+        self._ready_fault: str | None = None
 
     @property
     def _trading(self) -> bool:
@@ -235,9 +255,23 @@ class Supervisor:
         """One start of the supervisor on `today`, to the run's stop or the reason it ends."""
         if self._span is not None:
             first, last = self._span
-        elif today not in self._sessions.sessions:
-            return Outcome(EXIT_STOPPED, f"no session on {today.isoformat()}, so no run starts")
         else:
+            if today not in self._sessions.sessions:
+                try:
+                    due = ping_times(today, self._schedules, self._sessions)
+                except Halt as halt:
+                    self._raise(
+                        PLAN_UNSTORED,
+                        f"{self._deployment}: the supervisor could not tell whether "
+                        f"{today.isoformat()} needs a run, so it writes no plan and the "
+                        f"dead-man check pages at its time: {halt.reason}",
+                    )
+                    return Outcome(EXIT_PLAN, halt.reason)
+                if not due:
+                    return Outcome(
+                        EXIT_STOPPED,
+                        f"no session and no ping due on {today.isoformat()}, so no run starts",
+                    )
             first = last = today
         run = run_part(self._mode, first, last)
         count: int | None = None
@@ -405,8 +439,8 @@ class Supervisor:
             table=self._sessions,
         )
         plan, key = built.plan, plan_key(self._deployment, built.plan.run)
-        if not plan.decisions:
-            raise Halt(f"the plan of {plan.run} holds no decision")
+        if not plan.decisions and not plan.pings:
+            raise Halt(f"the plan of {plan.run} holds no decision and no ping-only entry")
         if self._storage.claim(key, encode(plan)):
             return plan
         try:
@@ -447,8 +481,9 @@ class Supervisor:
     def _watch(self, plan: Plan) -> Outcome:
         stages = [stage.name for stage in self._table.stages]
         decisions = [d.at for d in plan.decisions]
-        close = self._sessions.session(self._sessions.opened_by(decisions[-1]).day).close
+        end, ending = _end(plan, self._sessions)
         first_open = dict.fromkeys(stages, 0)
+        unrecorded = list(plan.pings)
         journal = Journal(self._store, self._account)
         if self._trading:
             try:
@@ -470,15 +505,24 @@ class Supervisor:
                     return self._halt_run(plan, stages, decisions, late)
                 # After the check of orders in doubt, so a slow or failing beat delays no halt.
                 self._beat(self._timer.now())
+                self._report_ready()
             missing = self._missing(plan.run, stages, decisions, first_open)
-            if not missing and (not self._trading or now >= close + STOP_AFTER_CLOSE):
+            unrecorded = self._unrecorded(plan.run, unrecorded)
+            if (
+                not missing
+                and not unrecorded
+                and (not self._trading or now >= end + STOP_AFTER_CLOSE)
+            ):
                 return self._stop(plan, stages, decisions)
-            if self._trading and missing and now >= close + STALL_AFTER_CLOSE:
-                said = "; ".join(f"{stage} at {at:%Y-%m-%dT%H:%M}Z" for stage, at in missing)
+            if self._trading and (missing or unrecorded) and now >= end + STALL_AFTER_CLOSE:
+                said = "; ".join(
+                    [f"{stage} at {at:%Y-%m-%dT%H:%M}Z" for stage, at in missing]
+                    + [f"monitoring's ping-only entry at {at:%Y-%m-%dT%H:%M}Z" for at in unrecorded]
+                )
                 self._raise(
                     STALL,
                     f"{self._deployment}: {plan.run} has no result for {said} an hour after "
-                    "the close, so the supervisor ends with no stop. The next session's start "
+                    f"{ending}, so the supervisor ends with no stop. The next session's start "
                     "holds every strategy, unless the missing result lands and a person "
                     "starts the supervisor's unit again before then, which stores the stop, "
                     "or the run's "
@@ -521,6 +565,45 @@ class Supervisor:
             self._beat_fault = fault
         else:
             self._beat_fault = None
+
+    def _report_ready(self) -> None:
+        """Report to the session-ready check, at most every `ready_every` seconds.
+
+        One try and no retry, and any error is dropped, as a beat's is, because the
+        check pages when the reports stop, whatever stopped them. One line of
+        standard error names the error's type each time a fault starts.
+        """
+        if self._ready is None:
+            return
+        moment = self._timer.monotonic()
+        if self._ready_last is not None and moment - self._ready_last < self._ready_every:
+            return
+        self._ready_last = moment
+        try:
+            self._ready()
+        except Exception as error:
+            fault = type(error).__name__
+            if fault != self._ready_fault:
+                print(
+                    f"ithildin-supervisor: the session-ready report was not sent: {fault}",
+                    file=sys.stderr,
+                )
+            self._ready_fault = fault
+        else:
+            self._ready_fault = None
+
+    def _unrecorded(self, run: str, pings: list[datetime]) -> list[datetime]:
+        """Each ping-only entry monitoring has not recorded yet, reading only those not found."""
+        left = []
+        for at in pings:
+            try:
+                if self._storage.exists(ping_entry_key(self._deployment, run, at)):
+                    continue
+            except Halt:
+                # A store that does not answer says nothing yet, and the next tick reads again.
+                pass
+            left.append(at)
+        return left
 
     def _missing(
         self, run: str, stages: list[str], decisions: list[datetime], first_open: dict[str, int]
@@ -775,6 +858,16 @@ class Supervisor:
         )
         self._storage.keep(run_stop_key(self._deployment, plan.run), encode(record))
         return Outcome(EXIT_STOPPED, f"{plan.run} stopped cleanly")
+
+
+def _end(plan: Plan, sessions: SessionTable) -> tuple[datetime, str]:
+    """The run's end, the later of its last decision's close and its last ping-only entry,
+    and the words that name it."""
+    ends = [(at, "its last ping-only entry") for at in plan.pings[-1:]]
+    if plan.decisions:
+        close = sessions.session(sessions.opened_by(plan.decisions[-1].at).day).close
+        ends.append((close, "the close"))
+    return max(ends)
 
 
 def _said(error: BaseException) -> str:

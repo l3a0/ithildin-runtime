@@ -81,6 +81,7 @@ __all__ = [
     "Outcome",
     "PastLimit",
     "Plan",
+    "PingEntry",
     "PlanDecision",
     "PositionsRead",
     "Price",
@@ -1645,12 +1646,38 @@ class PlanDecision(_Record):
 
 @dataclass(frozen=True)
 class Plan(_Record):
+    """A run's plan: its decisions, and the ping-only entries the dead-man check expects.
+
+    A ping-only entry is a UTC time at which monitoring pings with no decision
+    behind it, as `core/plan.py` says, and the run's stop waits for monitoring's
+    record of each.
+    """
+
     format: int
     deployment: str
     run: str
     mode: Mode
     release: str
     decisions: tuple[PlanDecision, ...]
+    pings: tuple[datetime, ...] = ()
+
+
+@dataclass(frozen=True)
+class PingEntry(_Record):
+    """Monitoring's record of one ping-only entry: whether it pinged, and why not where it did not.
+
+    It is created once, after the ping is tried, so the supervisor's stop waits
+    for it as it waits for each decision's results.
+    """
+
+    format: int
+    deployment: str
+    run: str
+    at: datetime
+    writer: str
+    sent: bool
+    why: str
+    recorded_at: datetime
 
 
 @dataclass(frozen=True)

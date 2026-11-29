@@ -12,6 +12,7 @@ from .clients import AwsClients, CredentialFileError
 from .clocks import HistoryClock, SystemTimer, WallClock
 from .folder import Faults, FolderStore
 from .pipe import PipeQueue
+from .ready import CloudWatchReady
 from .s3 import S3Store
 from .sqs import SqsQueue
 from .time_servers import (
@@ -27,6 +28,7 @@ __all__ = [
     "TIME_SERVERS",
     "AskFailed",
     "AwsClients",
+    "CloudWatchReady",
     "CredentialFileError",
     "Exchange",
     "Faults",

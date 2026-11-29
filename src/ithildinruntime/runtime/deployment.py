@@ -21,12 +21,21 @@ an alert channel and never the environment's name.
    decisions` leaves where schedules live to #11. A schedule here stays outside
    its strategy's hash, so changing one moves no hash, until #11 folds the
    schedule into the strategy's file.
+4. **So do the schedules that resolve New York time on their own.** Each
+   deployment pins its dead-man check's cron expression, which the owner sets
+   by hand on healthchecks.io, and `tests/test_schedules.py` fails a release
+   whose schedules give `core.check_cron` another one, so a moved schedule is
+   caught before its session. The host's timer starts each weekday's run at
+   `SESSION_TIMER`, and the session-ready check is due `SESSION_READY_MARGIN`
+   after it. #202's timer unit and its apply of the session-ready module read
+   these, through `timer_calendar` and `ready_schedule`.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta
 from pathlib import Path
 from types import MappingProxyType
 
@@ -34,6 +43,7 @@ from ithildinruntime.core import (
     STRATEGIES,
     BeforeClose,
     EventKind,
+    ExchangeTime,
     Mode,
     ScheduleTime,
     StrategyConfig,
@@ -51,19 +61,31 @@ from .risk_worker import RISK_ROW
 
 __all__ = [
     "ENVIRONMENTS",
+    "SESSION_READY_MARGIN",
+    "SESSION_TIMER",
     "STOP_ROUTE",
     "WORKERS",
     "Deployment",
     "Environment",
     "deployment_table",
     "environment",
+    "ready_schedule",
     "stage_table",
+    "timer_calendar",
 ]
 
 # The route of the run's stop, which every worker hears.
 STOP_ROUTE = "runs/{deployment}/*/stop.json"
 # Every worker, by the component its rows name, in the order a person reads them.
 WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
+# When the host's timer starts each weekday's run, on the exchange's clock: half an hour before
+# the open, time for the hold and the plan. A working value until #202's timer unit runs on
+# shadow and measures the start.
+SESSION_TIMER = ExchangeTime(time(9, 0))
+# How long after the timer the session-ready check is due, still six hours before close−20.
+SESSION_READY_MARGIN = timedelta(minutes=30)
+# The exchange's zone, which both schedules below name, as healthchecks.io's check does.
+_ZONE = "America/New_York"
 
 
 @dataclass(frozen=True)
@@ -73,6 +95,9 @@ class Deployment:
     name: str
     account: str
     schedules: Mapping[str, tuple[ScheduleTime, ...]]
+    # The dead-man check's cron expression on healthchecks.io, in New York time, as the owner
+    # set it by hand. `tests/test_schedules.py` holds it equal to `core.check_cron(schedules)`.
+    check_cron: str = ""
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -112,7 +137,12 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             region="us-east-1",
             bucket="ithildin-runtime-shadow",
             queue_prefix="ithildin-shadow",
-            deployment=Deployment("shadow", "shadow1", {"chan_bollinger": (BeforeClose(20),)}),
+            deployment=Deployment(
+                "shadow",
+                "shadow1",
+                {"chan_bollinger": (BeforeClose(20),)},
+                check_cron="40 15 * * 1-5",
+            ),
         ),
     }
 )
@@ -125,6 +155,30 @@ def environment(name: str) -> Environment:
     except KeyError:
         known = ", ".join(sorted(ENVIRONMENTS))
         raise KeyError(f"the release knows no environment {name!r}, only {known}") from None
+
+
+def timer_calendar(start: ExchangeTime = SESSION_TIMER) -> str:
+    """The host's timer's `OnCalendar` line: every weekday at `start`, in New York time.
+
+    A weekday market holiday starts a run too, whose plan holds its ping-only
+    entries, so the timer does not skip one.
+    """
+    return f"Mon..Fri *-*-* {start.local:%H:%M:%S} {_ZONE}"
+
+
+def ready_schedule(
+    start: ExchangeTime = SESSION_TIMER, margin: timedelta = SESSION_READY_MARGIN
+) -> tuple[str, str]:
+    """When the session-ready check is due, as EventBridge Scheduler's cron and its time zone.
+
+    It is `margin` after the timer on every weekday, the days the timer starts a
+    run. A due time past midnight is refused, since the check would fall on the
+    next day.
+    """
+    due = datetime.combine(datetime(2000, 1, 3), start.local) + margin
+    if due.date() != datetime(2000, 1, 3).date() or due.second:
+        raise ValueError(f"the session-ready check cannot be due at {due:%H:%M:%S} that day")
+    return f"cron({due.minute} {due.hour} ? * MON-FRI *)", _ZONE
 
 
 def stage_table(strategies: Iterable[StrategyConfig]) -> Table:

@@ -507,12 +507,13 @@ A body that cannot be stored halts, and is held as a capture under [Rule 1: a wr
 
 #### Which clock a schedule follows, and how it becomes UTC
 
-**Two rules are stated on the exchange's clock, and resolved to UTC once.** They follow New York's clock because the market does.
+**Three rules are stated on the exchange's clock, and resolved to UTC once.** They follow New York's clock because the market does.
 
 1. The host's timer, which starts the run before the session and stops it after the close.
 2. The heartbeat check's cron expression.
+3. The session-ready check's due time, which EventBridge Scheduler reads.
 
-A rule written in UTC would move by an hour against the close each time the clocks change. So each is written as the exchange's local time, and one calendar function in `core` turns it into a UTC instant for each session.
+A rule written in UTC would move by an hour against the close each time the clocks change. So each is written as the exchange's local time, and one calendar function in `core` turns it into a UTC instant for each session. Each of the three also reads its own time zone data, so `tests/test_schedules.py` holds each to that function across a clock change and a half day. `runtime/deployment.py` pins all three.
 
 **The calendar function takes the trading sessions as data.** `core` imports no calendar library, because the usual one, `exchange_calendars` 4.13.2, would pull pandas and numpy into every worker. The table of sessions and their closes is a committed data file, checked by its SHA-256, which a script regenerates from `exchange_calendars` at a pinned version. An early close is the case that matters: on 2026-11-27 the close is 18:00 UTC, three hours before a normal day's, so close−20 falls at 17:40 UTC that day and at 20:40 UTC on 2026-11-30.
 
@@ -766,6 +767,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A rewrite-planning page's claim and its sent record, one for each load parameter and level in the environment | `load/<parameter>-<level>/claim.json`, `load/<parameter>-<level>/sent.json` |
 | Monitoring's claim on a flag's page and its sent record, which outlive every run | `flags/<deployment>/<instrument>/<session>-<field>-<rule>/claim.json`, `.../sent.json` |
 | Monitoring's claim on each other page of a run and its sent record | `runs/<deployment>/<run>/monitoring/pages/<page>/claim.json`, `.../sent.json` |
+| Monitoring's record of a ping-only entry of the plan, which the run's stop waits for | `runs/<deployment>/<run>/monitoring/pings/<decision>.json`, with the entry's time in the decision's form |
 | Monitoring's record of each ping it sent or withheld, and the supervisor's heartbeat | `heartbeats/<deployment>/monitoring/<UTC time>.json`, `heartbeats/<deployment>/supervisor/<UTC time>.json` |
 | A heartbeat | `heartbeats/<deployment>/<writer>/<UTC time>.json` |
 | A restart record | `restarts/<deployment>/<run>/<worker>/<boot>/<count>.json`, with the count padded to six digits |

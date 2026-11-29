@@ -1119,7 +1119,15 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
 ##### What the session-ready check catches
 
-Each environment also gets a session-ready check in CloudWatch, due at the session timer plus a margin. The supervisor reports to it once it has written or read the plan and has heard the plan's own event. So a VM that never booted, or an event path dead since the open, alarms in the morning rather than after the cutoff.
+Each environment also gets a session-ready check in CloudWatch, due at the session timer plus a margin. The supervisor reports to it once it has written or read the plan and has heard the plan's own event. So a VM that never booted, or an event path dead since the open, alarms in the morning rather than after the cutoff. The report waits for the plan's event once the supervisor hears it, which [#288](https://github.com/l3a0/ithildin-runtime/issues/288) builds, and until then it goes once the plan is stored or read.
+
+A CloudWatch alarm follows UTC and knows no weekday, so `infra/modules/session_ready` makes it due in three steps.
+
+1. An EventBridge Scheduler schedule writes a 0 to the deployment's `Ready` metric on every weekday at the timer plus the margin, in New York time. `runtime/deployment.py` gives that time as 09:30, half an hour after a 09:00 timer.
+2. The supervisor writes a 1 to the same metric each minute, from the moment its plan is stored or read until it ends.
+3. The alarm reads each five minutes' largest value and fires below 1. A period with no data counts as healthy.
+
+So the due period holds the 0 and no 1 only when no supervisor is ready. The next period holds no data and the alarm returns to OK, so a second missed day changes its state again and pages again. A weekday market holiday runs a supervisor too, whose plan holds its ping-only entry, so it reports and nothing pages. The price is the schedule, its role, which the apply passes to Scheduler, and the route's connection, whose stand-in key EventBridge keeps in a secret billed at about $0.40 a month.
 
 #### Environment rule 9: how each check reaches the owner
 

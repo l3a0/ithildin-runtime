@@ -28,8 +28,8 @@ How a worker runs, in order.
 
 Each command ends with one of these codes, which #202's units read.
 
-- 0: the run's stop is stored, or SIGTERM ended a worker, or a day with no
-  session started nothing.
+- 0: the run's stop is stored, or SIGTERM ended a worker, or a weekend, a day the
+  dead-man check expects no ping, started nothing.
 - 1, or any other: a failure, whose traceback goes to the host's journal, and
   so does a crash by a signal. The supervisor also ends with 1, and alarms, where
   it cannot read the run's halt, or store it, so the host restarts it to try
@@ -89,6 +89,7 @@ from zoneinfo import ZoneInfo
 from ithildinruntime.adapters import (
     TIME_SERVERS,
     AwsClients,
+    CloudWatchReady,
     CredentialFileError,
     LogAlerts,
     S3Store,
@@ -716,6 +717,7 @@ def supervisor_for(
         alerts=alerts,
         release_file=settings.release_file,
         wait=stop.wait,
+        ready=CloudWatchReady(clients.cloudwatch(), place.deployment.name),
     )
 
 
