@@ -1271,7 +1271,7 @@ def test_a_deleted_claim_is_owed_no_more_and_the_ping_comes_back(world: World) -
     prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
     world.pages.resend(prefix)
     assert world.pages.owed == (key,)
-    # A claim gone from the listing, as a deletion under flags/ leaves, is owed no more.
+    # A claim gone from the listing, however it went, is owed no more.
     (world.root / key).unlink()
     world.pages.resend(prefix)
     assert world.pages.owed == ()

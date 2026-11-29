@@ -298,9 +298,9 @@ class Pages:
                 # A page this instance saw go is left out, so a read while the loop below
                 # reads the store does not see it owed.
                 self._owed |= _unsent(keys) - self._sent
-            # A claim gone from the listing is owed no more, so the ping comes back without a
-            # restart. The bucket refuses a delete under `runs/`, so the owner writes a sent
-            # record beside a claim there instead, which the loop below reads the same way.
+            # A claim gone from the listing, however it went, is owed no more, so the ping comes
+            # back without a restart. No role deletes a claim, so to free one the owner writes a
+            # sent record beside it, which the loop below reads the same way.
             gone = held - keys
             self._owed -= gone
             self._unreadable -= gone

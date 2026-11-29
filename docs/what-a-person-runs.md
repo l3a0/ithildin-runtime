@@ -121,6 +121,7 @@ Two credentials keep duties apart only if a different principal holds each. So a
 | Use the switch that stops restarts and scaling | The operator | The owner |
 | Confirm a trade as the broker's own | The owner | The owner |
 | Read the log and state stores | The owner or the operator | The owner or the operator |
+| Write a page's sent record by hand, to free a claim monitoring cannot read, as [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says | The owner | The owner |
 
 The operator approves no apply to any environment.
 
