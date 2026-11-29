@@ -33,9 +33,9 @@ reports` says monitoring writes before the ping, is #204's, and goes between
 steps 4 and 5. A halt of monitoring's own, such as a result it cannot read,
 pages with its reason, once per reason in a run and again after a decision
 succeeds as step 2's halts do, becomes its result and sends no ping, so the
-dead-man check pages too. A store outage, or a halt whose last success cannot be
-read, pages here once in a run whatever succeeds between, and the store's own
-outage alarm and the dead-man check page each outage.
+dead-man check pages too. A halt whose last success cannot be read pages once in
+a run. A store outage pages at each decision it halts, because the store's own
+outage alarm holds a repeat and the dead-man check waits out its grace.
 The ping goes before the loop stores the result.
 """
 
@@ -229,20 +229,21 @@ class MonitoringStage:
                 scope=f"monitoring:{halt_digest(halt.reason)}",
                 clears=Clears.on(self._live),
             )
-            # Once per reason in a run, and again after a decision succeeds, as a stage's
-            # own halts page. A last success that cannot be read keys it as none. An outage
-            # keys it as none too, without reading the store again, which every instance
-            # and every restart agrees on. So an outage pages here once in a run whatever
-            # succeeds between, and the store's own outage alarm and the dead-man check
-            # page each outage.
-            if not known and isinstance(halt, Outage):
-                since = None
-            elif not known:
-                try:
-                    since = self._last_success(decision, at)
-                except Halt:
-                    since = None
-            after = decision_part(since) if since is not None else "none"
+            # Keyed by the last success, so a reason pages once in a run and again after a
+            # decision succeeds, as a stage's halts page. A last success that cannot be read
+            # keys it as none. An outage keys it by its own decision, which every instance
+            # computes alike without the store: the store's repeat alarm can be held and the
+            # dead-man check waits out its grace, so this is the page each outage gets, and
+            # a repeat is the cheaper failure.
+            if isinstance(halt, Outage):
+                after = f"at-{decision_part(at)}"
+            else:
+                if not known:
+                    try:
+                        since = self._last_success(decision, at)
+                    except Halt:
+                        since = None
+                after = decision_part(since) if since is not None else "none"
             name = f"monitoring-{halt_digest(halt.reason)}-{after}"
             self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))
             return decision.halted(halt)
