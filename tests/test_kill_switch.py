@@ -318,6 +318,61 @@ def test_a_cancel_whose_answer_is_lost_is_looked_up_and_the_pass_is_done() -> No
     assert lookup in stored.header.inputs
 
 
+def test_the_switch_and_a_sync_look_up_one_order_and_journal_one_end(monkeypatch) -> None:
+    """Both look one cancel up, and each lookup is stored in its own stage's folder alone.
+
+    A sync's lookup of the order lands while the pass's own lookup of it is out, so the
+    sync journals the order's end first and the pass's answer journals nothing more.
+    """
+    from ithildinruntime.core import SEND_STAGE, StageKind, StageRun
+    from ithildinruntime.execution.sync import keeper
+    from ithildinruntime.journal import CancelledEntry
+
+    made = faulted(CancelFault.LOSE_REQUEST)
+    pull(made)
+    stage = switch(made)
+    assert stage(lambda: None) is False
+    # The broker now cancels the order where the platform cannot see it.
+    sim = made.broker()
+    sim._faults = replace(sim._faults, cancels={})
+    sim.cancel("sim-o-1")
+    run = StageRun(
+        made.storage(),
+        format=1,
+        stage=SEND_STAGE,
+        kind=StageKind.CAPTURING,
+        deployment=DEPLOYMENT,
+        run=made.run,
+        release=made.release,
+        config_hashes=dict(made.hashes),
+    )
+    decision = run.decision(close_of(FULL), lambda: None)
+    keep = keeper(decision, DEPLOYMENT, made.run, SEND_STAGE, close_of(FULL))
+    real = SimulatedBroker.lookup
+    calls: list[str] = []
+
+    def lookup(self, broker_order_id):
+        calls.append(broker_order_id)
+        if len(calls) == 1:
+            path = made.account.path(made.broker(), lambda: None)
+            state, _ = path.cancel_lookup(FIRST, keep.quietly, SEND_STAGE, close_of(FULL))
+            assert state is OrderState.CANCELLED
+        return real(self, broker_order_id)
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    assert stage(lambda: None) is True
+    assert len(calls) == 2
+    ends = [e for e in entries(made) if isinstance(e, CancelledEntry)]
+    assert [e.client_order_id for e in ends].count(FIRST) == 1
+    reads = [e for e in entries(made) if isinstance(e, ReadEntry) and "lookup-" in e.ref.key]
+    assert len(reads) == 3
+    mine = [r.ref for r in reads if r.stage == SEND_STAGE]
+    assert all("/execution/switch/" in r.ref.key for r in reads if r.stage != SEND_STAGE)
+    # The sync names its own lookup alone, whichever lookups it is handed.
+    keep.listed([r.ref for r in reads])
+    assert decision._captures == tuple(mine)
+
+
 def test_a_cancel_left_pending_leaves_the_pass_owed_again_with_no_fault(monkeypatch) -> None:
     made = faulted(CancelFault.LOSE_REQUEST)
     pull(made)
