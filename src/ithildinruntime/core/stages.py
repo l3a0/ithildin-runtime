@@ -207,6 +207,17 @@ class StageDecision:
         """Name in every later header a blob the stage read in an earlier attempt."""
         self._note(ref)
 
+    def lists(self, ref: BlobRef) -> None:
+        """List in the result, and name in every later header, a capture stored for this decision.
+
+        It is for a capture an earlier attempt or another instance stored and
+        the journal names, such as a lookup that one stored before this attempt
+        could ask, so the result is the same whichever attempt asked the broker.
+        """
+        if ref not in self._captures:
+            self._captures = (*self._captures, ref)
+        self._note(ref)
+
     def capture[T](
         self, name: str, kind: type[T], entry: T, explain: Callable[[T, T], str]
     ) -> Own[T]:

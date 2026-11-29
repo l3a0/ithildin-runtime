@@ -16,16 +16,21 @@ import pytest
 from ithildinruntime.core import (
     CAPS_OUTPUT,
     RECOVER_STAGE,
+    SEND_STAGE,
     VALUATION_OUTPUT,
+    Ack,
     Halt,
     Lease,
+    OrderLookup,
     OrderState,
+    Outcome,
     Stopped,
     StoreUnavailable,
     StrategyEnd,
     account_lease_key,
     caps_key,
     claim_key,
+    decode_output,
     encode,
     kill_switch_key,
     loss_stop_key,
@@ -35,6 +40,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.brokers.faults import EditCash, EditPosition, Faults, OrderFault
+from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import Asked, OrderPath
 from ithildinruntime.journal import (
     DecisionEntry,
@@ -1415,3 +1421,70 @@ def test_a_journal_whose_fold_refuses_an_entry_names_its_cause_and_every_leg_in_
     assert made.submits() == []
     # No abandon is tried on a journal that cannot be read.
     assert tried == []
+
+
+# The sync's lookup of an order the broker no longer lists
+
+
+def _dropped_at_the_send(monkeypatch, lookup=None) -> SendWorld:
+    """A pair working at day 2's recover that the broker no longer lists at its send stage."""
+    first, second = order_id(CHAN, close_of(FULL), 1), order_id(CHAN, close_of(FULL), 2)
+    made = world(faults=Faults(orders={first: OrderFault.FILL_NONE, second: OrderFault.FILL_NONE}))
+    made.ready(close_of(FULL), PAIR)
+    assert made.send_attempt().halt is None
+    working = made.broker().open_orders().orders
+    assert {o.client_order_id for o in working} == {first, second}
+    real = SimulatedBroker.open_orders
+    shown = {"working": True}
+
+    def open_orders(self):
+        read = real(self)
+        return replace(read, orders=working) if shown["working"] else read
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", open_orders)
+    if lookup is not None:
+        monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    made.ready(close_of(DAYS[1]), {CHAN: {GLD: 0, USO: 0}})
+    # From here the broker lists neither: they expired at day 1's close.
+    shown["working"] = False
+    return made
+
+
+def _send_lookups(made: SendWorld) -> list[tuple[str, OrderLookup]]:
+    prefix = output_key(DEPLOYMENT, made.run, made.at, SEND_STAGE, "x").rpartition("/")[0]
+    keys = sorted(k for k in made.store.blobs if k.startswith(f"{prefix}/lookup-"))
+    return [(k, decode_output(made.store.blobs[k], OrderLookup).entries[0]) for k in keys]
+
+
+def test_the_send_stages_sync_stores_its_lookup_of_an_order_gone_from_the_list(
+    monkeypatch,
+) -> None:
+    made = _dropped_at_the_send(monkeypatch)
+    before = len(made.kinds())
+    result = made.send_attempt()
+    assert result.halt is None, result.halt.reason
+    # Each end follows the send stage's own `read` entry for its stored lookup.
+    assert made.kinds()[before:][:5] == ["read", "read", "expired", "read", "expired"]
+    stored = _send_lookups(made)
+    assert [k.rpartition("/")[2] for k, _ in stored] == ["lookup-1.json", "lookup-2.json"]
+    reads = list(made.view().reads.values())[-3:]
+    assert [r.stage for r in reads] == [SEND_STAGE] * 3
+    assert [r.ref.key for r in reads[1:]] == [k for k, _ in stored]
+    assert all(found.answer is not None and found.answer.raw for _, found in stored)
+    assert {k for k, _ in stored} <= {ref.key for ref in result.outputs}
+
+
+def test_the_send_stages_sync_halts_naming_the_lookup_it_stored(monkeypatch) -> None:
+    def lookup(self, broker_order_id):
+        return Ack(Outcome.NOT_FOUND, None, None, b"{}", self._stamp()[0])
+
+    made = _dropped_at_the_send(monkeypatch, lookup)
+    submits = made.submits()
+    result = made.send_attempt()
+    assert result.halt is not None
+    ((key, found),) = _send_lookups(made)
+    assert key.endswith("/execution/send/lookup-1.json")
+    assert f"its lookup found no such order, as {key}" in result.halt.reason
+    assert found.answer is not None and found.answer.raw == b"{}"
+    assert made.view().reads[max(made.view().reads)].stage == SEND_STAGE
+    assert made.submits() == submits

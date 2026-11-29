@@ -13,10 +13,11 @@ two never drift apart.
    lists, as `execution/outside.py` sorts them, and halts on a fill in dispute
    or anything kept as unmatched, ahead of any lookup.
 4. It looks up each order the journal holds at the broker that the broker no
-   longer lists, and records the entry of its end, or halts. A `CancelSent`
-   order's lookup goes through `OrderPath.cancel_lookup`, which stores the
-   answer as it came before the cancel's own rule judges it. Any other answer
-   that halts is not stored, which #274 changes.
+   longer lists, and records the entry of its end, or halts. Every answer is
+   stored as it came, and a `read` entry names it, before anything judges it.
+   A `CancelSent` order's lookup goes through `OrderPath.cancel_lookup` and is
+   judged by the cancel's own rule. Any other goes through
+   `OrderPath.ended_lookup`, and each halt names the stored answer.
 
 What a person reads shows a broker's order or fill id where it is one the
 journal takes, and no other text of the broker's.
@@ -40,6 +41,7 @@ from ithildinruntime.core import (
     OrderLookup,
     OrderRecord,
     OrderState,
+    Outage,
     Outcome,
     StageDecision,
     lookup_key,
@@ -71,9 +73,6 @@ __all__ = [
     "recorded",
 ]
 
-# What stores one answer of a broker's about one order, as it came, and gives the stored file.
-type Keep = Callable[[OrderLookup], BlobRef]
-
 # How many numbers one entry may lose to another writer.
 _NUMBERS = 100
 _ZERO = Decimal(0)
@@ -84,15 +83,24 @@ AT_THE_BROKER = OPEN - NOT_SENT - DOUBTFUL
 UNSETTLED = frozenset(OrderState) - ENDED - AT_THE_BROKER
 
 
-def keeper(decision: StageDecision, deployment: str, run: str, stage: str, at: datetime) -> Keep:
-    """Store each lookup of a decision afresh, at `lookup-<n>.json` under the stage's prefix."""
+class Keep:
+    """What stores one answer of a broker's about one order, as it came, and gives the stored file.
 
-    def keep(found: OrderLookup) -> BlobRef:
-        def key(n: int) -> str:
-            return lookup_key(deployment, run, at, stage, n)
+    It also lists in the decision's result a lookup of this stage at this
+    decision that the journal names and an earlier attempt or another instance
+    stored, so the result is the same whichever of them asked the broker.
+    """
 
+    def __init__(
+        self, decision: StageDecision, deployment: str, run: str, stage: str, at: datetime
+    ) -> None:
+        self._decision = decision
+        self._key: Callable[[int], str] = lambda n: lookup_key(deployment, run, at, stage, n)
+        self._folder = self._key(1).rpartition("/")[0]
+
+    def __call__(self, found: OrderLookup) -> BlobRef:
         try:
-            return decision.fresh(key, OrderLookup, found).ref
+            return self._decision.fresh(self._key, OrderLookup, found).ref
         except CodecError:
             # Its text quotes a field, and the field came from the broker.
             raise Halt(
@@ -100,7 +108,17 @@ def keeper(decision: StageDecision, deployment: str, run: str, stage: str, at: d
                 "is not stored and nothing settles the order"
             ) from None
 
-    return keep
+    def stored(self, ref: BlobRef) -> None:
+        """List a lookup stored under this stage's prefix at this decision, and nothing else."""
+        folder, _, name = ref.key.rpartition("/")
+        number = name.removeprefix("lookup-").removesuffix(".json")
+        if folder == self._folder and number.isdigit() and self._key(int(number)) == ref.key:
+            self._decision.lists(ref)
+
+
+def keeper(decision: StageDecision, deployment: str, run: str, stage: str, at: datetime) -> Keep:
+    """Store each lookup of a decision afresh, at `lookup-<n>.json` under the stage's prefix."""
+    return Keep(decision, deployment, run, stage, at)
 
 
 def read_broker(path: OrderPath, since: datetime) -> AccountRead:
@@ -134,7 +152,10 @@ def journal_read(
     `ref` is the stored capture that holds `read`. A read that did not come
     whole halts once its `read` entry is stored, and so does a fill in
     dispute or anything kept as unmatched, ahead of any lookup. `keep` stores
-    the lookup of a `CancelSent` order the broker no longer lists.
+    the lookup of each order the broker no longer lists, before it is judged.
+    Each lookup a `read` entry of this stage at this decision names after the
+    capture's own is then listed in the decision's result, whichever attempt
+    or instance stored it.
     """
     view = recorded(account, view, lambda v: _read_entry(v, stage, ref, read, at, clock), report)
     seq = next(n for n, entry in view.reads.items() if entry.ref == ref)
@@ -156,7 +177,11 @@ def journal_read(
             path.cancel_lookup(name, keep, stage, at)
             view = account.view(report)
         elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
-            view = _ended(account, view, name, order, path, report)
+            view = _ended(account, name, order, path, report, keep, stage, at)
+    # Where an uninterrupted run lists them, after the capture.
+    for n, entry in view.reads.items():
+        if n > seq and entry.stage == stage and entry.decision_at == at:
+            keep.stored(entry.ref)
     return view, seq
 
 
@@ -195,23 +220,31 @@ def _read_entry(
 
 def _ended(
     account: Account,
-    view: View,
     name: str,
     order: OrderRecord,
     path: OrderPath,
     report: Callable[[], None],
+    keep: Keep,
+    stage: str,
+    at: datetime,
 ) -> View:
-    """Journal how an order the broker no longer lists ended, or halt."""
+    """Journal how an order the broker no longer lists ended, or halt naming its stored lookup."""
     broker = order.broker_order_id
     if broker is None:
         raise Halt(f"the order {name} is {order.state} under no broker's id")
-    ack = _asked(lambda: path.lookup(broker))
-    record = _end_entry(name, order, ack)
+    ack, ref = path.ended_lookup(name, broker, keep, stage, at)
+    record = _end_entry(name, order, ack, ref.key)
 
     def decide(v: View) -> StageRecord | None:
         return record if name in v.live else None
 
-    return recorded(account, view, decide, report)
+    try:
+        return recorded(account, account.view(report), decide, report)
+    except Outage:
+        raise
+    except Halt as halt:
+        # A refused entry is never stored, so the fold's halt cannot name the answer itself.
+        raise Halt(f"{halt.reason}, as {ref.key}") from None
 
 
 def _asked[R](call: Callable[[], R]) -> R:
@@ -223,15 +256,18 @@ def _asked[R](call: Callable[[], R]) -> R:
     raise Halt(reason)
 
 
-def _end_entry(name: str, order: OrderRecord, ack: Ack) -> ExpiredEntry | RejectedEntry:
-    """The entry a lookup of an order the broker no longer lists comes to, or a halt."""
+def _end_entry(name: str, order: OrderRecord, ack: Ack, key: str) -> ExpiredEntry | RejectedEntry:
+    """The entry a lookup of an order the broker no longer lists comes to, or a halt naming `key`.
+
+    `key` is where the answer is stored.
+    """
     what = f"the order {name}, the broker's {order.broker_order_id}, is not listed open"
     copy = ack.order
     if ack.outcome is not Outcome.ACCEPTED or copy is None:
-        raise Halt(f"{what}, and its lookup found no such order")
+        raise Halt(f"{what}, and its lookup found no such order, as {key}")
     broker = order.broker_order_id
     if ack.broker_order_id != broker or copy_differs(order.intent, copy, broker):
-        raise Halt(f"{what}, and its lookup found another order")
+        raise Halt(f"{what}, and its lookup found another order, as {key}")
     raw, cut = ack.raw[:RAW_LIMIT], len(ack.raw) > RAW_LIMIT
     if copy.state is BrokerState.EXPIRED:
         return ExpiredEntry(name, copy.filled, raw, cut, ack.received_at)
@@ -239,4 +275,4 @@ def _end_entry(name: str, order: OrderRecord, ack: Ack) -> ExpiredEntry | Reject
         reason = "the broker rejected it after it had taken it"
         return RejectedEntry(name, reason, raw, cut, ack.received_at)
     state = copy.state.value if isinstance(copy.state, BrokerState) else "in no state"
-    raise Halt(f"{what}, and its lookup says {state} with {copy.filled} filled")
+    raise Halt(f"{what}, and its lookup says {state} with {copy.filled} filled, as {key}")

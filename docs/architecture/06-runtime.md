@@ -380,7 +380,8 @@ sequenceDiagram
     X->>J: journals the account file's hash, then each new record,<br/>fill and open order: a listed record moves the cash,<br/>and anything else is kept as unmatched, which halts
     X->>B: looks up each order it no longer lists
     B-->>X: returns how each one ended
-    X->>J: journals each one that expired or was rejected
+    X->>F: stores each answer as it came
+    X->>J: journals a read naming each stored answer,<br/>then each order that expired or was rejected
     X->>X: does the book from the journal<br/>agree with the broker?
     X->>F: reads the hard caps blob
     X->>F: stores the reconciled book, the hard caps as read,<br/>the session's valuation and execution's recover result
@@ -533,7 +534,7 @@ The stage is `execution/recover.py`, and its reads of the broker and what the jo
     3. Each open order under a broker's id no `ack` mapped, which is an `unmatched_order`.
 
     An unmatched entry moves nothing and is kept as it came. The book halts while one stands, so it holds the account until a person releases it, which [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds on [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s release test. Nothing is kept as unmatched while an order is `Sending` or `InDoubt`, because that order could own it, so the read halts instead. A record or a fill whose own id the journal refuses halts and is kept only in the capture.
-7. It looks up, by the broker's id, each order the broker no longer lists and whose fills do not explain it. An order that `expired` or was `rejected` is journaled so. Any other answer halts.
+7. It looks up, by the broker's id, each order the broker no longer lists and whose fills do not explain it. Each answer is stored as it came, and a `read` entry names it, before anything judges it. An order that `expired` or was `rejected` is journaled so. Any other answer halts, naming where the answer is stored. A rerun, or a second instance, that finds the order already ended lists the stored answer in its result as the run that asked does.
 8. It takes a second reading of the journal and compares it with the capture through `core.reconcile`. Any difference halts, with every one of them in the reason.
 9. It reads the owner's hard caps.
 10. It stores `caps.json`, `book.json` and `valuation.json`, each with one entry. The loop then stores its result.

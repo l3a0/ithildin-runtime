@@ -43,6 +43,7 @@ from ithildinruntime.core import (
     HardCaps,
     InstrumentId,
     Limit,
+    OrderLookup,
     OrdersRead,
     OrderState,
     OrderType,
@@ -337,7 +338,8 @@ def halts(
     assert list(world.stored()) == files
     assert world.kinds(world.before) == kinds
     assert named(world, result) == inputs
-    captures = [name for name in files if name.startswith("account")]
+    # A stored lookup is listed with the captures, since it is stored before it is judged.
+    captures = [name for name in files if name.startswith(("account", "lookup"))]
     assert [ref.key.rpartition("/")[2] for ref in result.outputs] == captures
     assert SECRET[:9] not in result.halt.reason + str(world.alarms.sent)
     return result.halt.reason
@@ -1250,9 +1252,16 @@ def says(**changes: object) -> Callable[[SimulatedBroker, str], Ack]:
 
 @pytest.mark.parametrize("state", [BrokerState.EXPIRED, BrokerState.REJECTED])
 def test_2_an_order_the_broker_no_longer_lists_is_looked_up_and_its_end_journaled(state) -> None:
-    world, result, calls = unlisted(says(state=state))
+    answers: list[Ack] = []
+    world, result, calls = unlisted(given(says(state=state), answers))
     assert result.halt is None, result.halt.reason
-    assert world.kinds()[-3:] == ["read", "fill", state.value]
+    assert world.kinds()[-4:] == ["read", "fill", "read", state.value]
+    # An end is stored before it is judged too, and its `read` entry comes ahead of the end.
+    key, found = stored_lookup(world)
+    assert found.answer == answers[0]
+    reads = list(world.view().reads.values())
+    assert reads[-1].ref.key == key
+    assert key in [ref.key for ref in result.outputs]
     assert calls == ["positions", "open_orders", "account", "activities", "fills", "lookup"]
     last = record_of(list(Journal(Memory(world.store.blobs), ACCOUNT).read())[-1])
     assert (last.raw, last.cut) == (b"what it said", False)
@@ -1318,15 +1327,125 @@ LOOKUPS = {
         lambda b, n: replace(says(state=BrokerState.EXPIRED)(b, n), outcome=Outcome.UNKNOWN),
         "its lookup found no such order",
     ),
-    "a lookup that fails": (fails, "the broker's lookup failed with RuntimeError"),
+    "a lookup that fails": (
+        fails,
+        "by the broker's sim-o-2 failed: the broker's lookup failed with RuntimeError, so nothing "
+        "settles it",
+    ),
 }
+# A lookup that fails has no answer to store.
+STORES_NOTHING = {"a lookup that fails"}
+
+
+def stored_lookup(world: RecoverWorld, n: int = 1) -> tuple[str, OrderLookup]:
+    """The key of the decision's `n`th stored lookup, and what it holds."""
+    key = f"{world.key('x').rpartition('/')[0]}/lookup-{n}.json"
+    (found,) = decode_output(world.store.blobs[key], OrderLookup).entries
+    return key, found
+
+
+def given(answer: Callable[[SimulatedBroker, str], Ack], into: list[Ack]):
+    """`answer`, keeping each answer it gives in `into`."""
+
+    def kept(broker: SimulatedBroker, name: str) -> Ack:
+        into.append(answer(broker, name))
+        return into[-1]
+
+    return kept
 
 
 @pytest.mark.parametrize("case", LOOKUPS)
 def test_2_any_other_answer_to_a_lookup_halts(case: str) -> None:
     answer, said = LOOKUPS[case]
-    world, result, _ = unlisted(answer)
-    halts(world, said, ["account.json"], ["read", "fill"], CAPTURED, result)
+    answers: list[Ack] = []
+    world, result, _ = unlisted(given(answer, answers))
+    if case in STORES_NOTHING:
+        reason = halts(world, said, ["account.json"], ["read", "fill"], CAPTURED, result)
+        assert reason.startswith("the lookup of ")
+        assert not any("/lookup-" in key for key in world.store.blobs)
+        return
+    files, kinds = ["account.json", "lookup-1.json"], ["read", "fill", "read"]
+    inputs = CAPTURED | {"execution/recover/lookup-1.json"}
+    reason = halts(world, said, files, kinds, inputs, result)
+    # The halt names where the answer that caused it is kept, and the answer is kept whole.
+    key, found = stored_lookup(world)
+    assert reason.endswith(f", as {key}"), reason
+    assert found.answer == answers[0]
+    assert found.answer.raw == answers[0].raw
+    assert key in [entry.ref.key for entry in world.view().reads.values()]
+
+
+def unlisted_stage(world: RecoverWorld, answer: Callable[[SimulatedBroker, str], object]):
+    """A recover stage whose broker lists no open order and answers a lookup with `answer`."""
+    none = OrdersRead((), page(), True)
+    lookup = lambda broker: answer(world.broker(), broker)  # noqa: E731
+    return world.stage(brokers=doctored(world, open_orders=lambda: none, lookup=lookup))
+
+
+def test_2_a_second_attempt_at_a_halting_lookup_stores_its_own_answer() -> None:
+    world = ready()
+    stage = unlisted_stage(world, not_found)
+    first = world.attempt(stage)
+    assert first.halt is not None
+    held = world.store.blobs[stored_lookup(world)[0]]
+    # A second later the broker's answer is another answer, so it is stored afresh.
+    world.clock.at += timedelta(seconds=1)
+    again = world.attempt(stage)
+    assert again.halt is not None
+    key, found = stored_lookup(world, 2)
+    assert again.halt.reason.endswith(f", as {key}"), again.halt.reason
+    assert world.store.blobs[stored_lookup(world)[0]] == held
+    assert world.kinds(world.before) == ["read", "fill", "read", "read"]
+    reads = [entry.ref.key for entry in world.view().reads.values()]
+    assert reads[-2:] == [stored_lookup(world)[0], key]
+    assert found.asked_at == world.clock.at
+
+
+@pytest.mark.parametrize("state", [BrokerState.WORKING, BrokerState.EXPIRED])
+def test_2_an_answer_the_codec_cannot_store_halts_and_journals_no_end(state) -> None:
+    def odd(broker: SimulatedBroker, name: str) -> Ack:
+        return replace(says(state=state)(broker, name), raw="not bytes")
+
+    world, result, _ = unlisted(odd)
+    assert result.halt is not None
+    assert "is no stored lookup, so it is not stored" in result.halt.reason
+    assert world.kinds(world.before) == ["read", "fill"]
+    assert not any("/lookup-" in key for key in world.store.blobs)
+
+
+def test_2_a_journal_that_refuses_a_lookups_read_halts_as_an_outage_naming_it() -> None:
+    world = ready()
+    # The read, the fill, then the `read` entry naming the stored lookup.
+    world.store.refuse(("create", journal_entry_key(ACCOUNT, len(world.rows()) + 3)))
+    result = world.attempt(unlisted_stage(world, says(state=BrokerState.EXPIRED)))
+    world.store.before = lambda n, op, key: None
+    assert result.halt is not None
+    key, found = stored_lookup(world)
+    said = f"the read of {key} was not stored in the journal: StoreUnavailable AccessDenied"
+    assert said in result.halt.reason, result.halt.reason
+    assert len(world.alarms.sent) == 1 and said in world.alarms.sent[0]
+    assert "The owner's step" in world.alarms.sent[0]
+    assert found.answer is not None and found.answer.raw == b"what it said"
+    assert world.kinds(world.before) == ["read", "fill"]
+
+
+def test_2_a_store_that_refuses_a_lookup_halts_as_an_outage_and_journals_no_end() -> None:
+    world = ready()
+
+    def down(number: int, op: str, key: str) -> None:
+        if op == "create" and "/lookup-" in key:
+            raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    world.store.before = down
+    result = world.attempt(unlisted_stage(world, says(state=BrokerState.EXPIRED)))
+    world.store.before = lambda n, op, key: None
+    assert result.halt is not None
+    # The answer is held, and the halt names it as a capture not yet stored.
+    assert f"Captures not yet stored: {world.key('x').rpartition('/')[0]}/lookup-1.json" in (
+        result.halt.reason
+    )
+    assert world.kinds(world.before) == ["read", "fill"]
+    assert any("did not store" in sent or "did not answer" in sent for sent in world.alarms.sent)
 
 
 def test_2_an_order_whose_fills_explain_it_is_not_looked_up() -> None:
@@ -1354,7 +1473,8 @@ def test_2_a_part_filled_order_that_expired_is_journaled() -> None:
     world.prepare(close_of(DAYS[2]))
     result = world.attempt()
     assert result.halt is None, result.halt.reason
-    assert world.kinds()[-4:] == ["read", "fill", "expired", "rejected"]
+    # Each end follows the `read` entry naming its stored lookup.
+    assert world.kinds()[-6:] == ["read", "fill", "read", "expired", "read", "rejected"]
     book = world.entry(BOOK_OUTPUT)
     assert (book.positions_by_strategy, book.open_orders_by_strategy) == (
         {gates.CHAN: {GLD: D(3)}},
@@ -1377,7 +1497,7 @@ def busy() -> RecoverWorld:
     return world
 
 
-BUSY_KINDS = ["read", "fill", "fill", "expired"]
+BUSY_KINDS = ["read", "fill", "fill", "read", "expired"]
 BUSY_FILES = ["account.json", "book.json", "caps.json", "valuation.json"]
 
 
@@ -1414,17 +1534,21 @@ def killed(world: RecoverWorld, at: int, landed: bool) -> None:
     world.restart()
 
 
-WRITES = 9  # the simulator's call, four files and four entries
+WRITES = 11  # the simulator's call, five files and five entries
+ENDED = 8  # the write of the end entry of the order that expired
 
 
 def test_3_a_recover_writes_in_its_order() -> None:
     world = busy()
     made = [key.rpartition("/")[2] for key in creates(world)]
-    entries = [f"{n:012d}.json" for n in range(13, 17)]
+    entries = [f"{n:012d}.json" for n in range(13, 18)]
     assert made == [
         "000000000004.json",
         "account.json",
-        *entries,
+        *entries[:3],
+        # The lookup of the order that expired, stored before its `read` entry and its end.
+        "lookup-1.json",
+        *entries[3:],
         "caps.json",
         "book.json",
         "valuation.json",
@@ -1447,7 +1571,8 @@ def test_3_a_kill_at_a_write_then_a_rerun_gives_the_same_files(at: int, landed: 
 
 
 @pytest.mark.parametrize("gone", [False, True])
-@pytest.mark.parametrize("at", [7, 8, 9])
+# Each is a write after the end entry: `caps.json`, `book.json` and `valuation.json`.
+@pytest.mark.parametrize("at", [9, 10, 11])
 def test_3_with_the_caps_rewritten_between_attempts_the_stored_ones_stand(
     at: int, gone: bool
 ) -> None:
@@ -1465,7 +1590,8 @@ def test_3_with_the_caps_rewritten_between_attempts_the_stored_ones_stand(
 
 def test_3_caps_rewritten_before_they_were_stored_are_the_new_ones() -> None:
     world = busy()
-    killed(world, 7, False)
+    # Ahead of `caps.json`.
+    killed(world, 9, False)
     world.rewrite_caps(max_gross=D(5))
     result = world.attempt()
     assert world.entry(CAPS_OUTPUT).max_gross == 5
@@ -1490,7 +1616,8 @@ def test_3_a_caps_file_that_names_no_blob_halts() -> None:
 def test_3_with_an_entry_appended_between_attempts_the_stored_book_stands() -> None:
     whole = busy()
     result = whole.attempt()
-    for at in (8, 9):
+    # After `book.json` and after `valuation.json`.
+    for at in (10, 11):
         world = busy()
         killed(world, at, True)
         # An entry that moves nothing of the book, so the comparison still agrees.
@@ -1498,7 +1625,8 @@ def test_3_with_an_entry_appended_between_attempts_the_stored_book_stands() -> N
         assert world.attempt() == result
         assert world.stored() == whole.stored()
     world = busy()
-    killed(world, 8, False)
+    # Ahead of `book.json`.
+    killed(world, 10, False)
     world._record(ReadEntry(SEND_STAGE, world.at, BlobRef("r-2", "b" * 64), world.at))
     assert world.attempt().halt is None
     # A book not yet stored is the one the journal now replays to.
@@ -1633,12 +1761,33 @@ def test_3_a_second_read_whose_pages_alone_came_later_goes_on_from_the_first() -
         world.clock.at += timedelta(seconds=1)
         again = world.attempt()
         assert again.halt is None, (at, again.halt)
-        assert world.kinds(12) == BUSY_KINDS
-        if at > 2:
-            # The first capture landed, so every file comes from it as in a run with no kill.
+        # Where the first attempt's lookup and its `read` entry landed and its end did not, the
+        # rerun looks the order up again, and journals a second `read` entry for it.
+        kinds = [*BUSY_KINDS[:4], "read", *BUSY_KINDS[4:]] if at == ENDED else BUSY_KINDS
+        assert world.kinds(12) == kinds, at
+        if at > ENDED:
+            # The first capture and the end landed, so every file comes from them as in a run
+            # with no kill.
             held = {k: v for k, v in world.stored().items() if "attempt" not in k}
             assert held == whole.stored()
             assert again.header == result.header
+        elif at > 2:
+            # The first capture landed, so every file's entries come from it. The rerun asked
+            # the broker a second later, so its lookup's bytes, and the headers that name them,
+            # are its own.
+            assert world.stored()["account.json"] == whole.stored()["account.json"]
+            assert world.entry(CAPS_OUTPUT) == whole.entry(CAPS_OUTPUT)
+            # The journal holds one more entry where the rerun journaled a second `read`.
+            more = len(kinds) - len(BUSY_KINDS)
+            for name in (BOOK_OUTPUT, VALUATION_OUTPUT):
+                mine, theirs = world.entry(name), whole.entry(name)
+                assert mine.replayed_through == theirs.replayed_through + more, (at, name)
+                assert replace(mine, replayed_through=0) == replace(theirs, replayed_through=0)
+
+            def unlooked(inputs: Mapping[str, str]) -> dict[str, str]:
+                return {k: v for k, v in inputs.items() if "/lookup-" not in k}
+
+            assert unlooked(again.header.inputs) == unlooked(result.header.inputs)
 
 
 def test_3_a_fill_the_first_capture_lacks_halts_a_second_attempt_and_is_not_journaled() -> None:
@@ -1728,7 +1877,8 @@ def test_3_a_first_capture_that_differs_halts_a_second_attempt_that_would_agree(
         ({"hashes": {gates.CHAN: "d" * 64}}, "was stored under another configuration"),
     ],
 )
-@pytest.mark.parametrize("at", [3, 8])
+# Ahead of the first entry, and ahead of `book.json`.
+@pytest.mark.parametrize("at", [3, 10])
 def test_3_a_file_of_another_release_or_configuration_halts(changes, said, at: int) -> None:
     world = busy()
     killed(world, at, False)
@@ -2055,7 +2205,8 @@ def test_6_v_is_of_the_session_before_the_decisions(day: date, prior: date) -> N
 
 def test_6_a_resumed_recover_past_an_append_values_the_stored_book() -> None:
     world = busy()
-    killed(world, 9, False)
+    # Ahead of `valuation.json`.
+    killed(world, 11, False)
     stored = world.entry(BOOK_OUTPUT)
     world._record(ReadEntry(SEND_STAGE, world.at, BlobRef("r-2", "b" * 64), world.at))
     assert world.attempt().halt is None
@@ -2089,7 +2240,7 @@ def calls_of(world: RecoverWorld) -> int:
 
 
 # A process that has just started, which reads its journal and its simulator's log whole.
-CALLS = 41
+CALLS = 46
 
 
 def test_7_the_calls_of_one_recover_are_counted() -> None:
@@ -2144,6 +2295,36 @@ def test_7_two_instances_that_both_looked_an_order_up_journal_its_end_once() -> 
     mine = world.attempt(world.stage(brokers=brokers))
     assert [r.halt for r in (mine, *found)] == [None, None]
     assert world.kinds(12) == BUSY_KINDS
+
+
+def test_7_two_instances_that_looked_up_a_second_apart_store_both_answers_and_one_end() -> None:
+    """As a wall clock moves, so each instance's answer is its own."""
+    world = busy()
+    other = Other(world)
+    world.restart(sim_writer="d" * 32)
+    found: list[DecisionResult] = []
+
+    def brokers(at: datetime) -> Doctored:
+        made = world.broker()
+
+        def lookup(name: str) -> Ack:
+            answer = made.lookup(name)
+            world.clock.at += timedelta(seconds=1)
+            found.append(other.attempt())
+            return answer
+
+        return Doctored(made, {"lookup": lookup}, None)
+
+    mine = world.attempt(world.stage(brokers=brokers))
+    assert [r.halt for r in (mine, *found)] == [None, None]
+    # The other's lookup and end, then this one's lookup, which settles nothing more.
+    assert world.kinds(12) == [*BUSY_KINDS, "read"]
+    first, second = (stored_lookup(world, n)[0] for n in (1, 2))
+    reads = [entry.ref.key for entry in world.view().reads.values()]
+    assert reads[-2:] == [first, second]
+    # Each result lists every lookup the journal names by the time it ends.
+    assert {first, second} <= {ref.key for ref in mine.outputs}
+    assert first in {ref.key for ref in found[0].outputs}
 
 
 @pytest.mark.parametrize(("lost", "halts"), [(99, False), (100, True)])
@@ -2273,7 +2454,7 @@ def test_an_append_the_store_refuses_once_is_resent_unchanged() -> None:
     world.store.before = hook
     world.store.calls.clear()
     assert world.attempt().halt is None
-    assert len(refused) == 4 and world.kinds(12) == BUSY_KINDS
+    assert len(refused) == 5 and world.kinds(12) == BUSY_KINDS
     # Each entry went again as the bytes it was first built as, and landed on that try.
     creates = [k for op, k in world.store.calls if op == "create" and k.startswith("journal/")]
     assert creates == [k for key in refused for k in (key, key)]
@@ -2322,7 +2503,8 @@ def test_2_a_fill_in_dispute_is_named_ahead_of_any_lookup() -> None:
 
 def test_3_a_stored_book_other_than_the_journals_halts() -> None:
     world = busy()
-    killed(world, 9, False)
+    # Ahead of `valuation.json`.
+    killed(world, 11, False)
     held = world.file(BOOK_OUTPUT)
     moved = replace(held.entries[0], cash=held.entries[0].cash + 500)
     world.store.put(
