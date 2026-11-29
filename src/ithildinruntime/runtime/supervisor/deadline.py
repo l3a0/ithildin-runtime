@@ -19,9 +19,8 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    `cancel_at`, never from `sent_at`, and is the earlier of `CANCEL_LIMIT` later
    and the same cutoff. Slice 1 decides 20 minutes before the close and its
    cutoff is 10 minutes before it, so a limit of 30 minutes would always land on
-   the cutoff, and the page would leave a person no time before it. The 2 minutes are a
-   proposal for the owner, which #153 measures against Alpaca's own time to
-   confirm a cancel.
+   the cutoff, and the page would leave a person no time before it. #153
+   measures the 2 minutes against Alpaca's own time to confirm a cancel.
 2. **The stop waits for the close.** Outside a backtest the run's stop is
    stored no earlier than `STOP_AFTER_CLOSE` past the close, so execution
    still serves a cancel until the last moment one could land.
