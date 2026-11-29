@@ -46,7 +46,9 @@ VMs` has to build.
 
 The price is a dead-man page that means a dead run or a channel that refuses.
 The check's description says to read the host's journal for a refused push,
-which tells the two apart.
+which tells the two apart. halts-and-drills.md's `#### What each reason of a
+withheld ping asks` says what to read, since the forwarder writes no line of its
+own for a refusal and a refusal while the check is down brings no page.
 """
 
 from __future__ import annotations

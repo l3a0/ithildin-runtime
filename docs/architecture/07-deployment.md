@@ -1102,7 +1102,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 #### Environment rule 9: every running environment has its own heartbeat check
 
-**Every running environment has its own heartbeat check, and the pipeline has a CloudWatch alarm.** Each deployment gets a check on healthchecks.io named after its environment and deployment, whose description carries the first command to run, its runbook row and the broker's console, and says to read the host's journal for a refused push, so the push on a phone says what to do. The promotion job reports each run to a CloudWatch alarm of its own, so a dropped schedule alarms.
+**Every running environment has its own heartbeat check, and the pipeline has a CloudWatch alarm.** Each deployment gets a check on healthchecks.io named after its environment and deployment, whose description carries the first command to run, its runbook row and the broker's console, and says to read the host's journal for a refused push, so the push on a phone says what to do. [What each reason of a withheld ping asks](../halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says what to read, since the forwarder writes no line of its own for a refusal. The promotion job reports each run to a CloudWatch alarm of its own, so a dropped schedule alarms.
 
 ##### How many heartbeat checks there are
 
@@ -1216,7 +1216,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
    On the promotion check and the live drill check the email still reaches the owner, while the subscription lives.
 
-   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and from each refusal the forwarder marks, or each push of its own refused with no claim behind it, until it has recorded a withhold after it, then for an hour from that withhold, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A monitoring that is down sends no ping, which pages the same way.
+   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and from each refusal the forwarder marks, or each push of its own refused with no claim behind it, until it has recorded a withhold after it, then for an hour from that withhold, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A refusal that lands while the check is already down brings no page of its own, which [What each reason of a withheld ping asks](../halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says how to read for. A monitoring that is down sends no ping, which pages the same way.
 5. Each SNS topic's policy admits only its own account's alarm of the two.
 
 #### Environment rule 10: what the drills check

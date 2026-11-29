@@ -56,11 +56,24 @@ from ithildinruntime.core import (
 from .alarms import CLAIM_UNREAD
 from .ping import unreadable
 
-__all__ = ["CLAIM_LIMIT", "PAGE_FORMAT", "PageClaim", "PageSent", "Paged", "Pages", "Pushes"]
+__all__ = [
+    "NOT_KEPT",
+    "CLAIM_LIMIT",
+    "PAGE_FORMAT",
+    "PageClaim",
+    "PageSent",
+    "Paged",
+    "Pages",
+    "Pushes",
+]
 
 PAGE_FORMAT = 1
 # How old a claim with no sent record is before an instance pushes it again.
 CLAIM_LIMIT = timedelta(minutes=2)
+
+# How a withheld ping's reason says a refused push's time lives only in memory, which the
+# watch-silent page names too, so a restart is not taken on its word alone.
+NOT_KEPT = "its time could not be kept across a restart"
 _CLAIM = "claim.json"
 _SENT = "sent.json"
 
@@ -305,7 +318,7 @@ class Pages:
             # restart before the hour ends would not.
             fault = (
                 f"a push of monitoring's own was refused at {at:%Y-%m-%dT%H:%M:%S}Z, "
-                f"and its time could not be kept across a restart: {type(error).__name__}"
+                f"and {NOT_KEPT}: {type(error).__name__}"
             )
         self._refused_unclaimed, self._kept_fault = at, fault
 

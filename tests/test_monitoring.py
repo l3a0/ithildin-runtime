@@ -57,6 +57,7 @@ from ithildinruntime.monitoring import (
     CLOCK_NEAR,
     HALT_STORED,
     MOVE_FLAG,
+    NOT_KEPT,
     STATUS_OUTPUT,
     SUPERVISOR_STALE,
     WATCH_SILENT,
@@ -538,6 +539,8 @@ def test_a_silent_watch_pages_before_the_ping(world: World) -> None:
     world.silent = 61.0
     world.decide(FIRST)
     assert [a.row for a in world.channel.alarms] == [WATCH_SILENT.row]
+    # The page holds back a restart where a withheld ping's line says a restart drops it.
+    assert f"unless a withheld ping's line says {NOT_KEPT}" in world.channel.alarms[0].reason
     assert world.channel.pings == 1
     # One silence pages once, whichever decisions meet it.
     world.decide(SECOND)
@@ -1188,7 +1191,7 @@ def test_a_kept_time_that_cannot_be_written_says_a_restart_would_drop_it(world: 
     world.channel.refuse = True
     world.decide(FIRST, data_halt(world, FIRST))
     assert world.channel.pings == 0
-    assert "its time could not be kept across a restart: OSError" in world.lines[-1]
+    assert f"{NOT_KEPT}: OSError" in world.lines[-1]
 
 
 def test_an_owed_page_and_an_unreadable_marker_are_both_named(world: World) -> None:

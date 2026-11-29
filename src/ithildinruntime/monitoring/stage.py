@@ -68,7 +68,7 @@ from ithildinruntime.core import (
 )
 
 from .alarms import BELOW_LOW_FLAG, HALT_STORED, MOVE_FLAG, WATCH_SILENT
-from .pages import Paged, Pages
+from .pages import NOT_KEPT, Paged, Pages
 from .ping import DeadMan
 
 __all__ = [
@@ -333,8 +333,8 @@ class MonitoringStage:
             alarm = WATCH_SILENT(
                 f"monitoring's watch of the clock and the supervisor has not run for "
                 f"{silent:.0f} seconds at the decision of {at:%Y-%m-%dT%H:%M}Z, so neither is "
-                "watched. Restart monitoring's unit, unless a withheld ping's line says a refused "
-                "push's time could not be kept across a restart, which a restart drops",
+                "watched. Restart monitoring's unit, unless a withheld ping's line says "
+                f"{NOT_KEPT}, since a restart drops that withhold",
             )
             # One silence pages once, whichever decisions meet it.
             claim = page_claim_key(
