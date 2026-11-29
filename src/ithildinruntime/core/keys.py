@@ -32,7 +32,11 @@ __all__ = [
     "comparison_key",
     "decision_part",
     "deploy_record_key",
+    "flag_claim_key",
+    "flag_sent_key",
+    "flags_prefix",
     "heartbeat_key",
+    "heartbeats_prefix",
     "journal_entry_key",
     "kill_switch_key",
     "load_claim_key",
@@ -43,11 +47,16 @@ __all__ = [
     "order_id",
     "output_key",
     "override_key",
+    "page_claim_key",
+    "page_sent_key",
+    "pages_prefix",
     "pin_change_key",
     "plan_key",
     "plan_lease_key",
     "promotion_record_key",
+    "read_heartbeat_time",
     "read_order_id",
+    "read_result_key",
     "release_key",
     "release_pin_key",
     "restart_key",
@@ -208,9 +217,14 @@ def timestamp_part(at: datetime) -> str:
     return _utc(at).strftime("%Y%m%dT%H%M%SZ")
 
 
+# A UTC time to the microsecond in a key, which `utc_time_part` writes and
+# `read_heartbeat_time` reads.
+_UTC_TIME = "%Y%m%dT%H%M%S.%fZ"
+
+
 def utc_time_part(at: datetime) -> str:
     """A UTC time to the microsecond, as `20261102T204001.123456Z`."""
-    return _utc(at).strftime("%Y%m%dT%H%M%S.%fZ")
+    return _utc(at).strftime(_UTC_TIME)
 
 
 def _run_prefix(deployment: str, run: str) -> str:
@@ -249,6 +263,22 @@ def supervisor_start_key(deployment: str, run: str, boot: str, count: int) -> st
 
 def result_key(deployment: str, run: str, decision_at: datetime, stage: str) -> str:
     return f"{_stage_prefix(deployment, run, decision_at, stage)}/result.json"
+
+
+# A result key as `result_key` builds it, which `read_result_key` reads back.
+_RESULT_KEY = re.compile(
+    r"runs/[^/]+/[^/]+/(?P<decision>[0-9]{8}T[0-9]{6}Z)/(?P<stage>.+)/result\.json"
+)
+
+
+def read_result_key(key: str) -> tuple[str, str] | None:
+    """The decision part and the stage a result key names, or `None` for any other key.
+
+    It reads the key's form only. A caller checks the decision and the stage
+    against the plan and the table it holds.
+    """
+    found = _RESULT_KEY.fullmatch(key)
+    return None if found is None else (found["decision"], found["stage"])
 
 
 def output_key(deployment: str, run: str, decision_at: datetime, stage: str, name: str) -> str:
@@ -372,6 +402,51 @@ def load_claim_key(parameter: str, level: str) -> str:
 
 def load_sent_key(parameter: str, level: str) -> str:
     return f"load/{_word(parameter, 'parameter')}-{_word(level, 'level')}/sent.json"
+
+
+def pages_prefix(deployment: str, run: str) -> str:
+    """Where monitoring's claims on its pages of one run live, outside every decision's stage."""
+    return f"{_run_prefix(deployment, run)}/monitoring/pages/"
+
+
+def page_claim_key(deployment: str, run: str, page: str) -> str:
+    return f"{pages_prefix(deployment, run)}{_name(page, 'page')}/claim.json"
+
+
+def page_sent_key(deployment: str, run: str, page: str) -> str:
+    return f"{pages_prefix(deployment, run)}{_name(page, 'page')}/sent.json"
+
+
+def flags_prefix(deployment: str) -> str:
+    """Where monitoring's claims on a flag's page live, which outlive every run."""
+    return f"flags/{_name(deployment, 'deployment')}/"
+
+
+def _flag_folder(deployment: str, instrument: str, flag: str) -> str:
+    return f"{flags_prefix(deployment)}{_name(instrument, 'instrument')}/{_name(flag, 'flag')}"
+
+
+def flag_claim_key(deployment: str, instrument: str, flag: str) -> str:
+    return f"{_flag_folder(deployment, instrument, flag)}/claim.json"
+
+
+def flag_sent_key(deployment: str, instrument: str, flag: str) -> str:
+    return f"{_flag_folder(deployment, instrument, flag)}/sent.json"
+
+
+def heartbeats_prefix(deployment: str, writer: str) -> str:
+    return f"heartbeats/{_name(deployment, 'deployment')}/{_name(writer, 'writer')}/"
+
+
+def read_heartbeat_time(key: str) -> datetime | None:
+    """The UTC time a heartbeat key names, as `heartbeat_key` writes it, or `None` for any other."""
+    name = key.rsplit("/", 1)[-1]
+    if not name.endswith(".json"):
+        return None
+    try:
+        return datetime.strptime(name.removesuffix(".json"), _UTC_TIME).replace(tzinfo=UTC)
+    except ValueError:
+        return None
 
 
 def heartbeat_key(deployment: str, writer: str, at: datetime) -> str:

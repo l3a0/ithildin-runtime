@@ -17,10 +17,12 @@ How a worker runs, in order.
    says. The supervisor writes that file only after its hold check.
    `ReceiveLoop` and every handler take the plan's run and release when they
    are built, so they are built once it is read.
-2. **It builds its handlers and its loop.** Data's and execution's entry points
-   start the time servers first and stop them after, and data's measures its
-   clock outside a backtest, so no trading decision halts on "no time server
-   was asked".
+2. **It builds its handlers and its loop.** Data's, execution's and
+   monitoring's entry points start the time servers first and stop them after,
+   and data's measures its clock outside a backtest, so no trading decision
+   halts on "no time server was asked". Data and monitoring wait up to
+   `SERVERS_WAIT` for both servers' first answers, and execution, which serves
+   a cancel from its start, does not.
 3. **It runs the loop to the run's stop.** SIGTERM asks the loop to stop, and
    the process exits once the loop has drained.
 
@@ -72,6 +74,7 @@ starts the supervisor's unit again once the cause is fixed.
 
 from __future__ import annotations
 
+import json
 import signal
 import sys
 import threading
@@ -94,7 +97,18 @@ from ithildinruntime.adapters import (
     TimeServers,
     WallClock,
 )
-from ithildinruntime.adapters.ntfy import Load, Pager, Post, Repeats, https_post
+from ithildinruntime.adapters.ntfy import (
+    DayCount,
+    Load,
+    NtfyAlerts,
+    Pager,
+    Post,
+    Refusal,
+    Repeats,
+    SummedDayCount,
+    dead_man_ping,
+    https_post,
+)
 from ithildinruntime.core import (
     DATA_STAGE,
     PORTFOLIO_STAGE,
@@ -127,13 +141,16 @@ from .deployment import deployment_table
 from .execution_worker import ExecutionWorker
 from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
 from .loop import Handler, ReceiveLoop, Table
+from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
 from .risk_worker import risk_handler
 from .settings import (
     ForwarderSettings,
+    MonitoringSettings,
     SettingError,
     Settings,
     read_forwarder_settings,
+    read_monitoring_settings,
     read_settings,
 )
 from .supervisor import Outcome, Supervisor, read_release_file
@@ -160,6 +177,8 @@ __all__ = [
     "forwarder_for",
     "forwarder_main",
     "measures",
+    "monitoring_alerts",
+    "monitoring_main",
     "one_storage",
     "parts_for",
     "portfolio_main",
@@ -168,6 +187,7 @@ __all__ = [
     "run_cost",
     "run_data",
     "run_execution",
+    "run_monitoring",
     "run_portfolio",
     "run_risk",
     "serve",
@@ -184,6 +204,9 @@ PLAN_EVERY = 5.0
 # nothing while it tries a read again, as runtime/execution_worker.py says.
 RETRY = Retry(timedelta(seconds=20), 0.5, 4.0)
 OWNER_STEP = "check the account's orders and positions on the broker's own site"
+# How long a process that judges its clock waits for both time servers' first answers
+# before its first decision, so the first decision does not halt on "no answer yet".
+SERVERS_WAIT = 5.0
 _NEW_YORK = ZoneInfo("America/New_York")
 
 
@@ -418,7 +441,7 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
         one_storage(made[0], loop)
         made[0].run(loop)
 
-    return _with_servers(servers, lambda: _serve(worker, "execution", handlers, run))
+    return _with_servers(servers, lambda: _serve(worker, "execution", handlers, run), wait=False)
 
 
 def one_storage(execution: ExecutionWorker, loop: ReceiveLoop) -> None:
@@ -445,10 +468,88 @@ def _common(worker: Worker, plan: Plan) -> dict[str, object]:
     }
 
 
-def _with_servers(servers: TimeServers | None, serve: Callable[[], int]) -> int:
+def run_monitoring(
+    worker: Worker,
+    *,
+    clock: Clock | None,
+    servers: TimeServers | None,
+    refused_at: Callable[[], datetime | None] = lambda: None,
+    record: Callable[[str], None] | None = None,
+    own: Path | None = None,
+) -> int:
+    """Monitoring's worker, whose watch runs beside its loop from its start to its end."""
+    made: list[MonitoringWorker] = []
+    said = record or _record
+
+    def handlers(plan: Plan) -> Mapping[str, Handler]:
+        made.append(
+            MonitoringWorker(
+                mode=worker.mode,
+                storage=worker.storage,
+                store=worker.store,
+                alerts=worker.alerts,
+                timer=worker.timer,
+                clock=clock,
+                plan=plan,
+                deployment=worker.deployment,
+                table=worker.table,
+                record=said,
+                counts=servers.counts if servers is not None else dict,
+                refused_at=refused_at,
+                **_own_refusals(own),
+            )
+        )
+        return made[0].handlers
+
+    def run(loop: ReceiveLoop) -> None:
+        watch = made[0].watch
+        if watch is not None:
+            watch.start()
+        try:
+            loop.run()
+        finally:
+            if watch is not None:
+                watch.stop()
+
+    return _with_servers(servers, lambda: _serve(worker, "monitoring", handlers, run))
+
+
+def _own_refusals(own: Path | None) -> dict[str, Callable]:
+    """Where monitoring keeps the time a push with no claim behind it was refused, if anywhere.
+
+    It is its own state directory, through the forwarder's reader and writer of a
+    marker, so a restart of monitoring's unit still withholds for that refusal.
+    """
+    if own is None:
+        return {}
+
+    def remember(at: datetime) -> None:
+        # Timed by the moment `Pages` hands it, the one its own clock gave the refusal.
+        kept = ForwarderState(own, now=lambda: at)
+        kept.mark_refused(Refusal("monitoring.unclaimed", at, "refused with no claim"))
+
+    return {"recall": ForwarderState(own).refused_at, "remember": remember}
+
+
+def _record(line: str) -> None:
+    """One line of the host's journal, through standard error."""
+    print(line, file=sys.stderr, flush=True)
+
+
+def _with_servers(servers: TimeServers | None, serve: Callable[[], int], wait: bool = True) -> int:
+    """Start `servers`, serve, and stop them, waiting first for their answers where `wait` asks.
+
+    A first decision before both servers answer would halt on "no answer yet", so data
+    and monitoring, which judge the clock, wait up to `SERVERS_WAIT`. One that still has
+    none then halts on it, as it should. Execution passes no wait, because it serves a
+    cancel and the kill switch from its start and judges no reading yet, and no cancel
+    waits on a first answer.
+    """
     if servers is None:
         return serve()
     servers.start()
+    if wait:
+        servers.wait(SERVERS_WAIT)
     try:
         return serve()
     finally:
@@ -524,7 +625,7 @@ class Parts:
 
 
 # The workers whose clock is the machine's, judged against the time servers.
-_TIMED = ("data", "execution")
+_TIMED = ("data", "execution", "monitoring")
 
 
 def parts_for(
@@ -533,16 +634,18 @@ def parts_for(
     stop: threading.Event,
     clients: AwsClients | None = None,
     timer: Timer | None = None,
+    alerts: Alerts | None = None,
 ) -> Parts:
     """Every adapter `component`'s core takes in the environment `settings` names.
 
     It is the one place a command wires its adapters, so a test that hands it
-    stand-in clients checks the wiring a VM runs.
+    stand-in clients checks the wiring a VM runs. Monitoring is handed its
+    `alerts`, the push topic's, and every other component writes to the journal.
     """
     place = settings.environment
     clients = clients or _clients(settings, component)
     timer = timer or SystemTimer()
-    alerts = LogAlerts(component)
+    alerts = alerts or LogAlerts(component)
     store = S3Store(clients.s3(), place.bucket)
     sqs = clients.sqs()
     queue = SqsQueue(
@@ -622,10 +725,17 @@ def serve(
     stop: threading.Event,
     clients: AwsClients | None = None,
     timer: Timer | None = None,
+    alerts: Alerts | None = None,
+    refused_at: Callable[[], datetime | None] = lambda: None,
+    own: Path | None = None,
 ) -> int:
     """Run `component`'s worker in the environment `settings` names, and return its exit code."""
-    parts = parts_for(settings, component, stop, clients, timer)
+    parts = parts_for(settings, component, stop, clients, timer, alerts)
     worker = parts.worker
+    if component == "monitoring":
+        return run_monitoring(
+            worker, clock=parts.clock, servers=parts.servers, refused_at=refused_at, own=own
+        )
     if component == "data":
         if parts.lake is None or parts.clock is None:
             raise RuntimeError("data's parts hold no lake or no clock")
@@ -686,16 +796,87 @@ def execution_main() -> None:
     _main("execution")
 
 
-def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwarder:
-    """The host's forwarder for the environment `settings` names, posting through `post`."""
-    state = ForwarderState(settings.state)
-    pager = Pager(
-        environment=settings.environment.name,
-        address=settings.address,
+def _pager(
+    environment: str,
+    address: str,
+    post: Post,
+    count: DayCount,
+    refused: Callable[[Refusal], None] = lambda refusal: None,
+) -> Pager:
+    return Pager(
+        environment=environment,
+        address=address,
         post=post,
         repeats=Repeats(PAGE_AGAIN_FIRST, PAGE_AGAIN_FIRST_FOR, PAGE_AGAIN_LATER, CAUSE_ENDS_AFTER),
         load=Load(PAGES_A_DAY, PAGES_WARN_AT),
-        count=FileDayCount(state.count_file),
+        count=count,
+        refused=refused,
+    )
+
+
+def refused_since(forwarder_state: Path) -> Callable[[], datetime | None]:
+    """When the forwarder's marker says its latest push was refused, read through its own reader."""
+    return ForwarderState(forwarder_state).refused_at
+
+
+def monitoring_alerts(
+    settings: MonitoringSettings, timer: Timer, post: Post = https_post
+) -> NtfyAlerts:
+    """Monitoring's channel: the push topic, with its count beside the forwarder's, and its ping.
+
+    Its pages count in a file in monitoring's own state directory, with the
+    forwarder's added for the warning, since both post from one address. Each
+    push the server refuses is one `MONITORING` line of the host's journal, unless
+    the journal cannot take it, naming
+    the cause, the time and the answer and never the address, which is where the
+    dead-man check's description sends the owner.
+    """
+    count = SummedDayCount(
+        FileDayCount(settings.state / "pages.json"),
+        ForwarderState(settings.forwarder_state).pages_on,
+    )
+
+    def refused(refusal: Refusal) -> None:
+        said = {"refused": refusal.cause, "at": refusal.at.isoformat(), "answer": refusal.answer}
+        try:
+            _record("MONITORING " + json.dumps(said, sort_keys=True))
+        except Exception:
+            # A journal that cannot take the line changes no push's outcome.
+            pass
+
+    pager = _pager(settings.worker.environment.name, settings.push_address, post, count, refused)
+    return NtfyAlerts(pager, timer.now, ping=dead_man_ping(settings.dead_man_address, post))
+
+
+def monitoring_main() -> None:
+    """Monitoring's worker, which alone of the workers pages and pings through its own channel."""
+    try:
+        settings = read_monitoring_settings()
+    except SettingError as error:
+        _refuse("monitoring", error)
+    stop = _stop_on_sigterm()
+    timer = SystemTimer()
+    raise SystemExit(
+        serve(
+            settings.worker,
+            "monitoring",
+            stop,
+            timer=timer,
+            alerts=monitoring_alerts(settings, timer),
+            refused_at=refused_since(settings.forwarder_state),
+            own=settings.state,
+        )
+    )
+
+
+def forwarder_for(settings: ForwarderSettings, post: Post = https_post) -> Forwarder:
+    """The host's forwarder for the environment `settings` names, posting through `post`."""
+    state = ForwarderState(settings.state)
+    pager = _pager(
+        settings.environment.name,
+        settings.address,
+        post,
+        state.count(),
         refused=state.mark_refused,
     )
     return Forwarder(

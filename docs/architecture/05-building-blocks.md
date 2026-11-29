@@ -1251,7 +1251,7 @@ classDiagram
         +read_blob(key) bytes
         +find_blob(key) bytes or None
         +read_result(key, decision_at) DecisionResult
-        +read_output(result_key, DecisionResult, BlobRef, decision_at, entry) OutputFile
+        +read_output(result_key, DecisionResult, BlobRef, decision_at, entry, of_a_halt) OutputFile
         +announce(key) bool
         +retry_held() list
         +unstored() list
@@ -2149,7 +2149,7 @@ Every type that crosses between workers has a file form, `AccountRead` and `Send
 
 | Field | What it holds |
 | --- | --- |
-| `cause` | The halt the worker met, when it is passing one on. Empty when the worker found the problem itself |
+| `cause` | The halt the worker met, when it is passing one on, named by that stage's result key. Empty when the worker found the problem itself, apart from data's stage, which names its stored snapshot there on a halt of its own. Monitoring reads a `cause` as passed on only when it names another stage's result key, and pages every other halt |
 | `found_outputs` | Each output file stored under the decision's prefix when the halt was written, a capturing stage's stored capture included |
 | `unstored` | Each capture the process still held that is not stored, for any reason, such as S3 not answering or its key holding other bytes, by the key it was trying and its SHA-256. A `clear` of the halt is refused until each is stored or journaled as lost, as [A write S3 refuses or does not answer](../design.md#rule-1-a-write-s3-refuses-or-does-not-answer) says |
 

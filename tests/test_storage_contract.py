@@ -73,6 +73,9 @@ class Alarms:
         self.alarms.append(alarm)
         self.reasons.append(alarm.reason)
 
+    def push(self, alarm: Alarm) -> None:
+        self.alarm(alarm)
+
     def heartbeat(self) -> None:
         pass
 

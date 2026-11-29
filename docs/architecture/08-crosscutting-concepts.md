@@ -764,6 +764,9 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A live release | `accounts/<account>/releases/<sha256>.json` |
 | An owner's record confirming a broker's trade, under a prefix [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names | [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds the key |
 | A rewrite-planning page's claim and its sent record, one for each load parameter and level in the environment | `load/<parameter>-<level>/claim.json`, `load/<parameter>-<level>/sent.json` |
+| Monitoring's claim on a flag's page and its sent record, which outlive every run | `flags/<deployment>/<instrument>/<session>-<field>-<rule>/claim.json`, `.../sent.json` |
+| Monitoring's claim on each other page of a run and its sent record | `runs/<deployment>/<run>/monitoring/pages/<page>/claim.json`, `.../sent.json` |
+| Monitoring's record of each ping it sent or withheld, and the supervisor's heartbeat | `heartbeats/<deployment>/monitoring/<UTC time>.json`, `heartbeats/<deployment>/supervisor/<UTC time>.json` |
 | A heartbeat | `heartbeats/<deployment>/<writer>/<UTC time>.json` |
 | A restart record | `restarts/<deployment>/<run>/<worker>/<boot>/<count>.json`, with the count padded to six digits |
 | The release pin, deploy records, block records, promotion records and pin changes | `release/pin.json`, `release/deploys/<digest>.json`, `release/blocked/<digest>.json`, `release/promotions/<digest>.json`, `release/changes/<UTC time>.json` |

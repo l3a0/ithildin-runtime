@@ -16,6 +16,7 @@ import subprocess
 import sys
 import textwrap
 import time
+import types
 from importlib.metadata import entry_points
 from pathlib import Path
 
@@ -183,6 +184,10 @@ class Servers:
     def stop(self) -> None:
         self.calls.append("stop")
 
+    def wait(self, timeout: float) -> bool:
+        self.calls.append(f"wait {timeout}")
+        return False
+
 
 @pytest.mark.parametrize("fails", [False, True])
 def test_the_time_servers_start_before_the_loop_and_stop_after_it(fails: bool) -> None:
@@ -199,6 +204,15 @@ def test_the_time_servers_start_before_the_loop_and_stop_after_it(fails: bool) -
             entry._with_servers(Servers(calls), serve)  # type: ignore[arg-type]
     else:
         assert entry._with_servers(Servers(calls), serve) == 0  # type: ignore[arg-type]
+    # The first decision waits a short while for both servers' first answers, and no longer.
+    assert calls == ["start", f"wait {entry.SERVERS_WAIT}", "loop", "stop"]
+    # Execution's start passes no wait, and then none happens.
+    calls.clear()
+    if fails:
+        with pytest.raises(RuntimeError):
+            entry._with_servers(Servers(calls), serve, wait=False)  # type: ignore[arg-type]
+    else:
+        assert entry._with_servers(Servers(calls), serve, wait=False) == 0  # type: ignore[arg-type]
     assert calls == ["start", "loop", "stop"]
 
 
@@ -476,9 +490,11 @@ def test_each_command_wires_its_environments_adapters(
     worker.beat()
     assert (tmp_path / "beat").exists()
     assert parts.measured is True and parts.mirror == tmp_path / "mirror"
-    if component in ("data", "execution"):
+    if component in ("data", "execution", "monitoring"):
         assert isinstance(parts.clock, WallClock) and parts.clock._servers is parts.servers
         assert parts.servers is not None
+        # The clock and its servers read one timer's wall time.
+        assert parts.servers._now == timer.now and parts.clock._timer is timer
     else:
         assert (parts.clock, parts.servers) == (None, None)
     if component == "data":
@@ -614,6 +630,12 @@ def test_each_command_hands_its_core_the_parts_it_built(
         assert "splits" not in handed and "quote_kinds" not in handed
     elif component == "execution":
         assert handed["servers"] is not None and handed["clock"]._servers is handed["servers"]
+    elif component == "monitoring":
+        assert handed["servers"] is not None and handed["clock"]._servers is handed["servers"]
+        assert handed["refused_at"]() is None
+        assert handed["own"] is None
+        entry.serve(settings, component, threading.Event(), StandInClients(), timer, own=tmp_path)
+        assert handed["own"] == tmp_path
     else:
         assert set(handed) == {"worker"}
 
@@ -714,7 +736,18 @@ def test_each_command_ends_with_the_code_its_core_returns(command: str, monkeypa
 
     monkeypatch.setattr(entry, "_settings", lambda component="ithildin": "settings")
     monkeypatch.setattr(entry, "_stop_on_sigterm", lambda: "stop")
-    monkeypatch.setattr(entry, "serve", lambda settings, component, stop: 40 + len(component))
+    monkeypatch.setattr(
+        entry, "serve", lambda settings, component, stop, **more: 40 + len(component)
+    )
+    # Monitoring reads its own settings, which hold a worker's.
+    monkeypatch.setattr(
+        entry,
+        "read_monitoring_settings",
+        lambda: types.SimpleNamespace(
+            worker="settings", forwarder_state=Path("forwarder"), state=Path("own")
+        ),
+    )
+    monkeypatch.setattr(entry, "monitoring_alerts", lambda settings, timer: "alerts")
     monkeypatch.setattr(entry, "supervise", lambda settings, stop: Outcome(4, "stalled"))
     with pytest.raises(SystemExit) as ended:
         getattr(entry, COMMANDS[command])()
@@ -824,3 +857,205 @@ def test_a_command_whose_credential_file_cannot_be_read_names_itself(
             entry.parts_for(settings, command, threading.Event())
     assert ended.value.code == entry.EXIT_SETTING
     assert f"ALARM {command} {{" in capsys.readouterr().err
+
+
+def _monitoring_values(tmp_path: Path) -> dict[str, object]:
+    (tmp_path / "topic").write_text("https://ntfy.example/secret-topic\n")
+    (tmp_path / "dead-man").write_text("https://hc-ping.example/secret-uuid\n")
+    (tmp_path / "state").mkdir()
+    (tmp_path / "forwarder").mkdir()
+    return GOOD | {
+        "push_topic": str(tmp_path / "topic"),
+        "dead_man": str(tmp_path / "dead-man"),
+        "state": str(tmp_path / "state"),
+        "forwarder_state": str(tmp_path / "forwarder"),
+    }
+
+
+def test_monitorings_settings_hold_a_workers_and_its_two_addresses(
+    tmp_path: Path, boot: Path
+) -> None:
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    values = _monitoring_values(tmp_path)
+    read = read_monitoring_settings(_write(tmp_path, values), boot)
+    assert read.worker.environment is ENVIRONMENTS["shadow"]
+    assert read.push_address == "https://ntfy.example/secret-topic"
+    assert read.dead_man_address == "https://hc-ping.example/secret-uuid"
+    assert (read.state, read.forwarder_state) == (tmp_path / "state", tmp_path / "forwarder")
+    assert "secret" not in repr(read)
+    # A worker's own reader refuses monitoring's keys, so no other worker holds the addresses.
+    with pytest.raises(SettingError, match="holds keys no reader knows"):
+        read_settings(_write(tmp_path, values), boot)
+    (tmp_path / "dead-man").write_text("hc-ping.example/secret-uuid\n")
+    with pytest.raises(SettingError) as raised:
+        read_monitoring_settings(_write(tmp_path, values), boot)
+    assert str(raised.value) == "the file the key dead_man names holds no one https address"
+    # Without the forwarder's state a push it refused would read as none, so it is required.
+    (tmp_path / "dead-man").write_text("https://hc-ping.example/secret-uuid\n")
+    del values["forwarder_state"]
+    with pytest.raises(SettingError, match="has no forwarder_state"):
+        read_monitoring_settings(_write(tmp_path, values), boot)
+    values["forwarder_state"] = str(tmp_path / "nowhere")
+    with pytest.raises(SettingError, match="forwarder_state names is not a directory"):
+        read_monitoring_settings(_write(tmp_path, values), boot)
+
+
+def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
+    tmp_path: Path, boot: Path
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import Refusal
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.forwarder import ForwarderState
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    values = _monitoring_values(tmp_path)
+    settings = read_monitoring_settings(_write(tmp_path, values), boot)
+    forwarder = ForwarderState(settings.forwarder_state, now=lambda: at)
+    assert entry.refused_since(settings.forwarder_state)() is None
+    # The forwarder's own writers, so a change to either file's form fails here.
+    count = forwarder.count()
+    for _ in range(186):
+        count.add(at.date())
+    forwarder.mark_refused(Refusal("c", at, "HTTP 429"))
+    posts: list[tuple[str, bytes]] = []
+
+    def post(address: str, body: bytes, headers: object) -> int:
+        posts.append((address, body))
+        return 200
+
+    alerts = entry.monitoring_alerts(settings, FixedTimer(at), post)
+    assert "secret" not in repr(alerts)
+    kind = Kind("test.kind", "Alarms on operations", "A worker restarted")
+    alerts.alarm(kind("one", scope="1"))
+    alerts.alarm(kind("two", scope="2"))
+    assert [a for a, _ in posts] == ["https://ntfy.example/secret-topic"] * 3
+    assert b"188 pages went out today" in posts[-1][1]
+    alerts.heartbeat()
+    assert posts[-1] == ("https://hc-ping.example/secret-uuid", b"")
+    assert entry.refused_since(settings.forwarder_state)() == at
+    forwarder.refused_file.write_text("{not json")
+    with pytest.raises(ValueError):
+        entry.refused_since(settings.forwarder_state)()
+
+
+def test_monitorings_refused_push_is_one_line_of_the_hosts_journal(
+    tmp_path: Path, boot: Path, capsys
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import PushRefused
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    alerts = entry.monitoring_alerts(settings, FixedTimer(at), lambda a, b, h: 429)
+    with pytest.raises(PushRefused):
+        alerts.alarm(Kind("test.kind", "Alarms on operations", "A worker restarted")("one"))
+    line = capsys.readouterr().err.strip()
+    assert line.startswith("MONITORING ") and '"refused": "test.kind"' in line
+    assert "secret" not in line
+
+
+def test_a_journal_that_cannot_take_a_refused_push_changes_no_outcome(
+    tmp_path: Path, boot: Path, monkeypatch
+) -> None:
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import PushRefused
+    from ithildinruntime.core import Kind
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    def broken(line: str) -> None:
+        raise BrokenPipeError("stderr")
+
+    monkeypatch.setattr(entry, "_record", broken)
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    alerts = entry.monitoring_alerts(settings, FixedTimer(at), lambda a, b, h: 429)
+    # The push reads as refused, as it was, and not as the journal's fault.
+    with pytest.raises(PushRefused):
+        alerts.alarm(Kind("test.kind", "Alarms on operations", "A worker restarted")("one"))
+
+
+def test_execution_starts_its_time_servers_and_waits_for_no_answer(monkeypatch) -> None:
+    waits: list[bool] = []
+    monkeypatch.setattr(
+        entry, "_with_servers", lambda servers, serve, wait=True: waits.append(wait)
+    )
+    entry.run_execution(object(), clock=object(), servers=object())  # type: ignore[arg-type]
+    entry.run_data(  # type: ignore[arg-type]
+        object(), clock=object(), measured=True, lake=object(), mirror=Path("m"), servers=object()
+    )
+    entry.run_monitoring(object(), clock=object(), servers=object())  # type: ignore[arg-type]
+    assert waits == [False, True, True]
+
+
+def test_a_forwarder_state_monitoring_cannot_read_is_refused(tmp_path: Path, boot: Path) -> None:
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    if os.geteuid() == 0:
+        pytest.skip("root reads any directory")
+    values = _monitoring_values(tmp_path)
+    (tmp_path / "forwarder").chmod(0)
+    try:
+        with pytest.raises(SettingError, match="not a directory monitoring can read"):
+            read_monitoring_settings(_write(tmp_path, values), boot)
+    finally:
+        (tmp_path / "forwarder").chmod(0o750)
+
+
+def test_monitorings_command_hands_its_own_state_down_to_its_pages(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """`monitoring_main` -> `serve` -> `run_monitoring` -> `MonitoringWorker`, carrying `own`."""
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import Refusal
+    from ithildinruntime.runtime.forwarder import ForwarderState
+
+    own = tmp_path / "own"
+    own.mkdir()
+    at = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+    ForwarderState(own, now=lambda: at).mark_refused(Refusal("c", at, "refused"))
+    served: dict[str, object] = {}
+    monkeypatch.setattr(
+        entry,
+        "read_monitoring_settings",
+        lambda: types.SimpleNamespace(worker="settings", forwarder_state=tmp_path, state=own),
+    )
+    monkeypatch.setattr(entry, "monitoring_alerts", lambda settings, timer: "alerts")
+    monkeypatch.setattr(entry, "_stop_on_sigterm", lambda: "stop")
+    monkeypatch.setattr(entry, "serve", lambda *args, **more: served.update(more) or 0)
+    with pytest.raises(SystemExit):
+        entry.monitoring_main()
+    assert served["own"] == own
+
+    built: dict[str, object] = {}
+
+    class Worker:
+        def __init__(self, **given: object) -> None:
+            built.update(given)
+            self.handlers: dict = {}
+            self.watch = None
+
+    monkeypatch.setattr(entry, "MonitoringWorker", Worker)
+    monkeypatch.setattr(
+        entry,
+        "_serve",
+        lambda worker, component, handlers_for, run=None: handlers_for("plan") and 0,
+    )
+    entry.run_monitoring(
+        types.SimpleNamespace(
+            **dict.fromkeys(("mode", "storage", "store", "alerts", "timer", "deployment", "table"))
+        ),
+        clock=None,
+        servers=None,
+        own=own,
+    )  # type: ignore[arg-type]
+    # The worker reads back the time kept in monitoring's own state directory.
+    assert built["recall"]() == at  # type: ignore[operator]

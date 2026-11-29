@@ -12,7 +12,7 @@ from datetime import timedelta
 
 from .records import ClockReading, TimeAnswer
 
-__all__ = ["ANSWER_BOUND", "CLOCK_BOUND", "DRIFT_PPM", "SYNC_BOUND", "clock_faults"]
+__all__ = ["ANSWER_BOUND", "CLOCK_BOUND", "DRIFT_PPM", "SYNC_BOUND", "answer_fault", "clock_faults"]
 
 # How far the machine's clock may be from a server's time, its error included. It
 # bounds one clock, so a time measured between two stamps, or between two
@@ -38,10 +38,11 @@ def clock_faults(reading: ClockReading, *, measured: bool) -> tuple[str, ...]:
     """
     if reading.answers is None:
         return () if measured is False else ("no time server was asked",)
-    return tuple(fault for answer in reading.answers if (fault := _fault(answer)) is not None)
+    return tuple(fault for answer in reading.answers if (fault := answer_fault(answer)) is not None)
 
 
-def _fault(answer: TimeAnswer) -> str | None:
+def answer_fault(answer: TimeAnswer) -> str | None:
+    """One server's fault, which `clock_faults` gives for each server, or `None` within bounds."""
     offset, error, age = answer.offset_us, answer.error_us, answer.age_us
     if offset is None or error is None or age is None:
         return (

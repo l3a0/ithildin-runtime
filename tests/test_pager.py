@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import http.server
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -20,11 +20,14 @@ from ithildinruntime.adapters.ntfy import (
     Load,
     NtfyAlerts,
     Pager,
+    PingRefused,
     PushRefused,
     Refusal,
     Repeats,
     Sent,
+    SummedDayCount,
     anchor,
+    dead_man_ping,
     https_post,
     page_of,
 )
@@ -310,11 +313,122 @@ def test_the_page_that_reaches_75_percent_of_the_limit_is_followed_by_one_that_s
     near = topic.bodies[-1]
     assert near.startswith("shadow channel: 188 pages went out today, of the push server's limit")
     assert "Pages a day reach 75% of the push server's daily limit" in near
+    # It names each record a refusal leaves, monitoring's journal line among them.
+    assert "a claim with no sent record or a MONITORING line of the host's journal" in near
     for n in range(PAGES_WARN_AT, PAGES_WARN_AT + 10):
         paging.offer("data", OTHER("restarted", scope=str(n)), START + timedelta(seconds=n))
     assert sum("pages went out today" in body for body in topic.bodies) == 1
     # The page about the count is counted too.
     assert paging._count.add(START.date()) == PAGES_WARN_AT + 10 + 2
+
+
+def test_a_count_that_cannot_be_written_leaves_a_page_that_went_sent() -> None:
+    class Unwritable(DayCount):
+        def add(self, day: date) -> int:
+            raise IsADirectoryError("pages.json")
+
+    topic = Topic()
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=topic,
+        repeats=REPEATS,
+        load=Load(PAGES_A_DAY, PAGES_WARN_AT),
+        count=Unwritable(),
+    )
+    assert paging.offer("monitoring", OTHER("restarted", scope="0"), START) is Sent.SENT
+    assert len(topic.posts) == 1
+
+
+def test_a_count_that_cannot_be_written_after_the_warning_leaves_the_page_sent() -> None:
+    class SecondUnwritable(DayCount):
+        def add(self, day: date) -> int:
+            if self._pages >= 1:
+                raise IsADirectoryError("pages.json")
+            return super().add(day)
+
+    topic = Topic()
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=topic,
+        repeats=REPEATS,
+        load=Load(10, 1),
+        count=SecondUnwritable(),
+    )
+    # The first page crosses the warning's count, and the warning's own count fails.
+    assert paging.offer("monitoring", OTHER("restarted", scope="0"), START) is Sent.SENT
+    assert len(topic.posts) == 2
+
+
+def test_a_refused_warning_whose_refusal_cannot_be_marked_leaves_the_page_sent() -> None:
+    topic = Topic()
+    answers = iter([200, 429])
+
+    def post(address, body, headers) -> int:
+        topic(address, body, headers)
+        return next(answers)
+
+    def unmarkable(refusal) -> None:
+        raise IsADirectoryError("refused.json")
+
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=post,
+        repeats=REPEATS,
+        load=Load(10, 1),
+        refused=unmarkable,
+    )
+    assert paging.offer("data", OTHER("restarted", scope="0"), START) is Sent.SENT
+    assert len(topic.posts) == 2
+
+
+def test_a_count_with_another_writers_pages_added_warns_once_as_it_crosses() -> None:
+    topic = Topic()
+    others = [0]
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=topic,
+        repeats=REPEATS,
+        load=Load(10, 5),
+        count=SummedDayCount(DayCount(), lambda day: others[0]),
+    )
+    paging.offer("monitoring", OTHER("restarted", scope="0"), START)
+    # The forwarder's pages carry the sum past 5 without ever landing on it.
+    others[0] = 7
+    paging.offer("monitoring", OTHER("restarted", scope="1"), START + timedelta(seconds=1))
+    paging.offer("monitoring", OTHER("restarted", scope="2"), START + timedelta(seconds=2))
+    assert sum("pages went out today" in body for body in topic.bodies) == 1
+    # A count the other writer's file cannot give reads as none of its pages.
+    broken = SummedDayCount(DayCount(), lambda day: 1 // 0)
+    assert broken.add(START.date()) == 1
+    # A count below zero from the other writer takes nothing off this one's own.
+    below = SummedDayCount(DayCount(), lambda day: -3)
+    assert below.add(START.date()) == 1
+
+
+def test_the_dead_man_ping_raises_on_any_answer_but_200_and_shows_no_address() -> None:
+    topic = Topic()
+    ping = dead_man_ping("https://hc-ping.example/secret-uuid", topic)
+    ping()
+    assert topic.posts == [("https://hc-ping.example/secret-uuid", "", {})]
+    for status in (201, 204, 302):
+        topic.status = status
+        with pytest.raises(PingRefused, match=f"HTTP {status}"):
+            ping()
+    topic.status = 404
+    with pytest.raises(PingRefused, match="HTTP 404") as raised:
+        ping()
+    topic.error = OSError("https://hc-ping.example/secret-uuid is down")
+    with pytest.raises(PingRefused, match="OSError") as again:
+        ping()
+    assert "secret-uuid" not in f"{raised.value} {again.value}"
+    alerts = NtfyAlerts(pager(Topic()), lambda: START, ping=ping)
+    with pytest.raises(PingRefused):
+        alerts.heartbeat()
+    NtfyAlerts(pager(Topic()), lambda: START).heartbeat()
 
 
 def test_the_count_of_pages_starts_again_each_utc_day() -> None:

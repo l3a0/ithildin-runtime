@@ -946,3 +946,15 @@ def test_4_wait_ends_on_the_answer_that_arrives_while_it_waits() -> None:
 def test_4_a_stop_before_a_start_returns() -> None:
     servers, _, _ = made()
     servers.stop()
+
+
+def test_3_each_server_counts_its_asks_and_its_failures() -> None:
+    servers, hands, asks = made()
+    poll(servers)
+    asks.fails["near"] = AskFailed("no reply came in time")
+    hands.pass_us(16_000_000)
+    poll(servers)
+    hands.pass_us(2_000_000)
+    poll(servers)
+    # A poll before the server is due asks nothing, and counts nothing.
+    assert servers.counts() == {"near": (3, 2), "far": (1, 0)}

@@ -23,9 +23,10 @@ forwarder that reads it ship together. #202 builds its unit.
    `FORWARDER_UNREAD`, naming the unit and none of the line, since the line
    is not of this release's form and could hold anything.
 5. **A push the server refuses** writes `refused.json` beside the cursor,
-   naming the cause, the time and the answer, which #258's monitoring reads
-   before each dead-man ping. The line counts as handled, and the cause's next
-   alarm tries again at its interval.
+   naming the cause, when the forwarder learned of the refusal by its own
+   clock, the refused line's time and the answer, which monitoring reads before
+   each dead-man ping, as `monitoring/ping.py` says. The line counts as
+   handled, and the cause's next alarm tries again at its interval.
 6. **Its count of pages a day** is kept beside the cursor too, so a restart of
    its unit does not start the day's count again.
 7. **It beats while it makes progress.** It beats as it starts and then every
@@ -39,10 +40,12 @@ forwarder that reads it ship together. #202 builds its unit.
    reads as one waiting on a quiet host, and a push slower than its timeout per
    socket operation can hold a line past `STUCK_AFTER` and page it twice after
    the restart. #260's drills fire a line through it, and a line sent through it
-   on a schedule is proposed on #258.
+   on a schedule is proposed on #268.
 
 The marker of a refused push holds the latest refusal and is never removed:
-monitoring compares its time with that of its own last ping. Every file the
+monitoring withholds its ping from that refusal until it has recorded a
+withhold after it, and for an hour from that withhold, as `monitoring/ping.py`
+says. Every file the
 forwarder writes replaces the old one whole, and is never written through a
 link planted in the state directory.
 
@@ -53,7 +56,10 @@ The forwarder needs four things of #202, which `07-deployment.md`'s
    which `RUNTIME_UNIT` reads.
 2. Each container's standard error reaches the journal under its own unit.
 3. A journal it reads from a mounted directory is mounted read-only, and its
-   state directory is its own user's alone.
+   state directory is written by its own user alone. Its marker and its count
+   are readable by its group, which holds monitoring's user and no other,
+   because monitoring reads both through a read-only mount, and its cursor by
+   its own user alone.
 4. The host's watchdog reads its heartbeat file as it reads each worker's.
 
 A journal that ends, or an entry it cannot read, ends the process with an
@@ -188,15 +194,24 @@ class Journalctl:
         raise JournalEnded(f"journalctl ended with exit code {code}")
 
 
-def _write(path: Path, text: str) -> None:
+# The cursor is the forwarder's alone. The marker and the count are readable by its group
+# too, which holds monitoring's user and no other, since monitoring reads both and neither
+# holds an address.
+_OWNER_ONLY = 0o600
+_GROUP_READS = 0o640
+
+
+def _write(path: Path, text: str, mode: int = _OWNER_ONLY) -> None:
     """Replace `path` with `text` whole, so a crash leaves the old file or the new one.
 
-    The part file is made afresh, owner-only, and never through a link planted in its place.
+    The part file is made afresh with `mode`, and never through a link planted in its place.
     """
     part = path.with_name(f".{path.name}.part")
     part.unlink(missing_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
-    with open(part, "w", opener=lambda p, _: os.open(p, flags, 0o600)) as file:
+    with open(part, "w", opener=lambda p, _: os.open(p, flags, mode)) as file:
+        # The process's umask can take bits off `mode`, so the mode is set again whole.
+        os.fchmod(file.fileno(), mode)
         file.write(text)
     os.replace(part, path)
 
@@ -204,8 +219,11 @@ def _write(path: Path, text: str) -> None:
 class ForwarderState:
     """The forwarder's files in memory-backed storage: its cursor, its count and its marker."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(
+        self, directory: Path, now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    ) -> None:
         self.directory = directory
+        self._now = now
         self._cursor = directory / "cursor"
         self.refused_file = directory / "refused.json"
         self.count_file = directory / "pages.json"
@@ -221,18 +239,70 @@ class ForwarderState:
         _write(self._cursor, cursor)
 
     def mark_refused(self, refusal: Refusal) -> None:
-        body = {"cause": refusal.cause, "at": refusal.at.isoformat(), "answer": refusal.answer}
-        _write(self.refused_file, json.dumps(body, sort_keys=True))
+        """Write the latest refusal, timed by the forwarder's clock as it learned of it.
+
+        `at` is when the push was refused, not the refused line's own time, which can
+        be long before it while the forwarder catches up. So no withhold monitoring
+        recorded before the refusal can read as one after it. `line_at` keeps the
+        line's time for a person reading the journal.
+        """
+        body = {
+            "cause": refusal.cause,
+            "at": self._now().isoformat(),
+            "line_at": refusal.at.isoformat(),
+            "answer": refusal.answer,
+        }
+        _write(self.refused_file, json.dumps(body, sort_keys=True), _GROUP_READS)
+
+    def refused_at(self) -> datetime | None:
+        """When the latest refused push was, or `None` where no marker has been written.
+
+        A marker that cannot be read or parsed raises, so its reader cannot take
+        it for no refusal.
+        """
+        try:
+            text = self.refused_file.read_text()
+        except FileNotFoundError:
+            return None
+        at = datetime.fromisoformat(json.loads(text)["at"])
+        if at.utcoffset() is None:
+            raise ValueError("the marker of a refused push holds a time with no offset")
+        return at
+
+    def count(self) -> FileDayCount:
+        """The forwarder's count of pages a day, which monitoring reads through its group."""
+        return FileDayCount(self.count_file, _GROUP_READS)
+
+    def pages_on(self, day: date) -> int:
+        """The pages the forwarder's count file says it sent on `day`, 0 where it holds none.
+
+        A count file that cannot be read raises, through the one reader `FileDayCount` uses.
+        """
+        try:
+            held, pages = _read_count(self.count_file)
+        except FileNotFoundError:
+            return 0
+        return pages if held == day else 0
+
+
+def _read_count(path: Path) -> tuple[date, int]:
+    """The day and the pages a count file holds, raising on one that is absent or unreadable."""
+    held = json.loads(path.read_text())
+    return date.fromisoformat(held["day"]), int(held["pages"])
 
 
 class FileDayCount(DayCount):
-    """A `DayCount` kept in a file, so a restart of the forwarder keeps the day's count."""
+    """A `DayCount` kept in a file, so a restart keeps the day's count.
 
-    def __init__(self, path: Path) -> None:
+    The forwarder's count is written with `mode` 0o640, for monitoring to read,
+    as `ForwarderState.count` builds it, and any other with the owner's alone.
+    """
+
+    def __init__(self, path: Path, mode: int = _OWNER_ONLY) -> None:
         self._path = path
+        self._mode = mode
         try:
-            held = json.loads(path.read_text())
-            super().__init__(date.fromisoformat(held["day"]), int(held["pages"]))
+            super().__init__(*_read_count(path))
         except (OSError, ValueError, KeyError, TypeError):
             # A count that is absent or cannot be read starts at zero, which undercounts rather
             # than stops the forwarder.
@@ -240,7 +310,12 @@ class FileDayCount(DayCount):
 
     def add(self, day: date) -> int:
         pages = super().add(day)
-        _write(self._path, json.dumps({"day": day.isoformat(), "pages": pages}))
+        try:
+            _write(self._path, json.dumps({"day": day.isoformat(), "pages": pages}), self._mode)
+        except OSError:
+            # The count kept in memory still crosses the warning's count, so the warning goes,
+            # and only a restart undercounts.
+            pass
         return pages
 
 

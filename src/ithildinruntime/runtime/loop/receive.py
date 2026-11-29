@@ -127,7 +127,6 @@ Every limit is measured on the timer's monotonic reading.
 from __future__ import annotations
 
 import asyncio
-import re
 import threading
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -155,6 +154,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     Timer,
     decision_part,
+    read_result_key,
     result_key,
 )
 
@@ -176,9 +176,6 @@ _MOST_PER_RECEIVE = 10
 # The format of the header on a halt the loop writes. A stage that moves its
 # own results to a later format sets this with it, on the stage's own issue.
 _RESULT_FORMAT = 1
-_RESULT_KEY = re.compile(
-    r"runs/[^/]+/[^/]+/(?P<decision>[0-9]{8}T[0-9]{6}Z)/(?P<stage>.+)/result\.json"
-)
 
 
 @dataclass(frozen=True, order=True)
@@ -837,14 +834,14 @@ class ReceiveLoop:
 
     def _items_for(self, event: Event) -> list[Item]:
         """The items an event names, built from the plan and the table, never from the key."""
-        found = _RESULT_KEY.fullmatch(event.key)
+        found = read_result_key(event.key)
         if found is None:
             return []
+        part, stage = found
         try:
-            at = datetime.strptime(found["decision"], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+            at = datetime.strptime(part, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
         except ValueError:
             return []
-        stage = found["stage"]
         if at not in self._index or stage not in {s.name for s in self._table.stages}:
             return []
         if self._key(Item(at, stage)) != event.key:
