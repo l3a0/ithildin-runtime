@@ -29,7 +29,8 @@ One start runs in this order.
 6. It writes the local release file, naming the plan's release, the run and
    this boot.
 7. On each tick, outside a backtest, it checks the deadline of each order in
-   doubt, as `deadline` says, and halts the run past it.
+   doubt, as `deadline` says, and halts the run past it, and then stores its
+   heartbeat, which monitoring reads.
 8. It stores the run's stop once every stage has a result for every decision
    and, outside a backtest, the close has passed by `STOP_AFTER_CLOSE`. #151
    adds a third condition, that the run has read the day's fills. Outside a
@@ -53,6 +54,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -66,6 +68,7 @@ from ithildinruntime.core import (
     CodecError,
     DecisionResult,
     Halt,
+    Heartbeat,
     Kind,
     Mode,
     OrderRecord,
@@ -84,6 +87,7 @@ from ithildinruntime.core import (
     build_plan,
     decode,
     encode,
+    heartbeat_key,
     load_sessions,
     plan_key,
     read_kill_switch,
@@ -91,6 +95,7 @@ from ithildinruntime.core import (
     run_halt_key,
     run_part,
     run_stop_key,
+    sha256_of,
     starts_prefix,
     strategy_halts_prefix,
     supervisor_start_key,
@@ -221,6 +226,8 @@ class Supervisor:
         self._sessions = sessions or load_sessions()
         self._span = span
         self._say = say
+        # The type of the error the last beat met, so each fault is named once as it starts.
+        self._beat_fault: str | None = None
 
     @property
     def _trading(self) -> bool:
@@ -463,6 +470,8 @@ class Supervisor:
                 late = self._late(journal, now)
                 if late:
                     return self._halt_run(plan, stages, decisions, late)
+                # After the check of orders in doubt, so a slow or failing beat delays no halt.
+                self._beat(self._timer.now())
             missing = self._missing(plan.run, stages, decisions, first_open)
             if not missing and (not self._trading or now >= close + STOP_AFTER_CLOSE):
                 return self._stop(plan, stages, decisions)
@@ -487,6 +496,33 @@ class Supervisor:
                     "again. If its unit shows stopped, start the supervisor's unit again",
                 )
                 return Outcome(EXIT_ASKED, f"asked to stop before {plan.run} stopped")
+
+    def _beat(self, now: datetime) -> None:
+        """Store this instance's heartbeat, which monitoring reads to tell that a supervisor runs.
+
+        Every instance writes under the one writer `supervisor`, so the newest key
+        is the newest beat of any instance, and the blob names the instance. One
+        try and no retry, since a beat the store does not take is the next tick's
+        to make. It runs after the tick's check of orders in doubt, and any error
+        it meets is dropped, because a beat is only a signal and must never stop a
+        halt: monitoring pages when beats stop, whatever stopped them. One line of
+        standard error names the error's type each time a fault starts, so a
+        stale-heartbeat page on a running supervisor has its cause in the journal.
+        """
+        beat = encode(Heartbeat(format=1, writer=f"{_COMPONENT}@{self._boot}", at=now))
+        try:
+            self._store.create(
+                heartbeat_key(self._deployment, _COMPONENT, now), beat, sha256_of(beat)
+            )
+        except Exception as error:
+            fault = type(error).__name__
+            if fault != self._beat_fault:
+                print(
+                    f"ithildin-supervisor: the heartbeat was not written: {fault}", file=sys.stderr
+                )
+            self._beat_fault = fault
+        else:
+            self._beat_fault = None
 
     def _missing(
         self, run: str, stages: list[str], decisions: list[datetime], first_open: dict[str, int]

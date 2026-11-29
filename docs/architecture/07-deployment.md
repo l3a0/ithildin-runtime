@@ -102,8 +102,10 @@ The figure draws slice 1, where the environment has one VM, separate from market
 
 1. Each runtime unit is named `ithildin-<component>[@<instance>].service`. A line from a unit named otherwise pages nothing.
 2. Each container's standard error reaches the journal under its own unit, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202) arranges.
-3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is its own user's alone.
+3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is written by its own user alone. Monitoring's user reads the forwarder's marker of a refused push and its count of pages a day there, through the forwarder's group, which holds monitoring's user and no other, and a read-only mount into monitoring's container. The directory is the forwarder's to write and its group's to enter, and the cursor stays the forwarder's alone.
 4. The host's watchdog reads the forwarder's heartbeat file as it reads each worker's.
+
+Monitoring needs one more thing of those units: only monitoring's user writes its own state directory, and what that directory keeps outlives a restart of monitoring's container and not a reboot, which a memory-backed host directory mounted into the container gives.
 
 Once the environment scales out, each of three VMs across availability zones runs these pieces, and three of each container and supervisor are spread across the three VMs, as [An environment scales out to a cluster of three VMs](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says.
 
@@ -234,8 +236,11 @@ The hard caps blob can be written or deleted only by the owner's credential. An 
 | The role that raises a halt | `accounts/<account>/strategies/<strategy>/halts/` and `accounts/<account>/halts/` | Create, never delete |
 | The runtime's credential | `heartbeats/` and `restarts/` | Create |
 | Monitoring's role alone | `load/`, a rewrite-planning page's records, which outlive every run and release | Create and read |
+| Monitoring's role alone among the runtime's roles | `flags/<deployment>/`, the claim and sent record of each flag's page, which outlive every run, and `runs/<deployment>/<run>/monitoring/pages/`, those of each other page it claims in a run | Create, read and list, which narrows the first row's create and read on `runs/` for this prefix. No grant gives any role a delete of one |
+| Monitoring's role alone | `heartbeats/<deployment>/monitoring/` and `heartbeats/<deployment>/supervisor/` | Read and list. Each prefix is created by its own writer's role alone, monitoring's and the supervisor's, which narrows the create on `heartbeats/` above for these two. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds each role's exact grant |
 | Execution's role alone among the runtime's roles | `leases/accounts/` | Rewrite, only with `If-Match`, a take on the tag it read and a renewal or a release on the tag its own last write returned. Create with `If-None-Match`, only where an absent lease allows it, as this doc proposes for [#10](https://github.com/l3a0/ithildin-runtime/issues/10). No principal deletes a lease |
 | The owner's role alone, on every account | The owner's records, under a prefix [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names | Create. No role deletes one |
+| The owner's role alone among people, in each environment | A page's sent record, `sent.json` beside a claim under `flags/<deployment>/` or `runs/<deployment>/<run>/monitoring/pages/`, which frees a claim monitoring cannot read once a person has paged what it held | Create, only with `If-None-Match`. The reads before it, a list of `runs/<deployment>/` and `flags/<deployment>/` and a read of each claim, are the reads of the log and state stores a person's credential already holds. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the exact grant and the `ithildin` command that carries and journals this write in place of the hand step. No grant gives any role a delete of one. Until that command carries the write, nothing records it. What the bucket refuses on these two prefixes, and how the write is recorded, are [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s to build, as that issue lists |
 | Execution's and monitoring's roles | The owner's records | Read |
 | The owner's credential on every account, and the operator's on paper and shadow | `leases/accounts/` | Clear an account's lease off the VM, a rewrite with `If-Match` on the tag it read, as [What a person runs](../what-a-person-runs.md#what-a-person-runs) says |
 | The supervisor's role alone | `leases/plans/` | Create a plan's lease with `If-None-Match` and rewrite it with `If-Match` on its tag. No role deletes it |
@@ -1098,7 +1103,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 #### Environment rule 9: every running environment has its own heartbeat check
 
-**Every running environment has its own heartbeat check, and the pipeline has a CloudWatch alarm.** Each deployment gets a check on healthchecks.io named after its environment and deployment, whose description carries the first command to run, its runbook row and the broker's console, so the push on a phone says what to do. The promotion job reports each run to a CloudWatch alarm of its own, so a dropped schedule alarms.
+**Every running environment has its own heartbeat check, and the pipeline has a CloudWatch alarm.** Each deployment gets a check on healthchecks.io named after its environment and deployment, whose description carries the first command to run, its runbook row and the broker's console, and says to read the host's journal for a refused push, so the push on a phone says what to do. [What each reason of a withheld ping asks](../halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says what to read, since the forwarder writes no line of its own for a refusal. The promotion job reports each run to a CloudWatch alarm of its own, so a dropped schedule alarms.
 
 ##### How many heartbeat checks there are
 
@@ -1212,7 +1217,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
    On the promotion check and the live drill check the email still reaches the owner, while the subscription lives.
 
-   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it, including when monitoring is down or the topic refuses monitoring's own push.
+   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and from each refusal the forwarder marks, or each push of its own refused with no claim behind it, until it has recorded a withhold after it, then for an hour from that withhold, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A refusal that lands while the check is already down brings no page of its own, which [What each reason of a withheld ping asks](../halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says how to read for. A monitoring that is down sends no ping, which pages the same way.
 5. Each SNS topic's policy admits only its own account's alarm of the two.
 
 #### Environment rule 10: what the drills check

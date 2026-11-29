@@ -46,7 +46,14 @@ limit, is followed by one more that says the next cause may go unheard by name.
 not answer, is refused. The pager hands a `Refusal` to whoever built it, which
 names the cause, the time and the answer, never the address, and counts the
 cause as paged, so the next try waits for the cause's interval. The forwarder
-writes it as a marker that #258's monitoring reads before each dead-man ping.
+writes it as a marker, timed by the forwarder's own clock as it learns of the
+refusal, that monitoring reads before each dead-man ping.
+
+**Monitoring's own channel.** `NtfyAlerts` is monitoring's `Alerts`, and its
+`heartbeat` sends the dead-man ping `dead_man_ping` makes, which raises
+`PingRefused` on any answer but 200. Monitoring posts from the forwarder's
+address, so its count is a `SummedDayCount`, which adds the forwarder's pages,
+and the warning goes out once as the sum crosses `Load.warn_at`.
 """
 
 from __future__ import annotations
@@ -71,10 +78,13 @@ __all__ = [
     "Page",
     "Pager",
     "Post",
+    "PingRefused",
     "PushRefused",
     "Refusal",
     "Repeats",
     "Sent",
+    "SummedDayCount",
+    "dead_man_ping",
     "https_post",
     "page_of",
 ]
@@ -149,6 +159,28 @@ class DayCount:
             self._day, self._pages = day, 0
         self._pages += 1
         return self._pages
+
+
+class SummedDayCount(DayCount):
+    """A count of this process's pages that answers with another writer's pages added.
+
+    Monitoring posts from the same address as the forwarder on its host, so both
+    count against one daily limit. `others` gives the other writer's count for a
+    day, and reads 0 where it cannot say.
+    """
+
+    def __init__(self, own: DayCount, others: Callable[[date], int]) -> None:
+        super().__init__()
+        self._own = own
+        self._others = others
+
+    def add(self, day: date) -> int:
+        pages = self._own.add(day)
+        try:
+            more = int(self._others(day))
+        except Exception:
+            more = 0
+        return pages + max(more, 0)
 
 
 @dataclass
@@ -227,13 +259,20 @@ class Pager:
         self._count = count if count is not None else DayCount()
         self._refused = refused
         self._causes: dict[str, _Cause] = {}
+        # The count the last page brought the day to, so a count that jumps past the warning,
+        # as a sum with another writer's can, still warns once.
+        self._counted: tuple[date, int] | None = None
 
     def __repr__(self) -> str:
         # The address is the topic's only password, so no repr or log line shows it.
         return f"Pager({self._environment!r})"
 
-    def offer(self, component: str, alarm: Alarm, at: datetime) -> Sent:
-        """Page `alarm` now, or hold it as a repeat of a cause that paged within its interval."""
+    def offer(self, component: str, alarm: Alarm, at: datetime, hold: bool = True) -> Sent:
+        """Page `alarm` now, or hold it as a repeat of a cause that paged within its interval.
+
+        With `hold` false it pages whatever the interval, for a caller whose own
+        record already decides that this page is due, as monitoring's claims do.
+        """
         key = alarm.cause
         cause = self._causes.get(key)
         if cause is not None and at - cause.seen >= 2 * self._repeats.ends_after:
@@ -253,7 +292,7 @@ class Pager:
         cause.seen, cause.alarms = at, cause.alarms + 1
         young = at - cause.began < self._repeats.first_for
         interval = self._repeats.first if young else self._repeats.later
-        if at - cause.paged < interval:
+        if hold and at - cause.paged < interval:
             cause.since_page += 1
             return Sent.HELD
         again = (
@@ -277,15 +316,39 @@ class Pager:
         sent = self._push(alarm.cause, page_of(self._environment, component, alarm, again), at)
         if sent is not Sent.SENT:
             return sent
-        if self._count.add(at.date()) == self._load.warn_at:
+        try:
+            count = self._count.add(at.date())
+        except Exception:
+            # The page went, and a count that cannot be written changes that for no caller.
+            return Sent.SENT
+        if self._crossed(at.date(), count):
             near = PAGES_NEAR_LIMIT(
                 f"{self._load.warn_at} pages went out today, of the push server's limit of about "
                 f"{self._load.limit} a day from one address. Past the limit the server refuses "
-                "each page, and each refusal leaves only the marker of a refused push"
+                "each page, and each refusal is recorded by the marker of a refused push, a claim "
+                "with no sent record or a MONITORING line of the host's journal"
             )
-            if self._push(near.cause, page_of(self._environment, "channel", near), at) is Sent.SENT:
-                self._count.add(at.date())
+            try:
+                near_sent = self._push(near.cause, page_of(self._environment, "channel", near), at)
+            except Exception:
+                # The page went. Only the forwarder's marker can raise here, since monitoring's
+                # callback swallows its own fault. That one warning's refusal goes unmarked, the
+                # price of not posting the page again, and a page refused past the limit marks
+                # the refusal that withholds the ping.
+                return Sent.SENT
+            if near_sent is Sent.SENT:
+                try:
+                    self._count.add(at.date())
+                except Exception:
+                    pass
         return Sent.SENT
+
+    def _crossed(self, day: date, count: int) -> bool:
+        """Whether `count` is the first of `day` to reach the warning's count."""
+        counted = self._counted
+        before = counted[1] if counted is not None and counted[0] == day else count - 1
+        self._counted = (day, count)
+        return before < self._load.warn_at <= count
 
     def _push(self, cause: str, page: Page, at: datetime) -> Sent:
         headers = {"Title": page.title, "Priority": "high", "Tags": "warning"}
@@ -302,19 +365,68 @@ class Pager:
         return Sent.REFUSED
 
 
-class NtfyAlerts:
-    """Monitoring's `Alerts`: each alarm offered to a `Pager`, raising on a push refused."""
+class PingRefused(Exception):
+    """A dead-man ping the heartbeat service did not take, or did not answer."""
 
-    def __init__(self, pager: Pager, now: Callable[[], datetime], component: str = "monitoring"):
+
+def dead_man_ping(address: str, post: Post = https_post) -> Callable[[], None]:
+    """The ping of one healthchecks.io check, which raises `PingRefused` on any answer but 200.
+
+    The address is the check's only password, so no error here shows it.
+    """
+
+    def ping() -> None:
+        try:
+            status = post(address, b"", {})
+        except Exception as error:
+            raise PingRefused(
+                f"the heartbeat service gave no answer: {type(error).__name__}"
+            ) from None
+        if status != 200:
+            raise PingRefused(f"the heartbeat service answered HTTP {status}")
+
+    return ping
+
+
+class NtfyAlerts:
+    """Monitoring's `Alerts`: each alarm offered to a `Pager`, raising on a push refused.
+
+    `heartbeat` sends the dead-man ping it is handed, and nothing where it is handed none.
+    """
+
+    def __init__(
+        self,
+        pager: Pager,
+        now: Callable[[], datetime],
+        component: str = "monitoring",
+        ping: Callable[[], None] | None = None,
+    ):
         self._pager = pager
         self._now = now
         self._component = component
+        self._ping = ping
+
+    def __repr__(self) -> str:
+        return f"NtfyAlerts({self._pager!r})"
 
     def alarm(self, alarm: Alarm) -> None:
+        self._offer(alarm, hold=True)
+
+    def push(self, alarm: Alarm) -> None:
+        """Page `alarm` now, never held as a repeat, raising `PushRefused` on a refused push.
+
+        Monitoring's claims decide that a page is due, so a page they let through
+        must be posted, or the claim's sent record would name a post that never
+        happened.
+        """
+        self._offer(alarm, hold=False)
+
+    def _offer(self, alarm: Alarm, hold: bool) -> None:
         if not isinstance(alarm, Alarm):
             raise TypeError(f"an alarm is a core.Alarm, not {type(alarm).__name__}")
-        if self._pager.offer(self._component, alarm, self._now()) is Sent.REFUSED:
+        if self._pager.offer(self._component, alarm, self._now(), hold) is Sent.REFUSED:
             raise PushRefused(f"the push server refused the page of {alarm.cause}")
 
     def heartbeat(self) -> None:
-        pass
+        if self._ping is not None:
+            self._ping()

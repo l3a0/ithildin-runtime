@@ -1,0 +1,61 @@
+"""Each kind of alarm monitoring raises.
+
+`core.alarms` says what a `Kind` carries. Each names the opening words of its
+row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A flag
+and the clock name the rows their own sections already held, and the rest are
+under `### Alarms of monitoring`.
+"""
+
+from __future__ import annotations
+
+from ithildinruntime.core import EXPLAIN, Clears, Kind
+
+__all__ = [
+    "BELOW_LOW_FLAG",
+    "CLAIM_UNREAD",
+    "CLOCK_FAULT",
+    "CLOCK_NEAR",
+    "HALT_STORED",
+    "MOVE_FLAG",
+    "SUPERVISOR_STALE",
+    "WATCH_SILENT",
+]
+
+_MONITORING = "Alarms of monitoring"
+_DATA = "Alarms on data"
+_OPERATIONS = "Alarms on operations"
+
+HALT_STORED = Kind(
+    "monitoring.halt",
+    _MONITORING,
+    "A stage stored a halt that names no earlier one",
+    first=EXPLAIN,
+    clears=Clears.BY_MODE,
+)
+MOVE_FLAG = Kind(
+    "monitoring.move",
+    _DATA,
+    "A close, or a quote's midpoint, past the written multiple",
+)
+BELOW_LOW_FLAG = Kind("monitoring.below-low", _DATA, "A close below its bar's low")
+SUPERVISOR_STALE = Kind(
+    "monitoring.supervisor-stale", _OPERATIONS, "No supervisor instance's heartbeat is fresh"
+)
+CLOCK_FAULT = Kind(
+    "monitoring.clock",
+    _OPERATIONS,
+    "The machine's clock is past its bound of a time server",
+)
+CLOCK_NEAR = Kind(
+    "monitoring.clock-near",
+    _MONITORING,
+    "The machine's clock nears its bound of a time server",
+)
+CLAIM_UNREAD = Kind(
+    "monitoring.claim-unread",
+    _MONITORING,
+    "A claim on a page that monitoring cannot read",
+    # The sent record that frees the claim is the owner's alone to write.
+    clears=Clears.OWNER,
+)
+WATCH_SILENT = Kind("monitoring.watch-silent", _MONITORING, "Monitoring's watch has gone silent")

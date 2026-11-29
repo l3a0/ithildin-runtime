@@ -1,0 +1,2097 @@
+"""Monitoring's stage, its claims, its dead-man ping and its watch, over a folder store.
+
+`monitoring/stage.py` says what the stage does, `monitoring/pages.py` how a
+claim keeps a page to one push, `monitoring/ping.py` when the ping is withheld
+and `monitoring/watch.py` what the watch judges between decisions. Each test
+here writes the results a decision's stages would store, runs monitoring on
+them, and reads what it pushed and pinged.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.adapters import FolderStore
+from ithildinruntime.core import (
+    DATA_STAGE,
+    MONITORING_STAGE,
+    SEND_STAGE,
+    SNAPSHOT_OUTPUT,
+    STRATEGIES,
+    Alarm,
+    BlobHeader,
+    BlobRef,
+    Clears,
+    ClockReading,
+    DecisionResult,
+    HaltRecord,
+    Heartbeat,
+    Retry,
+    Snapshot,
+    SpikeFlag,
+    Storage,
+    StoreUnavailable,
+    TimeAnswer,
+    decode,
+    encode,
+    encode_output,
+    flag_claim_key,
+    heartbeat_key,
+    load_strategies,
+    output_key,
+    page_claim_key,
+    page_sent_key,
+    result_key,
+    run_stop_key,
+    sha256_of,
+)
+from ithildinruntime.core import OutputFile as File
+from ithildinruntime.monitoring import (
+    CLAIM_LIMIT,
+    CLOCK_FAULT,
+    CLOCK_NEAR,
+    HALT_STORED,
+    MOVE_FLAG,
+    NOT_KEPT,
+    STATUS_OUTPUT,
+    SUPERVISOR_STALE,
+    WATCH_SILENT,
+    WITHHOLD_FOR,
+    DeadMan,
+    MonitoringStage,
+    Paged,
+    Pages,
+    PingRecord,
+    Watch,
+    clock_alarms,
+    halt_digest,
+    passed_on,
+)
+from ithildinruntime.runtime.deployment import stage_table
+from tests.core_samples import sample
+
+DEPLOYMENT = "shadow"
+RUN = "2026-11-30"
+RELEASE = "r1"
+FIRST = datetime(2026, 11, 30, 20, 40, tzinfo=UTC)
+SECOND = FIRST + timedelta(minutes=5)
+THIRD = SECOND + timedelta(minutes=5)
+FOURTH = THIRD + timedelta(minutes=5)
+DECISIONS = (FIRST, SECOND, THIRD, FOURTH)
+TABLE = stage_table(load_strategies(STRATEGIES, ["chan_bollinger"]))
+READS = TABLE.stage(MONITORING_STAGE).inputs
+
+
+class Timer:
+    def __init__(self, at: datetime = FIRST) -> None:
+        self.at = at
+        self.elapsed = 0.0
+
+    def now(self) -> datetime:
+        return self.at
+
+    def monotonic(self) -> float:
+        return self.elapsed
+
+    def after(self, seconds: float) -> object:
+        return self.elapsed + seconds
+
+    def move(self, seconds: float) -> None:
+        self.at += timedelta(seconds=seconds)
+        self.elapsed += seconds
+
+
+class Channel:
+    """The push topic and the dead-man check: each page kept, each ping counted."""
+
+    def __init__(self) -> None:
+        self.alarms: list[Alarm] = []
+        self.pings = 0
+        self.refuse = False
+
+    def alarm(self, alarm: Alarm) -> None:
+        raise AssertionError("monitoring's pages post through push, which never holds a repeat")
+
+    def push(self, alarm: Alarm) -> None:
+        if self.refuse:
+            raise RuntimeError("the push server refused it")
+        self.alarms.append(alarm)
+
+    def heartbeat(self) -> None:
+        self.pings += 1
+
+    def causes(self) -> list[str]:
+        return [a.cause for a in self.alarms]
+
+
+class Refusing(FolderStore):
+    """A folder store whose creates under one prefix get no answer."""
+
+    refused: str | None = None
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if self.refused is not None and key.startswith(self.refused):
+            raise StoreUnavailable(key, "no answer")
+        return super().create(key, data, sha256)
+
+
+class World:
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.timer = Timer()
+        self.store = Refusing(root)
+        self.logged = Channel()
+        self.storage = Storage(
+            self.store,
+            timer=self.timer,
+            pause=self.timer.move,
+            retry=Retry(timedelta(seconds=2), 0.5, 1.0),
+            alerts=self.logged,
+            owner_step="check the account at the broker's own site",
+        )
+        self.channel = Channel()
+        self.refused_at: datetime | None = None
+        self.silent: float | None = None
+        self.lines: list[str] = []
+        self.pages = self.pages_of("monitoring@a")
+        self.dead_man = DeadMan(
+            store=self.store,
+            alerts=self.channel,
+            deployment=DEPLOYMENT,
+            instance="monitoring@a",
+            now=self.timer.now,
+            refused_at=lambda: self.refused_at,
+        )
+
+    def pages_of(self, instance: str) -> Pages:
+        return Pages(
+            storage=self.storage,
+            store=self.store,
+            alerts=self.channel,
+            instance=instance,
+            now=self.timer.now,
+        )
+
+    def stage(self, pages: Pages | None = None, live: bool = False) -> MonitoringStage:
+        row = TABLE.stage(MONITORING_STAGE)
+        return MonitoringStage(
+            self.storage,
+            pages=pages or self.pages,
+            stage=row.name,
+            kind=row.kind,
+            reads=row.inputs,
+            decisions=DECISIONS,
+            deployment=DEPLOYMENT,
+            run=RUN,
+            release=RELEASE,
+            config_hashes=TABLE.hashes_for(row.name),
+            live=live,
+            dead_man=self.dead_man,
+            watch_silence=lambda: None if self.silent is None else (self.silent, FIRST),
+            record=self.lines.append,
+        )
+
+    def header(self, stage: str, at: datetime) -> BlobHeader:
+        return BlobHeader(
+            format=1,
+            deployment=DEPLOYMENT,
+            run=RUN,
+            stage=stage,
+            kind=str(TABLE.stage(stage).kind),
+            decision_at=at,
+            inputs={},
+            release=RELEASE,
+            config_hashes=TABLE.hashes_for(stage),
+        )
+
+    def snapshot(self, at: datetime, flags: dict | None = None) -> BlobRef:
+        made = replace(sample(Snapshot), decision_at=at, flags=flags or {})
+        key = output_key(DEPLOYMENT, RUN, at, DATA_STAGE, SNAPSHOT_OUTPUT)
+        data = encode_output(Snapshot, File(self.header(DATA_STAGE, at), (made,), False))
+        return self.storage.put(TABLE.stage(DATA_STAGE).kind, key, data).ref
+
+    def decide(
+        self,
+        at: datetime,
+        halts: dict[str, tuple[str, BlobRef | None]] | None = None,
+        flags: dict | None = None,
+    ) -> DecisionResult:
+        """Store every stage's result for `at`, with `halts` by stage, and run monitoring."""
+        halts = halts or {}
+        snapshot = self.snapshot(at, flags)
+        for stage in READS:
+            halt = None
+            if stage in halts:
+                reason, cause = halts[stage]
+                halt = HaltRecord(reason, cause, (), (), ())
+            outputs = (snapshot,) if stage == DATA_STAGE else ()
+            result = DecisionResult(self.header(stage, at), outputs, halt)
+            self.storage.put_result(result_key(DEPLOYMENT, RUN, at, stage), result)
+        return self.run(at)
+
+    def run(self, at: datetime, stage: MonitoringStage | None = None) -> DecisionResult:
+        result = (stage or self.stage())(_Item(at), lambda: None)
+        self.storage.put_result(result_key(DEPLOYMENT, RUN, at, MONITORING_STAGE), result)
+        return result
+
+
+class _Item:
+    def __init__(self, at: datetime) -> None:
+        self.decision_at = at
+        self.stage = MONITORING_STAGE
+
+
+def missing_bar(at: datetime) -> str:
+    return f"GLD has no bar for the session of {at.date().isoformat()}, decided at {at:%H:%M}Z"
+
+
+def data_halt(world: World, at: datetime) -> dict[str, tuple[str, BlobRef | None]]:
+    """Data's own halt, which names its snapshot, and every downstream stage passing it on."""
+    snapshot = output_key(DEPLOYMENT, RUN, at, DATA_STAGE, SNAPSHOT_OUTPUT)
+    data = result_key(DEPLOYMENT, RUN, at, DATA_STAGE)
+    halts: dict[str, tuple[str, BlobRef | None]] = {
+        DATA_STAGE: (missing_bar(at), BlobRef(snapshot, "a" * 64))
+    }
+    for stage in READS:
+        if stage != DATA_STAGE and DATA_STAGE in TABLE.stage(stage).inputs:
+            halts[stage] = (f"{data} holds a halt: {missing_bar(at)}", BlobRef(data, "b" * 64))
+    return halts
+
+
+@pytest.fixture
+def world(tmp_path: Path) -> World:
+    return World(tmp_path)
+
+
+# The stage
+
+
+def test_monitoring_reads_every_other_stage_and_keeps_the_plans_order() -> None:
+    row = TABLE.stage(MONITORING_STAGE)
+    others = {s.name for s in TABLE.stages} - {MONITORING_STAGE}
+    assert set(row.inputs) == others and row.keeps_order
+    assert TABLE.stages[-1] is row
+
+
+def test_a_missing_bar_pages_once_and_the_halts_passed_on_from_it_do_not(world: World) -> None:
+    result = world.decide(FIRST, data_halt(world, FIRST))
+    assert result.halt is None
+    assert len(world.channel.alarms) == 1
+    alarm = world.channel.alarms[0]
+    assert alarm.cause == f"{HALT_STORED.cause}:{halt_digest(missing_bar(FIRST))}"
+    assert alarm.reason.startswith("data stored a halt at the decision of 2026-11-30T20:40Z: ")
+    assert alarm.row == HALT_STORED.row
+    assert world.channel.pings == 1
+
+
+def test_a_halt_of_the_same_reason_pages_again_only_after_a_decision_succeeds(
+    world: World,
+) -> None:
+    world.decide(FIRST, data_halt(world, FIRST))
+    # The same fault at the next decision names another time, and pages nothing.
+    world.decide(SECOND, data_halt(world, SECOND))
+    assert len(world.channel.alarms) == 1
+    world.decide(THIRD)
+    assert len(world.channel.alarms) == 1
+    status = world.storage.read_blob(
+        output_key(DEPLOYMENT, RUN, THIRD, MONITORING_STAGE, STATUS_OUTPUT)
+    )
+    assert b'"last_success":"2026-11-30T20:50:00.000000Z"' in status
+    assert b'"succeeded":true' in status
+    # The same fault after that success pages again, under a claim naming the success.
+    world.decide(FOURTH, data_halt(world, FOURTH))
+    assert len(world.channel.alarms) == 2
+    digest = halt_digest(missing_bar(FIRST))
+    assert world.store.get(page_claim_key(DEPLOYMENT, RUN, f"halt-{digest}-20261130T205000Z"))
+
+
+def test_a_joined_halt_of_the_send_stage_is_passed_on(world: World) -> None:
+    risk = result_key(DEPLOYMENT, RUN, FIRST, "risk")
+    reason = f"{risk} holds a halt: no constraints. The day's loss reads inside its stop"
+    assert passed_on(BlobRef(risk, "c" * 64), SEND_STAGE, READS)
+    world.decide(
+        FIRST, {"risk": ("no constraints", None), SEND_STAGE: (reason, BlobRef(risk, "c" * 64))}
+    )
+    assert [a.reason.split(" stored")[0] for a in world.channel.alarms] == ["risk"]
+
+
+def test_two_stages_with_one_reason_page_once_naming_both(world: World) -> None:
+    world.decide(
+        FIRST,
+        {
+            "risk": ("the store did not answer", None),
+            "portfolio": ("the store did not answer", None),
+        },
+    )
+    assert len(world.channel.alarms) == 1
+    assert world.channel.alarms[0].reason.startswith("portfolio, risk stored a halt")
+
+
+def test_a_halt_on_live_is_cleared_by_the_owner_alone(world: World) -> None:
+    for stage in READS:
+        world.storage.put_result(
+            result_key(DEPLOYMENT, RUN, FIRST, stage),
+            DecisionResult(
+                world.header(stage, FIRST),
+                (world.snapshot(FIRST),) if stage == DATA_STAGE else (),
+                HaltRecord("halted", None, (), (), ()) if stage == "risk" else None,
+            ),
+        )
+    world.run(FIRST, world.stage(live=True))
+    assert world.channel.alarms[0].clears.value == "the owner alone"
+
+
+def test_monitorings_own_halt_on_live_is_cleared_by_the_owner_alone(world: World) -> None:
+    world.run(FIRST, world.stage(live=True))
+    (alarm,) = world.channel.alarms
+    assert alarm.reason.startswith("monitoring stored a halt")
+    assert "no ping is sent" in alarm.reason
+    assert alarm.clears.value == "the owner alone"
+
+
+def test_monitorings_own_halt_on_shadow_is_cleared_by_the_owner_or_the_operator(
+    world: World,
+) -> None:
+    world.run(FIRST)
+    (alarm,) = world.channel.alarms
+    assert alarm.clears.value == "the operator or the owner"
+
+
+def test_monitorings_own_halt_pages_once_across_the_decisions_of_a_run(world: World) -> None:
+    world.run(FIRST)
+    world.run(SECOND)
+    (alarm,) = world.channel.alarms
+    assert alarm.reason.startswith("monitoring stored a halt at the decision of 2026-11-30T20:40Z")
+
+
+def _own_halts(world: World) -> list:
+    return [a for a in world.channel.alarms if a.reason.startswith("monitoring stored a halt")]
+
+
+def test_a_halt_after_the_last_success_is_read_pages_again_after_a_success(world: World) -> None:
+    flags = {"AAA/B": (flag("close-to-close move past the written multiple"),)}
+    world.decide(FIRST, flags=flags)
+    world.decide(SECOND)
+    world.decide(THIRD, flags=flags)
+    assert len(_own_halts(world)) == 2
+
+
+def test_an_unreadable_last_success_keys_monitorings_own_halt_as_none(world: World) -> None:
+    key = result_key(DEPLOYMENT, RUN, FIRST, MONITORING_STAGE)
+    world.store.create(key, b"not a result", sha256_of(b"not a result"))
+    assert world.run(SECOND).halt is not None
+    assert len(_own_halts(world)) == 1
+    # A later halt of the same reason still cannot read a success, so it pages no more.
+    world.run(THIRD)
+    assert len(_own_halts(world)) == 1
+
+
+def test_two_reasons_of_monitorings_own_halt_page_apart(world: World) -> None:
+    world.run(FIRST)
+    world.decide(SECOND, flags={"AAA/B": (flag("close-to-close move past the written multiple"),)})
+    assert len(_own_halts(world)) == 2
+
+
+def test_reads_the_store_does_not_answer_page_monitorings_halt_once_a_window(
+    world: World,
+) -> None:
+    outages: list[Alarm] = []
+
+    class Recorder:
+        def alarm(self, alarm: Alarm) -> None:
+            outages.append(alarm)
+
+    world.storage._alerts = Recorder()  # type: ignore[assignment]
+    get = world.store.get
+    down: list[str] = []
+
+    def refused(key: str) -> bytes:
+        # Every result but the decision's own does not answer, the last success's included.
+        if down and key.endswith("/result.json") and key != down[0]:
+            raise StoreUnavailable(key, "no answer")
+        return get(key)
+
+    world.store.get = refused  # type: ignore[method-assign]
+    held = world.stage()
+    down.append(result_key(DEPLOYMENT, RUN, FIRST, MONITORING_STAGE))
+    assert world.run(FIRST, held).halt is not None
+    # The outage alarmed once, and monitoring did not read the store again for its claim.
+    assert len(outages) == 1
+    assert len(_own_halts(world)) == 1
+    # The same decision on another instance pages no more, and the next decision's does.
+    assert world.run(FIRST, world.stage(world.pages_of("monitoring@b"))).halt is not None
+    assert len(_own_halts(world)) == 1
+    down[0] = result_key(DEPLOYMENT, RUN, SECOND, MONITORING_STAGE)
+    assert world.run(SECOND, held).halt is not None
+    assert len(_own_halts(world)) == 2
+    # One outage alarm each for FIRST twice and SECOND, so no decision read the store again.
+    assert len(outages) == 3
+    # A success, then the outage again in SECOND's 15-minute window: that window has paged.
+    # Only the success pinged.
+    down.clear()
+    for stage in READS:
+        result = DecisionResult(
+            world.header(stage, THIRD),
+            (world.snapshot(THIRD),) if stage == DATA_STAGE else (),
+            None,
+        )
+        world.storage.put_result(result_key(DEPLOYMENT, RUN, THIRD, stage), result)
+    assert world.run(THIRD, held).halt is None
+    down.append(result_key(DEPLOYMENT, RUN, FOURTH, MONITORING_STAGE))
+    assert world.run(FOURTH, held).halt is not None
+    assert len(_own_halts(world)) == 2
+    assert world.channel.pings == 1
+
+
+def test_a_status_write_the_store_does_not_answer_pages_once_a_window(world: World) -> None:
+    # FIRST succeeds in the window from 20:30. The outages come after the last success was
+    # read, on the status write, at SECOND and THIRD in the window from 20:45.
+    assert world.decide(FIRST).halt is None
+    for at in (SECOND, THIRD):
+        world.store.refused = output_key(DEPLOYMENT, RUN, at, MONITORING_STAGE, STATUS_OUTPUT)
+        assert world.decide(at).halt is not None
+    assert len(_own_halts(world)) == 1
+    # An outage met at another point in the same window, a read, pages no more.
+    world.store.refused = None
+    for stage in READS:
+        result = DecisionResult(
+            world.header(stage, FOURTH),
+            (world.snapshot(FOURTH),) if stage == DATA_STAGE else (),
+            None,
+        )
+        world.storage.put_result(result_key(DEPLOYMENT, RUN, FOURTH, stage), result)
+    get = world.store.get
+
+    def refused(key: str) -> bytes:
+        if key == result_key(DEPLOYMENT, RUN, FOURTH, DATA_STAGE):
+            raise StoreUnavailable(key, "no answer")
+        return get(key)
+
+    world.store.get = refused  # type: ignore[method-assign]
+    # This outage comes before the last success is read, and still shares the window's page.
+    assert world.run(FOURTH).halt is not None
+    assert len(_own_halts(world)) == 1
+
+
+def test_a_claim_that_lands_with_its_answer_lost_pages_once_an_instance(world: World) -> None:
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-lost-none")
+    create = world.store.create
+
+    def lands_then_loses(key: str, data: bytes, sha256: str) -> str:
+        if key != claim:
+            return create(key, data, sha256)
+        try:
+            create(key, data, sha256)
+        except Exception:  # noqa: BLE001, S110 - a retry meets the claim it stored
+            pass
+        raise StoreUnavailable(key, "the answer was lost")
+
+    lines: list[str] = []
+    pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=lines.append,
+    )
+    world.store.create = lands_then_loses  # type: ignore[method-assign]
+    assert pages.page(HALT_STORED("a halt"), claim) is Paged.SENT
+    world.store.create = create  # type: ignore[method-assign]
+    # The journal names the push, which a repeat page from a restart points to.
+    said = {
+        "page": claim,
+        "claim": "not confirmed",
+        "sent_record": "not confirmed",
+        "error": "Outage",
+    }
+    assert lines == ["MONITORING " + json.dumps(said, sort_keys=True)]
+    # The sweep lists the claim that landed, with no sent record, and pushes nothing again.
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    assert pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == []
+    assert len(world.channel.alarms) == 1
+
+
+def test_a_refused_push_whose_claim_landed_is_pushed_by_the_sweep(world: World) -> None:
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-refused-none")
+    create = world.store.create
+
+    def lands_then_loses(key: str, data: bytes, sha256: str) -> str:
+        if key != claim:
+            return create(key, data, sha256)
+        try:
+            create(key, data, sha256)
+        except Exception:  # noqa: BLE001, S110 - a retry meets the claim it stored
+            pass
+        raise StoreUnavailable(key, "the answer was lost")
+
+    lines: list[str] = []
+    pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=lines.append,
+    )
+    world.store.create = lands_then_loses  # type: ignore[method-assign]
+    world.channel.refuse = True
+    assert pages.page(HALT_STORED("a halt"), claim) is Paged.REFUSED
+    # No line says a refused push went.
+    assert lines == []
+    world.channel.refuse = False
+    world.store.create = create  # type: ignore[method-assign]
+    # A push that went nowhere is not one this instance saw go, so the sweep sends it.
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    assert pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == [(claim, Paged.SENT)]
+    assert len(world.channel.alarms) == 1
+
+
+def test_a_store_that_takes_no_writes_pages_an_outage_window_once_an_instance(
+    world: World,
+) -> None:
+    for at in (SECOND, THIRD, FOURTH):
+        for stage in READS:
+            result = DecisionResult(
+                world.header(stage, at),
+                (world.snapshot(at),) if stage == DATA_STAGE else (),
+                None,
+            )
+            world.storage.put_result(result_key(DEPLOYMENT, RUN, at, stage), result)
+    # Every write gets no answer from here, the claims' included. SECOND to FOURTH share
+    # the window from 20:45.
+    world.store.refused = ""
+    stage = world.stage()
+    # The stage is called directly, since the loop's own store of its result would fail too.
+    # A push the channel refuses is not settled, so the next try in the window pushes it.
+    world.channel.refuse = True
+    assert stage(_Item(SECOND), lambda: None).halt is not None
+    assert _own_halts(world) == []
+    world.channel.refuse = False
+    for at in (SECOND, THIRD):
+        assert stage(_Item(at), lambda: None).halt is not None
+    assert len(_own_halts(world)) == 1
+    assert "could not store its claim" in _own_halts(world)[0].reason
+    assert "another instance, or this one after a restart, may page it too" in (
+        _own_halts(world)[0].reason
+    )
+    # Another instance, with no claim to find, pages the window once more.
+    other = world.stage(world.pages_of("monitoring@b"))
+    assert other(_Item(FOURTH), lambda: None).halt is not None
+    assert len(_own_halts(world)) == 2
+
+
+def test_an_outage_window_is_the_forwarders_first_repeat_and_a_session_spans_27() -> None:
+    from ithildinruntime.monitoring import OUTAGE_PAGE_EVERY, outage_window
+    from ithildinruntime.runtime.supervisor.deadline import PAGE_AGAIN_FIRST
+
+    assert OUTAGE_PAGE_EVERY == PAGE_AGAIN_FIRST
+    # A session of 390 decisions a minute apart, starting off a window's edge.
+    start = datetime(2026, 11, 30, 14, 31, tzinfo=UTC)
+    windows = sorted({outage_window(start + timedelta(minutes=m)) for m in range(390)})
+    assert len(windows) == 27
+    assert all(b - a == OUTAGE_PAGE_EVERY for a, b in zip(windows, windows[1:], strict=False))
+    assert outage_window(FIRST) == datetime(2026, 11, 30, 20, 30, tzinfo=UTC)
+
+
+def test_a_halt_after_the_last_success_is_read_pages_once_until_a_success(world: World) -> None:
+    flags = {"AAA/B": (flag("close-to-close move past the written multiple"),)}
+    # FIRST and SECOND fall in two 15-minute windows, so a key by window would page twice.
+    world.decide(FIRST, flags=flags)
+    world.decide(SECOND, flags=flags)
+    assert len(_own_halts(world)) == 1
+    world.decide(THIRD)
+    world.decide(FOURTH, flags=flags)
+    assert len(_own_halts(world)) == 2
+
+
+def test_monitorings_own_halt_pages_again_after_a_decision_succeeds(world: World) -> None:
+    world.run(FIRST)
+    world.decide(SECOND)
+    world.run(THIRD)
+    assert len(_own_halts(world)) == 2
+    # The halt that lasts on to the next decision, with no success between, pages no more.
+    world.run(THIRD + timedelta(minutes=5))
+    assert len(_own_halts(world)) == 2
+
+
+def test_a_second_instance_finds_the_claim_and_stays_quiet(world: World) -> None:
+    world.decide(FIRST, data_halt(world, FIRST))
+    other = world.stage(world.pages_of("monitoring@b"))
+    world.run(FIRST, other)
+    assert len(world.channel.alarms) == 1
+
+
+def test_a_claim_the_store_will_not_take_still_pushes_naming_the_console(world: World) -> None:
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.decide(FIRST, data_halt(world, FIRST))
+    (alarm,) = world.channel.alarms
+    assert "could not store its claim on this page" in alarm.reason
+    assert alarm.reason.endswith("check the account at the broker's own site")
+
+
+def test_a_refused_push_is_owed_withholds_the_ping_and_is_pushed_again(world: World) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert world.channel.alarms == [] and world.channel.pings == 0
+    assert len(world.pages.owed) == 1
+    world.channel.refuse = False
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    assert world.pages.resend(prefix) == []  # younger than the claim's limit
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    ((key, paged),) = world.pages.resend(prefix)
+    assert paged is Paged.SENT and world.pages.owed == ()
+    assert world.channel.alarms[0].reason.endswith(
+        f"and recorded no push. A MONITORING line naming {key} with a sent record not "
+        "confirmed means the first push went"
+    )
+    assert world.store.get(key.replace("claim.json", "sent.json"))
+    world.decide(SECOND)
+    assert world.channel.pings == 1
+
+
+def test_a_restart_holds_a_refused_page_owed_before_the_first_decision(world: World) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert len(world.pages.owed) == 1 and world.channel.pings == 0
+    # A restart builds its pages afresh, and the channel still refuses.
+    world.pages = world.pages_of("monitoring@b")
+    watch(world)[0].hold_unsent()
+    world.timer.move(60)
+    world.decide(SECOND, data_halt(world, SECOND))
+    assert len(world.pages.owed) == 1 and world.channel.pings == 0
+    # Once the sweep sends it, the next decision pings.
+    world.channel.refuse = False
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/")
+    world.decide(THIRD)
+    assert world.pages.owed == () and world.channel.pings == 1
+
+
+def test_a_listing_the_store_will_not_give_at_start_holds_the_ping_until_a_sweep(
+    world: World,
+) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    listing = world.store.list
+    world.store.list = refused  # type: ignore[method-assign]
+    world.pages.hold_unsent(prefix)
+    assert world.pages.unlisted == (prefix,) and world.pages.owed == ()
+    world.decide(FIRST)
+    assert world.channel.pings == 0
+    said = json.loads(world.lines[-1].removeprefix("MONITORING "))["why"]
+    assert said == (
+        f"monitoring's claims under {prefix} could not be listed as it started, so a page "
+        "refused before then cannot be ruled out"
+    )
+    world.store.list = listing  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    world.decide(SECOND)
+    assert world.pages.unlisted == () and world.channel.pings == 1
+
+
+def test_a_sweep_after_a_listing_that_failed_at_start_holds_each_unsent_claim(
+    world: World,
+) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.pages = world.pages_of("monitoring@b")
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    listing = world.store.list
+    world.store.list = refused  # type: ignore[method-assign]
+    world.pages.hold_unsent(prefix)
+    world.store.list = listing  # type: ignore[method-assign]
+    # The claim is younger than the limit, so the sweep pushes nothing, and still holds it.
+    world.timer.move(30)
+    assert world.pages.resend(prefix) == []
+    assert world.pages.unlisted == () and len(world.pages.owed) == 1
+    world.decide(SECOND)
+    assert world.channel.pings == 0
+
+
+def test_a_restart_holds_a_refused_flag_owed_and_not_a_sent_page(world: World) -> None:
+    flag = flag_claim_key(DEPLOYMENT, "GLD", "2026-11-27-close-move")
+    page = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.pages_of("monitoring@before").page(HALT_STORED("a halt"), page)
+    world.channel.refuse = True
+    world.pages_of("monitoring@before").page(MOVE_FLAG("a move"), flag)
+    world.pages = world.pages_of("monitoring@b")
+    watch(world)[0].hold_unsent()
+    # The flag the channel refused is owed, and the page that went is not.
+    assert world.pages.owed == (flag,)
+    world.decide(FIRST)
+    assert world.channel.pings == 0
+
+
+def unlisted_start(world: World, prefix: str) -> None:
+    """Build pages afresh, as a restart does, with the start's listing of `prefix` refused."""
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    world.pages = world.pages_of("monitoring@b")
+    listing = world.store.list
+    world.store.list = refused  # type: ignore[method-assign]
+    world.pages.hold_unsent(prefix)
+    world.store.list = listing  # type: ignore[method-assign]
+
+
+def test_a_sweep_after_an_unlisted_start_holds_a_page_met_again_but_not_one_it_sent(
+    world: World,
+) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    (before,) = world.pages.owed
+    unlisted_start(world, prefix)
+    # A decision meets the refused page's claim again, which this instance did not make.
+    world.timer.move(1)
+    world.decide(SECOND, data_halt(world, SECOND))
+    # A page this instance pushes goes, and its sent record is not written.
+    world.channel.refuse = False
+    claim = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return claim(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    page = page_claim_key(DEPLOYMENT, RUN, "watch-silent-x")
+    assert world.pages.page(HALT_STORED("another"), page) is Paged.SENT
+    world.storage.claim = claim  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    # The page met again stays owed, and the page that went is not held.
+    assert world.pages.owed == (before,)
+
+
+class Racing(Pages):
+    """Pages whose every read of owed pages and unlisted prefixes lets a sweep run first."""
+
+    sweep: Callable[[], object] = staticmethod(lambda: None)
+    swept = 0
+
+    def _race(self) -> None:
+        self.swept += 1
+        self.sweep()
+
+    @property
+    def owed(self) -> tuple[str, ...]:
+        owed = super().owed
+        self._race()
+        return owed
+
+    @property
+    def unlisted(self) -> tuple[str, ...]:
+        unlisted = super().unlisted
+        self._race()
+        return unlisted
+
+    @property
+    def owed_with_unlisted(self) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        both = super().owed_with_unlisted
+        self._race()
+        return both
+
+
+def test_a_sweep_between_the_stages_reads_cannot_let_the_ping_out(world: World) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    racing = Racing(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@b",
+        now=world.timer.now,
+    )
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    listing = world.store.list
+    world.store.list = refused  # type: ignore[method-assign]
+    racing.hold_unsent(prefix)
+    world.store.list = listing  # type: ignore[method-assign]
+    # The sweep moves the prefix from unlisted to owed while the stage reads.
+    racing.sweep = lambda: racing.resend(prefix)
+    world.pages = racing
+    world.timer.move(1)
+    world.decide(SECOND)
+    assert racing.swept > 0 and world.channel.pings == 0
+
+
+def test_a_sweep_does_not_push_again_a_page_this_instance_saw_go(world: World) -> None:
+    claim = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return claim(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=world.lines.append,
+    )
+    page = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    assert world.pages.page(HALT_STORED("a halt"), page) is Paged.SENT
+    said = json.loads(world.lines[-1].removeprefix("MONITORING "))
+    assert said == {"page": page, "sent_record": "not confirmed", "error": "StoreUnavailable"}
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    assert world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == []
+    assert len(world.channel.alarms) == 1 and world.pages.owed == ()
+
+
+def test_an_owed_page_another_instance_sends_is_owed_no_more(world: World) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert len(world.pages.owed) == 1
+    world.channel.refuse = False
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    world.pages_of("monitoring@b").resend(prefix)
+    # This instance's sweep finds the sent record and pushes nothing more.
+    assert world.pages.resend(prefix) == []
+    assert world.pages.owed == () and len(world.channel.alarms) == 1
+    world.decide(SECOND)
+    assert world.channel.pings == 1
+
+
+def test_a_claim_the_store_will_not_give_in_a_sweep_is_owed_and_named(world: World) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.channel.refuse = True
+    world.pages_of("monitoring@dead").page(HALT_STORED("a halt"), claim)
+    world.channel.refuse = False
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=world.lines.append,
+    )
+    get = world.store.get
+
+    def refused(key: str) -> bytes:
+        if key == claim:
+            raise StoreUnavailable(key, "no answer")
+        return get(key)
+
+    world.store.get = refused  # type: ignore[method-assign]
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    world.pages.resend(prefix)
+    assert world.pages.owed == (claim,)
+    said = json.loads(world.lines[-1].removeprefix("MONITORING "))
+    assert said == {"page": claim, "claim": "not read", "error": "StoreUnavailable"}
+    # Once the store gives it, the sweep pushes it and it is owed no more.
+    world.store.get = get  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    assert world.pages.owed == () and len(world.channel.alarms) == 1
+
+
+def test_a_journal_that_cannot_be_written_undoes_no_page_that_went(world: World) -> None:
+    def broken(line: str) -> None:
+        raise BrokenPipeError("stderr")
+
+    claim = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return claim(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=broken,
+    )
+    page = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    assert pages.page(HALT_STORED("a halt"), page) is Paged.SENT
+    assert pages.owed == ()
+
+
+def test_a_read_during_the_sweep_after_an_unlisted_start_sees_no_sent_page_owed(
+    world: World,
+) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    unlisted_start(world, prefix)
+    world.channel.refuse = False
+    claim = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return claim(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    sent = page_claim_key(DEPLOYMENT, RUN, "watch-silent-x")
+    assert world.pages.page(HALT_STORED("another"), sent) is Paged.SENT
+    world.storage.claim = claim  # type: ignore[method-assign]
+    seen: list[tuple[str, ...]] = []
+    get = world.store.get
+
+    def reading(key: str) -> bytes:
+        seen.append(world.pages.owed_with_unlisted[0])
+        return get(key)
+
+    world.store.get = reading  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    world.store.get = get  # type: ignore[method-assign]
+    assert seen and all(sent not in owed for owed in seen)
+
+
+def test_a_failed_read_of_a_page_this_instance_just_sent_holds_it_owed_no_more(
+    world: World,
+) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.channel.refuse = True
+    world.pages_of("monitoring@dead").page(HALT_STORED("a halt"), claim)
+    world.channel.refuse = False
+    get = world.store.get
+
+    def pushed_then_refused(key: str) -> bytes:
+        if key == claim:
+            # This instance's own push of the page lands while the sweep reads it.
+            world.pages._push(HALT_STORED("a halt"), claim)
+            raise StoreUnavailable(key, "no answer")
+        return get(key)
+
+    world.store.get = pushed_then_refused  # type: ignore[method-assign]
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    world.pages.resend(prefix)
+    world.store.get = get  # type: ignore[method-assign]
+    assert world.pages.owed == ()
+
+
+def test_a_claim_left_unsent_by_a_dead_instance_is_pushed_again(world: World) -> None:
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.channel.refuse = True
+    world.pages_of("monitoring@dead").page(HALT_STORED("a halt"), claim)
+    world.channel.refuse = False
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    pages = world.pages_of("monitoring@b")
+    assert [p for _, p in pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/")] == [
+        Paged.SENT
+    ]
+    assert "monitoring@dead claimed this page" in world.channel.alarms[0].reason
+    # Its sent record ends the repeats.
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    assert pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == []
+    assert world.store.get(page_sent_key(DEPLOYMENT, RUN, "halt-abc-none"))
+
+
+# Flags
+
+
+def flag(rule: str, field: str = "close", session: date = date(2026, 11, 27)) -> SpikeFlag:
+    return SpikeFlag(session, field, Decimal("6.5"), Decimal("65"), rule, "no volume weighed")
+
+
+def test_a_move_flag_pages_once_however_many_decisions_read_it(world: World) -> None:
+    flags = {"GLD": (flag("close-to-close move past the written multiple"),)}
+    world.decide(FIRST, flags=flags)
+    world.decide(SECOND, flags=flags)
+    (alarm,) = world.channel.alarms
+    assert alarm.cause.startswith(MOVE_FLAG.cause)
+    assert alarm.reason.startswith("GLD's close of 2026-11-27 is 6.5 against 65")
+    assert world.store.get(flag_claim_key(DEPLOYMENT, "GLD", "2026-11-27-close-move"))
+
+
+def test_a_flag_page_with_no_claim_pages_once_an_instance(world: World) -> None:
+    world.store.refused = f"flags/{DEPLOYMENT}/"
+    flags = {"GLD": (flag("close-to-close move past the written multiple"),)}
+    # A push the channel refuses is not settled, so a later decision pushes it.
+    world.channel.refuse = True
+    world.decide(FIRST, flags=flags)
+    assert world.channel.alarms == []
+    world.channel.refuse = False
+    world.decide(SECOND, flags=flags)
+    world.decide(THIRD, flags=flags)
+    (alarm,) = world.channel.alarms
+    assert "could not store its claim" in alarm.reason
+
+
+def test_a_flag_on_a_quotes_midpoint_and_a_close_below_the_low_page_apart(world: World) -> None:
+    flags = {
+        "GLD": (
+            flag("close-to-close move past the written multiple", "midpoint", date(2026, 11, 30)),
+            flag("close below the bar's low"),
+        ),
+        "USO": (flag("prices contradict each other"),),
+    }
+    world.decide(FIRST, flags=flags)
+    assert sorted(a.row for a in world.channel.alarms) == [
+        "A close below its bar's low",
+        "A close, or a quote's midpoint, past the written multiple",
+    ]
+
+
+def test_a_flag_whose_instrument_no_key_can_name_halts_after_every_other_page(
+    world: World,
+) -> None:
+    move = flag("close-to-close move past the written multiple")
+    # "AAA/B" sorts before "GLD", so the halt cannot come before GLD's page.
+    flags = {"AAA/B": (move,), "GLD": (move,)}
+    result = world.decide(FIRST, {"risk": ("risk refused a thing", None)}, flags=flags)
+    assert result.halt is not None
+    assert result.halt.reason.startswith("1 flag(s) name an instrument or a field that")
+    reasons = sorted(a.reason for a in world.channel.alarms)
+    assert len(reasons) == 3
+    assert reasons[0].startswith("GLD's close of 2026-11-27 is 6.5 against 65")
+    assert reasons[1].startswith("monitoring stored a halt at the decision of")
+    assert "what it had not paged of that decision before the halt" in reasons[1]
+    assert result.halt.reason in reasons[1]
+    assert reasons[2].startswith("risk stored a halt")
+    assert world.channel.pings == 0
+
+
+def test_a_flag_after_an_unkeyed_one_of_the_same_instrument_still_pages(world: World) -> None:
+    rule = "close-to-close move past the written multiple"
+    # GLD's first flag has no key by its field, and its second pages all the same.
+    result = world.decide(FIRST, flags={"GLD": (flag(rule, "close price"), flag(rule))})
+    assert result.halt is not None
+    assert result.halt.reason.startswith("1 flag(s)")
+    reasons = sorted(a.reason for a in world.channel.alarms)
+    assert len(reasons) == 2
+    assert reasons[0].startswith("GLD's close of 2026-11-27 is 6.5 against 65")
+
+
+def test_a_paged_flag_whose_field_no_key_can_name_halts(world: World) -> None:
+    rule = "close-to-close move past the written multiple"
+    # One flag has no key by its instrument and one by its field, so the halt counts two.
+    flags = {"AAA/B": (flag(rule),), "GLD": (flag(rule, "close price"),)}
+    result = world.decide(FIRST, flags=flags)
+    assert result.halt is not None
+    assert result.halt.reason.startswith(
+        "2 flag(s) name an instrument or a field that cannot form a storage key"
+    )
+    (alarm,) = world.channel.alarms
+    assert alarm.reason.startswith("monitoring stored a halt at the decision of")
+    assert world.channel.pings == 0
+
+
+# The dead-man ping
+
+
+def test_a_refusal_the_forwarder_marked_withholds_every_ping_for_an_hour(world: World) -> None:
+    world.decide(FIRST)
+    assert world.channel.pings == 1
+    world.refused_at = world.timer.now() + timedelta(seconds=30)
+    world.timer.move(60)
+    world.decide(SECOND)
+    assert world.channel.pings == 1
+    # Decisions a few minutes apart are still withheld, so the check goes down past its grace.
+    world.timer.move(30 * 60)
+    world.decide(THIRD)
+    assert world.channel.pings == 1
+    assert json.loads(world.lines[-1].removeprefix("MONITORING "))["ping"] == "withheld"
+    world.timer.move(WITHHOLD_FOR.total_seconds())
+    world.decide(FOURTH)
+    assert world.channel.pings == 2
+
+
+def test_the_withhold_outlasts_the_dead_man_checks_grace() -> None:
+    from ithildinruntime.runtime.supervisor.deadline import HEARTBEAT_GRACE
+
+    assert WITHHOLD_FOR > HEARTBEAT_GRACE
+
+
+UNREADABLE_FILES = [
+    (ValueError("not JSON"), "it is corrupt: ValueError"),
+    (PermissionError("denied"), "monitoring cannot open it: PermissionError"),
+]
+
+
+@pytest.mark.parametrize(("error", "said"), UNREADABLE_FILES, ids=["corrupt", "unopened"])
+def test_a_marker_that_cannot_be_read_withholds_the_ping(
+    world: World, error: Exception, said: str
+) -> None:
+    def unreadable() -> datetime:
+        raise error
+
+    world.dead_man._refused_at = unreadable
+    world.decide(FIRST)
+    assert world.channel.pings == 0
+    assert f"marker of a refused push cannot be read, {said}" in world.lines[-1]
+
+
+def test_a_record_that_names_a_time_to_come_hides_no_refusal(world: World) -> None:
+    future = FIRST + timedelta(days=3)
+    data = encode(Heartbeat(format=1, writer="forged", at=future))
+    world.store.create(heartbeat_key(DEPLOYMENT, "monitoring", future), data, sha256_of(data))
+    world.refused_at = FIRST - timedelta(days=2)
+    world.decide(FIRST)
+    assert world.channel.pings == 0
+
+
+def test_the_ping_and_its_withhold_are_recorded_for_the_next_decision(world: World) -> None:
+    world.refused_at = FIRST - timedelta(days=1)
+    world.decide(FIRST)
+    # No withhold is recorded after the refusal yet, so this decision withholds and records it.
+    assert world.channel.pings == 0
+    record = decode(world.store.get(heartbeat_key(DEPLOYMENT, "monitoring", FIRST)), PingRecord)
+    assert (record.at, record.withheld) == (FIRST, True)
+    world.timer.move(WITHHOLD_FOR.total_seconds())
+    world.decide(SECOND)
+    assert world.channel.pings == 1
+
+
+def test_a_ping_that_raced_the_forwarders_marker_starts_no_hour(world: World) -> None:
+    # The forwarder marks a refusal with its journal line's time, seconds after which a ping
+    # can go. That ping is no withhold, so the next decision still withholds.
+    world.dead_man.finish([])
+    world.refused_at = world.timer.now() - timedelta(seconds=5)
+    world.timer.move(24 * 3600)
+    assert world.dead_man.finish([]).sent is False
+
+
+def test_a_refusal_older_than_the_records_are_kept_withholds_nothing(world: World) -> None:
+    from ithildinruntime.monitoring import SETTLED_AFTER
+
+    world.refused_at = world.timer.now() - SETTLED_AFTER - timedelta(seconds=1)
+    assert world.dead_man.finish([]).sent is True
+    world.refused_at = world.timer.now() - SETTLED_AFTER
+    assert world.dead_man.finish([]).sent is False
+
+
+def test_a_list_of_the_ping_records_the_store_will_not_give_withholds(world: World) -> None:
+    world.refused_at = world.timer.now() - timedelta(days=1)
+
+    def refuse(prefix: str, after: str | None) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    world.store.list = refuse  # type: ignore[method-assign]
+    pinged = world.dead_man.finish([])
+    assert pinged.sent is False and "could not be listed" in pinged.why
+
+
+def test_a_monitoring_that_cannot_read_a_result_halts_and_sends_no_ping(world: World) -> None:
+    result = world.run(FIRST)
+    assert (
+        result.halt is not None and "is not stored, and monitoring reads it" in result.halt.reason
+    )
+    assert world.channel.pings == 0
+    # Its own halt pages, once in the run, so the owner learns why no ping came.
+    (alarm,) = world.channel.alarms
+    assert alarm.reason.startswith("monitoring stored a halt at the decision of 2026-11-30T20:40Z")
+    world.run(FIRST)
+    assert len(world.channel.alarms) == 1
+
+
+def test_a_silent_watch_pages_before_the_ping(world: World) -> None:
+    world.silent = 61.0
+    world.decide(FIRST)
+    assert [a.row for a in world.channel.alarms] == [WATCH_SILENT.row]
+    # The page holds back a restart where a withheld ping's line says a restart drops it.
+    assert f"unless a withheld ping's line says {NOT_KEPT}" in world.channel.alarms[0].reason
+    # The page says who may restart, as the duty table does.
+    assert (
+        "on shadow and paper by the owner or the operator and on live by the owner"
+        in world.channel.alarms[0].reason
+    )
+    assert world.channel.pings == 1
+    # One silence pages once, whichever decisions meet it.
+    world.decide(SECOND)
+    assert len(world.channel.alarms) == 1
+
+
+# The watch
+
+
+def answer(
+    server: str, offset_us: int = 0, age_us: int = 10**6, error_us: int = 1000
+) -> TimeAnswer:
+    return TimeAnswer(server, offset_us, error_us, age_us, "00" * 48, None)
+
+
+class Clocked:
+    def __init__(self, timer: Timer, answers: tuple[TimeAnswer, ...] | None) -> None:
+        self.timer = timer
+        self.answers = answers
+
+    def now(self) -> datetime:
+        return self.timer.now()
+
+    def monotonic(self) -> float:
+        return self.timer.monotonic()
+
+    def reading(self) -> ClockReading:
+        return ClockReading(self.timer.now(), self.answers)
+
+    def wait_until(self, at: datetime, report: object) -> None:
+        raise AssertionError("the watch never waits on the clock")
+
+
+def watch(world: World, answers: tuple[TimeAnswer, ...] | None = ()) -> tuple[Watch, list[str]]:
+    lines: list[str] = []
+    clock = None if answers == () else Clocked(world.timer, answers)
+    made = Watch(
+        pages=world.pages,
+        store=world.store,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        timer=world.timer,
+        clock=clock,
+        record=lines.append,
+        counts=lambda: {"a": (7, 2)},
+    )
+    return made, lines
+
+
+def beat(world: World, at: datetime) -> None:
+    data = encode(Heartbeat(format=1, writer="supervisor@boot", at=at))
+    world.store.create(heartbeat_key(DEPLOYMENT, "supervisor", at), data, sha256_of(data))
+
+
+def test_a_stale_supervisor_heartbeat_pages_once_for_its_newest_beat(world: World) -> None:
+    made, _ = watch(world)
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.move(50)
+    beat(world, world.timer.now())
+    world.timer.move(50)
+    assert made.tick() == []
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    world.timer.move(10)
+    assert made.tick() == [Paged.QUIET]
+    (alarm,) = world.channel.alarms
+    assert alarm.row == SUPERVISOR_STALE.row and "supervisor@boot" in alarm.reason
+
+
+def test_no_supervisor_heartbeat_pages_once_and_none_after_the_runs_stop(world: World) -> None:
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+    world.timer.move(60)
+    assert made.tick() == [Paged.QUIET]
+    data = b"{}"
+    world.store.create(run_stop_key(DEPLOYMENT, RUN), data, sha256_of(data))
+    other, _ = watch(world)
+    other.tick()
+    world.timer.move(120)
+    assert other.tick() == []
+    assert len(world.channel.alarms) == 1
+
+
+def test_a_clock_past_its_bound_pages_a_fault_and_a_quarter_of_it_a_warning(world: World) -> None:
+    beat(world, FIRST)
+    made, lines = watch(world, (answer("a", offset_us=1_200_000), answer("b", offset_us=300_000)))
+    assert made.tick() == [Paged.SENT, Paged.SENT]
+    rows = sorted(a.row for a in world.channel.alarms)
+    assert rows == sorted([CLOCK_FAULT.row, CLOCK_NEAR.row])
+    # Each reading is recorded, with each server's asks and failures.
+    line = json.loads(lines[0].removeprefix("CLOCK "))
+    assert line["answers"][0]["asks"] == 7 and line["answers"][0]["failures"] == 2
+    # Within the hour the same faults page nothing more.
+    world.timer.move(10)
+    beat(world, world.timer.now())
+    assert made.tick() == [Paged.QUIET, Paged.QUIET]
+
+
+def test_each_fault_and_warning_of_a_reading() -> None:
+    at = FIRST
+    assert clock_alarms(ClockReading(at, None)) == [("asked", "no time server was asked", True)]
+    found = clock_alarms(
+        ClockReading(
+            at,
+            (
+                TimeAnswer("a", None, None, None, None, "timed out"),
+                answer("b", age_us=301 * 10**6),
+                answer("c", age_us=151 * 10**6),
+                answer("d", offset_us=200_000, error_us=60_000),
+                answer("e", offset_us=200_000, error_us=40_000),
+            ),
+        )
+    )
+    assert [(scope, fault) for scope, _, fault in found] == [
+        ("a:answer", True),
+        ("b:age", True),
+        ("c:age", False),
+        ("d:offset", False),
+    ]
+
+
+def test_a_tick_that_raises_is_recorded_and_the_next_tick_runs(world: World) -> None:
+    class Broken(Clocked):
+        def reading(self) -> ClockReading:
+            raise RuntimeError("no reading")
+
+    lines: list[str] = []
+    made = Watch(
+        pages=world.pages,
+        store=world.store,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        timer=world.timer,
+        clock=Broken(world.timer, None),
+        record=lines.append,
+    )
+    made.tick()
+    made.tick()
+    assert lines == ['MONITORING {"error": "RuntimeError", "watch": "watch_clock"}'] * 2
+    assert made.silent_for() == 0.0
+
+
+def test_the_watch_pushes_again_a_page_left_unsent(world: World) -> None:
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.channel.refuse = True
+    world.pages.page(HALT_STORED("a halt"), claim)
+    world.channel.refuse = False
+    beat(world, FIRST)
+    made, _ = watch(world)
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    beat(world, world.timer.now())
+    assert made.tick() == [Paged.SENT]
+
+
+def test_the_claim_keys_name_the_run_or_the_deployment() -> None:
+    assert page_claim_key(DEPLOYMENT, RUN, "halt-ab-none") == (
+        "runs/shadow/2026-11-30/monitoring/pages/halt-ab-none/claim.json"
+    )
+    assert flag_claim_key(DEPLOYMENT, "GLD", "2026-11-27-close-move") == (
+        "flags/shadow/GLD/2026-11-27-close-move/claim.json"
+    )
+
+
+def test_a_halts_reason_is_named_with_its_times_taken_out() -> None:
+    one = "runs/shadow/2026-11-30/20261130T204000Z/data/result.json at 2026-11-30T20:40:00Z"
+    two = "runs/shadow/2026-12-01/20261201T204000Z/data/result.json at 2026-12-01T20:40:00Z"
+    assert halt_digest(one) == halt_digest(two)
+    assert halt_digest("GLD is stale") != halt_digest("USO is stale")
+
+
+def test_the_dead_man_checks_grace_covers_the_longest_wait_before_a_ping() -> None:
+    from ithildinruntime.monitoring import WATCH_SILENT_AFTER
+    from ithildinruntime.runtime.supervisor.deadline import HEARTBEAT_GRACE, IN_DOUBT_LIMIT
+
+    # A decision's send stage can wait out an order in doubt before monitoring runs, and a
+    # page refused then is pushed again past the claim's limit, so the grace covers both and
+    # the watch's silence. The stage deadlines #11 builds join this sum when they land.
+    longest = IN_DOUBT_LIMIT + CLAIM_LIMIT + timedelta(seconds=WATCH_SILENT_AFTER)
+    assert longest < HEARTBEAT_GRACE
+
+
+# The real channel under the claims
+
+
+class Topic:
+    """A stand-in push server answering each post with the next status it is given."""
+
+    def __init__(self, *answers: int) -> None:
+        self.answers = list(answers)
+        self.posts: list[str] = []
+
+    def __call__(self, address: str, body: bytes, headers: object) -> int:
+        self.posts.append(body.decode())
+        return self.answers.pop(0) if self.answers else 200
+
+
+def real_channel(world: World, topic: Topic) -> None:
+    from ithildinruntime.adapters.ntfy import Load, NtfyAlerts, Pager, Repeats
+    from ithildinruntime.runtime.supervisor.deadline import (
+        CAUSE_ENDS_AFTER,
+        PAGE_AGAIN_FIRST,
+        PAGE_AGAIN_FIRST_FOR,
+        PAGE_AGAIN_LATER,
+    )
+
+    pager = Pager(
+        environment="shadow",
+        address="https://ntfy.example/secret",
+        post=topic,
+        repeats=Repeats(PAGE_AGAIN_FIRST, PAGE_AGAIN_FIRST_FOR, PAGE_AGAIN_LATER, CAUSE_ENDS_AFTER),
+        load=Load(250, 188),
+    )
+    world.pinged = False
+    alerts = NtfyAlerts(pager, world.timer.now, ping=lambda: setattr(world, "pinged", True))
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=alerts,
+        instance="monitoring@a",
+        now=world.timer.now,
+    )
+    world.dead_man._alerts = alerts
+
+
+def test_a_refused_page_is_posted_again_through_the_real_pager_before_any_ping(
+    world: World,
+) -> None:
+    topic = Topic(503)
+    real_channel(world, topic)
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert len(topic.posts) == 1 and world.pages.owed and not world.pinged
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    # Inside the pager's own 15 minutes, which would have held the repeat and read as sent.
+    ((key, paged),) = world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/")
+    assert paged is Paged.SENT and len(topic.posts) == 2
+    assert world.store.get(key.replace("claim.json", "sent.json"))
+    world.decide(SECOND)
+    assert world.pinged
+
+
+def test_a_halt_that_returns_after_a_success_is_posted_however_soon(world: World) -> None:
+    topic = Topic()
+    real_channel(world, topic)
+    world.decide(FIRST, data_halt(world, FIRST))
+    world.decide(SECOND)
+    world.decide(THIRD, data_halt(world, THIRD))
+    assert len(topic.posts) == 2
+
+
+def test_a_claim_that_cannot_be_read_pages_once_and_withholds_the_ping(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.SENT]
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.QUIET]
+    (alarm,) = world.channel.alarms
+    assert alarm.row == "A claim on a page that monitoring cannot read" and key in alarm.reason
+    # It tells the owner to write a sent record, since the bucket refuses a delete there.
+    assert "the owner writes an empty sent record beside it" in alarm.reason
+    assert alarm.clears is Clears.OWNER
+    world.decide(FIRST)
+    assert world.channel.pings == 0
+
+
+def test_a_watch_whose_first_tick_hangs_reads_as_silent_from_its_start(world: World) -> None:
+    made, _ = watch(world)
+    assert made.silence() is None
+    made._started, made._started_moment = world.timer.now(), world.timer.monotonic()
+    world.timer.move(61)
+    assert made.silence() == (61.0, FIRST)
+    made.tick()
+    assert made.silence() == (0.0, FIRST + timedelta(seconds=61))
+
+
+def test_a_supervisor_beat_that_names_a_time_to_come_is_skipped(world: World) -> None:
+    made, _ = watch(world)
+    made.tick()
+    beat(world, FIRST + timedelta(hours=1))
+    world.timer.move(61)
+    assert made.tick() == [Paged.SENT]
+
+
+# Edges the claims and the limits turn on
+
+
+def test_a_refused_push_with_no_claim_behind_it_withholds_the_ping(world: World) -> None:
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert world.pages.owed == () and world.channel.pings == 0
+    assert "a push of monitoring's own was refused" in world.lines[-1]
+    # It holds the ping back for the hour, as a refusal the forwarder marked does.
+    world.store.refused = None
+    world.timer.move(5 * 60)
+    world.decide(SECOND)
+    assert world.channel.pings == 0
+    world.timer.move(WITHHOLD_FOR.total_seconds())
+    world.decide(THIRD)
+    assert world.channel.pings == 1
+
+
+def test_a_cause_naming_its_own_stage_or_a_stage_not_read_is_no_halt_passed_on(
+    world: World,
+) -> None:
+    own = result_key(DEPLOYMENT, RUN, FIRST, "risk")
+    stranger = result_key(DEPLOYMENT, RUN, FIRST, "nowhere")
+    assert not passed_on(BlobRef(own, "c" * 64), "risk", READS)
+    assert not passed_on(BlobRef(stranger, "c" * 64), "risk", READS)
+    assert passed_on(BlobRef(own, "c" * 64), "portfolio", READS)
+    world.decide(
+        FIRST,
+        {
+            "risk": ("its own result", BlobRef(own, "c" * 64)),
+            "portfolio": ("a stage nothing reads", BlobRef(stranger, "c" * 64)),
+        },
+    )
+    assert sorted(a.reason.split(" stored")[0] for a in world.channel.alarms) == [
+        "portfolio",
+        "risk",
+    ]
+
+
+def test_a_watch_silent_exactly_at_its_limit_pages_nothing(world: World) -> None:
+    from ithildinruntime.monitoring import WATCH_SILENT_AFTER
+
+    world.silent = WATCH_SILENT_AFTER
+    world.decide(FIRST)
+    assert world.channel.alarms == []
+    world.silent = WATCH_SILENT_AFTER + 0.001
+    world.decide(SECOND)
+    assert [a.row for a in world.channel.alarms] == [WATCH_SILENT.row]
+
+
+def test_a_supervisor_beat_exactly_at_its_limit_is_fresh(world: World) -> None:
+    from ithildinruntime.monitoring import SUPERVISOR_LIMIT
+
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(SUPERVISOR_LIMIT.total_seconds())
+    beat(world, FIRST)
+    assert made.tick() == []
+    world.timer.at += timedelta(microseconds=1)
+    assert made.tick() == [Paged.SENT]
+
+
+@pytest.mark.parametrize(
+    ("after", "pinged"), [(-1, True), (0, False)], ids=["just-before", "same-moment"]
+)
+def test_a_refusal_before_the_first_withhold_is_settled_by_it_and_one_at_it_is_not(
+    world: World, after: int, pinged: bool
+) -> None:
+    world.refused_at = world.timer.now() - timedelta(days=1)
+    assert world.dead_man.finish([]).sent is False
+    withheld = world.timer.now()
+    # Past the hour, so only whether the withhold came after the refusal decides.
+    world.timer.move(WITHHOLD_FOR.total_seconds() + 1)
+    world.refused_at = withheld + timedelta(microseconds=after)
+    assert world.dead_man.finish([]).sent is pinged
+
+
+def test_a_withhold_record_dated_in_the_future_cannot_end_a_withhold_early(world: World) -> None:
+    from ithildinruntime.monitoring import FUTURE_ALLOWANCE
+
+    world.refused_at = world.timer.now() - timedelta(minutes=1)
+    later = world.timer.now() + FUTURE_ALLOWANCE + timedelta(seconds=1)
+    data = encode(PingRecord(format=1, writer="forged", at=later, withheld=True))
+    world.store.create(heartbeat_key(DEPLOYMENT, "monitoring", later), data, sha256_of(data))
+    assert world.dead_man.finish([]).sent is False
+    real = world.timer.now()
+    world.timer.at = real + WITHHOLD_FOR
+    assert world.dead_man.finish([]).sent is True
+
+
+def test_a_heartbeat_dated_exactly_at_the_allowance_still_counts(world: World) -> None:
+    from ithildinruntime.monitoring import FUTURE_ALLOWANCE
+
+    made, _ = watch(world)
+    made.tick()
+    world.timer.move(61)
+    beat(world, world.timer.now() + FUTURE_ALLOWANCE)
+    assert made.tick() == []
+
+
+def test_a_claim_gone_from_the_listing_is_owed_no_more_and_the_ping_comes_back(
+    world: World,
+) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.pages.resend(prefix)
+    assert world.pages.owed == (key,)
+    # A claim gone from the listing, however it went, is owed no more.
+    (world.root / key).unlink()
+    world.pages.resend(prefix)
+    assert world.pages.owed == ()
+    world.decide(FIRST)
+    assert world.channel.pings == 1
+
+
+def test_a_sent_record_the_owner_writes_frees_an_unreadable_claim(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.pages.resend(prefix)
+    assert world.pages.owed == (key,)
+    # As the runbook's row says, since the bucket refuses a delete under runs/: a person
+    # reads it and pages what it held, and the owner writes an empty sent record at the
+    # claim's key with its last claim.json replaced by sent.json.
+    sent = key[: -len("claim.json")] + "sent.json"
+    assert sent == page_sent_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(sent, b"", sha256_of(b""))
+    world.pages.resend(prefix)
+    assert world.pages.owed == ()
+    world.decide(FIRST)
+    assert world.channel.pings == 1
+
+
+def test_a_refused_page_about_an_unreadable_claim_goes_at_the_next_sweep(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.REFUSED]
+    world.channel.refuse = False
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.SENT]
+    assert [p for _, p in world.pages.resend(prefix)] == [Paged.QUIET]
+
+
+def test_a_flag_on_a_halted_decisions_snapshot_still_pages(world: World) -> None:
+    flags = {"GLD": (flag("close-to-close move past the written multiple"),)}
+    world.decide(FIRST, data_halt(world, FIRST), flags=flags)
+    rows = sorted(a.row for a in world.channel.alarms)
+    assert rows == sorted([HALT_STORED.row, MOVE_FLAG.row])
+
+
+def test_decisions_forty_minutes_apart_still_take_the_check_down_after_a_refusal(
+    world: World,
+) -> None:
+    from ithildinruntime.runtime.supervisor.deadline import HEARTBEAT_GRACE
+
+    sent = [world.dead_man.finish([]).sent]
+    world.refused_at = world.timer.now() + timedelta(minutes=1)
+    for _ in range(4):
+        world.timer.move(40 * 60)
+        sent.append(world.dead_man.finish([]).sent)
+    # Minutes 0, 40, 80, 120 and 160. The withhold runs an hour from the first one withheld,
+    # so no ping lands within the check's grace of the slot missed at minute 40.
+    assert sent == [True, False, False, True, True]
+    assert timedelta(minutes=80) - timedelta(minutes=40) < HEARTBEAT_GRACE
+
+
+def test_the_withhold_ends_exactly_an_hour_after_the_first_one_withheld(world: World) -> None:
+    world.dead_man.finish([])
+    world.refused_at = world.timer.now() + timedelta(seconds=1)
+    world.timer.move(60)
+    assert world.dead_man.finish([]).sent is False
+    first = world.timer.now()
+    world.timer.at = first + WITHHOLD_FOR - timedelta(microseconds=1)
+    assert world.dead_man.finish([]).sent is False
+    world.timer.at = first + WITHHOLD_FOR
+    assert world.dead_man.finish([]).sent is True
+
+
+def test_a_channel_with_no_push_is_refused_at_the_start(world: World) -> None:
+    class Plain:
+        def alarm(self, alarm: Alarm) -> None:
+            pass
+
+        def heartbeat(self) -> None:
+            pass
+
+    with pytest.raises(TypeError, match="need a channel with push"):
+        Pages(
+            storage=world.storage,
+            store=world.store,
+            alerts=Plain(),  # type: ignore[arg-type]
+            instance="monitoring@a",
+            now=world.timer.now,
+        )
+
+
+def test_a_page_owed_while_the_sweep_lists_is_still_owed_after_it(world: World) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    listed = world.store.list
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-race-none")
+
+    def list_then_refuse(prefix_: str, after: str | None) -> list[str]:
+        keys = listed(prefix_, after)
+        # A decision's page is refused on the stage's thread while the watch's sweep lists.
+        world.channel.refuse = True
+        world.pages.page(HALT_STORED("a halt"), claim)
+        world.channel.refuse = False
+        return keys
+
+    world.store.list = list_then_refuse  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    assert world.pages.owed == (claim,)
+
+
+def test_a_withhold_whose_record_the_store_refuses_says_so(world: World) -> None:
+    world.refused_at = world.timer.now() - timedelta(minutes=1)
+    world.store.refused = f"heartbeats/{DEPLOYMENT}/monitoring/"
+    pinged = world.dead_man.finish([])
+    assert pinged.sent is False
+    assert pinged.why.endswith("and its record could not be written: StoreUnavailable")
+
+
+def test_a_withhold_whose_record_is_never_written_keeps_the_check_down(world: World) -> None:
+    world.refused_at = world.timer.now() - timedelta(minutes=1)
+    world.store.refused = f"heartbeats/{DEPLOYMENT}/monitoring/"
+    assert world.dead_man.finish([]).sent is False
+    world.timer.move(2 * WITHHOLD_FOR.total_seconds())
+    # No withhold was recorded after the refusal, so the hour has not started.
+    assert world.dead_man.finish([]).sent is False
+    world.store.refused = None
+    assert world.dead_man.finish([]).sent is False
+    world.timer.move(WITHHOLD_FOR.total_seconds() + 1)
+    assert world.dead_man.finish([]).sent is True
+
+
+def test_a_ping_the_heartbeat_service_refuses_is_named_and_withholds_nothing(
+    world: World,
+) -> None:
+    def refused() -> None:
+        raise RuntimeError("no answer")
+
+    world.channel.heartbeat = refused  # type: ignore[method-assign]
+    pinged = world.dead_man.finish([])
+    assert (pinged.sent, pinged.why, pinged.failed) == (
+        False,
+        "the ping failed: RuntimeError",
+        True,
+    )
+    # The stage's line says the ping failed rather than that it was withheld.
+    world.decide(FIRST)
+    said = json.loads(world.lines[-1].removeprefix("MONITORING "))
+    assert (said["ping"], said["why"]) == ("failed", "the ping failed: RuntimeError")
+    del world.channel.heartbeat
+    assert world.dead_man.finish([]).sent is True and world.channel.pings == 1
+
+
+def test_a_restart_within_the_hour_still_withholds_for_a_refused_unclaimed_push(
+    world: World, tmp_path: Path
+) -> None:
+    from ithildinruntime.runtime.entry import _own_refusals
+
+    own = tmp_path / "own"
+    own.mkdir()
+    kept = _own_refusals(own)
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        **kept,
+    )
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    world.store.refused, world.channel.refuse = None, False
+    refused = world.pages.refused_unclaimed
+    assert refused is not None
+    # A restart of monitoring's unit builds its pages afresh from the same state directory.
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@b",
+        now=world.timer.now,
+        **_own_refusals(own),
+    )
+    # The time kept is the refusal's own, read back as it was handed over.
+    assert world.pages.refused_unclaimed == refused
+    world.timer.move(5 * 60)
+    world.decide(SECOND)
+    assert world.channel.pings == 0
+    world.timer.move(WITHHOLD_FOR.total_seconds())
+    world.decide(THIRD)
+    assert world.channel.pings == 1
+
+
+@pytest.mark.parametrize(("error", "said"), UNREADABLE_FILES, ids=["corrupt", "unopened"])
+def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(
+    world: World, error: Exception, said: str
+) -> None:
+    def unreadable() -> datetime:
+        raise error
+
+    pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        recall=unreadable,
+    )
+    assert pages.refused_unclaimed == world.timer.now()
+    # The reason names the kept file, not a refusal that never happened.
+    pinged = world.dead_man.finish([], pages.refused_unclaimed, pages.refused_unclaimed_why)
+    assert pinged.why == (
+        f"monitoring's kept time of a refused push could not be read at its start, {said}"
+    )
+
+    # The first decision after the start is withheld, and so is every ping for an hour after it.
+    def finish() -> bool:
+        return world.dead_man.finish([], pages.refused_unclaimed, pages.refused_unclaimed_why).sent
+
+    world.timer.move(1)
+    assert finish() is False
+    world.timer.move(WITHHOLD_FOR.total_seconds() - 1)
+    assert finish() is False
+    world.timer.move(1)
+    assert finish() is True
+
+
+def test_an_unreadable_claims_refused_page_starts_no_hour(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    world.channel.refuse = True
+    world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/")
+    # Its claim is owed, and the next sweep pushes the page again, so no hour is started.
+    assert world.pages.refused_unclaimed is None and world.pages.owed == (key,)
+
+
+def test_two_causes_that_hold_the_ping_back_are_both_named(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    world.dead_man._refused_at = unreadable
+    pinged = world.dead_man.finish([], world.timer.now() - timedelta(seconds=5))
+    assert "it is corrupt: ValueError, and a push of monitoring's own was refused" in pinged.why
+
+
+def test_the_later_of_the_markers_refusal_and_monitorings_own_holds_the_ping(
+    world: World,
+) -> None:
+    # An old refusal of the forwarder's, whose hour has passed, hides no newer one of
+    # monitoring's own.
+    world.refused_at = world.timer.now() - timedelta(days=1)
+    world.dead_man.finish([])
+    world.timer.move(WITHHOLD_FOR.total_seconds() + 1)
+    assert world.dead_man.finish([]).sent is True
+    own = world.timer.now() - timedelta(minutes=1)
+    pinged = world.dead_man.finish([], own)
+    assert pinged.sent is False and f"{own:%Y-%m-%dT%H:%M:%S}Z" in pinged.why
+
+
+def test_a_ping_whose_record_the_store_refuses_still_goes(world: World) -> None:
+    world.store.refused = f"heartbeats/{DEPLOYMENT}/monitoring/"
+    assert world.dead_man.finish([]).sent is True
+    assert world.channel.pings == 1
+
+
+def test_a_kept_time_that_cannot_be_written_says_a_restart_would_drop_it(world: World) -> None:
+    def unwritable(at: datetime) -> None:
+        raise OSError("read-only")
+
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        remember=unwritable,
+    )
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert world.channel.pings == 0
+    assert f"{NOT_KEPT}: OSError" in world.lines[-1]
+    # The runbook's table finds the line by these words.
+    runbook = (Path(__file__).parents[1] / "docs" / "halts-and-drills.md").read_text()
+    assert f"\n| {NOT_KEPT} |" in runbook
+
+
+def test_an_owed_page_and_an_unreadable_marker_are_both_named(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    world.dead_man._refused_at = unreadable
+    pinged = world.dead_man.finish(["a claim"])
+    assert "1 page(s) are still owed" in pinged.why
+    assert "marker of a refused push cannot be read, it is corrupt: ValueError" in pinged.why
+
+
+def test_the_reason_names_a_push_the_forwarder_sent(world: World) -> None:
+    world.refused_at = world.timer.now() - timedelta(minutes=1)
+    assert world.dead_man.finish([]).why.startswith("a push the forwarder sent was refused at")
+
+
+def test_monitorings_worker_hands_its_pages_the_kept_time(world: World) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.core import Mode
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    kept = FIRST - timedelta(minutes=3)
+    plan = SimpleNamespace(
+        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+    )
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,  # type: ignore[arg-type]
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+        recall=lambda: kept,
+    )
+    assert made.pages.refused_unclaimed == kept
+
+
+def test_monitorings_worker_holds_an_unsent_claim_owed_as_it_starts(world: World) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.core import Mode
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.channel.refuse = True
+    world.pages_of("monitoring@before").page(HALT_STORED("a halt"), claim)
+    plan = SimpleNamespace(
+        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+    )
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,  # type: ignore[arg-type]
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+    )
+    assert made.pages.owed == (claim,)
+    # Its pages write to the journal the worker was handed.
+    world.channel.refuse = False
+    stored = world.storage.claim
+
+    def no_sent_record(key: str, data: bytes) -> bool:
+        if key.endswith("/sent.json"):
+            raise StoreUnavailable(key, "no answer")
+        return stored(key, data)
+
+    world.storage.claim = no_sent_record  # type: ignore[method-assign]
+    other = page_claim_key(DEPLOYMENT, RUN, "watch-silent-x")
+    assert made.pages.page(HALT_STORED("another"), other) is Paged.SENT
+    assert '"sent_record": "not confirmed"' in world.lines[-1]
+
+
+def test_monitorings_worker_hands_out_a_journal_whose_failure_stops_nothing(
+    world: World,
+) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.core import Mode
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    def broken(line: str) -> None:
+        raise BrokenPipeError("stderr")
+
+    plan = SimpleNamespace(
+        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+    )
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,  # type: ignore[arg-type]
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=broken,
+    )
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable("runs/", "no answer")
+
+    world.store.list = refused  # type: ignore[method-assign]
+    # The sweep's error is journaled, and a journal that cannot take it stops no tick.
+    assert made.watch is not None
+    made.watch.tick()
+    # Pages, the watch and the stage all write through that one guarded writer.
+    stage = made.handlers[MONITORING_STAGE]
+    assert made.pages._record is made.watch._record is stage._record  # type: ignore[attr-defined]
+
+
+def test_a_new_refusal_clears_an_earlier_faults_reason(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        recall=unreadable,
+        remember=lambda at: None,
+    )
+    assert world.pages.refused_unclaimed_why is not None
+    world.timer.move(60)
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert world.pages.refused_unclaimed_why is None
+    assert "a push of monitoring's own was refused at" in world.lines[-1]
+    assert "could not be read" not in world.lines[-1]
+
+
+def test_an_older_refusal_that_lands_last_keeps_the_later_time(world: World) -> None:
+    kept: list[datetime] = []
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        remember=kept.append,
+    )
+    later = world.timer.now()
+    with world.pages._lock:
+        world.pages._keep_refused(later)
+        world.pages._keep_refused(later - timedelta(seconds=5))
+    assert world.pages.refused_unclaimed == later and kept == [later]
+
+
+def test_a_refusal_at_the_instant_held_is_kept_again_and_clears_the_reason(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    kept: list[datetime] = []
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        recall=unreadable,
+        remember=kept.append,
+    )
+    held = world.pages.refused_unclaimed
+    assert held is not None and world.pages.refused_unclaimed_why is not None
+    with world.pages._lock:
+        world.pages._keep_refused(held)
+    assert kept == [held] and world.pages.refused_unclaimed_why is None
+
+
+@pytest.mark.parametrize(
+    ("error", "said"),
+    [
+        (ValueError("bad time"), "it is corrupt: ValueError"),
+        (TypeError("a list, not a mapping"), "it is corrupt: TypeError"),
+        (
+            UnicodeDecodeError("utf-8", b"\\xff", 0, 1, "bad byte"),
+            "it is corrupt: UnicodeDecodeError",
+        ),
+        (PermissionError("denied"), "monitoring cannot open it: PermissionError"),
+        (IsADirectoryError("a directory"), "monitoring cannot open it: IsADirectoryError"),
+    ],
+)
+def test_an_unreadable_file_is_named_corrupt_or_unopened_by_its_error(
+    error: Exception, said: str
+) -> None:
+    from ithildinruntime.monitoring import unreadable
+
+    assert unreadable(error) == said

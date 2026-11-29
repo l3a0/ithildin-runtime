@@ -121,6 +121,9 @@ Two credentials keep duties apart only if a different principal holds each. So a
 | Use the switch that stops restarts and scaling | The operator | The owner |
 | Confirm a trade as the broker's own | The owner | The owner |
 | Read the log and state stores | The owner or the operator | The owner or the operator |
+| Write a page's sent record by hand, to free a claim monitoring cannot read, as [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says | The owner | The owner |
+| Restart monitoring's unit, such as on the page saying monitoring's watch has gone silent, except while a withheld ping's line says `its time could not be kept across a restart`, which the next row covers. Both of monitoring's state files outlive the restart, and monitoring holds owed at start every claim of its run, and every flag claim, with no sent record, so the restart hides no page whose claim the store took | The owner or the operator | The owner |
+| Delete a `refused.json`, or restart monitoring's unit while a withheld ping's line says `its time could not be kept across a restart`, under the rule in [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks). That rule's third step, rebooting or replacing the VM, waits on who ends a VM, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) has still to say | The owner | The owner |
 
 The operator approves no apply to any environment.
 
@@ -258,7 +261,7 @@ This records that a person has looked at a halt and why it may be left behind. I
 
 A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. The next recover halts on the same entry, because nothing releases one until [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds the release on [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s release test, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
-A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds.
+A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) says what to read before the clear and after it, and what a clear made too early costs.
 
 On an account that sets `release_needs_blob`, it first writes the release blob, whose body names the halt's id, which only the owner's role can do, and the journal entry names its hash.
 
@@ -347,7 +350,7 @@ Each line of an alarm has one job.
 
 1. Its first line names the environment, the account, the decision and the reason, so a push on a phone says what happened without opening anything.
 2. Its second line is the command to run first, almost always `ithildin halt explain` on the halt, or `ithildin status` for an alarm with no halt, such as one the heartbeat service raises, whose check's description carries that line.
-3. Its third line names the alarm's row in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill) by its first words, with a link to its section, where each row says what to check and which writing command, if any, follows. The rows of the supervisor's, the commands' and the channel's own alarms came with [#257](https://github.com/l3a0/ithildin-runtime/issues/257), and [#258](https://github.com/l3a0/ithildin-runtime/issues/258) and [#259](https://github.com/l3a0/ithildin-runtime/issues/259) add the rows of the alarms they raise.
+3. Its third line names the alarm's row in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill) by its first words, with a link to its section, where each row says what to check and which writing command, if any, follows. The rows of the supervisor's, the commands' and the channel's own alarms came with [#257](https://github.com/l3a0/ithildin-runtime/issues/257), monitoring's with [#258](https://github.com/l3a0/ithildin-runtime/issues/258), and [#259](https://github.com/l3a0/ithildin-runtime/issues/259) adds the rows of the alarms it raises.
 
 A cause that lasts pages once, then again every 15 minutes for its first hour and every hour after that, and a repeat says how many alarms of the cause arrived since it began. A second cause pages at once. A cause with no alarm for an hour has ended, and where it ended with alarms held, its own next alarm names how many were held and never paged, if it comes within two hours of the cause's last alarm. The host's journal holds every alarm line until it rotates the line out. A page longer than ntfy's 4,096 bytes is cut in its first line, so the second and third stay whole.
 
@@ -378,7 +381,7 @@ A halt on the machine's clock is one decision's on shadow and paper, and the nex
 | The clock is past its bound against a server | Replace the VM, because chrony is not holding the clock. Where a newer answer of the other server puts the clock well within its bound, wait instead, because the first server or the path to it is wrong |
 | No time server was asked | Roll the release back with `ithildin pin set`, because it gave a trading run a clock that measures nothing |
 
-Each step but waiting is taken between sessions, because nothing on slice 1's one VM serves a cancel or the kill switch while it is replaced. [Roll a release back during a session](#roll-a-release-back-during-a-session) says how that one is taken inside a session, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) has still to say how the other two are and who ends a VM.
+Replacing the VM drops the dead-man check's withhold after a refused push, so the reads [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) lists come first. Each step but waiting is taken between sessions, because nothing on slice 1's one VM serves a cancel or the kill switch while it is replaced. [Roll a release back during a session](#roll-a-release-back-during-a-session) says how that one is taken inside a session, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) has still to say how the other two are and who ends a VM.
 
 [The time servers](architecture/03-context-and-scope.md#the-time-servers) says how each reason comes about.
 
@@ -597,11 +600,12 @@ Each component runs as its own process, from a command that `pyproject.toml` ins
 | `ithildin-data` | Starts the time servers, waits for the day's plan and cuts each decision's snapshot |
 | `ithildin-alpha`, `ithildin-cost`, `ithildin-risk`, `ithildin-portfolio` | Wait for the day's plan and run their stages |
 | `ithildin-execution` | Starts the time servers, waits for the day's plan, recovers and sends |
+| `ithildin-monitoring` | Starts the time servers, waits for the day's plan, pages each decision's stored halts and flags once, pings the dead-man check after each decision, and watches the clock and the supervisor's heartbeat between decisions |
 | `ithildin-forwarder` | Reads the host's journal from where it left off and pages each alarm line a runtime unit writes to the environment's push topic, one page per cause. One runs per host, and a journal that ends stops it with an error, so its unit restarts it |
 
 #### What a command reads
 
-A command reads one environment variable, `ITHILDIN_SETTINGS`, which names a TOML file the VM's provisioning step writes in memory-backed storage. The file names the environment, the mirror's directory, marketlake's bucket and prefix, the resolved release pin file and the local release file, the unit user's AWS credential file, which is the one credential the command reads, and may name the local heartbeat file. `runtime/settings.py` lists each key. The forwarder's file holds keys of its own: the environment, the memory-backed file that holds the push topic's address, the directory that holds its cursor, its count of pages a day and its marker of a refused push, and optionally the journal's directory and the heartbeat file the host's watchdog reads. Everything else about an environment is in the release's table in `runtime/deployment.py`.
+A command reads one environment variable, `ITHILDIN_SETTINGS`, which names a TOML file the VM's provisioning step writes in memory-backed storage. The file names the environment, the mirror's directory, marketlake's bucket and prefix, the resolved release pin file and the local release file, the unit user's AWS credential file, which is the one credential the command reads, and may name the local heartbeat file. `runtime/settings.py` lists each key. The forwarder's file holds keys of its own: the environment, the memory-backed file that holds the push topic's address, the directory that holds its cursor, its count of pages a day and its marker of a refused push, and optionally the journal's directory and the heartbeat file the host's watchdog reads. Monitoring's file holds a worker's keys and four of its own: the files that hold the push topic's address and the dead-man check's ping address, its own state directory for its count of pages a day and the time of its last push refused with no claim behind it, and the forwarder's state directory, mounted read-only, whose marker and count it reads. It refuses to start without that directory, or with one it cannot read, because a refused push would then read as none. Everything else about an environment is in the release's table in `runtime/deployment.py`.
 
 #### What each exit code means
 

@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     Alarm,
     BeforeClose,
     Clears,
+    Heartbeat,
     Mode,
     OrderIntent,
     Plan,
@@ -40,6 +41,7 @@ from ithildinruntime.core import (
     SupervisorStart,
     decode,
     encode,
+    heartbeats_prefix,
     journal_entry_key,
     kill_switch_key,
     load_sessions,
@@ -53,6 +55,7 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
     supervisor_start_key,
     to_utc,
+    utc_time_part,
 )
 from ithildinruntime.core.broker_step import pair_step
 from ithildinruntime.core.strategy import STRATEGIES
@@ -106,6 +109,8 @@ OPEN = SESSIONS.session(TODAY).open
 TICK = 10.0
 TABLE = deployment_table(Deployment(DEPLOYMENT, ACCOUNT, {CHAN: (BeforeClose(20),)}))
 STAGES = [stage.name for stage in TABLE.stages]
+# Every stage but execution's send, which monitoring's, the last row, reads.
+BUT_SEND = [stage for stage in STAGES if stage != "execution/send"]
 
 
 class Timer:
@@ -247,7 +252,7 @@ def test_the_stop_waits_for_every_result_and_five_minutes_past_the_close(world: 
     def tick(w: World) -> None:
         # Every result but execution's send is stored at once, and send's two minutes in.
         if w.ticks == 0:
-            w.results(stages=STAGES[:-1])
+            w.results(stages=BUT_SEND)
         if w.timer.at >= CLOSE - timedelta(minutes=28) and not added:
             w.results()
             added.append(w.timer.at)
@@ -262,6 +267,25 @@ def test_the_stop_waits_for_every_result_and_five_minutes_past_the_close(world: 
     five = timedelta(minutes=5)
     assert CLOSE + five <= stop.stopped_at < CLOSE + five + timedelta(seconds=TICK)
     assert world.alarms() == []
+
+
+def test_each_tick_stores_a_heartbeat_monitoring_reads_and_a_backtest_none(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.timer.at = CLOSE - timedelta(minutes=1)
+    world.on_tick = lambda w: w.results() if w.ticks == 0 else None
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    keys = world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None)
+    assert len(keys) >= 2
+    beat = decode(world.store.get(keys[-1]), Heartbeat)
+    assert beat.writer == "supervisor@boot-a"
+    assert keys[-1].endswith(f"{utc_time_part(beat.at)}.json")
+    # A backtest's supervisor writes none, since no monitoring watches it.
+    other = World(world.root / "again")
+    other.timer.at = DECIDED[TODAY]
+    other.results(run=f"{TODAY}_{TODAY}")
+    other.supervisor(mode=Mode.BACKTEST, span=(TODAY, TODAY)).run(TODAY)
+    assert other.store.list("heartbeats/", None) == []
 
 
 def test_a_backtest_stores_its_stop_once_every_result_is_stored(world: World) -> None:
@@ -280,7 +304,7 @@ def test_a_result_missing_an_hour_after_the_close_ends_the_run_with_no_stop(
 ) -> None:
     world.opened()
     world.ran()
-    world.results(stages=STAGES[:-1])
+    world.results(stages=BUT_SEND)
     world.timer.at = CLOSE
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_STALLED, outcome.line
@@ -510,6 +534,92 @@ def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World
     world.most_ticks = 1
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+
+
+class _BeatFails(FolderStore):
+    """A store whose heartbeat writes raise an error that is no `StoreError`."""
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if key.startswith("heartbeats/"):
+            raise TypeError("botocore refused the call before sending it")
+        return super().create(key, data, sha256)
+
+
+def test_a_heartbeat_that_raises_stops_no_halt_on_an_order_in_doubt(world: World) -> None:
+    order = planned(1, 3)
+    world.opened(order)
+    world.ran()
+    for record in route("Sending", order):
+        add(world.journal, record)
+    world.store = _BeatFails(world.root)
+    world.timer.at = OPEN
+    world.most_ticks = 2
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+    assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is not None
+
+
+def test_a_beat_that_raises_ends_no_tick_and_a_later_order_in_doubt_still_halts(
+    world: World, capsys
+) -> None:
+    order = planned(1, 3)
+    world.opened(order)
+    world.ran()
+    world.store = _BeatFails(world.root)
+    world.timer.at = OPEN
+
+    def tick(w: World) -> None:
+        # The first tick finds no order in doubt and beats, which raises. The order goes in
+        # doubt before the second tick, which must still run and halt.
+        if w.ticks == 0:
+            for record in route("Sending", order):
+                add(w.journal, record)
+
+    world.on_tick = tick
+    world.most_ticks = 3
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+    assert "the heartbeat was not written: TypeError" in capsys.readouterr().err
+
+
+def test_a_tick_that_halts_on_an_order_in_doubt_writes_no_beat_before_it(world: World) -> None:
+    order = planned(1, 3)
+    world.opened(order)
+    world.ran()
+    for record in route("Sending", order):
+        add(world.journal, record)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    assert world.supervisor().run(TODAY).code == EXIT_HALTED
+    # The check of orders in doubt comes first on a tick, so a halting tick never beats.
+    assert world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None) == []
+
+
+class _BeatRefused(FolderStore):
+    """A store that refuses the first two heartbeat writes, takes one, then refuses another."""
+
+    tries = 0
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if key.startswith("heartbeats/"):
+            self.tries += 1
+            if self.tries in (1, 2, 4):
+                raise StoreUnavailable(key, "no answer")
+        return super().create(key, data, sha256)
+
+
+def test_a_beat_the_store_refuses_is_named_once_as_its_fault_starts(world: World, capsys) -> None:
+    world.opened()
+    world.ran()
+    world.store = _BeatRefused(world.root)
+    world.timer.at = CLOSE - timedelta(minutes=1)
+    world.on_tick = lambda w: w.results() if w.ticks == 0 else None
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    lines = [line for line in capsys.readouterr().err.splitlines() if "heartbeat" in line]
+    # One line as each fault starts: the first two refusals are one fault, and the fourth,
+    # after a beat that landed, is another.
+    assert lines == ["ithildin-supervisor: the heartbeat was not written: StoreUnavailable"] * 2
+    assert world.store.list(heartbeats_prefix(DEPLOYMENT, "supervisor"), None)
 
 
 def test_a_journal_that_cannot_be_read_halts_the_run_on_the_first_tick(world: World) -> None:
@@ -936,7 +1046,7 @@ def test_a_halted_runs_alarm_says_what_to_do_and_who_clears_it(world: World) -> 
 def test_a_stall_alarm_says_a_later_restart_can_still_store_the_stop(world: World) -> None:
     world.opened()
     world.ran()
-    world.results(stages=STAGES[:-1])
+    world.results(stages=BUT_SEND)
     world.timer.at = CLOSE
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()

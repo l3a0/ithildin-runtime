@@ -24,7 +24,10 @@ The file is TOML with these keys, each a machine value no tracked file holds.
 
 The forwarder on the host reads a file of its own, through
 `read_forwarder_settings`, whose keys that function lists. It needs none of a
-worker's keys, and it holds the push topic's address, which no worker's does.
+worker's keys, and it holds the push topic's address, which no other worker's does.
+Monitoring reads a worker's keys and four of its own, through
+`read_monitoring_settings`, since it alone of the workers holds that address
+and the dead-man check's.
 
 The boot id is read from `/proc/sys/kernel/random/boot_id`, which Linux writes
 fresh at each boot. A key that is missing, empty or of the wrong type, or a
@@ -50,7 +53,9 @@ __all__ = [
     "ForwarderSettings",
     "SettingError",
     "Settings",
+    "MonitoringSettings",
     "read_forwarder_settings",
+    "read_monitoring_settings",
     "read_settings",
 ]
 
@@ -130,7 +135,10 @@ def _environment(name: str) -> Environment:
 
 def read_settings(variables: Mapping[str, str] | None = None, boot_id: Path = BOOT_ID) -> Settings:
     """The settings the file `ITHILDIN_SETTINGS` names, or a `SettingError` saying what is wrong."""
-    values = _values(variables, _REQUIRED, _OPTIONAL)
+    return _settings(_values(variables, _REQUIRED, _OPTIONAL), boot_id)
+
+
+def _settings(values: Mapping[str, str], boot_id: Path) -> Settings:
     place = _environment(values["environment"])
     try:
         boot = boot_id.read_text().strip()
@@ -208,3 +216,75 @@ def read_forwarder_settings(variables: Mapping[str, str] | None = None) -> Forwa
     journal = Path(values["journal"]) if "journal" in values else None
     heartbeat = Path(values["heartbeat"]) if "heartbeat" in values else None
     return ForwarderSettings(place, address, state, journal, heartbeat)
+
+
+@dataclass(frozen=True)
+class MonitoringSettings:
+    """What monitoring reads: a worker's settings, its two addresses and its two directories."""
+
+    worker: Settings
+    push_address: str = field(repr=False)
+    dead_man_address: str = field(repr=False)
+    state: Path
+    forwarder_state: Path
+
+
+_MONITORING_REQUIRED = ("push_topic", "dead_man", "state", "forwarder_state")
+_MONITORING_OPTIONAL: tuple[str, ...] = ()
+
+
+def _address(values: Mapping[str, str], key: str) -> str:
+    """The one https address in the file `key` names, with no error that shows it."""
+    try:
+        address = Path(values[key]).read_text().strip()
+    except (OSError, UnicodeDecodeError) as error:
+        raise SettingError(
+            f"the file the key {key} names cannot be read: {type(error).__name__}"
+        ) from None
+    if not address.startswith("https://") or any(c.isspace() for c in address):
+        raise SettingError(f"the file the key {key} names holds no one https address")
+    return address
+
+
+def read_monitoring_settings(
+    variables: Mapping[str, str] | None = None, boot_id: Path = BOOT_ID
+) -> MonitoringSettings:
+    """Monitoring's settings: every key a worker's file holds, and four of its own.
+
+    1. `push_topic`, the file the provisioning step writes the environment's push
+       topic's address to, as the forwarder's key of that name is.
+    2. `dead_man`, the file that holds the deployment's dead-man check's ping
+       address, which is that check's only password.
+    3. `state`, monitoring's own memory-backed directory, which holds its count of
+       pages a day and, in `refused.json`, the time of its last push refused with
+       no claim behind it, so a restart of its unit still holds the ping back.
+       #202 mounts it read-write, so it outlives a restart of the container.
+    4. `forwarder_state`, the forwarder's state directory, mounted read-only,
+       whose marker of a refused push and count of pages a day monitoring reads.
+       #202 mounts it. It is required, and one monitoring cannot read is refused,
+       because without it a push the forwarder refused would read as none, and
+       the dead-man check would stay up.
+
+    An error about an address names the key, never what the file holds.
+    """
+    values = _values(
+        variables,
+        (*_REQUIRED, *_MONITORING_REQUIRED),
+        (*_OPTIONAL, *_MONITORING_OPTIONAL),
+    )
+    worker = _settings({k: v for k, v in values.items() if k in (*_REQUIRED, *_OPTIONAL)}, boot_id)
+    state = Path(values["state"])
+    if not state.is_dir():
+        raise SettingError("the directory the key state names is not a directory")
+    forwarder = Path(values["forwarder_state"])
+    if not forwarder.is_dir() or not os.access(forwarder, os.R_OK | os.X_OK):
+        raise SettingError(
+            "the directory the key forwarder_state names is not a directory monitoring can read"
+        )
+    return MonitoringSettings(
+        worker=worker,
+        push_address=_address(values, "push_topic"),
+        dead_man_address=_address(values, "dead_man"),
+        state=state,
+        forwarder_state=forwarder,
+    )

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -184,11 +185,15 @@ def test_a_refused_push_writes_its_marker_with_no_address(settings_file, tmp_pat
     journal.add("ithildin-data.service", line("data", "a stall"))
     forwarder(settings_file, journal, topic).run()
     marker = (tmp_path / "state" / "refused.json").read_text()
-    assert json.loads(marker) == {
-        "cause": "test.stall",
-        "at": "2026-11-27T14:00:00+00:00",
-        "answer": "HTTP 429",
-    }
+    held = json.loads(marker)
+    # `at` is the forwarder's own clock as it learned of the refusal, and `line_at` the line's.
+    assert set(held) == {"cause", "at", "line_at", "answer"}
+    assert (held["cause"], held["line_at"], held["answer"]) == (
+        "test.stall",
+        "2026-11-27T14:00:00+00:00",
+        "HTTP 429",
+    )
+    assert datetime.fromisoformat(held["at"]) > datetime.fromisoformat(held["line_at"])
     assert "secret-topic-name" not in marker
     assert (tmp_path / "state" / "cursor").read_text() == "c0", "the line counts as handled"
 
@@ -202,6 +207,15 @@ def test_the_days_count_of_pages_outlives_a_restart(tmp_path) -> None:
     assert FileDayCount(path).add(day + timedelta(days=1)) == 1
 
 
+def test_a_count_file_that_cannot_be_written_still_counts_in_memory(tmp_path) -> None:
+    path = tmp_path / "pages.json"
+    path.mkdir()
+    count = FileDayCount(path)
+    day = START.date()
+    # The warning's count is still crossed, and only a restart undercounts.
+    assert [count.add(day), count.add(day), count.add(day)] == [1, 2, 3]
+
+
 @pytest.mark.parametrize("held", ["not json", '{"day": "x", "pages": 3}', "[]"])
 def test_a_count_that_cannot_be_read_starts_at_zero(tmp_path, held) -> None:
     path = tmp_path / "pages.json"
@@ -209,12 +223,24 @@ def test_a_count_that_cannot_be_read_starts_at_zero(tmp_path, held) -> None:
     assert FileDayCount(path).add(START.date()) == 1
 
 
-def test_the_state_files_are_the_owners_alone(tmp_path) -> None:
+def test_the_cursor_is_the_owners_alone_and_monitoring_reads_the_rest(tmp_path) -> None:
+    # A unit's umask of 077 would strip the group's read from a mode passed to open alone.
+    old = os.umask(0o077)
+    try:
+        _the_state_files(tmp_path)
+    finally:
+        os.umask(old)
+
+
+def _the_state_files(tmp_path) -> None:
     state = ForwarderState(tmp_path)
     state.save_cursor("c9")
     state.mark_refused(Refusal("x", START, "HTTP 429"))
-    for name in ("cursor", "refused.json"):
-        assert (tmp_path / name).stat().st_mode & 0o077 == 0
+    state.count().add(START.date())
+    assert (tmp_path / "cursor").stat().st_mode & 0o077 == 0
+    # Monitoring's user reads the marker and the count through the forwarder's group.
+    for name in ("refused.json", "pages.json"):
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o640
     assert ForwarderState(tmp_path).cursor() == "c9"
     (tmp_path / "none").mkdir()
     assert ForwarderState(tmp_path / "none").cursor() is None
@@ -505,3 +531,37 @@ def test_the_forwarder_beats_again_once_a_line_is_done(settings_file) -> None:
     made.run()
     late = [b for b in beats if b - started > 0.3]
     assert len(late) >= 3, "a forwarder waiting on a quiet journal after a line still beats"
+
+
+@pytest.mark.parametrize(
+    "held",
+    ['{"at": "2026-11-27T14:00:00"}', '{"cause": "c"}', "{not json", "[]", '{"at": 5}'],
+    ids=["no offset", "no time", "not JSON", "a list", "a number for a time"],
+)
+def test_a_marker_monitoring_cannot_trust_raises_rather_than_reading_as_none(
+    tmp_path, held
+) -> None:
+    state = ForwarderState(tmp_path)
+    assert state.refused_at() is None
+    state.refused_file.write_text(held)
+    with pytest.raises((ValueError, KeyError, TypeError)):
+        state.refused_at()
+
+
+def test_a_refusal_is_marked_with_the_forwarders_clock_not_the_lines(tmp_path) -> None:
+    # A forwarder catching up from its cursor refuses a line written long before, and the
+    # marker must not read as older than a withhold monitoring recorded meanwhile.
+    marked = START + timedelta(hours=2)
+    state = ForwarderState(tmp_path, now=lambda: marked)
+    state.mark_refused(Refusal("x", START, "HTTP 429"))
+    assert state.refused_at() == marked
+    held = json.loads(state.refused_file.read_text())
+    assert held["line_at"] == START.isoformat()
+
+
+def test_a_count_file_monitoring_cannot_read_raises_rather_than_reading_as_none(tmp_path) -> None:
+    state = ForwarderState(tmp_path)
+    assert state.pages_on(START.date()) == 0
+    state.count_file.write_text("{not json")
+    with pytest.raises(ValueError):
+        state.pages_on(START.date())

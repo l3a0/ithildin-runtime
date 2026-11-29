@@ -14,7 +14,8 @@ it, and the parts that begin an alpha and a cost stage's name. So are the risk
 stage and its constraints, which portfolio construction and execution read,
 execution's two stages, recover's capture of the broker and the three of its
 files risk and portfolio construction read, and the portfolio stage and its two
-files, which execution reads. So are the daily interval a bar is filed under and
+files, which execution reads. So is monitoring's stage, which the supervisor waits
+for. So are the daily interval a bar is filed under and
 the word a price-kind field holds where its source states nothing, which data
 writes and the gate reads.
 """
@@ -33,6 +34,7 @@ __all__ = [
     "DAILY",
     "DATA_STAGE",
     "FORECAST_OUTPUT",
+    "MONITORING_STAGE",
     "PORTFOLIO_STAGE",
     "RECOVER_STAGE",
     "RISK_STAGE",
@@ -72,6 +74,7 @@ CAPS_OUTPUT = "caps"
 PORTFOLIO_STAGE = "portfolio"
 TARGET_OUTPUT = "target"
 SIZING_OUTPUT = "sizing"
+MONITORING_STAGE = "monitoring"
 
 DAILY = "1d"
 UNSTATED = "unstated"
