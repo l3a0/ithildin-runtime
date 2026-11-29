@@ -19,7 +19,7 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    `cancel_at`, never from `sent_at`, and is the earlier of `CANCEL_LIMIT` later
    and the same cutoff. Slice 1 decides 20 minutes before the close and its
    cutoff is 10 minutes before it, so a limit of 30 minutes would always land on
-   the cutoff, when a cancel by hand can no longer land. The 2 minutes are a
+   the cutoff, and the page would leave a person no time before it. The 2 minutes are a
    proposal for the owner, which #153 measures against Alpaca's own time to
    confirm a cancel.
 2. **The stop waits for the close.** Outside a backtest the run's stop is
@@ -118,17 +118,14 @@ def past_deadline(
             if order.state is OrderState.CANCEL_SENT:
                 start, _ = _start(order, decision_at)
                 cutoff = cancel_cutoff(decision_at, sessions)
-                # Dated, since a cancel left by an earlier session has a cutoff already past.
-                if now < cutoff:
-                    step = (
-                        f"If the broker's site shows {order.broker_order_id} working, cancel it "
-                        f"there before {cutoff:%Y-%m-%d %H:%M} UTC; the platform does not resend"
-                    )
-                else:
-                    step = (
-                        f"Its cancel cutoff of {cutoff:%Y-%m-%d %H:%M} UTC has passed, so a "
-                        "cancel by hand can no longer land, and the order ends at its close"
-                    )
+                # Dated, since a cancel left by an earlier session has a cutoff already past. The
+                # cutoff is the platform's own, set early, so the step reads true at any time.
+                step = (
+                    f"If the broker's site shows {order.broker_order_id} working, cancel it there "
+                    "at once, since the platform does not resend. The platform's cancel cutoff is "
+                    f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this "
+                    "halt while the cancel stays unsettled"
+                )
                 late.append(
                     f"the cancel of {name}, the broker's {order.broker_order_id}, has been "
                     f"unsettled since {start:%Y-%m-%d %H:%M:%S} UTC, past its deadline of "

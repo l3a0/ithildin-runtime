@@ -1380,7 +1380,7 @@ class OrderPath:
         judged = cancel_entry(name, order, cancel, ack, None, asked, lookup=True)
         if judged.halt is not None:
             self._journaled(name, lambda v: judged.record)
-            raise Halt(f"{judged.halt}, as {ref.key}")
+            raise Halt(f"{judged.halt}. The broker's answer is stored at {ref.key}")
         if judged.lost or isinstance(judged.record, CancelAnswerEntry):
             return order.state, f"{judged.said}, as {ref.key}, and it is not sent again"
 
@@ -2496,7 +2496,8 @@ def cancel_entry(
        before or past the close. A refused lookup with a `working` copy halts as
        rule 6 does, since it says nothing of whether the cancel was refused.
     4. A cancel taken with no copy, or with a `working` or `pending_cancel` copy,
-       writes a `cancel_answer`, since the cancel is pending.
+       and any answer, refused or not, with a `pending_cancel` copy, writes a
+       `cancel_answer`, since the cancel is pending.
     5. A lost answer, one that is not plain bytes at a UTC time, one past
        `RAW_LIMIT`, and an outcome that settles nothing write a `cancel_answer`,
        and the order is looked up.
@@ -2516,10 +2517,16 @@ def cancel_entry(
         *,
         halts: bool = False,
         lost: bool = False,
+        unknown: bool = False,
     ) -> Judged:
         entry = CancelAnswerEntry(name, cancel, _text(reason), raw, cut, when)
         said = f"{what} {reason}"
-        halt = f"{said}, which contradicts the journal, so the decision halts" if halts else None
+        why = (
+            "so whether the cancel landed is unknown"
+            if unknown
+            else "which contradicts the journal"
+        )
+        halt = f"{said}, {why}, so the decision halts" if halts else None
         return Judged(entry, said, halt, lost)
 
     if error is not None or type(ack) is not Ack:
@@ -2565,7 +2572,12 @@ def cancel_entry(
         # A refused lookup says nothing of whether the cancel was refused, so it never returns
         # the order from `CancelSent`. A copy that shows the order closed still settles it.
         return answer(
-            "is refused, and its copy shows the order working", raw, False, came, halts=True
+            "is refused, and its copy shows the order working",
+            raw,
+            False,
+            came,
+            halts=True,
+            unknown=True,
         )
     if state is BrokerState.WORKING and outcome is Outcome.REJECTED:
         reason = "the broker refused the cancel, and the order is still working"

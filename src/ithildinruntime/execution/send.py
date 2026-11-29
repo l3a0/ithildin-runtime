@@ -638,6 +638,9 @@ class SendStage:
         and the legs this call cannot read back are named from `sent`. The order
         at `place` may be at the broker unless the path's halt is an `Outage`,
         so where the journal cannot be read it is named not known, never unsent.
+        Where a later read or write fails after one read succeeded, the page names
+        each leg as that read left it, and says so. Only where no read succeeded
+        are the legs named from `sent`.
         """
         reason = halt.reason
         said = [reason]
@@ -871,22 +874,38 @@ def _paged(order: OrderIntent, found: object, unsent: bool = False) -> str:
 
 
 def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime) -> str:
-    """The person's step for each leg the broker may still fill alone, with the cancel cutoff."""
+    """The person's step for each leg the broker may still fill alone, with the cancel cutoff.
+
+    A leg in doubt is named by its client order id, since the journal holds no
+    broker's id for it, and the stage's own cancel may have left it alone. The
+    step reads true at any time: the cutoff is the platform's own, set early, and
+    a broker may still take a cancel after it.
+    """
+    found = [view.orders.get(order.client_order_id) for order in orders]
     working = [
-        found
-        for order in orders
-        if (found := view.orders.get(order.client_order_id)) is not None
-        and found.state in (*_ACCEPTED, OrderState.CANCEL_SENT)
-        and found.broker_order_id is not None
+        one.broker_order_id
+        for one in found
+        if one is not None
+        and one.state in (*_ACCEPTED, OrderState.CANCEL_SENT)
+        and one.broker_order_id is not None
     ]
-    if not working:
+    doubtful = [
+        one.intent.client_order_id for one in found if one is not None and one.state in DOUBTFUL
+    ]
+    if not working and not doubtful:
         return ""
     sessions = load_sessions()
     cutoff = to_utc(sessions.opened_by(at).day, BeforeClose(CANCEL_CUTOFF), sessions)
-    ids = ", ".join(f"{found.broker_order_id}" for found in working)
+    shows = []
+    if working:
+        shows.append(f"{', '.join(working)} working")
+    if doubtful:
+        shows.append(
+            f"an order for {', '.join(doubtful)}, which the platform has no broker's id for"
+        )
     return (
-        f". If the broker's site shows {ids} working, cancel it there before "
-        f"{cutoff:%Y-%m-%d %H:%M} UTC; the platform does not resend"
+        f". If the broker's site shows {' or '.join(shows)}, cancel it there at once, since the "
+        f"platform does not resend. The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC"
     )
 
 

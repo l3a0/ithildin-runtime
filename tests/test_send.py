@@ -912,7 +912,7 @@ def test_a_failure_whose_journal_cannot_be_read_still_names_its_cause_and_every_
     assert "The plan's orders stand so" in sent[1]
 
 
-def test_a_journal_that_turns_unreadable_after_the_abandons_names_the_legs_this_call_saw(
+def test_a_journal_that_turns_unreadable_after_the_abandons_names_each_leg_as_last_read(
     monkeypatch,
 ) -> None:
     made = world()
@@ -936,6 +936,7 @@ def test_a_journal_that_turns_unreadable_after_the_abandons_names_the_legs_this_
     # The page names each leg as the journal last read it, and says the read is old.
     assert f"stand so: {first} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in reason
     assert "as the journal last read them, before a later read or write failed" in reason
+    assert f"{second} to sell 5 USO has no entry" in reason
     assert "the store's own text" not in reason
     # The second leg was abandoned before the journal went, so nothing says it was not.
     assert "not journaled abandoned" not in reason

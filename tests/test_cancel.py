@@ -124,7 +124,7 @@ def test_a_refused_cancel_returns_the_leg_and_the_page_says_what_to_do(monkeypat
     assert page.index(f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1") < page.index(
         "was refused"
     )
-    assert "If the broker's site shows sim-o-1 working, cancel it there before" in page
+    assert "If the broker's site shows sim-o-1 working, cancel it there at once" in page
     assert "the platform does not resend" in page
 
 
@@ -154,7 +154,7 @@ def test_a_cancel_whose_answer_is_lost_before_it_landed_stays_unsettled_and_is_n
     page = made.alarms.sent[-1]
     assert f"{FIRST} to buy 3 GLD is CancelSent, the broker's sim-o-1" in page
     assert "it is not sent again" in page
-    assert "cancel it there before" in page
+    assert "cancel it there at once" in page
 
 
 def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> None:
@@ -179,8 +179,8 @@ def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> No
     page = made.alarms.sent[-1]
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
     assert (
-        "If the broker's site shows sim-o-1 working, cancel it there before 2026-11-03 20:50 UTC"
-        in page
+        "If the broker's site shows sim-o-1 working, cancel it there at once, since the platform "
+        "does not resend. The platform's cancel cutoff is 2026-11-03 20:50 UTC" in page
     )
     assert "the journal could not be read" not in page
 
@@ -604,7 +604,7 @@ def test_a_takeover_that_fails_stops_no_cancel_and_stays_owed(fails: str, monkey
 def test_a_lookup_that_is_refused_halts_and_keeps_the_order_cancel_sent() -> None:
     judged = cancel_entry(FIRST, ORDER, 9, _ack(R, _copy(ORDER)), None, AT, lookup=True)
     assert type(judged.record) is CancelAnswerEntry
-    assert judged.halt is not None and "contradicts" in judged.halt
+    assert judged.halt is not None and "whether the cancel landed is unknown" in judged.halt
     assert "is refused" in judged.said
     # A refused lookup whose copy shows the order closed still settles the cancel.
     closed = _ack(R, _copy(ORDER, state=S.CANCELLED))
@@ -668,7 +668,7 @@ def test_an_outage_at_an_abandon_still_pages_each_leg_and_the_step() -> None:
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
     assert f"{SECOND} to sell 5 USO is Rejected" in page
     assert "as the journal last read them, before a later read or write failed" in page
-    assert "If the broker's site shows sim-o-1 working, cancel it there before" in page
+    assert "If the broker's site shows sim-o-1 working, cancel it there at once" in page
 
 
 def test_a_settle_that_raises_joins_the_halt_and_the_leg_alone_is_cancelled(monkeypatch) -> None:
@@ -687,6 +687,9 @@ def test_a_settle_that_raises_joins_the_halt_and_the_leg_alone_is_cancelled(monk
     assert f"the settle of {SECOND} raised RuntimeError" in result.halt.reason
     # The partner stays in doubt, so it reads as not accepted, and the first leg is cancelled.
     assert len(calls) == 1 and made.states()[FIRST] == "Cancelled"
+    # The cancel may have left the leg in doubt alone, so the page names it by its id.
+    said = f"shows an order for {SECOND}, which the platform has no broker's id for"
+    assert said in made.alarms.sent[-1]
 
 
 def test_a_takeover_whose_rewrite_finds_another_handler_stops_the_cancel(monkeypatch) -> None:
@@ -732,7 +735,8 @@ def test_a_lookup_the_broker_refuses_is_journaled_with_its_bytes_and_halts(monke
     assert made.states()[FIRST] == "CancelSent"
     assert kinds(made)[-2:] == ["cancel_answer", "cancel_answer"]
     assert made.rows()[-1]["body"]["raw"] is not None
-    assert "is refused" in result.halt.reason and "contradicts" in result.halt.reason
+    assert "is refused" in result.halt.reason
+    assert "whether the cancel landed is unknown" in result.halt.reason
     assert any("/execution/send/lookup-" in r.ref.key for r in made.view().reads.values())
 
 
@@ -749,3 +753,20 @@ def test_a_lookup_the_broker_refuses_is_journaled_with_its_bytes_and_halts(monke
 def test_a_refused_lookup_whose_copy_is_not_working_is_judged_by_the_copy(copy, kind) -> None:
     judged = cancel_entry(FIRST, ORDER, 9, _ack(R, copy), None, AT, lookup=True)
     assert type(judged.record) is kind and judged.halt is None
+
+
+def test_an_outage_at_a_cancels_own_write_pages_each_leg_as_last_read(monkeypatch) -> None:
+    made = stranded(CancelFault.LOSE_ANSWER)
+    calls = watch_cancels(monkeypatch)
+
+    def before(number: int, op: str, key: str) -> None:
+        # The cancel lands and its answer is lost, then the store refuses its lookup's capture.
+        if op == "create" and "/execution/send/lookup-" in key:
+            raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert len(calls) == 1
+    assert "as the journal last read them, before a later read or write failed" in page
+    assert "If the broker's site shows sim-o-1 working, cancel it there at once" in page

@@ -9,7 +9,7 @@ dataclass exception raised inside a `@contextmanager` block comes out as
 `Outage` is a `Halt` on a store that did not answer, whose alarm has already
 been tried. A caller that meets one stops its later reads and writes of the
 store, since each would alarm on the same outage again. The order path still
-tries three writes after one, as the class says.
+tries four writes after one, as the class says.
 
 `Stopped` derives from `BaseException`, as `KeyboardInterrupt` does, so an
 `except Exception` inside a handler cannot turn a stop into a halt. A stop says
