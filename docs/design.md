@@ -872,9 +872,12 @@ dead-man check alarms only once its grace has passed. So an outage waits
 at most 15 minutes for its page, though a later one inside a window that
 has already paged gets none unless it lasts into the next window, and a session of 6.5 hours
 pushes at most 27 of them, against the push server's limit of about 250 a
-day. Where the store will not take the page's claim either, each instance
-pages a window once, so two instances push at most 54. The price is a page
-every 15 minutes while an outage lasts. Before it alarms, it writes an output file
+day. Where the store will not take the page's claim either, each process
+pages a window once, so two instances push at most 54, and a restart of
+monitoring's unit counts as a new process. Where monitoring's own result
+cannot be stored either, it pages the outage once, then holds that halt and
+stops receiving, and its holding alarm is the next page. The price is a
+page every 15 minutes while an outage lasts and monitoring still decides. Before it alarms, it writes an output file
 naming the halt it is handling, and after the push it writes a second
 create-only record saying the push was sent. A claim that fails for any reason other than an existing key still pushes, naming the broker's console. An instance that finds,
 when it starts or wakes, a claim older than a short limit with no sent

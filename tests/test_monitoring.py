@@ -480,6 +480,28 @@ def test_a_status_write_the_store_does_not_answer_pages_once_a_window(world: Wor
     assert len(_own_halts(world)) == 1
 
 
+def test_a_claim_that_lands_with_its_answer_lost_pages_once_an_instance(world: World) -> None:
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-lost-none")
+    create = world.store.create
+
+    def lands_then_loses(key: str, data: bytes, sha256: str) -> str:
+        if key != claim:
+            return create(key, data, sha256)
+        try:
+            create(key, data, sha256)
+        except Exception:  # noqa: BLE001, S110 - a retry meets the claim it stored
+            pass
+        raise StoreUnavailable(key, "the answer was lost")
+
+    world.store.create = lands_then_loses  # type: ignore[method-assign]
+    assert world.pages.page(HALT_STORED("a halt"), claim) is Paged.SENT
+    world.store.create = create  # type: ignore[method-assign]
+    # The sweep lists the claim that landed, with no sent record, and pushes nothing again.
+    world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
+    assert world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == []
+    assert len(world.channel.alarms) == 1
+
+
 def test_a_store_that_takes_no_writes_pages_an_outage_window_once_an_instance(
     world: World,
 ) -> None:
@@ -945,6 +967,20 @@ def test_a_move_flag_pages_once_however_many_decisions_read_it(world: World) -> 
     assert alarm.cause.startswith(MOVE_FLAG.cause)
     assert alarm.reason.startswith("GLD's close of 2026-11-27 is 6.5 against 65")
     assert world.store.get(flag_claim_key(DEPLOYMENT, "GLD", "2026-11-27-close-move"))
+
+
+def test_a_flag_page_with_no_claim_pages_once_an_instance(world: World) -> None:
+    world.store.refused = f"flags/{DEPLOYMENT}/"
+    flags = {"GLD": (flag("close-to-close move past the written multiple"),)}
+    # A push the channel refuses is not settled, so a later decision pushes it.
+    world.channel.refuse = True
+    world.decide(FIRST, flags=flags)
+    assert world.channel.alarms == []
+    world.channel.refuse = False
+    world.decide(SECOND, flags=flags)
+    world.decide(THIRD, flags=flags)
+    (alarm,) = world.channel.alarms
+    assert "could not store its claim" in alarm.reason
 
 
 def test_a_flag_on_a_quotes_midpoint_and_a_close_below_the_low_page_apart(world: World) -> None:

@@ -265,10 +265,12 @@ class Pages:
             )
             pushed = self._push(unclaimed, None, unclaimed=True)
             # This instance pushes a page with no claim once, so a store that will not
-            # take claims costs one page a key, not one at every try.
+            # take claims costs one page a key, not one at every try. A claim that landed
+            # while its answer was lost is one this instance saw go, so the sweep skips it.
             if pushed is Paged.SENT:
                 with self._lock:
                     self._settled.add(claim)
+                    self._sent.add(claim)
             return pushed
         with self._lock:
             self._settled.add(claim)
