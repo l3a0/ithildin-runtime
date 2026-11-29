@@ -43,8 +43,9 @@ class Outage(Halt):
     writes fail. It tries to release the account's lease, which is its own key. A
     release that fails then pages only where another handler refused it or the
     lease is gone, and one the store does not answer adds its words to the halt.
-    A halt on an entry the journal did not take after a broker's answer is not
-    one, because that answer is held only by the process that got it.
+    A halt on an entry the journal did not take after a broker's answer, while
+    that answer is held only in memory, is not one, because only the process
+    that got it holds it.
 
     `after_call` is true on one raised after a broker's call went out, as a
     cancel's lookup raises when the store refuses its capture, so a page can say

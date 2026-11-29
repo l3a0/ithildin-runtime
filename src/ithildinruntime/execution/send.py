@@ -763,7 +763,8 @@ class SendStage:
         cancels, and the view read before it is returned, so the page still names
         each leg's broker id and the step at the broker, since a leg whose cancel
         was never sent is the one nothing watches. Where the view returned was read
-        before a cancel, the third value names each leg whose cancel was tried.
+        before a cancel, the third value names each leg whose cancel may have reached
+        the broker with no answer this call holds, as the loop's comment says.
         """
         strategy = orders[place].strategy
         legs = [order.client_order_id for order in orders if order.strategy == strategy]
@@ -795,7 +796,9 @@ class SendStage:
         cause = failing.entries[-1].seq if failing is not None else view.through.seq
         # Each leg whose cancel may have reached the broker with no answer this call holds, which
         # the page counts where the view it gives was read before the cancel. An `Outage` before
-        # the broker's call and a settled answer do not count.
+        # the broker's call and a settled answer do not count. Every `Halt` and error counts,
+        # since some come after the call, so one raised before it is counted too. That errs
+        # toward cancelling every open leg, which leaves none open alone.
         tried: list[str] = []
         for name in legs:
             if state(name) not in _ACCEPTED:
@@ -955,7 +958,7 @@ def _step(
         for order, one in zip(legs, found, strict=True)
     ]
     # A leg whose cancel the platform sent and has no answer for, which the broker may still act on.
-    # `tried` names each leg whose cancel was tried after `view` was read.
+    # `tried` names each leg whose cancel may have reached the broker after `view` was read.
     unanswered = [
         str(one.broker_order_id)
         for one in found

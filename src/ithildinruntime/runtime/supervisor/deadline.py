@@ -132,7 +132,7 @@ def past_deadline(
                 # The step states the leg page's rule over this order and its partners, so the
                 # two pages never tell a person two things about one pair, with this order's
                 # cancel as one that has no answer. The rule leaves the rest to fill where any
-                # leg filled, and otherwise cancels each open leg, which holds while the send
+                # leg fully filled, and otherwise cancels each open leg, which holds while the send
                 # stage is the cancel's one caller. The plan's own cancels of #272 and the kill
                 # switch's repeats of #150 cancel legs of a whole pair on purpose, so whichever
                 # lands first changes this step.

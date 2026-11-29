@@ -2030,7 +2030,7 @@ def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> N
     (alarm,) = alarms
     names = ["b1 to buy 5 GLD", "b2 to buy 3 GLD", f"{unsent.client_order_id} to sell 4 GLD"]
     assert pair_step(names, ["b1"]) in alarm
-    # The cancel has no answer, so no leg reads as whole: any fill leaves the rest to fill.
+    # The cancel has no answer, so no pair reads as whole: a full fill leaves the rest to fill.
     assert "The platform sent or tried to send a cancel of b1, and this page holds no" in alarm
     assert "Where the site shows any leg of the pair fully filled, leave the rest" in alarm
     assert "the pair is whole" not in alarm

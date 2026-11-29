@@ -26,8 +26,10 @@ still open is cancelled, and the pair ends with nothing open. Neither choice is
 right in every case. Where no leg filled and the cancel was lost, a pair the
 broker held whole ends with nothing. Where a leg is only partly filled, its
 cancel leaves that part alone, yet leaving it to fill would leave its remainder
-working alone, and in every pair these pages see the partner did not go, which
-is why the platform cancelled.
+working alone where the partner did not go. The platform cancels only where the
+journal holds the partner rejected, gone or in doubt, so a partner in doubt that
+the broker in fact took is the one case where cancelling breaks a pair that
+filling would have kept.
 """
 
 from __future__ import annotations
@@ -42,8 +44,11 @@ def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) ->
 
     `unanswered` names each of them whose cancel the platform sent, or tried to
     send after the page's last read, and holds no answer for, and its rule
-    replaces the test for a whole pair. A cancel the path stopped before the
-    broker's call is not one, and neither is one the broker answered.
+    replaces the test for a whole pair. A leg the journal holds `CancelSent`
+    counts, and so does one whose cancel ended in a halt or an error. One the
+    broker answered does not, and neither does one stopped by an outage before
+    the broker's call. Some halts come before the call, and counting them errs
+    toward cancelling every open leg, which leaves none open alone.
     """
     opened = (
         f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
