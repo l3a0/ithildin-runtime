@@ -258,6 +258,7 @@ def read_monitoring_settings(
     3. `state`, monitoring's own memory-backed directory, which holds its count of
        pages a day and, in `refused.json`, the time of its last push refused with
        no claim behind it, so a restart of its unit still holds the ping back.
+       #202 mounts it read-write, so it outlives a restart of the container.
     4. `forwarder_state`, the forwarder's state directory, mounted read-only,
        whose marker of a refused push and count of pages a day monitoring reads.
        #202 mounts it. It is required, and one monitoring cannot read is refused,

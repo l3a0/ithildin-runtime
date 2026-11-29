@@ -1213,3 +1213,24 @@ def test_an_older_refusal_that_lands_last_keeps_the_later_time(world: World) -> 
         world.pages._keep_refused(later)
         world.pages._keep_refused(later - timedelta(seconds=5))
     assert world.pages.refused_unclaimed == later and kept == [later]
+
+
+def test_a_refusal_at_the_instant_held_is_kept_again_and_clears_the_reason(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    kept: list[datetime] = []
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        recall=unreadable,
+        remember=kept.append,
+    )
+    held = world.pages.refused_unclaimed
+    assert held is not None and world.pages.refused_unclaimed_why is not None
+    with world.pages._lock:
+        world.pages._keep_refused(held)
+    assert kept == [held] and world.pages.refused_unclaimed_why is None

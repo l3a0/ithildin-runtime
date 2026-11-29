@@ -144,7 +144,8 @@ class Pages:
         # When a push was last refused with no claim behind it to push again, which the
         # dead-man ping treats as a refusal the forwarder marked. `remember` keeps it where a
         # restart's `recall` reads it back. One that cannot be read back reads as now, and one
-        # that cannot be written is lost by a restart within the hour, each named in the reason.
+        # that cannot be written is lost by a restart within the hour, each named in the reason
+        # where monitoring's own refusal is the later one.
         self._remember = remember
         # What the kept time's reader or writer met, which the ping's reason names.
         self._kept_fault: str | None = None
@@ -287,9 +288,11 @@ class Pages:
     def _keep_refused(self, at: datetime) -> None:
         """Keep `at` as the latest refused push with no claim, under the caller's lock.
 
-        Two threads that both meet a refusal keep only the later time, and the time
-        and what to say of it change together, so a reader never pairs one refusal
-        with another's.
+        Two threads that both meet a refusal keep only the later time. One at the same
+        instant as the time held is kept again, so it is written and its reason replaces
+        the one held, such as a kept time that could not be read at start. The time and
+        what to say of it change together, so a reader never pairs one refusal with
+        another's.
         """
         if not _later(self._refused_unclaimed, at):
             return

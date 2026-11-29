@@ -32,7 +32,8 @@ channel refused. The answer is this withhold, in three cases.
    restart of monitoring's unit keeps it. A reboot empties that directory, a
    second instance does not read the first one's file, and a time that cannot
    be written is not kept, so any of these within the hour drops this case's
-   withhold, and the last says so in the reason. Three faults in a row reach
+   withhold, and the last says so in the reason where monitoring's own refusal
+   is the later one. Three faults in a row reach
    that. A kept time that cannot be read back reads as now and says so.
 
 The hour is measured on each instance's own clock against records any instance
