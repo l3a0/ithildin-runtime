@@ -452,14 +452,23 @@ def test_the_withhold_outlasts_the_dead_man_checks_grace() -> None:
     assert WITHHOLD_FOR > HEARTBEAT_GRACE
 
 
-def test_a_marker_that_cannot_be_read_withholds_the_ping(world: World) -> None:
+UNREADABLE_FILES = [
+    (ValueError("not JSON"), "it is corrupt: ValueError"),
+    (PermissionError("denied"), "monitoring cannot open it: PermissionError"),
+]
+
+
+@pytest.mark.parametrize(("error", "said"), UNREADABLE_FILES, ids=["corrupt", "unopened"])
+def test_a_marker_that_cannot_be_read_withholds_the_ping(
+    world: World, error: Exception, said: str
+) -> None:
     def unreadable() -> datetime:
-        raise ValueError("not JSON")
+        raise error
 
     world.dead_man._refused_at = unreadable
     world.decide(FIRST)
     assert world.channel.pings == 0
-    assert "cannot be read, it is corrupt: ValueError" in world.lines[-1]
+    assert f"marker of a refused push cannot be read, {said}" in world.lines[-1]
 
 
 def test_a_record_that_names_a_time_to_come_hides_no_refusal(world: World) -> None:
@@ -1057,9 +1066,12 @@ def test_a_restart_within_the_hour_still_withholds_for_a_refused_unclaimed_push(
     assert world.channel.pings == 1
 
 
-def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(world: World) -> None:
+@pytest.mark.parametrize(("error", "said"), UNREADABLE_FILES, ids=["corrupt", "unopened"])
+def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(
+    world: World, error: Exception, said: str
+) -> None:
     def unreadable() -> datetime:
-        raise ValueError("not JSON")
+        raise error
 
     pages = Pages(
         storage=world.storage,
@@ -1073,8 +1085,7 @@ def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(world: World) -> N
     # The reason names the kept file, not a refusal that never happened.
     pinged = world.dead_man.finish([], pages.refused_unclaimed, pages.refused_unclaimed_why)
     assert pinged.why == (
-        "monitoring's kept time of a refused push could not be read at its start, "
-        "it is corrupt: ValueError"
+        f"monitoring's kept time of a refused push could not be read at its start, {said}"
     )
 
 
