@@ -331,8 +331,10 @@ class Pager:
             try:
                 near_sent = self._push(near.cause, page_of(self._environment, "channel", near), at)
             except Exception:
-                # The page went. A warning whose refusal cannot be marked changes that for no
-                # caller, as a refused warning on monitoring's channel withholds nothing.
+                # The page went. Only the forwarder's marker can raise here, since monitoring's
+                # callback swallows its own fault. That one warning's refusal goes unmarked, the
+                # price of not posting the page again, and a page refused past the limit marks
+                # the refusal that withholds the ping.
                 return Sent.SENT
             if near_sent is Sent.SENT:
                 try:

@@ -105,7 +105,11 @@ class PageClaim:
 
 @dataclass(frozen=True)
 class PageSent:
-    """That a claimed page was pushed, by whom and when."""
+    """That a claimed page was pushed, by whom and when.
+
+    A sent record the owner writes by hand, to free a claim monitoring cannot read, is
+    empty, so every reader goes by whether one is listed and none decodes it.
+    """
 
     format: int
     sent_by: str
@@ -340,8 +344,8 @@ class Pages:
         """Page once that a claim cannot be read, and hold it owed, so the ping is withheld.
 
         Its page may never have gone, and nothing here can push it again. A person
-        reads the claim, pages by hand what it held, and writes an empty sent record
-        beside it, and the next sweep that lists that record owes it no more.
+        reads the claim and pages by hand what it held, the owner writes an empty sent
+        record beside it, and the next sweep that lists that record owes it no more.
         """
         with self._lock:
             self._owed.add(key)
@@ -349,9 +353,9 @@ class Pages:
                 return Paged.QUIET
         alarm = CLAIM_UNREAD(
             f"monitoring cannot read its claim {key}, so the page it held may never have gone "
-            "and the dead-man ping is withheld until a person reads it, pages what it held "
-            "and writes an empty sent record beside it. A claim written by another release's "
-            "format reads this way too"
+            "and the dead-man ping is withheld until a person reads it and pages what it held, "
+            "and the owner writes an empty sent record beside it. A claim written by another "
+            "release's format reads this way too"
         )
         paged = self._push(alarm, None)
         if paged is Paged.SENT:

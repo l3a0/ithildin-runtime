@@ -1138,6 +1138,8 @@ def test_a_claim_that_cannot_be_read_pages_once_and_withholds_the_ping(world: Wo
     assert [p for _, p in world.pages.resend(prefix)] == [Paged.QUIET]
     (alarm,) = world.channel.alarms
     assert alarm.row == "A claim on a page that monitoring cannot read" and key in alarm.reason
+    # It tells the owner to write a sent record, since the bucket refuses a delete there.
+    assert "the owner writes an empty sent record beside it" in alarm.reason
     world.decide(FIRST)
     assert world.channel.pings == 0
 
@@ -1282,8 +1284,9 @@ def test_a_sent_record_a_person_writes_frees_an_unreadable_claim(world: World) -
     world.pages.resend(prefix)
     assert world.pages.owed == (key,)
     # As the runbook's row says, since the bucket refuses a delete under runs/: a person
-    # reads it, pages what it held, and writes an empty sent record beside it.
-    sent = key.replace("claim.json", "sent.json")
+    # reads it and pages what it held, and the owner writes an empty sent record at the
+    # claim's key with its last claim.json replaced by sent.json.
+    sent = key[: -len("claim.json")] + "sent.json"
     world.store.create(sent, b"", sha256_of(b""))
     world.pages.resend(prefix)
     assert world.pages.owed == ()
