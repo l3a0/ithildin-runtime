@@ -24,16 +24,18 @@ process. So each page here goes through three steps.
 `resend` finds each claim with no sent record older than `CLAIM_LIMIT` and
 pushes it again, which is how a monitoring killed between its claim and its
 push still pages. It skips a page this instance saw go. It can repeat a page,
-rarely, across a restart or another instance, and never drops one, a repeat
-being the cheaper failure. While a page is owed, `owed` says so, `unlisted`
-names a prefix the store would not list as monitoring started, and
-`refused_unclaimed` says when a push with no claim behind it was last refused,
-which a file in monitoring's own state directory keeps across a restart. Each
-holds the dead-man ping back, as `monitoring/ping.py` says.
+rarely, across a restart or another instance, or where a claim's push stalls
+past `CLAIM_LIMIT`, and never drops one, a repeat being the cheaper failure.
+While a page is owed, `owed` says so, `unlisted` names a prefix the store
+would not list as monitoring started, and `refused_unclaimed` says when a
+push with no claim behind it was last refused, which a file in monitoring's
+own state directory keeps across a restart. Each holds the dead-man ping
+back, as `monitoring/ping.py` says.
 """
 
 from __future__ import annotations
 
+import json
 import secrets
 import threading
 from collections.abc import Callable
@@ -140,6 +142,7 @@ class Pages:
         limit: timedelta = CLAIM_LIMIT,
         recall: Callable[[], datetime | None] = lambda: None,
         remember: Callable[[datetime], None] = lambda at: None,
+        record: Callable[[str], None] = lambda line: None,
     ) -> None:
         if not isinstance(alerts, Pushes):
             # One with no push would refuse every page and hold every one owed.
@@ -150,6 +153,7 @@ class Pages:
         self._instance = instance
         self._now = now
         self._limit = limit
+        self._record = record
         # Each claim whose push the channel refused, that monitoring cannot read, or that had
         # no sent record as monitoring started, and that no later push has sent.
         self._owed: set[str] = set()
@@ -287,6 +291,8 @@ class Pages:
             if prefix in self._unlisted:
                 # The start could not hold these, so this listing does what it would have.
                 self._unlisted.discard(prefix)
+                # A page this instance saw go is left out, so no read between this lock
+                # and the loop's below holds it owed.
                 self._owed |= _unsent(keys) - self._sent
             # A claim a person deleted, as the runbook says to do with one that cannot be
             # read, is owed no more, so the ping comes back without a restart.
@@ -392,9 +398,12 @@ class Pages:
         sent = PageSent(format=PAGE_FORMAT, sent_by=self._instance, sent_at=self._now())
         try:
             self._storage.claim(_sent_of(claim), encode(sent))
-        except Exception:
-            # The page went. With no sent record a later sweep pushes it again, a repeat.
-            pass
+        except Exception as error:
+            # The page went, and this instance pushes it no more. With no sent record a
+            # restart's or another instance's sweep pushes it again, a repeat, so the
+            # journal says the record could not be written.
+            said = {"page": claim, "sent_record": "not written", "error": type(error).__name__}
+            self._record("MONITORING " + json.dumps(said, sort_keys=True))
         return Paged.SENT
 
 

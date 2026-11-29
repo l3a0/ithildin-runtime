@@ -70,6 +70,7 @@ class MonitoringWorker:
             now=timer.now,
             recall=recall,
             remember=remember,
+            record=record,
         )
         trading = Mode(mode) is not Mode.BACKTEST
         self.watch = (

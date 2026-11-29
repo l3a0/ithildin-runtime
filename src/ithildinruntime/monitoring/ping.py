@@ -12,7 +12,8 @@ channel refused. The answer is this withhold, in three cases.
    check pages through healthchecks.io's own route. As it starts, monitoring
    holds owed every claim of its run, and every flag claim, with no sent
    record, and a listing of them the store will not give withholds too, so a
-   restart forgets no refused page within a run. #277 covers the next run.
+   restart forgets no refused page within a run, and a flag claim is held in
+   every run. #277 covers a run's own pages in the next run.
 2. **A push the forwarder had refused.** The forwarder on the host writes the
    latest refusal to a marker and never removes it. Each ping and each withhold
    is a `PingRecord` at `heartbeat_key(deployment, "monitoring", at)`, which
