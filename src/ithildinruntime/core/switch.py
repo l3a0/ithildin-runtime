@@ -16,12 +16,13 @@ a bucket that does not exist.
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import datetime
 
-from .keys import kill_switch_key
+from .keys import kill_switch_key, utc_time_part
 from .records import StoredBlob
-from .storage import BlobMissing
+from .storage import BlobMissing, sha256_of
 
-__all__ = ["SwitchUnreadable", "read_kill_switch"]
+__all__ = ["SwitchUnreadable", "pull_part", "read_kill_switch"]
 
 
 class SwitchUnreadable(Exception):
@@ -41,7 +42,9 @@ def read_kill_switch(
     """The switch's blob as the store holds it, `None` where no blob stands, or `SwitchUnreadable`.
 
     A pull is named by the blob's tag and its stored time together, because a
-    tag is a hash of the body, so two pulls of the same bytes share one.
+    tag can repeat: S3's is the MD5 of a body stored in one part, so two pulls
+    of the same bytes share one, and the stored time tells them apart. Two
+    such pulls within one second, the stored time's grain, read as one pull.
     """
     key = kill_switch_key(account)
     call = tries or (lambda read: read())
@@ -51,3 +54,8 @@ def read_kill_switch(
         return None
     except Exception as error:
         raise SwitchUnreadable(error) from None
+
+
+def pull_part(tag: str, stored_at: datetime) -> str:
+    """A pull's name as one part of a key: its stored time, then a short hash of its tag."""
+    return f"{utc_time_part(stored_at)}-{sha256_of(tag.encode())[:16]}"

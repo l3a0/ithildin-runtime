@@ -60,7 +60,7 @@ __all__ = [
     "strategy_halt_key",
     "strategy_halts_prefix",
     "supervisor_start_key",
-    "switch_read_key",
+    "switch_capture_key",
     "takeover_key",
     "timestamp_part",
     "utc_time_part",
@@ -266,10 +266,27 @@ def broker_read_key(deployment: str, run: str, decision_at: datetime, attempt: i
     return f"{_stage_prefix(deployment, run, decision_at, SEND_STAGE)}/broker-read-{n}.json"
 
 
-def switch_read_key(deployment: str, run: str, decision_at: datetime, attempt: int) -> str:
-    """A kill switch's pass's read of the broker's open orders, under the decision it read at."""
+def switch_capture_key(
+    deployment: str,
+    run: str,
+    decision_at: datetime,
+    pull: str,
+    passed_at: datetime,
+    name: str,
+    attempt: int,
+) -> str:
+    """A kill switch pass's stored read, under the decision its broker is built for.
+
+    `pull` names the pull, as `core.switch.pull_part` builds it, and `passed_at`
+    is the pass's own time, so each pass of each pull stores under keys of its
+    own and none runs out of numbers. `name` is `orders` for the broker's open
+    orders or `lookup` for a lookup of one order.
+    """
+    if name not in ("orders", "lookup"):
+        raise ValueError(f"a kill switch pass stores no {name!r}")
     n = _count(attempt, "attempt")
-    return f"{_stage_prefix(deployment, run, decision_at, SWITCH_STAGE)}/orders-{n}.json"
+    prefix = _stage_prefix(deployment, run, decision_at, SWITCH_STAGE)
+    return f"{prefix}/{_name(pull, 'pull')}/{utc_time_part(passed_at)}-{name}-{n}.json"
 
 
 def lookup_key(deployment: str, run: str, decision_at: datetime, stage: str, attempt: int) -> str:

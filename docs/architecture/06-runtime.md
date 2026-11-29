@@ -1272,13 +1272,13 @@ Monitoring's report says the switch is set.
 
 ##### What is built of the pull
 
-[#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds the pass with [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s first two items, in `execution/switch.py`. The receive loop keeps one handler of each execution instance for it, runs it at every start and on each event of the switch's key, holds the event's message until a pass is done, and runs the pass again on its ticker: 2 seconds after a wait on a held lease, and 10 seconds after a pass that is not done or that met a fault. One pass goes in five steps.
+[#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds the pass with [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s first two items, in `execution/switch.py`. The receive loop keeps one handler of each execution instance for it, runs it at every start and on each event of the switch's key, holds the event's message until a pass is done, and runs the pass again on its ticker: 2 seconds after a wait on a held lease, and 10 seconds after a pass that is not done or that met a fault, which is [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob)'s proposal waiting on the owner's ruling. One pass goes in five steps.
 
-1. It reads the switch's blob, whose tag names the pull, and an absent switch ends the pass with nothing journaled.
-2. It reads the broker's open orders, stores them at `orders-<n>.json` under `execution/switch` of the decision the broker is built for, and journals a `read` naming them.
-3. It cancels each order the journal holds acknowledged or partly filled, whatever the read listed, so a failed or empty list leaves none uncancelled. An order whose cancel the broker refused is named and never sent again, and the journal holds the refusal, so a restart sends none either.
+1. It reads the switch's blob, whose tag and stored time name the pull, since two pulls of the same bytes can share a tag, and an absent switch ends the pass with nothing journaled.
+2. It reads the broker's open orders, stores them under `execution/switch` of the decision the broker is built for, in a folder named for the pull, at the pass's own time, and journals a `read` naming them.
+3. It cancels each order the journal holds acknowledged or partly filled, whatever the read listed, so a failed or empty list leaves none uncancelled. An order whose cancel of this pull's the broker refused is named and never sent again, which the order path checks under the lease, so a restart or a second instance sends none either. A refusal of any other cancel stops none of the pull's own.
 4. It reads the broker again where it cancelled anything, and looks up each order left `CancelSent` that the read no longer lists.
-5. It journals a `switch_done` entry naming the tag and the read, where that read came whole and listed no open order and the journal holds no order that has not ended.
+5. It journals a `switch_done` entry naming the pull and the read, where that read came whole and listed no open order and the journal holds no order that has not ended.
 
 Three pieces stay with [#150](https://github.com/l3a0/ithildin-runtime/issues/150): a row the journal does not hold, a row of an order the journal holds in doubt, and the repeat of a cancel the broker refused or did not answer. A pass that meets one names it, journals no done entry and alarms naming the broker's own console.
 

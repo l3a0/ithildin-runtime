@@ -491,8 +491,10 @@ class SwitchDoneEntry:
     `execution/switch.py` says.
 
     - `switch` is the tag of the switch's blob the pass read.
-    - `pulled_at` is when the store says it stored that blob. A tag is a hash of
-      the body, so two pulls of the same bytes share one, and the time tells them apart.
+    - `pulled_at` is when the store says it stored that blob. Two pulls of the
+      same bytes can share a tag, as S3's is the MD5 of a body stored in one part,
+      and the time tells them apart. Two such pulls within one second, the time's
+      grain, read as one pull.
     - `read` is the number of the `read` entry whose list held no open order.
     """
 

@@ -2012,7 +2012,10 @@ def test_a_stand_in_for_an_earlier_runs_halt_leaves_todays_stop_alone(world: Wor
 def test_an_unsettled_cancel_under_a_pulled_switch_says_to_cancel_every_open_order(
     world: World, monkeypatch, pulled: str
 ) -> None:
-    """The switch cancels legs of a whole pair on purpose, so the pair's rule is not the step."""
+    """The switch cancels legs of a whole pair on purpose, so the pair's rule is not the step.
+
+    A switch the supervisor cannot read reads as pulled, as rule 10 says.
+    """
     at = DECIDED[TODAY]
     order, partner = planned(1, 5, at=at), planned(2, 3, at=at)
     world.opened()
@@ -2048,11 +2051,11 @@ def test_an_unsettled_cancel_under_a_pulled_switch_says_to_cancel_every_open_ord
         assert "every other order still open in the account at once" in alarm
         assert "leave the rest to fill" not in alarm
     else:
-        # A switch it cannot read is no pulled switch, so the page gives both steps.
+        # A switch it cannot read reads as pulled, and the page says it could not read it.
         unread = "The account's kill switch could not be read (kill switch unreadable: Store"
         assert unread in alarm
-        assert "If the switch shows pulled in `ithildin status`, on the broker's site" in alarm
-        assert "Otherwise: On the broker's site" in alarm
+        assert "which reads as pulled, so on the broker's site cancel b1 to buy 5" in alarm
+        assert "leave the rest to fill" not in alarm
         assert "AccessDenied" not in alarm
 
 

@@ -13,6 +13,7 @@ from datetime import timedelta
 import pytest
 
 from ithildinruntime.core import (
+    BlobRef,
     BrokerUnavailable,
     Halt,
     OrderState,
@@ -124,7 +125,7 @@ def test_a_pull_cancels_each_resting_order_journaled_first_and_journals_done(mon
     assert done.switch == tag
     read = entries(made)[done.read - 1]
     assert isinstance(read, ReadEntry) and read.stage == "execution/switch"
-    assert "/execution/switch/orders-" in read.ref.key
+    assert "/execution/switch/" in read.ref.key and "-orders-" in read.ref.key
     assert done.pulled_at == made.store.head(kill_switch_key(ACCOUNT)).stored_at
     assert made.view().switched == {(tag, done.pulled_at): len(entries(made))}
 
@@ -234,8 +235,8 @@ def test_a_pass_after_a_wait_sends_no_cancel_already_journaled(monkeypatch) -> N
     real = OrderPath.cancel
     taken: list = []
 
-    def cancel_then_hold(path, name, *args):
-        outcome = real(path, name, *args)
+    def cancel_then_hold(path, name, *args, **kwargs):
+        outcome = real(path, name, *args, **kwargs)
         if not taken:
             # Another handler takes the lease between the pass's two cancels.
             other = Holder("f" * 32 + "-other")
@@ -409,7 +410,7 @@ def test_a_refused_cancel_is_named_and_never_sent_again_even_after_a_restart(mon
         with pytest.raises(Halt) as again:
             stage(lambda: None)
         assert f"the broker refused a cancel of {FIRST}" in again.value.reason
-        assert "does not send it again" in again.value.reason
+        assert "its cancel is not sent again" in again.value.reason
     assert calls.count("sim-o-1") == 1
     assert done_entries(made) == []
     assert halted.value.reason.endswith("leave the kill switch pulled")
@@ -455,7 +456,7 @@ def test_a_cancel_that_halts_is_named(monkeypatch) -> None:
     made = resting()
     pull(made)
 
-    def halts(self, name, *args):
+    def halts(self, name, *args, **kwargs):
         raise Halt(f"the journal refused the cancel of {name}, so it is not sent")
 
     monkeypatch.setattr(OrderPath, "cancel", halts)
@@ -524,7 +525,7 @@ def test_a_row_of_an_order_the_journal_holds_ended_is_named(monkeypatch) -> None
 
 
 def test_a_second_pull_of_the_same_bytes_is_its_own_pull(monkeypatch) -> None:
-    """A tag is a hash of the body, so the pull is named by its tag and its stored time."""
+    """Two pulls of the same bytes can share a tag, so the pull is named by its tag and stored time."""
     from ithildinruntime.core import StoredBlob
 
     made = resting()
@@ -545,3 +546,193 @@ def test_a_second_pull_of_the_same_bytes_is_its_own_pull(monkeypatch) -> None:
     second = done_entries(made)[-1]
     assert len(done_entries(made)) == 2
     assert (second.switch, second.pulled_at) != (first.switch, first.pulled_at)
+
+
+# Round 2 of the review of PR #279
+
+
+def test_a_refused_pair_keeping_cancel_stops_none_of_the_switchs_own(monkeypatch) -> None:
+    """A refusal of another cancel than this pull's own leaves the switch its one cancel."""
+    made = faulted(CancelFault.REFUSE)
+    shared = made.account._held()
+    path = made.account.path(made.broker(), lambda: None)
+    view = made.view()
+    keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
+    outcome = path.cancel(FIRST, view.through.seq, keep, "execution/send", close_of(FULL))
+    assert outcome.state is OrderState.ACKNOWLEDGED
+    assert shared is made.account._held()
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    # The switch sent its own cancel, which the broker refused too, so it names it.
+    assert calls.count("sim-o-1") == 1
+    assert f"the broker refused a cancel of {FIRST}" not in halted.value.reason
+    with pytest.raises(Halt) as again:
+        switch(made)(lambda: None)
+    assert f"the broker refused a cancel of {FIRST}" in again.value.reason
+    assert calls.count("sim-o-1") == 1
+
+
+def test_an_earlier_pulls_refusal_stops_none_of_a_new_pulls_cancels(monkeypatch) -> None:
+    from ithildinruntime.core import StoredBlob
+
+    made = faulted(CancelFault.REFUSE)
+    pull(made, b'{"pulled": "first"}')
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    # The broker takes cancels again, and a second pull is stored five minutes later.
+    made.faults = Faults()
+    real = made.store.head
+
+    def later(key: str):
+        found = real(key)
+        if key == kill_switch_key(ACCOUNT):
+            return StoredBlob(found.ref, found.etag, found.stored_at + timedelta(minutes=5))
+        return found
+
+    monkeypatch.setattr(made.store, "head", later)
+    pull(made, b'{"pulled": "second"}')
+    calls = watch_cancels(monkeypatch)
+    assert switch(made)(lambda: None) is True
+    assert calls == ["sim-o-1"]
+    assert made.states()[FIRST] == "Cancelled"
+
+
+def test_a_second_instance_that_read_before_the_refusal_sends_none(monkeypatch) -> None:
+    """The order path asks the pass's rule on the view it reads under the lease."""
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    late = switch(made)
+    real_view = made.account.view
+    stale = real_view(lambda: None)
+    first = switch(made)
+    with pytest.raises(Halt):
+        first(lambda: None)
+    assert calls.count("sim-o-1") == 1
+    # The second instance's pass starts from a view read before the first one's refusal.
+    seen: list[bool] = []
+
+    def old_then_fresh(report):
+        if not seen:
+            seen.append(True)
+            return stale
+        return real_view(report)
+
+    monkeypatch.setattr(made.account, "view", old_then_fresh)
+    with pytest.raises(Halt) as halted:
+        late(lambda: None)
+    assert calls.count("sim-o-1") == 1
+    assert f"the broker refused a cancel of {FIRST}" in halted.value.reason
+
+
+def test_passes_past_a_decisions_numbered_keys_each_store_their_read(monkeypatch) -> None:
+    """Each pass stores under its own time, so a pull owed for hours never runs out of keys."""
+    from ithildinruntime.core import stages
+
+    monkeypatch.setattr(stages, "_FRESH", 2)
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    stage = switch(made)
+    for _ in range(5):
+        with pytest.raises(Halt) as halted:
+            stage(lambda: None)
+        assert "were not stored" not in halted.value.reason
+        made.clock.at += timedelta(seconds=10)
+    reads = [e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key]
+    assert len({e.ref.key for e in reads}) == len(reads) >= 5
+
+
+def test_an_order_left_sending_keeps_the_pass_from_reading_done(monkeypatch) -> None:
+    """A send stopped at the switch may still hold an order no broker read lists."""
+    from ithildinruntime.execution.account import Account
+
+    made = resting()
+    pull(made)
+    assert switch(made)(lambda: None) is True
+    before = len(done_entries(made))
+    real = Account.view
+    order = made.view().orders[FIRST]
+
+    def with_one_sending(self, report):
+        view = real(self, report)
+        sending = replace(order, state=OrderState.SENDING, broker_order_id=None)
+        return replace(view, live={**view.live, FIRST: sending})
+
+    monkeypatch.setattr(Account, "view", with_one_sending)
+    pull(made, b'{"pulled": "again"}')
+    assert switch(made)(lambda: None) is False
+    assert len(done_entries(made)) == before
+
+
+def test_an_error_the_pass_did_not_handle_still_names_the_step(monkeypatch) -> None:
+    made = resting()
+    pull(made)
+
+    def broken(self, report):
+        raise RuntimeError("a bug")
+
+    from ithildinruntime.execution.account import Account
+
+    monkeypatch.setattr(Account, "settle", broken)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert halted.value.reason.startswith("the kill switch's pass raised RuntimeError")
+    assert halted.value.reason.endswith("leave the kill switch pulled")
+
+
+def test_a_refused_cancel_goes_out_once_while_every_read_of_the_broker_fails(monkeypatch) -> None:
+    """With no read of the pull to tell whose a refusal was, any refusal stops the cancel."""
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+
+    def failed(self):
+        raise BrokerUnavailable("open_orders", TimeoutError)
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
+    calls = watch_cancels(monkeypatch)
+    stage = switch(made)
+    for _ in range(4):
+        with pytest.raises(Halt):
+            stage(lambda: None)
+        made.clock.at += timedelta(seconds=10)
+    assert calls.count("sim-o-1") == 1
+
+
+def test_a_cancel_sent_after_a_failed_read_names_the_pulls_newest_read(monkeypatch) -> None:
+    """Its refusal is then this pull's, so a later pass whose read fails sends it no more."""
+    from ithildinruntime.execution.lease import AccountLease
+
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    real_take = AccountLease.take
+    failed_take: list[bool] = []
+
+    def take(self, holder, *args, **kwargs):
+        # The first take of the first pass fails, so that pass sends nothing for FIRST.
+        if not failed_take:
+            failed_take.append(True)
+            raise StoreUnavailable(self.key, "SlowDown: try again")
+        return real_take(self, holder, *args, **kwargs)
+
+    real_read = SimulatedBroker.open_orders
+    reads: list[bool] = []
+
+    def first_read_only(self):
+        # Only the first read of all comes back, so the journal's newest entry after the first
+        # pass is SECOND's cancel's answer, and no later read of the pull stands.
+        if not reads:
+            reads.append(True)
+            return real_read(self)
+        raise BrokerUnavailable("open_orders", TimeoutError)
+
+    monkeypatch.setattr(AccountLease, "take", take)
+    monkeypatch.setattr(SimulatedBroker, "open_orders", first_read_only)
+    calls = watch_cancels(monkeypatch)
+    stage = switch(made)
+    for _ in range(4):
+        with pytest.raises(Halt):
+            stage(lambda: None)
+        made.clock.at += timedelta(seconds=10)
+    assert calls.count("sim-o-1") == 1

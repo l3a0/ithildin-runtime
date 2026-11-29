@@ -121,8 +121,8 @@ def past_deadline(
     unsettled cancel is past its deadline, and gives `"pulled"`, the reason it
     could not be read, or `None` where no blob stands. Under a pulled switch an
     unsettled cancel's step is to cancel every order still open, since the
-    switch cancels legs of a whole pair on purpose. Under a switch that could
-    not be read the page gives both steps and says which applies when.
+    switch cancels legs of a whole pair on purpose. A switch that could not be
+    read reads as pulled, and the page says it could not be read.
     """
     read: list[str | None] = []
 
@@ -164,10 +164,11 @@ def past_deadline(
                 elif state == "pulled":
                     rule = f"The account's kill switch is pulled, so {every}"
                 else:
+                    # Any answer but no such blob reads as pulled, as `core.read_kill_switch`
+                    # says, so the page gives the pulled step and says why.
                     rule = (
-                        f"The account's kill switch could not be read ({state}). If the "
-                        f"switch shows pulled in `ithildin status`, {every}. Otherwise: "
-                        f"{pair_rule}"
+                        f"The account's kill switch could not be read ({state}), which reads as "
+                        f"pulled, so {every}"
                     )
                 step = (
                     f"{rule}. Every order of the pair has a "

@@ -1233,6 +1233,8 @@ class OrderPath:
         keep: Callable[[OrderLookup], BlobRef],
         stage: str,
         at: datetime,
+        *,
+        refused: Callable[[View, ReadEntry | None], bool] | None = None,
     ) -> CancelOutcome:
         """Cancel one order the journal acknowledged, journaled before the broker is asked.
 
@@ -1243,10 +1245,17 @@ class OrderPath:
         before the broker's call, and released after the answer is journaled.
 
         An order already `CancelSent` sends nothing, since no cancel is sent
-        again yet, which #273 builds. An answer that is lost is looked up once by
-        the broker's id, stored through `keep` as a `read` of `stage` at the
-        decision `at` before it is judged. An answer that contradicts the record
-        is journaled with its bytes, and then halts.
+        again yet, which #273 builds. `refused` is asked, on the view read under
+        the lease, of each cancel of the order the broker refused, with the `read`
+        that cancel's cause names or `None`. Where it answers true the cancel ends
+        unsent with nothing journaled, so two callers that each read the journal
+        earlier cannot both send a cancel it rules out. The kill switch's pass
+        uses it so no refused cancel of its own pull goes out again.
+
+        An answer that is lost is looked up once by the broker's id, stored
+        through `keep` as a `read` of `stage` at the decision `at` before it is
+        judged. An answer that contradicts the record is journaled with its
+        bytes, and then halts.
         """
         self._one_account()
         joined: list[str] = []
@@ -1256,7 +1265,7 @@ class OrderPath:
             joined.append(halt.reason)
         try:
             joined += self._take(client_order_id, cancel=True)
-            outcome = self._cancel(client_order_id, cause, keep, stage, at)
+            outcome = self._cancel(client_order_id, cause, keep, stage, at, refused)
         except Outage as outage:
             kept = self._let_go(paged=True)
             said = ". ".join([outage.reason, *([kept] if kept else []), *joined])
@@ -1284,6 +1293,7 @@ class OrderPath:
         keep: Callable[[OrderLookup], BlobRef],
         stage: str,
         at: datetime,
+        refused: Callable[[View, ReadEntry | None], bool] | None = None,
     ) -> CancelOutcome:
         shared = self._shared
         for _ in range(_NUMBERS):
@@ -1298,6 +1308,13 @@ class OrderPath:
             if order.state not in _CANCELLABLE or order.broker_order_id is None:
                 return CancelOutcome(
                     order.state, f"the order {name} is {order.state}, so nothing is cancelled"
+                )
+            if refused is not None and self._refused(order, view, refused):
+                return CancelOutcome(
+                    order.state,
+                    f"the broker refused a cancel of {name}, the broker's "
+                    f"{order.broker_order_id}, and it is still working, so its cancel is not "
+                    "sent again",
                 )
             broker = order.broker_order_id
             attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
@@ -1360,6 +1377,38 @@ class OrderPath:
                 raise
             said = f"{said}. {looked}"
         return CancelOutcome(state, f"{said}{added}")
+
+    def _refused(
+        self, order: OrderRecord, view: View, counts: Callable[[View, ReadEntry | None], bool]
+    ) -> bool:
+        """Whether a cancel of the order the broker refused is one `counts` rules out sending past.
+
+        A `cancel_refused` answers the order's `cancel` entry before it, and that
+        entry's cause names the entry it was sent on, a `read` where there is one.
+        """
+        last: int | None = None
+        for entry in order.entries:
+            if entry.kind == "cancel":
+                last = entry.seq
+            elif entry.kind == "cancel_refused" and last is not None:
+                sent = self._record_at(last)
+                read = view.reads.get(sent.cause) if isinstance(sent, CancelEntry) else None
+                if counts(view, read):
+                    return True
+        return False
+
+    def _record_at(self, seq: int) -> Record:
+        """The record the journal's entry `seq` holds, read and checked from that entry on."""
+        shared = self._shared
+        tries = shared.patience.tries(self._report)
+        try:
+            found = tries(lambda: next(iter(shared.journal.read(after=seq - 1)), None))
+        except StoreError as error:
+            what = f"the journal's entry {seq} could not be read: {code_of(error)}"
+            raise self._outage(what) from None
+        if found is None or found.seq != seq:
+            raise Halt(f"the journal holds no entry {seq}")
+        return record_of(found)
 
     def cancel_lookup(
         self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
