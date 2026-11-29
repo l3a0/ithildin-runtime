@@ -1,4 +1,4 @@
-"""The simulated broker's submit, watched by a test, and called through once per call.
+"""The simulated broker's submit and cancel, watched by a test, and called through once per call.
 
 A test that must see what the platform asks of the broker, or must break the
 journal right after the broker took an order, wraps the submit here. No other
@@ -13,7 +13,7 @@ from collections.abc import Callable
 from ithildinruntime.core import Ack, OrderIntent
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 
-__all__ = ["watch_submits"]
+__all__ = ["watch_cancels", "watch_submits"]
 
 
 def watch_submits(
@@ -31,3 +31,17 @@ def watch_submits(
         return answer
 
     monkeypatch.setattr(SimulatedBroker, "submit", submit)
+
+
+def watch_cancels(monkeypatch, before: Callable[[str], None] = lambda broker: None) -> list[str]:
+    """Call `before` ahead of each cancel the simulated broker gets, and list each broker's id."""
+    real = SimulatedBroker.cancel
+    called: list[str] = []
+
+    def cancel(self: SimulatedBroker, broker_order_id: str) -> Ack:
+        before(broker_order_id)
+        called.append(broker_order_id)
+        return real(self, broker_order_id)
+
+    monkeypatch.setattr(SimulatedBroker, "cancel", cancel)
+    return called

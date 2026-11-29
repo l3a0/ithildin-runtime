@@ -1,11 +1,13 @@
 """A broker that answers as a test says, and fails the test when an order reaches it wrongly.
 
-It refuses four things, on every test that uses it.
+It refuses five things, on every test that uses it.
 
 1. An order the stored journal holds no approval of.
 2. One whose `sending` is not the newest entry stored about it.
 3. One whose client order id it has had before.
 4. One that differs in any field from the order its `decision` entry plans.
+5. A cancel whose `cancel` entry is not the newest entry stored about its
+   order, since a cancel is journaled before it is sent.
 
 It reads the stored bytes itself, with `json` and no code of `journal`,
 `core.codec` or `OrderPath`, because those are what it checks. The order path
@@ -146,7 +148,23 @@ class FakeBroker:
         return self._answer("find_order", FoundOrder(Outcome.NOT_FOUND, (), True, b""))
 
     def cancel(self, broker_order_id: str) -> object:
+        for why in self._wrong_cancel(broker_order_id):
+            self.calls.append("cancel")
+            self.refused.append(why)
+            raise Refused(why)
         return self._answer("cancel", Ack(Outcome.NOT_FOUND, None, None, b"", self.at))
+
+    def _wrong_cancel(self, broker_order_id: str) -> list[str]:
+        bodies = [json.loads(data)["body"] for data in self._entries()]
+        asked = [b for b in bodies if b["kind"] == "cancel"]
+        mine = [b for b in asked if b["broker_order_id"] == broker_order_id]
+        if not mine:
+            return [f"the cancel of {broker_order_id} has no cancel entry stored"]
+        name = mine[-1]["client_order_id"]
+        about = [b["kind"] for b in bodies if b.get("client_order_id") == name]
+        if about[-1] != "cancel":
+            return [f"the cancel of {name} has no cancel stored as its newest entry"]
+        return []
 
     def clock(self) -> datetime:
         self.calls.append("clock")

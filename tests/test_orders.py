@@ -130,7 +130,7 @@ def test_the_open_remainder_counts_toward_the_gap(held, open_qty, wanted) -> Non
 def test_an_open_order_under_a_gap_halts(open_qty) -> None:
     opened = gates.order(open_qty, GLD)
     book = gates.book({CHAN: {GLD: 0, USO: 0}}, opens=[opened])
-    with pytest.raises(Halt, match="has an open order in GLD and needs .* #149's"):
+    with pytest.raises(Halt, match="has an open order in GLD and needs .* #272's"):
         plan([target({GLD: 1, USO: 0})], book)
 
 

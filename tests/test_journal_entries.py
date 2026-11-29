@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import json
 import shutil
 from collections.abc import Iterator
@@ -40,6 +41,10 @@ from ithildinruntime.journal import (
     RAW_LIMIT,
     AbandonedEntry,
     AckEntry,
+    CancelAnswerEntry,
+    CancelEntry,
+    CancelledEntry,
+    CancelRefusedEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -82,6 +87,10 @@ from tests.support.journals import (
     ack,
     add,
     broker_record,
+    cancel,
+    cancel_answer,
+    cancel_refused,
+    cancelled,
     decision,
     disputed,
     expired,
@@ -141,6 +150,11 @@ SAMPLES: tuple[Record, ...] = (
     unmatched_order(foreign()),
     unmatched_order(foreign("x2", -3, client_order_id=NAME, type=None, time_in_force=None)),
     lost(NAME),
+    cancel(NAME, "b-1", 2, 7),
+    cancelled(NAME, 9, "1.5"),
+    cancel_refused(NAME, 9),
+    cancel_answer(NAME, 9),
+    dataclasses.replace(cancel_answer(NAME, 9, b"{}"), cut=True),
     StopFiredEntry("a" * 32, "d-1", "r-1", AT, PAST, "the day's loss read past its stop"),
     StopFiredEntry(
         "b" * 32, None, None, None, None, "stop.json holds no firing this release reads"
@@ -166,7 +180,7 @@ TAKEOVER = SAMPLES[-2]
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 23
+    assert len(KINDS) == 27
 
 
 # Acceptance 1: each kind there and back.
@@ -189,12 +203,12 @@ def test_1_each_kind_there_and_back(record: Record) -> None:
 def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
     # The second is a closing-auction order, the one kind a whole list can give up as lost.
     on_close = {"type": OrderType.MARKET_ON_CLOSE, "time_in_force": TimeInForce.CLS}
-    one, three = planned(1, 4), planned(3, 1)
+    one, three, four = planned(1, 4), planned(3, 1), planned(4, 2, USO)
     two = dataclasses.replace(planned(2, -3, USO, OTHER), **on_close)
     journal = Journal(Memory(), ACCOUNT, WRITER)
-    names = [order.client_order_id for order in (one, two, three)]
+    names = [order.client_order_id for order in (one, two, three, four)]
     part = fill("f1", "b1", 1)
-    given: list[Record] = [opening(), read(), decision(one, two, three)]
+    given: list[Record] = [opening(), read(), decision(one, two, three, four)]
     given += [
         *route("Acknowledged", one),
         filled(part),
@@ -204,6 +218,13 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
     # A list asked for an hour after the close, which the `lost` names by its number.
     given += [read(AT + timedelta(hours=1)), lost(names[1], len(given) + 1)]
     given += [*route("Rejected", three)]
+    # A cancel whose answer settles nothing, then is refused, and a second that is confirmed.
+    given += route("Acknowledged", four, broker="b4")
+    asked = len(given) + 1
+    given += [cancel(names[3], "b4", 1), cancel_answer(names[3], asked)]
+    given += [cancel_refused(names[3], asked)]
+    again = len(given) + 1
+    given += [cancel(names[3], "b4", 2), cancelled(names[3], again)]
     given += [
         outside(broker_record()),
         unmatched_record(broker_record("r::2", 9, RecordKind.WITHDRAWAL)),
@@ -542,6 +563,15 @@ BIG = b"x" * RAW_LIMIT
         (decision(ONE, planned(2, 0)), "is for zero shares"),
         (decision(planned(1, "-0.0")), "is for zero shares"),
         (dataclasses.replace(SAMPLES[4], order=planned(1, 0)), "is for zero shares"),
+        (cancel(NAME, "b-1", 1, 1), None),
+        (cancel(NAME, "b-1", 0, 1), "it names the attempt 0, which no cancel is"),
+        (cancel(NAME, "b-1", 1, 0), "it names entry 0 as its cause, which no journal holds"),
+        (cancel(NAME, "b 1", 1, 1), "the broker's order id is not a broker's id"),
+        *(
+            (dataclasses.replace(answer, answers=number), past)
+            for answer in (cancelled(NAME, 1), cancel_refused(NAME, 1), cancel_answer(NAME, 1))
+            for number, past in ((1, None), (0, "it answers entry 0, which no journal holds"))
+        ),
         # A pause covers either the run's end or the boots of lost machines, each named once.
         (PauseEntry("p", "2026-11-02", AT, (CHAN,), "r", (), True), None),
         (PauseEntry("p", "2026-11-02", None, (CHAN,), "r", ("b-1", "b-2"), False), None),
@@ -834,7 +864,7 @@ def _committed() -> list[tuple[Record, datetime]]:
         InDoubtEntry(late.client_order_id, sending_ended, None, False, t(61)),
         ReadEntry("execution/recover", day_after, blob("lookup-1"), day_after),
         LostEntry(late.client_order_id, 62, "the broker's whole order list omits it"),
-        # A pause and then a take of the lease come last, so no entry before them is written again.
+        # A pause and then a take of the lease come next, so no entry before them is written again.
         PauseEntry(
             "fixture",
             "2026-09-30",
@@ -858,6 +888,15 @@ def _committed() -> list[tuple[Record, datetime]]:
             ),
             (),
         ),
+        # Order 11's cancel, appended after entry 65 so no earlier entry is written again. Its
+        # first answer is lost, the broker then refuses it, and a second cancel is confirmed.
+        CancelEntry(names[10], "o-11", 1, 43),
+        CancelAnswerEntry(names[10], 66, "the broker did not answer", None, False, t(67)),
+        CancelRefusedEntry(
+            names[10], 66, "the broker refused the cancel", b'{"status":"new"}', False, t(68)
+        ),
+        CancelEntry(names[10], "o-11", 2, 43),
+        CancelledEntry(names[10], 69, Decimal(0), b'{"status":"canceled"}', False, t(70)),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -940,8 +979,9 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # After the dispute come a fee that moves the cash, three entries that move nothing, a stop's
     # firing stored and cleared, and a plan of the next day whose one closing-auction order a
     # crash leaves sending and the recover after it gives up as lost. A pause moves nothing,
-    # and a take of the lease that crash left held finds no order late.
-    late = afterwards["lost"]["order"]
+    # and a take of the lease that crash left held finds no order late. Order 11's cancel comes
+    # last: an answer that settles nothing, a refusal, and a second cancel the broker confirms.
+    late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
     assert {
         "through": whole.through.seq,
         "cash": format(whole._cash, "f"),
@@ -951,6 +991,11 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
             "order": late,
             "state": whole.orders[late].state.value,
             "entries": " ".join(f"{e.seq}:{e.kind}" for e in whole.orders[late].entries),
+        },
+        "cancelled": {
+            "order": stood,
+            "state": whole.orders[stood].state.value,
+            "entries": " ".join(f"{e.seq}:{e.kind}" for e in whole.orders[stood].entries),
         },
         "stop": {
             "standing": whole.stop.standing,
@@ -990,6 +1035,21 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
         "newest_sent_at": view.sent_at.isoformat(),
         "stop_alone": [seq for seq, _ in view.stop.alone],
     } == expected
+
+
+# The SHA-256 of entries 1 to 65, each file's name and bytes in order. The script that writes
+# the folder again refuses to move an entry the ref holds, and this pins them in CI as well,
+# so a copy by hand that rewrites an old entry fails here.
+FIRST_65 = "ab20c56f61f91ad78d906e91a838a1b8dd794b7924c7a5316b4bb05bff006774"
+
+
+def test_2_the_first_65_committed_entries_never_change() -> None:
+    files = sorted((ORDERS / "journal" / FIXED).iterdir())[:65]
+    assert files[-1].name == "000000000065.json"
+    digest = hashlib.sha256()
+    for one in files:
+        digest.update(one.name.encode() + b"\0" + one.read_bytes() + b"\0")
+    assert digest.hexdigest() == FIRST_65
 
 
 def test_2_the_committed_folder_holds_nothing_else() -> None:

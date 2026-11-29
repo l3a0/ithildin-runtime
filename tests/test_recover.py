@@ -2300,7 +2300,12 @@ def test_the_groups_of_states_recover_reads_cover_every_state_once() -> None:
 
     groups = (ENDED, _UNSETTLED, _AT_THE_BROKER)
     assert sorted(s for g in groups for s in g) == sorted(OrderState)
-    assert _AT_THE_BROKER == {OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED}
+    # A cancel pending is at the broker, so the sync looks one up the broker no longer lists.
+    assert _AT_THE_BROKER == {
+        OrderState.ACKNOWLEDGED,
+        OrderState.PARTLY_FILLED,
+        OrderState.CANCEL_SENT,
+    }
 
 
 def test_2_a_fill_in_dispute_is_named_ahead_of_any_lookup() -> None:

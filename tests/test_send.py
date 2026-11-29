@@ -322,7 +322,7 @@ def test_a_leg_refused_at_the_ask_and_approved_after_is_abandoned_and_never_sent
 # What a send answers
 
 
-def test_a_second_leg_refused_at_its_send_halts_with_the_first_at_the_broker() -> None:
+def test_a_second_leg_refused_at_its_send_halts_and_cancels_the_first() -> None:
     made = world()
     made.ready(close_of(FULL), PAIR)
     first, second = gates_names(made)
@@ -332,7 +332,11 @@ def test_a_second_leg_refused_at_its_send_halts_with_the_first_at_the_broker() -
     assert result.halt is not None
     assert f"the order {second} is Refused" in result.halt.reason
     assert made.submits() == [first]
-    assert f"{first} is Acknowledged" in made.alarms.sent[-1]
+    # The first leg went alone, so the stage cancels it, journaled first, before it halts.
+    assert made.states() == {first: "Cancelled", second: "Refused"}
+    assert [e.kind for e in made.view().orders[first].entries][-2:] == ["cancel", "cancelled"]
+    assert f"{first} to buy 3 GLD is Cancelled, the broker's" in made.alarms.sent[-1]
+    assert f"the cancel of {first}" in made.alarms.sent[-1]
 
 
 def test_a_first_leg_refused_at_its_send_abandons_the_second() -> None:
@@ -438,7 +442,7 @@ def test_an_off_switch_before_the_first_leg_ends_in_partly_sent() -> None:
     assert made.states() == {first: "Abandoned", second: "Abandoned"}
 
 
-def test_an_off_switch_after_the_first_leg_went_halts() -> None:
+def test_an_off_switch_after_the_first_leg_went_halts_and_cancels_it() -> None:
     made = world()
     made.ready(close_of(FULL), PAIR)
     first, second = gates_names(made)
@@ -452,6 +456,8 @@ def test_an_off_switch_after_the_first_leg_went_halts() -> None:
     result = made.send_attempt()
     assert result.halt is not None and f"the order {second} is Abandoned" in result.halt.reason
     assert made.submits() == [first]
+    # An off switch stops no cancel, so the leg that went alone is cancelled.
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
 
 
 # Hard limit 2, through the stage
@@ -748,6 +754,8 @@ def test_a_claim_alarms_on_a_leg_a_kill_left_sending() -> None:
     assert f"{first} of {CHAN} went and its partner" in again.halt.reason
     assert any(first in reason and "in doubt" in reason for reason in made.alarms.sent)
     assert made.submits() == [first]
+    # The other call may still be sending, so a stage that finds its claim cancels nothing.
+    assert "cancel" not in made.kinds()
 
 
 @pytest.mark.parametrize("why", ["after the close", "with the snapshot unreadable"])
@@ -827,8 +835,9 @@ def test_a_send_that_raises_after_a_sending_abandons_the_rest_and_names_each_leg
     monkeypatch.setattr(OrderPath, "send", send)
     result = made.send_attempt()
     assert result.halt is not None and "raised RuntimeError" in result.halt.reason
-    assert made.states() == {first: "Acknowledged", second: "Abandoned"}
-    assert f"{first} is Acknowledged" in made.alarms.sent[-1]
+    # The second leg never went, so the first is cancelled rather than left alone.
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
+    assert f"{first} to buy 3 GLD is Cancelled" in made.alarms.sent[-1]
 
 
 def test_a_failing_order_left_approved_is_abandoned_with_the_rest(monkeypatch) -> None:
@@ -948,12 +957,20 @@ def test_a_leg_the_broker_rejects_or_leaves_in_doubt_ends_the_plan(leg, fault, s
     taken = [planned[leg]] if fault is OrderFault.LOSE_ANSWER else []
     assert made.submits() == planned[:leg] + taken
     states = made.states()
-    assert states[planned[leg]] == state
     if leg == 0:
+        # No leg went before it, so nothing is cancelled.
+        assert states[planned[leg]] == state
         assert states[planned[1]] == "Abandoned"
+    elif fault is OrderFault.LOSE_ANSWER:
+        # One settle finds the second leg at the broker, so the pair is whole and nothing is
+        # cancelled.
+        assert states == {planned[0]: "Acknowledged", planned[1]: "Acknowledged"}
+    else:
+        # The second leg was rejected, so the first is cancelled.
+        assert states == {planned[0]: "Cancelled", planned[1]: "Rejected"}
 
 
-def test_a_kill_switch_pulled_before_the_second_leg_halts_with_the_first_at_the_broker() -> None:
+def test_a_kill_switch_pulled_before_the_second_leg_halts_and_cancels_the_first() -> None:
     made = world()
     made.ready(close_of(FULL), PAIR)
     first, second = gates_names(made)
@@ -966,7 +983,8 @@ def test_a_kill_switch_pulled_before_the_second_leg_halts_with_the_first_at_the_
     result = made.send_attempt()
     assert result.halt is not None and "kill switch stands" in result.halt.reason
     assert made.submits() == [first]
-    assert made.states()[second] == "Abandoned"
+    # No kill switch stops a cancel, so the leg that went alone is cancelled.
+    assert made.states() == {first: "Cancelled", second: "Abandoned"}
 
 
 def test_a_portfolio_result_that_names_no_forecast_halts_before_any_plan() -> None:

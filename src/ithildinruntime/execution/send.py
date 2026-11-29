@@ -85,6 +85,7 @@ from typing import NamedTuple, Protocol
 from ithildinruntime.core import (
     ALPHA_COMPONENT,
     BOOK_OUTPUT,
+    CANCEL_CUTOFF,
     CAPS_OUTPUT,
     CONSTRAINTS_OUTPUT,
     COST_COMPONENT,
@@ -97,6 +98,7 @@ from ithildinruntime.core import (
     TARGET_OUTPUT,
     VALUATION_OUTPUT,
     AccountRead,
+    BeforeClose,
     BlobRef,
     Book,
     Broker,
@@ -128,10 +130,12 @@ from ithildinruntime.core import (
     claim_key,
     error_name,
     held,
+    load_sessions,
     output_key,
     reconcile,
     require_quote,
     result_key,
+    to_utc,
 )
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
@@ -142,7 +146,7 @@ from .lease import LeaseHeld
 from .order_path import OrderPath, Outage, Unread
 from .orders import order_type, plan_orders
 from .recover import fills_since
-from .sync import journal_read, read_broker, recorded
+from .sync import Keep, journal_read, keeper, read_broker, recorded
 
 __all__ = ["MARGIN", "OUTCOME_OUTPUT", "SendStage"]
 
@@ -250,6 +254,7 @@ class SendStage:
         path.loss(self._deployment, self._run.run, at, self._strategies)
 
         # Step 6
+        _no_cancel_pending(view)
         plan = plan_orders(
             targets,
             view.book,
@@ -284,7 +289,8 @@ class SendStage:
             self._asked(path, names, report)
 
         # Step 8
-        ended = self._sends(path, plan.orders, report)
+        keep = keeper(decision, self._deployment, self._run.run, self._run.stage, at)
+        ended = self._sends(path, plan.orders, report, _Pair(keep, self._run.stage, at))
         view = account.view(report)
         return _outcome(view, at, plan.orders, off, ended, plan.remainders, self._strategies)
 
@@ -327,6 +333,7 @@ class SendStage:
             stage=self._run.stage,
             at=at,
             clock=self._clock,
+            keep=keeper(decision, self._deployment, self._run.run, self._run.stage, at),
             report=report,
         )
         view = account.view(report)
@@ -570,7 +577,11 @@ class SendStage:
     # Step 8
 
     def _sends(
-        self, path: OrderPath, orders: tuple[OrderIntent, ...], report: Callable[[], None]
+        self,
+        path: OrderPath,
+        orders: tuple[OrderIntent, ...],
+        report: Callable[[], None],
+        pair: _Pair,
     ) -> dict[str, str]:
         """Send each order in the plan's order, and return each strategy whose plan ended short.
 
@@ -590,17 +601,18 @@ class SendStage:
                     continue
                 state = path.send(name)
             except Halt as halt:
-                self._failed(path, orders, place, halt, sent, report)
+                self._failed(path, orders, place, halt, sent, report, pair)
             except Exception as error:
                 why = Halt(f"the call for {name} raised {error_name(error)}")
-                self._failed(path, orders, place, why, sent, report)
+                self._failed(path, orders, place, why, sent, report, pair)
             if state is OrderState.ACKNOWLEDGED:
                 went.setdefault(strategy, []).append(name)
                 continue
             if state is OrderState.ABANDONED and not went.get(strategy):
                 ended[strategy] = f"{name} was not sent, since {strategy} is off"
                 continue
-            self._failed(path, orders, place, Halt(f"the order {name} is {state}"), sent, report)
+            failed = Halt(f"the order {name} is {state}")
+            self._failed(path, orders, place, failed, sent, report, pair)
         return ended
 
     def _failed(
@@ -611,12 +623,16 @@ class SendStage:
         halt: Halt,
         sent: list[str],
         report: Callable[[], None],
+        pair: _Pair,
     ) -> None:
-        """Abandon every order not yet sent from `place` on, alarm naming each leg, and halt.
+        """Abandon every order not yet sent from `place` on, keep the pair whole, alarm, and halt.
 
         The order at `place` is abandoned only where it has no entry or was
         left before its `sending`, as an error the path did not expect can leave
-        it. An order the broker may hold is left as it stands. `sent` names each
+        it. Each accepted leg of the failing strategy whose partner did not go is
+        then cancelled, as `_kept_whole` says, and the alarm names each leg with
+        its cancel's result. An order the broker may hold is otherwise left as it
+        stands. `sent` names each
         order this call saw acknowledged. A store that did not answer has
         alarmed once already, so once one is met no other write or read is tried,
         and the legs this call cannot read back are named from `sent`. The order
@@ -655,6 +671,8 @@ class SendStage:
             except Halt as failed:
                 said.append(failed.reason)
         view = None if down else self._read(said, report)
+        if view is not None:
+            view = self._kept_whole(path, orders, place, view, said, report, pair)
         if left:
             said.append(
                 f"{', '.join(left)} {'was' if len(left) == 1 else 'were'} not journaled abandoned "
@@ -671,14 +689,77 @@ class SendStage:
             legs = f"{named}, since {why}"
         else:
             legs = "; ".join(
-                _leg(order.client_order_id, view.orders.get(order.client_order_id))
-                for order in orders
+                _paged(order, view.orders.get(order.client_order_id)) for order in orders
             )
-        what = f"{'. '.join(said)}. The plan's orders stand so: {legs}"
+            legs = f"{legs}{_step(orders, view, pair.at)}"
+        # The legs come first, since a page keeps the end of its reason only as far as it fits.
+        what = f"The plan's orders stand so: {legs}. {'. '.join(said)}"
         # The one alarm that names every leg, beside the outage's own where there was one.
         scope = orders[0].client_order_id if orders else self._run.run
         added = self._account.alarm(LEGS_STAND(what, scope=scope), report)
         raise Halt(f"{what}{added}")
+
+    def _kept_whole(
+        self,
+        path: OrderPath,
+        orders: tuple[OrderIntent, ...],
+        place: int,
+        view: View,
+        said: list[str],
+        report: Callable[[], None],
+        pair: _Pair,
+    ) -> View | None:
+        """Cancel each accepted leg of the failing strategy whose partner did not go.
+
+        Orders are sorted by strategy, so only the failing strategy can hold a
+        leg that went and one that did not. Nothing runs where it holds no leg
+        `Acknowledged` or `PartlyFilled`. A partner in doubt is settled once
+        first, and one that settles as accepted leaves the pair whole. A
+        partner still in doubt, rejected, lost, abandoned or unsent reads as not
+        accepted, and the in-doubt one is left to its own deadline. A leg that
+        filled has nothing to cancel. Each cancel is journaled first, its cause
+        the failing leg's newest entry, and no clock or cutoff reading stops it.
+        What each says joins `said`, and the view after them is returned.
+        """
+        strategy = orders[place].strategy
+        legs = [order.client_order_id for order in orders if order.strategy == strategy]
+
+        def state(name: str) -> OrderState | None:
+            found = view.orders.get(name)
+            return None if found is None else found.state
+
+        if not any(state(name) in _ACCEPTED for name in legs):
+            return view
+        for name in legs:
+            if state(name) is OrderState.IN_DOUBT:
+                try:
+                    path.settle(name, pair.keep, pair.stage, pair.at)
+                except Outage as outage:
+                    said.append(outage.reason)
+                    return None
+                except Halt as halt:
+                    said.append(halt.reason)
+            read = self._read(said, report)
+            if read is None:
+                return None
+            view = read
+        if all(state(name) in _WHOLE for name in legs):
+            return view
+        failing = view.orders.get(orders[place].client_order_id)
+        cause = failing.entries[-1].seq if failing is not None else view.through.seq
+        for name in legs:
+            if state(name) not in _ACCEPTED:
+                continue
+            try:
+                outcome = path.cancel(name, cause, pair.keep, pair.stage, pair.at)
+            except Outage as outage:
+                said.append(outage.reason)
+                return None
+            except Halt as halt:
+                said.append(halt.reason)
+                continue
+            said.append(outcome.said)
+        return self._read(said, report)
 
     def _read(self, said: list[str], report: Callable[[], None]) -> View | None:
         """A view of the journal, or `None` with the reason it could not be read added to `said`."""
@@ -720,6 +801,71 @@ def _planned(view: View, at: datetime, entry: DecisionEntry) -> DecisionEntry | 
     return None
 
 
+class _Pair(NamedTuple):
+    """What a pair-keeping cancel needs: where its lookups are stored, and the decision."""
+
+    keep: Keep
+    stage: str
+    at: datetime
+
+
+# A leg the broker took and has not finished, which a cancel can reach.
+_ACCEPTED = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
+# A leg that keeps the pair whole: taken, filled or with a cancel pending.
+_WHOLE = frozenset(
+    {OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED, OrderState.FILLED, OrderState.CANCEL_SENT}
+)
+
+
+def _no_cancel_pending(view: View) -> None:
+    """Halt before a plan where an order's cancel is not settled.
+
+    The book counts such an order at its remainder, as one that will fill, so a
+    plan made on it could leave the strategy flat or doubled once it settles.
+    """
+    pending = [o for o in view.live.values() if o.state is OrderState.CANCEL_SENT]
+    if pending:
+        named = "; ".join(
+            f"the cancel of {o.intent.client_order_id}, the broker's {o.broker_order_id}, is not "
+            "settled"
+            for o in pending
+        )
+        raise Halt(f"{named}, so no plan is made until a lookup or a person settles it")
+
+
+def _paged(order: OrderIntent, found: object) -> str:
+    """One leg as a page names it: what it is, where it stands, and the broker's id."""
+    name = order.client_order_id
+    side = "buy" if order.qty > 0 else "sell"
+    what = f"{name} to {side} {abs(order.qty)} {order.instrument}"
+    if found is None:
+        return f"{what} has no entry"
+    state = found.state  # type: ignore[attr-defined]
+    broker = found.broker_order_id  # type: ignore[attr-defined]
+    said = "in doubt" if state in DOUBTFUL else f"{state}"
+    return f"{what} is {said}" + ("" if broker is None else f", the broker's {broker}")
+
+
+def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime) -> str:
+    """The person's step for each leg the broker may still fill alone, with the cancel cutoff."""
+    working = [
+        found
+        for order in orders
+        if (found := view.orders.get(order.client_order_id)) is not None
+        and found.state in (*_ACCEPTED, OrderState.CANCEL_SENT)
+        and found.broker_order_id is not None
+    ]
+    if not working:
+        return ""
+    sessions = load_sessions()
+    cutoff = to_utc(sessions.opened_by(at).day, BeforeClose(CANCEL_CUTOFF), sessions)
+    ids = ", ".join(f"{found.broker_order_id}" for found in working)
+    return (
+        f". If the broker's site shows {ids} working, cancel it there before "
+        f"{cutoff:%H:%M} UTC; the platform does not resend"
+    )
+
+
 def _leg(name: str, order: object) -> str:
     if order is None:
         return f"{name} has no entry"
@@ -734,7 +880,9 @@ def _leg(name: str, order: object) -> str:
 def _standing(view: View, at: datetime) -> tuple[str, list[str]]:
     """Where each order of the decision's plan stands, in words, and each in doubt.
 
-    A leg whose partner did not go is named too, since #149 cancels it.
+    A leg whose partner did not go is named too. The stage that finds another
+    call's claim cancels nothing, since that call may still be sending, and
+    #211's takeover of a stage that ended cancels such a leg.
     """
     seq = view.decided.get(at)
     if seq is None:

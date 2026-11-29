@@ -54,6 +54,10 @@ __all__ = [
     "RAW_LIMIT",
     "AbandonedEntry",
     "AckEntry",
+    "CancelAnswerEntry",
+    "CancelEntry",
+    "CancelRefusedEntry",
+    "CancelledEntry",
     "DecisionEntry",
     "DisputedFillEntry",
     "ExpiredEntry",
@@ -274,6 +278,66 @@ class ExpiredEntry:
 
 
 @dataclass(frozen=True)
+class CancelEntry:
+    """A cancel of the order may leave now, journaled before the broker is asked.
+
+    - `broker_order_id` is the id the journal acknowledged the order under, since
+      the broker cancels by its own id alone.
+    - `attempt` counts the `cancel` entries on the order, this one with them.
+    - `cause` is the number of the entry that caused it, such as a pair's failing
+      leg's newest entry.
+    """
+
+    client_order_id: str
+    broker_order_id: str
+    attempt: int
+    cause: int
+
+
+@dataclass(frozen=True)
+class CancelledEntry:
+    """The broker says the order is cancelled. `filled` is signed as fills are.
+
+    `answers` is the number of the `cancel` entry it answers.
+    """
+
+    client_order_id: str
+    answers: int
+    filled: Quantity
+    raw: bytes
+    cut: bool
+    received_at: datetime
+
+
+@dataclass(frozen=True)
+class CancelRefusedEntry:
+    """The broker refused the cancel, and its copy shows the order still working."""
+
+    client_order_id: str
+    answers: int
+    reason: str
+    raw: bytes
+    cut: bool
+    received_at: datetime
+
+
+@dataclass(frozen=True)
+class CancelAnswerEntry:
+    """An answer to a cancel that settles nothing, or no answer, in the platform's own words.
+
+    It is lost, cut, pending, not sent, filled first, or one that contradicts the
+    record. `raw` is `None` where no plain bytes came.
+    """
+
+    client_order_id: str
+    answers: int
+    reason: str
+    raw: bytes | None
+    cut: bool
+    received_at: datetime
+
+
+@dataclass(frozen=True)
 class OutsideRecordEntry:
     """A record the broker booked on its own, of a kind the closed list holds, which moves the cash.
 
@@ -441,6 +505,10 @@ Record = (
     | StopClearedEntry
     | PauseEntry
     | TakeoverEntry
+    | CancelEntry
+    | CancelledEntry
+    | CancelRefusedEntry
+    | CancelAnswerEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -468,6 +536,10 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "stop_cleared": StopClearedEntry,
         "pause": PauseEntry,
         "takeover": TakeoverEntry,
+        "cancel": CancelEntry,
+        "cancelled": CancelledEntry,
+        "cancel_refused": CancelRefusedEntry,
+        "cancel_answer": CancelAnswerEntry,
     }
 )
 _NAMES: Mapping[type, str] = MappingProxyType({kind: name for name, kind in KINDS.items()})
@@ -527,6 +599,15 @@ def _past_bounds(record: Record) -> Iterator[str]:
     match record:
         case AckEntry():
             yield from _broker_ids(("the broker's order id", record.broker_order_id))
+        case CancelEntry():
+            yield from _broker_ids(("the broker's order id", record.broker_order_id))
+            if record.attempt < 1:
+                yield f"it names the attempt {record.attempt}, which no cancel is"
+            if record.cause < 1:
+                yield f"it names entry {record.cause} as its cause, which no journal holds"
+        case CancelledEntry() | CancelRefusedEntry() | CancelAnswerEntry():
+            if record.answers < 1:
+                yield f"it answers entry {record.answers}, which no journal holds"
         case FillEntry(fill):
             yield from _fill_ids(fill)
             if fill.price <= 0:

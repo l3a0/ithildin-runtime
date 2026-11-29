@@ -13,7 +13,7 @@ it as a target of zero (hard limit 3).
    remainder. It is rounded toward zero to the account's share step, and a
    quantity of zero plans no order. What the rounding leaves is a `Remainder`.
 3. An open order in an instrument whose planned quantity is not zero halts,
-   because cancelling and replacing an order is #149's. In slice 1 every order
+   because cancelling and replacing an order is #272's. In slice 1 every order
    ends at its session's close, so none rests across a decision.
 4. The orders are sorted by strategy and then instrument and numbered from 01.
    A plan of more than 99 orders halts, since an order id holds two digits.
@@ -127,7 +127,7 @@ def plan_orders(
             if instrument in opened:
                 raise Halt(
                     f"{strategy} has an open order in {instrument} and needs {qty} more, and "
-                    "cancelling and replacing an order is #149's"
+                    "cancelling and replacing an order is #272's"
                 )
             if strategy not in off:
                 planned.append((strategy, instrument, qty))

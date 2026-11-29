@@ -14,8 +14,9 @@ What it compares, exactly and with no tolerance:
    shares, filled total and client order id. One on either side alone is a
    difference, and so is one the broker lists twice, two records the caller hands
    that hold one broker's id, and one the broker lists in any state
-   but working or of another type or time in force. A cancel pending is such a state,
-   and #149 decides what one reads as. A book's open orders carry no
+   but working or of another type or time in force. An order the journal holds
+   `CancelSent` may be listed working or pending a cancel, since the broker may
+   not yet have taken the cancel, and any other state is a difference. A book's open orders carry no
    broker's id, so the caller hands the journal's records of them beside it, such
    as every order that has not ended, and a record of no order the book holds
    open is left out. An open order with no record, or whose record holds no
@@ -37,7 +38,7 @@ from enum import StrEnum
 from .halt import Halt
 from .keys import read_order_id
 from .names import is_broker_id, shows_instrument
-from .records import AccountRead, Book, BrokerOrder, BrokerState, OrderRecord
+from .records import AccountRead, Book, BrokerOrder, BrokerState, OrderRecord, OrderState
 from .valuing import position
 
 __all__ = ["Compared", "Difference", "broker_id_shown", "reconcile"]
@@ -183,6 +184,10 @@ def _cash(book: Book, account: AccountRead) -> list[Difference]:
 
 
 _TWICE = "listed twice"
+_WORKING = frozenset({BrokerState.WORKING})
+# The states the broker may list an order in, by the journal's state of it, where it is not
+# working alone. A cancel the broker has not yet taken leaves the order listed working.
+_LISTED = {OrderState.CANCEL_SENT: frozenset({BrokerState.WORKING, BrokerState.PENDING_CANCEL})}
 _LATE = "late"
 
 
@@ -195,9 +200,11 @@ def _differing(order: OrderRecord, copy: BrokerOrder) -> tuple[str, ...]:
         ("client order id", intent.client_order_id, copy.client_order_id),
         ("type", intent.type, copy.type),
         ("time in force", intent.time_in_force, copy.time_in_force),
-        ("state", BrokerState.WORKING, copy.state),
     )
-    return tuple(name for name, one, other in pairs if one != other)
+    found = [name for name, one, other in pairs if one != other]
+    if copy.state not in _LISTED.get(order.state, _WORKING):
+        found.append("state")
+    return tuple(found)
 
 
 def _field(name: str, order: OrderRecord, copy: BrokerOrder) -> str:

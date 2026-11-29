@@ -67,6 +67,7 @@ from ithildinruntime.runtime.supervisor import (
     Supervisor,
 )
 from ithildinruntime.runtime.supervisor.deadline import (
+    CANCEL_LIMIT,
     HEARTBEAT_GRACE,
     IN_DOUBT_LIMIT,
     STALL_AFTER_CLOSE,
@@ -81,6 +82,7 @@ from tests.support.journals import (
     OTHER,
     WRITER,
     add,
+    cancel,
     decision,
     opening,
     placed,
@@ -424,7 +426,61 @@ def test_an_order_in_doubt_halts_the_run_only_past_its_deadline(
 
 
 def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
-    assert IN_DOUBT_LIMIT < HEARTBEAT_GRACE
+    # #200's comment on #149, item 2: the unsettled cancel's deadline joins the order in doubt's.
+    assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
+
+
+def _cancel_pending(world: World, sent_at: datetime, cancel_at: datetime) -> str:
+    """An order of today's decision sent at `sent_at`, whose cancel at `cancel_at` is unsettled."""
+    order = planned(1, 5, at=DECIDED[TODAY])
+    add(world.journal, decision(order, at=DECIDED[TODAY], read=2))
+    decided = world.journal.head().seq
+    for record in route("Acknowledged", order, decided=decided):
+        world.journal.record(world.journal.view(), placed(world.journal, record), sent_at)
+    asked = cancel(order.client_order_id, "b1", 1, decided)
+    world.journal.record(world.journal.view(), asked, cancel_at)
+    return order.client_order_id
+
+
+@pytest.mark.parametrize(
+    ("sent_at", "cancel_at", "deadline"),
+    [
+        # Counted from the cancel, never from the sending 20 minutes before it.
+        (
+            CLOSE - timedelta(minutes=40),
+            CLOSE - timedelta(minutes=20),
+            CLOSE - timedelta(minutes=18),
+        ),
+        # The cancel cutoff, close−10, comes first.
+        (
+            CLOSE - timedelta(minutes=40),
+            CLOSE - timedelta(minutes=11),
+            CLOSE - timedelta(minutes=10),
+        ),
+    ],
+    ids=["two minutes come first", "the cancel cutoff comes first"],
+)
+@pytest.mark.parametrize("step", [-1, 0, 1])
+def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
+    world: World, sent_at: datetime, cancel_at: datetime, deadline: datetime, step: int
+) -> None:
+    world.opened()
+    world.ran()
+    held = _cancel_pending(world, sent_at, cancel_at)
+    world.timer.at = deadline + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    halt = world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat()))
+    if step <= 0:
+        assert halt is None and outcome.code == EXIT_ASKED, outcome.line
+        return
+    assert outcome.code == EXIT_HALTED, outcome.line
+    record = decode(halt, RunHalt)
+    assert f"the cancel of {held}, the broker's b1" in record.reason
+    assert f"{deadline:%H:%M:%S}" in record.reason
+    # Its own alarm, whose page leads with the person's step at the broker.
+    (alarm,) = world.alarms()
+    assert alarm.index("If the broker's site shows b1 working") < alarm.index("the supervisor")
 
 
 def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:
@@ -970,6 +1026,8 @@ def test_the_release_file_is_never_written_through_a_planted_link(world: World) 
 def test_the_deadlines_are_the_values_the_issues_wrote() -> None:
     # #147 item 6, and the two margins past the close #200's plan wrote.
     assert IN_DOUBT_LIMIT == timedelta(minutes=30)
+    # #149's proposal for the owner, which #153 measures against Alpaca.
+    assert CANCEL_LIMIT == timedelta(minutes=2)
     assert STOP_AFTER_CLOSE == timedelta(minutes=5)
     assert STALL_AFTER_CLOSE == timedelta(minutes=60)
 

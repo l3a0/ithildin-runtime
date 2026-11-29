@@ -272,6 +272,7 @@ HALTS = [
     "supervisor.stall",
     "supervisor.stop-asked",
     "supervisor.run-halted",
+    "supervisor.cancel-unsettled",
     "supervisor.run-halt-unstored",
     "supervisor.run-halt-in-place",
     "supervisor.stop-asked-before-halt",
