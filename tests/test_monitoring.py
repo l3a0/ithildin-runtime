@@ -378,6 +378,44 @@ def test_a_refused_push_is_owed_withholds_the_ping_and_is_pushed_again(world: Wo
     assert world.channel.pings == 1
 
 
+def test_a_restart_holds_a_refused_page_owed_before_the_first_decision(world: World) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert len(world.pages.owed) == 1 and world.channel.pings == 0
+    # A restart builds its pages afresh, and the channel still refuses.
+    world.pages = world.pages_of("monitoring@b")
+    watch(world)[0].hold_unsent()
+    world.timer.move(60)
+    world.decide(SECOND, data_halt(world, SECOND))
+    assert len(world.pages.owed) == 1 and world.channel.pings == 0
+    # Once the sweep sends it, the next decision pings.
+    world.channel.refuse = False
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/")
+    world.decide(THIRD)
+    assert world.pages.owed == () and world.channel.pings == 1
+
+
+def test_a_listing_the_store_will_not_give_at_start_holds_the_ping_until_a_sweep(
+    world: World,
+) -> None:
+    prefix = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+
+    def refused(*args: object) -> list[str]:
+        raise StoreUnavailable(prefix, "no answer")
+
+    listing = world.store.list
+    world.store.list = refused  # type: ignore[method-assign]
+    world.pages.hold_unsent(prefix)
+    assert world.pages.owed == (prefix,)
+    world.decide(FIRST)
+    assert world.channel.pings == 0
+    world.store.list = listing  # type: ignore[method-assign]
+    world.pages.resend(prefix)
+    world.decide(SECOND)
+    assert world.pages.owed == () and world.channel.pings == 1
+
+
 def test_a_claim_left_unsent_by_a_dead_instance_is_pushed_again(world: World) -> None:
     claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
     world.channel.refuse = True
@@ -1192,6 +1230,9 @@ def test_a_kept_time_that_cannot_be_written_says_a_restart_would_drop_it(world: 
     world.decide(FIRST, data_halt(world, FIRST))
     assert world.channel.pings == 0
     assert f"{NOT_KEPT}: OSError" in world.lines[-1]
+    # The runbook's table finds the line by these words.
+    runbook = (Path(__file__).parents[1] / "docs" / "halts-and-drills.md").read_text()
+    assert f"\n| {NOT_KEPT} |" in runbook
 
 
 def test_an_owed_page_and_an_unreadable_marker_are_both_named(world: World) -> None:
@@ -1233,6 +1274,33 @@ def test_monitorings_worker_hands_its_pages_the_kept_time(world: World) -> None:
         recall=lambda: kept,
     )
     assert made.pages.refused_unclaimed == kept
+
+
+def test_monitorings_worker_holds_an_unsent_claim_owed_as_it_starts(world: World) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.core import Mode
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    claim = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.channel.refuse = True
+    world.pages_of("monitoring@before").page(HALT_STORED("a halt"), claim)
+    plan = SimpleNamespace(
+        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+    )
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,  # type: ignore[arg-type]
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+    )
+    assert made.pages.owed == (claim,)
 
 
 def test_a_new_refusal_clears_an_earlier_faults_reason(world: World) -> None:

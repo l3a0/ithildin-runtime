@@ -314,12 +314,20 @@ class Watch:
         claim = page_claim_key(self._deployment, self._run, f"supervisor-stale-{part}")
         return [self._pages.page(alarm, claim)]
 
+    def hold_unsent(self) -> None:
+        """Hold owed each page the sweep covers with no sent record, before the first decision."""
+        for prefix in self._prefixes():
+            self._pages.hold_unsent(prefix)
+
+    def _prefixes(self) -> tuple[str, str]:
+        return pages_prefix(self._deployment, self._run), flags_prefix(self._deployment)
+
     def _sweep(self, now: datetime) -> list[Paged]:
         moment = self._timer.monotonic()
         if moment - self._last_sweep < self._sweep_every:
             return []
         self._last_sweep = moment
         outcomes = []
-        for prefix in (pages_prefix(self._deployment, self._run), flags_prefix(self._deployment)):
+        for prefix in self._prefixes():
             outcomes += [paged for _, paged in self._pages.resend(prefix)]
         return outcomes

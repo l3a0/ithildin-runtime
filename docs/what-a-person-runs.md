@@ -378,7 +378,7 @@ A halt on the machine's clock is one decision's on shadow and paper, and the nex
 | The clock is past its bound against a server | Replace the VM, because chrony is not holding the clock. Where a newer answer of the other server puts the clock well within its bound, wait instead, because the first server or the path to it is wrong |
 | No time server was asked | Roll the release back with `ithildin pin set`, because it gave a trading run a clock that measures nothing |
 
-Each step but waiting is taken between sessions, because nothing on slice 1's one VM serves a cancel or the kill switch while it is replaced. [Roll a release back during a session](#roll-a-release-back-during-a-session) says how that one is taken inside a session, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) has still to say how the other two are and who ends a VM.
+Replacing the VM drops the dead-man check's withhold after a refused push, so the reads [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) lists come first. Each step but waiting is taken between sessions, because nothing on slice 1's one VM serves a cancel or the kill switch while it is replaced. [Roll a release back during a session](#roll-a-release-back-during-a-session) says how that one is taken inside a session, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) has still to say how the other two are and who ends a VM.
 
 [The time servers](architecture/03-context-and-scope.md#the-time-servers) says how each reason comes about.
 

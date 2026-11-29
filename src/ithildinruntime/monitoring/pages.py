@@ -235,6 +235,25 @@ class Pages:
             return Paged.QUIET
         return self._push(alarm, claim)
 
+    def hold_unsent(self, prefix: str) -> None:
+        """Hold owed each claim under `prefix` with no sent record, as monitoring starts.
+
+        Which pages are owed lives in memory, so a restart would forget a refused page
+        until the watch's sweep pushes it again, which waits for its claim's age. Each
+        one held here withholds the ping until a sweep finds it sent or sends it. A
+        listing the store will not give holds `prefix` itself owed, which the next
+        sweep that lists it drops.
+        """
+        try:
+            keys = set(self._store.list(prefix, None))
+        except StoreError:
+            with self._lock:
+                self._owed.add(prefix)
+            return
+        unsent = {k for k in keys if k.endswith(f"/{_CLAIM}") and _sent_of(k) not in keys}
+        with self._lock:
+            self._owed |= unsent
+
     def resend(self, prefix: str) -> list[tuple[str, Paged]]:
         """Push again each claim under `prefix` older than the limit with no sent record."""
         with self._lock:

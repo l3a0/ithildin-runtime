@@ -98,6 +98,9 @@ class MonitoringWorker:
             if trading
             else None
         )
+        if self.watch is not None:
+            # A page refused before a restart is owed again before the first decision pings.
+            self.watch.hold_unsent()
         row = table.stage(MONITORING_STAGE)
         watch = self.watch
         self.handlers = {
