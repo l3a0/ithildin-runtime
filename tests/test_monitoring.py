@@ -1173,3 +1173,43 @@ def test_monitorings_worker_hands_its_pages_the_kept_time(world: World) -> None:
         recall=lambda: kept,
     )
     assert made.pages.refused_unclaimed == kept
+
+
+def test_a_new_refusal_clears_an_earlier_faults_reason(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        recall=unreadable,
+        remember=lambda at: None,
+    )
+    assert world.pages.refused_unclaimed_why is not None
+    world.timer.move(60)
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert world.pages.refused_unclaimed_why is None
+    assert "a push of monitoring's own was refused at" in world.lines[-1]
+    assert "could not be read" not in world.lines[-1]
+
+
+def test_an_older_refusal_that_lands_last_keeps_the_later_time(world: World) -> None:
+    kept: list[datetime] = []
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        remember=kept.append,
+    )
+    later = world.timer.now()
+    with world.pages._lock:
+        world.pages._keep_refused(later)
+        world.pages._keep_refused(later - timedelta(seconds=5))
+    assert world.pages.refused_unclaimed == later and kept == [later]

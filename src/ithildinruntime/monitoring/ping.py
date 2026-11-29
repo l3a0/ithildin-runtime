@@ -29,9 +29,11 @@ channel refused. The answer is this withhold, in three cases.
    store would not take the claim either, counts as a refusal the forwarder
    marked, timed when it was refused, since nothing can push it again. Its time
    is kept in a file in monitoring's own memory-backed state directory, so a
-   restart of monitoring's unit keeps it. A reboot empties that directory, and
-   a second instance does not read the first one's file, so either within the
-   hour drops this case's withhold. Three faults in a row reach that.
+   restart of monitoring's unit keeps it. A reboot empties that directory, a
+   second instance does not read the first one's file, and a time that cannot
+   be written is not kept, so any of these within the hour drops this case's
+   withhold, and the last says so in the reason. Three faults in a row reach
+   that. A kept time that cannot be read back reads as now and says so.
 
 The hour is measured on each instance's own clock against records any instance
 wrote, so it assumes their clocks agree within the clock watch's bound, which
@@ -160,7 +162,8 @@ class DeadMan:
         `WITHHOLD_FOR` from that first withhold. `refused_here` is when a push of
         monitoring's own with no claim behind it was refused, and `refused_here_why`
         is what to say of it where its time is not that refusal's own. Every check
-        runs, and every cause that holds the ping back is named.
+        runs, and every cause that holds the ping back is named, a refused push by
+        the later of the forwarder's and monitoring's own, which sets the hour.
         """
         now = self._now()
         causes: list[str] = []

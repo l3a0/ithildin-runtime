@@ -102,8 +102,10 @@ The figure draws slice 1, where the environment has one VM, separate from market
 
 1. Each runtime unit is named `ithildin-<component>[@<instance>].service`. A line from a unit named otherwise pages nothing.
 2. Each container's standard error reaches the journal under its own unit, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202) arranges.
-3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is written by its own user alone. Monitoring's user reads the forwarder's marker of a refused push and its count of pages a day there, through the forwarder's group, which holds monitoring's user and no other, and a read-only mount into monitoring's container. The directory is the forwarder's to write and its group's to enter, and the cursor stays the forwarder's alone. Monitoring's own state directory is a memory-backed host directory that only monitoring's user writes, mounted read-write into its container, so what it keeps outlives a restart of the container and not a reboot.
+3. A journal directory the forwarder reads from a mount is mounted read-only, and its state directory is written by its own user alone. Monitoring's user reads the forwarder's marker of a refused push and its count of pages a day there, through the forwarder's group, which holds monitoring's user and no other, and a read-only mount into monitoring's container. The directory is the forwarder's to write and its group's to enter, and the cursor stays the forwarder's alone.
 4. The host's watchdog reads the forwarder's heartbeat file as it reads each worker's.
+
+Monitoring needs one more thing of those units: only monitoring's user writes its own state directory, and what that directory keeps outlives a restart of monitoring's container and not a reboot, which a memory-backed host directory mounted into the container gives.
 
 Once the environment scales out, each of three VMs across availability zones runs these pieces, and three of each container and supervisor are spread across the three VMs, as [An environment scales out to a cluster of three VMs](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says.
 

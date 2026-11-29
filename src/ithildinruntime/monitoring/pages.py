@@ -143,7 +143,8 @@ class Pages:
         self._unreadable: set[str] = set()
         # When a push was last refused with no claim behind it to push again, which the
         # dead-man ping treats as a refusal the forwarder marked. `remember` keeps it where a
-        # restart's `recall` reads it back, and one that cannot be read back reads as now.
+        # restart's `recall` reads it back. One that cannot be read back reads as now, and one
+        # that cannot be written is lost by a restart within the hour, each named in the reason.
         self._remember = remember
         # What the kept time's reader or writer met, which the ping's reason names.
         self._kept_fault: str | None = None
@@ -162,6 +163,12 @@ class Pages:
         """When a push with no claim behind it was last refused, which nothing can push again."""
         with self._lock:
             return self._refused_unclaimed
+
+    @property
+    def refused_unclaimed_with_why(self) -> tuple[datetime | None, str | None]:
+        """`refused_unclaimed` and `refused_unclaimed_why` read together, under one lock."""
+        with self._lock:
+            return self._refused_unclaimed, self._kept_fault
 
     @property
     def refused_unclaimed_why(self) -> str | None:
@@ -277,6 +284,27 @@ class Pages:
                 self._unreadable.add(key)
         return paged
 
+    def _keep_refused(self, at: datetime) -> None:
+        """Keep `at` as the latest refused push with no claim, under the caller's lock.
+
+        Two threads that both meet a refusal keep only the later time, and the time
+        and what to say of it change together, so a reader never pairs one refusal
+        with another's.
+        """
+        if not _later(self._refused_unclaimed, at):
+            return
+        fault = None
+        try:
+            self._remember(at)
+        except Exception as error:
+            # Kept in memory still, so this instance withholds, and its reason says a
+            # restart before the hour ends would not.
+            fault = (
+                f"a push of monitoring's own was refused at {at:%Y-%m-%dT%H:%M:%S}Z, "
+                f"and its time could not be kept across a restart: {type(error).__name__}"
+            )
+        self._refused_unclaimed, self._kept_fault = at, fault
+
     def _push(self, alarm: Alarm, claim: str | None, unclaimed: bool = False) -> Paged:
         # A channel that collapses repeats, as `adapters.ntfy.NtfyAlerts` does, would hold a page
         # the claim has let through, and the sent record would name a post that never happened.
@@ -291,20 +319,7 @@ class Pages:
                 elif unclaimed:
                     # Only a page no claim can push again. An unreadable claim's page goes at
                     # the next sweep, and its claim is owed meanwhile.
-                    self._refused_unclaimed = at
-                    self._kept_fault = None
-            if unclaimed:
-                try:
-                    self._remember(at)
-                except Exception as error:
-                    # Kept in memory still, so this instance withholds, and its reason says a
-                    # restart before the hour ends would not.
-                    with self._lock:
-                        self._kept_fault = (
-                            f"a push of monitoring's own was refused at {at:%Y-%m-%dT%H:%M:%S}Z, "
-                            "and its time could not be kept across a restart: "
-                            f"{type(error).__name__}"
-                        )
+                    self._keep_refused(at)
             return Paged.REFUSED
         if claim is None:
             return Paged.SENT
@@ -317,6 +332,10 @@ class Pages:
             # The page went. With no sent record a later sweep pushes it again, a repeat.
             pass
         return Paged.SENT
+
+
+def _later(held: datetime | None, at: datetime) -> bool:
+    return held is None or at >= held
 
 
 def _sent_of(claim: str) -> str:
