@@ -5,7 +5,7 @@ through its own route, outside AWS. healthchecks.io notifies only when a check
 changes state, so monitoring sends success pings alone, and a decision that dies
 or hangs before this step sends none. 07-deployment.md's `#### Environment rule
 9: what each CloudWatch check guarantees` asks how the owner learns of a push the
-channel refused. The answer is this withhold, in two cases.
+channel refused. The answer is this withhold, in three cases.
 
 1. **A page monitoring owes.** While a page it claimed has no sent record
    because the channel refused it, monitoring sends no ping, so the dead-man
@@ -27,14 +27,19 @@ channel refused. The answer is this withhold, in two cases.
 
 3. **A push of monitoring's own refused with no claim behind it**, because the
    store would not take the claim either, counts as a refusal the forwarder
-   marked, timed when it was refused, since nothing can push it again.
+   marked, timed when it was refused, since nothing can push it again. Its time
+   is kept in a file in monitoring's own memory-backed state directory, so a
+   restart of monitoring's unit keeps it. A reboot empties that directory, and
+   a second instance does not read the first one's file, so either within the
+   hour drops this case's withhold. Three faults in a row reach that.
 
 The hour is measured on each instance's own clock against records any instance
 wrote, so it assumes their clocks agree within the clock watch's bound, which
 pages long before a skew that matters. It also assumes every instance reads one
-forwarder's marker, as on slice 1's one VM. On the cluster of three, an instance
-whose host's forwarder refused nothing reads no refusal, so the scale-out has
-each instance withhold while any recorded withhold is younger than the hour.
+forwarder's marker, as on slice 1's one VM. On the cluster of three, a refusal
+on any host must withhold every instance's ping, which the scale-out of
+07-deployment.md's `### Rule 11: an environment scales out to a cluster of three
+VMs` has to build.
 
 The price is a dead-man page that means a dead run or a channel that refuses.
 The check's description says to read the host's journal for a refused push,
@@ -150,9 +155,10 @@ class DeadMan:
         `WITHHOLD_FOR` from that first withhold.
         """
         now = self._now()
-        why = ""
+        # Every cause that holds the ping back, joined, so the journal names each.
+        causes: list[str] = []
         if owed:
-            why = (
+            causes.append(
                 f"{len(owed)} page(s) are still owed, refused by the channel or held by a claim "
                 "monitoring cannot read"
             )
@@ -161,7 +167,7 @@ class DeadMan:
                 refused = self._refused_at()
             except Exception as error:
                 # A marker that cannot be read could hide a refusal, so it withholds the ping.
-                why = (
+                causes.append(
                     "the forwarder's marker of a refused push cannot be read: "
                     f"{type(error).__name__}"
                 )
@@ -173,16 +179,17 @@ class DeadMan:
                 try:
                     first = self.first_withheld(refused)
                 except StoreError as error:
-                    why = (
+                    causes.append(
                         "monitoring's records of its pings could not be listed, so a refused "
                         f"push cannot be ruled out: {type(error).__name__}"
                     )
                 else:
                     if first is None or now - first < WITHHOLD_FOR:
-                        why = (
+                        causes.append(
                             "a push to the alert channel was refused at "
                             f"{refused:%Y-%m-%dT%H:%M:%S}Z"
                         )
+        why = ", and ".join(causes)
         record = encode(
             PingRecord(format=_FORMAT, writer=self._instance, at=now, withheld=bool(why))
         )

@@ -24,8 +24,10 @@ process. So each page here goes through three steps.
 `resend` finds each claim with no sent record older than `CLAIM_LIMIT` and
 pushes it again, which is how a monitoring killed between its claim and its
 push still pages. It can repeat a page, rarely, and never drops one, a repeat
-being the cheaper failure. While a page is owed, `owed` says so, and monitoring
-withholds its dead-man ping, as `monitoring/ping.py` says.
+being the cheaper failure. While a page is owed, `owed` says so, and
+`refused_unclaimed` says when a push with no claim behind it was last refused,
+which a file in monitoring's own state directory keeps across a restart. Either
+holds the dead-man ping back, as `monitoring/ping.py` says.
 """
 
 from __future__ import annotations
@@ -120,6 +122,8 @@ class Pages:
         instance: str,
         now: Callable[[], datetime],
         limit: timedelta = CLAIM_LIMIT,
+        recall: Callable[[], datetime | None] = lambda: None,
+        remember: Callable[[datetime], None] = lambda at: None,
     ) -> None:
         if not isinstance(alerts, Pushes):
             # One with no push would refuse every page and hold every one owed.
@@ -137,9 +141,14 @@ class Pages:
         self._settled: set[str] = set()
         # Each claim this instance cannot read, which it has paged once.
         self._unreadable: set[str] = set()
-        # When this instance last had a push refused with no claim behind it to push again,
-        # which the dead-man ping treats as a refusal the forwarder marked.
-        self._refused_unclaimed: datetime | None = None
+        # When a push was last refused with no claim behind it to push again, which the
+        # dead-man ping treats as a refusal the forwarder marked. `remember` keeps it where a
+        # restart's `recall` reads it back, and one that cannot be read back reads as now.
+        self._remember = remember
+        try:
+            self._refused_unclaimed: datetime | None = recall()
+        except Exception:
+            self._refused_unclaimed = now()
         self._lock = threading.Lock()
 
     @property
@@ -185,7 +194,7 @@ class Pages:
                     f"{self._storage.owner_step}"
                 ),
             )
-            return self._push(unclaimed, None)
+            return self._push(unclaimed, None, unclaimed=True)
         with self._lock:
             self._settled.add(claim)
         if not mine:
@@ -256,18 +265,27 @@ class Pages:
                 self._unreadable.add(key)
         return paged
 
-    def _push(self, alarm: Alarm, claim: str | None) -> Paged:
+    def _push(self, alarm: Alarm, claim: str | None, unclaimed: bool = False) -> Paged:
         # A channel that collapses repeats, as `adapters.ntfy.NtfyAlerts` does, would hold a page
         # the claim has let through, and the sent record would name a post that never happened.
         # So every channel `Pages` takes has `push`, which posts whatever its interval.
         try:
             self._alerts.push(alarm)
         except Exception:
+            at = self._now()
             with self._lock:
                 if claim is not None:
                     self._owed.add(claim)
-                else:
-                    self._refused_unclaimed = self._now()
+                elif unclaimed:
+                    # Only a page no claim can push again. An unreadable claim's page goes at
+                    # the next sweep, and its claim is owed meanwhile.
+                    self._refused_unclaimed = at
+            if unclaimed:
+                try:
+                    self._remember(at)
+                except Exception:
+                    # Kept in memory still. A restart before the hour ends reads none.
+                    pass
             return Paged.REFUSED
         if claim is None:
             return Paged.SENT

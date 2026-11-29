@@ -1214,7 +1214,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
    On the promotion check and the live drill check the email still reaches the owner, while the subscription lives.
 
-   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and from each refusal the forwarder marks until it has recorded a withhold after it, then for an hour from that withhold, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A monitoring that is down sends no ping, which pages the same way.
+   For every other page on the push route, [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how the owner learns of it. Monitoring's own pushes and the forwarder's reach the owner another way when the topic refuses them: monitoring withholds its dead-man ping while a page it claimed is owed, and from each refusal the forwarder marks, or each push of its own refused with no claim behind it, until it has recorded a withhold after it, then for an hour from that withhold, so healthchecks.io's check pages through its own route, as [Alarms on operations](../halts-and-drills.md#alarms-on-operations) says. A monitoring that is down sends no ping, which pages the same way.
 5. Each SNS topic's policy admits only its own account's alarm of the two.
 
 #### Environment rule 10: what the drills check

@@ -58,10 +58,18 @@ class MonitoringWorker:
         record: Callable[[str], None],
         counts: Callable[[], Mapping[str, tuple[int, int]]] = dict,
         refused_at: Callable[[], datetime | None] = lambda: None,
+        recall: Callable[[], datetime | None] = lambda: None,
+        remember: Callable[[datetime], None] = lambda at: None,
     ) -> None:
         instance = f"monitoring@{deployment}-{secrets.token_hex(4)}"
         self.pages = Pages(
-            storage=storage, store=store, alerts=alerts, instance=instance, now=timer.now
+            storage=storage,
+            store=store,
+            alerts=alerts,
+            instance=instance,
+            now=timer.now,
+            recall=recall,
+            remember=remember,
         )
         trading = Mode(mode) is not Mode.BACKTEST
         self.watch = (

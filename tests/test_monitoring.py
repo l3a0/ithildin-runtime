@@ -1014,3 +1014,91 @@ def test_a_withhold_whose_record_the_store_refuses_says_so(world: World) -> None
     pinged = world.dead_man.finish([])
     assert pinged.sent is False
     assert pinged.why.endswith("and its record could not be written: StoreUnavailable")
+
+
+def test_a_restart_within_the_hour_still_withholds_for_a_refused_unclaimed_push(
+    world: World, tmp_path: Path
+) -> None:
+    from ithildinruntime.runtime.entry import _own_refusals
+
+    own = tmp_path / "own"
+    own.mkdir()
+    kept = _own_refusals(own)
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        **kept,
+    )
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/"
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    world.store.refused, world.channel.refuse = None, False
+    # A restart of monitoring's unit builds its pages afresh from the same state directory.
+    world.pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@b",
+        now=world.timer.now,
+        **_own_refusals(own),
+    )
+    assert world.pages.refused_unclaimed is not None
+    world.timer.move(5 * 60)
+    world.decide(SECOND)
+    assert world.channel.pings == 0
+
+
+def test_a_kept_refusal_that_cannot_be_read_back_reads_as_now(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        recall=unreadable,
+    )
+    assert pages.refused_unclaimed == world.timer.now()
+
+
+def test_an_unreadable_claims_refused_page_starts_no_hour(world: World) -> None:
+    key = page_claim_key(DEPLOYMENT, RUN, "halt-abc-none")
+    world.store.create(key, b"not a claim", sha256_of(b"not a claim"))
+    world.channel.refuse = True
+    world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/")
+    # Its claim is owed, and the next sweep pushes the page again, so no hour is started.
+    assert world.pages.refused_unclaimed is None and world.pages.owed == (key,)
+
+
+def test_two_causes_that_hold_the_ping_back_are_both_named(world: World) -> None:
+    def unreadable() -> datetime:
+        raise ValueError("not JSON")
+
+    world.dead_man._refused_at = unreadable
+    pinged = world.dead_man.finish([], world.timer.now() - timedelta(seconds=5))
+    assert "cannot be read: ValueError, and a push to the alert channel was refused" in pinged.why
+
+
+def test_the_later_of_the_markers_refusal_and_monitorings_own_holds_the_ping(
+    world: World,
+) -> None:
+    # An old refusal of the forwarder's, whose hour has passed, hides no newer one of
+    # monitoring's own.
+    world.refused_at = world.timer.now() - timedelta(days=1)
+    world.dead_man.finish([])
+    world.timer.move(WITHHOLD_FOR.total_seconds() + 1)
+    assert world.dead_man.finish([]).sent is True
+    own = world.timer.now() - timedelta(minutes=1)
+    pinged = world.dead_man.finish([], own)
+    assert pinged.sent is False and f"{own:%Y-%m-%dT%H:%M:%S}Z" in pinged.why
+
+
+def test_a_ping_whose_record_the_store_refuses_still_goes(world: World) -> None:
+    world.store.refused = f"heartbeats/{DEPLOYMENT}/monitoring/"
+    assert world.dead_man.finish([]).sent is True
+    assert world.channel.pings == 1

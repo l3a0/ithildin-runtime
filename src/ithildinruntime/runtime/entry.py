@@ -475,6 +475,7 @@ def run_monitoring(
     servers: TimeServers | None,
     refused_at: Callable[[], datetime | None] = lambda: None,
     record: Callable[[str], None] | None = None,
+    own: Path | None = None,
 ) -> int:
     """Monitoring's worker, whose watch runs beside its loop from its start to its end."""
     made: list[MonitoringWorker] = []
@@ -495,6 +496,7 @@ def run_monitoring(
                 record=said,
                 counts=servers.counts if servers is not None else dict,
                 refused_at=refused_at,
+                **_own_refusals(own),
             )
         )
         return made[0].handlers
@@ -510,6 +512,22 @@ def run_monitoring(
                 watch.stop()
 
     return _with_servers(servers, lambda: _serve(worker, "monitoring", handlers, run))
+
+
+def _own_refusals(own: Path | None) -> dict[str, Callable]:
+    """Where monitoring keeps the time a push with no claim behind it was refused, if anywhere.
+
+    It is its own state directory, through the forwarder's reader and writer of a
+    marker, so a restart of monitoring's unit still withholds for that refusal.
+    """
+    if own is None:
+        return {}
+    state = ForwarderState(own)
+
+    def remember(at: datetime) -> None:
+        state.mark_refused(Refusal("monitoring.unclaimed", at, "refused with no claim"))
+
+    return {"recall": state.refused_at, "remember": remember}
 
 
 def _record(line: str) -> None:
@@ -708,13 +726,14 @@ def serve(
     timer: Timer | None = None,
     alerts: Alerts | None = None,
     refused_at: Callable[[], datetime | None] = lambda: None,
+    own: Path | None = None,
 ) -> int:
     """Run `component`'s worker in the environment `settings` names, and return its exit code."""
     parts = parts_for(settings, component, stop, clients, timer, alerts)
     worker = parts.worker
     if component == "monitoring":
         return run_monitoring(
-            worker, clock=parts.clock, servers=parts.servers, refused_at=refused_at
+            worker, clock=parts.clock, servers=parts.servers, refused_at=refused_at, own=own
         )
     if component == "data":
         if parts.lake is None or parts.clock is None:
@@ -839,6 +858,7 @@ def monitoring_main() -> None:
             timer=timer,
             alerts=monitoring_alerts(settings, timer),
             refused_at=refused_since(settings.forwarder_state),
+            own=settings.state,
         )
     )
 

@@ -23,7 +23,8 @@ forwarder that reads it ship together. #202 builds its unit.
    `FORWARDER_UNREAD`, naming the unit and none of the line, since the line
    is not of this release's form and could hold anything.
 5. **A push the server refuses** writes `refused.json` beside the cursor,
-   naming the cause, the time and the answer, which monitoring reads before
+   naming the cause, when the forwarder learned of the refusal by its own
+   clock, the refused line's time and the answer, which monitoring reads before
    each dead-man ping, as `monitoring/ping.py` says. The line counts as
    handled, and the cause's next alarm tries again at its interval.
 6. **Its count of pages a day** is kept beside the cursor too, so a restart of

@@ -46,7 +46,8 @@ limit, is followed by one more that says the next cause may go unheard by name.
 not answer, is refused. The pager hands a `Refusal` to whoever built it, which
 names the cause, the time and the answer, never the address, and counts the
 cause as paged, so the next try waits for the cause's interval. The forwarder
-writes it as a marker that monitoring reads before each dead-man ping.
+writes it as a marker, timed by the forwarder's own clock as it learns of the
+refusal, that monitoring reads before each dead-man ping.
 
 **Monitoring's own channel.** `NtfyAlerts` is monitoring's `Alerts`, and its
 `heartbeat` sends the dead-man ping `dead_man_ping` makes, which raises

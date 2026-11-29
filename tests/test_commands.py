@@ -740,7 +740,9 @@ def test_each_command_ends_with_the_code_its_core_returns(command: str, monkeypa
     monkeypatch.setattr(
         entry,
         "read_monitoring_settings",
-        lambda: types.SimpleNamespace(worker="settings", forwarder_state=Path("forwarder")),
+        lambda: types.SimpleNamespace(
+            worker="settings", forwarder_state=Path("forwarder"), state=Path("own")
+        ),
     )
     monkeypatch.setattr(entry, "monitoring_alerts", lambda settings, timer: "alerts")
     monkeypatch.setattr(entry, "supervise", lambda settings, stop: Outcome(4, "stalled"))
