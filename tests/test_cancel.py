@@ -68,6 +68,18 @@ CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: {day: 20 for d
 PAIR = {CHAN: {GLD: 3, USO: -5}}
 TWO = "two"
 FIRST, SECOND = order_id(CHAN, close_of(FULL), 1), order_id(CHAN, close_of(FULL), 2)
+CUTOFF = "The platform's cancel cutoff is 2026-11-03 20:50 UTC"
+CANCEL = "cancel each one still working at once"
+
+
+def step_of(*names: str) -> str:
+    """The step at the broker a leg page gives for the legs `names`, with the cutoff."""
+    return (
+        f"On the broker's site, where some of {' and '.join(names)} are working or filled and the "
+        "rest rejected, cancelled or not there at all, cancel each one still working at once, "
+        "since the platform does not resend. Where every one is working or filled, the pair is "
+        f"whole and needs no step there. {CUTOFF}"
+    )
 
 
 def stranded(fault: CancelFault | None = None) -> SendWorld:
@@ -124,8 +136,7 @@ def test_a_refused_cancel_returns_the_leg_and_the_page_says_what_to_do(monkeypat
     assert page.index(f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1") < page.index(
         "was refused"
     )
-    assert "If the broker's site shows sim-o-1 working, cancel it there at once" in page
-    assert "the platform does not resend" in page
+    assert step_of("sim-o-1", SECOND) in page
 
 
 def test_a_cancel_whose_answer_is_lost_after_it_landed_is_settled_by_one_lookup(
@@ -154,7 +165,7 @@ def test_a_cancel_whose_answer_is_lost_before_it_landed_stays_unsettled_and_is_n
     page = made.alarms.sent[-1]
     assert f"{FIRST} to buy 3 GLD is CancelSent, the broker's sim-o-1" in page
     assert "it is not sent again" in page
-    assert "cancel it there at once" in page
+    assert CANCEL in page
 
 
 def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> None:
@@ -178,10 +189,7 @@ def test_a_cancel_whose_entry_the_store_refuses_is_never_sent(monkeypatch) -> No
     # The leg nothing watches gets the step that removes it, and the page names what stands.
     page = made.alarms.sent[-1]
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
-    assert (
-        "If the broker's site shows sim-o-1 working, cancel it there at once, since the platform "
-        "does not resend. The platform's cancel cutoff is 2026-11-03 20:50 UTC" in page
-    )
+    assert step_of("sim-o-1", SECOND) in page
     assert "the journal could not be read" not in page
 
 
@@ -413,18 +421,19 @@ def test_a_cancel_not_settled_halts_the_next_plan_naming_the_brokers_id() -> Non
         _no_cancel_pending(journal.view())
 
 
-def test_the_page_keeps_each_leg_and_the_step_whatever_the_rest_says() -> None:
+def test_the_page_keeps_the_step_whatever_the_legs_and_the_rest_say() -> None:
     made = stranded(CancelFault.LOSE_REQUEST)
     made.send_attempt()
-    # The legs and the step the code itself wrote, then more words than a page can hold.
+    # The step the code itself wrote leads, so a plan of many legs after it cannot push it out.
     page = made.alarms.sent[-1].removeprefix(f"account {ACCOUNT}: ")
-    cutoff = "The platform's cancel cutoff is 2026-11-03 20:50 UTC"
-    legs = page[: page.index(cutoff) + len(cutoff)]
-    assert legs.startswith("The plan's orders stand so:") and "cancel it there at once" in legs
-    alarm = LEGS_STAND(f"{legs}. {'x' * PAGE_BYTES}", scope=FIRST)
+    step = page[: page.index(CUTOFF) + len(CUTOFF)]
+    assert step == step_of("sim-o-1", SECOND)
+    rest = page[len(step) :]
+    assert rest.startswith(". The plan's orders stand so:")
+    alarm = LEGS_STAND(f"{step}. The plan's orders stand so: {'x' * PAGE_BYTES}{rest}", scope=FIRST)
     page = page_of("paper", "execution", alarm)
     assert len(page.body.encode()) <= PAGE_BYTES
-    assert legs in page.body
+    assert step in page.body
 
 
 def test_a_fake_broker_refuses_a_cancel_with_no_cancel_entry_stored() -> None:
@@ -483,7 +492,7 @@ def test_the_pair_cancel_touches_only_the_failing_strategys_legs(monkeypatch) ->
     assert len(calls) == 1
     # The other strategy's pair is whole and the failing one's leg is cancelled, so no step names
     # a leg to cancel by hand.
-    assert "cancel it there at once" not in made.alarms.sent[-1]
+    assert CANCEL not in made.alarms.sent[-1]
 
 
 def test_a_cancel_left_unsettled_halts_the_next_plan_before_any_order(monkeypatch) -> None:
@@ -555,7 +564,7 @@ def test_a_cancel_that_raises_joins_the_stages_halt_and_the_page_still_goes(monk
     # It joins the stage's own reason rather than replacing it.
     assert f"the order {SECOND} is Rejected" in result.halt.reason
     assert "the vendor's own words" not in result.halt.reason
-    assert "If the broker's site shows sim-o-1 working" in made.alarms.sent[-1]
+    assert step_of("sim-o-1", SECOND) in made.alarms.sent[-1]
 
 
 @pytest.mark.parametrize("end", ["Filled", "Expired"])
@@ -673,7 +682,7 @@ def test_an_outage_at_an_abandon_still_pages_each_leg_and_the_step() -> None:
     assert f"{FIRST} to buy 3 GLD is Acknowledged, the broker's sim-o-1" in page
     assert f"{SECOND} to sell 5 USO is Rejected" in page
     assert "as the journal last read them, before a later read or write failed" in page
-    assert "If the broker's site shows sim-o-1 working, cancel it there at once" in page
+    assert step_of("sim-o-1", SECOND) in page
 
 
 def test_a_settle_that_raises_joins_the_halt_and_the_leg_alone_is_cancelled(monkeypatch) -> None:
@@ -693,8 +702,7 @@ def test_a_settle_that_raises_joins_the_halt_and_the_leg_alone_is_cancelled(monk
     # The partner stays in doubt, so it reads as not accepted, and the first leg is cancelled.
     assert len(calls) == 1 and made.states()[FIRST] == "Cancelled"
     # The cancel may have left the leg in doubt alone, so the page names it by its id.
-    said = f"shows an order for {SECOND}, which the platform has no broker's id for"
-    assert said in made.alarms.sent[-1]
+    assert step_of("sim-o-1", SECOND) in made.alarms.sent[-1]
 
 
 def test_a_takeover_whose_rewrite_finds_another_handler_stops_the_cancel(monkeypatch) -> None:
@@ -776,7 +784,7 @@ def test_an_outage_at_a_cancels_own_write_pages_each_leg_as_last_read(monkeypatc
     page = made.alarms.sent[-1]
     assert len(calls) == 1
     assert "as the journal last read them, before a later read or write failed" in page
-    assert "If the broker's site shows sim-o-1 working, cancel it there at once" in page
+    assert step_of("sim-o-1", SECOND) in page
 
 
 def test_a_one_order_plan_in_doubt_gets_no_step_at_the_broker() -> None:
@@ -784,7 +792,7 @@ def test_a_one_order_plan_in_doubt_gets_no_step_at_the_broker() -> None:
     made.ready(close_of(FULL), {CHAN: {GLD: 3}})
     made.send_attempt()
     # Nothing is left alone, and the order's own deadline settles it.
-    assert "cancel it there at once" not in made.alarms.sent[-1]
+    assert CANCEL not in made.alarms.sent[-1]
 
 
 def test_a_pair_that_settles_whole_gets_no_step_at_the_broker(monkeypatch) -> None:
@@ -793,7 +801,7 @@ def test_a_pair_that_settles_whole_gets_no_step_at_the_broker(monkeypatch) -> No
     calls = watch_cancels(monkeypatch)
     made.send_attempt()
     assert calls == [] and made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
-    assert "cancel it there at once" not in made.alarms.sent[-1]
+    assert CANCEL not in made.alarms.sent[-1]
 
 
 def test_a_refused_lookup_with_no_copy_says_whether_the_cancel_landed_is_unknown() -> None:
@@ -814,7 +822,7 @@ def _unread_after(monkeypatch, made: SendWorld, name: str) -> None:
     watch_submits(monkeypatch, after=refuse)
 
 
-def test_a_page_with_no_read_after_both_legs_went_cancels_only_a_pair_left_alone(
+def test_a_page_with_no_read_after_both_legs_went_gives_the_rule_for_a_pair_left_alone(
     monkeypatch,
 ) -> None:
     """Both legs may be at the broker, so the step cancels only where it holds some, not all."""
@@ -824,13 +832,9 @@ def test_a_page_with_no_read_after_both_legs_went_cancels_only_a_pair_left_alone
     _unread_after(monkeypatch, made, SECOND)
     made.send_attempt()
     page = made.alarms.sent[-1]
+    assert made.submits() == [FIRST, SECOND]
     assert calls == [] and f"{SECOND} not known, since the journal could not be read" in page
-    assert (
-        f"If the broker's site holds orders for some of {FIRST} and {SECOND} and none for the "
-        "rest, cancel each one it holds there at once, since the platform does not resend. Where "
-        "it holds all of them, the pair is whole and needs no step there. The platform's cancel "
-        "cutoff is 2026-11-03 20:50 UTC" in page
-    )
+    assert step_of(FIRST, SECOND) in page
 
 
 def test_a_page_with_no_read_names_a_first_leg_whose_partner_was_never_sent(monkeypatch) -> None:
@@ -842,10 +846,7 @@ def test_a_page_with_no_read_names_a_first_leg_whose_partner_was_never_sent(monk
     page = made.alarms.sent[-1]
     assert made.submits() == [FIRST]
     assert f"{FIRST} not known, {SECOND} not sent, since the journal could not be read" in page
-    assert (
-        f"If the broker's site shows an order for {FIRST} working, cancel it there at once, since "
-        "the platform does not resend. The platform's cancel cutoff is 2026-11-03 20:50 UTC" in page
-    )
+    assert step_of(FIRST, SECOND) in page
 
 
 def test_a_one_order_plan_with_no_read_gets_no_step_at_the_broker(monkeypatch) -> None:
@@ -872,6 +873,72 @@ def test_a_page_with_no_read_names_only_the_failing_strategys_legs(monkeypatch) 
     made.send_attempt()
     page = made.alarms.sent[-1]
     assert made.submits() == [FIRST, SECOND, third]
-    step = page[page.index("If the broker's site") : page.index("The platform's cancel cutoff")]
-    assert f"shows an order for {third} working, cancel it there at once" in step
-    assert FIRST not in step and SECOND not in step and fourth not in step
+    assert step_of(third, fourth) in page
+    named = page[page.index("On the broker's site") : page.index(CUTOFF)]
+    assert FIRST not in named and SECOND not in named
+
+
+def test_a_page_with_no_read_names_a_rejected_leg_by_its_state(monkeypatch) -> None:
+    """The broker's answer said the second leg is rejected, so the page says so, not unknown."""
+    from ithildinruntime.execution.send import SendStage
+
+    made = stranded()
+    monkeypatch.setattr(SendStage, "_read", lambda self, said, report: None)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert f"the order {SECOND} is Rejected" in page
+    assert f"{FIRST} acknowledged, {SECOND} Rejected, since the journal could not be read" in page
+    # A rejected order still shows on the broker's site, so the step names the statuses.
+    assert step_of(FIRST, SECOND) in page
+
+
+def test_a_page_from_an_earlier_read_gives_the_rule_where_both_legs_may_be_whole(
+    monkeypatch,
+) -> None:
+    """The settle of the leg in doubt fails, so the page names both legs as last read."""
+    made = SendWorld(CLOSES, faults=Faults(orders={SECOND: OrderFault.LOSE_ANSWER}))
+    made.ready(close_of(FULL), PAIR)
+    calls = watch_cancels(monkeypatch)
+
+    def before(number: int, op: str, key: str) -> None:
+        if op == "create" and "/execution/send/lookup-" in key:
+            raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert calls == [] and made.submits() == [FIRST, SECOND]
+    assert "as the journal last read them, before a later read or write failed" in page
+    # The broker may hold the pair whole, so the step cancels only where it does not.
+    assert step_of("sim-o-1", SECOND) in page
+
+
+def test_a_page_with_no_read_gives_no_step_where_the_broker_rejected_the_first_leg(
+    monkeypatch,
+) -> None:
+    """No leg went, so nothing is at the broker for a person to cancel."""
+    from ithildinruntime.execution.send import SendStage
+
+    made = SendWorld(CLOSES, faults=Faults(orders={FIRST: OrderFault.REJECT}))
+    made.ready(close_of(FULL), PAIR)
+    monkeypatch.setattr(SendStage, "_read", lambda self, said, report: None)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert f"{FIRST} Rejected" in page and CANCEL not in page
+
+
+def test_a_page_after_the_paths_outage_on_the_first_leg_gives_no_step(monkeypatch) -> None:
+    """The path raises an `Outage` only before the broker's call, so no leg is at the broker."""
+    from ithildinruntime.execution.order_path import OrderPath, Outage
+
+    made = SendWorld(CLOSES)
+    made.ready(close_of(FULL), PAIR)
+
+    def send(self, name):
+        raise Outage("the store's own text")
+
+    monkeypatch.setattr(OrderPath, "send", send)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert f"{FIRST} not sent, {SECOND} not sent, since a store stopped answering" in page
+    assert CANCEL not in page

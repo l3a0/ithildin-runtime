@@ -612,7 +612,7 @@ class SendStage:
                 ended[strategy] = f"{name} was not sent, since {strategy} is off"
                 continue
             failed = Halt(f"the order {name} is {state}")
-            self._failed(path, orders, place, failed, sent, report, pair)
+            self._failed(path, orders, place, failed, sent, report, pair, state)
         return ended
 
     def _failed(
@@ -624,6 +624,7 @@ class SendStage:
         sent: list[str],
         report: Callable[[], None],
         pair: _Pair,
+        answered: OrderState | None = None,
     ) -> None:
         """Abandon every order not yet sent from `place` on, keep the pair whole, alarm, and halt.
 
@@ -636,8 +637,9 @@ class SendStage:
         order this call saw acknowledged. A store that did not answer has
         alarmed once already, so once one is met no other write or read is tried,
         and the legs this call cannot read back are named from `sent`. The order
-        at `place` may be at the broker unless the path's halt is an `Outage`,
-        so where the journal cannot be read it is named not known, never unsent.
+        at `place` may be at the broker unless the path's halt is an `Outage` or
+        the path returned its state as `answered`, so where the journal cannot
+        be read it is named by that state, or else not known, never unsent.
         Where a later read or write fails after one read succeeded, the page names
         each leg as that read left it, and says so. Only where no read succeeded
         are the legs named from `sent`.
@@ -686,26 +688,30 @@ class SendStage:
                 f"{', '.join(left)} {'was' if len(left) == 1 else 'were'} not journaled abandoned "
                 f"by this stage, since {why}, and none of them was sent"
             )
+        step = ""
         if shown is None:
 
             def stands(name: str) -> str:
                 if name in sent:
                     return f"{name} acknowledged"
+                if name == failing and answered is not None:
+                    return f"{name} {answered}"
                 return f"{name} not sent" if name in left else f"{name} not known"
 
+            failing = orders[place].client_order_id
             named = ", ".join(stands(order.client_order_id) for order in orders)
             legs = f"{named}, since {why}"
-            # No read gave a broker's id, so the failing strategy's legs that went are named by
-            # their client order id, since each may be at the broker alone. The leg whose call
-            # failed may be there too unless the path's halt is an `Outage`, and naming it keeps
-            # a person from cancelling one leg of a pair that is whole at the broker.
+            # No read gave a broker's id, so the failing strategy's legs are named by their
+            # client order id. A step is owed where any of them may be at the broker: one this
+            # call saw acknowledged, or the one whose call failed, unless the path's halt is an
+            # `Outage` or the state it returned says the order is not working there.
             pair_legs = [o.client_order_id for o in orders if o.strategy == orders[place].strategy]
-            alone = [name for name in pair_legs if name in sent]
-            failing = orders[place].client_order_id
-            if not isinstance(halt, Outage) and failing not in alone:
-                alone.append(failing)
-            if len(pair_legs) > 1 and alone:
-                legs = f"{legs}{_by_hand(alone, len(alone) == len(pair_legs), pair.at)}"
+            there = answered is None or answered not in _NOT_THERE
+            maybe = any(name in sent for name in pair_legs) or (
+                there and not isinstance(halt, Outage)
+            )
+            if len(pair_legs) > 1 and maybe:
+                step = _by_hand(pair_legs, pair.at)
         else:
             legs = "; ".join(
                 _paged(
@@ -716,9 +722,12 @@ class SendStage:
             if not fresh:
                 # A cancel may have gone out after this read, so the page says the states are old.
                 legs = f"{legs}, as the journal last read them, before a later read or write failed"
-            legs = f"{legs}{_step(orders, shown, pair.at, orders[place].strategy)}"
-        # The legs come first, since a page keeps the end of its reason only as far as it fits.
+            step = _step(orders, shown, pair.at, orders[place].strategy)
+        # The step comes first and the legs next, since a page keeps the end of its reason only
+        # as far as it fits, and a plan of many orders would push the step past the cut.
         what = f"The plan's orders stand so: {legs}. {'. '.join(said)}"
+        if step:
+            what = f"{step}. {what}"
         # The one alarm that names every leg, beside the outage's own where there was one.
         scope = orders[0].client_order_id if orders else self._run.run
         added = self._account.alarm(LEGS_STAND(what, scope=scope), report)
@@ -847,6 +856,17 @@ class _Pair(NamedTuple):
 
 # A leg the broker took and has not finished, which a cancel can reach.
 _ACCEPTED = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
+# A state the path returns that says the order is not working at the broker.
+_NOT_THERE = frozenset(
+    {
+        OrderState.REFUSED,
+        OrderState.ABANDONED,
+        OrderState.REJECTED,
+        OrderState.LOST,
+        OrderState.EXPIRED,
+        OrderState.CANCELLED,
+    }
+)
 # A leg that keeps the pair whole: taken, filled or with a cancel pending.
 _WHOLE = frozenset(
     {OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED, OrderState.FILLED, OrderState.CANCEL_SENT}
@@ -885,67 +905,48 @@ def _paged(order: OrderIntent, found: object, unsent: bool = False) -> str:
 
 
 def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: str) -> str:
-    """The person's step for each leg the broker may still fill alone, with the cancel cutoff.
+    """The person's step at the broker for the failing strategy's pair, with the cancel cutoff.
 
-    Only the failing strategy's legs are named, and only where its pair is not
-    whole, since cancelling one leg of a whole pair by hand leaves the other
-    alone. A one-order plan has no pair, and its order in doubt is left to its
-    own deadline. A leg in doubt is named by its client order id, since the
-    journal holds no broker's id for it. The step reads true at any time: the
-    cutoff is the platform's own, set early, and a broker may still take a cancel
-    after it.
+    No step is given for a one-order plan, whose order in doubt is left to its
+    own deadline, nor where the journal holds the pair whole, nor where no leg
+    is working or in doubt. Otherwise each leg is named by its broker's id, or
+    by its client order id where the journal holds none, and `_by_hand` says
+    what to do.
     """
     legs = [order for order in orders if order.strategy == strategy]
     found = [view.orders.get(order.client_order_id) for order in legs]
     if len(legs) < 2 or all(one is not None and one.state in _WHOLE for one in found):
         return ""
-    working = [
-        one.broker_order_id
-        for one in found
-        if one is not None
-        and one.state in (*_ACCEPTED, OrderState.CANCEL_SENT)
-        and one.broker_order_id is not None
-    ]
-    doubtful = [
-        one.intent.client_order_id for one in found if one is not None and one.state in DOUBTFUL
-    ]
-    if not working and not doubtful:
+    live = (*_ACCEPTED, OrderState.CANCEL_SENT, *DOUBTFUL)
+    if not any(one is not None and one.state in live for one in found):
         return ""
-    shows = []
-    if working:
-        shows.append(f"{', '.join(working)} working")
-    if doubtful:
-        shows.append(
-            f"an order for {', '.join(doubtful)}, which the platform has no broker's id for"
-        )
-    return (
-        f". If the broker's site shows {' or '.join(shows)}, cancel it there at once, since the "
-        f"platform does not resend{_cutoff(at)}"
-    )
+    names = [
+        one.broker_order_id
+        if one is not None and one.broker_order_id is not None
+        else order.client_order_id
+        for order, one in zip(legs, found, strict=True)
+    ]
+    return _by_hand(names, at)
 
 
-def _by_hand(names: list[str], every: bool, at: datetime) -> str:
-    """The step for a page no read succeeded for, naming each leg by its client order id.
+def _by_hand(names: list[str], at: datetime) -> str:
+    """The step for the failing strategy's legs, named as `names`, with the cancel cutoff.
 
-    `names` are the failing strategy's legs that may be at the broker, and
-    `every` says whether they are all of its legs. Where they are, the broker
-    may hold the pair whole, so the step is to cancel only where it holds some
-    legs and not the others, since cancelling one leg of a whole pair by hand
-    leaves the other alone. Where a leg was never sent, any leg the broker holds
-    working is alone.
+    The step states the rule rather than what the platform last read, since the
+    broker's site is what a person checks and the journal may not know a leg's
+    fate. Some legs working or filled and the rest not taken means the pair is
+    broken, so each leg still working is cancelled. Every leg working or filled
+    means the pair is whole, the test `_WHOLE` puts, and cancelling one leg of
+    it by hand would leave the other alone. A rejected order still shows on the
+    broker's site, so the step names the statuses rather than whether an order
+    shows.
     """
-    if every:
-        step = (
-            f". If the broker's site holds orders for some of {' and '.join(names)} and none for "
-            "the rest, cancel each one it holds there at once, since the platform does not "
-            "resend. Where it holds all of them, the pair is whole and needs no step there"
-        )
-    else:
-        step = (
-            f". If the broker's site shows an order for {' or '.join(names)} working, cancel it "
-            "there at once, since the platform does not resend"
-        )
-    return f"{step}{_cutoff(at)}"
+    return (
+        f"On the broker's site, where some of {' and '.join(names)} are working or filled and "
+        "the rest rejected, cancelled or not there at all, cancel each one still working at "
+        "once, since the platform does not resend. Where every one is working or filled, the "
+        f"pair is whole and needs no step there{_cutoff(at)}"
+    )
 
 
 def _cutoff(at: datetime) -> str:

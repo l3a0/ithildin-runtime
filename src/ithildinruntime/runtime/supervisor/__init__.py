@@ -535,8 +535,8 @@ class Supervisor:
                 f"{'; '.join(cancels)}. {self._deployment}: the supervisor halts {plan.run}, and "
                 "the run ends with no stop. Once the halt is stored, the next session's start "
                 "holds every strategy. Clearing this alarm settles nothing, and nothing a person "
-                "runs settles the cancel until #211's item 2 builds a start that does, so the "
-                "owner rules on the account until then",
+                "runs settles the cancel until a start that settles it is built, which #211 "
+                "plans, so the owner rules on the account until then",
             )
         if doubts:
             self._raise(
