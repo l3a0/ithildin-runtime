@@ -2771,6 +2771,16 @@ HALTING: dict[str, Callable[[Ack], Ack]] = {
     "was refused with no copy of the order": lambda found: Ack(
         Outcome.REJECTED, None, None, b"{}", found.received_at
     ),
+    # The three that carry a copy of the order, whose bytes are the simulator's own.
+    "is answered with a copy of another order": lambda found: replace(
+        found, order=replace(found.order, qty=found.order.qty + 1)
+    ),
+    "is refused, and its copy shows the order working": lambda found: replace(
+        found, outcome=Outcome.REJECTED, order=replace(found.order, state=BrokerState.WORKING)
+    ),
+    "is answered with a copy that says rejected": lambda found: replace(
+        found, order=replace(found.order, state=BrokerState.REJECTED)
+    ),
 }
 
 
@@ -2849,8 +2859,8 @@ def unfound_calls(world: RecoverWorld) -> int:
     return len(world.store.calls)
 
 
-# A process that has just started: 37 calls, then the lookup's find and put, a view, its `read`,
-# a view, and the `cancel_answer`'s two calls.
+# A process that has just started: 36 calls, then the lookup's find and put, a view, its `read`,
+# a view, and the `cancel_answer`.
 UNFOUND_CALLS = 42
 
 
@@ -2907,3 +2917,67 @@ def test_2_a_later_lookup_of_a_cancel_that_halts_journals_its_own_answer() -> No
     times = [rows[seq - 1]["body"]["received_at"] for seq in answers]
     assert times[1] > times[0], times
     assert found.asked_at == world.clock.at
+
+
+def answer_key(world: RecoverWorld) -> str:
+    """The journal key of the one `cancel_answer` a halting attempt of `cancel_unfound` stored."""
+    (seq,) = [n for n, kind in enumerate(world.kinds(), 1) if kind == "cancel_answer"]
+    return journal_entry_key(ACCOUNT, seq)
+
+
+def refused_once_held(world: RecoverWorld, key: str, times: int | None) -> list[str]:
+    """Refuse each `get` of `key` once the lookup is stored, `times` times or with no end."""
+    refused: list[str] = []
+    stored = False
+
+    def before(number: int, op: str, at: str) -> None:
+        nonlocal stored
+        stored = stored or at.endswith("/lookup-1.json")
+        if stored and op == "get" and at == key and (times is None or len(refused) < times):
+            refused.append(at)
+            raise StoreUnavailable(at, "AccessDenied: the store's own text")
+
+    world.store.before = before
+    return refused
+
+
+def test_3_a_rerun_whose_journal_refuses_the_answer_it_holds_pages_and_journals_none() -> None:
+    """The check that the answer landed cannot be made, so nothing is journaled, and it pages."""
+    world = cancel_unfound()
+    first = world.attempt(unfound(world))
+    assert first.halt is not None
+    key, rows = answer_key(world), len(world.rows())
+    world.restart()
+    alarms = len(world.alarms.sent)
+    refused = refused_once_held(world, key, None)
+    again = world.attempt(unfound(world))
+    world.store.before = lambda n, op, at: None
+    assert refused
+    assert again.halt is not None
+    (name,) = [n for n, o in world.view().orders.items() if o.state is OrderState.CANCEL_SENT]
+    lookup, _ = stored_lookup(world)
+    assert (
+        f"the cancel_answer of {name} could not be checked against the journal: StoreUnavailable "
+        f"AccessDenied. The broker's answer is stored at {lookup}"
+    ) in again.halt.reason, again.halt.reason
+    assert len(world.rows()) == rows
+    assert world.kinds().count("cancel_answer") == 1
+    assert any("could not be checked against the journal" in a for a in world.alarms.sent[alarms:])
+    # Once the store answers, a rerun gives the first result.
+    world.restart()
+    assert world.attempt(unfound(world)) == first
+    assert world.kinds().count("cancel_answer") == 1
+
+
+def test_3_a_rerun_whose_journal_refuses_the_held_answer_once_rides_it_out() -> None:
+    """The read is tried again, as every read of the journal is, so the halt is the first one."""
+    world = cancel_unfound()
+    first = world.attempt(unfound(world))
+    key = answer_key(world)
+    world.restart()
+    refused = refused_once_held(world, key, 1)
+    again = world.attempt(unfound(world))
+    world.store.before = lambda n, op, at: None
+    assert refused == [key]
+    assert again == first
+    assert world.kinds().count("cancel_answer") == 1

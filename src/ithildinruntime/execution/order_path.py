@@ -1420,7 +1420,7 @@ class OrderPath:
         if judged.halt is not None:
             record = judged.record
             self._journaled(
-                name, lambda v: None if self._answered(v, name, cancel, record) else record
+                name, lambda v: None if self._answered(v, name, cancel, record, ref) else record
             )
             raise Halt(f"{judged.halt}. The broker's answer is stored at {ref.key}")
         if judged.lost or isinstance(judged.record, CancelAnswerEntry):
@@ -1432,11 +1432,13 @@ class OrderPath:
 
         return self._journaled(name, made), f"{judged.said}, as {ref.key}"
 
-    def _answered(self, view: View, name: str, cancel: int, record: Record) -> bool:
+    def _answered(self, view: View, name: str, cancel: int, record: Record, ref: BlobRef) -> bool:
         """Whether the order already holds `record` among the entries after its cancel `cancel`.
 
         A rerun or a second instance whose lookup got the same bytes at the same
         time comes to the same entry, so finding it held means it landed already.
+        A read the journal does not answer is an outage that names the order and
+        `ref`, where the broker's answer is stored, and journals nothing.
         """
         journal, tries = self._shared.journal, self._shared.patience.tries(self._report)
         for entry in view.orders[name].entries:
@@ -1445,7 +1447,10 @@ class OrderPath:
             try:
                 held = tries(lambda s=entry.seq: record_of(next(journal.read(after=s - 1))))
             except StoreError as error:
-                raise self._outage(f"the journal could not be read: {code_of(error)}") from None
+                raise self._outage(
+                    f"the {kind_of(record)} of {name} could not be checked against the journal: "
+                    f"{code_of(error)}. The broker's answer is stored at {ref.key}"
+                ) from None
             if held == record:
                 return True
         return False
