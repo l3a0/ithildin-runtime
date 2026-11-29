@@ -72,7 +72,7 @@ Alpaca's order documentation says market-on-close orders "submitted after 3:50pm
 ### What a missing input and a pair with one leg accepted do
 
 - A missing input on a day halts that decision rather than switching to another time.
-- A pair left with one leg accepted is cancelled, and each leg must fit `max_net` alone, or where net was already past it leave net no larger.
+- A pair left with one leg accepted has that leg cancelled before the decision halts, after one settle of a partner left in doubt, and each leg must fit `max_net` alone, or where net was already past it leave net no larger. A lost answer to that cancel is looked up once by the broker's id and never resent, and [#273](https://github.com/l3a0/ithildin-runtime/issues/273) builds the resend the rule for a cancel whose answer is lost allows.
 
 ### How each mode fills a market-on-close order
 

@@ -71,6 +71,8 @@ from ithildinruntime.core import (
     Heartbeat,
     Kind,
     Mode,
+    OrderRecord,
+    OrderState,
     Plan,
     RunHalt,
     RunStop,
@@ -96,10 +98,12 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
     supervisor_start_key,
 )
-from ithildinruntime.journal import DOUBTFUL, Journal
+from ithildinruntime.core.broker_step import leg_name
+from ithildinruntime.journal import DOUBTFUL, Journal, View
 from ithildinruntime.runtime.loop import Table
 
 from .alarms import (
+    CANCEL_UNSETTLED,
     HALT_STANDS,
     PLAN_UNSTORED,
     RELEASE_UNWRITTEN,
@@ -538,15 +542,20 @@ class Supervisor:
         return missing
 
     def _late(self, journal: Journal, now: datetime) -> list[str]:
-        """Each order in doubt past its deadline, or the reason the journal cannot rule one out."""
+        """Each order in doubt or unsettled cancel past its deadline, or why none is ruled out."""
         try:
             view = journal.view()
             doubtful = [
                 (order, view.decisions[order.decision].decision_at)
                 for order in view.live.values()
-                if order.state in DOUBTFUL
+                if order.state in DOUBTFUL or order.state is OrderState.CANCEL_SENT
             ]
-            return past_deadline(doubtful, now, self._sessions)
+            partners = {
+                order.intent.client_order_id: _partners(view, order)
+                for order, _ in doubtful
+                if order.state is OrderState.CANCEL_SENT
+            }
+            return past_deadline(doubtful, now, self._sessions, partners)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [
@@ -559,15 +568,27 @@ class Supervisor:
     ) -> Outcome:
         """Halt the whole run: its halt first, then a halt as every result still missing."""
         reason = "; ".join(late)
-        # Alarmed first, so the orders are named even where the halt cannot be stored.
-        self._raise(
-            RUN_HALTED,
-            f"{self._deployment}: the supervisor halts {plan.run}, and the run ends with no "
-            f"stop: {reason}. Settle at the broker each order this names, and confirm the "
-            "account's positions there. Once the halt is stored, the next session's start "
-            "holds "
-            f"every strategy. {who(self._mode)}",
-        )
+        cancels = [one for one in late if one.startswith("the cancel of ")]
+        doubts = [one for one in late if one not in cancels]
+        # Alarmed first, so the orders are named even where the halt cannot be stored. A cancel
+        # past its deadline has a row of its own, and its step leads its page.
+        if cancels:
+            self._raise(
+                CANCEL_UNSETTLED,
+                f"{'; '.join(cancels)}. {self._deployment}: the supervisor halts {plan.run}, and "
+                "the run ends with no stop. Once the halt is stored, the next session's start "
+                "holds every strategy. Clearing this alarm settles nothing, and nothing a person "
+                "runs settles the cancel until a start that settles it is built, so the owner "
+                "rules on the account until then",
+            )
+        if doubts:
+            self._raise(
+                RUN_HALTED,
+                f"{self._deployment}: the supervisor halts {plan.run}, and the run ends with no "
+                f"stop: {'; '.join(doubts)}. Settle at the broker each order this names, and "
+                "confirm the account's positions there. Once the halt is stored, the next "
+                f"session's start holds every strategy. {who(self._mode)}",
+            )
         record = RunHalt(
             format=RUN_RECORD_FORMAT,
             deployment=self._deployment,
@@ -758,3 +779,16 @@ class Supervisor:
 
 def _said(error: BaseException) -> str:
     return error.reason if isinstance(error, Halt) else f"{type(error).__name__}: {error}"
+
+
+def _partners(view: View, order: OrderRecord) -> list[str]:
+    """Each other leg of `order`'s strategy in its decision, as the unsettled cancel names it."""
+    legs = []
+    for intent in view.decisions[order.decision].orders:
+        name = intent.client_order_id
+        if intent.strategy != order.intent.strategy or name == order.intent.client_order_id:
+            continue
+        found = view.orders.get(name)
+        shown = found.broker_order_id if found is not None and found.broker_order_id else name
+        legs.append(leg_name(intent, shown))
+    return legs

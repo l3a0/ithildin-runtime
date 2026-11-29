@@ -432,8 +432,9 @@ def test_every_state_is_read_on_purpose() -> None:
     """
     s = OrderState
     assert NOT_SENT == {s.INTENDED, s.APPROVED}
-    assert WORKING == {s.SENDING, s.IN_DOUBT, s.ACKNOWLEDGED, s.PARTLY_FILLED}
-    assert ENDED == {s.REFUSED, s.ABANDONED, s.FILLED, s.REJECTED, s.EXPIRED, s.LOST}
+    # A cancel pending leaves the strategy working, and a confirmed one ends the order.
+    assert WORKING == {s.SENDING, s.IN_DOUBT, s.ACKNOWLEDGED, s.PARTLY_FILLED, s.CANCEL_SENT}
+    assert ENDED == {s.REFUSED, s.ABANDONED, s.FILLED, s.REJECTED, s.EXPIRED, s.LOST, s.CANCELLED}
     assert NOT_SENT | WORKING | ENDED == set(OrderState)
 
 

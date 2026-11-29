@@ -22,6 +22,8 @@ IN_SCRIPTS = "scripts/flatten.py"
 # One call to the broker, in the ways it could be written.
 WAYS: dict[str, tuple[str, str]] = {
     "a broker called by hand": (IN_EXECUTION, "broker.submit(intent)"),
+    "a broker's cancel called by hand": (IN_EXECUTION, "broker.cancel('b-1')"),
+    "a cancel entry built around the path": (IN_EXECUTION, "CancelEntry(name, broker, 1, 3)"),
     "a broker called in a test": (IN_TESTS, "broker.submit(intent)"),
     "a broker called in a script": (IN_SCRIPTS, "Broker().submit(intent)"),
     "the private submit": (IN_TESTS, "path._submit(ack)"),
@@ -157,6 +159,8 @@ def test_3_the_order_path_holds_one_call_of_a_brokers_submit_and_one_of_its_own(
     assert sorted(h for h in hits if h.endswith("submit")) == ["self._submit", "submit"]
     # The one is written once, and every read goes through `_called`.
     assert hits.count("self._broker") == 4
+    # A cancel is called once, through `_called`, as each read is.
+    assert hits.count("b.cancel") == 1
 
 
 def test_3_what_is_out_of_the_sweeps_reach() -> None:

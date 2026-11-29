@@ -204,6 +204,7 @@ class RecoverStage:
             stage=self._run.stage,
             at=at,
             clock=self._clock,
+            keep=keeper(decision, self._run.deployment, self._run.run, self._run.stage, at),
             report=report,
         )
 

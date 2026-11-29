@@ -42,6 +42,10 @@ from ithildinruntime.core import (
 from ithildinruntime.journal import (
     AbandonedEntry,
     AckEntry,
+    CancelAnswerEntry,
+    CancelEntry,
+    CancelledEntry,
+    CancelRefusedEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -224,6 +228,22 @@ def expired(name: str, filled: object, raw: bytes = b"{}", cut: bool = False) ->
     return ExpiredEntry(name, Decimal(str(filled)), raw, cut, AT)
 
 
+def cancel(name: str, broker: str = "b1", attempt: int = 1, cause: int = 3) -> CancelEntry:
+    return CancelEntry(name, broker, attempt, cause)
+
+
+def cancelled(name: str, answers: int, filled: object = 0, raw: bytes = b"{}") -> CancelledEntry:
+    return CancelledEntry(name, answers, Decimal(str(filled)), raw, False, AT)
+
+
+def cancel_refused(name: str, answers: int, raw: bytes = b"{}") -> CancelRefusedEntry:
+    return CancelRefusedEntry(name, answers, "the broker refused the cancel", raw, False, AT)
+
+
+def cancel_answer(name: str, answers: int, raw: bytes | None = None) -> CancelAnswerEntry:
+    return CancelAnswerEntry(name, answers, "no answer", raw, False, AT)
+
+
 def fill(
     fill_id: str,
     broker_order_id: str = "b1",
@@ -349,6 +369,14 @@ def route(state: str, order: OrderIntent, decided: int = 3, broker: str = "b1") 
         "Rejected late": [*acked, rejected(name)],
         "Expired": [*acked, first, expired(name, half)],
         "Expired unfilled": [*acked, expired(name, 0)],
+        # The cancel is entry `decided` + 5, after the intent, verdict, sending and ack.
+        "CancelSent": [*acked, cancel(name, broker, cause=decided)],
+        "CancelSent part": [*acked, first, cancel(name, broker, cause=decided)],
+        "Cancelled": [
+            *acked,
+            cancel(name, broker, cause=decided),
+            cancelled(name, decided + 5),
+        ],
     }[state]
 
 
@@ -359,6 +387,7 @@ def shown(view: View) -> dict[str, object]:
         "through": view.through,
         "opened_at": view.opened_at,
         "sent_at": view.sent_at,
+        "sent_or_cancel_at": view.sent_or_cancel_at,
         "orders": dict(view.orders),
         "live": list(view.live.items()),
         "decisions": dict(view.decisions),
@@ -394,6 +423,15 @@ LIVES: tuple[tuple[str, ...], ...] = (
     ("intent", "approved", "sending", "ack", "part", "part", "expired"),
     ("intent", "approved", "sending", "ack", "part", "repeat", "whole", "repeat"),
     ("intent", "approved", "sending", "ack", "part", "part", "whole"),
+    ("intent", "approved", "sending", "ack", "cancel"),
+    ("intent", "approved", "sending", "ack", "cancel", "cancelled"),
+    ("intent", "approved", "sending", "ack", "part", "cancel", "cancelled"),
+    ("intent", "approved", "sending", "ack", "cancel", "cancel_refused"),
+    ("intent", "approved", "sending", "ack", "part", "cancel", "cancel_refused", "expired"),
+    ("intent", "approved", "sending", "ack", "cancel", "cancel_answer", "cancelled"),
+    ("intent", "approved", "sending", "ack", "cancel", "part", "whole"),
+    ("intent", "approved", "sending", "ack", "cancel", "expired"),
+    ("intent", "approved", "sending", "ack", "cancel", "cancel_refused", "cancel", "cancelled"),
     *(("intent", "approved", "sending", "ack", "whole"),) * 12,
 )
 NAMES = tuple(InstrumentId(name) for name in ("GLD", "USO", "SPY", "QQQ", "EWA", "EWC", "IGE"))
@@ -405,7 +443,7 @@ CAPS = gates.caps(**LIMITS)
 VALUATION = gates.valuation(50_000, replayed_through=1)
 SNAPSHOT = gates.snapshot(MARKS)
 SNAPSHOT_BYTES = encode(SNAPSHOT)
-_ENDS = {"abandoned", "refused", "rejected", "whole", "repeat", "expired"}
+_ENDS = {"abandoned", "refused", "rejected", "whole", "repeat", "expired", "cancelled"}
 _STEP = Decimal("1E-9")
 
 
@@ -478,7 +516,7 @@ class Seeded:
         # The gate's second implementation lists every case of which open orders fill,
         # so few orders are left open for good.
         lives = [life for life in LIVES if len(self._view.live) < 3 or life[-1] in _ENDS]
-        life, left, made = self.rng.choice(lives), order.qty, None
+        life, left, made, attempts = self.rng.choice(lives), order.qty, None, 0
         for step in life:
             match step:
                 case "intent":
@@ -515,6 +553,19 @@ class Seeded:
                     yield filled(replace(made, received_at=AT + timedelta(days=9)), reading)
                 case "expired":
                     yield expired(name, order.qty - left)
+                case "cancel":
+                    attempts += 1
+                    yield cancel(name, broker, attempts, decided)
+                case "cancelled":
+                    yield cancelled(name, self._cancel_of(name), order.qty - left)
+                case "cancel_refused":
+                    yield cancel_refused(name, self._cancel_of(name))
+                case "cancel_answer":
+                    yield cancel_answer(name, self._cancel_of(name), self.rng.choice((None, b"?")))
+
+    def _cancel_of(self, name: str) -> int:
+        """The number of the order's newest `cancel` entry, which an answer names."""
+        return [e.seq for e in self._view.orders[name].entries if e.kind == "cancel"][-1]
 
     def _check(self, order: OrderIntent, *, refuse: bool) -> Checked:
         """The gate's answer on the newest view, which a small order limit refuses where asked.

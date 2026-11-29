@@ -51,6 +51,11 @@ class Move(StrEnum):
     LAST_FILL = "a fill of the rest"
     EXPIRED = "an expired"
     LOST = "a lost"
+    CANCEL = "a cancel"
+    CANCELLED = "a cancelled"
+    CANCEL_REFUSED = "a cancel_refused"
+    CANCEL_REFUSED_AFTER_FILL = "a cancel_refused of an order part filled"
+    CANCEL_ANSWER = "a cancel_answer"
 
 
 _S = OrderState
@@ -64,23 +69,36 @@ _TABLE: tuple[tuple[Move, tuple[OrderState | None, ...], OrderState], ...] = (
     (Move.REJECTED, (_S.SENDING, _S.ACKNOWLEDGED), _S.REJECTED),
     (Move.IN_DOUBT, (_S.SENDING, _S.IN_DOUBT), _S.IN_DOUBT),
     (Move.PART_FILL, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED), _S.PARTLY_FILLED),
-    (Move.LAST_FILL, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED), _S.FILLED),
-    (Move.EXPIRED, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED), _S.EXPIRED),
+    # A part fill while a cancel is pending keeps the cancel's state, so its deadline watches on.
+    (Move.PART_FILL, (_S.CANCEL_SENT,), _S.CANCEL_SENT),
+    (Move.LAST_FILL, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED, _S.CANCEL_SENT), _S.FILLED),
+    (Move.EXPIRED, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED, _S.CANCEL_SENT), _S.EXPIRED),
     (Move.LOST, (_S.IN_DOUBT,), _S.LOST),
+    (Move.CANCEL, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED), _S.CANCEL_SENT),
+    (Move.CANCELLED, (_S.CANCEL_SENT,), _S.CANCELLED),
+    # A refused cancel returns the order to the state its own fills say, never the copy's.
+    (Move.CANCEL_REFUSED, (_S.CANCEL_SENT,), _S.ACKNOWLEDGED),
+    (Move.CANCEL_REFUSED_AFTER_FILL, (_S.CANCEL_SENT,), _S.PARTLY_FILLED),
+    # An answer that settles nothing: lost, pending, cut, not sent, or one that contradicts.
+    (Move.CANCEL_ANSWER, (_S.CANCEL_SENT,), _S.CANCEL_SENT),
 )
 MOVES: Mapping[tuple[Move, OrderState | None], OrderState] = MappingProxyType(
     {(move, start): end for move, starts, end in _TABLE for start in starts}
 )
 
 # An order in one of these states is in the book, at its unfilled remainder.
-OPEN = frozenset({_S.APPROVED, _S.SENDING, _S.IN_DOUBT, _S.ACKNOWLEDGED, _S.PARTLY_FILLED})
+OPEN = frozenset(
+    {_S.APPROVED, _S.SENDING, _S.IN_DOUBT, _S.ACKNOWLEDGED, _S.PARTLY_FILLED, _S.CANCEL_SENT}
+)
 # An order in one of these may or may not be with the broker.
 DOUBTFUL = frozenset({_S.SENDING, _S.IN_DOUBT})
 # An order in one of these has no `sending`, so nothing of it can have left.
 NOT_SENT = frozenset({_S.INTENDED, _S.APPROVED})
 # No entry moves an order out of one of these.
 # A `Lost` order is one the platform stopped waiting for, so its sending is unproved.
-ENDED = frozenset({_S.REFUSED, _S.ABANDONED, _S.FILLED, _S.REJECTED, _S.EXPIRED, _S.LOST})
+ENDED = frozenset(
+    {_S.REFUSED, _S.ABANDONED, _S.FILLED, _S.REJECTED, _S.EXPIRED, _S.LOST, _S.CANCELLED}
+)
 
 
 def moved(seq: int, name: str, move: Move, state: OrderState | None) -> OrderState:

@@ -40,7 +40,7 @@ from tests.support.journals import (
 
 SEEDS = 200
 
-ENDS = ("Refused", "Abandoned", "Filled", "Rejected", "Expired")
+ENDS = ("Refused", "Abandoned", "Filled", "Rejected", "Expired", "Cancelled")
 MOVES = (
     "intent from none",
     "approved from Intended",
@@ -63,6 +63,15 @@ MOVES = (
     "expired from PartlyFilled",
     "a repeated fill of PartlyFilled",
     "a repeated fill of Filled",
+    "cancel from Acknowledged",
+    "cancel from PartlyFilled",
+    "cancelled from CancelSent",
+    "cancel_refused to Acknowledged from CancelSent",
+    "cancel_refused to PartlyFilled from CancelSent",
+    "cancel_answer from CancelSent",
+    "fill to CancelSent from CancelSent",
+    "fill to Filled from CancelSent",
+    "expired from CancelSent",
 )
 
 
@@ -85,7 +94,9 @@ def _move(was: dict, now: dict, body: dict) -> str | None:
             start, end = before["state"] if before else "none", order["state"]
             if kind == "verdict":
                 kind = "approved" if body["verdict"]["approved"] else "refused"
-            return f"fill to {end} from {start}" if kind == "fill" else f"{kind} from {start}"
+            if kind in ("fill", "cancel_refused"):
+                return f"{kind} to {end} from {start}"
+            return f"{kind} from {start}"
         if kind == "fill" and before["broker"] == body["fill"]["broker_order_id"]:
             return f"a repeated fill of {order['state']}"
     return None

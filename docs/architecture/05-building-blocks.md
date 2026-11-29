@@ -621,6 +621,8 @@ classDiagram
         REJECTED
         EXPIRED
         LOST
+        CANCEL_SENT
+        CANCELLED
     }
     class OrderRecord {
         +OrderIntent intent
@@ -630,6 +632,7 @@ classDiagram
         +Decimal filled
         +list entries
         +datetime or None sent_at
+        +datetime or None cancel_at
     }
     class OrderEntry {
         +int seq
@@ -1501,10 +1504,11 @@ Every call to the broker goes through `OrderPath`.
 - Reading the day's loss with no order, which is `loss`.
 - Reading the positions, the open orders, the cash, the broker's own records and the fills, and looking one order up.
 - Settling an order of a plan whose send stage ended, which is `settle`: it abandons one that was never sent, and finds one in doubt in the broker's list and looks it up by the broker's id.
+- Cancelling an accepted leg whose partner failed, which is `cancel`: it journals the cancel before the broker's call, journals the answer by the broker's copy, and looks a lost answer up once through `cancel_lookup`, never sending the cancel again.
 
-Three parts add the rest, now that `OrderPath.settle` settles an order in doubt. [#149](https://github.com/l3a0/ithildin-runtime/issues/149) cancels one, [#150](https://github.com/l3a0/ithildin-runtime/issues/150) serves the kill switch and [#153](https://github.com/l3a0/ithildin-runtime/issues/153) reads the broker's clock. The read `Broker.account` supplies cash.
+Three parts add the rest, now that `OrderPath.settle` settles an order in doubt and `OrderPath.cancel` cancels a leg left alone. [#150](https://github.com/l3a0/ithildin-runtime/issues/150) serves the kill switch and cancels an order in doubt from a row a list returned, [#272](https://github.com/l3a0/ithildin-runtime/issues/272) adds a plan's own cancel and its replacement, and [#153](https://github.com/l3a0/ithildin-runtime/issues/153) reads the broker's clock. The read `Broker.account` supplies cash.
 
-Nothing else in the package is given a broker, and only the execution worker's entry point builds one. Two tests show it. The import rule keeps every other worker out of `execution`, and a sweep of the source, `tests/test_order_sweep.py`, fails on a submit, a cancel or a search for an order, one of six entries only the order path records, a change to the path from outside it in the spellings its tests plant, or an import of an adapter. The sweep reads what is written, so other spellings pass it. The fake broker catches none of those that replace the gate, because the approval is in the journal like any other. The fake broker reads the stored journal itself, and fails a test whenever an order reaches it with no approval, with no `sending` stored, twice, or other than as planned. The adapter wraps Alpaca's SDK, alpaca-py, so a test hands `OrderPath` a fake and no module sees the SDK's types.
+Nothing else in the package is given a broker, and only the execution worker's entry point builds one. Two tests show it. The import rule keeps every other worker out of `execution`, and a sweep of the source, `tests/test_order_sweep.py`, fails on a submit, a cancel or a search for an order, one of seven entries only the order path records, the `cancel` entry among them, a change to the path from outside it in the spellings its tests plant, or an import of an adapter. The sweep reads what is written, so other spellings pass it. The fake broker catches none of those that replace the gate, because the approval is in the journal like any other. The fake broker reads the stored journal itself, and fails a test whenever an order reaches it with no approval, with no `sending` stored, twice, or other than as planned. The adapter wraps Alpaca's SDK, alpaca-py, so a test hands `OrderPath` a fake and no module sees the SDK's types.
 
 ##### What an order path takes, and what it answers
 
@@ -1547,7 +1551,7 @@ Like a dispute, an unmatched entry holds up no answer, abandonment or cancel, be
 
 ##### What each call returns, and what is journaled first
 
-`Journal.record` returns a `JournalAck` naming the entry's number and hash, beside the view after that entry. The private call that submits an order takes that acknowledgement alone, as [The code holds its own rules](../design.md#the-code-holds-its-own-rules-and-every-check-runs-in-production) says, and so will the one that sends a cancel ([#149](https://github.com/l3a0/ithildin-runtime/issues/149)).
+`Journal.record` returns a `JournalAck` naming the entry's number and hash, beside the view after that entry. The private call that submits an order takes that acknowledgement alone, as [The code holds its own rules](../design.md#the-code-holds-its-own-rules-and-every-check-runs-in-production) says. The broker's cancel goes out only after the `cancel` entry's acknowledgement returns, and that acknowledgement's number is what each answer to the cancel names as `answers`.
 
 Every `Broker` read and write returns its received bytes apart from the converted value. `OrderPath` journals a submit's bytes in the entry that says what the answer came to. A read's bytes are stored in an output file, whose hash a `read` entry journals before any value is used.
 
@@ -1639,7 +1643,7 @@ The third sketch draws both on one instance's share.
 | The call | What the 429 means | What follows |
 | --- | --- | --- |
 | A submit | The order is left in doubt | A lookup settles it like any other order in doubt |
-| A cancel | A refused cancel, where that account's latest scheduled contract-suite run shows a 429 on a cancel is definite. Otherwise the answer counts as lost | An alarm. Where the 429 is definite, execution journals a new cancel first and sends it under the lease, inside the reserve, and each such cancel counts toward rule 6's written number and its clock, which runs from the first cancel's entry. Where it counts as lost, the rule for a cancel whose answer is lost applies. In either case no stage resends a plan's own cancel, as rule 6 of [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says |
+| A cancel | A refused cancel, where that account's latest scheduled contract-suite run shows a 429 on a cancel is definite, which this doc proposes as the evidence. Otherwise the answer counts as lost | An alarm. Where the 429 is definite, execution journals a new cancel first and sends it under the lease, inside the reserve, and each such cancel counts toward rule 6's written number and its clock. This doc proposes both, and that the clock runs from the first cancel's entry. Where it counts as lost, the rule for a cancel whose answer is lost applies. In either case no stage resends a plan's own cancel, as rule 6 of [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. No stage resends any cancel until [#273](https://github.com/l3a0/ithildin-runtime/issues/273) builds the resend and this retry, so today a 429 on a cancel reads as a lost answer, and the cancel is looked up once and not sent again |
 
 #### The risk gate holds no state of its own
 
@@ -2165,7 +2169,7 @@ The supervisor writes the same record for a worker that failed, naming its resta
 
 | The rewrite | The tag it names |
 | --- | --- |
-| A first use's create | None. It is create-only, on a journal with no `sending` |
+| A first use's create | None. It is create-only, on a journal with no `sending` and no `cancel` |
 | A take | The one it read |
 | A clear | The one it read |
 | A renewal | The one its holder's own last write returned |
@@ -2257,6 +2261,7 @@ An arrow means "may import". The diagram draws four rules.
      - the one codec and key builders that [File formats and keys](08-crosscutting-concepts.md#file-formats-and-keys) describes;
    - the calendar function, the lookups of the session a decision belongs to and of the one before it, and the plan builder, which read the trading sessions from a committed data file rather than a calendar library, as [Which clock a schedule follows](08-crosscutting-concepts.md#which-clock-a-schedule-follows-and-how-it-becomes-utc) says;
    - `require_utc`, the check that a time is UTC;
+   - `pair_step` and `leg_name`, the person's step at the broker for one strategy's pair and how it names a leg, because the send stage's page and the supervisor's page for an unsettled cancel give the same step;
    - the names of data's stage and its snapshot, of the alpha and cost components and their output files, of the risk stage and its constraints, of execution's recover stage, its capture and the three files risk and portfolio construction read, of the portfolio stage and its two files, of the daily interval and of a price kind no source states, so a stage that reads them imports no other worker's module;
    - `StageRun` and `StageDecision`, the steps a model's stage takes to read another stage's result, hold it to the stage table's configuration hashes, read the files it lists, write its own files under one header, and turn a halt into its result. A capturing stage also stores a capture before it judges it, and goes on from its own stored files in a second attempt;
    - `parse_caps`, `check_constraints`, `require_current` and `tighten`, which read the hard caps blob, the share step included, check each field of a strategy's limits, refuse a V or a stress move a decision may not use, and take the tighter of each limit and its cap, and the decimal arithmetic limits are compared in, which is exact or halts;
@@ -2310,9 +2315,9 @@ A test reads every module's imports with Python's `ast` module and fails on an a
 2. An order whose `sending` entry is not yet stored in the journal.
 3. A client order id it has already received.
 4. An order that differs in any field from the one its `decision` entry plans.
-5. A cancel whose `cancel` entry is not yet stored in the journal, since a cancel is journaled before it is sent, the kill switch's included. [#149](https://github.com/l3a0/ithildin-runtime/issues/149) adds this one with the cancels, and the fake broker refuses the other four today.
+5. A cancel whose `cancel` entry is not the newest entry stored about its order, since a cancel is journaled before it is sent, the kill switch's included.
 
-The day pulls the kill switch, rejects one leg of a pair and answers one cancel with a 429, so the kill switch's cancels, a pair-keeping cancel and a cancel retried after a 429 meet the fifth check. The fake broker applies the fifth check in every test that runs against it, so each other path that sends a cancel meets the check in the test that drives that path.
+The fake broker refuses all five today, so a pair-keeping cancel meets the fifth check in every test that drives one. The day this doc proposes also pulls the kill switch and answers one cancel with a 429, so the kill switch's cancels and a cancel retried after a 429 meet the fifth check too. [#150](https://github.com/l3a0/ithildin-runtime/issues/150) builds the kill switch's cancels and [#273](https://github.com/l3a0/ithildin-runtime/issues/273) the retry after a 429, so that day waits on both. The fake broker applies the fifth check in every test that runs against it, so each other path that sends a cancel meets the check in the test that drives that path.
 
 Together they turn acceptance test 3's claim that no order reaches the broker adapter without passing the gate into something executed rather than reviewed. That test, in [How the four acceptance tests exercise it](10-quality.md#how-the-four-acceptance-tests-exercise-it), checks that the risk gate refuses an order over each limit and that nothing bypasses it.
 

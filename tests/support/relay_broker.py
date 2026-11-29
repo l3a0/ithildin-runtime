@@ -4,9 +4,9 @@
    last before its one call, so an order that arrives after its close needs the
    clock moved between the two. The relay forwards the one order it is handed,
    once and unchanged.
-2. `CheckedBroker`, for a day of orders behind the fake broker's four refusals.
-   Each submit is checked against the stored journal as `FakeBroker` checks it,
-   and then reaches the simulator unchanged.
+2. `CheckedBroker`, for a day of orders behind the fake broker's five refusals.
+   Each submit and each cancel is checked against the stored journal as
+   `FakeBroker` checks it, and then reaches the simulator unchanged.
 """
 
 from __future__ import annotations
@@ -45,15 +45,14 @@ class RelayBroker:
 
 @dataclass(eq=False)
 class CheckedBroker(FakeBroker):
-    """The simulated broker behind the fake broker's four refusals.
+    """The simulated broker behind the fake broker's five refusals.
 
-    A submit the checks pass reaches the simulator unchanged. A refusal fails
-    the test through tests/conftest.py's fixture. The account's five reads and
-    a lookup are the simulator's, which are every call the order path makes of
-    a broker today. The order list, the clock, a cancel and a search for an
-    order are not forwarded, since no case here makes one. Each is kept as a
-    refusal before it raises, so the fixture fails the test whatever catches
-    the error.
+    A submit or a cancel the checks pass reaches the simulator unchanged. A
+    refusal fails the test through tests/conftest.py's fixture. The account's
+    five reads and a lookup are the simulator's. The order list, the clock and
+    a search for an order are not forwarded, since no case here makes one. Each
+    is kept as a refusal before it raises, so the fixture fails the test
+    whatever catches the error.
     """
 
     to: SimulatedBroker | None = None
@@ -98,7 +97,12 @@ class CheckedBroker(FakeBroker):
         self._unforwarded("searches for an order")
 
     def cancel(self, broker_order_id: str):
-        self._unforwarded("sends a cancel")
+        for why in self._wrong_cancel(broker_order_id):
+            self.calls.append("cancel")
+            self.refused.append(why)
+            raise Refused(why)
+        self.calls.append("cancel")
+        return self._sim.cancel(broker_order_id)
 
     def _unforwarded(self, what: str) -> NoReturn:
         why = f"no case behind a checked broker {what}"

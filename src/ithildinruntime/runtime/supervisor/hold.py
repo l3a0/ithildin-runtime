@@ -47,8 +47,8 @@ timer ended stored none.
 Execution's `Controls.strategy` refuses every new order of a strategy whose
 halts folder holds a blob, at three points on the order path, so the halt is
 what stops the orders. Cancelling a held strategy's working orders that add to
-a position is #149's, so until it lands the alarm names each one for a person
-to cancel at the broker. Clearing the hold is #203's `halt clear`.
+a position is #150's sort, so until it lands the alarm names each one for a
+person to cancel at the broker. Clearing the hold is #203's `halt clear`.
 """
 
 from __future__ import annotations
@@ -64,6 +64,7 @@ from ithildinruntime.core import (
     Halt,
     Kind,
     Mode,
+    OrderState,
     Plan,
     RunStop,
     SessionTable,
@@ -471,7 +472,15 @@ def _alarm(
     working = [
         f"{o.intent.client_order_id} (the broker's {o.broker_order_id})"
         for o in view.live.values()
-        if o.state not in DOUBTFUL and o.broker_order_id is not None
+        if o.state not in DOUBTFUL
+        and o.state is not OrderState.CANCEL_SENT
+        and o.broker_order_id is not None
+    ]
+    # A cancel sent and not settled may yet leave the order working, so it is named apart.
+    pending = [
+        f"{o.intent.client_order_id} (the broker's {o.broker_order_id})"
+        for o in view.live.values()
+        if o.state is OrderState.CANCEL_SENT
     ]
     doubtful = [o.intent.client_order_id for o in view.live.values() if o.state in DOUBTFUL]
     cutoff = cancel_cutoff(sessions.session(today).close, sessions)
@@ -480,6 +489,7 @@ def _alarm(
         "no new order",
         f"Open positions: {'; '.join(positions) or 'none'}",
         f"Working orders: {'; '.join(working) or 'none'}",
+        f"Orders with a cancel sent and not settled: {'; '.join(pending) or 'none'}",
         f"Orders in doubt, by client order id: {'; '.join(doubtful) or 'none'}",
         f"An order to cancel goes out at the broker by {cutoff:%H:%M} UTC today",
         who(mode),

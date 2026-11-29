@@ -61,6 +61,7 @@ def record(place: int = 1, broker: str | None = "b-1", **changes: object) -> Ord
         "filled": D(0),
         "entries": (),
         "sent_at": DECISION,
+        "cancel_at": None,
     }
     return OrderRecord(**fields | changes)  # type: ignore[arg-type]
 
@@ -200,6 +201,21 @@ def test_4_an_open_order_that_differs_in_one_field(changes: dict, field: str) ->
     (one,) = reconcile(book({}, (order,)), (order,), read({}, (theirs,)))
     assert found(one) == (Compared.OPEN_ORDER, "b-1", (field,))
     assert (one.book, one.broker) == (order, theirs)
+
+
+@pytest.mark.parametrize("state", [BrokerState.WORKING, BrokerState.PENDING_CANCEL])
+def test_4_an_order_with_a_cancel_sent_may_be_listed_working_or_pending(state) -> None:
+    order = record(filled=D(4), state=OrderState.CANCEL_SENT)
+    theirs = copy(order, state=state)
+    assert reconcile(book({}, (order,)), (order,), read({}, (theirs,))) == ()
+
+
+@pytest.mark.parametrize("state", [BrokerState.CANCELLED, BrokerState.FILLED, BrokerState.UNKNOWN])
+def test_4_an_order_with_a_cancel_sent_listed_in_another_state_is_a_difference(state) -> None:
+    order = record(filled=D(4), state=OrderState.CANCEL_SENT)
+    theirs = copy(order, state=state)
+    (one,) = reconcile(book({}, (order,)), (order,), read({}, (theirs,)))
+    assert found(one) == (Compared.OPEN_ORDER, "b-1", ("state",))
 
 
 def test_4_an_open_order_that_differs_in_every_field_names_each() -> None:

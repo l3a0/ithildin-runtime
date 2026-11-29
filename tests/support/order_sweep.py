@@ -38,6 +38,7 @@ RECORDED = frozenset(
         "AckEntry",
         "InDoubtEntry",
         "AbandonedEntry",
+        "CancelEntry",
         "journal_entry_key",
     }
 )
@@ -64,16 +65,24 @@ _EXECUTION = ("src/ithildinruntime/execution/", "src/ithildinruntime/runtime/")
 
 # Each exemption: where, what, and the hits it lets through, or `None` for any.
 ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
-    (_PATH, "call"): frozenset({"_broker", "submit", "_submit", "find_order"}),
-    # The name `OrderPath._called` gives the search for an order in doubt.
-    (_PATH, "text"): frozenset({"find_order"}),
+    (_PATH, "call"): frozenset({"_broker", "submit", "_submit", "find_order", "b.cancel"}),
+    # The names `OrderPath._called` gives the search for an order in doubt and a cancel, and the
+    # name of the cancel's kind, which the path reads an order's entries by.
+    (_PATH, "text"): frozenset({"find_order", "cancel"}),
     (_JOURNAL, "call"): frozenset({"_build", "_append"}),
+    # The name of the cancel's kind, which the journal writes and the fold reads.
+    (_JOURNAL, "text"): frozenset({"cancel"}),
+    # The pair-keeping cancel, which goes through the path like every other.
+    ("src/ithildinruntime/execution/send.py", "call"): frozenset({"path.cancel"}),
     ("tests/support/broken_paths.py", "call"): frozenset({"_broker", "submit", "_submit"}),
-    ("tests/support/relay_broker.py", "call"): frozenset({"submit"}),
+    ("tests/support/relay_broker.py", "call"): frozenset({"submit", "cancel"}),
     ("tests/test_broker_cases.py", "call"): frozenset({"cancel", "find_order"}),
     ("tests/test_simulated_log.py", "call"): frozenset({"cancel", "find_order"}),
-    # A watcher of the simulated broker's submit, which calls it through once a call.
-    ("tests/support/watched_broker.py", "call"): frozenset({"submit"}),
+    # The fake broker's fifth refusal, met by a cancel called by hand with no entry stored, and
+    # the path's own cancel, which a test wraps to raise once the broker's call has gone out.
+    ("tests/test_cancel.py", "call"): frozenset({"broker.cancel", "OrderPath.cancel"}),
+    # A watcher of the simulated broker's submit and cancel, which calls each through once a call.
+    ("tests/support/watched_broker.py", "call"): frozenset({"submit", "cancel"}),
     # A list read that breaks the journal first, handed to recover in place of the broker's.
     ("tests/test_recover.py", "call"): frozenset({"find_order"}),
     ("tests/support/journals.py", "call"): frozenset({"_build", "_append"}),

@@ -1,4 +1,4 @@
-"""The supervisor's deadlines: an order in doubt, the stop after the close, and a stalled run.
+"""The supervisor's deadlines: an order in doubt or an unsettled cancel, the stop, and a stall.
 
 #147 item 6 says an order in doubt halts the run past the smaller of 30 minutes
 and the time left to the cancel cutoff, and that a supervisor deadline enforces
@@ -14,6 +14,13 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    caps, so a caps blob that is missing or unreadable cannot move it. An order
    with no `sent_at` counts from its decision. Only a time strictly past the
    deadline halts, since the rule says "past".
+   An order whose cancel is unsettled, `CancelSent`, has a deadline of its own
+   in the same pair of functions. It counts from its first `cancel` entry,
+   `cancel_at`, never from `sent_at`, and is the earlier of `CANCEL_LIMIT` later
+   and the same cutoff. Slice 1 decides 20 minutes before the close and its
+   cutoff is 10 minutes before it, so a limit of 30 minutes would always land on
+   the cutoff, and the page would leave a person no time before it. #153
+   measures the 2 minutes against Alpaca's own time to confirm a cancel.
 2. **The stop waits for the close.** Outside a backtest the run's stop is
    stored no earlier than `STOP_AFTER_CLOSE` past the close, so execution
    still serves a cancel until the last moment one could land.
@@ -32,12 +39,21 @@ dead-man check #201 builds fires only once a deadline has had its chance.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 
-from ithildinruntime.core import CANCEL_CUTOFF, BeforeClose, OrderRecord, SessionTable, to_utc
+from ithildinruntime.core import (
+    CANCEL_CUTOFF,
+    BeforeClose,
+    OrderRecord,
+    OrderState,
+    SessionTable,
+    to_utc,
+)
+from ithildinruntime.core.broker_step import leg_name, pair_step
 
 __all__ = [
+    "CANCEL_LIMIT",
     "CAUSE_ENDS_AFTER",
     "HEARTBEAT_GRACE",
     "IN_DOUBT_LIMIT",
@@ -54,6 +70,7 @@ __all__ = [
 ]
 
 IN_DOUBT_LIMIT = timedelta(minutes=30)
+CANCEL_LIMIT = timedelta(minutes=2)
 STOP_AFTER_CLOSE = timedelta(minutes=5)
 STALL_AFTER_CLOSE = timedelta(minutes=60)
 # The dead-man check's grace, which #201 reads. It exceeds every deadline above
@@ -77,22 +94,65 @@ def cancel_cutoff(at: datetime, sessions: SessionTable) -> datetime:
 def in_doubt_deadline(
     order: OrderRecord, decision_at: datetime, sessions: SessionTable
 ) -> datetime:
-    """When an order in doubt halts the run, past which it does."""
-    sent = order.sent_at if order.sent_at is not None else decision_at
-    return min(sent + IN_DOUBT_LIMIT, cancel_cutoff(decision_at, sessions))
+    """When an order in doubt or one whose cancel is unsettled halts the run, once past it."""
+    start, limit = _start(order, decision_at)
+    return min(start + limit, cancel_cutoff(decision_at, sessions))
+
+
+def _start(order: OrderRecord, decision_at: datetime) -> tuple[datetime, timedelta]:
+    """When an order's deadline counts from, and how long it runs."""
+    if order.state is OrderState.CANCEL_SENT and order.cancel_at is not None:
+        return order.cancel_at, CANCEL_LIMIT
+    return (order.sent_at if order.sent_at is not None else decision_at), IN_DOUBT_LIMIT
 
 
 def past_deadline(
-    doubtful: Iterable[tuple[OrderRecord, datetime]], now: datetime, sessions: SessionTable
+    doubtful: Iterable[tuple[OrderRecord, datetime]],
+    now: datetime,
+    sessions: SessionTable,
+    partners: Mapping[str, list[str]],
 ) -> list[str]:
-    """Each order in doubt whose deadline `now` is past, as the halt names it."""
+    """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says.
+
+    `partners` names, by an unsettled cancel's client order id, each other leg
+    of its strategy's decision as a step names it, by broker id where the
+    journal holds one.
+    """
     late = []
     for order, decision_at in doubtful:
         deadline = in_doubt_deadline(order, decision_at, sessions)
         if now > deadline:
             name = order.intent.client_order_id
+            if order.state is OrderState.CANCEL_SENT:
+                start, _ = _start(order, decision_at)
+                cutoff = cancel_cutoff(decision_at, sessions)
+                # Dated, since a cancel left by an earlier session has a cutoff already past. The
+                # cutoff is the platform's own, set early, so the step reads true at any time.
+                # The step states the leg page's rule over this order and its partners, so the
+                # two pages never tell a person two things about one pair, with this order's
+                # cancel as one that has no answer. The rule leaves the rest to fill where any
+                # leg fully filled, and otherwise cancels each open leg, which holds while the send
+                # stage is the cancel's one caller. The plan's own cancels of #272 and the kill
+                # switch's repeats of #150 cancel legs of a whole pair on purpose, so whichever
+                # lands first changes this step.
+                pair = name.rsplit("-", 1)[0] + "-"
+                shown = leg_name(order.intent, str(order.broker_order_id))
+                step = (
+                    f"{pair_step([shown, *partners.get(name, [])], [str(order.broker_order_id)])}. "
+                    "Every order of the pair has a "
+                    f"client order id starting {pair}. The platform's cancel cutoff is "
+                    f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this "
+                    "halt while the cancel stays unsettled"
+                )
+                late.append(
+                    f"the cancel of {name}, the broker's {order.broker_order_id}, has been "
+                    f"unsettled since {start:%Y-%m-%d %H:%M:%S} UTC, past its deadline of "
+                    f"{deadline:%Y-%m-%d %H:%M:%S} UTC. {step}"
+                )
+                continue
             late.append(
-                f"{name} has been in doubt since {order.sent_at or decision_at:%H:%M:%S} UTC, "
-                f"past its deadline of {deadline:%H:%M:%S} UTC"
+                f"{name} has been in doubt since "
+                f"{order.sent_at or decision_at:%Y-%m-%d %H:%M:%S} UTC, "
+                f"past its deadline of {deadline:%Y-%m-%d %H:%M:%S} UTC"
             )
     return late

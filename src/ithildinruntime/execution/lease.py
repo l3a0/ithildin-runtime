@@ -33,9 +33,12 @@ who takes over a lease` give the rules. In short:
    keeps it for the next take, as rule 2 says, and `release` says which tag the
    process keeps.
 6. **An absent lease** never reads as free. Where the journal holds a `sending`
-   entry the lease once existed, so an absent one halts new orders, raises one
-   account halt and pages. The journal is read before the lease, since the other
-   order halts a healthy account in 20 of 252 interleavings.
+   or a `cancel` entry the lease once existed, so an absent one halts new orders,
+   raises one account halt and pages. The journal is read before the lease, since
+   the other order halts a healthy account in 20 of 252 interleavings. A cancel
+   still goes out: its take stores that halt first, then creates the lease with
+   its takeover owed, so the cancel tries to journal a takeover before it acts,
+   one that fails stays owed and pages, and the next send meets the stored halt.
 """
 
 from __future__ import annotations
@@ -56,6 +59,7 @@ from ithildinruntime.core import (
     KeyExists,
     Lease,
     OrdersRead,
+    Outage,
     StaleTag,
     StoreError,
     StoreUnavailable,
@@ -171,7 +175,8 @@ class AbsentHalt:
     """The halt an absent lease raises, stored once at the key its journal's head fixes.
 
     `format` is `FORMAT`. `through` and `sent_at` are the number of the journal's
-    newest entry and the time of its newest `sending` when the halt was raised.
+    newest entry and the time of its newest `sending` or `cancel` when the halt was
+    raised.
     """
 
     format: int
@@ -243,13 +248,24 @@ class AccountLease:
             return head.etag, lease
         raise Halt(f"{self.key} was rewritten while it was read, {_READS} times in a row")
 
-    def take(self, holder: Holder, tries: Tries, sent: bool, absent: Callable[[], Halt]) -> Taken:
+    def take(
+        self,
+        holder: Holder,
+        tries: Tries,
+        sent: bool,
+        absent: Callable[[], Halt],
+        *,
+        create_owed: bool = False,
+    ) -> Taken:
         """Take the lease for `holder`, or raise why it cannot be taken.
 
         `sent` says whether the journal, read before this call, holds a `sending`
-        entry, and `absent` raises the absent lease's halt where it does. A lease
-        another handler holds raises `LeaseHeld`. A store that never answers
-        raises its last refusal, for the caller to halt on.
+        or a `cancel` entry, and `absent` gives the absent lease's halt where it
+        does, which is raised. Under `create_owed`, which a cancel takes, the halt
+        is stored and not raised, unless it is an `Outage`, and the lease is
+        created with its takeover owed, so the cancel tries to journal a takeover
+        before it acts. A lease another handler holds raises `LeaseHeld`. A store that
+        never answers raises its last refusal, for the caller to halt on.
 
         A lease at exactly the tag this process kept, as `release` says, is
         this process's own, so it is taken on that tag whatever its
@@ -264,15 +280,20 @@ class AccountLease:
             now = self._clock.now()
             if found is None:
                 self._forget(left)
+                owes = sent and create_owed
                 if sent:
-                    raise absent()
-                lease = self._holding(free_lease(0, False), holder, now, None)
+                    halted = absent()
+                    if not create_owed or isinstance(halted, Outage):
+                        raise halted
+                base = free_lease(0, owes)
+                lease = self._holding(base, holder, now, (None, None) if owes else None)
                 try:
                     tag = self._write(None, lease, tries)
                 except KeyExists:
                     # Another handler's first use landed first, so read what it wrote.
                     continue
-                return Taken(Held(tag, lease), None, None)
+                # A lease created over a lost one owes the takeover a person's clear would.
+                return Taken(Held(tag, lease), base if owes else None, tag if owes else None)
             tag, lease = found
             # The tag standing proves no handler wrote since this process's own last write, so the
             # lease is this process's, held or not, and its expiry decides nothing.

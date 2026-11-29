@@ -144,7 +144,12 @@ from ithildinruntime.journal import (
     RAW_LIMIT,
     AbandonedEntry,
     AckEntry,
+    CancelAnswerEntry,
+    CancelEntry,
+    CancelledEntry,
+    CancelRefusedEntry,
     DecisionEntry,
+    ExpiredEntry,
     InDoubtEntry,
     IntentEntry,
     Journal,
@@ -197,12 +202,15 @@ from .patience import Patience, Tries, code_of
 __all__ = [
     "OVERLAP",
     "Asked",
+    "CancelOutcome",
+    "Judged",
     "OrderPath",
     "Outage",
     "Settled",
     "Shared",
     "Unread",
     "Unstored",
+    "cancel_entry",
     "copy_differs",
     "quietly",
     "read_loss",
@@ -218,6 +226,9 @@ _NUMBERS = 100
 _PASS = 5.0
 _NOT_SENT = NOT_SENT
 _DOUBTFUL = DOUBTFUL
+# The states an order can be cancelled from, and the one a cancel that settles nothing leaves.
+_CANCELLABLE = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
+_CANCEL_PENDING = frozenset({OrderState.CANCEL_SENT})
 # How many lists one takeover's time may hold before it halts.
 _LISTS = 8
 # The states a takeover finds an order late in, where a broker may still take it: a `sending`
@@ -310,6 +321,8 @@ class _Kept:
     sent: str
     # What a halt adds where an alarm about this entry could not be sent.
     added: str = ""
+    # The number of the `cancel` entry an answer to a cancel answers, or `None` for a submit's.
+    answers: int | None = None
 
     @property
     def what(self) -> str:
@@ -342,14 +355,21 @@ class Unstored:
             return tuple(kept.what for kept in self._kept)
 
     def put(
-        self, name: str, record: Record, at: datetime, sent: str, report: Callable[[], None]
+        self,
+        name: str,
+        record: Record,
+        at: datetime,
+        sent: str,
+        report: Callable[[], None],
+        answers: int | None = None,
     ) -> tuple[OrderState, str]:
         """Store what became of an order, and return its state and what a halt adds.
 
         It is kept before the first try, so no error can lose it. An order in
-        doubt alarms at once, ahead of its entry.
+        doubt alarms at once, ahead of its entry. `answers` names the `cancel`
+        entry an answer to a cancel answers, which its stand-in names too.
         """
-        kept = _Kept(name, record, at, sent)
+        kept = _Kept(name, record, at, sent, answers=answers)
         with self._lock:
             self._kept.append(kept)
         if isinstance(record, InDoubtEntry):
@@ -446,7 +466,7 @@ class Unstored:
             if any(
                 tried(lambda s=e.seq: record_of(next(self._journal.read(after=s - 1)))) == doubt
                 for e in order.entries
-                if e.kind == "in_doubt"
+                if e.kind == kind_of(doubt)
             ):
                 # An append whose answer was lost landed all the same.
                 if own is not doubt:
@@ -455,7 +475,8 @@ class Unstored:
             if isinstance(own, RejectedEntry) and order.broker_order_id is not None:
                 # The fold would take it, and the order another writer saw taken leaves the book.
                 raise Halt(f"the journal shows it {_now(order)}")
-            if own is doubt and order.state not in _DOUBTFUL:
+            unsettled = _DOUBTFUL if isinstance(doubt, InDoubtEntry) else _CANCEL_PENDING
+            if own is doubt and order.state not in unsettled:
                 self._say(
                     kept,
                     ANSWER_REFUSED(
@@ -536,17 +557,32 @@ def _holds(order: OrderRecord, record: Record) -> bool:
             return order.state == OrderState.REJECTED
         case AbandonedEntry():
             return order.state == OrderState.ABANDONED
-        case InDoubtEntry():
+        case InDoubtEntry() | CancelAnswerEntry():
             return False
+        case CancelledEntry():
+            return order.state == OrderState.CANCELLED
+        case ExpiredEntry():
+            return order.state == OrderState.EXPIRED
+        case CancelRefusedEntry():
+            return any(e.kind == "cancel_refused" and e.seq > record.answers for e in order.entries)
         case _:
             raise Halt(f"a {kind_of(record)} is never kept")
 
 
-def _doubted(kept: _Kept) -> InDoubtEntry:
-    """What stands in for an entry the fold refuses, with the bytes it held."""
+def _doubted(kept: _Kept) -> InDoubtEntry | CancelAnswerEntry:
+    """What stands in for an entry the fold refuses, with the bytes it held.
+
+    An answer to a cancel stands in as a `cancel_answer` of that cancel, since an
+    `in_doubt` moves no order out of `CancelSent`.
+    """
     record, raw, at = kept.record, None, kept.at
-    if isinstance(record, InDoubtEntry):
+    if isinstance(record, InDoubtEntry | CancelAnswerEntry):
         return record
+    if kept.answers is not None:
+        reason = f"the journal refused the {kind_of(record)} of an order that was {kept.sent}"
+        if isinstance(record, CancelledEntry | CancelRefusedEntry | ExpiredEntry):
+            raw, at = record.raw, record.received_at
+        return CancelAnswerEntry(kept.name, kept.answers, reason, raw, False, at)
     if isinstance(record, AckEntry | RejectedEntry):
         raw, at = record.raw, record.received_at
     reason = f"the journal refused the {kind_of(record)} of an order that was {kept.sent}"
@@ -695,6 +731,29 @@ class Settled(NamedTuple):
 
     state: OrderState
     said: str
+
+
+class CancelOutcome(NamedTuple):
+    """Where one cancel left its order, and what a person reads of it."""
+
+    state: OrderState
+    said: str
+
+
+class Judged(NamedTuple):
+    """What one answer to a cancel comes to, by `cancel_entry`'s rule.
+
+    - `record` is the entry it writes.
+    - `said` is what a person reads.
+    - `halt` is why it halts once the entry is journaled, or `None`.
+    - `lost` says the answer settles nothing the broker said, so the order is
+      looked up by the broker's id.
+    """
+
+    record: CancelledEntry | CancelRefusedEntry | CancelAnswerEntry | ExpiredEntry
+    said: str
+    halt: str | None
+    lost: bool
 
 
 class _Off(Exception):
@@ -1164,6 +1223,180 @@ class OrderPath:
     def lookup(self, broker_order_id: str) -> Ack:
         return self._called("lookup", Ack, lambda b: b.lookup(broker_order_id))
 
+    # Cancels
+
+    def cancel(
+        self,
+        client_order_id: str,
+        cause: int,
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        at: datetime,
+    ) -> CancelOutcome:
+        """Cancel one order the journal acknowledged, journaled before the broker is asked.
+
+        `cause` is the number of the entry that caused the cancel. No cutoff,
+        kill switch, stored halt, latch or off switch stops it, and a failure to
+        settle what the account owes its journal joins what it says rather than
+        stopping it. The account's lease is taken around it, renewed right
+        before the broker's call, and released after the answer is journaled.
+
+        An order already `CancelSent` sends nothing, since no cancel is sent
+        again yet, which #273 builds. An answer that is lost is looked up once by
+        the broker's id, stored through `keep` as a `read` of `stage` at the
+        decision `at` before it is judged. An answer that contradicts the record
+        is journaled with its bytes, and then halts.
+        """
+        self._one_account()
+        joined: list[str] = []
+        try:
+            self._shared.settle(self._report)
+        except Halt as halt:
+            joined.append(halt.reason)
+        try:
+            joined += self._take(client_order_id, cancel=True)
+            outcome = self._cancel(client_order_id, cause, keep, stage, at)
+        except Outage as outage:
+            kept = self._let_go(paged=True)
+            said = ". ".join([outage.reason, *([kept] if kept else []), *joined])
+            again = Outage(said)
+            again.after_call = outage.after_call
+            raise again from None
+        except Halt as halt:
+            if joined:
+                raise Halt(". ".join([halt.reason, *joined])) from None
+            raise
+        finally:
+            self._let_go()
+        if joined:
+            return outcome._replace(said=". ".join([outcome.said, *joined]))
+        return outcome
+
+    def _cancel(
+        self,
+        name: str,
+        cause: int,
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        at: datetime,
+    ) -> CancelOutcome:
+        shared = self._shared
+        for _ in range(_NUMBERS):
+            view = self._view()
+            order = view.orders.get(name)
+            if order is None:
+                raise Halt(f"the order {name} has no entry, so there is nothing to cancel")
+            if order.state is OrderState.CANCEL_SENT:
+                return CancelOutcome(
+                    order.state, f"the order {name} has a cancel pending, which is not sent again"
+                )
+            if order.state not in _CANCELLABLE or order.broker_order_id is None:
+                return CancelOutcome(
+                    order.state, f"the order {name} is {order.state}, so nothing is cancelled"
+                )
+            broker = order.broker_order_id
+            attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
+            try:
+                ack, view = self._record(view, CancelEntry(name, broker, attempt, cause))
+            except NumberTaken:
+                continue
+            except StoreError as error:
+                raise self._outage(
+                    f"the cancel of {name} was not stored in the journal: {code_of(error)}, so it "
+                    "is not sent"
+                ) from None
+            except Halt as halt:
+                raise Halt(
+                    f"the journal refused the cancel of {name}, so it is not sent: {halt.reason}"
+                ) from None
+            break
+        else:
+            raise Halt(f"other writers took {_NUMBERS} numbers in a row")
+        seq, order = ack.seq, view.orders[name]
+        try:
+            went = shared.clock.now()
+        except Exception:
+            went = view.sent_or_cancel_at or order.sent_at or datetime.now(UTC)
+        try:
+            # The check right before the broker's call, as a submit's: the lease still carries
+            # this path's own tag.
+            self._renew(shared.patience.tries(self._report))
+        except Halt as halt:
+            reason = f"it was not sent: {halt.reason}"
+            entry = CancelAnswerEntry(name, seq, _text(reason), None, False, went)
+            state, added = shared.unstored.put(name, entry, went, "not sent", self._report, seq)
+            stopped = f"the cancel of {name} was not sent, and it stays {state}: {halt.reason}"
+            if isinstance(halt, Outage):
+                raise Outage(f"{stopped}{added}") from None
+            raise Halt(f"{stopped}{added}") from None
+        found: object = None
+        error: str | None = None
+        try:
+            found = self._called("cancel", Ack, lambda b: b.cancel(broker))
+        except (Halt, BrokerUnavailable) as failed:
+            error = _said(failed)
+        try:
+            came = shared.clock.now()
+        except Exception:
+            # The answer is the one thing that cannot be had again, so no clock can lose it.
+            came = went
+        judged = cancel_entry(name, order, seq, found, error, came)
+        sent = f"cancelled under the broker's {_shown(broker)}"
+        state, added = shared.unstored.put(name, judged.record, came, sent, self._report, seq)
+        if judged.halt is not None:
+            raise Halt(f"{judged.halt}{added}")
+        said = judged.said
+        if judged.lost and state is OrderState.CANCEL_SENT:
+            try:
+                state, looked = self.cancel_lookup(name, keep, stage, at)
+            except Outage as outage:
+                # The cancel went out before the store stopped answering.
+                outage.after_call = True
+                raise
+            said = f"{said}. {looked}"
+        return CancelOutcome(state, f"{said}{added}")
+
+    def cancel_lookup(
+        self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
+    ) -> tuple[OrderState, str]:
+        """Look up an order whose cancel is unsettled by the broker's id, and journal what settles.
+
+        The answer is stored through `keep` as it came, and a `read` entry names
+        it, before it is judged by the same rule as a cancel's own answer. An
+        answer that settles nothing journals nothing, so the order stays
+        `CancelSent` at its worst case, and the cancel is never sent again. The
+        sync calls it for a `CancelSent` order the broker no longer lists, and a
+        cancel for one whose answer was lost.
+        """
+        self._one_account()
+        view = self._view()
+        order = view.orders[name]
+        if order.state is not OrderState.CANCEL_SENT or order.broker_order_id is None:
+            return order.state, ""
+        broker = order.broker_order_id
+        cancel = [entry.seq for entry in order.entries if entry.kind == "cancel"][-1]
+        asked = self._shared.clock.now()
+        try:
+            ack = self.lookup(broker)
+        except (Halt, BrokerUnavailable) as failed:
+            return order.state, (
+                f"the lookup of {name} by the broker's {_shown(broker)} failed: {_said(failed)}, "
+                "so its cancel stays unsettled and is not sent again"
+            )
+        ref, _ = self._kept(keep, OrderLookup(name, None, asked, None, ack), stage, at)
+        judged = cancel_entry(name, order, cancel, ack, None, asked, lookup=True)
+        if judged.halt is not None:
+            self._journaled(name, lambda v: judged.record)
+            raise Halt(f"{judged.halt}. The broker's answer is stored at {ref.key}")
+        if judged.lost or isinstance(judged.record, CancelAnswerEntry):
+            return order.state, f"{judged.said}, as {ref.key}, and it is not sent again"
+
+        def made(v: View) -> Record | None:
+            now = v.orders[name]
+            return judged.record if now.state is OrderState.CANCEL_SENT else None
+
+        return self._journaled(name, made), f"{judged.said}, as {ref.key}"
+
     def _called[R](self, name: str, kind: type[R], call: Callable[[Broker], R]) -> R:
         self._one_account()
         refused: BaseException
@@ -1185,20 +1418,33 @@ class OrderPath:
 
     # The account's lease
 
-    def _take(self, name: str) -> None:
+    def _take(self, name: str, cancel: bool = False) -> list[str]:
         """Take the account's lease for one order, and journal its takeover where one is owed.
 
         The journal is read before the lease, so a first use is told from a lost
         lease without racing another first use. A lease another handler holds
         ends the order with nothing journaled, and a failed takeover halts.
+
+        A cancel's take, under `cancel`, still goes where the lease is absent: the
+        absent lease's halt is stored first, and the lease is created with its
+        takeover owed. A takeover that fails while the lease is still this
+        handler's stops no cancel either. It returns what each of those says,
+        which the cancel joins to its own words.
         """
         shared = self._shared
         tries = shared.patience.tries(self._report)
         view = self._view(tries=tries)
         holder = replace(shared.holder, handler=f"{shared.holder.handler}-{secrets.token_hex(8)}")
+        said: list[str] = []
+
+        def absent() -> Halt:
+            halt = self._absent(view, tries)
+            said.append(halt.reason)
+            return halt
+
         try:
             taken = shared.lease.take(
-                holder, tries, view.sent_at is not None, lambda: self._absent(view, tries)
+                holder, tries, view.sent_or_cancel_at is not None, absent, create_owed=cancel
             )
         except StoreError as error:
             raise self._outage(
@@ -1208,7 +1454,18 @@ class OrderPath:
             ) from None
         self._lease = taken.held
         if taken.took is not None:
-            self._takeover(name, taken)
+            try:
+                self._takeover(name, taken)
+            except Halt as halt:
+                # A cancel goes on under a takeover that failed while the lease is still this
+                # handler's, its stored list's outage included, which the takeover's own page
+                # names, and the takeover stays owed. One whose rewrite found another handler's
+                # dropped the lease, and halts. The renewal before the broker's call still stops
+                # a cancel whose lease is gone.
+                if not cancel or self._lease is None:
+                    raise
+                said.append(halt.reason)
+        return said
 
     def _takeover(self, name: str, taken: Taken) -> None:
         """Store the broker's order list and journal the takeover, before this handler acts.
@@ -1274,7 +1531,9 @@ class OrderPath:
             what = f"the takeover of the list at {ref.key} lost its number {_STARTS_OVER + 1} times"
             raise self._failed(what, "")
         late_said = f", and finds {', '.join(late)} late" if late else ""
-        if owed_from is None:
+        if owed_from is None and took.count == 0:
+            whose = "a lease that was absent, which a cancel created again"
+        elif owed_from is None:
             whose = "a lease a person cleared"
         else:
             run = f" of the run {took.run}" if took.handler == owed_from and took.run else ""
@@ -1357,7 +1616,9 @@ class OrderPath:
         """A takeover that failed: new orders halt, and the lease owes it or expires into one.
 
         A store that refused or did not answer is an `Outage`, which pages once
-        with the owner's step. The send then tries only the release of the lease.
+        with the owner's step. A send then tries only the release of the lease. A
+        cancel goes on, so it also tries its own entry, which pages again where
+        the store still refuses it.
         """
         reason = (
             f"the takeover of the account's lease failed: {what}{': ' if why else ''}{why}. No new "
@@ -1370,21 +1631,16 @@ class OrderPath:
     def _absent(self, view: View, tries: Tries) -> Halt:
         """Raise the absent lease's one halt, at a key two finders of one journal share."""
         shared = self._shared
-        assert view.sent_at is not None
-        key = account_halt_key(
-            shared.account, "execution", "lease_absent", view.sent_at, view.through.seq
-        )
+        sent = view.sent_or_cancel_at
+        assert sent is not None
+        key = account_halt_key(shared.account, "execution", "lease_absent", sent, view.through.seq)
         lost = (
             f"the account's lease is absent at {shared.lease.key}, and the journal holds a sending "
-            f"through entry {view.through.seq}, so the lease was lost"
+            f"or a cancel through entry {view.through.seq}, so the lease was lost"
         )
         reason = f"{lost}. New orders halt, and the halt stands at {key} until a person releases it"
         held = AbsentHalt(
-            FORMAT,
-            shared.account,
-            view.through.seq,
-            view.sent_at,
-            shared.storage.halt_record(Halt(reason)),
+            FORMAT, shared.account, view.through.seq, sent, shared.storage.halt_record(Halt(reason))
         )
         data = encode(held)
         try:
@@ -2221,6 +2477,126 @@ def copy_differs(
     else:
         pairs.append(("broker_order_id", is_broker_id(copy.broker_order_id), True))
     return [name for name, one, other in pairs if one != other]
+
+
+def cancel_entry(
+    name: str,
+    order: OrderRecord,
+    cancel: int,
+    ack: object,
+    error: str | None,
+    at: datetime,
+    *,
+    lookup: bool = False,
+) -> Judged:
+    """The entry one answer to a cancel, or one lookup of an order whose cancel is unsettled,
+    comes to.
+
+    It is the one rule for both, which the order path's cancel, its lookup and
+    the sync all run. The broker's copy decides the entry, not the outcome, and
+    never by the submit's rule.
+
+    1. A `cancelled` copy writes `cancelled`, and an `expired` one `expired`,
+       where its fills are the journal's. Otherwise each waits for the fills.
+    2. A `filled` copy writes a `cancel_answer`, and the fills end the order.
+    3. A refusal of the cancel with a `working` copy writes `cancel_refused`,
+       before or past the close. A refused lookup with a `working` copy halts as
+       rule 6 does, since it says nothing of whether the cancel was refused.
+    4. A cancel taken with no copy, or with a `working` or `pending_cancel` copy,
+       and any answer, refused or not, with a `pending_cancel` copy, writes a
+       `cancel_answer`, since the cancel is pending.
+    5. A lost answer, one that is not plain bytes at a UTC time, one past
+       `RAW_LIMIT`, and an outcome that settles nothing write a `cancel_answer`,
+       and the order is looked up.
+    6. No such order, a refusal with no copy, a copy of another order, and a
+       copy that says `rejected` or `unknown` write a `cancel_answer` with the
+       bytes, and halt, since each contradicts the journal. A lookup refused with
+       no copy halts the same way, saying whether the cancel landed is unknown.
+    """
+    broker = order.broker_order_id
+    what = f"the lookup of {name}" if lookup else f"the cancel of {name}"
+    what = f"{what}, the broker's {_shown(broker or '')},"
+
+    def answer(
+        reason: str,
+        raw: bytes | None = None,
+        cut: bool = False,
+        when: datetime = at,
+        *,
+        halts: bool = False,
+        lost: bool = False,
+        unknown: bool = False,
+    ) -> Judged:
+        entry = CancelAnswerEntry(name, cancel, _text(reason), raw, cut, when)
+        said = f"{what} {reason}"
+        why = (
+            "so whether the cancel landed is unknown"
+            if unknown
+            else "which contradicts the journal"
+        )
+        halt = f"{said}, {why}, so the decision halts" if halts else None
+        return Judged(entry, said, halt, lost)
+
+    if error is not None or type(ack) is not Ack:
+        why = error if error is not None else f"the broker gave a {error_name(type(ack))}"
+        return answer(f"has no answer: {why}", lost=True)
+    raw, came = _plain(lambda: ack.raw, bytes), _utc(ack.received_at)
+    if raw is None or came is None:
+        return answer("has an answer that is not plain bytes at a UTC time", lost=True)
+    if len(raw) > RAW_LIMIT:
+        return answer(
+            f"has an answer longer than {RAW_LIMIT} bytes", raw[:RAW_LIMIT], True, came, lost=True
+        )
+    copy, outcome = ack.order, ack.outcome
+    if outcome is Outcome.NOT_FOUND:
+        return answer("is answered with no such order", raw, False, came, halts=True)
+    if outcome not in (Outcome.ACCEPTED, Outcome.REJECTED):
+        return answer(f"is answered {_outcome(outcome)}", raw, False, came, lost=True)
+    if copy is None:
+        if outcome is Outcome.ACCEPTED:
+            return answer("was taken with no copy of the order, so it is pending", raw, False, came)
+        return answer(
+            "was refused with no copy of the order", raw, False, came, halts=True, unknown=lookup
+        )
+    if ack.broker_order_id not in (None, broker) or copy_differs(order.intent, copy, broker):
+        return answer("is answered with a copy of another order", raw, False, came, halts=True)
+    state, filled = copy.state, copy.filled
+    if state in (BrokerState.CANCELLED, BrokerState.EXPIRED) and filled != order.filled:
+        return answer(
+            f"found it {state.value} with {filled} filled, and the journal holds {order.filled}, "
+            "so it waits for the fills",
+            raw,
+            False,
+            came,
+        )
+    if state is BrokerState.CANCELLED:
+        entry = CancelledEntry(name, cancel, filled, raw, False, came)
+        said = f"{what} found it cancelled" if lookup else f"{what} is confirmed"
+        return Judged(entry, said, None, False)
+    if state is BrokerState.EXPIRED:
+        entry = ExpiredEntry(name, filled, raw, False, came)
+        return Judged(entry, f"{what} found it expired", None, False)
+    if state is BrokerState.FILLED:
+        return answer("found it filled before the cancel, so its fills end it", raw, False, came)
+    if state is BrokerState.WORKING and outcome is Outcome.REJECTED and lookup:
+        # A refused lookup says nothing of whether the cancel was refused, so it never returns
+        # the order from `CancelSent`. A copy that shows the order closed still settles it.
+        return answer(
+            "is refused, and its copy shows the order working",
+            raw,
+            False,
+            came,
+            halts=True,
+            unknown=True,
+        )
+    if state is BrokerState.WORKING and outcome is Outcome.REJECTED:
+        reason = "the broker refused the cancel, and the order is still working"
+        entry = CancelRefusedEntry(name, cancel, reason, raw, False, came)
+        return Judged(entry, f"{what} was refused, and the order is still working", None, False)
+    if state in (BrokerState.WORKING, BrokerState.PENDING_CANCEL):
+        return answer(f"found it {state.value}, so the cancel is pending", raw, False, came)
+    shown = state.value if isinstance(state, BrokerState) else "in no state"
+    return answer(f"is answered with a copy that says {shown}", raw, False, came, halts=True)
 
 
 def _outcome(outcome: object) -> str:

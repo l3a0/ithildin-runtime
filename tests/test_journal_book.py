@@ -53,6 +53,10 @@ from tests.support.journals import (
     abandoned,
     ack,
     add,
+    cancel,
+    cancel_answer,
+    cancel_refused,
+    cancelled,
     decision,
     disputed,
     expired,
@@ -151,11 +155,28 @@ ALLOWED = {
     ("whole", "PartlyFilled"): "Filled",
     ("expired", "Acknowledged"): "Expired",
     ("expired", "PartlyFilled"): "Expired",
+    ("part", "CancelSent"): "CancelSent",
+    ("whole", "CancelSent"): "Filled",
+    ("expired", "CancelSent"): "Expired",
+    ("cancel", "Acknowledged"): "CancelSent",
+    ("cancel", "PartlyFilled"): "CancelSent",
+    ("cancelled", "CancelSent"): "Cancelled",
+    # A refused cancel returns the order to what its own fills say, so the route decides.
+    ("cancel_refused", "CancelSent"): "Acknowledged",
+    ("cancel_refused", "CancelSent part"): "PartlyFilled",
+    ("cancel_answer", "CancelSent"): "CancelSent",
     # A dispute moves no state, and is allowed wherever its fill was applied.
     ("disputed_fill", "PartlyFilled"): "PartlyFilled",
     ("disputed_fill", "Filled"): "Filled",
     ("disputed_fill", "Expired"): "Expired",
+    ("disputed_fill", "CancelSent part"): "CancelSent",
 }
+# The same `cancelled` read twice moves no order, so it is allowed and is no move.
+REPEATS = {("cancelled", "Cancelled"): "Cancelled"}
+# The routes whose order has no fill, where a dispute of one halts.
+UNFILLED = {"Expired unfilled", "CancelSent", "Cancelled"}
+# The kinds that answer a cancel, which name the `cancel` entry they answer.
+ANSWERS = {"cancelled", "cancel_refused", "cancel_answer"}
 ROUTES = (
     "none",
     "Intended",
@@ -173,6 +194,9 @@ ROUTES = (
     "Rejected late",
     "Expired",
     "Expired unfilled",
+    "CancelSent",
+    "CancelSent part",
+    "Cancelled",
 )
 ACTS = (
     "intent",
@@ -188,14 +212,28 @@ ACTS = (
     "whole",
     "expired",
     "disputed_fill",
+    "cancel",
+    "cancelled",
+    "cancel_refused",
+    "cancel_answer",
 )
 # The routes that gave the order a broker's id, which a fill names it by.
-MAPPED = {"Acknowledged", "PartlyFilled", "Filled", "Rejected late", "Expired", "Expired unfilled"}
+MAPPED = {
+    "Acknowledged",
+    "PartlyFilled",
+    "Filled",
+    "Rejected late",
+    "Expired",
+    "Expired unfilled",
+    "CancelSent",
+    "CancelSent part",
+    "Cancelled",
+}
 
 
 def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     assert {route_.split()[0] for route_ in ROUTES} - {"none"} == {s.value for s in OrderState}
-    assert {a for a, _ in ALLOWED} == set(ACTS)
+    assert {a for a, _ in ALLOWED} | {a for a, _ in REPEATS} == set(ACTS)
     names = {"approved": "verdict", "refused": "verdict", "part": "fill", "whole": "fill"}
     # A broker's record and what the platform did not send move no order of the platform's.
     unowned = {"outside_record", "unmatched_record", "unmatched_fill", "unmatched_order"}
@@ -223,6 +261,9 @@ def test_3_every_state_against_every_kind(route_: str, act: str) -> None:
     late = add(journal, read(LATE)) if act == "lost" else 0
     before = journal.view()
     done = before.orders[name].filled if name in before.orders else Decimal(0)
+    entries = before.orders[name].entries if name in before.orders else ()
+    # An answer names the order's newest cancel, or, where it has none, entry 1, no cancel.
+    asked = next((e.seq for e in reversed(entries) if e.kind == "cancel"), 1)
     record = {
         "intent": IntentEntry(3, planned(1, 4)),
         "approved": verdict(name),
@@ -237,15 +278,28 @@ def test_3_every_state_against_every_kind(route_: str, act: str) -> None:
         "whole": filled(fill("new", "b1", 4 - done or 1)),
         "expired": expired(name, done),
         "disputed_fill": disputed(fill("b1-f1", "b1", 2, "10.26")),
+        "cancel": cancel(name),
+        "cancelled": cancelled(name, asked, done),
+        "cancel_refused": cancel_refused(name, asked),
+        "cancel_answer": cancel_answer(name, asked),
     }[act]
-    end = None if route_ == "Expired unfilled" and act == "disputed_fill" else ALLOWED.get(
-        (act, state)
-    )  # fmt: skip
+    if route_ in UNFILLED and act == "disputed_fill":
+        end = None
+    else:
+        end = ALLOWED.get((act, route_), ALLOWED.get((act, state)))
+    if (act, state) in REPEATS:
+        view = accepts(journal, record)
+        assert view.orders[name] == before.orders[name]
+        return
     if end is None:
         if act == "disputed_fill":
             match = "disputes the fill b1-f1, which no entry applied"
         elif act in ("part", "whole") and route_ not in MAPPED:
             match = "of the broker's order b1, which no order was acknowledged under"
+        elif act in ANSWERS and route_ == "none":
+            match = f"answers a cancel of {name}, which has no entry"
+        elif act in ANSWERS and asked == 1:
+            match = f"answers entry 1, which is no cancel of {name}"
         else:
             stands = "has no entry" if state == "none" else f"is {state}"
             match = f"of the order {name}, which {stands}$"
@@ -274,6 +328,7 @@ def test_3_the_table_holds_no_other_move() -> None:
         OrderState.IN_DOUBT,
         OrderState.ACKNOWLEDGED,
         OrderState.PARTLY_FILLED,
+        OrderState.CANCEL_SENT,
     }
     assert DOUBTFUL == {OrderState.SENDING, OrderState.IN_DOUBT}
     assert NOT_SENT == {OrderState.INTENDED, OrderState.APPROVED}
@@ -283,10 +338,18 @@ def test_3_the_table_holds_no_other_move() -> None:
 
 
 @pytest.mark.parametrize("state", [r for r in ROUTES if r != "none"])
-def test_an_order_is_in_the_book_at_its_remainder_in_the_five_open_states_alone(state: str) -> None:
+def test_an_order_is_in_the_book_at_its_remainder_in_the_six_open_states_alone(state: str) -> None:
     journal, name = at(state)
     book = journal.view().book
-    left = {"Approved": 4, "Sending": 4, "InDoubt": 4, "Acknowledged": 4, "PartlyFilled": 2}
+    left = {
+        "Approved": 4,
+        "Sending": 4,
+        "InDoubt": 4,
+        "Acknowledged": 4,
+        "PartlyFilled": 2,
+        "CancelSent": 4,
+        "CancelSent part": 2,
+    }
     if state in left:
         ((strategy, (order,)),) = book.open_orders_by_strategy.items()
         assert strategy == CHAN
