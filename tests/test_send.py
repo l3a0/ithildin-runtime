@@ -375,6 +375,51 @@ def test_a_lease_another_handler_holds_abandons_the_plan_and_halts_naming_the_ho
     assert made.states() == {first: "Abandoned", second: "Abandoned"}
 
 
+@pytest.mark.parametrize("fault", ["unanswered", "landed unanswered"])
+def test_a_pair_whose_first_release_did_not_land_sends_its_second_leg(fault: str) -> None:
+    # The stage's one `Account` keeps the tag of leg 1's lease, so leg 2's take finds the lease
+    # as this process last wrote it, or free where the release landed, and takes it (#256).
+    made = world()
+    made.ready(close_of(FULL), PAIR)
+    first, second = gates_names(made)
+    key = account_lease_key(ACCOUNT)
+    state = {"on": False, "releases": 0}
+
+    def no_answer() -> None:
+        # A refusal S3 gives with a 403 reads as no answer, as every outage does.
+        raise StoreUnavailable(key, "AccessDenied: the store's own text")
+
+    def before(number: int, op: str, key_: str) -> None:
+        if key_ != key:
+            # The release reads only the lease, so any other call means it has returned.
+            state["on"] = False
+            return
+        if op == "replace" and made.kinds()[-1:] == ["ack"] and not state["releases"]:
+            state["on"] = True
+        if not state["on"]:
+            return
+        if op == "replace":
+            state["releases"] += 1
+            if fault == "landed unanswered" and state["releases"] == 1:
+                return
+            no_answer()
+        if op == "head" and fault == "landed unanswered":
+            no_answer()
+
+    def after(number: int, op: str, key_: str) -> None:
+        if state["on"] and fault == "landed unanswered" and op == "replace":
+            if key_ == key and state["releases"] == 1:
+                no_answer()
+
+    made.store.before, made.store.after = before, after
+    result = made.send_attempt()
+    assert state["releases"] > 0, "leg 1's release met the fault"
+    assert result.halt is None
+    assert made.submits() == [first, second]
+    assert made.states() == {first: "Acknowledged", second: "Acknowledged"}
+    assert "takeover" not in made.kinds()
+
+
 def test_an_off_switch_before_the_first_leg_ends_in_partly_sent() -> None:
     made = world()
     made.ready(close_of(FULL), PAIR)
