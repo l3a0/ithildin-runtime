@@ -139,7 +139,7 @@ def stopped(made: ReceiveLoop, thread: threading.Thread, failures: list) -> None
     assert not thread.is_alive() and failures == []
 
 
-# #150 item 2: a start runs the kept handler, so a switch pulled while down is served
+# #150 item 2: a start before the run's stop runs the kept handler, serving a pull made while down
 
 
 def test_every_start_runs_the_kept_handler_once_with_no_event(tmp_path) -> None:
@@ -163,7 +163,8 @@ def test_a_start_runs_the_kept_handler_before_its_first_full_check_returns(tmp_p
 
     def slow(*args, **kwargs):
         checking.set()
-        assert held.wait(10)
+        # Longer than the test's own wait, so a failure is the test's assertion alone.
+        assert held.wait(30)
         return real(*args, **kwargs)
 
     made._ready_items = slow  # type: ignore[method-assign]

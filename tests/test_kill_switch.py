@@ -86,7 +86,7 @@ def journaled_first(made: SendWorld, monkeypatch) -> list[str]:
     return watch_cancels(monkeypatch, before)
 
 
-# Item 2: an absent switch, as every start reads it
+# Item 2: an absent switch, as every start before the run's stop reads it
 
 
 def test_an_absent_switch_is_done_and_journals_nothing() -> None:
