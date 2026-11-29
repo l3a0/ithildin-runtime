@@ -16,7 +16,8 @@ process. So each page here goes through three steps.
    each claim it has settled, and asks the store about it no more.
 2. **Push.** The alarm goes to the channel. A claim the store would not take,
    for any reason but an existing key, still pushes, and its page says another
-   instance may page it too and names the broker's console.
+   instance, or this one after a restart, may page it too and names the broker's
+   console. A push that went writes a `MONITORING` line naming the key.
 3. **Record the push.** A sent record beside the claim says the push went. A
    push the channel refused leaves no sent record, and the page is owed. Every
    channel `Pages` takes has `push`, which posts whatever a cause's interval,
@@ -270,13 +271,19 @@ class Pages:
             # instance saw go, so its sweep skips the key, whether this instance's claim
             # landed with its answer lost or another instance left one unsent there: this
             # push paged the fault the key names. A restart or another instance pushes it
-            # again. The journal line is what such a repeat page points to.
+            # again. A sweep's "Pushed again" page, for a claim that landed, points to
+            # this journal line.
             if pushed is Paged.SENT:
                 with self._lock:
                     self._settled.add(claim)
                     self._sent.add(claim)
                 self._journal(
-                    {"page": claim, "claim": "not stored", "sent_record": "not confirmed"}
+                    {
+                        "page": claim,
+                        "claim": "not confirmed",
+                        "sent_record": "not confirmed",
+                        "error": type(error).__name__,
+                    }
                 )
             return pushed
         with self._lock:

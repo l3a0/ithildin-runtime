@@ -506,7 +506,12 @@ def test_a_claim_that_lands_with_its_answer_lost_pages_once_an_instance(world: W
     assert pages.page(HALT_STORED("a halt"), claim) is Paged.SENT
     world.store.create = create  # type: ignore[method-assign]
     # The journal names the push, which a repeat page from a restart points to.
-    said = {"page": claim, "claim": "not stored", "sent_record": "not confirmed"}
+    said = {
+        "page": claim,
+        "claim": "not confirmed",
+        "sent_record": "not confirmed",
+        "error": "Outage",
+    }
     assert lines == ["MONITORING " + json.dumps(said, sort_keys=True)]
     # The sweep lists the claim that landed, with no sent record, and pushes nothing again.
     world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
@@ -527,14 +532,25 @@ def test_a_refused_push_whose_claim_landed_is_pushed_by_the_sweep(world: World) 
             pass
         raise StoreUnavailable(key, "the answer was lost")
 
+    lines: list[str] = []
+    pages = Pages(
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=lines.append,
+    )
     world.store.create = lands_then_loses  # type: ignore[method-assign]
     world.channel.refuse = True
-    assert world.pages.page(HALT_STORED("a halt"), claim) is Paged.REFUSED
+    assert pages.page(HALT_STORED("a halt"), claim) is Paged.REFUSED
+    # No line says a refused push went.
+    assert lines == []
     world.channel.refuse = False
     world.store.create = create  # type: ignore[method-assign]
     # A push that went nowhere is not one this instance saw go, so the sweep sends it.
     world.timer.move(CLAIM_LIMIT.total_seconds() + 1)
-    assert world.pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == [(claim, Paged.SENT)]
+    assert pages.resend(f"runs/{DEPLOYMENT}/{RUN}/monitoring/pages/") == [(claim, Paged.SENT)]
     assert len(world.channel.alarms) == 1
 
 
@@ -563,6 +579,9 @@ def test_a_store_that_takes_no_writes_pages_an_outage_window_once_an_instance(
         assert stage(_Item(at), lambda: None).halt is not None
     assert len(_own_halts(world)) == 1
     assert "could not store its claim" in _own_halts(world)[0].reason
+    assert "another instance, or this one after a restart, may page it too" in (
+        _own_halts(world)[0].reason
+    )
     # Another instance, with no claim to find, pages the window once more.
     other = world.stage(world.pages_of("monitoring@b"))
     assert other(_Item(FOURTH), lambda: None).halt is not None

@@ -264,7 +264,7 @@ finished. Each quality has a home in these two docs.
    halt says why, and every live halt holds until the owner clears it, as
    what-a-person-runs.md's `## What a person runs` says.
 5. **Monitoring.** A monitoring component reports every decision and
-   raises one alarm per cause, rarely two and never none, and a dead-man
+   raises one alarm per cause, rarely more and never none, and a dead-man
    check outside AWS catches the
    silence nothing inside can report, as architecture/06-runtime.md's
    `## When something is wrong` says.
