@@ -21,6 +21,7 @@ from ithildinruntime.core import InstrumentId
 __all__ = [
     "READS",
     "AccountEvent",
+    "CancelFault",
     "EditCash",
     "EditOrder",
     "EditPosition",
@@ -49,6 +50,19 @@ class OrderFault(StrEnum):
     DUPLICATE = "duplicate"
     BAD_TYPE = "bad_type"
     BAD_QTY = "bad_qty"
+
+
+class CancelFault(StrEnum):
+    """What happens to a cancel of one order, which a cancel's own answer meets.
+
+    - `lose_answer`: the cancel lands, and its answer is lost.
+    - `lose_request`: the cancel never lands, and its answer is lost.
+    - `refuse`: the broker refuses the cancel and leaves the order working.
+    """
+
+    LOSE_ANSWER = "lose_answer"
+    LOSE_REQUEST = "lose_request"
+    REFUSE = "refuse"
 
 
 @dataclass(frozen=True)
@@ -137,11 +151,15 @@ class Faults:
     - `orders` maps a client order id to what happens to that order.
     - `reads` maps a read's name and its count among that read's calls to its failure.
     - `events` maps a count of every call to what someone does to the account just before it.
+    - `cancels` maps a client order id to what happens to a cancel of it, apart
+      from `orders`, so an order can both strand and lose its cancel's answer.
     """
 
     orders: Mapping[str, OrderFault | Late | FillPart] = field(default_factory=dict)
     reads: Mapping[tuple[str, int], ReadFault] = field(default_factory=dict)
     events: Mapping[int, AccountEvent] = field(default_factory=dict)
+    # Last, so a caller that names the others by place is unchanged.
+    cancels: Mapping[str, CancelFault] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         for name, order in self.orders.items():
@@ -150,7 +168,11 @@ class Faults:
         for what in self.events.values():
             if not isinstance(what, EditCash | EditPosition | EditOrder | ForeignOrder):
                 raise ValueError(f"{what!r} is nothing anyone does to an account")
+        for name, cancel in self.cancels.items():
+            if not isinstance(cancel, CancelFault):
+                raise ValueError(f"{cancel!r} is nothing that happens to a cancel of {name}")
         object.__setattr__(self, "orders", MappingProxyType(dict(self.orders)))
+        object.__setattr__(self, "cancels", MappingProxyType(dict(self.cancels)))
         object.__setattr__(self, "reads", MappingProxyType(dict(self.reads)))
         object.__setattr__(self, "events", MappingProxyType(dict(self.events)))
         for (read, count), fault in self.reads.items():

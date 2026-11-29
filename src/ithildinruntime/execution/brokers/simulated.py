@@ -84,6 +84,7 @@ from ithildinruntime.core import (
 )
 
 from .faults import (
+    CancelFault,
     EditCash,
     EditOrder,
     EditPosition,
@@ -213,11 +214,18 @@ class SimulatedBroker:
                 order = self._log.orders.get(broker_order_id)
                 if order is None:
                     return _rejected("the account holds no such order", now)
+                fault = self._faults.cancels.get(order.client_order_id or "")
+                if fault is CancelFault.LOSE_REQUEST:
+                    raise BrokerUnavailable("answer", TimeoutError)
+                if fault is CancelFault.REFUSE:
+                    return _found(order, now, Outcome.REJECTED)
                 if order.state is not BrokerState.WORKING or (clock or now) > _close_of(order):
                     return _found(order, now, Outcome.REJECTED)
                 close = SimClose(broker_order_id, BrokerState.CANCELLED, now, None, None)
                 taken = self._log.append(SimEvents(closed=(close,)), now, clock)
                 if taken is None:
+                    if fault is CancelFault.LOSE_ANSWER:
+                        raise BrokerUnavailable("answer", TimeoutError)
                     return _found(self._log.orders[broker_order_id], now)
             lost.append(taken)
         raise BrokerUnavailable(_CONTENDED, lost[-1])

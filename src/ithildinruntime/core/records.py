@@ -827,6 +827,8 @@ class OrderState(StrEnum):
     REJECTED = "Rejected"
     EXPIRED = "Expired"
     LOST = "Lost"
+    CANCEL_SENT = "CancelSent"
+    CANCELLED = "Cancelled"
 
 
 @dataclass(frozen=True)
@@ -847,6 +849,8 @@ class OrderRecord(_Record):
     - `entries` names each entry that moved it, oldest first. A `disputed_fill`
       and a repeated `fill` move no order, so neither is named.
     - `sent_at` is its `sending` entry's `built_at`, or `None` before one.
+    - `cancel_at` is its first `cancel` entry's `built_at`, or `None` before one,
+      which the unsettled cancel's deadline counts from.
     """
 
     intent: OrderIntent
@@ -856,6 +860,7 @@ class OrderRecord(_Record):
     filled: Quantity
     entries: tuple[OrderEntry, ...]
     sent_at: datetime | None
+    cancel_at: datetime | None
 
 
 class FillBasis(StrEnum):

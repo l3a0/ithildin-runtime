@@ -12,8 +12,8 @@ import json
 from datetime import datetime
 from fractions import Fraction
 
-# From #142's item 13: an order is open in these states and in no other.
-OPEN = ("Approved", "Sending", "InDoubt", "Acknowledged", "PartlyFilled")
+# From #142's item 13: an order is open in these states and in no other. #149 adds the cancel's.
+OPEN = ("Approved", "Sending", "InDoubt", "Acknowledged", "PartlyFilled", "CancelSent")
 
 
 def row(data: bytes) -> dict:
@@ -107,11 +107,16 @@ def _state(name: str, order: dict, filled: Fraction, bodies: list[dict]) -> str:
         ("rejected", "Rejected"),
         ("expired", "Expired"),
         ("refused", "Refused"),
+        ("cancelled", "Cancelled"),
     ):
         if kind in kinds:
             return state
     if filled == Fraction(order["qty"]):
         return "Filled"
+    # A cancel stands until the broker refuses it, whatever answers that settle nothing follow.
+    asked = [kind for kind in kinds if kind in ("cancel", "cancel_refused")]
+    if asked and asked[-1] == "cancel":
+        return "CancelSent"
     if filled:
         return "PartlyFilled"
     last = {
@@ -119,6 +124,7 @@ def _state(name: str, order: dict, filled: Fraction, bodies: list[dict]) -> str:
         "sending": "Sending",
         "in_doubt": "InDoubt",
         "ack": "Acknowledged",
+        "cancel_refused": "Acknowledged",
     }
     return last[kinds[-1]] if kinds else "Intended"
 

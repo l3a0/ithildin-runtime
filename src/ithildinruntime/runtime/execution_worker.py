@@ -13,8 +13,8 @@ backtest's opening of its account the simulated broker's own, through
    worker starts all the same, because a start that fails only restarts it. The
    reason names the parts of #10 that lift it.
 
-A deploy to shadow starts on a merge, and nothing yet serves a kill switch, a
-second instance or a lone leg there, so shadow waits for the parts that do. A
+A deploy to shadow starts on a merge, and nothing yet serves a kill switch or
+a second instance there, so shadow waits for the parts that do. A
 backtest's account goes to no real store, where its opening entry and its
 simulated fills could never be deleted.
 
@@ -80,7 +80,7 @@ SEND_ROW = Stage(
 )
 
 # The parts of #10 that shadow waits for, and the one paper waits for beside them.
-_SHADOW = "#149, #150, #151 and #155"
+_SHADOW = "#150 and #151"
 _PAPER = "#153"
 
 

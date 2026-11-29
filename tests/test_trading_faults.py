@@ -29,6 +29,7 @@ from ithildinruntime.core import RECOVER_STAGE, SEND_STAGE, OrderState
 from ithildinruntime.execution.brokers.faults import Faults, OrderFault, ReadFault
 from ithildinruntime.journal import Journal
 from tests.support.faulted import ACCOUNT, Day, Replay, counted
+from tests.support.watched_broker import watch_cancels
 
 _S = OrderState
 DAYS = 6
@@ -114,7 +115,10 @@ def test_2_an_ack_withheld_across_two_decisions_is_found_and_never_sent_again(
     )
     replay = Replay(every_session, tmp_path, faults)
     counted(monkeypatch, replay)
+    cancels = watch_cancels(monkeypatch)
     days = run(replay)
+    # No leg was accepted when the stage halted, so it settles nothing and cancels nothing.
+    assert cancels == []
     # Day 2: the broker took the first order and its answer was lost, so its partner is not sent.
     assert list(days[2].halts) == [SEND_STAGE]
     assert f"the order {DAY_2_FIRST} is InDoubt" in days[2].halts[SEND_STAGE]

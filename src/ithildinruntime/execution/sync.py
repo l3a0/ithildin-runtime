@@ -13,8 +13,10 @@ two never drift apart.
    lists, as `execution/outside.py` sorts them, and halts on a fill in dispute
    or anything kept as unmatched, ahead of any lookup.
 4. It looks up each order the journal holds at the broker that the broker no
-   longer lists, and records the entry of its end, or halts. An answer that
-   halts is not stored, which #211 changes.
+   longer lists, and records the entry of its end, or halts. A `CancelSent`
+   order's lookup goes through `OrderPath.cancel_lookup`, which stores the
+   answer as it came before the cancel's own rule judges it. Any other answer
+   that halts is not stored, which #274 changes.
 
 What a person reads shows a broker's order or fill id where it is one the
 journal takes, and no other text of the broker's.
@@ -124,13 +126,15 @@ def journal_read(
     stage: str,
     at: datetime,
     clock: Clock,
+    keep: Keep,
     report: Callable[[], None],
 ) -> tuple[View, int]:
     """Journal one stored read of the broker, and return the view after it and its entry's number.
 
     `ref` is the stored capture that holds `read`. A read that did not come
     whole halts once its `read` entry is stored, and so does a fill in
-    dispute or anything kept as unmatched, ahead of any lookup.
+    dispute or anything kept as unmatched, ahead of any lookup. `keep` stores
+    the lookup of a `CancelSent` order the broker no longer lists.
     """
     view = recorded(account, view, lambda v: _read_entry(v, stage, ref, read, at, clock), report)
     seq = next(n for n, entry in view.reads.items() if entry.ref == ref)
@@ -147,7 +151,11 @@ def journal_read(
     _ = view.book
     listed = {order.broker_order_id for order in read.open_orders.orders}
     for name, order in view.live.items():
-        if order.state in AT_THE_BROKER and order.broker_order_id not in listed:
+        if order.state is OrderState.CANCEL_SENT and order.broker_order_id not in listed:
+            # A cancel's lookup is stored before it is judged, by the cancel's own rule.
+            path.cancel_lookup(name, keep, stage, at)
+            view = account.view(report)
+        elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
             view = _ended(account, view, name, order, path, report)
     return view, seq
 

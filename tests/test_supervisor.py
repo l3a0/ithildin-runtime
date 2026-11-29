@@ -52,6 +52,7 @@ from ithildinruntime.core import (
     supervisor_start_key,
     to_utc,
 )
+from ithildinruntime.core.broker_step import pair_step
 from ithildinruntime.core.strategy import STRATEGIES
 from ithildinruntime.execution.controls import Controls
 from ithildinruntime.journal import Journal, PauseEntry, record_of
@@ -67,6 +68,7 @@ from ithildinruntime.runtime.supervisor import (
     Supervisor,
 )
 from ithildinruntime.runtime.supervisor.deadline import (
+    CANCEL_LIMIT,
     HEARTBEAT_GRACE,
     IN_DOUBT_LIMIT,
     STALL_AFTER_CLOSE,
@@ -81,6 +83,7 @@ from tests.support.journals import (
     OTHER,
     WRITER,
     add,
+    cancel,
     decision,
     opening,
     placed,
@@ -424,7 +427,75 @@ def test_an_order_in_doubt_halts_the_run_only_past_its_deadline(
 
 
 def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
-    assert IN_DOUBT_LIMIT < HEARTBEAT_GRACE
+    # #200's comment on #149, item 2: the unsettled cancel's deadline joins the order in doubt's.
+    assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
+
+
+def _cancel_pending(
+    world: World, sent_at: datetime, cancel_at: datetime, *partners: OrderIntent
+) -> str:
+    """An order of today's decision sent at `sent_at`, whose cancel at `cancel_at` is unsettled.
+
+    `partners` join the decision as the order's other legs, with no entry of their own.
+    """
+    order = planned(1, 5, at=DECIDED[TODAY])
+    add(world.journal, decision(order, *partners, at=DECIDED[TODAY], read=2))
+    decided = world.journal.head().seq
+    for record in route("Acknowledged", order, decided=decided):
+        world.journal.record(world.journal.view(), placed(world.journal, record), sent_at)
+    asked = cancel(order.client_order_id, "b1", 1, decided)
+    world.journal.record(world.journal.view(), asked, cancel_at)
+    return order.client_order_id
+
+
+@pytest.mark.parametrize(
+    ("sent_at", "cancel_at", "deadline"),
+    [
+        # Counted from the cancel, never from the sending 20 minutes before it.
+        (
+            CLOSE - timedelta(minutes=40),
+            CLOSE - timedelta(minutes=20),
+            CLOSE - timedelta(minutes=18),
+        ),
+        # The cancel cutoff, close−10, comes first.
+        (
+            CLOSE - timedelta(minutes=40),
+            CLOSE - timedelta(minutes=11),
+            CLOSE - timedelta(minutes=10),
+        ),
+    ],
+    ids=["two minutes come first", "the cancel cutoff comes first"],
+)
+@pytest.mark.parametrize("step", [-1, 0, 1])
+def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
+    world: World, sent_at: datetime, cancel_at: datetime, deadline: datetime, step: int
+) -> None:
+    world.opened()
+    world.ran()
+    held = _cancel_pending(world, sent_at, cancel_at)
+    world.timer.at = deadline + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    halt = world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat()))
+    if step <= 0:
+        assert halt is None and outcome.code == EXIT_ASKED, outcome.line
+        return
+    assert outcome.code == EXIT_HALTED, outcome.line
+    record = decode(halt, RunHalt)
+    assert f"the cancel of {held}, the broker's b1" in record.reason
+    assert f"{deadline:%Y-%m-%d %H:%M:%S}" in record.reason
+    # Its own alarm, whose page leads with the person's step at the broker.
+    (alarm,) = world.alarms()
+    # The leg page's own rule, over this order, so the two pages never disagree on a pair.
+    step = pair_step(["b1 to buy 5 GLD"], ["b1"])
+    assert alarm.index(step) < alarm.index("the supervisor")
+    assert "clearing the hold alone does not end this halt" in alarm
+    # The orders of a pair share the start of their client order id, written out by hand.
+    assert "client order id starting ith-chan_bollinger-" in alarm
+    assert f"starting {held[: -len('-01')]}-." in alarm
+    # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
+    assert "Clearing this alarm settles nothing" in alarm
+    assert alarm.endswith("so the owner rules on the account until then")
 
 
 def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:
@@ -546,6 +617,40 @@ def test_a_working_adding_order_is_named_and_nothing_new_is_sent(world: World) -
     assert f"Working orders: {order.client_order_id} (the broker's bk-7)" in alarm
     assert "by 19:50 UTC today" in alarm
     assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
+
+
+def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
+    world: World,
+) -> None:
+    order = planned(1, 3)
+    world.opened(order)
+    world.ran()
+    for record in route("CancelSent", order):
+        add(world.journal, record)
+    world.timer.at = OPEN
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED and order.client_order_id in outcome.line
+    cutoff = SESSIONS.session(YESTERDAY).close - timedelta(minutes=10)
+    # Dated, so a cutoff already past reads as past.
+    assert f"The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC" in outcome.line
+    assert "On the broker's site, b1 to buy" in outcome.line
+
+
+def test_a_cancel_sent_and_not_settled_is_named_apart_from_the_working_orders(
+    world: World,
+) -> None:
+    order = planned(1, 6, at=AT)
+    world.opened(order)
+    for record in route("CancelSent", order, broker="bk-7"):
+        add(world.journal, record)
+    world.ran(stopped=False)
+    world.results()
+    world.supervisor().run(TODAY)
+    (held,) = [alarm for alarm in world.alarms() if "stays held" in alarm]
+    said = f"Orders with a cancel sent and not settled: {order.client_order_id} (the broker's bk-7)"
+    assert said in held
+    assert "Working orders: none" in held
 
 
 def test_an_order_in_doubt_at_the_stop_is_named_by_its_client_order_id(world: World) -> None:
@@ -970,6 +1075,8 @@ def test_the_release_file_is_never_written_through_a_planted_link(world: World) 
 def test_the_deadlines_are_the_values_the_issues_wrote() -> None:
     # #147 item 6, and the two margins past the close #200's plan wrote.
     assert IN_DOUBT_LIMIT == timedelta(minutes=30)
+    # #149's ruling of 2026-11-29, which #153 measures against Alpaca.
+    assert CANCEL_LIMIT == timedelta(minutes=2)
     assert STOP_AFTER_CLOSE == timedelta(minutes=5)
     assert STALL_AFTER_CLOSE == timedelta(minutes=60)
 
@@ -1897,3 +2004,34 @@ def test_a_stand_in_for_an_earlier_runs_halt_leaves_todays_stop_alone(world: Wor
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED and _stop_of(world) is not None
     assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None
     assert any("still held" in a for a in world.alarms())
+
+
+def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> None:
+    """Each partner by broker id where the journal holds one, and never another strategy's leg."""
+    at = DECIDED[TODAY]
+    order = planned(1, 5, at=at)
+    placed_partner = planned(2, 3, at=at)
+    unsent = planned(3, -4, at=at)
+    other = planned(4, 2, strategy="other", at=at)
+    world.opened()
+    world.ran()
+    add(world.journal, decision(order, placed_partner, unsent, other, at=at, read=2))
+    decided = world.journal.head().seq
+    sent_at = CLOSE - timedelta(minutes=40)
+    for one, broker in ((order, "b1"), (placed_partner, "b2")):
+        for record in route("Acknowledged", one, decided=decided, broker=broker):
+            world.journal.record(world.journal.view(), placed(world.journal, record), sent_at)
+    asked = cancel(order.client_order_id, "b1", 1, decided)
+    world.journal.record(world.journal.view(), asked, CLOSE - timedelta(minutes=20))
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.most_ticks = 1
+    world.supervisor().run(TODAY)
+    alarms = [one for one in world.alarms() if "the cancel of" in one]
+    (alarm,) = alarms
+    names = ["b1 to buy 5 GLD", "b2 to buy 3 GLD", f"{unsent.client_order_id} to sell 4 GLD"]
+    assert pair_step(names, ["b1"]) in alarm
+    # The cancel has no answer, so no pair reads as whole: a full fill leaves the rest to fill.
+    assert "The platform sent or tried to send a cancel of b1, and this page holds no" in alarm
+    assert "Where the site shows any leg of the pair fully filled, leave the rest" in alarm
+    assert "the pair is whole" not in alarm
+    assert other.client_order_id not in alarm.split("The platform's cancel cutoff")[0]

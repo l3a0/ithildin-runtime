@@ -49,6 +49,10 @@ from ithildinruntime.core import (
 from .entries import (
     AbandonedEntry,
     AckEntry,
+    CancelAnswerEntry,
+    CancelEntry,
+    CancelledEntry,
+    CancelRefusedEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -219,7 +223,11 @@ class View:
     - `unmatched` holds each record, fill and order the journal keeps and gives
       to no book, which holds the account.
     - `opened_at` is the `opening` entry's `built_at`, and `sent_at` the newest
-      `sending` entry's, or `None` where there is none.
+      `sending` entry's, or `None` where there is none. Recover reads `sent_at` to
+      tell a session's first decision from a second, so a cancel never moves it.
+    - `sent_or_cancel_at` is the newest `sending` or `cancel` entry's `built_at`,
+      or `None` where there is neither, which the lease's first-use test reads,
+      since either may have reached the broker.
     - `late` holds each order a `takeover` entry named as late that has not
       ended or been answered, by its client order id, with that entry's number.
     """
@@ -228,6 +236,7 @@ class View:
     through: JournalAck
     opened_at: datetime | None
     sent_at: datetime | None
+    sent_or_cancel_at: datetime | None
     live: Mapping[str, OrderRecord]
     disputes: tuple[Dispute, ...]
     unmatched: tuple[Unmatched, ...]
@@ -386,6 +395,7 @@ def empty(account: str, owner: object, entry_hash: str) -> View:
         through=JournalAck(0, entry_hash),
         opened_at=None,
         sent_at=None,
+        sent_or_cancel_at=None,
         live=MappingProxyType({}),
         disputes=(),
         unmatched=(),
@@ -517,6 +527,25 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             order, state = _next(step, record.client_order_id, Move.SENDING)
             step.order(kind, order, state, sent_at=step.at)
             step.change(sent_at=step.at if view.sent_at is None else max(view.sent_at, step.at))
+            _touched(step)
+        case CancelEntry():
+            _cancel(step, record)
+        case CancelledEntry():
+            _cancelled(step, record)
+        case CancelRefusedEntry():
+            order = _answered(step, record.client_order_id, record.answers)
+            if order.state in (OrderState.FILLED, OrderState.EXPIRED):
+                # The broker refused the cancel with the order still working, and the order filled
+                # or expired before the refusal reached the journal, so it moves nothing. Any
+                # other mismatch still halts.
+                return step
+            move = Move.CANCEL_REFUSED if order.filled == 0 else Move.CANCEL_REFUSED_AFTER_FILL
+            step.order(kind, order, moved(seq, record.client_order_id, move, order.state))
+        case CancelAnswerEntry():
+            order = _answered(step, record.client_order_id, record.answers)
+            step.order(
+                kind, order, moved(seq, record.client_order_id, Move.CANCEL_ANSWER, order.state)
+            )
         case AckEntry():
             _ack(step, record)
         case TakeoverEntry():
@@ -615,7 +644,63 @@ def _intent(step: Step, record: IntentEntry) -> None:
         raise Halt(f"entry {seq} names entry {record.decision}, which is no decision before it")
     if order not in planned.orders:
         raise Halt(f"entry {seq}'s order {name} is not one entry {record.decision} plans")
-    step.order("intent", OrderRecord(order, record.decision, state, None, _ZERO, (), None), state)
+    step.order(
+        "intent", OrderRecord(order, record.decision, state, None, _ZERO, (), None, None), state
+    )
+
+
+def _touched(step: Step) -> None:
+    """Move the newest time a `sending` or a `cancel` may have reached the broker."""
+    was = step.view.sent_or_cancel_at
+    step.change(sent_or_cancel_at=step.at if was is None else max(was, step.at))
+
+
+def _cancel(step: Step, record: CancelEntry) -> None:
+    """A cancel of an order the journal acknowledged, under the id it acknowledged."""
+    seq, name = step.seq, record.client_order_id
+    order, state = _next(step, name, Move.CANCEL)
+    if record.broker_order_id != order.broker_order_id:
+        raise Halt(
+            f"entry {seq} cancels {name} under a broker's id that is not the one the journal "
+            "acknowledged it under"
+        )
+    if not 1 <= record.cause < seq:
+        raise Halt(f"entry {seq} names entry {record.cause} as its cause, no entry before it")
+    attempts = sum(1 for one in order.entries if one.kind == "cancel") + 1
+    if record.attempt != attempts:
+        raise Halt(
+            f"entry {seq} is attempt {record.attempt} to cancel {name}, and the journal holds it "
+            f"as attempt {attempts}"
+        )
+    first = step.at if order.cancel_at is None else order.cancel_at
+    step.order("cancel", order, state, cancel_at=first)
+    _touched(step)
+
+
+def _answered(step: Step, name: str, cancel: int) -> OrderRecord:
+    """The order an answer to a cancel names, once the cancel it names is that order's own."""
+    order = step.view.orders.get(name)
+    if order is None:
+        raise Halt(f"entry {step.seq} answers a cancel of {name}, which has no entry")
+    if OrderEntry(cancel, "cancel") not in order.entries:
+        raise Halt(f"entry {step.seq} answers entry {cancel}, which is no cancel of {name}")
+    return order
+
+
+def _cancelled(step: Step, record: CancelledEntry) -> None:
+    seq, name = step.seq, record.client_order_id
+    order = _answered(step, name, record.answers)
+    if order.state is OrderState.CANCELLED and record.filled == order.filled:
+        # The same answer read twice, such as the order path's after the sync journaled it. It
+        # moves no order, since an ended order is never added again.
+        return
+    state = moved(seq, name, Move.CANCELLED, order.state)
+    if record.filled != order.filled:
+        raise Halt(
+            f"entry {seq} says {name} was cancelled with {record.filled} filled, and its fills "
+            f"come to {order.filled}"
+        )
+    step.order("cancelled", order, state)
 
 
 def _takeover(step: Step, record: TakeoverEntry) -> None:

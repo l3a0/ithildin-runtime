@@ -279,7 +279,10 @@ def test_a_send_that_raises_is_named_by_the_order_and_the_errors_kind(monkeypatc
     monkeypatch.setattr(OrderPath, "send", send)
     result = made.send_attempt()
     assert result.halt is not None
-    assert result.halt.reason.startswith(f"the call for {second} raised RuntimeError. ")
+    # No leg of this pair is still working, so no step is given, and the page opens with the
+    # legs, the order's own words after them.
+    assert result.halt.reason.startswith("The plan's orders stand so: ")
+    assert f". the call for {second} raised RuntimeError. " in result.halt.reason
     assert "the vendor's own words" not in result.halt.reason
 
 
@@ -579,8 +582,8 @@ def test_a_refused_short_settles_on_the_brokers_refusal_and_is_not_resent(fault)
     result = made.send_attempt(checked(made))
     if fault is OrderFault.REJECT:
         assert result.halt is not None and f"the order {short} is Rejected" in result.halt.reason
-        # The first leg is at the broker alone, and the alarm says so.
-        assert f"{first} is Acknowledged" in made.alarms.sent[-1]
+        # The first leg went alone, so the stage cancels it, and the alarm says so.
+        assert f"{first} to buy 3 GLD is Cancelled" in made.alarms.sent[-1]
     else:
         assert result.halt is None, result.halt.reason
     # A rerun at the same decision, by another process, sends nothing, and the claim is what
@@ -594,7 +597,8 @@ def test_a_refused_short_settles_on_the_brokers_refusal_and_is_not_resent(fault)
     result = made.send_attempt(checked(made))
     assert result.halt is None, result.halt.reason
     states = made.states()
-    assert states[short] == "Rejected" and states[first] == "Filled"
+    assert states[short] == "Rejected"
+    assert states[first] == ("Cancelled" if fault is OrderFault.REJECT else "Filled")
     # The journal holds one `sending` of it, and the checks behind each stage's broker refuse a
     # second submit of the id. Across stages, a resend with its own `sending` breaks the count,
     # and one without it fails the check that a `sending` is the order's newest entry. The
@@ -602,9 +606,15 @@ def test_a_refused_short_settles_on_the_brokers_refusal_and_is_not_resent(fault)
     kinds = [e.kind for e in made.view().orders[short].entries]
     assert kinds.count("sending") == 1 and kinds[-1] == "rejected", kinds
     assert made.submits().count(short) == (fault is OrderFault.REJECT_LATER)
-    renewed = order_id(CHAN, close_of(DAYS[1]), 1)
+    # With the first leg cancelled, the next decision rebuilds the whole hedge, and the short is
+    # its second order. With it filled, the short is the one order left to send.
+    place = 2 if fault is OrderFault.REJECT else 1
+    renewed = order_id(CHAN, close_of(DAYS[1]), place)
     assert made.view().orders[renewed].intent.qty == Decimal(-5)
     assert made.submits()[-1] == renewed
+    if fault is OrderFault.REJECT:
+        rebuilt = order_id(CHAN, close_of(DAYS[1]), 1)
+        assert made.view().orders[rebuilt].intent.qty == Decimal(3)
     assert made.rebuilt() == len([v for vs in verdicts(made).values() for v in vs])
 
 
