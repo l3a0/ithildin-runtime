@@ -138,6 +138,7 @@ from ithildinruntime.core import (
     result_key,
     to_utc,
 )
+from ithildinruntime.core.broker_step import leg_name, pair_step
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
 from .account import Account
@@ -941,31 +942,14 @@ def _step(orders: tuple[OrderIntent, ...], view: View, at: datetime, strategy: s
 def _by_hand(names: list[str], at: datetime) -> str:
     """The step for the failing strategy's legs, named as `names`, with the cancel cutoff.
 
-    The step states the rule rather than what the platform last read, since the
-    broker's site is what a person checks and the journal may not know a leg's
-    fate. It names only the final statuses, filled, cancelled, rejected and
-    expired, since every broker uses them while its live ones, such as working,
-    accepted or queued, differ. Every other status of a leg the site lists reads
-    as open, and a leg it does not list is neither open nor filled. Every leg open
-    or filled with no cancel pending means the pair is whole, and cancelling one
-    leg of it by hand would leave the other alone. Any other mix means the pair
-    is broken, so each leg still open is cancelled. A leg pending cancel is about
-    to leave the pair, so it does not count toward a whole one.
+    `core.broker_step` holds the rule and says why it reads so.
     """
-    return (
-        f"On the broker's site, {' and '.join(names)} each count as open where the site lists it "
-        "and does not show it fully filled, cancelled, rejected or expired, so a leg partly filled "
-        "is open and one it does not list is neither open nor filled. Where every one is open or "
-        "fully filled and none has a cancel pending, the pair is whole and needs no step there. "
-        "Otherwise cancel each one still open at once, since the platform does not resend"
-        f"{_cutoff(at)}"
-    )
+    return f"{pair_step(names)}{_cutoff(at)}"
 
 
 def _what(order: OrderIntent, name: str) -> str:
-    """A leg as a step names it: its id on the broker's site, its side, shares and instrument."""
-    side = "buy" if order.qty > 0 else "sell"
-    return f"{name} to {side} {abs(order.qty)} {order.instrument}"
+    """A leg as a step names it, as `core.broker_step.leg_name` does."""
+    return leg_name(order, name)
 
 
 def _cutoff(at: datetime) -> str:

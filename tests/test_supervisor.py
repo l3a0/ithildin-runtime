@@ -52,6 +52,7 @@ from ithildinruntime.core import (
     supervisor_start_key,
     to_utc,
 )
+from ithildinruntime.core.broker_step import pair_step
 from ithildinruntime.core.strategy import STRATEGIES
 from ithildinruntime.execution.controls import Controls
 from ithildinruntime.journal import Journal, PauseEntry, record_of
@@ -485,13 +486,10 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     assert f"{deadline:%Y-%m-%d %H:%M:%S}" in record.reason
     # Its own alarm, whose page leads with the person's step at the broker.
     (alarm,) = world.alarms()
-    assert alarm.index("Where the broker's site shows b1 fully filled") < alarm.index(
-        "the supervisor"
-    )
+    # The leg page's own rule, over this order, so the two pages never disagree on a pair.
+    step = pair_step(["b1 to buy 5 GLD"])
+    assert alarm.index(step) < alarm.index("the supervisor")
     assert "clearing the hold alone does not end this halt" in alarm
-    # Unless it filled, the pair is broken, so every open leg of it is cancelled.
-    assert "the pair needs no step there. Otherwise, since the platform cancels a leg" in alarm
-    assert "cancel at once b1, each wherever the site lists it and does not show it fully" in alarm
     # The orders of a pair share the start of their client order id, written out by hand.
     assert "client order id starting ith-chan_bollinger-" in alarm
     assert f"starting {held[: -len('-01')]}-." in alarm
@@ -636,7 +634,7 @@ def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
     cutoff = SESSIONS.session(YESTERDAY).close - timedelta(minutes=10)
     # Dated, so a cutoff already past reads as past.
     assert f"The platform's cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC" in outcome.line
-    assert "Where the broker's site shows b1 fully filled" in outcome.line
+    assert "On the broker's site, b1 to buy" in outcome.line
 
 
 def test_a_cancel_sent_and_not_settled_is_named_apart_from_the_working_orders(
@@ -2009,13 +2007,27 @@ def test_a_stand_in_for_an_earlier_runs_halt_leaves_todays_stop_alone(world: Wor
 
 
 def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> None:
-    """The partner is named with its side, shares and instrument, by client order id here."""
-    partner = planned(2, -4, at=DECIDED[TODAY])
+    """Each partner by broker id where the journal holds one, and never another strategy's leg."""
+    at = DECIDED[TODAY]
+    order = planned(1, 5, at=at)
+    placed_partner = planned(2, 3, at=at)
+    unsent = planned(3, -4, at=at)
+    other = planned(4, 2, strategy="other", at=at)
     world.opened()
     world.ran()
-    _cancel_pending(world, CLOSE - timedelta(minutes=40), CLOSE - timedelta(minutes=20), partner)
+    add(world.journal, decision(order, placed_partner, unsent, other, at=at, read=2))
+    decided = world.journal.head().seq
+    sent_at = CLOSE - timedelta(minutes=40)
+    for one, broker in ((order, "b1"), (placed_partner, "b2")):
+        for record in route("Acknowledged", one, decided=decided, broker=broker):
+            world.journal.record(world.journal.view(), placed(world.journal, record), sent_at)
+    asked = cancel(order.client_order_id, "b1", 1, decided)
+    world.journal.record(world.journal.view(), asked, CLOSE - timedelta(minutes=20))
     world.timer.at = CLOSE - timedelta(minutes=17)
     world.most_ticks = 1
     world.supervisor().run(TODAY)
-    (alarm,) = world.alarms()
-    assert f"cancel at once b1 and {partner.client_order_id} to sell 4 GLD, each wherever" in alarm
+    alarms = [one for one in world.alarms() if "the cancel of" in one]
+    (alarm,) = alarms
+    names = ["b1 to buy 5 GLD", "b2 to buy 3 GLD", f"{unsent.client_order_id} to sell 4 GLD"]
+    assert pair_step(names) in alarm
+    assert other.client_order_id not in alarm.split("The platform's cancel cutoff")[0]

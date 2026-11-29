@@ -93,6 +93,7 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
     supervisor_start_key,
 )
+from ithildinruntime.core.broker_step import leg_name
 from ithildinruntime.journal import DOUBTFUL, Journal, View
 from ithildinruntime.runtime.loop import Table
 
@@ -753,6 +754,5 @@ def _partners(view: View, order: OrderRecord) -> list[str]:
             continue
         found = view.orders.get(name)
         shown = found.broker_order_id if found is not None and found.broker_order_id else name
-        side = "buy" if intent.qty > 0 else "sell"
-        legs.append(f"{shown} to {side} {abs(intent.qty)} {intent.instrument}")
+        legs.append(leg_name(intent, shown))
     return legs
