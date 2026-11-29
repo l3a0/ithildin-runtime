@@ -826,7 +826,8 @@ def monitoring_alerts(
 
     Its pages count in a file in monitoring's own state directory, with the
     forwarder's added for the warning, since both post from one address. Each
-    push the server refuses is one `MONITORING` line of the host's journal, naming
+    push the server refuses is one `MONITORING` line of the host's journal, unless
+    the journal cannot take it, naming
     the cause, the time and the answer and never the address, which is where the
     dead-man check's description sends the owner.
     """

@@ -316,7 +316,12 @@ class Pager:
         sent = self._push(alarm.cause, page_of(self._environment, component, alarm, again), at)
         if sent is not Sent.SENT:
             return sent
-        if self._crossed(at.date(), self._count.add(at.date())):
+        try:
+            count = self._count.add(at.date())
+        except Exception:
+            # The page went, and a count that cannot be written changes that for no caller.
+            return Sent.SENT
+        if self._crossed(at.date(), count):
             near = PAGES_NEAR_LIMIT(
                 f"{self._load.warn_at} pages went out today, of the push server's limit of about "
                 f"{self._load.limit} a day from one address. Past the limit the server refuses "
@@ -324,7 +329,10 @@ class Pager:
                 "with no sent record or a MONITORING line of the host's journal"
             )
             if self._push(near.cause, page_of(self._environment, "channel", near), at) is Sent.SENT:
-                self._count.add(at.date())
+                try:
+                    self._count.add(at.date())
+                except Exception:
+                    pass
         return Sent.SENT
 
     def _crossed(self, day: date, count: int) -> bool:

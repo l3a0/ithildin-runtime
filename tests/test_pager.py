@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import http.server
 import threading
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -320,6 +320,45 @@ def test_the_page_that_reaches_75_percent_of_the_limit_is_followed_by_one_that_s
     assert sum("pages went out today" in body for body in topic.bodies) == 1
     # The page about the count is counted too.
     assert paging._count.add(START.date()) == PAGES_WARN_AT + 10 + 2
+
+
+def test_a_count_that_cannot_be_written_leaves_a_page_that_went_sent() -> None:
+    class Unwritable(DayCount):
+        def add(self, day: date) -> int:
+            raise IsADirectoryError("pages.json")
+
+    topic = Topic()
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=topic,
+        repeats=REPEATS,
+        load=Load(PAGES_A_DAY, PAGES_WARN_AT),
+        count=Unwritable(),
+    )
+    assert paging.offer("monitoring", OTHER("restarted", scope="0"), START) is Sent.SENT
+    assert len(topic.posts) == 1
+
+
+def test_a_count_that_cannot_be_written_after_the_warning_leaves_the_page_sent() -> None:
+    class SecondUnwritable(DayCount):
+        def add(self, day: date) -> int:
+            if self._pages >= 1:
+                raise IsADirectoryError("pages.json")
+            return super().add(day)
+
+    topic = Topic()
+    paging = Pager(
+        environment="shadow",
+        address=ADDRESS,
+        post=topic,
+        repeats=REPEATS,
+        load=Load(10, 1),
+        count=SecondUnwritable(),
+    )
+    # The first page crosses the warning's count, and the warning's own count fails.
+    assert paging.offer("monitoring", OTHER("restarted", scope="0"), START) is Sent.SENT
+    assert len(topic.posts) == 2
 
 
 def test_a_count_with_another_writers_pages_added_warns_once_as_it_crosses() -> None:
