@@ -371,12 +371,67 @@ def test_monitorings_own_halt_pages_once_across_the_decisions_of_a_run(world: Wo
     assert alarm.reason.startswith("monitoring stored a halt at the decision of 2026-11-30T20:40Z")
 
 
+def _own_halts(world: World) -> list:
+    return [a for a in world.channel.alarms if a.reason.startswith("monitoring stored a halt")]
+
+
+def test_a_halt_after_the_last_success_is_read_pages_again_after_a_success(world: World) -> None:
+    flags = {"AAA/B": (flag("close-to-close move past the written multiple"),)}
+    world.decide(FIRST, flags=flags)
+    world.decide(SECOND)
+    world.decide(THIRD, flags=flags)
+    assert len(_own_halts(world)) == 2
+
+
+def test_an_unreadable_last_success_keys_monitorings_own_halt_as_none(world: World) -> None:
+    key = result_key(DEPLOYMENT, RUN, FIRST, MONITORING_STAGE)
+    world.store.create(key, b"not a result", sha256_of(b"not a result"))
+    assert world.run(SECOND).halt is not None
+    assert len(_own_halts(world)) == 1
+    # A later halt of the same reason still cannot read a success, so it pages no more.
+    world.run(THIRD)
+    assert len(_own_halts(world)) == 1
+
+
+def test_two_reasons_of_monitorings_own_halt_page_apart(world: World) -> None:
+    world.run(FIRST)
+    world.decide(SECOND, flags={"AAA/B": (flag("close-to-close move past the written multiple"),)})
+    assert len(_own_halts(world)) == 2
+
+
+def test_a_store_outage_halts_monitoring_with_one_outage_alarm(world: World) -> None:
+    outages: list[Alarm] = []
+
+    class Recorder:
+        def alarm(self, alarm: Alarm) -> None:
+            outages.append(alarm)
+
+    world.storage._alerts = Recorder()  # type: ignore[assignment]
+    get = world.store.get
+
+    own = result_key(DEPLOYMENT, RUN, SECOND, MONITORING_STAGE)
+
+    def refused(key: str) -> bytes:
+        # Every result but the decision's own does not answer, the last success's included.
+        if key.endswith("/result.json") and key != own:
+            raise StoreUnavailable(key, "no answer")
+        return get(key)
+
+    world.store.get = refused  # type: ignore[method-assign]
+    assert world.run(SECOND).halt is not None
+    # The outage alarmed once, and monitoring did not read the store again for its claim.
+    assert len(outages) == 1
+    assert len(_own_halts(world)) == 1
+
+
 def test_monitorings_own_halt_pages_again_after_a_decision_succeeds(world: World) -> None:
     world.run(FIRST)
     world.decide(SECOND)
     world.run(THIRD)
-    halts = [a for a in world.channel.alarms if a.reason.startswith("monitoring stored a halt")]
-    assert len(halts) == 2
+    assert len(_own_halts(world)) == 2
+    # The halt that lasts on to the next decision, with no success between, pages no more.
+    world.run(THIRD + timedelta(minutes=5))
+    assert len(_own_halts(world)) == 2
 
 
 def test_a_second_instance_finds_the_claim_and_stays_quiet(world: World) -> None:

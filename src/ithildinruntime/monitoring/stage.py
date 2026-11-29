@@ -31,8 +31,9 @@ handler takes five steps, in order.
 The decision's report, which 08-crosscutting-concepts.md's `#### Decision
 reports` says monitoring writes before the ping, is #204's, and goes between
 steps 4 and 5. A halt of monitoring's own, such as a result it cannot read,
-pages with its reason, becomes its result and sends no ping, so the dead-man
-check pages too. The ping goes before the loop stores the result.
+pages with its reason, once per reason in a run and again after a decision
+succeeds as step 2's halts do, becomes its result and sends no ping, so the
+dead-man check pages too. The ping goes before the loop stores the result.
 """
 
 from __future__ import annotations
@@ -52,6 +53,7 @@ from ithildinruntime.core import (
     Clears,
     DecisionResult,
     Halt,
+    Outage,
     Snapshot,
     SpikeFlag,
     StageKind,
@@ -225,8 +227,9 @@ class MonitoringStage:
                 clears=Clears.on(self._live),
             )
             # Once per reason in a run, and again after a decision succeeds, as a stage's
-            # own halts page. A last success that cannot be read keys it as none.
-            if not known:
+            # own halts page. A last success that cannot be read keys it as none, and an
+            # outage is not read again, since its alarm has gone and a read would wait it out.
+            if not known and not isinstance(halt, Outage):
                 try:
                     since = self._last_success(decision, at)
                 except Halt:
