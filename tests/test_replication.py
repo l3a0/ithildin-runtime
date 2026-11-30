@@ -36,6 +36,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import Journal, record_of
 from tests.support.chan_return import PERIODS, chan_figures
+from tests.support.printout import printout_later
 from tests.support.replication import FIRST_DECISION, GLD, REPLICATION, ROWS_BEFORE, USO
 from tests.support.trading import ACCOUNT, AFTER, CASH, STEP, STRATEGY, G, Traded, trade
 
@@ -46,7 +47,13 @@ ZERO = Decimal(0)
 
 
 @pytest.fixture(scope="module")
-def traded(every_session, tmp_path_factory) -> Traded:
+def traded(request: pytest.FixtureRequest, tmp_path_factory) -> Traded:
+    """The run takes minutes, so the printout moves later first, as tests/support/printout.py says.
+
+    `every_session` is read after that, so only quick fixtures run before the call.
+    """
+    printout_later(request.config)
+    every_session = request.getfixturevalue("every_session")
     return trade(every_session, tmp_path_factory.mktemp("test-1"))
 
 

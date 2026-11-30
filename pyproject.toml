@@ -88,12 +88,19 @@ pythonpath = ["."]
 addopts = "-ra --strict-markers -m 'not aws and not replication and not slow_data'"
 # A parallel run prints no test names, so a test that hangs until a job's ceiling
 # would leave nothing in the log. Past 10 minutes pytest prints the stack of every
-# thread and lets the test go on, so a slow test costs only the printout. A test can
-# start about 10 minutes into the longest step of a pull request's jobs, and each
-# pull request job that runs pytest has a ceiling of 25 minutes or more, so the stack
-# prints before the job ends. The push-only aws job ends at 15 minutes, so a hang
-# that starts late there can end the job first. Test 1's setup can pass 10 minutes
-# when the replication's run is built, which costs one printout.
+# thread and lets the test go on. A test can start about 10 minutes into the longest
+# step of a pull request's jobs, and each pull request job that runs pytest has a
+# ceiling of 25 minutes or more, so the stack prints before the job ends. The
+# push-only aws job ends at 15 minutes, so a hang that starts late there can end the
+# job first.
+#
+# The printout can hang a slow test for good. On 2026-11-29, on uv's CPython 3.12.13
+# for macOS arm64, it stopped partway through a frame and spun at 100% CPU, and the
+# test's own thread waited on it, in two workers of two runs, as #295 records.
+# Nothing has shown that on CI's Linux runners. The fixtures that can pass 10
+# minutes, the replication's run and test 1's trade, move the printout to 21
+# minutes for the test that first asks for them, through `printout_later` in
+# tests/support/printout.py, which says why 21. Every other test keeps 10.
 faulthandler_timeout = 600
 markers = [
     "aws: runs against the test environment in AWS, in ci.yml's aws job only",
