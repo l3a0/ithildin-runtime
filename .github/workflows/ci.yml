@@ -59,13 +59,14 @@ jobs:
       # key only makes each run save what it ends with. `restore-keys` restores the newest
       # run saved on this branch or on main, which a pull request that leaves the run's
       # inputs alone uses. A key of the files alone would skip the save on a hit even when
-      # the file missed, such as after the runner's Python changed. The price is one save
-      # of about a megabyte per run, which GitHub evicts oldest first.
+      # the file missed, such as after the runner's Python changed. The job's name keeps
+      # `test` and `replication` from racing for one key. The price is one save of about
+      # 110 KB per job and run, and GitHub evicts the least recently used entry first.
       - name: Restore the replication's run
         uses: actions/cache@v6
         with:
           path: .pytest_cache/d/replication
-          key: replication-${{ github.run_id }}-${{ github.run_attempt }}
+          key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: replication-
 
       # The suite includes tests/test_markdown_hygiene.py, which runs the prose
@@ -105,13 +106,14 @@ jobs:
       # key only makes each run save what it ends with. `restore-keys` restores the newest
       # run saved on this branch or on main, which a pull request that leaves the run's
       # inputs alone uses. A key of the files alone would skip the save on a hit even when
-      # the file missed, such as after the runner's Python changed. The price is one save
-      # of about a megabyte per run, which GitHub evicts oldest first.
+      # the file missed, such as after the runner's Python changed. The job's name keeps
+      # `test` and `replication` from racing for one key. The price is one save of about
+      # 110 KB per job and run, and GitHub evicts the least recently used entry first.
       - name: Restore the replication's run
         uses: actions/cache@v6
         with:
           path: .pytest_cache/d/replication
-          key: replication-${{ github.run_id }}-${{ github.run_attempt }}
+          key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: replication-
 
       - name: Run test 1
@@ -124,8 +126,8 @@ jobs:
   # tests/test_suite_split.py fails when a combination of markers runs in no job.
   slow-data:
     runs-on: ubuntu-latest
-    # The nine files took 4.8 minutes in this job on #290's first two runs, on four workers,
-    # and 15 is about three times that.
+    # The nine files took 4.9 and 4.8 minutes in this job on #290's first two runs, on four
+    # workers, and 15 is about three times the slower.
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

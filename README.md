@@ -55,9 +55,14 @@ debugger. Four workers leave room on a
 shared laptop, and CI's `-n auto` starts one per CPU. `--dist loadgroup` keeps
 the modules that read the replication's run on one worker, so a cold run builds
 it once. That run is kept under `.pytest_cache` between runs and is built again
-whenever the code or files it is built from change. `pytest --cache-clear`
-removes it. CI keeps its own copies in GitHub's cache, which
-`gh cache delete --all -R l3a0/ithildin-runtime` removes.
+whenever its code, its files, Python or the machine change. `pytest --cache-clear`
+removes it. CI keeps its own copies in GitHub's cache, under keys that start
+`replication-`, and the command below removes them. No one needs to run it,
+because a copy whose key does not match is built again anyway.
+
+```bash
+gh cache list -R l3a0/ithildin-runtime --key replication- --json id --jq '.[].id' | xargs -n1 gh cache delete -R l3a0/ithildin-runtime
+```
 
 markdownlint has no Python package, so it runs in CI rather than locally. The
 prose checks it cannot do run in the test suite.

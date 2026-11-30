@@ -204,5 +204,10 @@ def read_or_build(provider: Any, vintages: Path, decide: Callable[[], Iterable[t
     `provider` is pytest's `config.cache`, or None where the cache provider is not loaded.
     """
     wanted = key(CHECKOUT, vintages)
-    folder = provider.mkdir("replication") if provider is not None else None
+    folder = None
+    if provider is not None:
+        try:
+            folder = provider.mkdir("replication")
+        except OSError as error:
+            warnings.warn(f"no folder for the replication's run: {error}", stacklevel=1)
     return cached(folder, wanted, lambda: Run(wanted, tuple(Decision(*d) for d in decide())))

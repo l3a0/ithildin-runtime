@@ -88,8 +88,9 @@ pythonpath = ["."]
 addopts = "-ra --strict-markers -m 'not aws and not replication and not slow_data'"
 # A parallel run prints no test names, so a test that hangs until a job's ceiling
 # would leave nothing in the log. Past 15 minutes pytest prints the stack of every
-# thread and lets the test go on. No test should take that long, and the
-# replication's run takes 2 to 4 minutes to build.
+# thread and lets the test go on, so a slow test costs only the printout. The
+# replication's run takes 2 to 4 minutes to build, and test 1's setup can pass 15
+# minutes on a busy laptop.
 faulthandler_timeout = 900
 markers = [
     "aws: runs against the test environment in AWS, in ci.yml's aws job only",

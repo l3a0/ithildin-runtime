@@ -226,6 +226,14 @@ def test_another_machine_misses(
     assert cache.key(checkout, vintages) != before
 
 
+def test_another_operating_system_misses(
+    checkout: Path, vintages: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = cache.key(checkout, vintages)
+    monkeypatch.setattr(cache.sys, "platform", "another")
+    assert cache.key(checkout, vintages) != before
+
+
 class Provider:
     """pytest's `config.cache`, as far as `read_or_build` uses it."""
 
@@ -301,5 +309,17 @@ def test_a_store_that_fails_warns_and_returns_the_run(
 
 
 def test_a_build_under_another_key_is_refused(tmp_path: Path, run: cache.Run) -> None:
-    with pytest.raises(ValueError, match="not"):
+    with pytest.raises(ValueError, match="built a run for key"):
         cache.cached(tmp_path, "b" * 64, lambda: run)
+
+
+def test_a_cache_folder_that_cannot_be_made_warns_and_builds(
+    vintages: Path, decisions: list[tuple]
+) -> None:
+    class Refusing:
+        def mkdir(self, name: str) -> Path:
+            raise PermissionError("read-only")
+
+    with pytest.warns(UserWarning, match="no folder"):
+        run = cache.read_or_build(Refusing(), vintages, lambda: decisions)
+    assert [(d.day, d.forecast, d.signals) for d in run.decisions] == decisions

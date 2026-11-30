@@ -36,7 +36,9 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 RULESET = ROOT / ".github" / "rulesets" / "default.json"
 # The arguments a job's pytest step may pass, other than `-m` and its expression.
 ALLOWED = {"-n", "auto", "--dist", "loadgroup", "-v"}
-# The same for `addopts`, and the only settings pytest's section may hold.
+# The same for `addopts`, and the only settings pytest's section may hold. The lists
+# are strict on purpose: a new setting is added here once it is shown to leave no
+# test out of every job.
 ALLOWED_ADDOPTS = {"-ra", "--strict-markers"}
 SETTINGS = {"testpaths", "pythonpath", "addopts", "markers", "faulthandler_timeout"}
 # What a `conftest.py` would use to leave a test out of every job.
@@ -136,9 +138,25 @@ def test_nothing_but_the_markers_leaves_a_test_out() -> None:
     rest = without_selection(shlex.split(settings["addopts"]))
     assert set(rest) <= ALLOWED_ADDOPTS, f"addopts passes {sorted(set(rest) - ALLOWED_ADDOPTS)}"
     assert settings["testpaths"] == ["tests"]
-    for conftest in sorted((ROOT / "tests").rglob("conftest.py")):
+    # pytest reads its settings from the first of these it finds, ahead of pyproject.toml.
+    for other in ("pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"):
+        assert not (ROOT / other).exists(), f"{other} would hold pytest's settings"
+    for conftest in conftests():
         text = conftest.read_text(encoding="utf-8")
         assert not [d for d in DROPPING if d in text], f"{conftest} can leave a test out"
+    # An environment variable adds to addopts on every run that sees it.
+    for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        text = workflow.read_text(encoding="utf-8")
+        assert "PYTEST_ADDOPTS" not in text, f"{workflow.name} sets PYTEST_ADDOPTS"
+
+
+def conftests() -> list[Path]:
+    """Every conftest.py in the checkout, leaving out hidden folders such as .venv."""
+    return sorted(
+        p
+        for p in ROOT.rglob("conftest.py")
+        if not any(part.startswith(".") for part in p.relative_to(ROOT).parts)
+    )
 
 
 def test_no_job_that_runs_pytest_may_fail() -> None:
