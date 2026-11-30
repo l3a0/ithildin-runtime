@@ -50,8 +50,9 @@ One start runs in this order.
    halt from it and ends with 3, and halts the run where those halts cannot be
    read. The stop reads them again, and stores no stop and ends with 1 where it
    cannot.
-9. At `STALL_AFTER_CLOSE` past the run's end, a result or a record of a
-   ping-only entry still missing alarms and the start ends with no stop.
+9. A result still missing `STALL_AFTER_CLOSE` past the close, or a ping-only
+   entry monitoring has not recorded that long past the entry's own time,
+   alarms, naming each against its own time, and the start ends with no stop.
 
 It is safe as one instance, because each write it makes is create-only. A
 second instance acting on the same read of the run needs the plan's lease,
@@ -481,7 +482,8 @@ class Supervisor:
     def _watch(self, plan: Plan) -> Outcome:
         stages = [stage.name for stage in self._table.stages]
         decisions = [d.at for d in plan.decisions]
-        end, ending = _end(plan, self._sessions)
+        end = _end(plan, self._sessions)
+        close = _close(plan, self._sessions)
         first_open = dict.fromkeys(stages, 0)
         unrecorded = list(plan.pings)
         journal = Journal(self._store, self._account)
@@ -514,15 +516,25 @@ class Supervisor:
                 and (not self._trading or now >= end + STOP_AFTER_CLOSE)
             ):
                 return self._stop(plan, stages, decisions)
-            if self._trading and (missing or unrecorded) and now >= end + STALL_AFTER_CLOSE:
-                said = "; ".join(
-                    [f"{stage} at {at:%Y-%m-%dT%H:%M}Z" for stage, at in missing]
-                    + [f"monitoring's ping-only entry at {at:%Y-%m-%dT%H:%M}Z" for at in unrecorded]
-                )
+            # Each counts from its own time: a missing result from the close, and a ping-only
+            # entry monitoring has not recorded from that entry.
+            results = missing if close is not None and now >= close + STALL_AFTER_CLOSE else []
+            pings = [at for at in unrecorded if now >= at + STALL_AFTER_CLOSE]
+            if self._trading and (results or pings):
+                parts = []
+                if results:
+                    stages = "; ".join(f"{stage} at {at:%Y-%m-%dT%H:%M}Z" for stage, at in results)
+                    parts.append(f"{plan.run} has no result for {stages} an hour after the close")
+                parts += [
+                    f"monitoring has not recorded {plan.run}'s ping-only entry at "
+                    f"{at:%Y-%m-%dT%H:%M}Z an hour after it"
+                    for at in pings
+                ]
+                said = "; and ".join(parts)
                 self._raise(
                     STALL,
-                    f"{self._deployment}: {plan.run} has no result for {said} an hour after "
-                    f"{ending}, so the supervisor ends with no stop. The next session's start "
+                    f"{self._deployment}: {said}, so the supervisor ends with no stop. The next "
+                    "session's start "
                     "holds every strategy, unless the missing result lands and a person "
                     "starts the supervisor's unit again before then, which stores the stop, "
                     "or the run's "
@@ -860,13 +872,19 @@ class Supervisor:
         return Outcome(EXIT_STOPPED, f"{plan.run} stopped cleanly")
 
 
-def _end(plan: Plan, sessions: SessionTable) -> tuple[datetime, str]:
-    """The run's end, the later of its last decision's close and its last ping-only entry,
-    and the words that name it."""
-    ends = [(at, "its last ping-only entry") for at in plan.pings[-1:]]
-    if plan.decisions:
-        close = sessions.session(sessions.opened_by(plan.decisions[-1].at).day).close
-        ends.append((close, "the close"))
+def _close(plan: Plan, sessions: SessionTable) -> datetime | None:
+    """The close of the run's last decision's session, or `None` for a plan with no decision."""
+    if not plan.decisions:
+        return None
+    return sessions.session(sessions.opened_by(plan.decisions[-1].at).day).close
+
+
+def _end(plan: Plan, sessions: SessionTable) -> datetime:
+    """The run's end: the later of its last decision's close and its last ping-only entry."""
+    ends = list(plan.pings[-1:])
+    close = _close(plan, sessions)
+    if close is not None:
+        ends.append(close)
     return max(ends)
 
 

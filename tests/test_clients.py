@@ -124,3 +124,18 @@ def test_a_percent_sign_in_a_value_is_read_back_as_written(tmp_path: Path, no_me
     path.write_text("[default]\naws_access_key_id = %KEY\naws_secret_access_key = %(SECRET\n")
     frozen = AwsClients("us-east-1", path)._session.get_credentials().get_frozen_credentials()
     assert (frozen.access_key, frozen.secret_key) == ("%KEY", "%(SECRET")
+
+
+def test_the_session_ready_report_waits_briefly_and_sends_once() -> None:
+    from datetime import timedelta
+
+    from ithildinruntime.adapters.clients import REPORT_CONNECT, REPORT_READ
+    from ithildinruntime.runtime.supervisor import READY_EVERY
+    from ithildinruntime.runtime.supervisor.deadline import CANCEL_LIMIT
+
+    config = AwsClients("us-east-1").cloudwatch().meta.config
+    assert (config.connect_timeout, config.read_timeout) == (REPORT_CONNECT, REPORT_READ) == (2, 5)
+    assert config.retries["total_max_attempts"] == 1
+    # A report that hangs to both limits still leaves the tick far inside an unsettled
+    # cancel's two minutes, and inside the minute between reports.
+    assert REPORT_CONNECT + REPORT_READ < READY_EVERY < CANCEL_LIMIT / timedelta(seconds=1)

@@ -1,7 +1,10 @@
-# What the session-ready module builds, and what it refuses. The alarm fires only on a period
-# that holds the schedule's 0 and no report of 1, counts a period with no data as healthy, and
-# its route carries only its own change to ALARM, to a stand-in address, with a dead-letter
-# queue only that route may write. Each run that expects a refusal breaks one check alone.
+# What the session-ready module builds, and what it refuses. The first alarm fires only on a
+# period that holds the schedule's 0 and no report of 1, and counts a period with no data as
+# healthy. The second fires on three UTC days in a row with no pulse from the schedule, and
+# counts a day with no data as a failure. Each alarm's route carries only its own change to
+# ALARM, to the destination the owner made, with a dead-letter queue only those rules may
+# write. Every grant and trust is read from the configured policy, so a widened grant fails
+# here. Each run that expects a refusal breaks one check alone.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -10,21 +13,9 @@ mock_provider "aws" {
     }
   }
 
-  mock_data "aws_iam_policy_document" {
+  mock_data "aws_region" {
     defaults = {
-      json = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"cloudwatch:PutMetricData\",\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"cloudwatch:namespace\":\"Ithildin/SessionReady\"}}}]}"
-    }
-  }
-
-  mock_resource "aws_cloudwatch_metric_alarm" {
-    defaults = {
-      arn = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:example-session-ready-shadow"
-    }
-  }
-
-  mock_resource "aws_cloudwatch_event_rule" {
-    defaults = {
-      arn = "arn:aws:events:us-east-1:000000000000:rule/example-session-ready-shadow"
+      region = "us-east-1"
     }
   }
 
@@ -40,28 +31,45 @@ mock_provider "aws" {
       arn = "arn:aws:iam::000000000000:role/mock"
     }
   }
+}
 
-  mock_resource "aws_cloudwatch_event_connection" {
-    defaults = {
-      arn = "arn:aws:events:us-east-1:000000000000:connection/mock"
-    }
+override_resource {
+  target = aws_cloudwatch_metric_alarm.ready
+  values = {
+    arn = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:example-session-ready-shadow"
   }
+}
 
-  mock_resource "aws_cloudwatch_event_api_destination" {
-    defaults = {
-      arn = "arn:aws:events:us-east-1:000000000000:api-destination/mock"
-    }
+override_resource {
+  target = aws_cloudwatch_metric_alarm.pulse
+  values = {
+    arn = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:example-session-ready-shadow-schedule"
+  }
+}
+
+override_resource {
+  target = aws_cloudwatch_event_rule.page["ready"]
+  values = {
+    arn = "arn:aws:events:us-east-1:000000000000:rule/example-session-ready-shadow"
+  }
+}
+
+override_resource {
+  target = aws_cloudwatch_event_rule.page["schedule"]
+  values = {
+    arn = "arn:aws:events:us-east-1:000000000000:rule/example-session-ready-shadow-schedule"
   }
 }
 
 variables {
-  name_prefix    = "example"
-  environment    = "shadow"
-  account        = "shadow1"
-  deployment     = "shadow"
-  due_expression = "cron(30 9 ? * MON-FRI *)"
-  due_timezone   = "America/New_York"
-  first_command  = "ithildin status shadow1"
+  name_prefix          = "example"
+  environment          = "shadow"
+  account              = "shadow1"
+  deployment           = "shadow"
+  due_expression       = "cron(30 9 ? * MON-FRI *)"
+  due_timezone         = "America/New_York"
+  push_destination_arn = "arn:aws:events:us-east-1:000000000000:api-destination/example-push/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
+  first_command        = "ithildin status shadow1"
 }
 
 run "the_alarm_fires_on_a_due_period_with_no_report_and_rests_on_no_data" {
@@ -83,7 +91,26 @@ run "the_alarm_fires_on_a_due_period_with_no_report_and_rests_on_no_data" {
   }
 }
 
-run "the_schedule_writes_a_0_to_the_same_metric_on_weekdays_in_new_york" {
+run "a_schedule_that_stops_writing_pages_within_three_days" {
+  command = apply
+
+  assert {
+    condition     = output.check.schedule_alarm.metric == "Pulse" && output.check.schedule_alarm.statistic == "SampleCount"
+    error_message = "The second alarm counts the schedule's pulses."
+  }
+
+  assert {
+    condition     = output.check.schedule_alarm.period == 86400 && output.check.schedule_alarm.evaluation == 3 && output.check.schedule_alarm.datapoints == 3
+    error_message = "Three UTC days in a row, longer than a weekend, fire it."
+  }
+
+  assert {
+    condition     = output.check.schedule_alarm.missing == "breaching"
+    error_message = "A day with no pulse counts as a failure."
+  }
+}
+
+run "the_schedule_writes_a_0_and_a_pulse_on_weekdays_in_new_york" {
   command = apply
 
   assert {
@@ -97,32 +124,76 @@ run "the_schedule_writes_a_0_to_the_same_metric_on_weekdays_in_new_york" {
   }
 
   assert {
-    condition     = output.check.pulse.MetricData[0].Dimensions == [{ Name = "Deployment", Value = "shadow" }]
-    error_message = "The schedule's 0 carries the alarm's dimension."
+    condition     = output.check.pulse.MetricData[1].MetricName == "Pulse" && output.check.pulse.MetricData[1].Value == 1
+    error_message = "The schedule writes the pulse the second alarm counts."
+  }
+
+  assert {
+    condition     = alltrue([for m in output.check.pulse.MetricData : m.Dimensions == [{ Name = "Deployment", Value = "shadow" }]])
+    error_message = "Both values carry the alarms' dimension."
   }
 }
 
-run "the_route_carries_only_this_alarms_change_to_alarm_to_a_stand_in" {
+run "each_grant_writes_this_namespace_alone_and_each_role_trusts_its_own_source" {
   command = apply
 
   assert {
-    condition     = output.check.pattern.resources == [aws_cloudwatch_metric_alarm.ready.arn] && output.check.pattern.detail.state.value == ["ALARM"]
-    error_message = "The rule hears only this alarm, and only its change to ALARM."
+    condition     = length(output.check.grant.Statement) == 1 && output.check.grant.Statement[0].Action == "cloudwatch:PutMetricData" && output.check.grant.Statement[0].Resource == "*"
+    error_message = "The schedule's role may only put metric data."
   }
 
   assert {
-    condition     = output.check.endpoint == "https://ntfy.sh/stand-in-written-by-hand"
-    error_message = "The module writes a stand-in address, never the topic's."
+    condition     = output.check.grant.Statement[0].Condition.StringEquals["cloudwatch:namespace"] == "Ithildin/SessionReady" && output.check.reporter == output.check.grant
+    error_message = "Both writers' grant names the namespace, and the supervisor's is the same."
   }
 
   assert {
-    condition     = output.check.dead.Statement[0].Condition.ArnEquals["aws:SourceArn"] == aws_cloudwatch_event_rule.ready.arn
-    error_message = "Only the route's own rule may write its dead-letter queue."
+    condition     = output.check.trusts.scheduler.Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:scheduler:us-east-1:000000000000:schedule/default/example-session-ready-shadow-due"
+    error_message = "The schedule's role trusts only its own schedule."
   }
 
   assert {
-    condition     = strcontains(output.check.template, "Run first: ithildin status shadow1") && strcontains(output.check.template, "Runbook: docs/halts-and-drills.md, A session-ready check's report is late")
-    error_message = "The page carries the command to run first and the runbook's row."
+    condition     = toset(output.check.trusts.route.Statement[0].Condition.ArnEquals["aws:SourceArn"]) == toset([aws_cloudwatch_event_rule.page["ready"].arn, aws_cloudwatch_event_rule.page["schedule"].arn])
+    error_message = "The route's role trusts only the two rules."
+  }
+
+  assert {
+    condition     = output.check.invoke.Statement[0].Action == "events:InvokeApiDestination" && output.check.invoke.Statement[0].Resource == var.push_destination_arn
+    error_message = "The route's role invokes the owner's destination alone."
+  }
+}
+
+run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destination" {
+  command = apply
+
+  assert {
+    condition     = output.check.patterns["ready"].resources == [aws_cloudwatch_metric_alarm.ready.arn] && output.check.patterns["schedule"].resources == [aws_cloudwatch_metric_alarm.pulse.arn]
+    error_message = "Each rule hears only its own alarm."
+  }
+
+  assert {
+    condition     = alltrue([for p in values(output.check.patterns) : p.detail.state.value == ["ALARM"]])
+    error_message = "Each rule hears only a change to ALARM."
+  }
+
+  assert {
+    condition     = alltrue([for t in values(output.check.targets) : t == var.push_destination_arn])
+    error_message = "Each target is the destination the owner made, which the module never manages."
+  }
+
+  assert {
+    condition     = toset(output.check.dead.Statement[0].Condition.ArnEquals["aws:SourceArn"]) == toset([for r in aws_cloudwatch_event_rule.page : r.arn])
+    error_message = "Only the two rules may write the dead-letter queue."
+  }
+
+  assert {
+    condition     = strcontains(output.check.templates["ready"], "Run first: ithildin status shadow1") && strcontains(output.check.templates["ready"], "Runbook: docs/halts-and-drills.md, A session-ready check's report is late")
+    error_message = "The missed morning's page carries its command and its runbook row."
+  }
+
+  assert {
+    condition     = strcontains(output.check.templates["schedule"], "Runbook: docs/halts-and-drills.md, The session-ready check's schedule stopped writing")
+    error_message = "The schedule's page carries its own runbook row."
   }
 }
 
@@ -144,4 +215,14 @@ run "a_due_time_in_another_zone_is_refused" {
   }
 
   expect_failures = [var.due_timezone]
+}
+
+run "a_destination_that_is_no_api_destination_is_refused" {
+  command = plan
+
+  variables {
+    push_destination_arn = "https://ntfy.sh/a-topic"
+  }
+
+  expect_failures = [var.push_destination_arn]
 }

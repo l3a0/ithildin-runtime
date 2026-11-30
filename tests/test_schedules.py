@@ -69,7 +69,7 @@ def test_each_deployment_pins_the_cron_its_schedules_give(name: str) -> None:
     assert core.check_cron(deployment.schedules) == deployment.check_cron
 
 
-def test_a_schedule_moved_without_its_pin_fails_the_release() -> None:
+def test_a_schedule_moved_without_its_pin_gives_another_expression() -> None:
     deployment = ENVIRONMENTS["shadow"].deployment
     moved = {strategy: (BeforeClose(30),) for strategy in deployment.schedules}
     assert core.check_cron(moved) != deployment.check_cron
@@ -115,6 +115,7 @@ def test_the_holiday_and_the_half_day_carry_the_ping_the_check_expects() -> None
     assert plan(monday).pings == ()
     # A weekend is no day of the check's, so it starts no run at all.
     assert core.ping_times(date(2026, 11, 28), schedules) == ()
+    assert core.ping_times(date(2026, 11, 29), schedules) == ()
 
 
 def test_a_backtest_plan_carries_no_ping_only_entry() -> None:
@@ -187,7 +188,11 @@ def test_the_timers_line_names_every_weekday_in_new_york() -> None:
         assert local.astimezone(UTC) == _timer_utc(day)
 
 
-_ELAPSE = re.compile(r"\(in UTC\): \w{3} (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC")
+# With TZ=UTC, systemd-analyze prints each elapse in UTC, as "Next elapse: Mon 2026-03-02
+# 14:00:00 UTC" and then "Iteration #2: ...".
+_ELAPSE = re.compile(
+    r"(?:Next elapse|Iteration #\d+): \w{3} (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) UTC"
+)
 
 
 @pytest.mark.skipif(
@@ -217,14 +222,21 @@ def test_systemd_fires_the_timer_at_cores_times(first: date) -> None:
     assert fired == [_timer_utc(day) for day in days], run.stdout
 
 
+def test_the_session_ready_check_is_due_at_0930_new_york_time() -> None:
+    # The prose quotes 09:30, so the pinned values are held here as well as derived below.
+    assert ready_schedule() == ("cron(30 9 ? * MON-FRI *)", "America/New_York")
+
+
 def test_the_session_ready_check_is_due_the_margin_after_the_timer_each_weekday() -> None:
     expression, zone = ready_schedule()
-    assert zone == "America/New_York"
     found = re.fullmatch(r"cron\((\d+) (\d+) \? \* MON-FRI \*\)", expression)
     assert found is not None, expression
     due = time(int(found[2]), int(found[1]))
-    started = datetime.combine(date(2026, 11, 30), SESSION_TIMER.local)
-    assert datetime.combine(date(2026, 11, 30), due) - started == SESSION_READY_MARGIN
+    # Read in the schedule's own zone through zoneinfo on each weekday of both spans, across
+    # each clock change, Thanksgiving and the early close after it.
+    for day in _weekdays():
+        fired = datetime.combine(day, due, ZoneInfo(zone)).astimezone(UTC)
+        assert fired == _timer_utc(day) + SESSION_READY_MARGIN, day
     # Due in the morning, well before the decision it guards on the shortest day.
     decided = core.to_utc(date(2026, 11, 27), BeforeClose(20), SESSIONS)
     assert _timer_utc(date(2026, 11, 27)) + SESSION_READY_MARGIN < decided

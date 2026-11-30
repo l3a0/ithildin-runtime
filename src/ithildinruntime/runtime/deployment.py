@@ -82,7 +82,7 @@ WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitorin
 # the open, time for the hold and the plan. A working value until #202's timer unit runs on
 # shadow and measures the start.
 SESSION_TIMER = ExchangeTime(time(9, 0))
-# How long after the timer the session-ready check is due, still six hours before close−20.
+# How long after the timer the session-ready check is due, before close−20 on the shortest day.
 SESSION_READY_MARGIN = timedelta(minutes=30)
 # The exchange's zone, which both schedules below name, as healthchecks.io's check does.
 _ZONE = "America/New_York"

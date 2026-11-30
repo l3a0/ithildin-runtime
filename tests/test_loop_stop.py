@@ -164,3 +164,16 @@ def test_a_store_that_does_not_answer_the_stop_read_ends_nothing(
     for loop in loops.values():
         loop.stop()
     assert _ended(threads, 10) == []
+
+
+def test_a_plan_with_no_decision_runs_each_loop_until_its_stop(tmp_path: Path) -> None:
+    # A weekday market holiday's plan holds ping-only entries and no decision, and every
+    # worker still starts on it, so each loop waits for the run's stop and alarms nothing.
+    world = World(tmp_path)
+    world.plan = q.plan(0)
+    threads = world.start(world.loops(extend_every=60.0))
+    time.sleep(1.0)
+    assert _ended(threads, 0.1) == list(threads), "a loop ended before its stop"
+    world.write_stop()
+    assert _ended(threads, 10) == []
+    assert world.alarms.reasons == []

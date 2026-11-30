@@ -2109,16 +2109,18 @@ def test_an_unreadable_file_is_named_corrupt_or_unopened_by_its_error(
 # Each ping-only entry, #259
 
 
-def _ping_only(world: World, pings=(FIRST,)):
+def _ping_only(world: World, pings=(FIRST,), decisions=()):
     from ithildinruntime.monitoring import PingOnly
 
     return PingOnly(
         store=world.store,
+        storage=world.storage,
         pages=world.pages,
         dead_man=world.dead_man,
         deployment=DEPLOYMENT,
         run=RUN,
         pings=pings,
+        decisions=decisions,
         instance="monitoring@a",
         now=world.timer.now,
         record=world.lines.append,
@@ -2213,3 +2215,87 @@ def test_monitorings_worker_hands_its_watch_the_plans_ping_only_entries(world: W
     world.timer.at = FIRST
     made.watch.tick()
     assert world.channel.pings == 1 and _entry(world, FIRST).sent
+
+
+def test_the_watch_sweeps_before_it_takes_an_entry_so_a_page_pushed_again_frees_its_ping(
+    world: World,
+) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert len(world.pages.owed) == 1
+    world.channel.refuse = False
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    due = world.timer.now()
+    watch = Watch(
+        pages=world.pages,
+        store=world.store,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        timer=world.timer,
+        clock=None,
+        record=world.lines.append,
+        ping_only=_ping_only(world, (due,)),
+    )
+    pings = world.channel.pings
+    watch.tick()
+    # The sweep pushed the owed page again on this tick, so the entry's ping was not held back.
+    assert world.pages.owed == () and world.channel.pings == pings + 1
+    assert _entry(world, due).sent
+
+
+class _Unanswering(Refusing):
+    """A folder store whose reads under one prefix get no answer."""
+
+    unread: str | None = None
+
+    def get(self, key: str) -> bytes:
+        if self.unread is not None and key.startswith(self.unread):
+            raise StoreUnavailable(key, "no answer")
+        return super().get(key)
+
+
+def test_a_store_that_does_not_answer_the_entrys_read_leaves_it_for_the_next_tick(
+    tmp_path,
+) -> None:
+    world = World(tmp_path)
+    world.store.__class__ = _Unanswering
+    world.store.unread = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    assert entries.take(FIRST) == [] and world.channel.pings == 0
+    world.store.unread = None
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
+def test_a_record_another_instance_wrote_first_counts_as_recorded(world: World) -> None:
+    from ithildinruntime.core import KeyExists
+
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    created = world.store.create
+
+    def raced(key: str, data: bytes, sha256: str) -> str:
+        if "/monitoring/pings/" in key:
+            created(key, data, sha256)
+            raise KeyExists(key, "it exists")
+        return created(key, data, sha256)
+
+    world.store.create = raced  # type: ignore[method-assign]
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+    assert entries.take(FIRST) == []
+
+
+def test_an_entry_waits_while_an_earlier_decision_has_no_monitoring_result(world: World) -> None:
+    # An early close's decision at FIRST, and the full day's ping-only entry three hours on.
+    entry = FIRST + timedelta(hours=3)
+    entries = _ping_only(world, (entry,), decisions=(FIRST,))
+    world.timer.at = entry
+    # The decision hangs: no ping and no record, so the dead-man check still pages it.
+    assert entries.take(entry) == [] and world.channel.pings == 0
+    from ithildinruntime.core import ping_entry_key
+
+    assert world.store.list(ping_entry_key(DEPLOYMENT, RUN, entry), None) == []
+    # Once the decision's result lands, the entry pings late, once.
+    world.decide(FIRST)
+    pings = world.channel.pings
+    assert entries.take(entry) == [entry] and world.channel.pings == pings + 1

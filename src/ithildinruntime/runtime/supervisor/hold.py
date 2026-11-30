@@ -8,8 +8,9 @@ run's stop, `core.RunStop`, is the clean-shutdown record. A run the host's
 timer ended stored none.
 
 1. **Which runs it checks.** Every earlier run with a plan, walking back one
-   session at a time from the session before today, until a run with a stop, a
-   run whose end a pause covers, or the session of the account's opening entry.
+   weekday at a time from the day before today, so a weekday market holiday's
+   run is checked as a session's is, until a run with a stop, a run whose end a
+   pause covers, or the session of the account's opening entry.
    Today's run is checked only after a lost machine: its plan exists, a start
    record read before this start names another boot no pause covers, and none
    names this boot. A start records itself only once its hold has finished, so
@@ -57,7 +58,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 
 from ithildinruntime.core import (
     RUN_RECORD_FORMAT,
@@ -312,14 +313,19 @@ def _unclean(
             count=made + 1,
         )
     opened = view.opened_at
+    # Read once, since it never changes during the walk. One out of the table's range halts,
+    # which the hold reads as a failure that holds every strategy.
+    first = sessions.opened_by(opened).day if opened is not None else sessions.first
     day = today
     while True:
-        try:
-            day = sessions.before(day).day
-        except Halt:
+        # One calendar day at a time, so a weekday market holiday's run, which has a plan of
+        # ping-only entries, is judged as a session's is. No run starts on a weekend, so a
+        # weekend day reads nothing.
+        day -= timedelta(days=1)
+        if day < first:
             return
-        if opened is not None and day < sessions.opened_by(opened).day:
-            return
+        if day.weekday() >= 5:
+            continue
         run = run_part(mode, day, day)
         _, ended, made = _covered(view, deployment, run)
         if ended:

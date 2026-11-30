@@ -417,15 +417,20 @@ The drill rows for an email subscription under [Drills with no alarm](halts-and-
 
 #### Write the session-ready route's address
 
-The session-ready check's route posts to the environment's push topic, whose name is its only password, so `infra/modules/session_ready` creates the route's API destination with a stand-in address and never changes it again. The owner writes the real address by hand, once per environment after the first apply, so it enters no tracked file and no OpenTofu state, as [What the session-ready check catches](architecture/07-deployment.md#what-the-session-ready-check-catches) says.
+The session-ready check's two alarms post to the environment's push topic, whose name is its only password. OpenTofu reads every attribute of a resource it manages into its state, so `infra/modules/session_ready` manages neither the route's API destination, which holds the address, nor its connection. The owner creates both by hand, once per environment and before the first apply that instantiates the module, so the address enters no tracked file and no OpenTofu state, as [What the session-ready check catches](architecture/07-deployment.md#what-the-session-ready-check-catches) says.
 
-1. Under the owner's credential, signed in to the environment's account, find the destination's name, which the module's `api_destination` output gives, such as `ithildin-shadow-session-ready-shadow`.
-2. Run `aws events update-api-destination --name <name> --invocation-endpoint <address> --http-method POST --connection-arn <connection ARN>`, typing the environment's own topic address at the command line. `aws events describe-api-destination --name <name>` gives the connection's ARN.
-3. Run the drill row for the push topic in [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm), which sends a push through the route and checks that it names this environment's topic and never marketlake's.
+Every command below runs under the owner's credential, signed in to the environment's account. `<e>` is the environment's name.
+
+1. Create the connection with `aws events create-connection --name ithildin-<e>-push --authorization-type API_KEY --auth-parameters '{"ApiKeyAuthParameters":{"ApiKeyName":"X-Ithildin-Route","ApiKeyValue":"ithildin-<e>-push"}}'`. ntfy's public topic needs no key, and EventBridge's connection needs one, so this key only names the route and is no secret. The command prints the connection's ARN.
+2. Read the topic's address without echoing it, with `read -rs address`, so it stays out of the shell's history, and create the destination with `aws events create-api-destination --name ithildin-<e>-push --connection-arn <connection ARN> --invocation-endpoint "$address" --http-method POST --invocation-rate-limit-per-second 1`. It prints the destination's ARN. Anyone who may read EventBridge's settings in that account can read the address, and CloudTrail records the call that set it.
+3. Hand the destination's ARN to [#202](https://github.com/l3a0/ithildin-runtime/issues/202)'s apply as the module's `push_destination_arn`, from where that apply keeps its untracked inputs, because the ARN names the account.
+4. Once the apply has run, run the drill row for the push topic in [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm), which sends a push through the route and checks that it names this environment's topic and never marketlake's.
+
+To move the address to another topic, run `aws events update-api-destination --name ithildin-<e>-push --invocation-endpoint "$address"` after the same `read -rs address`, then the drill row again.
 
 #### Set the dead-man check's schedule
 
-Each deployment's check on healthchecks.io runs by cron expression in the `America/New_York` zone, and `runtime/deployment.py` pins the expression beside the deployment, such as `40 15 * * 1-5` for shadow. The owner sets the check's schedule to that expression by hand when creating the check, and again whenever a pull request moves the pin, before that pull request merges, since `tests/test_schedules.py` fails a release whose schedules give another one.
+Each deployment's check on healthchecks.io runs by cron expression in the `America/New_York` zone, and `runtime/deployment.py` pins the expression beside the deployment, such as `40 15 * * 1-5` for shadow. The owner sets the check's schedule to that expression by hand when creating the check. A pull request that moves the pin cannot merge without the change to the pin, since `tests/test_schedules.py` fails a release whose schedules give another one. Once that release reaches an environment, which a merge does on shadow first and on paper once shadow is healthy, the owner sets that environment's check to the new expression. The price is the window between the release's first run and the hand step, in which the check expects pings at the old times and may page once.
 
 ### Measure a stress move
 
@@ -608,11 +613,11 @@ Each component runs as its own process, from a command that `pyproject.toml` ins
 
 | Command | What it does |
 | --- | --- |
-| `ithildin-supervisor` | Holds every strategy after a stop that left no clean-shutdown record, writes the day's plan and the local release file, halts the run past an order's deadline, and writes the run's stop after the close |
+| `ithildin-supervisor` | Holds every strategy after a stop that left no clean-shutdown record, writes the day's plan and the local release file, halts the run past an order's deadline, reports to the session-ready check, and writes the run's stop after the run's end, the later of the close and the plan's last ping-only entry |
 | `ithildin-data` | Starts the time servers, waits for the day's plan and cuts each decision's snapshot |
 | `ithildin-alpha`, `ithildin-cost`, `ithildin-risk`, `ithildin-portfolio` | Wait for the day's plan and run their stages |
 | `ithildin-execution` | Starts the time servers, waits for the day's plan, recovers and sends |
-| `ithildin-monitoring` | Starts the time servers, waits for the day's plan, pages each decision's stored halts and flags once, pings the dead-man check after each decision, and watches the clock and the supervisor's heartbeat between decisions |
+| `ithildin-monitoring` | Starts the time servers, waits for the day's plan, pages each decision's stored halts and flags once, pings the dead-man check after each decision and at each ping-only entry of the plan, and watches the clock and the supervisor's heartbeat between decisions |
 | `ithildin-forwarder` | Reads the host's journal from where it left off and pages each alarm line a runtime unit writes to the environment's push topic, one page per cause. One runs per host, and a journal that ends stops it with an error, so its unit restarts it |
 
 #### What a command reads
@@ -625,10 +630,10 @@ A command reads one environment variable, `ITHILDIN_SETTINGS`, which names a TOM
 
 | Code | Meaning | What a person does |
 | --- | --- | --- |
-| 0 | The run's stop is stored, SIGTERM ended a worker, or the day has no session | Nothing |
+| 0 | The run's stop is stored, SIGTERM ended a worker, or it is a weekend, a day the dead-man check expects no ping | Nothing |
 | 2 | A setting is missing or malformed, the credential file it names cannot be read, or the release pin file is missing or empty. The one line on standard error and an alarm line name it | Fix the settings file, the credential file or the pin file, then start the unit again |
 | 3 | The supervisor halted the run, past an order's deadline, on a journal or a deadline it could not read, or on halts standing in for an earlier halt of the run, or ones it could not read. It also ends with 3 where it was asked to stop before a run's halt it could not store, or any halt in its place, had landed, whose alarm says nothing records the halt | Read the alarm and settle each order it names at the broker. The next session's start holds every strategy. Where the alarm says nothing records the halt, leave the supervisor's unit stopped for the rest of the session, since a start in this session judges the run afresh and stores the run's stop unless an order is still late. Keep the kill switch pulled until each position is confirmed at the broker |
-| 4 | A result was still missing an hour after the close | Read the alarm, which names each stage and decision. Start the supervisor's unit again once the result lands, which stores the stop, or the run's halt where one is owed. Otherwise the next session's start holds every strategy |
+| 4 | A result was still missing an hour after the close, or monitoring had not recorded a ping-only entry an hour after its time | Read the alarm, which names each stage and decision. Start the supervisor's unit again once the result lands, which stores the stop, or the run's halt where one is owed. Otherwise the next session's start holds every strategy |
 | 5 | The hold check after an unclean stop could not finish, or this start could not be recorded or its records read, so no plan and no release file are written. Workers this machine released earlier in the session run on with no supervisor, and no other worker starts | Read the alarm, which names what failed, and start the supervisor's unit again once the cause is fixed. The strategies it held stay held after a later start succeeds, and each later start alarms on them until they are cleared. An alarm that says the check stored no halt of its own means it held nothing, though a halt written earlier may still stand: pull the account's kill switch |
 | 6 | The supervisor could not store the day's plan or write the local release file, or a worker found a plan it cannot read or one of another mode. Where the supervisor ends this way, workers this machine released earlier in the session run on with no supervisor until a person starts its unit and the start succeeds. A start on a release other than the stored plan's ends with 6 again | Read the alarm, which names the step. A plan of another release means a pin moved during the session. Otherwise start the unit again once the cause is fixed. Execution's unit restarts it on its own, and the alarm repeats until the cause is fixed |
 | 7 | SIGTERM ended the supervisor before the run's stop was stored, so nothing watches the rest of the session. It alarms | The host restarts it only after a SIGTERM from outside systemd. After a `systemctl stop` or a shutdown, start the supervisor's unit by hand |

@@ -4,17 +4,23 @@ On a weekday market holiday the plan holds no decision, and on an early close
 its decisions come before the dead-man check's time, so the plan carries a
 ping-only entry at each time the check expects a ping that no decision falls
 at, as `core/plan.py` says. Monitoring's watch takes each entry once its time
-has come, in three steps.
+has come, in four steps.
 
 1. **It reads the entry's record**, at `ping_entry_key`. One already stored
    means an earlier start or another instance took the entry, so it pings
    nothing. A store that does not answer leaves the entry for the next tick.
-2. **It pings, or withholds**, through `ping_last`, the step a decision ends
+2. **It waits for each earlier decision of the plan.** While a decision at or
+   before the entry has no result of monitoring's stored, or the store does not
+   answer for one, it leaves the entry for the next tick, recording and caching
+   nothing. A decision that hangs therefore sends no ping from the entry either,
+   so the dead-man check pages it as it would on a full day, and one that is
+   only slow lets the entry ping late, once its result lands.
+3. **It pings, or withholds**, through `ping_last`, the step a decision ends
    with, so a page owed or a refused push holds this ping back too, and a
    withheld or failed ping is one `MONITORING` line of the host's journal. It
    pings once in a process, so a record that will not store is written again on
    each tick and the ping is not sent again.
-3. **It records the entry**, create-only, as a `PingEntry` naming whether the
+4. **It records the entry**, create-only, as a `PingEntry` naming whether the
    ping went and why not where it did not. The supervisor's stop waits for this
    record, as it waits for each decision's results.
 
@@ -29,13 +35,17 @@ from collections.abc import Callable, Sequence
 from datetime import datetime
 
 from ithildinruntime.core import (
+    MONITORING_STAGE,
     BlobMissing,
     BlobStore,
+    Halt,
     KeyExists,
     PingEntry,
+    Storage,
     StoreError,
     encode,
     ping_entry_key,
+    result_key,
     sha256_of,
 )
 
@@ -73,16 +83,22 @@ class PingOnly:
         self,
         *,
         store: BlobStore,
+        storage: Storage,
         pages: Pages,
         dead_man: DeadMan,
         deployment: str,
         run: str,
         pings: Sequence[datetime],
+        decisions: Sequence[datetime],
         instance: str,
         now: Callable[[], datetime],
         record: Callable[[str], None],
     ) -> None:
         self._store = store
+        self._storage = storage
+        self._decisions = tuple(sorted(decisions))
+        # Each decision known to hold monitoring's result, so it is read once.
+        self._decided: set[datetime] = set()
         self._pages = pages
         self._dead_man = dead_man
         self._deployment = deployment
@@ -113,6 +129,8 @@ class PingOnly:
                 else:
                     self._recorded.add(at)
                     continue
+                if not self._decided_by(at):
+                    continue
                 self._pinged[at] = ping_last(
                     self._dead_man, self._pages, self._record, at, "ping_only"
                 )
@@ -125,6 +143,7 @@ class PingOnly:
                     at=at,
                     writer=self._instance,
                     sent=pinged.sent,
+                    failed=pinged.failed,
                     why=pinged.why,
                     recorded_at=self._now(),
                 )
@@ -139,3 +158,18 @@ class PingOnly:
             self._recorded.add(at)
             done.append(at)
         return done
+
+    def _decided_by(self, at: datetime) -> bool:
+        """Whether every decision at or before `at` holds monitoring's result, reading only those
+        not yet known to. A store that does not answer reads as not yet."""
+        for decision in self._decisions:
+            if decision > at or decision in self._decided:
+                continue
+            key = result_key(self._deployment, self._run, decision, MONITORING_STAGE)
+            try:
+                if not self._storage.exists(key):
+                    return False
+            except Halt:
+                return False
+            self._decided.add(decision)
+        return True

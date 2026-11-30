@@ -52,7 +52,7 @@ flowchart TB
         mirror[("Local lake mirror<br/>the partitions the strategies need")]
         timer -->|"starts the supervisor before the session"| sup
         pathu -->|"starts the workers once the supervisor<br/>has finished its hold and stored the plan"| ctrs
-        timer -->|"stops every container after the close"| ctrs
+        timer -->|"stops every container after the run's end"| ctrs
         docker --> ctrs
         wd -.->|"kills a container whose heartbeat stops"| ctrs
         wd -. "kernel file change events" .-> creds
@@ -358,7 +358,7 @@ An `OnFailure` handler on the host sends its alarm, with the reason, to the envi
 
 #### What stops the units after the close
 
-A timer stops `ithildin.target` after the close, behind the supervisor's own stop, and a unit stopped that way stays down until the next day's timer starts the target.
+A timer stops `ithildin.target` after the run's end, behind the supervisor's own stop, and a unit stopped that way stays down until the next day's timer starts the target. The run's end is the later of the close and the plan's last ping-only entry, so on an early close the units run until after the full day's ping, and on a weekday market holiday until after its ping. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) builds the timer.
 
 ### Rule 8: the runtime has a VM of its own
 
@@ -778,7 +778,7 @@ The host's timer starts a session's supervisor at a time known in advance, as th
 
 ###### When a session counts as open
 
-A session is open while its run's plan exists, its stop does not and its close has not passed by design.md's margin. That margin runs past the host's timer, so a run still reading the day's fills counts as open, as [What a lease is and when it is held](../design.md#rule-9-what-a-lease-is-and-when-it-is-held) says.
+A session is open while its run's plan exists, its stop does not and the run's end has not passed by design.md's margin. The run's end is the later of its close and its plan's last ping-only entry, so a weekday market holiday's run, which has no close, counts as open until its ping has passed by that margin. That margin runs past the host's timer, so a run still reading the day's fills counts as open, as [What a lease is and when it is held](../design.md#rule-9-what-a-lease-is-and-when-it-is-held) says.
 
 ###### What a session checks before it starts
 
@@ -1121,17 +1121,23 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
 Each environment also gets a session-ready check in CloudWatch, due at the session timer plus a margin. The supervisor reports to it once it has written or read the plan and has heard the plan's own event. So a VM that never booted, or an event path dead since the open, alarms in the morning rather than after the cutoff. The report waits for the plan's event once the supervisor hears it, which [#288](https://github.com/l3a0/ithildin-runtime/issues/288) builds, and until then it goes once the plan is stored or read.
 
-A CloudWatch alarm follows UTC and knows no weekday, so `infra/modules/session_ready` makes it due in three steps.
+A CloudWatch alarm follows UTC and knows no weekday, so an alarm that treated every period with no data as a failure would page each night and each weekend, when no supervisor runs. This doc proposes, for [#259](https://github.com/l3a0/ithildin-runtime/issues/259), that `infra/modules/session_ready` makes the check due in three steps, and so treats a missed report, rather than a period with no data, as the failure.
 
-1. An EventBridge Scheduler schedule writes a 0 to the deployment's `Ready` metric on every weekday at the timer plus the margin, in New York time. `runtime/deployment.py` gives that time as 09:30, half an hour after a 09:00 timer.
-2. The supervisor writes a 1 to the same metric each minute, from the moment its plan is stored or read until it ends.
+1. An EventBridge Scheduler schedule writes a 0 to the deployment's `Ready` metric on every weekday at the timer plus the margin, in New York time, and a 1 to its `Pulse` metric. `runtime/deployment.py` gives that time as 09:30, half an hour after a 09:00 timer.
+2. The supervisor writes a 1 to the `Ready` metric each minute, from the moment its plan is stored or read until it ends.
 3. The alarm reads each five minutes' largest value and fires below 1. A period with no data counts as healthy.
 
-So the due period holds the 0 and no 1 only when no supervisor is ready. The next period holds no data and the alarm returns to OK, so a second missed day changes its state again and pages again. A weekday market holiday runs a supervisor too, whose plan holds its ping-only entry, so it reports and nothing pages. The price is the schedule, its role, which the apply passes to Scheduler, and the route's connection, whose stand-in key EventBridge keeps in a secret billed at about $0.40 a month.
+So the due period holds the 0 and no 1 only when no supervisor is ready. The next period holds no data and the alarm returns to OK, so a second missed day changes its state again and pages again. A weekday market holiday runs a supervisor too, whose plan holds its ping-only entry, so it reports and nothing pages.
+
+A schedule that stops writing would leave every period empty and the check silent. So a second alarm counts the `Pulse` values of each UTC day and treats a day with none as a failure, firing once three days in a row hold none. A weekend holds two such days and never three, so a schedule that stops pages within three days of its last pulse. Until then a missed morning goes unpaged, and the dead-man check still pages a dead VM at its own time.
+
+Each alarm has an EventBridge rule of its own that carries its change to ALARM to the environment's push topic, through an API destination the owner creates by hand once per environment, which the module names by its ARN. OpenTofu reads every attribute of a resource it manages into its state, so the module manages neither the destination, which holds the topic's address, nor its connection. [Write the session-ready route's address](../what-a-person-runs.md#write-the-session-ready-routes-address) gives the owner's steps.
+
+The price is four pieces besides the first alarm: the schedule, its role, which the apply passes to Scheduler, the schedule's own alarm, and the destination's connection, whose key EventBridge keeps in a secret billed at about $0.40 a month. The owner's hand step creates two resources, once per environment.
 
 #### Environment rule 9: how each check reaches the owner
 
-The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that treat missing data as a failure and reach their environment's push topic by the EventBridge route. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
+The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that reach their environment's push topic by the EventBridge route. The promotion check and the live drill check treat missing data as a failure. A session-ready check treats a missed report as one, and a schedule of its own that has stopped writing, as [What the session-ready check catches](#what-the-session-ready-check-catches) says. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
 
 **Table:** How each check reaches the owner
 

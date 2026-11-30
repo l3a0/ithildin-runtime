@@ -7,8 +7,9 @@
 # its own. Three pieces make it due:
 #
 # 1. An EventBridge Scheduler schedule, in New York time on every weekday at the session
-#    timer plus its margin, writes a 0 to the deployment's `Ready` metric. The schedule's
-#    expression and zone come from `ready_schedule` in runtime/deployment.py.
+#    timer plus its margin, writes a 0 to the deployment's `Ready` metric, and a 1 to its
+#    `Pulse` metric. The schedule's expression and zone come from `ready_schedule` in
+#    runtime/deployment.py.
 # 2. The supervisor writes a 1 to the same metric each minute, from the moment its plan is
 #    stored or read until it ends, through adapters/ready.py.
 # 3. The alarm reads each five minutes' largest value and fires below 1. A period with no
@@ -18,16 +19,25 @@
 # fires. The next period holds no data and the alarm returns to OK, so a second missed day
 # changes its state again and pages again, with no second route.
 #
-# The route carries the alarm's change to ALARM to the push topic through an API
-# destination. The topic's name is its only password, so the module creates the
-# destination with a stand-in address and leaves the address out of what OpenTofu
-# changes. The owner writes the real one by hand in each environment, as
-# docs/what-a-person-runs.md says, so it enters no tracked file and no OpenTofu state.
-# A push the topic refuses lands on the route's dead-letter queue.
+# A schedule that stops writing would leave every period empty, so the first alarm would
+# never fire. A second alarm watches the schedule: it counts the `Pulse` values of each
+# UTC day and treats a day with none as a failure, firing once three days in a row hold
+# none. A weekend holds two such days and never three, so a schedule that stops pages
+# within three days of its last pulse, while the dead-man check still pages a dead VM at
+# its own time.
 #
-# The price is three pieces besides the alarm: the schedule, its role, which the apply must
-# be allowed to pass to Scheduler, and the API destination's connection, whose stand-in
-# key EventBridge keeps in a Secrets Manager secret billed at about $0.40 a month.
+# The route carries either alarm's change to ALARM to the push topic, through an API
+# destination the owner creates by hand in each environment and the module names by its
+# ARN, as docs/what-a-person-runs.md says. The topic's name is its only password, and
+# OpenTofu reads every attribute of a resource it manages into its state, so the module
+# manages neither the destination nor its connection. The address then enters no tracked
+# file and no OpenTofu state. A push the topic refuses lands on the route's dead-letter
+# queue.
+#
+# The price is four pieces besides the first alarm: the schedule, its role, which the apply
+# must be allowed to pass to Scheduler, the schedule's own alarm, and the destination's
+# connection, whose key EventBridge keeps in a Secrets Manager secret billed at about $0.40
+# a month and which the owner creates once per environment.
 
 terraform {
   required_version = "~> 1.13"
@@ -96,6 +106,17 @@ variable "due_timezone" {
   }
 }
 
+variable "push_destination_arn" {
+  description = "The ARN of the API destination to the environment's push topic, which the owner creates by hand."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws:events:[a-z0-9-]+:[0-9]{12}:api-destination/[A-Za-z0-9._-]+/[A-Za-z0-9-]+$", var.push_destination_arn))
+    error_message = "The push destination is an EventBridge API destination's ARN."
+  }
+}
+
 variable "first_command" {
   description = "The command the page's second line names, the first to run."
   type        = string
@@ -107,18 +128,40 @@ locals {
   namespace = "Ithildin/SessionReady"
   metric    = "Ready"
   dimension = "Deployment"
+  # The schedule's own count, which the second alarm reads.
+  pulse = "Pulse"
 
-  name = "${var.name_prefix}-session-ready-${var.deployment}"
-  row  = "A session-ready check's report is late"
-  # The page's three lines: what happened, the command to run first, and the runbook's row.
-  lines = [
-    "${var.environment} ${var.account}: the supervisor of ${var.deployment} did not report ready by the session-ready check's due time, <time>. The VM may not have booted, or the supervisor has not stored or read today's plan. <reason>",
+  name       = "${var.name_prefix}-session-ready-${var.deployment}"
+  account_id = data.aws_caller_identity.current.account_id
+  region     = data.aws_region.current.region
+  # Each page is three lines: what happened, the command to run first, and the runbook's row.
+  # The route sends the alarm's description, so each alarm carries its own.
+  ready_lines = [
+    "${var.environment} ${var.account}: the supervisor of ${var.deployment} did not report ready by the session-ready check's due time. The VM may not have booted, the supervisor may not have stored or read today's plan, or it halted the run before its first tick.",
     "Run first: ${var.first_command}",
-    "Runbook: docs/halts-and-drills.md, ${local.row}",
+    "Runbook: docs/halts-and-drills.md, A session-ready check's report is late",
   ]
+  pulse_lines = [
+    "${var.environment} ${var.account}: the session-ready check's schedule for ${var.deployment} has written nothing for three days, so the check cannot page a missed morning.",
+    "Run first: aws scheduler get-schedule --name ${local.name}-due",
+    "Runbook: docs/halts-and-drills.md, The session-ready check's schedule stopped writing",
+  ]
+  # The one grant both writers of the namespace take: the schedule's role here, and the
+  # supervisor's role, which #202 gives it from the reporter_policy_json output.
+  write_metric = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Action    = "cloudwatch:PutMetricData"
+      Resource  = "*"
+      Condition = { StringEquals = { "cloudwatch:namespace" = local.namespace } }
+    }]
+  })
 }
 
 data "aws_caller_identity" "current" {}
+
+data "aws_region" "current" {}
 
 # The schedule's role may write this namespace alone.
 resource "aws_iam_role" "scheduler" {
@@ -129,27 +172,18 @@ resource "aws_iam_role" "scheduler" {
       Effect    = "Allow"
       Principal = { Service = "scheduler.amazonaws.com" }
       Action    = "sts:AssumeRole"
-      Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id } }
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = local.account_id }
+        ArnEquals    = { "aws:SourceArn" = "arn:aws:scheduler:${local.region}:${local.account_id}:schedule/default/${local.name}-due" }
+      }
     }]
   })
-}
-
-data "aws_iam_policy_document" "write_metric" {
-  statement {
-    actions   = ["cloudwatch:PutMetricData"]
-    resources = ["*"]
-    condition {
-      test     = "StringEquals"
-      variable = "cloudwatch:namespace"
-      values   = [local.namespace]
-    }
-  }
 }
 
 resource "aws_iam_role_policy" "scheduler" {
   name   = "write-session-ready"
   role   = aws_iam_role.scheduler.id
-  policy = data.aws_iam_policy_document.write_metric.json
+  policy = local.write_metric
 }
 
 resource "aws_scheduler_schedule" "due" {
@@ -166,12 +200,20 @@ resource "aws_scheduler_schedule" "due" {
     role_arn = aws_iam_role.scheduler.arn
     input = jsonencode({
       Namespace = local.namespace
-      MetricData = [{
-        MetricName = local.metric
-        Dimensions = [{ Name = local.dimension, Value = var.deployment }]
-        Value      = 0
-        Unit       = "Count"
-      }]
+      MetricData = [
+        {
+          MetricName = local.metric
+          Dimensions = [{ Name = local.dimension, Value = var.deployment }]
+          Value      = 0
+          Unit       = "Count"
+        },
+        {
+          MetricName = local.pulse
+          Dimensions = [{ Name = local.dimension, Value = var.deployment }]
+          Value      = 1
+          Unit       = "Count"
+        },
+      ]
     })
 
     retry_policy {
@@ -183,7 +225,7 @@ resource "aws_scheduler_schedule" "due" {
 
 resource "aws_cloudwatch_metric_alarm" "ready" {
   alarm_name          = local.name
-  alarm_description   = join("\n", local.lines)
+  alarm_description   = join("\n", local.ready_lines)
   namespace           = local.namespace
   metric_name         = local.metric
   dimensions          = { (local.dimension) = var.deployment }
@@ -198,42 +240,44 @@ resource "aws_cloudwatch_metric_alarm" "ready" {
   actions_enabled = false
 }
 
-resource "aws_cloudwatch_event_rule" "ready" {
-  name        = local.name
-  description = "Carries ${local.name}'s change to ALARM to the push topic."
+# The schedule's own alarm: three UTC days in a row with no pulse fire it, and a day with
+# no data counts as one with none.
+resource "aws_cloudwatch_metric_alarm" "pulse" {
+  alarm_name          = "${local.name}-schedule"
+  alarm_description   = join("\n", local.pulse_lines)
+  namespace           = local.namespace
+  metric_name         = local.pulse
+  dimensions          = { (local.dimension) = var.deployment }
+  statistic           = "SampleCount"
+  period              = 86400
+  evaluation_periods  = 3
+  datapoints_to_alarm = 3
+  threshold           = 1
+  comparison_operator = "LessThanThreshold"
+  treat_missing_data  = "breaching"
+  actions_enabled     = false
+}
+
+# One rule and one target for each alarm, so each page's three lines are fixed text in its
+# own template, with only the time and CloudWatch's reason filled in.
+locals {
+  pages = {
+    ready    = { alarm = aws_cloudwatch_metric_alarm.ready.arn, rule = local.name, lines = local.ready_lines }
+    schedule = { alarm = aws_cloudwatch_metric_alarm.pulse.arn, rule = "${local.name}-schedule", lines = local.pulse_lines }
+  }
+  rule_arns = [for page in local.pages : "arn:aws:events:${local.region}:${local.account_id}:rule/${page.rule}"]
+}
+
+resource "aws_cloudwatch_event_rule" "page" {
+  for_each    = local.pages
+  name        = each.value.rule
+  description = "Carries ${each.value.rule}'s change to ALARM to the push topic."
   event_pattern = jsonencode({
     source        = ["aws.cloudwatch"]
     "detail-type" = ["CloudWatch Alarm State Change"]
-    resources     = [aws_cloudwatch_metric_alarm.ready.arn]
+    resources     = [each.value.alarm]
     detail        = { state = { value = ["ALARM"] } }
   })
-}
-
-# ntfy's public topic needs no key, and EventBridge's connection needs one, so this one names
-# the route. It is no secret.
-resource "aws_cloudwatch_event_connection" "push" {
-  name               = local.name
-  authorization_type = "API_KEY"
-
-  auth_parameters {
-    api_key {
-      key   = "X-Ithildin-Route"
-      value = local.name
-    }
-  }
-}
-
-resource "aws_cloudwatch_event_api_destination" "push" {
-  name                             = local.name
-  invocation_endpoint              = "https://ntfy.sh/stand-in-written-by-hand"
-  http_method                      = "POST"
-  invocation_rate_limit_per_second = 1
-  connection_arn                   = aws_cloudwatch_event_connection.push.arn
-
-  lifecycle {
-    # The owner writes the topic's address by hand, and no apply puts the stand-in back.
-    ignore_changes = [invocation_endpoint]
-  }
 }
 
 resource "aws_iam_role" "route" {
@@ -244,7 +288,10 @@ resource "aws_iam_role" "route" {
       Effect    = "Allow"
       Principal = { Service = "events.amazonaws.com" }
       Action    = "sts:AssumeRole"
-      Condition = { StringEquals = { "aws:SourceAccount" = data.aws_caller_identity.current.account_id } }
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = local.account_id }
+        ArnEquals    = { "aws:SourceArn" = local.rule_arns }
+      }
     }]
   })
 }
@@ -257,7 +304,7 @@ resource "aws_iam_role_policy" "route" {
     Statement = [{
       Effect   = "Allow"
       Action   = "events:InvokeApiDestination"
-      Resource = aws_cloudwatch_event_api_destination.push.arn
+      Resource = var.push_destination_arn
     }]
   })
 }
@@ -277,14 +324,15 @@ resource "aws_sqs_queue_policy" "dead_letter" {
       Principal = { Service = "events.amazonaws.com" }
       Action    = "sqs:SendMessage"
       Resource  = aws_sqs_queue.dead_letter.arn
-      Condition = { ArnEquals = { "aws:SourceArn" = aws_cloudwatch_event_rule.ready.arn } }
+      Condition = { ArnEquals = { "aws:SourceArn" = [for rule in aws_cloudwatch_event_rule.page : rule.arn] } }
     }]
   })
 }
 
-resource "aws_cloudwatch_event_target" "push" {
-  rule     = aws_cloudwatch_event_rule.ready.name
-  arn      = aws_cloudwatch_event_api_destination.push.arn
+resource "aws_cloudwatch_event_target" "page" {
+  for_each = local.pages
+  rule     = aws_cloudwatch_event_rule.page[each.key].name
+  arn      = var.push_destination_arn
   role_arn = aws_iam_role.route.arn
 
   input_transformer {
@@ -292,12 +340,12 @@ resource "aws_cloudwatch_event_target" "push" {
       time   = "$.time"
       reason = "$.detail.state.reason"
     }
-    input_template = jsonencode(join("\n", local.lines))
+    input_template = jsonencode(join("\n", concat(each.value.lines, ["At <time>: <reason>"])))
   }
 
   http_target {
     header_parameters = {
-      Title    = "${var.environment}: session-ready check missed"
+      Title    = "${var.environment}: session-ready check"
       Priority = "high"
     }
   }
@@ -314,17 +362,12 @@ resource "aws_cloudwatch_event_target" "push" {
 
 output "reporter_policy_json" {
   description = "The grant the supervisor's role takes to report: cloudwatch:PutMetricData on this namespace alone."
-  value       = data.aws_iam_policy_document.write_metric.json
+  value       = local.write_metric
 }
 
 output "scheduler_role_arn" {
   description = "The schedule's role, which the apply's role must be allowed to pass to scheduler.amazonaws.com."
   value       = aws_iam_role.scheduler.arn
-}
-
-output "api_destination" {
-  description = "The API destination whose address the owner writes by hand."
-  value       = aws_cloudwatch_event_api_destination.push.name
 }
 
 output "check" {
@@ -337,10 +380,25 @@ output "check" {
     comparison = aws_cloudwatch_metric_alarm.ready.comparison_operator
     missing    = aws_cloudwatch_metric_alarm.ready.treat_missing_data
     dimensions = aws_cloudwatch_metric_alarm.ready.dimensions
-    pattern    = jsondecode(aws_cloudwatch_event_rule.ready.event_pattern)
+    patterns   = { for key, rule in aws_cloudwatch_event_rule.page : key => jsondecode(rule.event_pattern) }
     pulse      = jsondecode(aws_scheduler_schedule.due.target[0].input)
-    endpoint   = aws_cloudwatch_event_api_destination.push.invocation_endpoint
     dead       = jsondecode(aws_sqs_queue_policy.dead_letter.policy)
-    template   = aws_cloudwatch_event_target.push.input_transformer[0].input_template
+    grant      = jsondecode(aws_iam_role_policy.scheduler.policy)
+    reporter   = jsondecode(local.write_metric)
+    targets    = { for key, target in aws_cloudwatch_event_target.page : key => target.arn }
+    invoke     = jsondecode(aws_iam_role_policy.route.policy)
+    trusts = {
+      scheduler = jsondecode(aws_iam_role.scheduler.assume_role_policy)
+      route     = jsondecode(aws_iam_role.route.assume_role_policy)
+    }
+    schedule_alarm = {
+      metric     = aws_cloudwatch_metric_alarm.pulse.metric_name
+      statistic  = aws_cloudwatch_metric_alarm.pulse.statistic
+      period     = aws_cloudwatch_metric_alarm.pulse.period
+      evaluation = aws_cloudwatch_metric_alarm.pulse.evaluation_periods
+      datapoints = aws_cloudwatch_metric_alarm.pulse.datapoints_to_alarm
+      missing    = aws_cloudwatch_metric_alarm.pulse.treat_missing_data
+    }
+    templates = { for key, target in aws_cloudwatch_event_target.page : key => target.input_transformer[0].input_template }
   }
 }

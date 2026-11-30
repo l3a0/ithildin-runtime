@@ -741,10 +741,11 @@ Every worker, in every mode, finishes its decision loop once it has a result for
 
 #### Who stores the stop, and when
 
-A supervisor instance stores the run's stop once two things hold.
+A supervisor instance stores the run's stop once three things hold.
 
 1. Every decision has a result.
-2. In shadow, paper and live, the market's close has passed and the run has read the day's fills.
+2. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and the run has read the day's fills.
 
 Then the run ends in three steps.
 

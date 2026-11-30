@@ -91,11 +91,13 @@ class MonitoringWorker:
         ping_only = (
             PingOnly(
                 store=store,
+                storage=storage,
                 pages=self.pages,
                 dead_man=dead_man,
                 deployment=deployment,
                 run=plan.run,
                 pings=plan.pings,
+                decisions=[d.at for d in plan.decisions],
                 instance=instance,
                 now=timer.now,
                 record=record,

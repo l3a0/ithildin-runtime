@@ -1667,7 +1667,9 @@ class PingEntry(_Record):
     """Monitoring's record of one ping-only entry: whether it pinged, and why not where it did not.
 
     It is created once, after the ping is tried, so the supervisor's stop waits
-    for it as it waits for each decision's results.
+    for it as it waits for each decision's results. `sent` means the ping is
+    known to have gone. `failed` means it was tried and raised, such as on a
+    timeout, so it may have reached the check, and `why` names the error.
     """
 
     format: int
@@ -1676,6 +1678,7 @@ class PingEntry(_Record):
     at: datetime
     writer: str
     sent: bool
+    failed: bool
     why: str
     recorded_at: datetime
 
