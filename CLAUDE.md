@@ -308,7 +308,7 @@ The environment caches what the script installs for about seven days. So a cloud
 
 A `band:N` label ranks a card under the directive in [Rank work by what makes the product usable](#rank-work-by-what-makes-the-product-usable), and a lower number is taken first. A card labelled `deferred` takes no band.
 
-1. `band:1` marks a deliverable on the shortest path to a product someone can use, which while a slice is open means that slice's sub-issues, other than those labelled `band:2` or `deferred`. It also marks any other work a stage waits on, the Live step included. The slice's parent issue takes no band. It builds nothing itself and closes last, yet with a band it would sort ahead of the deliverables it waits on.
+1. `band:1` marks a deliverable on the shortest path to a product someone can use, which while a slice is open means that slice's sub-issues, other than those labelled `band:2` or `deferred`. The slice's parent issue takes no band. It builds nothing itself and closes last, yet with a band it would sort ahead of the deliverables it waits on.
 2. `band:2` marks work that no stage waits on, the Live step included. Backtest, test, shadow, paper and the Live step, which the owner takes by hand, all run without it. [#176](https://github.com/l3a0/ithildin-runtime/issues/176), a report on shadow's records, is the first.
 3. `band:3` is for work that real use ranks below band 2, and gets its meaning here when the first issue needs it, since a meaning written before any use would be a ranking made in advance.
 
