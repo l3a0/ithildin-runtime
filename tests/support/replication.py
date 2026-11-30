@@ -17,6 +17,7 @@ and its own tests hold it.
 
 from __future__ import annotations
 
+import faulthandler
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -99,6 +100,22 @@ def cut(whole: Snapshot, n: int, lookback: int) -> Snapshot:
 type Decided = tuple[date, Forecast, tuple[Signal, ...]]
 
 
+def without_the_printout() -> None:
+    """Turn off pytest's 10-minute stack printout for the test running now, for #295.
+
+    pyproject.toml's `faulthandler_timeout` starts a thread that prints every
+    thread's stack once a test has run 10 minutes. That thread reads the other
+    threads' frames while they run. On uv's CPython 3.12.13 for macOS arm64, one
+    such read never ended, and the test's own thread waited on it for good. The two
+    fixtures that can pass 10 minutes on a loaded machine, `replicated` here and
+    test 1's `traded`, call this first, and `tests/test_printout.py` checks that
+    they do. pytest starts the printout again for the next test. The price is that
+    a hang inside the test that builds either one prints no stack, and the job's
+    ceiling ends it with nothing in the log.
+    """
+    faulthandler.cancel_dump_traceback_later()
+
+
 @pytest.fixture(scope="session")
 def replicated(
     request: pytest.FixtureRequest, vintages: Path, tmp_path_factory: pytest.TempPathFactory
@@ -107,6 +124,7 @@ def replicated(
 
     A run with no cache provider, such as one passing `-p no:cacheprovider`, builds it.
     """
+    without_the_printout()
     run = cache.read_or_build(
         getattr(request.config, "cache", None),
         vintages,

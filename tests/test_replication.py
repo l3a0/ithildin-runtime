@@ -36,7 +36,14 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import Journal, record_of
 from tests.support.chan_return import PERIODS, chan_figures
-from tests.support.replication import FIRST_DECISION, GLD, REPLICATION, ROWS_BEFORE, USO
+from tests.support.replication import (
+    FIRST_DECISION,
+    GLD,
+    REPLICATION,
+    ROWS_BEFORE,
+    USO,
+    without_the_printout,
+)
 from tests.support.trading import ACCOUNT, AFTER, CASH, STEP, STRATEGY, G, Traded, trade
 
 pytestmark = [pytest.mark.replication, REPLICATION]
@@ -47,6 +54,7 @@ ZERO = Decimal(0)
 
 @pytest.fixture(scope="module")
 def traded(every_session, tmp_path_factory) -> Traded:
+    without_the_printout()
     return trade(every_session, tmp_path_factory.mktemp("test-1"))
 
 
