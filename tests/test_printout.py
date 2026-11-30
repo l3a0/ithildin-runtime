@@ -26,7 +26,9 @@ from pathlib import Path
 
 import pytest
 import yaml
+from _pytest.mark.expression import Expression
 
+from tests import test_suite_split as split
 from tests.support import printout
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -41,9 +43,8 @@ LONG = {
 # the body's first statement. Each takes seconds. `vintages` downloads the two
 # series with a timeout of 30 seconds.
 QUICK = {"request", "tmp_path_factory", "vintages"}
-# The ci.yml jobs whose pytest step builds a long fixture.
-BUILDING = ("test", "replication")
 # A job's time before its pytest step starts, for checkout and install, in seconds.
+# It took 8 and 11 seconds in the `replication` and `test` jobs of run 46397025010.
 BEFORE_THE_STEP = 60
 
 MOVED = """\
@@ -156,9 +157,9 @@ def test_the_later_printout_fits_between_test_1s_setup_and_each_jobs_ceiling() -
     assert printout.LATER > pytests["ini_options"]["faulthandler_timeout"]
     assert printout.LATER > printout.SLOWEST
     jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
-    for name in BUILDING:
+    for name, asked in printout.FIRST_ASKED.items():
         ceiling = jobs[name]["timeout-minutes"] * 60
-        fires = BEFORE_THE_STEP + printout.LATEST_START + printout.LATER
+        fires = BEFORE_THE_STEP + asked + printout.LATER
         assert fires <= ceiling - 60, f"a hang in {name} prints {fires}s in, ceiling {ceiling}s"
 
 
@@ -183,3 +184,43 @@ def test_each_long_fixture_moves_the_printout_before_its_slow_work() -> None:
             if isinstance(n, ast.Call)
         }
         assert slow in called, f"{name}'s {fixture} no longer calls {slow} itself"
+
+
+def test_the_bounded_jobs_are_every_job_that_selects_a_module_reading_a_long_fixture() -> None:
+    """A job that builds a long fixture with no bound would print its stack after its ceiling.
+
+    Each module that reads `replicated` or `traded` is selected by its markers, which
+    `tests/test_suite_split.py` maps to each job's `-m` expression. `replicated` is a
+    session fixture any module can take, and `traded` is defined in, and read only by,
+    `tests/test_replication.py`.
+    """
+    reading = {
+        path
+        for path in (ROOT / "tests").glob("test_*.py")
+        if "replicated" in {a.arg for f in _functions(path) for a in f.args.args}
+    } | {ROOT / "tests" / "test_replication.py"}
+    assert reading, "no module reads a long fixture"
+    selecting = set()
+    for path in reading:
+        held = _marks(path)
+        for name, expression in split.expressions().items():
+            if Expression.compile(expression).evaluate(lambda m, /, held=held, **_: m in held):
+                selecting.add(name)
+    assert selecting == set(printout.FIRST_ASKED), sorted(selecting)
+
+
+def _functions(path: Path) -> list[ast.FunctionDef]:
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    return [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]
+
+
+def _marks(path: Path) -> set[str]:
+    """The registered markers a module's `pytestmark` names."""
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets
+        ):
+            text = ast.unparse(node.value)
+            return {m for m in split.registered() if f"mark.{m}" in text}
+    return set()

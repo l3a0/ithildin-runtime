@@ -50,7 +50,7 @@ ZERO = Decimal(0)
 def traded(request: pytest.FixtureRequest, tmp_path_factory) -> Traded:
     """The run takes minutes, so the printout moves later first, as tests/support/printout.py says.
 
-    `every_session` is read after that, so no fixture this one takes runs before the call.
+    `every_session` is read after that, so only quick fixtures run before the call.
     """
     printout_later(request.config)
     every_session = request.getfixturevalue("every_session")
