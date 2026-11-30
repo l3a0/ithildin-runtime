@@ -19,7 +19,7 @@ says.
 4. The fifth and sixth ask pytest which tests use a long fixture, by collecting
    in a child process, and which jobs' markers select them. The fifth runs a
    planted folder that holds each way a test can use one, and the sixth runs the
-   suite.
+   suite. Both also find each `test`-job user outside the replication group.
 5. The seventh and eighth read the source for a `getfixturevalue` call, which is
    made as a test runs and so is not collected. Each call must name a fixture in
    `AT_RUN_TIME`, by a literal.
@@ -69,7 +69,9 @@ LATEST_SETUP = {
     # asks for `replicated` once the workers start, which took 16.5 seconds in run
     # 46400531834, and `every_session` is set up, which took 30 to 38 seconds in
     # #298's review. That holds while each test in this job that uses a long fixture
-    # is in the replication group, which the sixth test checks.
+    # is in the replication group alone, which the sixth test checks, and while that
+    # group's first test asks for `replicated`, which
+    # `tests/test_alpha_replication.py`'s first test does.
     "test": 2 * 60,
     # The fourth test asks for `replicated`, after test 1's run and before the step
     # ends. The slowest step took about 660 seconds by GitHub's timestamps, with the
@@ -231,7 +233,10 @@ def pytest_collection_finish(session):
         names = ("replicated", "traded")
         if [n for n in names if defs.get(n) and defs[n][-1].func.__name__ == n]:
             marks = sorted({m.name for m in item.iter_markers()})
-            groups = sorted({str(m.args[0]) for m in item.iter_markers("xdist_group") if m.args})
+            groups = sorted(
+                {str(m.args[0] if m.args else m.kwargs.get("name", "default"))
+                 for m in item.iter_markers("xdist_group")}
+            )
             found.append({"id": item.nodeid, "marks": marks, "groups": groups})
     with open(os.environ["LONG_FIXTURE_USERS"], "w", encoding="utf-8") as out:
         json.dump(found, out)
@@ -374,6 +379,24 @@ pytestmark = pytest.mark.xdist_group("replication")
 def test_x(replicated):
     pass
 """,
+    "test_grouped_by_name.py": """\
+import pytest
+
+pytestmark = pytest.mark.xdist_group(name="replication")
+
+
+def test_x(replicated):
+    pass
+""",
+    "test_other_group.py": """\
+import pytest
+
+pytestmark = pytest.mark.xdist_group("other")
+
+
+def test_x(replicated):
+    pass
+""",
 }
 # The jobs each planted module's test runs in, by module.
 PLANTED_JOBS = {
@@ -385,9 +408,29 @@ PLANTED_JOBS = {
     "test_plain.py": {"test"},
     "test_marked_replication.py": {"replication"},
     "test_grouped.py": {"test"},
+    "test_grouped_by_name.py": {"test"},
+    "test_other_group.py": {"test"},
 }
 # The xdist groups each planted module's test is in, where it is in one.
-PLANTED_GROUPS = {"test_grouped.py": {"replication"}}
+PLANTED_GROUPS = {
+    "test_grouped.py": {"replication"},
+    "test_grouped_by_name.py": {"replication"},
+    "test_other_group.py": {"other"},
+}
+# The planted `test`-job users outside the replication group.
+PLANTED_OUTSIDE = {"test_plain.py", "test_other_group.py"}
+
+
+def outside_the_group(found: dict[str, tuple[set[str], set[str]]]) -> set[str]:
+    """Each `test`-job user of a long fixture that is not in the replication group alone.
+
+    The `test` bound in `LATEST_SETUP` rests on xdist handing that group out first,
+    and a test in any other group, or in none, is a unit of its own that can start
+    at any time in the step.
+    """
+    return {
+        i for i, (jobs, groups) in found.items() if "test" in jobs and groups != {"replication"}
+    }
 
 
 def test_the_probe_finds_each_way_a_test_uses_a_long_fixture(tmp_path: Path) -> None:
@@ -403,6 +446,7 @@ def test_the_probe_finds_each_way_a_test_uses_a_long_fixture(tmp_path: Path) -> 
     found = {i.split("::")[0]: each for i, each in users(folder, tmp_path).items()}
     assert {name: jobs for name, (jobs, _) in found.items()} == PLANTED_JOBS, found
     assert {name: groups for name, (_, groups) in found.items() if groups} == PLANTED_GROUPS
+    assert outside_the_group(found) == PLANTED_OUTSIDE
 
 
 def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture(
@@ -415,8 +459,8 @@ def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture
         "tests/test_replication.py",
     }, found
     assert set().union(*(jobs for jobs, _ in found.values())) == set(LATEST_SETUP), found
-    ungrouped = [i for i, (jobs, groups) in found.items() if "test" in jobs and not groups]
-    assert not ungrouped, f"set up outside the replication group in the test job: {ungrouped}"
+    outside = outside_the_group(found)
+    assert not outside, f"set up outside the replication group in the test job: {outside}"
 
 
 def asked_at_run_time(folder: Path) -> list[str]:
