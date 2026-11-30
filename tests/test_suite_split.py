@@ -13,6 +13,13 @@ The same holds only while the jobs select by marker alone. So no job's pytest st
 and nothing in `addopts`, the rest of pytest's settings or a `conftest.py`, may name
 a path, a `-k` expression, a deselection or an ignore, and no job may be allowed to
 fail.
+
+These checks read text, so they see only the forms they name: pyproject.toml's
+pytest section, a second settings file at the root, the words a tracked
+`conftest.py` would use to drop a test or load a plugin that could, and the
+environment variables a workflow could set. They do not read a plugin an
+installed package registers, or code a plugin module runs. A change that adds
+either is reviewed for it by hand.
 """
 
 from __future__ import annotations
@@ -21,6 +28,7 @@ import itertools
 import json
 import re
 import shlex
+import subprocess
 import tomllib
 from pathlib import Path
 
@@ -41,8 +49,24 @@ ALLOWED = {"-n", "auto", "--dist", "loadgroup", "-v"}
 # test out of every job.
 ALLOWED_ADDOPTS = {"-ra", "--strict-markers"}
 SETTINGS = {"testpaths", "pythonpath", "addopts", "markers", "faulthandler_timeout"}
+SETTINGS_FILES = (
+    "pytest.toml",
+    ".pytest.toml",
+    "pytest.ini",
+    ".pytest.ini",
+    "tox.ini",
+    "setup.cfg",
+)
 # What a `conftest.py` would use to leave a test out of every job.
-DROPPING = ("collect_ignore", "pytest_ignore_collect", "deselect", "pytest_collection_modifyitems")
+DROPPING = (
+    "collect_ignore",
+    "pytest_ignore_collect",
+    "deselect",
+    "pytest_collection_modifyitems",
+    "pytest_plugins",
+)
+# The environment variables that add to pytest's arguments or plugins on every run.
+ENVIRONMENT = ("PYTEST_ADDOPTS", "PYTEST_PLUGINS")
 
 
 def _pytest_settings() -> dict:
@@ -138,25 +162,29 @@ def test_nothing_but_the_markers_leaves_a_test_out() -> None:
     rest = without_selection(shlex.split(settings["addopts"]))
     assert set(rest) <= ALLOWED_ADDOPTS, f"addopts passes {sorted(set(rest) - ALLOWED_ADDOPTS)}"
     assert settings["testpaths"] == ["tests"]
-    # pytest reads its settings from the first of these it finds, ahead of pyproject.toml.
-    for other in ("pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg"):
+    # pytest 9 reads the first four ahead of pyproject.toml. It reads the last two only
+    # where pyproject.toml holds no section of its own, and they are refused all the
+    # same, so pytest's settings stay in one file.
+    for other in SETTINGS_FILES:
         assert not (ROOT / other).exists(), f"{other} would hold pytest's settings"
     for conftest in conftests():
         text = conftest.read_text(encoding="utf-8")
         assert not [d for d in DROPPING if d in text], f"{conftest} can leave a test out"
-    # An environment variable adds to addopts on every run that sees it.
-    for workflow in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+    folder = ROOT / ".github" / "workflows"
+    for workflow in sorted([*folder.glob("*.yml"), *folder.glob("*.yaml")]):
         text = workflow.read_text(encoding="utf-8")
-        assert "PYTEST_ADDOPTS" not in text, f"{workflow.name} sets PYTEST_ADDOPTS"
+        assert not [e for e in ENVIRONMENT if e in text], f"{workflow.name} sets pytest's variables"
 
 
 def conftests() -> list[Path]:
-    """Every conftest.py in the checkout, leaving out hidden folders such as .venv."""
-    return sorted(
-        p
-        for p in ROOT.rglob("conftest.py")
-        if not any(part.startswith(".") for part in p.relative_to(ROOT).parts)
-    )
+    """Every conftest.py git tracks, which leaves out virtual environments and worktrees."""
+    listed = subprocess.run(
+        ["git", "ls-files", "-z", "--", "conftest.py", "**/conftest.py"],
+        cwd=ROOT,
+        capture_output=True,
+        check=True,
+    ).stdout
+    return sorted(ROOT / name for name in listed.decode().split("\0") if name)
 
 
 def test_no_job_that_runs_pytest_may_fail() -> None:
@@ -165,6 +193,14 @@ def test_no_job_that_runs_pytest_may_fail() -> None:
         for step in job["steps"]:
             if step.get("run", "").startswith("uv run pytest"):
                 assert "continue-on-error" not in step, f"{name}'s pytest step may fail"
+
+
+def test_each_job_saves_the_replications_run_under_its_own_key() -> None:
+    """Two jobs saving under one key race, and the one that loses logs a failed save."""
+    for name, job in yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"].items():
+        for step in job["steps"]:
+            if step.get("uses", "").startswith("actions/cache@"):
+                assert "${{ github.job }}" in step["with"]["key"], f"{name}'s cache key"
 
 
 def test_every_job_a_pull_request_runs_is_required() -> None:

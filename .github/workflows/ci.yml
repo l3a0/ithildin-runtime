@@ -127,8 +127,10 @@ jobs:
   slow-data:
     runs-on: ubuntu-latest
     # The nine files took 4.9 and 4.8 minutes in this job on #290's first two runs, on four
-    # workers, and 15 is about three times the slower.
-    timeout-minutes: 15
+    # workers. pyproject.toml's faulthandler_timeout prints a hung test's stack 15 minutes
+    # after that test starts, and a test can start nearly 5 minutes into the step. 25 lets
+    # the stack print before the job ends, and is about five times the slower run.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
 

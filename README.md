@@ -61,7 +61,7 @@ removes it. CI keeps its own copies in GitHub's cache, under keys that start
 because a copy whose key does not match is built again anyway.
 
 ```bash
-gh cache list -R l3a0/ithildin-runtime --key replication- --json id --jq '.[].id' | xargs -n1 gh cache delete -R l3a0/ithildin-runtime
+gh cache list -R l3a0/ithildin-runtime --key replication- --limit 1000 --json id --jq '.[].id' | xargs -n1 gh cache delete -R l3a0/ithildin-runtime
 ```
 
 markdownlint has no Python package, so it runs in CI rather than locally. The
