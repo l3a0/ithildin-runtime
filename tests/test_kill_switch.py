@@ -318,6 +318,39 @@ def test_a_cancel_whose_answer_is_lost_is_looked_up_and_the_pass_is_done() -> No
     assert lookup in stored.header.inputs
 
 
+def test_one_orders_lookup_that_halts_leaves_the_next_orders_lookup_running(monkeypatch) -> None:
+    """A lookup that halts is the pass's fault, and the pass looks the next order up still."""
+    from ithildinruntime.core import Ack, Outcome
+
+    made = SendWorld(
+        CLOSES,
+        faults=Faults(cancels={FIRST: CancelFault.LOSE_REQUEST, SECOND: CancelFault.LOSE_REQUEST}),
+    )
+    made.ready(close_of(FULL), PAIR)
+    assert made.send_stage().halt is None
+    pull(made)
+    stage = switch(made)
+    assert stage(lambda: None) is False
+    assert {made.view().orders[n].state for n in (FIRST, SECOND)} == {OrderState.CANCEL_SENT}
+    # The broker now cancels both where the platform cannot see it, and loses the first.
+    sim = made.broker()
+    sim._faults = replace(sim._faults, cancels={})
+    sim.cancel("sim-o-1")
+    sim.cancel("sim-o-2")
+    real = SimulatedBroker.lookup
+
+    def lookup(self, broker_order_id):
+        if broker_order_id == "sim-o-1":
+            return Ack(Outcome.NOT_FOUND, None, None, b"{}", close_of(FULL))
+        return real(self, broker_order_id)
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert "no such order" in halted.value.reason
+    assert made.view().orders[SECOND].state is OrderState.CANCELLED
+
+
 def test_the_switch_and_a_sync_look_up_one_order_and_journal_one_end(monkeypatch) -> None:
     """Both look one cancel up, and each lookup is stored in its own stage's folder alone.
 
