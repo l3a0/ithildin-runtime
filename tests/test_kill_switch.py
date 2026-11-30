@@ -758,6 +758,8 @@ def test_a_second_instance_that_read_before_the_refusal_sends_none(monkeypatch) 
     late = switch(made)
     real_view = made.account.view
     stale = real_view(lambda: None)
+    # The stale view was read before any cancel, so it holds none of FIRST's.
+    assert all(entry.kind != "cancel" for entry in stale.orders[FIRST].entries)
     first = switch(made)
     with pytest.raises(Halt):
         first(lambda: None)
@@ -774,6 +776,8 @@ def test_a_second_instance_that_read_before_the_refusal_sends_none(monkeypatch) 
     monkeypatch.setattr(made.account, "view", old_then_fresh)
     with pytest.raises(Halt) as halted:
         late(lambda: None)
+    # The second instance's pass began on the stale view.
+    assert seen == [True]
     assert calls.count("sim-o-1") == 1
     assert f"the broker refused a cancel of {FIRST}" in halted.value.reason
 
@@ -852,8 +856,9 @@ def test_a_refused_cancel_goes_out_once_while_every_read_of_the_broker_fails(mon
     calls = watch_cancels(monkeypatch)
     stage = switch(made)
     for _ in range(4):
-        with pytest.raises(Halt):
+        with pytest.raises(Halt) as halted:
             stage(lambda: None)
+        assert "the broker's open orders could not be read" in halted.value.reason
         made.clock.at += timedelta(seconds=10)
     assert calls.count("sim-o-1") == 1
 
@@ -1042,8 +1047,9 @@ def test_a_lookup_of_another_order_is_no_read_of_the_pull(monkeypatch) -> None:
     calls = watch_cancels(monkeypatch)
     stage = switch(made)
     for _ in range(5):
-        with pytest.raises(Halt):
+        with pytest.raises(Halt) as halted:
             stage(lambda: None)
+        assert "the broker's open orders could not be read" in halted.value.reason
         made.clock.at += timedelta(seconds=10)
     # While every open-orders read fails, the refused cancel of FIRST goes out once.
     assert calls.count("sim-o-1") == 1
