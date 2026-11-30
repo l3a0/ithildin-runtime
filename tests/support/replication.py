@@ -49,6 +49,7 @@ from ithildinruntime.runtime.data_worker import DATA_ROW
 from ithildinruntime.runtime.loop import Item, Table
 from tests.support import lake as lakes
 from tests.support import replication_cache as cache
+from tests.support.printout import printout_later
 from tests.test_data_source import Clock, Timer
 from tests.test_storage_contract import Alarms
 
@@ -107,6 +108,7 @@ def replicated(
 
     A run with no cache provider, such as one passing `-p no:cacheprovider`, builds it.
     """
+    printout_later(request.config)
     run = cache.read_or_build(
         getattr(request.config, "cache", None),
         vintages,
