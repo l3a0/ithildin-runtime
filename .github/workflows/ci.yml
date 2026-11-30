@@ -25,7 +25,9 @@ jobs:
     # on a slow day. It replaces GitHub's six-hour default. On four workers the
     # suite took 10.2 minutes with the replication's run built and 8.7 with it
     # restored, on #290's first two runs, against 21.3 run serially before. 30 is
-    # about three times the slower, and leaves room for the suite to grow.
+    # about three times the slower, and leaves room for the suite to grow. It also lets
+    # the stack printout that tests/support/printout.py moves to 21 minutes print before
+    # the job ends, which tests/test_printout.py checks.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -87,9 +89,13 @@ jobs:
     runs-on: ubuntu-latest
     # Test 1 took 5.5 minutes in this job with the replication's run restored, and 10.1 with
     # it built, on #290's first two runs. The folder store lists a folder whole on each read,
-    # so the run's time grows with the journal, and 25 is about two and a half times the
-    # slower.
-    timeout-minutes: 25
+    # so the run's time grows with the journal. tests/support/printout.py moves pyproject.toml's
+    # 10-minute stack printout to 21 minutes for the test that first asks for `traded` or
+    # `replicated`. The fourth test asks for `replicated` before the step ends, which took
+    # about 660 seconds at most so far, so tests/test_printout.py bounds that ask at 12
+    # minutes and a hang there prints by about 34 minutes into the job. 35 lets that stack
+    # print before the job ends, and tests/test_printout.py checks the sum.
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
 
@@ -116,8 +122,11 @@ jobs:
           key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: replication-
 
+      # `-v` prints each test as it ends, so the log shows when the fourth test asked for
+      # `replicated`, which the `replication` bound in tests/test_printout.py rests on. If
+      # the job hangs, it also names the last test that ended.
       - name: Run test 1
-        run: uv run pytest -m replication
+        run: uv run pytest -m replication -v
 
   # The slowest data tests, marked `slow_data`, which the default run leaves out. They run
   # beside `test` rather than inside it, so neither job nears its ceiling, and the set is
