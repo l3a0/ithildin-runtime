@@ -49,6 +49,9 @@ from tests.support.spreads import strategy
 from tests.test_data_source import GLD, LIMITS, USO, Clock, Timer, close
 from tests.test_storage_contract import Alarms
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 DAYS = made.days(date(2012, 1, 3), date(2012, 5, 31))
 SEAM = date(2012, 4, 10)
 AT = DAYS.index(SEAM)

@@ -22,9 +22,10 @@ jobs:
   test:
     runs-on: ubuntu-latest
     # A ceiling far above the real runtime, so it fires on a hang rather than
-    # on a slow day. It replaces GitHub's six-hour default. The suite took 13.7
-    # minutes on main on 2026-11-26, so a ceiling of 15 cancelled slow days, and
-    # 30 is about twice that.
+    # on a slow day. It replaces GitHub's six-hour default. On four workers the
+    # suite took 10.2 minutes with the replication's run built and 8.7 with it
+    # restored, on #290's first two runs, against 21.3 run serially before. 30 is
+    # about three times the slower, and leaves room for the suite to grow.
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
@@ -53,11 +54,30 @@ jobs:
       - name: Check formatting
         run: uv run ruff format --check
 
+      # The replication's run, which tests/support/replication_cache.py keeps under
+      # .pytest_cache. That file's own key decides whether a restored run is used, so this
+      # key only makes each run save what it ends with. `restore-keys` restores the newest
+      # run saved on this branch or on main, which a pull request that leaves the run's
+      # inputs alone uses. A key of the files alone would skip the save on a hit even when
+      # the file missed, such as after the runner's Python changed. The job's name keeps
+      # `test` and `replication` from racing for one key. The price is one save of about
+      # 110 KB per job and run, and GitHub evicts the least recently used entry first.
+      - name: Restore the replication's run
+        uses: actions/cache@v6
+        with:
+          path: .pytest_cache/d/replication
+          key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: replication-
+
       # The suite includes tests/test_markdown_hygiene.py, which runs the prose
       # checks CLAUDE.md names. They run here rather than in the docs
       # job so a local `pytest` catches them too.
+      #
+      # `-n auto` starts one worker per CPU, four on a hosted runner. `loadgroup`
+      # hands out tests one at a time, except that each `xdist_group` goes to one
+      # worker whole, so the replication run that takes minutes is built once.
       - name: Run the test suite
-        run: uv run pytest
+        run: uv run pytest -n auto --dist loadgroup
 
   # Test 1 of #4: the replicated strategy traded through every stage, the order path and
   # the simulated broker, which takes minutes on its own. It runs beside `test` rather than
@@ -65,9 +85,10 @@ jobs:
   # .github/rulesets/default.json lists and scripts/setup-repo.sh applies.
   replication:
     runs-on: ubuntu-latest
-    # Test 1 took 5 to 8 minutes in this job on the first runs, and about 10 on a laptop. The
-    # folder store lists a folder whole on each read, so the run's time grows with the journal,
-    # and this leaves room for a slower runner.
+    # Test 1 took 5.5 minutes in this job with the replication's run restored, and 10.1 with
+    # it built, on #290's first two runs. The folder store lists a folder whole on each read,
+    # so the run's time grows with the journal, and 25 is about two and a half times the
+    # slower.
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
@@ -80,8 +101,49 @@ jobs:
       - name: Install the toolchain and dependencies
         run: uv sync --dev --locked
 
+      # The replication's run, which tests/support/replication_cache.py keeps under
+      # .pytest_cache. That file's own key decides whether a restored run is used, so this
+      # key only makes each run save what it ends with. `restore-keys` restores the newest
+      # run saved on this branch or on main, which a pull request that leaves the run's
+      # inputs alone uses. A key of the files alone would skip the save on a hit even when
+      # the file missed, such as after the runner's Python changed. The job's name keeps
+      # `test` and `replication` from racing for one key. The price is one save of about
+      # 110 KB per job and run, and GitHub evicts the least recently used entry first.
+      - name: Restore the replication's run
+        uses: actions/cache@v6
+        with:
+          path: .pytest_cache/d/replication
+          key: replication-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: replication-
+
       - name: Run test 1
         run: uv run pytest -m replication
+
+  # The slowest data tests, marked `slow_data`, which the default run leaves out. They run
+  # beside `test` rather than inside it, so neither job nears its ceiling, and the set is
+  # chosen by measured time, as #289 records. The ruleset requires this check by name too,
+  # which .github/rulesets/default.json lists and scripts/setup-repo.sh applies.
+  # tests/test_suite_split.py fails when a combination of markers runs in no job.
+  slow-data:
+    runs-on: ubuntu-latest
+    # The nine files took 4.9 and 4.8 minutes in this job on #290's first two runs, on four
+    # workers. pyproject.toml's faulthandler_timeout prints a hung test's stack 10 minutes
+    # after that test starts, and a test can start nearly 5 minutes into the step. 25 lets
+    # the stack print before the job ends, and is about five times the slower run.
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install the toolchain and dependencies
+        run: uv sync --dev --locked
+
+      - name: Run the slowest data tests
+        run: uv run pytest -n auto --dist loadgroup -m slow_data
 
   # Runs the suites marked `aws` against the test environment, with the test role. Only
   # on a push to main. The role trusts any job of this file on main, so neither a pull
