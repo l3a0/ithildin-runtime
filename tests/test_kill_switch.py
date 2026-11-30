@@ -39,6 +39,21 @@ PAIR = {CHAN: {GLD: 3, USO: -5}}
 FIRST, SECOND = order_id(CHAN, close_of(FULL), 1), order_id(CHAN, close_of(FULL), 2)
 
 
+@pytest.fixture(autouse=True, params=["names", "reversed"])
+def pass_order(request, monkeypatch) -> str:
+    """Each test runs twice, once with the pass's orders in their names' order, once reversed.
+
+    A test then holds what it claims whichever leg the pass meets first, rather than
+    catching a fault only because the first leg's name sorts first.
+    """
+    if request.param == "reversed":
+        from ithildinruntime.execution import switch as module
+
+        real = module._live_in_order
+        monkeypatch.setattr(module, "_live_in_order", lambda view: real(view)[::-1])
+    return request.param
+
+
 def resting() -> SendWorld:
     """A pair the send stage sent, each leg acknowledged and resting at the broker."""
     made = SendWorld(CLOSES)
@@ -247,7 +262,8 @@ def test_a_pass_after_a_wait_sends_no_cancel_already_journaled(monkeypatch) -> N
     monkeypatch.setattr(OrderPath, "cancel", cancel_then_hold)
     with pytest.raises(Waiting):
         stage(lambda: None)
-    assert made.states() == {FIRST: "Cancelled", SECOND: "Acknowledged"}
+    # The leg the pass met first is cancelled, and the other waits on the lease.
+    assert sorted(made.states().values()) == ["Acknowledged", "Cancelled"]
     shared.lease.release(taken[0].held, shared.patience.tries(lambda: None))
     assert stage(lambda: None) is True
     assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
@@ -355,6 +371,7 @@ def test_one_orders_lookup_that_halts_leaves_the_next_orders_lookup_running(
     with pytest.raises(Halt) as halted:
         stage(lambda: None)
     assert halted.value.reason.startswith("the kill switch's cancels are not done")
+    assert f"the broker's {halts}, is answered with no such order" in halted.value.reason
     assert made.view().orders[other].state is OrderState.CANCELLED
 
 
@@ -496,7 +513,8 @@ def test_a_take_that_fails_once_leaves_the_order_for_the_next_pass_to_cancel(
     with pytest.raises(Halt) as halted:
         stage(lambda: None)
     assert "the account's lease could not be read or taken" in halted.value.reason
-    assert made.states() == {FIRST: "Acknowledged", SECOND: "Cancelled"}
+    # The leg whose take failed is left working, and the other is cancelled.
+    assert sorted(made.states().values()) == ["Acknowledged", "Cancelled"]
     assert stage(lambda: None) is True
     assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
     assert sorted(calls) == ["sim-o-1", "sim-o-2"]

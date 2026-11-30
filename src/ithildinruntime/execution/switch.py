@@ -92,6 +92,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     Clock,
     Halt,
+    OrderRecord,
     OrdersRead,
     OrderState,
     StageKind,
@@ -349,7 +350,7 @@ class KillSwitch:
         whether any cancel was tried, and raises `core.Waiting` on a held lease.
         """
         tried = False
-        for name, order in sorted(view.live.items()):
+        for name, order in _live_in_order(view):
             if order.state not in _ACCEPTED or order.broker_order_id is None:
                 continue
             try:
@@ -398,7 +399,7 @@ class KillSwitch:
         """Look up each order left `CancelSent` that the read no longer lists."""
         listed = {row.broker_order_id for row in read.orders}
         looked = False
-        for name, order in sorted(view.live.items()):
+        for name, order in _live_in_order(view):
             if order.state is not OrderState.CANCEL_SENT or order.broker_order_id in listed:
                 continue
             try:
@@ -440,6 +441,11 @@ class KillSwitch:
                     f"{row.broker_order_id}, open, which the journal holds {held.state}, so the "
                     "platform does not cancel it"
                 )
+
+
+def _live_in_order(view: View) -> list[tuple[str, OrderRecord]]:
+    """The orders the journal holds live, in their names' order, so each pass goes the same way."""
+    return sorted(view.live.items())
 
 
 def _of_pull(read: ReadEntry, part: str) -> bool:
