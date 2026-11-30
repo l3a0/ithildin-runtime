@@ -865,11 +865,21 @@ def test_a_cancel_sent_after_a_failed_read_names_the_pulls_newest_read(monkeypat
     made = faulted(CancelFault.REFUSE)
     pull(made)
     real_take = AccountLease.take
+    real_cancel = OrderPath.cancel
+    cancelling: list[str] = []
     failed_take: list[bool] = []
 
+    def cancel(path, name, *args, **kwargs):
+        cancelling.append(name)
+        try:
+            return real_cancel(path, name, *args, **kwargs)
+        finally:
+            cancelling.pop()
+
     def take(self, holder, *args, **kwargs):
-        # The first take of the first pass fails, so that pass sends nothing for FIRST.
-        if not failed_take:
+        # The first take for FIRST's cancel fails, whichever leg the pass meets first, so
+        # the first pass sends nothing for FIRST and cancels SECOND.
+        if cancelling == [FIRST] and not failed_take:
             failed_take.append(True)
             raise StoreUnavailable(self.key, "SlowDown: try again")
         return real_take(self, holder, *args, **kwargs)
@@ -878,13 +888,14 @@ def test_a_cancel_sent_after_a_failed_read_names_the_pulls_newest_read(monkeypat
     reads: list[bool] = []
 
     def first_read_only(self):
-        # Only the first read of all comes back, so the journal's newest entry after the first
-        # pass is SECOND's cancel's answer, and no later read of the pull stands.
+        # Only the first read of all comes back, so no later read of the pull stands, and
+        # FIRST's cancel in a later pass names the pull's one read, its newest.
         if not reads:
             reads.append(True)
             return real_read(self)
         raise BrokerUnavailable("open_orders", TimeoutError)
 
+    monkeypatch.setattr(OrderPath, "cancel", cancel)
     monkeypatch.setattr(AccountLease, "take", take)
     monkeypatch.setattr(SimulatedBroker, "open_orders", first_read_only)
     calls = watch_cancels(monkeypatch)
