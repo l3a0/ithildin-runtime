@@ -1389,6 +1389,10 @@ class OrderPath:
     ) -> tuple[OrderState, str]:
         """Look up an order whose cancel is unsettled by the broker's id, and journal what settles.
 
+        An answer that halts journals its `cancel_answer` once. A rerun after a
+        kill, or a second instance, that gets the same answer at the same time
+        finds it held and journals nothing more.
+
         The answer is stored through `keep` as it came, and a `read` entry names
         it, before it is judged by the same rule as a cancel's own answer. An
         answer that settles nothing journals nothing, so the order stays
@@ -1414,7 +1418,10 @@ class OrderPath:
         ref, _ = self._kept(keep, OrderLookup(name, None, asked, None, ack), stage, at)
         judged = cancel_entry(name, order, cancel, ack, None, asked, lookup=True)
         if judged.halt is not None:
-            self._journaled(name, lambda v: judged.record)
+            record = judged.record
+            self._journaled(
+                name, lambda v: None if self._answered(v, name, cancel, record, ref) else record
+            )
             raise Halt(f"{judged.halt}. The broker's answer is stored at {ref.key}")
         if judged.lost or isinstance(judged.record, CancelAnswerEntry):
             return order.state, f"{judged.said}, as {ref.key}, and it is not sent again"
@@ -1424,6 +1431,29 @@ class OrderPath:
             return judged.record if now.state is OrderState.CANCEL_SENT else None
 
         return self._journaled(name, made), f"{judged.said}, as {ref.key}"
+
+    def _answered(self, view: View, name: str, cancel: int, record: Record, ref: BlobRef) -> bool:
+        """Whether the order already holds `record` among the entries after its cancel `cancel`.
+
+        A rerun or a second instance whose lookup got the same bytes at the same
+        time comes to the same entry, so finding it held means it landed already.
+        A read the journal does not answer is an outage that names the order and
+        `ref`, where the broker's answer is stored, and journals nothing.
+        """
+        journal, tries = self._shared.journal, self._shared.patience.tries(self._report)
+        for entry in view.orders[name].entries:
+            if entry.kind != kind_of(record) or entry.seq <= cancel:
+                continue
+            try:
+                held = tries(lambda s=entry.seq: record_of(next(journal.read(after=s - 1))))
+            except StoreError as error:
+                raise self._outage(
+                    f"the {kind_of(record)} of {name} could not be checked against the journal: "
+                    f"{code_of(error)}. The broker's answer is stored at {ref.key}"
+                ) from None
+            if held == record:
+                return True
+        return False
 
     def _called[R](self, name: str, kind: type[R], call: Callable[[Broker], R]) -> R:
         self._one_account()
