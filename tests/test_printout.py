@@ -16,15 +16,16 @@ says.
 3. The fourth reads the two fixtures' source, so it sees only what is written in
    their own bodies and parameters, and a new fixture that takes minutes is
    added to `LONG` by hand.
-4. The fifth reads every module under `tests/` for a test that asks for
-   `replicated`, by a parameter, `getfixturevalue` or `usefixtures`, and the marks
-   written on it, its class and its module. A mark that a hook or a plugin adds
-   is not seen, and `tests/test_suite_split.py` refuses those hooks.
+4. The fifth asks pytest which tests use a long fixture, by collecting the suite
+   in a child process, and which jobs' markers select them. The sixth reads the
+   source for a `getfixturevalue` call that names a long fixture, which collection
+   cannot see.
 """
 
 from __future__ import annotations
 
 import ast
+import json
 import os
 import subprocess
 import sys
@@ -55,8 +56,8 @@ QUICK = {"request", "tmp_path_factory", "vintages"}
 BEFORE_THE_STEP = 60
 # Test 1's slowest measured setup, in seconds, on 2026-11-30 at #298's first head.
 SLOWEST = 1_120.85
-# The latest each CI job that builds a long fixture first asks for one, in seconds
-# into the job's pytest step.
+# The latest moment a test in each CI job that builds a long fixture sets one up,
+# in seconds into the job's pytest step.
 FIRST_ASKED = {
     # xdist's default `--loadscope-reorder` hands out the largest unit first, and the
     # replication group is the only unit with more than one test. So its first test
@@ -211,66 +212,82 @@ def test_each_long_fixture_moves_the_printout_before_its_slow_work() -> None:
         assert slow in called, f"{name}'s {fixture} no longer calls {slow} itself"
 
 
-def test_the_bounded_jobs_are_every_job_that_selects_a_test_asking_for_a_long_fixture() -> None:
+PROBE = """\
+import json
+import os
+
+
+def pytest_collection_finish(session):
+    found = []
+    for item in session.items:
+        defs = getattr(item, "_fixtureinfo", None)
+        defs = defs.name2fixturedefs if defs else {}
+        names = ("replicated", "traded")
+        if [n for n in names if defs.get(n) and defs[n][-1].func.__name__ == n]:
+            marks = sorted({m.name for m in item.iter_markers()})
+            found.append({"id": item.nodeid, "marks": marks})
+    with open(os.environ["LONG_FIXTURE_USERS"], "w", encoding="utf-8") as out:
+        json.dump(found, out)
+"""
+
+
+def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture(
+    tmp_path: Path,
+) -> None:
     """A job that builds a long fixture with no bound would print its stack after its ceiling.
 
-    `replicated` is a session fixture any test can ask for. `traded` is defined in,
-    and asked for only by, `tests/test_replication.py`, whose tests each carry its
-    module's marks. A fixture outside a test module that asks for `replicated`
-    would reach tests this cannot see, so it fails here and is checked by hand.
+    pytest collects the whole suite in a child process, with no `-m`, and reports each
+    test whose fixtures, followed through every fixture they take, include `replicated`
+    or `traded`, with every mark the test carries. So a parameter, a `usefixtures` on a
+    test, a class or a module, a fixture that takes another, and a mark a hook adds all
+    count. A name that only a parametrize argument shares does not.
     """
+    (tmp_path / "long_fixture_probe.py").write_text(PROBE, encoding="utf-8")
+    found = tmp_path / "found.json"
+    env = {**os.environ, "PYTHONPATH": str(tmp_path), "LONG_FIXTURE_USERS": str(found)}
+    env.pop("PYTEST_ADDOPTS", None)
+    run = subprocess.run(
+        [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+        + ["-m", "", "-p", "long_fixture_probe"],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
+    users = json.loads(found.read_text(encoding="utf-8"))
+    assert {u["id"].split("::")[0] for u in users} >= {
+        "tests/test_alpha_replication.py",
+        "tests/test_replication.py",
+    }, users
     selecting = set()
-    for path in sorted((ROOT / "tests").rglob("*.py")):
-        if path.name == "test_printout.py" or path == ROOT / "tests/support/replication.py":
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        asking = [(node, held) for node, held in _functions(tree, _marks(tree.body)) if _asks(node)]
-        if not path.name.startswith("test_"):
-            assert not asking, f"{path.relative_to(ROOT)} asks for replicated outside a test"
-            continue
-        if path.name == "test_replication.py":
-            asking.append((tree, _marks(tree.body)))
-        for _, held in asking:
-            for name, expression in split.expressions().items():
-                if Expression.compile(expression).evaluate(lambda m, /, held=held, **_: m in held):
-                    selecting.add(name)
+    for user in users:
+        for name, expression in split.expressions().items():
+            held = set(user["marks"])
+            if Expression.compile(expression).evaluate(lambda m, /, held=held, **_: m in held):
+                selecting.add(name)
     assert selecting == set(FIRST_ASKED), sorted(selecting)
 
 
-def _functions(tree: ast.AST, held: set[str]) -> list[tuple[ast.FunctionDef, set[str]]]:
-    """Each function under `tree`, with the marks on it, on its classes and on its module."""
-    found = []
-    for node in ast.iter_child_nodes(tree):
-        if isinstance(node, ast.ClassDef):
-            found += _functions(node, held | _decorated(node))
-        elif isinstance(node, ast.FunctionDef):
-            found.append((node, held | _decorated(node)))
-    return found
+def test_no_test_asks_for_a_long_fixture_by_name_at_run_time() -> None:
+    """A `getfixturevalue` call is made as a test runs, so collection cannot see it.
 
-
-def _asks(function: ast.FunctionDef) -> bool:
-    """Whether a function takes `replicated`, or names it in a call, such as getfixturevalue."""
-    if "replicated" in {a.arg for a in function.args.args}:
-        return True
-    return any(
-        isinstance(n, ast.Call)
-        and any(isinstance(a, ast.Constant) and a.value == "replicated" for a in n.args)
-        for n in ast.walk(function)
-    ) or any("replicated" in ast.unparse(d) for d in function.decorator_list)
-
-
-def _decorated(node: ast.FunctionDef | ast.ClassDef) -> set[str]:
-    """The registered markers a decorator names, a param's marks included."""
-    text = " ".join(ast.unparse(d) for d in node.decorator_list)
-    return {m for m in split.registered() if f"mark.{m}" in text}
-
-
-def _marks(body: list[ast.stmt]) -> set[str]:
-    """The registered markers a module's `pytestmark` names."""
-    for node in body:
-        if isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets
-        ):
-            text = ast.unparse(node.value)
-            return {m for m in split.registered() if f"mark.{m}" in text}
-    return set()
+    `traded` calls it for `every_session`, which takes seconds, and nothing calls it
+    for a long fixture.
+    """
+    for path in sorted((ROOT / "tests").rglob("*.py")):
+        if path.name == "test_printout.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "getfixturevalue"
+            ):
+                named = {a.value for a in node.args if isinstance(a, ast.Constant)}
+                assert not named & {"replicated", "traded"}, (
+                    f"{path.relative_to(ROOT)} asks by name"
+                )

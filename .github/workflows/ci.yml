@@ -123,8 +123,8 @@ jobs:
           restore-keys: replication-
 
       # `-v` prints each test as it ends, so the log shows when the fourth test asked for
-      # `replicated`, which tests/support/printout.py's bound rests on, and names the last
-      # test that ended if the job hangs.
+      # `replicated`, which the `replication` bound in tests/test_printout.py rests on. If
+      # the job hangs, it also names the last test that ended.
       - name: Run test 1
         run: uv run pytest -m replication -v
 

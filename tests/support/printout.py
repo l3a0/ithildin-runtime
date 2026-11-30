@@ -17,7 +17,8 @@ not make CI build the replication's run again.
 1. Test 1's setup took about 18.7 minutes on a laptop running the suite's three
    parts at once, so a run that slow prints nothing.
 2. A hang must print before the ceiling of each CI job that builds one of the
-   fixtures, so `LATER` plus when that job first asks for one stays under it.
+   fixtures, so `LATER` plus the latest moment a test in that job sets one up
+   stays under it.
 
 The price is that a test that is only slow past `LATER` meets the printout's hang
 again. On CI that job is a few minutes from its ceiling anyway, and on a laptop a
