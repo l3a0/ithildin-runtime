@@ -30,6 +30,9 @@ from ithildinruntime.data.spikes import (
 from tests.core_samples import sample
 from tests.support.quotes import quote as a_quote
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 START = date(2012, 1, 3)
 
 

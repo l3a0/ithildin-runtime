@@ -42,6 +42,11 @@ dev = [
     "flask>=3",
     "flask-cors>=5",
     "pytest>=8",
+    # Splits the suite across processes. CI passes `-n auto --dist loadgroup`,
+    # which hands tests out one at a time and keeps each `xdist_group` on one
+    # worker, so the replication's run is built once. A local run stays serial
+    # unless it passes `-n`.
+    "pytest-xdist==3.8.0",
     "ruff>=0.8",
 ]
 
@@ -77,11 +82,23 @@ testpaths = ["tests"]
 # src/ and the helpers under tests/support/.
 pythonpath = ["."]
 # The `aws` cases run only in ci.yml's push-only `aws` job, which passes `-m aws`. A
-# later -m on the command line replaces this one.
-addopts = "-ra -m 'not aws and not replication'"
+# later -m on the command line replaces this one. Each marker here names the CI job
+# that runs it, and tests/test_suite_split.py fails when some combination of them
+# runs in no job.
+addopts = "-ra --strict-markers -m 'not aws and not replication and not slow_data'"
+# A parallel run prints no test names, so a test that hangs until a job's ceiling
+# would leave nothing in the log. Past 10 minutes pytest prints the stack of every
+# thread and lets the test go on, so a slow test costs only the printout. A test can
+# start about 10 minutes into the longest step of a pull request's jobs, and each
+# pull request job that runs pytest has a ceiling of 25 minutes or more, so the stack
+# prints before the job ends. The push-only aws job ends at 15 minutes, so a hang
+# that starts late there can end the job first. Test 1's setup can pass 10 minutes
+# when the replication's run is built, which costs one printout.
+faulthandler_timeout = 600
 markers = [
     "aws: runs against the test environment in AWS, in ci.yml's aws job only",
     "replication: test 1 of #4, in ci.yml's replication job, which passes `-m replication`",
+    "slow_data: the slowest data tests, in ci.yml's slow-data job, which passes `-m slow_data`",
 ]
 
 [tool.ruff]

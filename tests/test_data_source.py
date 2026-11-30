@@ -58,6 +58,9 @@ from ithildinruntime.data.reference import (
 from tests.support import lake as lakes
 from tests.support.splits import NO_SPLITS
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 GLD, USO = InstrumentId("GLD"), InstrumentId("USO")
 TABLE = load_sessions()
 DAYS = sorted(TABLE.sessions)

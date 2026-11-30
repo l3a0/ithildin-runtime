@@ -45,6 +45,9 @@ from tests.test_data_source import FIRST, LAST, Clock, Timer, before, close, set
 from tests.test_data_spikes import bar
 from tests.test_storage_contract import Alarms
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 CHAN = parse_strategy("chan", b'instruments = ["GLD", "USO"]\n')
 OTHER = parse_strategy("other", b'instruments = ["SPY", "QQQ"]\n')
 TABLE = Table(stages=(DATA_ROW,), strategies=(CHAN, OTHER))

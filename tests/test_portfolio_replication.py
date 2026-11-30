@@ -44,7 +44,9 @@ from ithildinruntime.risk import Gate
 from tests.support import gates
 from tests.support.chan_return import chan_figures
 from tests.support.gates import LOOSE, d
-from tests.support.replication import CHAN, GLD, LOOKBACK, ROWS_BEFORE, USO
+from tests.support.replication import CHAN, GLD, LOOKBACK, REPLICATION, ROWS_BEFORE, USO
+
+pytestmark = REPLICATION
 
 type Shares = Mapping[InstrumentId, Decimal]
 type Change = Callable[[str, Decimal], Decimal]

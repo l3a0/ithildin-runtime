@@ -24,11 +24,14 @@ from tests.support.replication import (
     FIRST_DECISION,
     GLD,
     LOOKBACK,
+    REPLICATION,
     ROWS_BEFORE,
     SESSIONS,
     USO,
     cut,
 )
+
+pytestmark = REPLICATION
 
 # The SHA-256 of `chan.bollinger`'s own units, run at 19aadbeb, one line a decision.
 UNITS_SHA256 = "5c7e77fd9f7632a0ca1f6cd0e10246c19321735f4747eecac799d459b646bca3"
