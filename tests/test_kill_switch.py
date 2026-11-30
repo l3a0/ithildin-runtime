@@ -43,8 +43,8 @@ FIRST, SECOND = order_id(CHAN, close_of(FULL), 1), order_id(CHAN, close_of(FULL)
 def pass_order(request, monkeypatch) -> str:
     """Each test runs twice, once with the pass's orders in their names' order, once reversed.
 
-    A test then holds what it claims whichever leg the pass meets first, rather than
-    catching a fault only because the first leg's name sorts first.
+    A test with two live legs then holds what it claims whichever leg the pass meets
+    first, rather than catching a fault only because the first leg's name sorts first.
     """
     if request.param == "reversed":
         from ithildinruntime.execution import switch as module
@@ -241,7 +241,7 @@ def test_a_held_lease_ends_the_pass_with_a_wait_that_carries_the_holder_and_take
     assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
 
 
-def test_a_pass_after_a_wait_sends_no_cancel_already_journaled(monkeypatch) -> None:
+def test_a_pass_after_a_wait_sends_no_cancel_already_journaled(monkeypatch, pass_order) -> None:
     made = resting()
     pull(made)
     shared = made.account._held()
@@ -263,7 +263,8 @@ def test_a_pass_after_a_wait_sends_no_cancel_already_journaled(monkeypatch) -> N
     with pytest.raises(Waiting):
         stage(lambda: None)
     # The leg the pass met first is cancelled, and the other waits on the lease.
-    assert sorted(made.states().values()) == ["Acknowledged", "Cancelled"]
+    first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
+    assert made.states() == {first: "Cancelled", second: "Acknowledged"}
     shared.lease.release(taken[0].held, shared.patience.tries(lambda: None))
     assert stage(lambda: None) is True
     assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
@@ -491,7 +492,7 @@ def test_an_unreadable_switch_as_a_store_answers_it_halts_and_cancels_nothing(
 
 
 def test_a_take_that_fails_once_leaves_the_order_for_the_next_pass_to_cancel(
-    monkeypatch,
+    monkeypatch, pass_order
 ) -> None:
     """A cancel that never reached its entry is not counted as sent, so the next pass sends it."""
     from ithildinruntime.execution.lease import AccountLease
@@ -513,8 +514,9 @@ def test_a_take_that_fails_once_leaves_the_order_for_the_next_pass_to_cancel(
     with pytest.raises(Halt) as halted:
         stage(lambda: None)
     assert "the account's lease could not be read or taken" in halted.value.reason
-    # The leg whose take failed is left working, and the other is cancelled.
-    assert sorted(made.states().values()) == ["Acknowledged", "Cancelled"]
+    # The leg the pass met first, whose take failed, is left working, and the other is cancelled.
+    first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
+    assert made.states() == {first: "Acknowledged", second: "Cancelled"}
     assert stage(lambda: None) is True
     assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
     assert sorted(calls) == ["sim-o-1", "sim-o-2"]
