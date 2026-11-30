@@ -92,8 +92,9 @@ jobs:
     # so the run's time grows with the journal. tests/support/printout.py moves pyproject.toml's
     # 10-minute stack printout to 21 minutes for the test that first asks for `traded` or
     # `replicated`. The fourth test asks for `replicated` before the step ends, which took
-    # 654.70 seconds at most so far, so a hang there prints by about 33 minutes into the job.
-    # 35 lets that stack print before the job ends, and tests/test_printout.py checks the sum.
+    # about 660 seconds at most so far, so tests/test_printout.py bounds that ask at 12
+    # minutes and a hang there prints by about 34 minutes into the job. 35 lets that stack
+    # print before the job ends, and tests/test_printout.py checks the sum.
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
