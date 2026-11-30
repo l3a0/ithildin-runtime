@@ -87,11 +87,14 @@ pythonpath = ["."]
 # runs in no job.
 addopts = "-ra --strict-markers -m 'not aws and not replication and not slow_data'"
 # A parallel run prints no test names, so a test that hangs until a job's ceiling
-# would leave nothing in the log. Past 15 minutes pytest prints the stack of every
-# thread and lets the test go on, so a slow test costs only the printout. The
-# replication's run takes 2 to 4 minutes to build, and test 1's setup can pass 15
-# minutes on a busy laptop.
-faulthandler_timeout = 900
+# would leave nothing in the log. Past 10 minutes pytest prints the stack of every
+# thread and lets the test go on, so a slow test costs only the printout. A test can
+# start about 10 minutes into the longest step of a pull request's jobs, and each
+# pull request job that runs pytest has a ceiling of 25 minutes or more, so the stack
+# prints before the job ends. The push-only aws job ends at 15 minutes, so a hang
+# that starts late there can end the job first. Test 1's setup can pass 10 minutes
+# when the replication's run is built, which costs one printout.
+faulthandler_timeout = 600
 markers = [
     "aws: runs against the test environment in AWS, in ci.yml's aws job only",
     "replication: test 1 of #4, in ci.yml's replication job, which passes `-m replication`",

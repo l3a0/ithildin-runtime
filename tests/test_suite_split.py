@@ -15,11 +15,12 @@ a path, a `-k` expression, a deselection or an ignore, and no job may be allowed
 fail.
 
 These checks read text, so they see only the forms they name: pyproject.toml's
-pytest section, a second settings file at the root, the words a tracked
-`conftest.py` would use to drop a test or load a plugin that could, and the
-environment variables a workflow could set. They do not read a plugin an
-installed package registers, or code a plugin module runs. A change that adds
-either is reviewed for it by hand.
+pytest section, a second settings file at the root, the words in `DROPPING` in a
+`conftest.py`, and the environment variables in `ENVIRONMENT` in a workflow. pytest
+has other ways to drop a test, such as another collection hook, a hook that sets the
+`-m` expression, a plugin registered in code or by an installed package, and
+`pytest_plugins` in a test module, and these checks see none of them. So a change
+that adds a pytest hook or loads a plugin anywhere is reviewed for it by hand.
 """
 
 from __future__ import annotations
@@ -40,6 +41,7 @@ import yaml
 from _pytest.mark.expression import Expression
 
 ROOT = Path(__file__).resolve().parents[1]
+REPLICATION_CACHE = ".pytest_cache/d/replication"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
 RULESET = ROOT / ".github" / "rulesets" / "default.json"
 # The arguments a job's pytest step may pass, other than `-m` and its expression.
@@ -177,9 +179,10 @@ def test_nothing_but_the_markers_leaves_a_test_out() -> None:
 
 
 def conftests() -> list[Path]:
-    """Every conftest.py git tracks, which leaves out virtual environments and worktrees."""
+    """Every conftest.py git tracks or would track, leaving out what .gitignore lists."""
     listed = subprocess.run(
-        ["git", "ls-files", "-z", "--", "conftest.py", "**/conftest.py"],
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--"]
+        + ["conftest.py", "**/conftest.py"],
         cwd=ROOT,
         capture_output=True,
         check=True,
@@ -197,10 +200,14 @@ def test_no_job_that_runs_pytest_may_fail() -> None:
 
 def test_each_job_saves_the_replications_run_under_its_own_key() -> None:
     """Two jobs saving under one key race, and the one that loses logs a failed save."""
+    saving = set()
     for name, job in yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"].items():
         for step in job["steps"]:
-            if step.get("uses", "").startswith("actions/cache@"):
-                assert "${{ github.job }}" in step["with"]["key"], f"{name}'s cache key"
+            uses, given = step.get("uses", ""), step.get("with", {})
+            if uses.startswith("actions/cache") and given.get("path") == REPLICATION_CACHE:
+                assert "${{ github.job }}" in given["key"], f"{name}'s cache key"
+                saving.add(name)
+    assert saving == {"test", "replication"}
 
 
 def test_every_job_a_pull_request_runs_is_required() -> None:
