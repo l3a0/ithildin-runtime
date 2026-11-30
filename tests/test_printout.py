@@ -28,6 +28,7 @@ says.
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import os
 import subprocess
@@ -69,7 +70,8 @@ LATEST_SETUP = {
     # asks for `replicated` once the workers start, which took 16.5 seconds in run
     # 46400531834, and `every_session` is set up, which took 30 to 38 seconds in
     # #298's review. That holds while each test in this job that uses a long fixture
-    # is in the replication group alone, which the sixth test checks, and while that
+    # is in the replication group alone under `--dist loadgroup`, which the sixth test
+    # checks, and while that
     # group's first test asks for `replicated`, which
     # `tests/test_alpha_replication.py`'s first test does.
     "test": 2 * 60,
@@ -397,6 +399,25 @@ pytestmark = pytest.mark.xdist_group("other")
 def test_x(replicated):
     pass
 """,
+    "test_two_groups.py": """\
+import pytest
+
+pytestmark = pytest.mark.xdist_group("replication")
+
+
+@pytest.mark.xdist_group("other")
+def test_x(replicated):
+    pass
+""",
+    "test_unnamed_group.py": """\
+import pytest
+
+pytestmark = pytest.mark.xdist_group()
+
+
+def test_x(replicated):
+    pass
+""",
 }
 # The jobs each planted module's test runs in, by module.
 PLANTED_JOBS = {
@@ -410,15 +431,25 @@ PLANTED_JOBS = {
     "test_grouped.py": {"test"},
     "test_grouped_by_name.py": {"test"},
     "test_other_group.py": {"test"},
+    "test_two_groups.py": {"test"},
+    "test_unnamed_group.py": {"test"},
 }
 # The xdist groups each planted module's test is in, where it is in one.
 PLANTED_GROUPS = {
     "test_grouped.py": {"replication"},
     "test_grouped_by_name.py": {"replication"},
     "test_other_group.py": {"other"},
+    "test_two_groups.py": {"other", "replication"},
+    "test_unnamed_group.py": {"default"},
 }
-# The planted `test`-job users outside the replication group.
-PLANTED_OUTSIDE = {"test_plain.py", "test_other_group.py"}
+# The planted `test`-job users outside the replication group. xdist joins a test's
+# group names into one unit, so a test in two groups is a unit of its own.
+PLANTED_OUTSIDE = {
+    "test_plain.py",
+    "test_other_group.py",
+    "test_two_groups.py",
+    "test_unnamed_group.py",
+}
 
 
 def outside_the_group(found: dict[str, tuple[set[str], set[str]]]) -> set[str]:
@@ -461,6 +492,11 @@ def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture
     assert set().union(*(jobs for jobs, _ in found.values())) == set(LATEST_SETUP), found
     outside = outside_the_group(found)
     assert not outside, f"set up outside the replication group in the test job: {outside}"
+    # xdist keeps a group on one worker, and hands the largest unit out first, only
+    # under a scope's distribution, which `--dist loadgroup` asks for.
+    (_, arguments) = split.jobs()["test"]
+    assert "-n" in arguments, arguments
+    assert ("--dist", "loadgroup") in itertools.pairwise(arguments), arguments
 
 
 def asked_at_run_time(folder: Path) -> list[str]:
