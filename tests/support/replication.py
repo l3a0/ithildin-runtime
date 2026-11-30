@@ -107,16 +107,12 @@ def replicated(
 
     A run with no cache provider, such as one passing `-p no:cacheprovider`, builds it.
     """
-    wanted = cache.key(cache.CHECKOUT, vintages)
-    provider = getattr(request.config, "cache", None)
-    folder = provider.mkdir("replication") if provider is not None else None
-    if folder is not None and (run := cache.load(folder, wanted)) is not None:
-        return [(d.day, d.forecast, d.signals) for d in run.decisions]
-    decided = decide(request.getfixturevalue("every_session"), tmp_path_factory)
-    if folder is not None:
-        run = cache.Run(wanted, tuple(cache.Decision(*each) for each in decided))
-        cache.store(folder, run)
-    return decided
+    run = cache.read_or_build(
+        getattr(request.config, "cache", None),
+        vintages,
+        lambda: decide(request.getfixturevalue("every_session"), tmp_path_factory),
+    )
+    return [(d.day, d.forecast, d.signals) for d in run.decisions]
 
 
 def decide(every_session: Snapshot, tmp_path_factory: pytest.TempPathFactory) -> list[Decided]:

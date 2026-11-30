@@ -44,17 +44,20 @@ and will share code with its siblings through
 uv sync --dev
 uv run ruff check
 uv run ruff format --check
-uv run pytest -n 4 --dist loadgroup
+uv run pytest -n 4 --dist loadgroup -m "not aws"
 ```
 
-`-n 4` splits the suite across four processes with pytest-xdist. A plain
-`uv run pytest` runs the same tests one at a time, which suits running one file
-or one test, and `-p no:xdist` for a debugger. Four workers leave room on a
+`-m "not aws"` runs every test the three jobs a pull request runs between them,
+which suits the check before a push. `-n 4` splits them across four processes
+with pytest-xdist. A plain `uv run pytest` runs the default selection one test at
+a time, which suits running one file or one test, and `-p no:xdist` for a
+debugger. Four workers leave room on a
 shared laptop, and CI's `-n auto` starts one per CPU. `--dist loadgroup` keeps
 the modules that read the replication's run on one worker, so a cold run builds
 it once. That run is kept under `.pytest_cache` between runs and is built again
 whenever the code or files it is built from change. `pytest --cache-clear`
-removes it.
+removes it. CI keeps its own copies in GitHub's cache, which
+`gh cache delete --all -R l3a0/ithildin-runtime` removes.
 
 markdownlint has no Python package, so it runs in CI rather than locally. The
 prose checks it cannot do run in the test suite.
@@ -65,12 +68,7 @@ The default run leaves test 1 out too, which takes minutes. `uv run pytest -m re
 runs it, as `ci.yml`'s `replication` job does on every pull request.
 It leaves out the slowest data tests too, marked `slow_data`.
 `uv run pytest -n 4 --dist loadgroup -m slow_data` runs them, as `ci.yml`'s
-`slow-data` job does on every pull request. One run covers all three jobs a
-pull request runs, which suits the check before a push.
-
-```bash
-uv run pytest -n 4 --dist loadgroup -m "not aws"
-```
+`slow-data` job does on every pull request.
 
 The OpenTofu checks need OpenTofu 1.13 and no AWS credential.
 

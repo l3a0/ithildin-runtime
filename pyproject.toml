@@ -42,9 +42,10 @@ dev = [
     "flask>=3",
     "flask-cors>=5",
     "pytest>=8",
-    # Splits the suite across processes. CI passes `-n auto` and keeps each
-    # module and `xdist_group` on one worker, so a fixture that takes minutes
-    # to build is built once. A local run stays serial unless it passes `-n`.
+    # Splits the suite across processes. CI passes `-n auto --dist loadgroup`,
+    # which hands tests out one at a time and keeps each `xdist_group` on one
+    # worker, so the replication's run is built once. A local run stays serial
+    # unless it passes `-n`.
     "pytest-xdist==3.8.0",
     "ruff>=0.8",
 ]
@@ -85,6 +86,11 @@ pythonpath = ["."]
 # that runs it, and tests/test_suite_split.py fails when some combination of them
 # runs in no job.
 addopts = "-ra --strict-markers -m 'not aws and not replication and not slow_data'"
+# A parallel run prints no test names, so a test that hangs until a job's ceiling
+# would leave nothing in the log. Past 15 minutes pytest prints the stack of every
+# thread and lets the test go on. No test should take that long, and the
+# replication's run takes 2 to 4 minutes to build.
+faulthandler_timeout = 900
 markers = [
     "aws: runs against the test environment in AWS, in ci.yml's aws job only",
     "replication: test 1 of #4, in ci.yml's replication job, which passes `-m replication`",

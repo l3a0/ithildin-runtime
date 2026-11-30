@@ -16,13 +16,21 @@ The key is a SHA-256 over five things, so a change to any of them misses.
 3. The bytes of `uv.lock`, which pins marketlake, pyarrow and every other
    library the run calls.
 4. The bytes of each vintage the lake is built from.
-5. The Python version, and `FORMAT`, which moves when the file's layout does.
+5. Python's version, the operating system and the machine's architecture,
+   and `FORMAT`, which moves when the file's layout does. Raising `FORMAT`
+   makes every copy miss.
+
+The walk finds every module the build reaches only because nothing it reaches
+imports a module by a string. `tests/test_import_rule.py` refuses such an import
+anywhere in the package. Nothing checks the test helpers the walk reaches, so
+for them that rests on review.
 
 The file sits under pytest's own cache folder, `.pytest_cache`, which
 `.gitignore` lists, and `pytest --cache-clear` empties it. Its first line is the
 SHA-256 of the rest, and the rest is the platform's canonical JSON. Any file
 that is missing, cut short, altered or written for another key reads as no
-file, and the fixture builds the result again. A cache never fails a test.
+file, and `cached` builds the result again. A write that fails leaves the
+result unstored and warns. A cache never fails a test.
 """
 
 from __future__ import annotations
@@ -30,10 +38,14 @@ from __future__ import annotations
 import ast
 import hashlib
 import os
+import platform
 import sys
+import warnings
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 from ithildinruntime.core import Forecast, Signal
 from ithildinruntime.core.codec import decode, encode
@@ -128,8 +140,9 @@ def inputs(checkout: Path, vintages: Path) -> list[Path]:
 
 
 def key(checkout: Path, vintages: Path) -> str:
-    """The SHA-256 every input's name and bytes come to, with the format and Python's version."""
-    digest = hashlib.sha256(f"format {FORMAT}\npython {sys.version}\n".encode())
+    """The SHA-256 every input's name and bytes come to, with the format, Python and the machine."""
+    machine = f"{sys.platform} {platform.machine()}"
+    digest = hashlib.sha256(f"format {FORMAT}\npython {sys.version}\n{machine}\n".encode())
     for path in inputs(checkout, vintages):
         name = path.relative_to(vintages if path.is_relative_to(vintages) else checkout)
         each = hashlib.sha256(path.read_bytes()).hexdigest()
@@ -161,3 +174,35 @@ def store(folder: Path, run: Run) -> None:
     for other in folder.iterdir():
         if other != final and other.suffix == ".json":
             other.unlink(missing_ok=True)
+
+
+def cached(folder: Path | None, wanted: str, build: Callable[[], Run]) -> Run:
+    """The run stored under `wanted`, or one `build` makes and this stores there.
+
+    With no folder, as in a run without pytest's cache provider, it builds and
+    stores nothing. A store that fails warns and still returns what was built.
+    """
+    if folder is not None and (run := load(folder, wanted)) is not None:
+        return run
+    run = build()
+    if run.key != wanted:
+        raise ValueError(f"built a run for key {run.key}, not {wanted}")
+    if folder is not None:
+        try:
+            store(folder, run)
+        except OSError as error:
+            warnings.warn(
+                f"the replication's run was not stored in {folder}: {error}",
+                stacklevel=1,
+            )
+    return run
+
+
+def read_or_build(provider: Any, vintages: Path, decide: Callable[[], Iterable[tuple]]) -> Run:
+    """This checkout's run, under the key its inputs come to, from pytest's cache or `decide`.
+
+    `provider` is pytest's `config.cache`, or None where the cache provider is not loaded.
+    """
+    wanted = key(CHECKOUT, vintages)
+    folder = provider.mkdir("replication") if provider is not None else None
+    return cached(folder, wanted, lambda: Run(wanted, tuple(Decision(*d) for d in decide())))

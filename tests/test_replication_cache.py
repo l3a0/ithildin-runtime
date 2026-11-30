@@ -204,3 +204,102 @@ def test_a_body_the_codec_refuses_reads_as_none(tmp_path: Path) -> None:
     body = b'{"decisions":[],"key":1}'
     (tmp_path / "k.json").write_bytes(hashlib.sha256(body).hexdigest().encode() + b"\n" + body)
     assert cache.load(tmp_path, "k") is None
+
+
+def test_a_digit_changed_inside_a_decision_reads_as_none(tmp_path: Path, run: cache.Run) -> None:
+    """The bytes still decode, under the same key, so only the digest line tells them apart."""
+    cache.store(tmp_path, run)
+    path = tmp_path / f"{run.key}.json"
+    data = path.read_bytes()
+    assert data.count(b'"direction":-1') >= 1
+    path.write_bytes(data.replace(b'"direction":-1', b'"direction":1', 1))
+    head, _, body = path.read_bytes().partition(b"\n")
+    assert cache.decode(body, cache.Run).key == run.key
+    assert cache.load(tmp_path, run.key) is None
+
+
+def test_another_machine_misses(
+    checkout: Path, vintages: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    before = cache.key(checkout, vintages)
+    monkeypatch.setattr(cache.platform, "machine", lambda: "another")
+    assert cache.key(checkout, vintages) != before
+
+
+class Provider:
+    """pytest's `config.cache`, as far as `read_or_build` uses it."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+
+    def mkdir(self, name: str) -> Path:
+        made = self.root / name
+        made.mkdir(parents=True, exist_ok=True)
+        return made
+
+
+@pytest.fixture
+def decisions(run: cache.Run) -> list[tuple]:
+    return [(d.day, d.forecast, d.signals) for d in run.decisions]
+
+
+def test_a_run_is_built_once_and_read_after(
+    tmp_path: Path, vintages: Path, decisions: list[tuple]
+) -> None:
+    built = []
+
+    def decide() -> list[tuple]:
+        built.append(1)
+        return decisions
+
+    provider = Provider(tmp_path)
+    first = cache.read_or_build(provider, vintages, decide)
+    second = cache.read_or_build(provider, vintages, decide)
+    assert len(built) == 1
+    assert first == second
+    assert first.key == cache.key(cache.CHECKOUT, vintages)
+    assert [p.name for p in (tmp_path / "replication").iterdir()] == [f"{first.key}.json"]
+
+
+def test_a_changed_input_builds_again(
+    tmp_path: Path, vintages: Path, decisions: list[tuple]
+) -> None:
+    built = []
+
+    def decide() -> list[tuple]:
+        built.append(1)
+        return decisions
+
+    provider = Provider(tmp_path)
+    cache.read_or_build(provider, vintages, decide)
+    flip(vintages / "gld.csv", at=20)
+    cache.read_or_build(provider, vintages, decide)
+    assert len(built) == 2
+
+
+def test_no_cache_provider_builds_every_time(vintages: Path, decisions: list[tuple]) -> None:
+    built = []
+
+    def decide() -> list[tuple]:
+        built.append(1)
+        return decisions
+
+    cache.read_or_build(None, vintages, decide)
+    cache.read_or_build(None, vintages, decide)
+    assert len(built) == 2
+
+
+def test_a_store_that_fails_warns_and_returns_the_run(
+    tmp_path: Path, run: cache.Run, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def refuse(folder: Path, made: cache.Run) -> None:
+        raise PermissionError("read-only")
+
+    monkeypatch.setattr(cache, "store", refuse)
+    with pytest.warns(UserWarning, match="was not stored"):
+        assert cache.cached(tmp_path, run.key, lambda: run) == run
+
+
+def test_a_build_under_another_key_is_refused(tmp_path: Path, run: cache.Run) -> None:
+    with pytest.raises(ValueError, match="not"):
+        cache.cached(tmp_path, "b" * 64, lambda: run)

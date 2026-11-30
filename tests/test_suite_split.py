@@ -9,8 +9,10 @@ pytest's own parser, against every combination of the markers `pyproject.toml`
 registers. A marker no expression names cannot deselect anything, so those
 combinations are every case.
 
-The same holds only while the jobs select by marker alone. So no job's pytest step
-may name a path, a `-k` expression, a deselection or an ignore.
+The same holds only while the jobs select by marker alone. So no job's pytest step,
+and nothing in `addopts`, the rest of pytest's settings or a `conftest.py`, may name
+a path, a `-k` expression, a deselection or an ignore, and no job may be allowed to
+fail.
 """
 
 from __future__ import annotations
@@ -23,6 +25,10 @@ import tomllib
 from pathlib import Path
 
 import yaml
+
+# pytest's own `-m` parser, so the check reads an expression as pytest does. It is a
+# private module, so an upgrade past the pytest uv.lock pins may move it, which fails
+# this file's collection loudly.
 from _pytest.mark.expression import Expression
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +36,11 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 RULESET = ROOT / ".github" / "rulesets" / "default.json"
 # The arguments a job's pytest step may pass, other than `-m` and its expression.
 ALLOWED = {"-n", "auto", "--dist", "loadgroup", "-v"}
+# The same for `addopts`, and the only settings pytest's section may hold.
+ALLOWED_ADDOPTS = {"-ra", "--strict-markers"}
+SETTINGS = {"testpaths", "pythonpath", "addopts", "markers", "faulthandler_timeout"}
+# What a `conftest.py` would use to leave a test out of every job.
+DROPPING = ("collect_ignore", "pytest_ignore_collect", "deselect", "pytest_collection_modifyitems")
 
 
 def _pytest_settings() -> dict:
@@ -109,8 +120,33 @@ def test_every_combination_of_markers_runs_in_some_job() -> None:
 
 def test_no_job_selects_by_anything_but_a_marker() -> None:
     for name, (_, args) in jobs().items():
-        rest = [a for before, a in zip(["", *args], args, strict=False) if "-m" not in (a, before)]
+        rest = without_selection(args)
         assert set(rest) <= ALLOWED, f"{name} passes {sorted(set(rest) - ALLOWED)}"
+
+
+def without_selection(arguments: list[str]) -> list[str]:
+    return [
+        a for before, a in zip(["", *arguments], arguments, strict=False) if "-m" not in (a, before)
+    ]
+
+
+def test_nothing_but_the_markers_leaves_a_test_out() -> None:
+    settings = _pytest_settings()
+    assert set(settings) <= SETTINGS, f"pytest's settings add {sorted(set(settings) - SETTINGS)}"
+    rest = without_selection(shlex.split(settings["addopts"]))
+    assert set(rest) <= ALLOWED_ADDOPTS, f"addopts passes {sorted(set(rest) - ALLOWED_ADDOPTS)}"
+    assert settings["testpaths"] == ["tests"]
+    for conftest in sorted((ROOT / "tests").rglob("conftest.py")):
+        text = conftest.read_text(encoding="utf-8")
+        assert not [d for d in DROPPING if d in text], f"{conftest} can leave a test out"
+
+
+def test_no_job_that_runs_pytest_may_fail() -> None:
+    for name, (job, _) in jobs().items():
+        assert "continue-on-error" not in job, f"{name} may fail and still pass"
+        for step in job["steps"]:
+            if step.get("run", "").startswith("uv run pytest"):
+                assert "continue-on-error" not in step, f"{name}'s pytest step may fail"
 
 
 def test_every_job_a_pull_request_runs_is_required() -> None:
