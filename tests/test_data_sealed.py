@@ -65,6 +65,9 @@ from tests.test_data_quotes import source, stage, stored, two
 from tests.test_data_source import Clock, Counting
 from tests.test_data_stage import Reports
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 TICK = timedelta(microseconds=1)
 CUT_LAG = timedelta(seconds=15)
 BOTH = ("GLD", "USO")

@@ -27,6 +27,9 @@ from tests.support import made_lake as made
 from tests.support.spreads import GLD, USO, synthetic
 from tests.test_captured_bars import KINDS, Decided, decide
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 SEAM = date(2026, 11, 2)
 YAHOO = "yahoo:{}_daily_yahoo_2026-11-22.csv"
 EARLIER = made.days(date(2026, 6, 1), date(2026, 9, 3))

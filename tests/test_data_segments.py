@@ -64,6 +64,9 @@ from tests.support.segments import (
 )
 from tests.test_lake_contract import PUBLISHED
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 READ_AT = datetime(2026, 11, 22, 12, 0, tzinfo=UTC)
 PREFIX = {i: f"journal/date={DAY}/surface=quotes/ticker={i}/" for i in (GLD, USO, SPY)}
 

@@ -41,6 +41,9 @@ from tests.test_data_source import FIRST, GLD, LAST, USO, Timer, before, close, 
 from tests.test_data_stage import DEPLOYMENT, RUN, Reports, key
 from tests.test_storage_contract import Alarms
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 CHAN = (STRATEGIES / "chan_bollinger.toml").read_bytes()
 GOOD = b"""instruments = ["GLD", "USO"]
 [data]

@@ -75,6 +75,9 @@ from tests.test_data_source import Clock, Counting, Timer, settings
 from tests.test_data_stage import Reports
 from tests.test_storage_contract import Alarms
 
+# One of the slowest data files, run in ci.yml's slow-data job, as #289 measured.
+pytestmark = pytest.mark.slow_data
+
 TICK = timedelta(microseconds=1)
 LAST = DAYS[DAYS.index(DAY) - 1]
 DEPLOYMENT, RUN = "test", "2012-04-10"

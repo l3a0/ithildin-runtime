@@ -36,10 +36,10 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import Journal, record_of
 from tests.support.chan_return import PERIODS, chan_figures
-from tests.support.replication import FIRST_DECISION, GLD, ROWS_BEFORE, USO
+from tests.support.replication import FIRST_DECISION, GLD, REPLICATION, ROWS_BEFORE, USO
 from tests.support.trading import ACCOUNT, AFTER, CASH, STEP, STRATEGY, G, Traded, trade
 
-pytestmark = pytest.mark.replication
+pytestmark = [pytest.mark.replication, REPLICATION]
 
 APR, SHARPE = 0.17824928, 0.96467289
 ZERO = Decimal(0)

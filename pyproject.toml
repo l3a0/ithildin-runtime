@@ -42,6 +42,10 @@ dev = [
     "flask>=3",
     "flask-cors>=5",
     "pytest>=8",
+    # Splits the suite across processes. CI passes `-n auto` and keeps each
+    # module and `xdist_group` on one worker, so a fixture that takes minutes
+    # to build is built once. A local run stays serial unless it passes `-n`.
+    "pytest-xdist==3.8.0",
     "ruff>=0.8",
 ]
 
@@ -77,11 +81,14 @@ testpaths = ["tests"]
 # src/ and the helpers under tests/support/.
 pythonpath = ["."]
 # The `aws` cases run only in ci.yml's push-only `aws` job, which passes `-m aws`. A
-# later -m on the command line replaces this one.
-addopts = "-ra -m 'not aws and not replication'"
+# later -m on the command line replaces this one. Each marker here names the CI job
+# that runs it, and tests/test_suite_split.py fails when some combination of them
+# runs in no job.
+addopts = "-ra --strict-markers -m 'not aws and not replication and not slow_data'"
 markers = [
     "aws: runs against the test environment in AWS, in ci.yml's aws job only",
     "replication: test 1 of #4, in ci.yml's replication job, which passes `-m replication`",
+    "slow_data: the slowest data tests, in ci.yml's slow-data job, which passes `-m slow_data`",
 ]
 
 [tool.ruff]

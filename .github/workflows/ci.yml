@@ -53,11 +53,26 @@ jobs:
       - name: Check formatting
         run: uv run ruff format --check
 
+      # The replication's run, which tests/support/replication_cache.py keeps under
+      # .pytest_cache. That file's own key decides whether a restored run is used, so this
+      # key only decides when to save. `restore-keys` restores the newest run saved on this
+      # branch or on main, which a pull request that leaves the run's inputs alone uses.
+      - name: Restore the replication's run
+        uses: actions/cache@v6
+        with:
+          path: .pytest_cache/d/replication
+          key: replication-${{ hashFiles('src/**', 'tests/**', 'uv.lock') }}
+          restore-keys: replication-
+
       # The suite includes tests/test_markdown_hygiene.py, which runs the prose
       # checks CLAUDE.md names. They run here rather than in the docs
       # job so a local `pytest` catches them too.
+      #
+      # `-n auto` starts one worker per CPU, four on a hosted runner. `loadgroup`
+      # hands out tests one at a time, except that each `xdist_group` goes to one
+      # worker whole, so the replication run that takes minutes is built once.
       - name: Run the test suite
-        run: uv run pytest
+        run: uv run pytest -n auto --dist loadgroup
 
   # Test 1 of #4: the replicated strategy traded through every stage, the order path and
   # the simulated broker, which takes minutes on its own. It runs beside `test` rather than
@@ -80,8 +95,43 @@ jobs:
       - name: Install the toolchain and dependencies
         run: uv sync --dev --locked
 
+      # The replication's run, which tests/support/replication_cache.py keeps under
+      # .pytest_cache. That file's own key decides whether a restored run is used, so this
+      # key only decides when to save. `restore-keys` restores the newest run saved on this
+      # branch or on main, which a pull request that leaves the run's inputs alone uses.
+      - name: Restore the replication's run
+        uses: actions/cache@v6
+        with:
+          path: .pytest_cache/d/replication
+          key: replication-${{ hashFiles('src/**', 'tests/**', 'uv.lock') }}
+          restore-keys: replication-
+
       - name: Run test 1
         run: uv run pytest -m replication
+
+  # The slowest data tests, marked `slow_data`, which the default run leaves out. They run
+  # beside `test` rather than inside it, so neither job nears its ceiling, and the set is
+  # chosen by measured time, as #289 records. The ruleset requires this check by name too,
+  # which .github/rulesets/default.json lists and scripts/setup-repo.sh applies.
+  # tests/test_suite_split.py fails when a combination of markers runs in no job.
+  slow-data:
+    runs-on: ubuntu-latest
+    # The nine files took 5.2 minutes on four workers on a busy laptop, and this is about
+    # twice their time in this job.
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          enable-cache: true
+
+      - name: Install the toolchain and dependencies
+        run: uv sync --dev --locked
+
+      - name: Run the slowest data tests
+        run: uv run pytest -n auto --dist loadgroup -m slow_data
 
   # Runs the suites marked `aws` against the test environment, with the test role. Only
   # on a push to main. The role trusts any job of this file on main, so neither a pull

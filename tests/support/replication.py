@@ -4,8 +4,11 @@ quantitative-trading pins Chan's Bollinger band on GLD and USO at `19aadbeb`,
 over 1,480 rows from 2006-05-24 to 2012-04-09. Its first 19 rows hold nothing,
 and the run here decides at the other 1,461, from 2006-06-21, at each session's
 close. The setup takes over a minute, so every module that reads it shares the
-two fixtures here through `tests/conftest.py`. Every figure over these vintages
-is exploratory.
+two fixtures here through `tests/conftest.py`, and `replicated` keeps its result
+on disk between runs, as `tests/support/replication_cache.py` says. Every module
+that reads `replicated` carries the `xdist_group` mark `REPLICATION`, so a
+parallel run builds it on one worker rather than on each. Every figure over these
+vintages is exploratory.
 
 The lake is read once, through `LakeSource`, for every session, and each
 decision's snapshot is cut from that read. The cut is the data module's rule,
@@ -45,6 +48,7 @@ from ithildinruntime.runtime.alpha_worker import alpha_handlers, alpha_rows
 from ithildinruntime.runtime.data_worker import DATA_ROW
 from ithildinruntime.runtime.loop import Item, Table
 from tests.support import lake as lakes
+from tests.support import replication_cache as cache
 from tests.test_data_source import Clock, Timer
 from tests.test_storage_contract import Alarms
 
@@ -58,6 +62,8 @@ LOOKBACK = 60
 FIRST_DECISION = date(2006, 6, 21)
 # The replication's rows before the first decision, which hold nothing.
 ROWS_BEFORE = 19
+# The `xdist_group` each module reading `replicated` is marked with.
+REPLICATION = pytest.mark.xdist_group("replication")
 
 
 @pytest.fixture(scope="session")
@@ -94,7 +100,26 @@ type Decided = tuple[date, Forecast, tuple[Signal, ...]]
 
 
 @pytest.fixture(scope="session")
-def replicated(every_session: Snapshot, tmp_path_factory: pytest.TempPathFactory) -> list[Decided]:
+def replicated(
+    request: pytest.FixtureRequest, vintages: Path, tmp_path_factory: pytest.TempPathFactory
+) -> list[Decided]:
+    """What the stage stored at each decision, read from the cache or built and stored there.
+
+    A run with no cache provider, such as one passing `-p no:cacheprovider`, builds it.
+    """
+    wanted = cache.key(cache.CHECKOUT, vintages)
+    provider = getattr(request.config, "cache", None)
+    folder = provider.mkdir("replication") if provider is not None else None
+    if folder is not None and (run := cache.load(folder, wanted)) is not None:
+        return [(d.day, d.forecast, d.signals) for d in run.decisions]
+    decided = decide(request.getfixturevalue("every_session"), tmp_path_factory)
+    if folder is not None:
+        run = cache.Run(wanted, tuple(cache.Decision(*each) for each in decided))
+        cache.store(folder, run)
+    return decided
+
+
+def decide(every_session: Snapshot, tmp_path_factory: pytest.TempPathFactory) -> list[Decided]:
     """What the stage stored at each decision, read back as portfolio construction will."""
     storage = Storage(
         FolderStore(tmp_path_factory.mktemp("store")),
