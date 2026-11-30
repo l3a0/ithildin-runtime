@@ -308,8 +308,9 @@ The environment caches what the script installs for about seven days. So a cloud
 
 A `band:N` label ranks a card under the directive in [Rank work by what makes the product usable](#rank-work-by-what-makes-the-product-usable), and a lower number is taken first.
 
-1. `band:1` marks a deliverable on the shortest path to a product someone can use, which while a slice is open means that slice's sub-issues. The slice's parent issue takes no band. It builds nothing itself and closes last, yet with a band it would sort ahead of the deliverables it waits on.
-2. `band:2` and `band:3` are for work that real use ranks below band 1, and each gets its meaning here when the first issue needs it, since a meaning written before any use would be a ranking made in advance.
+1. `band:1` marks a deliverable on the shortest path to a product someone can use, which while a slice is open means that slice's sub-issues, other than those `band:2` marks. The slice's parent issue takes no band. It builds nothing itself and closes last, yet with a band it would sort ahead of the deliverables it waits on.
+2. `band:2` marks work that no stage before live waits on, so test, shadow and paper all run without it. [#176](https://github.com/l3a0/ithildin-runtime/issues/176), a report on shadow's records, and [#292](https://github.com/l3a0/ithildin-runtime/issues/292), a gap in the kill switch that the Live step waits on, were the first. Work the Live step waits on is still built before that step.
+3. `band:3` is for work that real use ranks below band 2, and gets its meaning here when the first issue needs it, since a meaning written before any use would be a ranking made in advance.
 
 A card with no band is left out of the board's default view, and the page's Show all button still draws it. A card in flight, meaning one a session holds or an open pull request carries, shows either way.
 
