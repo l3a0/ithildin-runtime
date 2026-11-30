@@ -900,10 +900,13 @@ def test_a_cancel_sent_after_a_failed_read_names_the_pulls_newest_read(monkeypat
     monkeypatch.setattr(SimulatedBroker, "open_orders", first_read_only)
     calls = watch_cancels(monkeypatch)
     stage = switch(made)
-    for _ in range(4):
+    for n in range(4):
         with pytest.raises(Halt):
             stage(lambda: None)
         made.clock.at += timedelta(seconds=10)
+        if n == 0:
+            # The setup held: FIRST's take failed, and the first pass cancelled SECOND alone.
+            assert failed_take == [True] and calls == ["sim-o-2"]
     assert calls.count("sim-o-1") == 1
 
 
