@@ -306,10 +306,11 @@ Claude Code's documentation names server-managed settings as the plugin route th
 
 The environment caches what the script installs for about seven days. So a cloud session starts from a commit of the plugin's default branch up to about a week old, and older when its VM was restored after being idle, because a restore skips the setup script. Changing the setup script rebuilds the cache, which is how to drop a bad plugin commit from new cloud sessions before the cache expires. A session that already exists keeps its copy until its VM is reclaimed, or until it runs `claude plugin marketplace update l3a0` and `claude plugin update l3a0@l3a0` itself. A session that cannot load `/l3a0:ask-team` says in its `## Review` comment that the team's lenses did not run, rather than reporting a full review. A session that cannot load `/l3a0:sync-prune-next` removes no worktree, branch or ref, and says so in its report, because that skill's checks are what keep a status round from deleting work nobody pushed.
 
-A `band:N` label ranks a card under the directive in [Rank work by what makes the product usable](#rank-work-by-what-makes-the-product-usable), and a lower number is taken first.
+A `band:N` label ranks a card under the directive in [Rank work by what makes the product usable](#rank-work-by-what-makes-the-product-usable), and a lower number is taken first. A card labelled `deferred` takes no band.
 
-1. `band:1` marks a deliverable on the shortest path to a product someone can use, which while a slice is open means that slice's sub-issues. The slice's parent issue takes no band. It builds nothing itself and closes last, yet with a band it would sort ahead of the deliverables it waits on.
-2. `band:2` and `band:3` are for work that real use ranks below band 1, and each gets its meaning here when the first issue needs it, since a meaning written before any use would be a ranking made in advance.
+1. `band:1` marks a deliverable on the shortest path to a product someone can use, which while a slice is open means that slice's sub-issues, other than those labelled `band:2` or `deferred`. The slice's parent issue takes no band. It builds nothing itself and closes last, yet with a band it would sort ahead of the deliverables it waits on.
+2. `band:2` marks work that no stage waits on, the Live step included. Backtest, test, shadow, paper and the Live step, which the owner takes by hand, all run without it. [#176](https://github.com/l3a0/ithildin-runtime/issues/176), a report on shadow's records, is the first.
+3. `band:3` is for work that real use ranks below band 2, and gets its meaning here when the first issue needs it, since a meaning written before any use would be a ranking made in advance.
 
 A card with no band is left out of the board's default view, and the page's Show all button still draws it. A card in flight, meaning one a session holds or an open pull request carries, shows either way.
 
