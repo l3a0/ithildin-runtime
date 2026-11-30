@@ -231,25 +231,26 @@ def pytest_collection_finish(session):
 """
 
 
-def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture(
-    tmp_path: Path,
-) -> None:
-    """A job that builds a long fixture with no bound would print its stack after its ceiling.
+def users(folder: Path, scratch: Path) -> dict[str, set[str]]:
+    """Each test pytest collects under `folder` that uses a long fixture, with its jobs.
 
-    pytest collects the whole suite in a child process, with no `-m`, and reports each
-    test whose fixtures, followed through every fixture they take, include `replicated`
-    or `traded`, with every mark the test carries. So a parameter, a `usefixtures` on a
-    test, a class or a module, a fixture that takes another, and a mark a hook adds all
-    count. A name that only a parametrize argument shares does not.
+    pytest collects with no `-m`, and the probe reports each test whose fixtures,
+    followed through every fixture they take, include `replicated` or `traded` as
+    the fixture of that name, with every mark the test carries. Each job's `-m`
+    expression from `tests/test_suite_split.py` then says which jobs run it.
     """
-    (tmp_path / "long_fixture_probe.py").write_text(PROBE, encoding="utf-8")
-    found = tmp_path / "found.json"
-    env = {**os.environ, "PYTHONPATH": str(tmp_path), "LONG_FIXTURE_USERS": str(found)}
+    (scratch / "long_fixture_probe.py").write_text(PROBE, encoding="utf-8")
+    found = scratch / "found.json"
+    env = {
+        **os.environ,
+        "PYTHONPATH": f"{scratch}{os.pathsep}{ROOT}",
+        "LONG_FIXTURE_USERS": str(found),
+    }
     env.pop("PYTEST_ADDOPTS", None)
     run = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
         + ["-m", "", "-p", "long_fixture_probe"],
-        cwd=ROOT,
+        cwd=folder,
         env=env,
         capture_output=True,
         text=True,
@@ -257,18 +258,140 @@ def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture
         check=False,
     )
     assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
-    users = json.loads(found.read_text(encoding="utf-8"))
-    assert {u["id"].split("::")[0] for u in users} >= {
+    jobs = {}
+    for user in json.loads(found.read_text(encoding="utf-8")):
+        held = set(user["marks"])
+        jobs[user["id"]] = {
+            name
+            for name, expression in split.expressions().items()
+            if Expression.compile(expression).evaluate(lambda m, /, held=held, **_: m in held)
+        }
+    return jobs
+
+
+PLANTED = {
+    "conftest.py": """\
+import pytest
+
+
+@pytest.fixture(scope="session")
+def replicated():
+    return 1
+
+
+@pytest.fixture
+def traded():
+    return 1
+
+
+def pytest_itemcollected(item):
+    if "test_hooked" in item.nodeid:
+        item.add_marker(pytest.mark.slow_data)
+""",
+    "test_parameter.py": """\
+import pytest
+
+pytestmark = pytest.mark.slow_data
+
+
+def test_x(replicated):
+    pass
+""",
+    "test_module_usefixtures.py": """\
+import pytest
+
+pytestmark = [pytest.mark.aws, pytest.mark.usefixtures("replicated")]
+
+
+def test_x():
+    pass
+""",
+    "test_class_usefixtures.py": """\
+import pytest
+
+
+@pytest.mark.slow_data
+@pytest.mark.usefixtures("replicated")
+class TestX:
+    def test_x(self):
+        pass
+""",
+    "test_chain.py": """\
+import pytest
+
+
+@pytest.fixture
+def days(replicated):
+    return replicated
+
+
+@pytest.mark.slow_data
+def test_x(days):
+    pass
+""",
+    "test_hooked.py": """\
+def test_x(replicated):
+    pass
+""",
+    "test_parametrized_name.py": """\
+import pytest
+
+
+@pytest.mark.slow_data
+@pytest.mark.parametrize("traded", [1])
+def test_x(traded):
+    pass
+""",
+    "test_plain.py": """\
+def test_x(traded):
+    pass
+""",
+    "test_marked_replication.py": """\
+import pytest
+
+pytestmark = pytest.mark.replication
+
+
+def test_x(traded):
+    pass
+""",
+}
+# The jobs each planted module's test runs in, by module.
+PLANTED_JOBS = {
+    "test_parameter.py": {"slow-data"},
+    "test_module_usefixtures.py": {"aws"},
+    "test_class_usefixtures.py": {"slow-data"},
+    "test_chain.py": {"slow-data"},
+    "test_hooked.py": {"slow-data"},
+    "test_plain.py": {"test"},
+    "test_marked_replication.py": {"replication"},
+}
+
+
+def test_the_probe_finds_each_way_a_test_uses_a_long_fixture(tmp_path: Path) -> None:
+    """A parameter, `usefixtures` on a module or a class, a fixture chain and a hook's mark.
+
+    A parametrize argument that only shares `traded`'s name is not a use.
+    """
+    folder = tmp_path / "planted"
+    folder.mkdir()
+    (folder / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    for name, text in PLANTED.items():
+        (folder / name).write_text(text, encoding="utf-8")
+    found = users(folder, tmp_path)
+    assert {i.split("::")[0]: jobs for i, jobs in found.items()} == PLANTED_JOBS, found
+
+
+def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture(
+    tmp_path: Path,
+) -> None:
+    """A job that builds a long fixture with no bound would print its stack after its ceiling."""
+    found = users(ROOT, tmp_path)
+    assert {i.split("::")[0] for i in found} >= {
         "tests/test_alpha_replication.py",
         "tests/test_replication.py",
-    }, users
-    selecting = set()
-    for user in users:
-        for name, expression in split.expressions().items():
-            held = set(user["marks"])
-            if Expression.compile(expression).evaluate(lambda m, /, held=held, **_: m in held):
-                selecting.add(name)
-    assert selecting == set(FIRST_ASKED), sorted(selecting)
+    }, found
+    assert set().union(*found.values()) == set(FIRST_ASKED), found
 
 
 def test_no_test_asks_for_a_long_fixture_by_name_at_run_time() -> None:
