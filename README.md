@@ -71,6 +71,7 @@ pull request runs, which suits the check before a push.
 ```bash
 uv run pytest -n 4 --dist loadgroup -m "not aws"
 ```
+
 The OpenTofu checks need OpenTofu 1.13 and no AWS credential.
 
 ```bash
