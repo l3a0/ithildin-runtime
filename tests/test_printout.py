@@ -6,20 +6,23 @@ worker for good, so `printout_later` in `tests/support/printout.py` moves it to
 21 minutes for the test that first asks for a run taking minutes, as that file
 says.
 
-1. The first two tests run pytest in a child process, with the printout at 1 to
-   3 seconds and `LATER` at 2. The child's main thread only sleeps while a
+1. The first two tests run pytest on tests of their own in a child process, with
+   the printout at 1 to 3 seconds and `LATER` at 2. The child's main thread only sleeps while a
    printout runs, and the child is killed after 60 seconds, so a printout that
    hangs fails this test rather than the run.
-2. The third checks `LATER` against `SLOWEST`, `FIRST_ASKED`, pyproject.toml and
-   ci.yml. It checks the arithmetic, and each figure names the run that measured
-   it, so no test sees a run grow past its figure.
+2. The third checks `LATER` against `SLOWEST`, `LATEST_SETUP`, pyproject.toml
+   and ci.yml. It checks the arithmetic, and each figure names the run that
+   measured it, so no test sees a run grow past its figure.
 3. The fourth reads the two fixtures' source, so it sees only what is written in
    their own bodies and parameters, and a new fixture that takes minutes is
    added to `LONG` by hand.
-4. The fifth asks pytest which tests use a long fixture, by collecting the suite
-   in a child process, and which jobs' markers select them. The sixth reads the
-   source for a `getfixturevalue` call that names a long fixture, which collection
-   cannot see.
+4. The fifth and sixth ask pytest which tests use a long fixture, by collecting
+   in a child process, and which jobs' markers select them. The fifth runs a
+   planted folder that holds each way a test can use one, and the sixth runs the
+   suite.
+5. The seventh and eighth read the source for a `getfixturevalue` call, which is
+   made as a test runs and so is not collected. Each call must name a fixture in
+   `AT_RUN_TIME`, by a literal.
 """
 
 from __future__ import annotations
@@ -47,6 +50,8 @@ LONG = {
     "tests/support/replication.py": ("replicated", "read_or_build"),
     "tests/test_replication.py": ("traded", "trade"),
 }
+# The fixtures a test may ask for with `getfixturevalue`, which each take seconds.
+AT_RUN_TIME = {"emulator", "every_session"}
 # The fixtures a long fixture may take as parameters, which pytest sets up before
 # the body's first statement. Each takes seconds. `vintages` downloads the two
 # series with a timeout of 30 seconds.
@@ -58,12 +63,13 @@ BEFORE_THE_STEP = 60
 SLOWEST = 1_120.85
 # The latest moment a test in each CI job that builds a long fixture sets one up,
 # in seconds into the job's pytest step.
-FIRST_ASKED = {
+LATEST_SETUP = {
     # xdist's default `--loadscope-reorder` hands out the largest unit first, and the
     # replication group is the only unit with more than one test. So its first test
     # asks for `replicated` once the workers start, which took 16.5 seconds in run
     # 46400531834, and `every_session` is set up, which took 30 to 38 seconds in
-    # #298's review.
+    # #298's review. That holds while each test in this job that uses a long fixture
+    # is in the replication group, which the sixth test checks.
     "test": 2 * 60,
     # The fourth test asks for `replicated`, after test 1's run and before the step
     # ends. The slowest step took about 660 seconds by GitHub's timestamps, with the
@@ -183,7 +189,7 @@ def test_the_later_printout_fits_between_test_1s_setup_and_each_jobs_ceiling() -
     assert printout.LATER > pytests["ini_options"]["faulthandler_timeout"]
     assert printout.LATER > SLOWEST
     jobs = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
-    for name, asked in FIRST_ASKED.items():
+    for name, asked in LATEST_SETUP.items():
         ceiling = jobs[name]["timeout-minutes"] * 60
         fires = BEFORE_THE_STEP + asked + printout.LATER
         assert fires <= ceiling - 60, f"a hang in {name} prints {fires}s in, ceiling {ceiling}s"
@@ -225,25 +231,28 @@ def pytest_collection_finish(session):
         names = ("replicated", "traded")
         if [n for n in names if defs.get(n) and defs[n][-1].func.__name__ == n]:
             marks = sorted({m.name for m in item.iter_markers()})
-            found.append({"id": item.nodeid, "marks": marks})
+            groups = sorted({str(m.args[0]) for m in item.iter_markers("xdist_group") if m.args})
+            found.append({"id": item.nodeid, "marks": marks, "groups": groups})
     with open(os.environ["LONG_FIXTURE_USERS"], "w", encoding="utf-8") as out:
         json.dump(found, out)
 """
 
 
-def users(folder: Path, scratch: Path) -> dict[str, set[str]]:
-    """Each test pytest collects under `folder` that uses a long fixture, with its jobs.
+def users(folder: Path, scratch: Path) -> dict[str, tuple[set[str], set[str]]]:
+    """Each test pytest collects under `folder` that uses a long fixture, with its jobs and groups.
 
     pytest collects with no `-m`, and the probe reports each test whose fixtures,
     followed through every fixture they take, include `replicated` or `traded` as
     the fixture of that name, with every mark the test carries. Each job's `-m`
-    expression from `tests/test_suite_split.py` then says which jobs run it.
+    expression from `tests/test_suite_split.py` then says which jobs run it. A
+    collection error anywhere under `folder` fails it.
     """
     (scratch / "long_fixture_probe.py").write_text(PROBE, encoding="utf-8")
     found = scratch / "found.json"
+    path = [str(scratch), str(ROOT), os.environ.get("PYTHONPATH", "")]
     env = {
         **os.environ,
-        "PYTHONPATH": f"{scratch}{os.pathsep}{ROOT}",
+        "PYTHONPATH": os.pathsep.join(p for p in path if p),
         "LONG_FIXTURE_USERS": str(found),
     }
     env.pop("PYTEST_ADDOPTS", None)
@@ -258,15 +267,16 @@ def users(folder: Path, scratch: Path) -> dict[str, set[str]]:
         check=False,
     )
     assert run.returncode == 0, run.stdout[-2000:] + run.stderr[-2000:]
-    jobs = {}
+    each = {}
     for user in json.loads(found.read_text(encoding="utf-8")):
         held = set(user["marks"])
-        jobs[user["id"]] = {
+        jobs = {
             name
             for name, expression in split.expressions().items()
             if Expression.compile(expression).evaluate(lambda m, /, held=held, **_: m in held)
         }
-    return jobs
+        each[user["id"]] = (jobs, set(user["groups"]))
+    return each
 
 
 PLANTED = {
@@ -355,6 +365,15 @@ pytestmark = pytest.mark.replication
 def test_x(traded):
     pass
 """,
+    "test_grouped.py": """\
+import pytest
+
+pytestmark = pytest.mark.xdist_group("replication")
+
+
+def test_x(replicated):
+    pass
+""",
 }
 # The jobs each planted module's test runs in, by module.
 PLANTED_JOBS = {
@@ -365,7 +384,10 @@ PLANTED_JOBS = {
     "test_hooked.py": {"slow-data"},
     "test_plain.py": {"test"},
     "test_marked_replication.py": {"replication"},
+    "test_grouped.py": {"test"},
 }
+# The xdist groups each planted module's test is in, where it is in one.
+PLANTED_GROUPS = {"test_grouped.py": {"replication"}}
 
 
 def test_the_probe_finds_each_way_a_test_uses_a_long_fixture(tmp_path: Path) -> None:
@@ -378,8 +400,9 @@ def test_the_probe_finds_each_way_a_test_uses_a_long_fixture(tmp_path: Path) -> 
     (folder / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
     for name, text in PLANTED.items():
         (folder / name).write_text(text, encoding="utf-8")
-    found = users(folder, tmp_path)
-    assert {i.split("::")[0]: jobs for i, jobs in found.items()} == PLANTED_JOBS, found
+    found = {i.split("::")[0]: each for i, each in users(folder, tmp_path).items()}
+    assert {name: jobs for name, (jobs, _) in found.items()} == PLANTED_JOBS, found
+    assert {name: groups for name, (_, groups) in found.items() if groups} == PLANTED_GROUPS
 
 
 def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture(
@@ -391,26 +414,46 @@ def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture
         "tests/test_alpha_replication.py",
         "tests/test_replication.py",
     }, found
-    assert set().union(*found.values()) == set(FIRST_ASKED), found
+    assert set().union(*(jobs for jobs, _ in found.values())) == set(LATEST_SETUP), found
+    ungrouped = [i for i, (jobs, groups) in found.items() if "test" in jobs and not groups]
+    assert not ungrouped, f"set up outside the replication group in the test job: {ungrouped}"
 
 
-def test_no_test_asks_for_a_long_fixture_by_name_at_run_time() -> None:
-    """A `getfixturevalue` call is made as a test runs, so collection cannot see it.
+def asked_at_run_time(folder: Path) -> list[str]:
+    """Each `getfixturevalue` call under `folder` that names no fixture in `AT_RUN_TIME`.
 
-    `traded` calls it for `every_session`, which takes seconds, and nothing calls it
-    for a long fixture.
+    A call must pass one positional literal, so a keyword, a variable or a fixture
+    that takes a long one is refused along with a long fixture's own name.
     """
-    for path in sorted((ROOT / "tests").rglob("*.py")):
-        if path.name == "test_printout.py":
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if (
+    refused = []
+    for path in sorted(folder.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "getfixturevalue"
             ):
-                named = {a.value for a in node.args if isinstance(a, ast.Constant)}
-                assert not named & {"replicated", "traded"}, (
-                    f"{path.relative_to(ROOT)} asks by name"
-                )
+                continue
+            (named,) = node.args or [None]
+            if not (isinstance(named, ast.Constant) and named.value in AT_RUN_TIME):
+                refused.append(f"{path.relative_to(folder)}:{node.lineno}")
+    return refused
+
+
+def test_each_fixture_asked_for_at_run_time_takes_seconds() -> None:
+    """A `getfixturevalue` call is made as a test runs, so collection cannot see what it sets up."""
+    assert asked_at_run_time(ROOT / "tests") == []
+
+
+def test_a_run_time_ask_outside_the_quick_fixtures_is_refused(tmp_path: Path) -> None:
+    (tmp_path / "test_asks.py").write_text(
+        "LONG = 'replicated'\n\n\n"
+        "def test_x(request):\n"
+        "    request.getfixturevalue('replicated')\n"
+        "    request.getfixturevalue(argname='every_session')\n"
+        "    request.getfixturevalue(LONG)\n"
+        "    request.getfixturevalue('days')\n"
+        "    request.getfixturevalue('emulator')\n",
+        encoding="utf-8",
+    )
+    assert asked_at_run_time(tmp_path) == [f"test_asks.py:{n}" for n in (5, 6, 7, 8)]
