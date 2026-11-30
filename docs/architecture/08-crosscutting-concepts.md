@@ -509,7 +509,7 @@ A body that cannot be stored halts, and is held as a capture under [Rule 1: a wr
 
 **Three rules are stated on the exchange's clock, and resolved to UTC once.** They follow New York's clock because the market does.
 
-1. The host's timer, which starts the run before the session and stops it after the close.
+1. The host's timer, which starts the run before the session and stops it after the run's end, the later of the close and the plan's last ping-only entry.
 2. The heartbeat check's cron expression.
 3. The session-ready check's due time, which EventBridge Scheduler reads.
 

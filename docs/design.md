@@ -986,7 +986,7 @@ session's release. Only when no plan exists does the host resolve and check
 the pin. If another VM's plan landed first naming a different release, as
 when the pin moved between two VMs' boots, the VM stops its units and starts
 them again on the plan's release. A session is open while its plan exists,
-its stop does not, and its close has not passed by a margin that runs past the host's timer, so a run reading the day's fills still counts as open, and a run that
+its stop does not, and the run's end has not passed by a margin that runs past the host's timer, the run's end being the later of its close and its plan's last ping-only entry, so a run reading the day's fills still counts as open, and a run that
 died before writing its stop never blocks the next drill. The price is the
 one thing a lease's expiry told, that every supervisor had gone quiet,
 which monitoring's supervisor-heartbeat alarm reports instead.

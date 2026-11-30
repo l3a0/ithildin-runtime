@@ -8,7 +8,7 @@ run's stop, `core.RunStop`, is the clean-shutdown record. A run the host's
 timer ended stored none.
 
 1. **Which runs it checks.** Every earlier run with a plan, walking back one
-   weekday at a time from the day before today, so a weekday market holiday's
+   day at a time from the day before today, so a weekday market holiday's
    run is checked as a session's is, until a run with a stop, a run whose end a
    pause covers, or the session of the account's opening entry.
    Today's run is checked only after a lost machine: its plan exists, a start
@@ -319,13 +319,11 @@ def _unclean(
     day = today
     while True:
         # One calendar day at a time, so a weekday market holiday's run, which has a plan of
-        # ping-only entries, is judged as a session's is. No run starts on a weekend, so a
-        # weekend day reads nothing.
+        # ping-only entries, is judged as a session's is. A day with no stored plan, such as a
+        # weekend, is passed over by the check of its plan below.
         day -= timedelta(days=1)
         if day < first:
             return
-        if day.weekday() >= 5:
-            continue
         run = run_part(mode, day, day)
         _, ended, made = _covered(view, deployment, run)
         if ended:

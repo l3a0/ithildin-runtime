@@ -2299,3 +2299,48 @@ def test_an_entry_waits_while_an_earlier_decision_has_no_monitoring_result(world
     world.decide(FIRST)
     pings = world.channel.pings
     assert entries.take(entry) == [entry] and world.channel.pings == pings + 1
+
+
+def test_a_store_that_does_not_answer_for_an_earlier_decision_holds_the_entry(
+    world: World, monkeypatch
+) -> None:
+    from ithildinruntime.core import Halt
+
+    entry = FIRST + timedelta(hours=3)
+    world.decide(FIRST)
+    entries = _ping_only(world, (entry,), decisions=(FIRST,))
+    world.timer.at = entry
+    exists = world.storage.exists
+    silent = {"on": True}
+
+    def flaky(key: str) -> bool:
+        if silent["on"] and "/monitoring/result.json" in key:
+            raise Halt("the store did not answer")
+        return exists(key)
+
+    monkeypatch.setattr(world.storage, "exists", flaky)
+    pings = world.channel.pings
+    # The decision's result is stored, but the store does not say so: no ping, no record.
+    assert entries.take(entry) == [] and world.channel.pings == pings
+    silent["on"] = False
+    assert entries.take(entry) == [entry] and world.channel.pings == pings + 1
+
+
+def test_a_decision_after_the_entry_does_not_hold_it(world: World) -> None:
+    later = FIRST + timedelta(hours=1)
+    entries = _ping_only(world, (FIRST,), decisions=(later,))
+    world.timer.at = FIRST
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
+def test_a_ping_that_raises_is_recorded_as_failed_not_as_withheld(world: World) -> None:
+    def refused() -> None:
+        raise TimeoutError("healthchecks.io did not answer")
+
+    world.channel.heartbeat = refused  # type: ignore[method-assign]
+    world.timer.at = FIRST
+    assert _ping_only(world).take(FIRST) == [FIRST]
+    entry = _entry(world, FIRST)
+    assert (entry.sent, entry.failed) == (False, True) and "TimeoutError" in entry.why
+    (line,) = [line for line in world.lines if '"ping_only"' in line]
+    assert json.loads(line.removeprefix("MONITORING "))["ping"] == "failed"

@@ -2465,3 +2465,30 @@ def test_a_session_day_whose_every_decision_drops_runs_as_ping_only_entries(worl
     assert outcome.code == EXIT_STOPPED, outcome.line
     plan = decode(world.blob(plan_key(DEPLOYMENT, HALF.isoformat())), Plan)
     assert (plan.decisions, plan.pings) == ((), (HALF_PING,))
+
+
+def test_each_unrecorded_ping_only_entry_stalls_an_hour_after_its_own_time(world: World) -> None:
+    run = HOLIDAY.isoformat()
+    early = datetime(2026, 11, 26, 15, 0, tzinfo=UTC)
+    later = HOLIDAY_PING
+    from datetime import time
+
+    from ithildinruntime.core import ExchangeTime
+
+    # A schedule of 10:00 and close−20 gives the holiday two entries, 15:00 and 20:40 UTC, and
+    # monitoring records only the later.
+    two = {CHAN: (ExchangeTime(time(10, 0)), BeforeClose(20))}
+
+    def tick(world: World) -> None:
+        if world.timer.at >= later:
+            world.put(ping_entry_key(DEPLOYMENT, run, later), b"{}")
+
+    world.on_tick = tick
+    world.most_ticks = 5000
+    world.timer.at = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)
+    outcome = world.supervisor(schedules=two).run(HOLIDAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    hour = timedelta(minutes=60)
+    assert hour <= world.timer.at - early < hour + timedelta(seconds=TICK)
+    (alarm,) = world.alarms()
+    assert "ping-only entry at 2026-11-26T15:00Z an hour after it" in alarm

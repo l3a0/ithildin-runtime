@@ -302,7 +302,7 @@ The figure below is a C4 dynamic diagram.
 flowchart LR
     p1["Phase 1<br/>read the data<br/>and recover"] --> p2["Phase 2<br/>decide"]
     p2 --> p3["Phase 3<br/>send"]
-    p3 --> p4["After the close<br/>read the day's fills,<br/>store the run's stop"]
+    p3 --> p4["After the close<br/>read the day's fills,<br/>and after the run's end<br/>store the run's stop"]
     p3 -. "next decision of the day" .-> p1
 ```
 
@@ -313,7 +313,7 @@ flowchart LR
 | 1. Read the data and recover | Data and execution, with monitoring checking beside them | A snapshot of the bars and quotes read, and a book that agrees with the broker | Missing or stale data, or a book the broker disagrees with |
 | 2. Decide | The alpha, risk and cost models, then portfolio construction | The target portfolio, within this decision's limits | A halt in any input, which each worker passes on, or one of its own |
 | 3. Send | Execution, then monitoring | Orders at the broker, the decision's report and the heartbeat's ping | A failed check, a refused order or an order in doubt |
-| After the close | Execution, then the supervisor | A result on each open order, then the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
+| After the close | Execution, then the supervisor | A result on each open order, then, once the run's end has passed, the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
 
 ### The whole decision in order
 

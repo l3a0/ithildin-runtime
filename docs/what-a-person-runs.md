@@ -422,11 +422,11 @@ The session-ready check's two alarms post to the environment's push topic, whose
 Every command below runs under the owner's credential, signed in to the environment's account. `<e>` is the environment's name.
 
 1. Create the connection with `aws events create-connection --name ithildin-<e>-push --authorization-type API_KEY --auth-parameters '{"ApiKeyAuthParameters":{"ApiKeyName":"X-Ithildin-Route","ApiKeyValue":"ithildin-<e>-push"}}'`. ntfy's public topic needs no key, and EventBridge's connection needs one, so this key only names the route and is no secret. The command prints the connection's ARN.
-2. Read the topic's address without echoing it, with `read -rs address`, so it stays out of the shell's history, and create the destination with `aws events create-api-destination --name ithildin-<e>-push --connection-arn <connection ARN> --invocation-endpoint "$address" --http-method POST --invocation-rate-limit-per-second 1`. It prints the destination's ARN. Anyone who may read EventBridge's settings in that account can read the address, and CloudTrail records the call that set it.
+2. Read the topic's address without echoing it, with `read -rs address`, so it stays out of the shell's history, and create the destination with `aws events create-api-destination --name ithildin-<e>-push --connection-arn <connection ARN> --invocation-endpoint "$address" --http-method POST --invocation-rate-limit-per-second 1`, then `unset address`. It prints the destination's ARN. Anyone who may read EventBridge's settings in that account can read the address, and CloudTrail records the call that set it.
 3. Hand the destination's ARN to [#202](https://github.com/l3a0/ithildin-runtime/issues/202)'s apply as the module's `push_destination_arn`, from where that apply keeps its untracked inputs, because the ARN names the account.
 4. Once the apply has run, run the drill row for the push topic in [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm), which sends a push through the route and checks that it names this environment's topic and never marketlake's.
 
-To move the address to another topic, run `aws events update-api-destination --name ithildin-<e>-push --invocation-endpoint "$address"` after the same `read -rs address`, then the drill row again.
+To move the address to another topic, run `aws events update-api-destination --name ithildin-<e>-push --invocation-endpoint "$address"` after the same `read -rs address`, then `unset address`, then the drill row again.
 
 #### Set the dead-man check's schedule
 

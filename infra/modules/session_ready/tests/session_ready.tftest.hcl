@@ -1,7 +1,7 @@
 # What the session-ready module builds, and what it refuses. The first alarm fires only on a
 # period that holds the schedule's 0 and no report of 1, and counts a period with no data as
-# healthy. The second fires on three UTC days in a row with no pulse from the schedule, and
-# counts a day with no data as a failure. Each alarm's route carries only its own change to
+# healthy. The second fires on four 24-hour spans in a row with no pulse from the schedule,
+# and counts a span with no data as a failure. Each alarm's route carries only its own change to
 # ALARM, to the destination the owner made, with a dead-letter queue only those rules may
 # write. Every grant and trust is read from the configured policy, so a widened grant fails
 # here. Each run that expects a refusal breaks one check alone.
@@ -23,6 +23,12 @@ mock_provider "aws" {
     defaults = {
       arn = "arn:aws:sqs:us-east-1:000000000000:example-session-ready-shadow-dead"
       id  = "https://sqs.us-east-1.amazonaws.com/000000000000/example-session-ready-shadow-dead"
+    }
+  }
+
+  mock_resource "aws_scheduler_schedule_group" {
+    defaults = {
+      arn = "arn:aws:scheduler:us-east-1:000000000000:schedule-group/example-session-ready-shadow"
     }
   }
 
@@ -91,7 +97,7 @@ run "the_alarm_fires_on_a_due_period_with_no_report_and_rests_on_no_data" {
   }
 }
 
-run "a_schedule_that_stops_writing_pages_within_three_days" {
+run "a_schedule_that_stops_writing_pages_within_four_days" {
   command = apply
 
   assert {
@@ -100,8 +106,13 @@ run "a_schedule_that_stops_writing_pages_within_three_days" {
   }
 
   assert {
-    condition     = output.check.schedule_alarm.period == 86400 && output.check.schedule_alarm.evaluation == 3 && output.check.schedule_alarm.datapoints == 3
-    error_message = "Three UTC days in a row, longer than a weekend, fire it."
+    condition     = output.check.schedule_alarm.period == 86400 && output.check.schedule_alarm.evaluation == 4 && output.check.schedule_alarm.datapoints == 4
+    error_message = "Four 24-hour spans in a row, longer than a weekend across a clock change, fire it."
+  }
+
+  assert {
+    condition     = output.check.schedule_alarm.threshold == 1 && output.check.schedule_alarm.comparison == "LessThanThreshold"
+    error_message = "A span fires it when it holds no pulse."
   }
 
   assert {
@@ -148,8 +159,8 @@ run "each_grant_writes_this_namespace_alone_and_each_role_trusts_its_own_source"
   }
 
   assert {
-    condition     = output.check.trusts.scheduler.Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:scheduler:us-east-1:000000000000:schedule/default/example-session-ready-shadow-due"
-    error_message = "The schedule's role trusts only its own schedule."
+    condition     = output.check.trusts.scheduler.Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:scheduler:us-east-1:000000000000:schedule-group/example-session-ready-shadow" && aws_scheduler_schedule.due.group_name == "example-session-ready-shadow"
+    error_message = "The schedule sits in a group of its own, and its role trusts only that group, which is what Scheduler names."
   }
 
   assert {
@@ -184,6 +195,11 @@ run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destinatio
   assert {
     condition     = toset(output.check.dead.Statement[0].Condition.ArnEquals["aws:SourceArn"]) == toset([for r in aws_cloudwatch_event_rule.page : r.arn])
     error_message = "Only the two rules may write the dead-letter queue."
+  }
+
+  assert {
+    condition     = alltrue([for arn in values(output.check.dead_letters) : arn == aws_sqs_queue.dead_letter.arn]) && length(output.check.dead_letters) == 2 && output.dead_letter_queue_arn == aws_sqs_queue.dead_letter.arn
+    error_message = "Each route sends what the topic refuses to the dead-letter queue."
   }
 
   assert {
@@ -225,4 +241,14 @@ run "a_destination_that_is_no_api_destination_is_refused" {
   }
 
   expect_failures = [var.push_destination_arn]
+}
+
+run "a_prefix_that_would_make_a_name_too_long_is_refused" {
+  command = plan
+
+  variables {
+    name_prefix = "a-prefix-of-21-chars-"
+  }
+
+  expect_failures = [var.name_prefix]
 }

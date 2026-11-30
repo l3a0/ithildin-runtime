@@ -540,7 +540,7 @@ class Supervisor:
                     "or the run's "
                     "halt where one is owed",
                 )
-                return Outcome(EXIT_STALLED, f"{plan.run} stalled with results missing: {said}")
+                return Outcome(EXIT_STALLED, f"{plan.run} stalled: {said}")
             if self._wait(self._tick):
                 self._raise(
                     STOP_ASKED,

@@ -356,7 +356,7 @@ flowchart TB
 
 An `OnFailure` handler on the host sends its alarm, with the reason, to the environment's push topic when any unit, or the Docker daemon itself, reaches its limit or fails, so a failure no container can see still reaches the owner, and each one arrives. A restarted supervisor alarms that it restarted, and the dead-man check covers systemd stopping too.
 
-#### What stops the units after the close
+#### What stops the units after the run's end
 
 A timer stops `ithildin.target` after the run's end, behind the supervisor's own stop, and a unit stopped that way stays down until the next day's timer starts the target. The run's end is the later of the close and the plan's last ping-only entry, so on an early close the units run until after the full day's ping, and on a weekday market holiday until after its ping. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) builds the timer.
 
@@ -465,7 +465,7 @@ backtest, CI and the VM run the same bytes.
 The supervisor only sends messages, as [How a run starts](../design.md#rule-7-how-a-run-starts) says, so it
 needs no power over containers. A systemd unit per container, under [Systemd
 keeps every process running, up to a limit](#rule-7-systemd-keeps-every-process-running-up-to-a-limit), starts the supervisor before the session and each worker once the supervisor has finished its hold check and stored the run's plan, restarts it when it exits or
-its heartbeat stops, and stops it after the close. No container holds the
+its heartbeat stops, and stops it after the run's end. No container holds the
 Docker socket or the system D-Bus, because either one is root on the
 host.
 
@@ -1129,7 +1129,7 @@ A CloudWatch alarm follows UTC and knows no weekday, so an alarm that treated ev
 
 So the due period holds the 0 and no 1 only when no supervisor is ready. The next period holds no data and the alarm returns to OK, so a second missed day changes its state again and pages again. A weekday market holiday runs a supervisor too, whose plan holds its ping-only entry, so it reports and nothing pages.
 
-A schedule that stops writing would leave every period empty and the check silent. So a second alarm counts the `Pulse` values of each UTC day and treats a day with none as a failure, firing once three days in a row hold none. A weekend holds two such days and never three, so a schedule that stops pages within three days of its last pulse. Until then a missed morning goes unpaged, and the dead-man check still pages a dead VM at its own time.
+A schedule that stops writing would leave every period empty and the check silent. So a second alarm counts the `Pulse` values in each of its four latest 24-hour spans, which CloudWatch slides to end on the hour, treats a span with none as a failure, and fires once all four hold none. Friday's pulse to Monday's is 72 hours, and 73 across November's clock change, which three spans would not cover, so four do. A schedule that stops pages about four days after its last pulse. Until then a missed morning goes unpaged, and the dead-man check still pages a dead VM at its own time. The schedule sits in a group of its own, because Scheduler names the group when it assumes the schedule's role, so the role's trust names that group.
 
 Each alarm has an EventBridge rule of its own that carries its change to ALARM to the environment's push topic, through an API destination the owner creates by hand once per environment, which the module names by its ARN. OpenTofu reads every attribute of a resource it manages into its state, so the module manages neither the destination, which holds the topic's address, nor its connection. [Write the session-ready route's address](../what-a-person-runs.md#write-the-session-ready-routes-address) gives the owner's steps.
 
@@ -1137,7 +1137,7 @@ The price is four pieces besides the first alarm: the schedule, its role, which 
 
 #### Environment rule 9: how each check reaches the owner
 
-The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that reach their environment's push topic by the EventBridge route. The promotion check and the live drill check treat missing data as a failure. A session-ready check treats a missed report as one, and a schedule of its own that has stopped writing, as [What the session-ready check catches](#what-the-session-ready-check-catches) says. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
+The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that treat missing data as a failure and reach their environment's push topic by the EventBridge route. For a session-ready check, this doc proposes, for [#259](https://github.com/l3a0/ithildin-runtime/issues/259) and until the owner rules, to read that as a missed report and a schedule of its own that has stopped writing, as [What the session-ready check catches](#what-the-session-ready-check-catches) says. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
 
 **Table:** How each check reaches the owner
 

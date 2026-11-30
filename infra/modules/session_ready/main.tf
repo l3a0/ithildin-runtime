@@ -20,11 +20,12 @@
 # changes its state again and pages again, with no second route.
 #
 # A schedule that stops writing would leave every period empty, so the first alarm would
-# never fire. A second alarm watches the schedule: it counts the `Pulse` values of each
-# UTC day and treats a day with none as a failure, firing once three days in a row hold
-# none. A weekend holds two such days and never three, so a schedule that stops pages
-# within three days of its last pulse, while the dead-man check still pages a dead VM at
-# its own time.
+# never fire. A second alarm watches the schedule: it counts the `Pulse` values in each of
+# the four latest 24-hour spans, which CloudWatch slides to end on the hour, and treats a
+# span with none as a failure, firing once all four hold none. Friday's pulse to Monday's
+# is 72 hours, and 73 across November's clock change, which three spans would not cover,
+# so four do. A schedule that stops pages about four days after its last pulse, while the
+# dead-man check still pages a dead VM at its own time.
 #
 # The route carries either alarm's change to ALARM to the push topic, through an API
 # destination the owner creates by hand in each environment and the module names by its
@@ -55,9 +56,11 @@ variable "name_prefix" {
   type        = string
   nullable    = false
 
+  # Every name here is the prefix, "-session-ready-", the deployment and a suffix of up to
+  # nine characters, which AWS caps at 64.
   validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,30}$", var.name_prefix))
-    error_message = "The prefix is 1 to 31 lowercase letters, digits and hyphens."
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,19}$", var.name_prefix))
+    error_message = "The prefix is 1 to 20 lowercase letters, digits and hyphens."
   }
 }
 
@@ -79,8 +82,8 @@ variable "deployment" {
   nullable    = false
 
   validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,20}$", var.deployment))
-    error_message = "The deployment is 1 to 21 lowercase letters, digits and hyphens."
+    condition     = can(regex("^[a-z0-9][a-z0-9-]{0,19}$", var.deployment))
+    error_message = "The deployment is 1 to 20 lowercase letters, digits and hyphens."
   }
 }
 
@@ -142,8 +145,8 @@ locals {
     "Runbook: docs/halts-and-drills.md, A session-ready check's report is late",
   ]
   pulse_lines = [
-    "${var.environment} ${var.account}: the session-ready check's schedule for ${var.deployment} has written nothing for three days, so the check cannot page a missed morning.",
-    "Run first: aws scheduler get-schedule --name ${local.name}-due",
+    "${var.environment} ${var.account}: the session-ready check's schedule for ${var.deployment} has written nothing for four days, so the check cannot page a missed morning.",
+    "Run first: aws scheduler get-schedule --group-name ${local.name} --name ${local.name}-due",
     "Runbook: docs/halts-and-drills.md, The session-ready check's schedule stopped writing",
   ]
   # The one grant both writers of the namespace take: the schedule's role here, and the
@@ -163,6 +166,12 @@ data "aws_caller_identity" "current" {}
 
 data "aws_region" "current" {}
 
+# The schedule's group of its own, because Scheduler names the group, never the schedule,
+# when it assumes the role, so the trust below can name no narrower source.
+resource "aws_scheduler_schedule_group" "due" {
+  name = local.name
+}
+
 # The schedule's role may write this namespace alone.
 resource "aws_iam_role" "scheduler" {
   name = "${local.name}-due"
@@ -174,7 +183,7 @@ resource "aws_iam_role" "scheduler" {
       Action    = "sts:AssumeRole"
       Condition = {
         StringEquals = { "aws:SourceAccount" = local.account_id }
-        ArnEquals    = { "aws:SourceArn" = "arn:aws:scheduler:${local.region}:${local.account_id}:schedule/default/${local.name}-due" }
+        ArnEquals    = { "aws:SourceArn" = aws_scheduler_schedule_group.due.arn }
       }
     }]
   })
@@ -188,6 +197,7 @@ resource "aws_iam_role_policy" "scheduler" {
 
 resource "aws_scheduler_schedule" "due" {
   name                         = "${local.name}-due"
+  group_name                   = aws_scheduler_schedule_group.due.name
   schedule_expression          = var.due_expression
   schedule_expression_timezone = var.due_timezone
 
@@ -240,8 +250,8 @@ resource "aws_cloudwatch_metric_alarm" "ready" {
   actions_enabled = false
 }
 
-# The schedule's own alarm: three UTC days in a row with no pulse fire it, and a day with
-# no data counts as one with none.
+# The schedule's own alarm: four 24-hour spans in a row with no pulse fire it, and a span
+# with no data counts as one with none.
 resource "aws_cloudwatch_metric_alarm" "pulse" {
   alarm_name          = "${local.name}-schedule"
   alarm_description   = join("\n", local.pulse_lines)
@@ -250,8 +260,8 @@ resource "aws_cloudwatch_metric_alarm" "pulse" {
   dimensions          = { (local.dimension) = var.deployment }
   statistic           = "SampleCount"
   period              = 86400
-  evaluation_periods  = 3
-  datapoints_to_alarm = 3
+  evaluation_periods  = 4
+  datapoints_to_alarm = 4
   threshold           = 1
   comparison_operator = "LessThanThreshold"
   treat_missing_data  = "breaching"
@@ -370,6 +380,11 @@ output "scheduler_role_arn" {
   value       = aws_iam_role.scheduler.arn
 }
 
+output "dead_letter_queue_arn" {
+  description = "The route's dead-letter queue, which the alarm on dead-letter depth names."
+  value       = aws_sqs_queue.dead_letter.arn
+}
+
 output "check" {
   description = "What the check reads and writes, from the resources, which the tests read."
   value = {
@@ -391,7 +406,10 @@ output "check" {
       scheduler = jsondecode(aws_iam_role.scheduler.assume_role_policy)
       route     = jsondecode(aws_iam_role.route.assume_role_policy)
     }
+    dead_letters = { for key, target in aws_cloudwatch_event_target.page : key => target.dead_letter_config[0].arn }
     schedule_alarm = {
+      threshold  = aws_cloudwatch_metric_alarm.pulse.threshold
+      comparison = aws_cloudwatch_metric_alarm.pulse.comparison_operator
       metric     = aws_cloudwatch_metric_alarm.pulse.metric_name
       statistic  = aws_cloudwatch_metric_alarm.pulse.statistic
       period     = aws_cloudwatch_metric_alarm.pulse.period
