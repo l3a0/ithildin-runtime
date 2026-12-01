@@ -14,9 +14,10 @@ an alert channel and never the environment's name.
    step writes, as `runtime/settings.py` says.
 2. **The one stage table.** `stage_table` puts every worker's rows together
    for the strategies a deployment names, monitoring's last, since it reads
-   every other row, with a `Hears` row of the run's stop
-   for each worker. Every worker builds its table here, and #202 generates a
-   deployment's routes file from the same one, so no second table drifts.
+   every other row, with a `Hears` row of the run's stop for each worker and
+   one of the account's kill switch for execution. Every worker builds its
+   table here, and #202 generates a deployment's routes file from the same one,
+   so no second table drifts.
 3. **Schedules live here.** design.md's `### Strategies, schedules and
    decisions` leaves where schedules live to #11. A schedule here stays outside
    its strategy's hash, so changing one moves no hash, until #11 folds the
@@ -52,6 +53,7 @@ from .risk_worker import RISK_ROW
 __all__ = [
     "ENVIRONMENTS",
     "STOP_ROUTE",
+    "SWITCH_ROUTE",
     "WORKERS",
     "Deployment",
     "Environment",
@@ -62,6 +64,8 @@ __all__ = [
 
 # The route of the run's stop, which every worker hears.
 STOP_ROUTE = "runs/{deployment}/*/stop.json"
+# Every account's kill switch, `core.kill_switch_key`'s form.
+SWITCH_ROUTE = "accounts/*/switch.json"
 # Every worker, by the component its rows name, in the order a person reads them.
 WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
 
@@ -128,7 +132,10 @@ def environment(name: str) -> Environment:
 
 
 def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
-    """Every worker's rows for `strategies`, and a `Hears` row of the run's stop for each worker."""
+    """Every worker's rows for `strategies`, with each worker's `Hears` rows.
+
+    Each worker hears the run's stop, and execution the account's kill switch too.
+    """
     strategies = tuple(strategies)
     rows = (
         DATA_ROW,
@@ -141,6 +148,8 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
     )
     rows = (*rows, monitoring_row(rows))
     hears = tuple(Hears(component, EventKind.CREATED, STOP_ROUTE) for component in WORKERS)
+    # Execution hears its account's kill switch, whose pass the loop's kept handler runs.
+    hears += (Hears("execution", EventKind.CREATED, SWITCH_ROUTE),)
     return Table(stages=rows, hears=hears, strategies=strategies)
 
 

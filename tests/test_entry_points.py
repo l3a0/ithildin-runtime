@@ -326,3 +326,55 @@ def test_every_worker_has_an_entry_point_and_a_command() -> None:
     for worker in WORKERS:
         assert callable(getattr(entry, f"run_{worker}"))
         assert callable(getattr(entry, f"{worker}_main"))
+
+
+# Round 1 of the review of PR #279: the wiring that makes a deployed execution serve the switch
+
+
+def test_execution_hears_its_accounts_kill_switch() -> None:
+    from ithildinruntime.core import EventKind, Route
+
+    table = stage_table(load_strategies(STRATEGIES, [NAME]))
+    assert Route("execution", EventKind.CREATED, "accounts/*/switch.json") in routes(
+        table, DEPLOYMENT
+    )
+
+
+def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypatch) -> None:
+    """Rulings 2 and 3 on #237: a wait wakes after 2 seconds, and alarms past 70 seconds held."""
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core import Plan, PlanDecision, kill_switch_key
+    from ithildinruntime.execution.alarms import LEASE_HELD_LONG, SWITCH_NOT_DONE
+    from ithildinruntime.execution.switch import KillSwitch
+    from ithildinruntime.runtime.execution_worker import HELD_AFTER
+
+    run = Run(tmp_path, tmp_path / "lake")
+    at = datetime(2027, 1, 29, 20, 40, tzinfo=UTC)
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        mode=Mode.BACKTEST,
+        release=RELEASE,
+        decisions=(PlanDecision(at, (NAME,)),),
+    )
+    monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
+    seen: dict = {}
+
+    class Recorder:
+        def __init__(self, **kwargs) -> None:
+            seen.update(kwargs)
+            self.storage = kwargs["storage"]
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
+    entry.run_execution(run.worker("execution"), clock=HistoryClock(readings=None), servers=None)
+    kept = seen["kept"]
+    assert isinstance(kept.handler, KillSwitch)
+    assert kept.key == kill_switch_key(ACCOUNT)
+    assert (kept.failed, kept.held) == (SWITCH_NOT_DONE, LEASE_HELD_LONG)
+    assert HELD_AFTER == 70.0 and kept.held_after == 70.0
+    assert kept.wake_after == 2.0

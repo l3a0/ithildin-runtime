@@ -82,6 +82,7 @@ from ithildinruntime.core import (
     StoreError,
     StrategyHalt,
     SupervisorStart,
+    SwitchUnreadable,
     Timer,
     build_plan,
     decode,
@@ -89,6 +90,7 @@ from ithildinruntime.core import (
     heartbeat_key,
     load_sessions,
     plan_key,
+    read_kill_switch,
     result_key,
     run_halt_key,
     run_part,
@@ -555,13 +557,25 @@ class Supervisor:
                 for order, _ in doubtful
                 if order.state is OrderState.CANCEL_SENT
             }
-            return past_deadline(doubtful, now, self._sessions, partners)
+            return past_deadline(doubtful, now, self._sessions, partners, self._switched)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [
                 "the journal or an order's deadline cannot be read, so no order in doubt can be "
                 f"ruled out: {_said(error)}"
             ]
+
+    def _switched(self) -> str | None:
+        """`"pulled"`, the reason the account's kill switch could not be read, or `None`.
+
+        Any answer but no such blob reads as pulled, by `core.read_kill_switch`.
+        """
+        try:
+            found = read_kill_switch(self._store, self._account)
+        except SwitchUnreadable as unread:
+            # The error's type alone, since a store's own words reach no page.
+            return f"kill switch unreadable: {type(unread.error).__name__}"
+        return None if found is None else "pulled"
 
     def _halt_run(
         self, plan: Plan, stages: list[str], decisions: list[datetime], late: list[str]

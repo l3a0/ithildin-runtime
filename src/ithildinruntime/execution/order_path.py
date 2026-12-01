@@ -193,6 +193,7 @@ from .lease import (
     AccountLease,
     Held,
     Holder,
+    LeaseHeld,
     LeaseLost,
     Taken,
     TakeoverRead,
@@ -1232,6 +1233,9 @@ class OrderPath:
         keep: Callable[[OrderLookup], BlobRef],
         stage: str,
         at: datetime,
+        *,
+        refused: Callable[[View, ReadEntry | None], bool] | None = None,
+        cause_of: Callable[[View], int] | None = None,
     ) -> CancelOutcome:
         """Cancel one order the journal acknowledged, journaled before the broker is asked.
 
@@ -1242,10 +1246,20 @@ class OrderPath:
         before the broker's call, and released after the answer is journaled.
 
         An order already `CancelSent` sends nothing, since no cancel is sent
-        again yet, which #273 builds. An answer that is lost is looked up once by
-        the broker's id, stored through `keep` as a `read` of `stage` at the
-        decision `at` before it is judged. An answer that contradicts the record
-        is journaled with its bytes, and then halts.
+        again while one is pending, and a resend is #273's. `refused` is asked,
+        on the view read under the lease, of each cancel of the order the broker
+        refused, with the `read` that cancel's cause names or `None`. Where it
+        answers true, the cancel ends unsent with nothing journaled, so two
+        callers that each read the journal earlier cannot both send a cancel it
+        rules out. The kill switch's pass uses it so no refused cancel of its own
+        pull goes out again. `cause_of`, where given, names the cause from that
+        same view in place of `cause`, so the cause the rule later reads and the
+        rule's own check are one step under the lease.
+
+        An answer that is lost is looked up once by the broker's id, stored
+        through `keep` as a `read` of `stage` at the decision `at` before it is
+        judged. An answer that contradicts the record is journaled with its
+        bytes, and then halts.
         """
         self._one_account()
         joined: list[str] = []
@@ -1255,7 +1269,7 @@ class OrderPath:
             joined.append(halt.reason)
         try:
             joined += self._take(client_order_id, cancel=True)
-            outcome = self._cancel(client_order_id, cause, keep, stage, at)
+            outcome = self._cancel(client_order_id, cause, keep, stage, at, refused, cause_of)
         except Outage as outage:
             kept = self._let_go(paged=True)
             said = ". ".join([outage.reason, *([kept] if kept else []), *joined])
@@ -1264,7 +1278,11 @@ class OrderPath:
             raise again from None
         except Halt as halt:
             if joined:
-                raise Halt(". ".join([halt.reason, *joined])) from None
+                said = ". ".join([halt.reason, *joined])
+                # A held lease keeps its type, so the kill switch's handler can wait on it.
+                if isinstance(halt, LeaseHeld):
+                    raise halt.joined(said) from None
+                raise Halt(said) from None
             raise
         finally:
             self._let_go()
@@ -1279,6 +1297,8 @@ class OrderPath:
         keep: Callable[[OrderLookup], BlobRef],
         stage: str,
         at: datetime,
+        refused: Callable[[View, ReadEntry | None], bool] | None = None,
+        cause_of: Callable[[View], int] | None = None,
     ) -> CancelOutcome:
         shared = self._shared
         for _ in range(_NUMBERS):
@@ -1294,10 +1314,18 @@ class OrderPath:
                 return CancelOutcome(
                     order.state, f"the order {name} is {order.state}, so nothing is cancelled"
                 )
+            if refused is not None and self._refused(order, view, refused):
+                return CancelOutcome(
+                    order.state,
+                    f"the broker refused a cancel of {name}, the broker's "
+                    f"{order.broker_order_id}, and the journal holds it working, so this cancel "
+                    "is not sent",
+                )
             broker = order.broker_order_id
             attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
+            named = cause if cause_of is None else cause_of(view)
             try:
-                ack, view = self._record(view, CancelEntry(name, broker, attempt, cause))
+                ack, view = self._record(view, CancelEntry(name, broker, attempt, named))
             except NumberTaken:
                 continue
             except StoreError as error:
@@ -1356,6 +1384,27 @@ class OrderPath:
             said = f"{said}. {looked}"
         return CancelOutcome(state, f"{said}{added}")
 
+    def _refused(
+        self, order: OrderRecord, view: View, counts: Callable[[View, ReadEntry | None], bool]
+    ) -> bool:
+        """Whether a cancel of the order the broker refused is one `counts` rules out sending past.
+
+        A `cancel_refused` answers the order's `cancel` entry before it, and that
+        entry's cause, which the view's fold kept from the checked chain, names the
+        entry it was sent on, a `read` where there is one. So the rule reads no
+        store under the lease.
+        """
+        last: int | None = None
+        for entry in order.entries:
+            if entry.kind == "cancel":
+                last = entry.seq
+            elif entry.kind == "cancel_refused" and last is not None:
+                cause = view.causes.get(last)
+                read = view.reads.get(cause) if cause is not None else None
+                if counts(view, read):
+                    return True
+        return False
+
     def ended_lookup(
         self,
         name: str,
@@ -1397,8 +1446,8 @@ class OrderPath:
         it, before it is judged by the same rule as a cancel's own answer. An
         answer that settles nothing journals nothing, so the order stays
         `CancelSent` at its worst case, and the cancel is never sent again. The
-        sync calls it for a `CancelSent` order the broker no longer lists, and a
-        cancel for one whose answer was lost.
+        sync and the kill switch's pass call it for a `CancelSent` order the
+        broker no longer lists, and a cancel for one whose answer was lost.
         """
         self._one_account()
         view = self._view()

@@ -13,8 +13,9 @@ backtest's opening of its account the simulated broker's own, through
    worker starts all the same, because a start that fails only restarts it. The
    reason names the parts of #10 that lift it.
 
-A deploy to shadow starts on a merge, and nothing yet serves a kill switch or
-a second instance there, so shadow waits for the parts that do. A
+A deploy to shadow starts on a merge, and nothing yet serves a second instance
+there, and the kill switch's pass has no broker to cancel through, so shadow
+waits for the parts that do. A
 backtest's account goes to no real store, where its opening entry and its
 simulated fills could never be deleted.
 
@@ -50,19 +51,26 @@ from ithildinruntime.core import (
     read_records,
 )
 from ithildinruntime.execution.account import Account
-from ithildinruntime.execution.alarms import PROCESS_ENDING, PROCESS_ENDS
+from ithildinruntime.execution.alarms import (
+    LEASE_HELD_LONG,
+    PROCESS_ENDING,
+    PROCESS_ENDS,
+    SWITCH_NOT_DONE,
+)
 from ithildinruntime.execution.brokers.faults import Faults
 from ithildinruntime.execution.brokers.log import SimulatedAccount
 from ithildinruntime.execution.brokers.prices import StoredPrices
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.lease import MARGIN, PERIOD
 from ithildinruntime.execution.opening import open_account
 from ithildinruntime.execution.recover import RecoverStage
 from ithildinruntime.execution.send import SendStage
+from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.risk import Gate
 
-from .loop import ReceiveLoop, Stage, Table
+from .loop import Kept, ReceiveLoop, Stage, Table
 
-__all__ = ["RECOVER_ROW", "SEND_ROW", "ExecutionWorker", "open_backtest"]
+__all__ = ["HELD_AFTER", "RECOVER_ROW", "SEND_ROW", "ExecutionWorker", "open_backtest"]
 
 RECOVER_ROW = Stage(
     RECOVER_STAGE,
@@ -78,6 +86,11 @@ SEND_ROW = Stage(
     inputs=(DATA_STAGE, RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE),
     keeps_order=True,
 )
+
+# How long the account's lease may be held while the kill switch's cancels wait on it, before
+# the wait alarms: twice the lease's period and its margin. That is one broker call for a live
+# send, and at most 35 seconds before a dead holder's lease can be taken over, twice over.
+HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
 # The parts of #10 that shadow waits for, and the one paper waits for beside them.
 _SHADOW = "#150 and #151"
@@ -109,6 +122,7 @@ class ExecutionWorker:
         table: Table,
         stress_moves: Path,
         faults: Faults | None = None,
+        decisions: tuple[datetime, ...] = (),
     ) -> None:
         self._owner_step = storage.owner_step
         self.storage = storage
@@ -158,6 +172,22 @@ class ExecutionWorker:
         self.send: SendStage | None = None
         if SEND_STAGE in {row.name for row in table.stages}:
             self.send = self._send(table, storage, clock, writer, deployment, run, release)
+        # The kill switch's pass, which the loop's kept handler runs.
+        hashes = (
+            table.hashes_for(SEND_STAGE) if SEND_STAGE in {r.name for r in table.stages} else {}
+        )
+        self.switch = KillSwitch(
+            self.account,
+            self._brokers,
+            store,
+            storage,
+            clock,
+            decisions=decisions,
+            deployment=deployment,
+            run=run,
+            release=release,
+            config_hashes=dict(hashes),
+        )
 
     def _send(
         self,
@@ -205,6 +235,17 @@ class ExecutionWorker:
         if self.send is not None:
             built[SEND_STAGE] = self.send
         return built
+
+    @property
+    def kept(self) -> Kept:
+        """The handler the loop keeps for the account's kill switch."""
+        return Kept(
+            key=self.switch.key,
+            handler=self.switch,
+            failed=SWITCH_NOT_DONE,
+            held=LEASE_HELD_LONG,
+            held_after=HELD_AFTER,
+        )
 
     def run(self, loop: ReceiveLoop) -> None:
         """Run the loop to its end, then store what the journal still lacks.

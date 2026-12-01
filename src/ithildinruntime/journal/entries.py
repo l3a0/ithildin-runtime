@@ -75,6 +75,7 @@ __all__ = [
     "StopClearedEntry",
     "StopFiredEntry",
     "StopStoredEntry",
+    "SwitchDoneEntry",
     "TakeoverEntry",
     "UnmatchedFillEntry",
     "UnmatchedOrderEntry",
@@ -285,7 +286,9 @@ class CancelEntry:
       the broker cancels by its own id alone.
     - `attempt` counts the `cancel` entries on the order, this one with them.
     - `cause` is the number of the entry that caused it, such as a pair's failing
-      leg's newest entry.
+      leg's newest entry, or for the kill switch's cancel the pull's read of the
+      broker's open orders, or the journal's newest entry where none stands, which
+      its refusal rule reads.
     """
 
     client_order_id: str
@@ -481,6 +484,27 @@ class TakeoverEntry:
     late: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class SwitchDoneEntry:
+    """The kill switch's cancels are done, for the pull its blob's tag and stored time name.
+
+    The execution worker journals it only when a read of the broker listed no
+    open order and the journal held no order that had not ended, as
+    `execution/switch.py` says.
+
+    - `switch` is the tag of the switch's blob the pass read.
+    - `pulled_at` is when the store says it stored that blob. Two pulls of the
+      same bytes can share a tag, as S3's is the MD5 of a body stored in one part,
+      and the time tells them apart. Two such pulls within one second, the time's
+      grain, read as one pull.
+    - `read` is the number of the `read` entry whose list held no open order.
+    """
+
+    switch: str
+    pulled_at: datetime
+    read: int
+
+
 Record = (
     OpeningEntry
     | ReadEntry
@@ -509,6 +533,7 @@ Record = (
     | CancelledEntry
     | CancelRefusedEntry
     | CancelAnswerEntry
+    | SwitchDoneEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -540,6 +565,7 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "cancelled": CancelledEntry,
         "cancel_refused": CancelRefusedEntry,
         "cancel_answer": CancelAnswerEntry,
+        "switch_done": SwitchDoneEntry,
     }
 )
 _NAMES: Mapping[type, str] = MappingProxyType({kind: name for name, kind in KINDS.items()})
@@ -673,6 +699,12 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield f"it names entry {record.fired}, which no journal holds"
             if isinstance(record, StopStoredEntry) and not record.etag:
                 yield "it names no tag"
+        case SwitchDoneEntry():
+            # The codec already refuses a `pulled_at` that is not a UTC time.
+            if not record.switch:
+                yield "it names no tag"
+            if record.read < 1:
+                yield f"it names entry {record.read}, which no journal holds"
         case TakeoverEntry():
             yield from _blobs(record.orders)
             if not record.tag:
