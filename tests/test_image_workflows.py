@@ -36,6 +36,10 @@ SHA_PIN = re.compile(r"[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}")
 WRITES = {"packages", "attestations"}
 
 
+def _release() -> str:
+    return (ROOT / ".ubuntu-version").read_text(encoding="utf-8").strip()
+
+
 def _load(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
@@ -273,7 +277,7 @@ def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
         ("publish.yml", "aws"),
         ("sign.yml", "publish"),
     ]:
-        assert _load(name)["jobs"][job_name]["runs-on"] == "ubuntu-24.04-arm", job_name
+        assert _load(name)["jobs"][job_name]["runs-on"] == f"ubuntu-{_release()}-arm", job_name
     builds = [line for line in _runs("image.yml", "image").splitlines() if "docker build" in line]
     assert len(builds) == 2
     for line in builds:
@@ -289,7 +293,15 @@ def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
     ):
         assert words[words.index(mount) - 1] == "--volume", mount
     at = words.index("ithildin-runtime:build")
-    assert words[at + 1 :] == ["python", "/check.py", '"$(cat', '.python-version)"', "/expected"]
+    assert words[at + 1 :] == [
+        "python",
+        "/check.py",
+        '"$(cat',
+        '.python-version)"',
+        '"$(cat',
+        '.ubuntu-version)"',
+        "/expected",
+    ]
     runs = _runs("image.yml", "image")
     assert "pytest -m aws --collect-only" in runs
     assert '"${runtime%]},"*' in runs

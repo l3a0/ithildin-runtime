@@ -20,7 +20,8 @@
 # which reuses the image it first built, for a week.
 #
 # Both run on GitHub's ubuntu-24.04-arm runner, because the VM is Graviton, and a build
-# on an x86 runner would test other bytes than the VM runs. Every action is pinned to a
+# on an x86 runner would test other bytes than the VM runs. 24.04 is the release
+# .ubuntu-version names, which tests/test_ubuntu_release.py holds every runner to. Every action is pinned to a
 # commit, because this output is what the publish job signs.
 name: Image
 
@@ -86,13 +87,15 @@ jobs:
           docker build --platform linux/arm64 --build-arg "PYTHON_VERSION=$python" --target test --tag ithildin-runtime:test .
 
       # With no network, so a check that passes cannot have fetched anything. The commit's
-      # own source is mounted, so the check compares the installed runtime with it.
+      # own source is mounted, so the check compares the installed runtime with it. It
+      # fails on an image of another Ubuntu release, or another systemd, than the VM's.
       - name: Check the runtime image from inside it
         run: >-
           docker run --rm --network none
           --volume "$PWD/scripts/image_check.py:/check.py:ro"
           --volume "$PWD/src/ithildinruntime:/expected:ro"
-          ithildin-runtime:build python /check.py "$(cat .python-version)" /expected
+          ithildin-runtime:build python /check.py
+          "$(cat .python-version)" "$(cat .ubuntu-version)" /expected
 
       # The `aws` suite runs in the test image, and the runtime image is what is pushed.
       # The second build reuses the first's layers from the cache, and this fails if it did

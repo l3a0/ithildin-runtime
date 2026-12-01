@@ -1,9 +1,10 @@
 """Check a runtime image from inside it, before anything saves or publishes it.
 
 .github/workflows/image.yml runs this in the `runtime` image it just built, with no
-network, as `python /check.py <python version> /expected`. The first argument is what
-.python-version pins, and /expected is the commit's `src/ithildinruntime`, mounted read
-only. It prints every check that fails, and exits 1 when any does.
+network, as `python /check.py <python version> <ubuntu release> /expected`. The first
+argument is what .python-version pins, the second is what .ubuntu-version names as the
+VM's release, and /expected is the commit's `src/ithildinruntime`, mounted read only. It
+prints every check that fails, and exits 1 when any does.
 
 1. The interpreter is exactly the release .python-version pins, the release the runner
    jobs in ci.yml run the suite on, in the arm64 build the image's uv picks.
@@ -14,7 +15,11 @@ only. It prints every check that fails, and exits 1 when any does.
 5. Every command the project's wheel declares is on PATH from /opt/venv, and its entry
    point loads.
 6. Nothing from the dev group, and no installer or git, reached the runtime image.
-7. `journalctl` runs and is systemd 255 or later, which the host's journal reads need.
+7. The image's /etc/os-release names the VM's release.
+8. `journalctl` runs and is the systemd major that release ships, the one that writes
+   the VM's journal, which the forwarder reads from a read-only mount. A newer major
+   fails as an older one does, because the systemd CI reads a real journal with is
+   the runner's, which is the VM's release too.
 
 Standard library only, so it needs nothing the image does not already hold.
 """
@@ -33,7 +38,11 @@ import sys
 from pathlib import Path
 
 VENV = Path("/opt/venv")
-LEAST_SYSTEMD = 255
+OS_RELEASE = Path("/etc/os-release")
+# The systemd major each Ubuntu release ships and keeps through its updates. A release
+# .ubuntu-version may name is listed here, so moving the platform changes that one file.
+# 26.04's is the 259.9 that PR #339's image printed.
+SYSTEMD = {"24.04": 255, "26.04": 259}
 # What only the dev group or the build brings, which the runtime image must not hold.
 DEV_MODULES = ("pytest", "moto", "ruff", "ithildincore")
 TOOLS = ("uv", "pip", "git")
@@ -59,6 +68,10 @@ def _importable(name: str) -> bool:
     return importlib.util.find_spec(name) is not None
 
 
+def _os_release() -> str:
+    return OS_RELEASE.read_text(encoding="utf-8")
+
+
 def _journalctl() -> str:
     return subprocess.run(
         ["journalctl", "--version"], check=True, capture_output=True, text=True
@@ -74,7 +87,13 @@ def _files(folder: Path) -> dict[str, str]:
     }
 
 
-def problems(wanted: str, expected: Path) -> list[str]:
+def _release_id(text: str) -> str | None:
+    """The VERSION_ID an os-release file names, without its quotes."""
+    match = re.search(r'^VERSION_ID="?([^"\n]*)"?$', text, re.MULTILINE)
+    return None if match is None else match[1]
+
+
+def problems(wanted: str, release: str, expected: Path) -> list[str]:
     """Every check above that fails, each as one sentence."""
     found = []
     if _version() != wanted.strip():
@@ -109,16 +128,28 @@ def problems(wanted: str, expected: Path) -> list[str]:
         f"{name}, from the dev group, imports" for name in DEV_MODULES if _importable(name)
     )
     found.extend(f"{tool} is on PATH: {_which(tool)}" for tool in TOOLS if _which(tool))
+    release = release.strip()
+    named = _release_id(_os_release())
+    if named is None:
+        found.append(f"the image's {OS_RELEASE} names no VERSION_ID")
+    elif named != release:
+        found.append(f"the image is Ubuntu {named}, and .ubuntu-version names {release}")
     version = _journalctl()
     match = re.match(r"systemd (\d+)", version)
-    if match is None or int(match[1]) < LEAST_SYSTEMD:
-        found.append(f"journalctl is not systemd {LEAST_SYSTEMD} or later: {version!r}")
+    major = SYSTEMD.get(release)
+    if major is None:
+        found.append(f"no systemd major is listed for Ubuntu {release} in SYSTEMD")
+    elif match is None or int(match[1]) != major:
+        found.append(
+            f"journalctl is not systemd {major}, which Ubuntu {release} ships: {version!r}"
+        )
     return found
 
 
 def main(argv: list[str]) -> int:
-    wanted, expected = argv
-    found = problems(wanted, Path(expected))
+    wanted, release, expected = argv
+    found = problems(wanted, release, Path(expected))
+    print(f"The image is Ubuntu {_release_id(_os_release())}, with {_journalctl().strip()}")
     for problem in found:
         print(f"::error::{problem}")
     if found:

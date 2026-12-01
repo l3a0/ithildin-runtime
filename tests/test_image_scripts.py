@@ -70,15 +70,24 @@ def image(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         check, "_which", lambda name: str(venv / "bin" / name) if name in commands else None
     )
     monkeypatch.setattr(check, "_importable", lambda name: False)
+    monkeypatch.setattr(check, "_os_release", lambda: _os_release("24.04"))
     monkeypatch.setattr(check, "_journalctl", lambda: "systemd 255 (255.4-1ubuntu8.12)\n")
     return check, site, expected, entries
 
 
+def _os_release(version: str) -> str:
+    """An /etc/os-release of Ubuntu's form, naming `version`."""
+    return (
+        'PRETTY_NAME="Ubuntu"\nNAME="Ubuntu"\n'
+        f'VERSION_ID="{version}"\nVERSION="{version} LTS"\nID=ubuntu\n'
+    )
+
+
 def test_a_good_image_passes_and_loads_every_command(image) -> None:
     check, _, expected, entries = image
-    assert check.problems("3.12.16\n", expected) == []
+    assert check.problems("3.12.16\n", "24.04\n", expected) == []
     assert all(e.loaded for e in entries)
-    assert check.main(["3.12.16", str(expected)]) == 0
+    assert check.main(["3.12.16", "24.04", str(expected)]) == 0
 
 
 @pytest.mark.parametrize(
@@ -103,21 +112,35 @@ def test_a_good_image_passes_and_loads_every_command(image) -> None:
         ),
         (lambda c, s, e, m: m.setattr(c, "_journalctl", lambda: "systemd 254 (254)\n"), "systemd"),
         (lambda c, s, e, m: m.setattr(c, "_journalctl", lambda: "journalctl 255\n"), "systemd"),
+        # Ubuntu 26.04's systemd, which PR #339's image printed, is newer and still fails.
+        (
+            lambda c, s, e, m: m.setattr(
+                c, "_journalctl", lambda: "systemd 259 (259.9-0ubuntu0.1)\n"
+            ),
+            "not systemd 255, which Ubuntu 24.04 ships: 'systemd 259 (259.9-0ubuntu0.1)",
+        ),
+        (
+            lambda c, s, e, m: m.setattr(c, "_os_release", lambda: _os_release("26.04")),
+            "the image is Ubuntu 26.04, and .ubuntu-version names 24.04",
+        ),
+        (lambda c, s, e, m: m.setattr(c, "_os_release", lambda: "ID=ubuntu\n"), "no VERSION_ID"),
     ],
 )
 def test_each_defect_fails_the_image(image, monkeypatch, defect, said) -> None:
     check, site, expected, _ = image
     defect(check, site, expected, monkeypatch)
-    found = check.problems("3.12.16", expected)
+    found = check.problems("3.12.16", "24.04", expected)
     assert any(said in problem for problem in found), found
-    assert check.main(["3.12.16", str(expected)]) == 1
+    assert check.main(["3.12.16", "24.04", str(expected)]) == 1
 
 
 @pytest.mark.parametrize("module", ["pytest", "moto", "ruff", "ithildincore"])
 def test_a_dev_package_in_the_runtime_image_fails_it(image, monkeypatch, module) -> None:
     check, _, expected, _ = image
     monkeypatch.setattr(check, "_importable", lambda name: name == module)
-    assert check.problems("3.12.16", expected) == [f"{module}, from the dev group, imports"]
+    assert check.problems("3.12.16", "24.04", expected) == [
+        f"{module}, from the dev group, imports"
+    ]
 
 
 @pytest.mark.parametrize("tool", ["uv", "pip", "git"])
@@ -125,31 +148,57 @@ def test_a_tool_on_path_fails_the_image(image, monkeypatch, tool) -> None:
     check, _, expected, _ = image
     which = check._which
     monkeypatch.setattr(check, "_which", lambda n: f"/usr/bin/{n}" if n == tool else which(n))
-    assert check.problems("3.12.16", expected) == [f"{tool} is on PATH: /usr/bin/{tool}"]
+    assert check.problems("3.12.16", "24.04", expected) == [f"{tool} is on PATH: /usr/bin/{tool}"]
 
 
 def test_an_empty_comparison_or_a_command_that_does_not_load_fails_the_image(
     image, monkeypatch
 ) -> None:
     check, site, expected, entries = image
-    assert "holds no file" in check.problems("3.12.16", site / "nothing")[0]
+    assert "holds no file" in check.problems("3.12.16", "24.04", site / "nothing")[0]
 
     def broken() -> None:
         raise ImportError("no module named ithildinruntime.runtime")
 
     monkeypatch.setattr(entries[0], "load", broken)
-    (found,) = check.problems("3.12.16", expected)
+    (found,) = check.problems("3.12.16", "24.04", expected)
     assert (
         found.startswith(f"{entries[0].name}'s entry point does not load")
         and "ImportError" in found
     )
-    assert check.main(["3.12.16", str(expected)]) == 1
+    assert check.main(["3.12.16", "24.04", str(expected)]) == 1
+
+
+def test_the_release_names_the_systemd_the_image_must_hold(image, monkeypatch, capsys) -> None:
+    check, _, expected, _ = image
+    # A release the table does not list fails, rather than taking any systemd.
+    found = check.problems("3.12.16", "25.10", expected)
+    assert "no systemd major is listed for Ubuntu 25.10 in SYSTEMD" in found
+    # Moving to 26.04 is the one value the check is given, against an image of 26.04.
+    monkeypatch.setattr(check, "_os_release", lambda: _os_release("26.04"))
+    monkeypatch.setattr(check, "_journalctl", lambda: "systemd 259 (259.9-0ubuntu0.1)\n")
+    assert check.problems("3.12.16", "26.04", expected) == []
+    assert check.problems("3.12.16", "24.04", expected) == [
+        "the image is Ubuntu 26.04, and .ubuntu-version names 24.04",
+        "journalctl is not systemd 255, which Ubuntu 24.04 ships: "
+        "'systemd 259 (259.9-0ubuntu0.1)\\n'",
+    ]
+    # The run prints the release and the systemd it read, whether it passes or fails.
+    capsys.readouterr()
+    assert check.main(["3.12.16", "26.04", str(expected)]) == 0
+    assert (
+        "The image is Ubuntu 26.04, with systemd 259 (259.9-0ubuntu0.1)" in capsys.readouterr().out
+    )
+    assert check.main(["3.12.16", "24.04", str(expected)]) == 1
+    assert "The image is Ubuntu 26.04, with systemd 259" in capsys.readouterr().out
 
 
 def test_a_wheel_with_no_command_fails_the_image(image, monkeypatch) -> None:
     check, site, expected, _ = image
     monkeypatch.setattr(check, "_runtime", lambda: _Runtime(site, []))
-    assert check.problems("3.12.16", expected) == ["the runtime's wheel declares no command"]
+    assert check.problems("3.12.16", "24.04", expected) == [
+        "the runtime's wheel declares no command"
+    ]
 
 
 # -- wait_for_checks ------------------------------------------------------------------

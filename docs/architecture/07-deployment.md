@@ -580,7 +580,13 @@ digest that fails.
   `lake-pin.yml`, a failed or missed rescan is a red run, or no run, that pages
   nobody.
 - The base is Ubuntu 24.04, the VM's own release, so the image's `journalctl` is
-  the same systemd 255 that writes the host's journal. Its Python is the exact
+  the same systemd 255 that writes the host's journal. `.ubuntu-version` names
+  that release once. The image check fails an image whose `/etc/os-release` or
+  whose systemd major differs from it, a newer major included, and prints both.
+  `tests/test_ubuntu_release.py` fails when the `runtime` stage's base, or any
+  workflow job's runner, names another release, so neither the base's digest
+  update nor GitHub's move of `ubuntu-latest` can change the release unseen. A
+  move to another release starts with that file. Its Python is the exact
   release `.python-version` pins, the release the runner jobs in `ci.yml` run the
   suite on. uv installs it and checks it against the SHA-256 its own release
   carries. The build is the one the Dockerfile's uv picks for arm64, while the

@@ -4,10 +4,18 @@
 # It is built for linux/arm64, because shadow's VM is a t4g.medium, which is Graviton,
 # and CI builds and tests it on GitHub's ubuntu-24.04-arm runner. Its base is Ubuntu
 # 24.04, the VM's own release, so its `journalctl` is the same systemd 255 that writes
-# the host's journal, which the forwarder reads from a read-only mount. Its Python is the
-# exact release .python-version pins, the release the runner jobs in ci.yml run the suite
-# on, which image.yml passes in as PYTHON_VERSION. The build of it is the one this uv picks
-# for arm64, while the runner jobs run the x86_64 build their own uv picks.
+# the host's journal, which the forwarder reads from a read-only mount.
+#
+# .ubuntu-version names that release once. tests/test_ubuntu_release.py fails when the
+# `runtime` stage's base below, or any workflow's runner, names another release, and
+# scripts/image_check.py fails an image whose release or systemd major differs from it.
+# So a move to another release starts with that file, and these checks name everything
+# else it must change.
+#
+# Its Python is the exact release .python-version pins, the release the runner jobs in
+# ci.yml run the suite on, which image.yml passes in as PYTHON_VERSION. The build of it is
+# the one this uv picks for arm64, while the runner jobs run the x86_64 build their own uv
+# picks.
 #
 # It installs every Python package from a wheel. scripts/image_wheels.py builds the
 # three that have none on PyPI, in a job that holds no token, and writes the hashed
