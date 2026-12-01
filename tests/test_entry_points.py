@@ -375,6 +375,8 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     entry.run_execution(run.worker("execution"), clock=HistoryClock(readings=None), servers=None)
     kept = seen["kept"]
     assert isinstance(kept.handler, KillSwitch)
+    # The pass builds its broker for the plan's decisions, and none would read as a holiday.
+    assert kept.handler._decisions == (at,)
     assert kept.key == kill_switch_key(ACCOUNT)
     assert (kept.failed, kept.held) == (SWITCH_NOT_DONE, LEASE_HELD_LONG)
     assert HELD_AFTER == 70.0 and kept.held_after == 70.0
