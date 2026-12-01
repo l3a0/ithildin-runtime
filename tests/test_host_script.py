@@ -171,13 +171,20 @@ class Stopping:
         if argv[1] == "show":
             return subprocess.CompletedProcess(argv, 0, self.members + "\n", "")
         if argv[1] == "list-units":
-            # Like systemd with `--all`, list each member whatever its state: the rows a test
-            # gives, and every other member asked about as stopped.
-            assert "--all" in argv
+            # Like systemd: the rows a test gives, and every other member asked about as
+            # stopped. With `--all` it lists each whatever its state, and with `--state=` only
+            # the rows in the states named, so a list of states that misses one shows here.
             out = self.listings.pop(0) if self.listings else ""
             named = {line.split()[0] for line in out.splitlines() if line.strip()}
             asked = [a for a in argv[2:] if not a.startswith("--")]
             out += "".join(f"{m} loaded inactive dead x\n" for m in asked if m not in named)
+            states = [a.removeprefix("--state=") for a in argv if a.startswith("--state=")]
+            if "--all" not in argv:
+                wanted = set(states[0].split(",")) if states else {"active", "activating"}
+                rows = [
+                    r for r in out.splitlines() if len(r.split()) > 2 and r.split()[2] in wanted
+                ]
+                out = "".join(r + "\n" for r in rows)
             return subprocess.CompletedProcess(argv, 0, out, "")
         if self.release is not None and argv[1] == "stop":
             # The release file stays until the target has been asked to stop.
@@ -966,6 +973,7 @@ def test_a_page_whose_state_systemd_would_not_give_says_so_and_is_never_held(
     assert titles == [unread, unread]
     _, body = host.alarm_text("ithildin-stop.service", "shadow", {})
     assert "restarted an unknown number of times" in body
+    assert "whether it restarts is unknown" in body and "restarted 0 times" not in body
     assert "Read `systemctl status ithildin-stop.service` and `systemctl is-system-running`" in body
 
 
@@ -993,3 +1001,62 @@ def test_a_state_with_no_active_state_reads_as_unread() -> None:
         return subprocess.CompletedProcess(argv, 0, "NRestarts=1\n", "")
 
     assert host.unit_state("ithildin-data@1.service", partial) == {}
+
+
+@pytest.mark.parametrize(
+    ("code", "out"),
+    [(1, "ActiveState=failed\nNRestarts=3\n"), (0, ""), (0, "NRestarts=1\n")],
+    ids=["a failed exit with output", "no output", "no active state"],
+)
+def test_each_read_systemd_did_not_answer_pages_as_unread(
+    tmp_path: Path, code: int, out: str
+) -> None:
+    titles: list[str] = []
+
+    def show(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    assert host.unit_state("ithildin-data@1.service", show) == {}
+    host.alarm(
+        "ithildin-data@1.service",
+        runner=show,
+        settings=_host_settings(tmp_path),
+        send=lambda address, title, body: titles.append(title) or 200,
+        alarms=tmp_path / "alarms",
+    )
+    assert titles == [
+        "ithildin shadow: ithildin-data@1.service failed, and its state could not be read"
+    ]
+
+
+def test_a_short_row_of_the_listing_counts_as_running(tmp_path: Path) -> None:
+    """A row the code cannot read is no proof the unit stopped."""
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    short = "ithildin-data@1.service loaded\n"
+    runner = Stopping([short] * 99, members="ithildin-data@1.service")
+    assert host.running_units(Stopping([short], members="ithildin-data@1.service")) == [
+        "ithildin-data@1.service"
+    ]
+    now = [0.0]
+
+    def pause(seconds: float) -> None:
+        now[0] += seconds
+
+    stop = host.stop(
+        runner=runner, release_file=release, pause=pause, within=6, clock=lambda: now[0]
+    )
+    assert stop == 1
+
+
+def test_a_stop_record_whose_count_systemd_did_not_give_writes_none(tmp_path: Path) -> None:
+    stops, beats = _stop_folders(tmp_path)
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ={"INVOCATION_ID": "abcdef0123"},
+        runner=Runner(),
+        stops=stops,
+        beats=beats,
+    )
+    assert written is not None
+    assert json.loads(written.read_text())["restarts"] is None
