@@ -710,7 +710,7 @@ source_profile = ithildin-owner
 region = us-east-1
 ```
 
-OpenTofu's AWS provider cannot read an `aws login` session through that profile, so run OpenTofu with the role's short-lived keys in the shell's environment, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`. The keys last an hour, never enter a file, and the AWS CLI commands below work with them too.
+OpenTofu's AWS provider cannot read an `aws login` session through that profile, so run OpenTofu with the role's short-lived keys in the shell's environment, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`, then `unset AWS_PROFILE`. While `AWS_PROFILE` stays set, OpenTofu still tries the profile and fails the same way. The keys last an hour, never enter a file, and the AWS CLI commands below work with them too. They live in that one shell, so a new terminal tab needs the `eval` again.
 
 #### Set it up, before the merge that adds it
 
@@ -818,7 +818,7 @@ Every command below runs as the shadow account's `OrganizationAccountAccessRole`
 2. An AWS CLI profile in `~/.aws/config` assumes the role from it, in the same form as test's profile with the shadow account's id.
 3. Before each step below, check that `aws sts get-caller-identity --query Account --output text` prints the shadow account, so nothing lands in test's.
 
-Run OpenTofu with the role's short-lived keys in the shell's environment, as test's section says, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`.
+Run OpenTofu with the role's short-lived keys in the shell's environment, as test's section says, with `eval "$(aws configure export-credentials --profile <profile> --format env)"` and then `unset AWS_PROFILE`, in each terminal tab that runs a step.
 
 #### Set it up, before the merge that adds it
 
@@ -831,9 +831,12 @@ The order matters. Each step needs the one before it.
    2. Run `tofu -chdir=infra/shadow/bootstrap apply -var state_bucket=<state bucket> -var lake_bucket=<marketlake's bucket>`, where `<marketlake's bucket>` is the bucket the data worker's `lake_bucket` setting names. The apply prints the apply, deploy and data roles' ARNs, the two boundaries' ARNs and the alarm topic's ARN.
    3. Subscribe an address to the alarm topic and confirm it, by the steps in [Confirm an alarm email subscription](#confirm-an-alarm-email-subscription), with `<region>` `us-east-1`.
 4. **Apply the bucket**, from the same branch, with `tofu -chdir=infra/shadow/bucket init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow/bucket apply`.
-5. **Write the ping and push addresses.** Create shadow's ntfy topic under a name nobody can guess, and shadow's dead-man check on healthchecks.io with the schedule [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives. Write each address as a `SecureString` under `/ithildin/shadow/heartbeat/`, reading it without echoing it, so it stays out of the shell's history.
-   1. Run `read -rs address`, then `aws ssm put-parameter --name /ithildin/shadow/heartbeat/push_topic --type SecureString --value "$address"`, then `unset address`.
-   2. Do the same for the check's ping address under `/ithildin/shadow/heartbeat/dead_man`.
+5. **Write the ping and push addresses.** Create shadow's ntfy topic under a name nobody can guess. Then create shadow's dead-man check on healthchecks.io, in marketlake's project, and write each address as a `SecureString` under `/ithildin/shadow/heartbeat/`, reading it without echoing it, so it stays out of the shell's history.
+   1. Name the check `ithildin-shadow-shadow`, and give it the schedule [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives.
+   2. Write the check's description from the row "Dead-man" in [Alarms on operations](halts-and-drills.md#alarms-on-operations). That row has no first command, so the description names the row and the broker's console, and says to read the host's journal for a refused push.
+   3. Add an ntfy integration that posts to shadow's topic, and leave it on for this check alone. By default healthchecks.io turns a new integration on for every check in the project, and every integration on for a new check. So turn shadow's integration off on marketlake's checks, and marketlake's off on shadow's, or each environment's alarm reaches the other's topic.
+   4. Run `read -rs address`, then `aws ssm put-parameter --name /ithildin/shadow/heartbeat/push_topic --type SecureString --value "$address"`, then `unset address`. The `read` shows nothing and waits until the address is pasted and Return pressed.
+   5. Do the same for the check's ping address under `/ithildin/shadow/heartbeat/dead_man`. Use the check's own address, `https://hc-ping.com/<uuid>`, never the `<ping-key>/<slug>` form, because that form carries the project's ping key, which reaches every check in marketlake's project.
 
    The two names follow the keys of the same names in `runtime/settings.py`, which the VM's provisioning step writes from them. Only the VM's role may read them, and no role but the owner's may write any parameter under `/ithildin/`.
 6. **Create the session-ready route's connection and destination**, by the steps in [Write the session-ready route's address](#write-the-session-ready-routes-address), with `<e>` `shadow`. Keep the destination's ARN for step 8. The route's boundary admits only a destination named `ithildin-shadow-push`.
