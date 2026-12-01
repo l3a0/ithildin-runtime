@@ -11,9 +11,9 @@ the image", "Which job holds which permission" and "What else the build pins and
 out". It also holds scripts/image_wheels.py's rewrite of the hashed lists, the one part
 of the build that runs on no pull request in a form a test can break.
 
-#322's workflow lint, which #32 asks for, will hold the rules every workflow shares, such
-as triggers, action pins and `persist-credentials`. #322 decides whether the cases here
-that repeat those rules stay once the lint exists.
+The rules every workflow shares, such as triggers, action pins and
+`persist-credentials`, are tests/test_workflow_rules.py's, the workflow lint #322 added
+for #32. The cases here hold what is particular to the image's workflows.
 """
 
 from __future__ import annotations
@@ -32,7 +32,6 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 # The workflows whose jobs build, test, push or scan the image.
 IMAGE_WORKFLOWS = ("image.yml", "publish.yml", "sign.yml", "rescan.yml")
-SHA_PIN = re.compile(r"[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}")
 WRITES = {"packages", "attestations"}
 
 
@@ -56,9 +55,20 @@ def _wheels_module():
 def test_publishing_runs_on_a_push_to_main_alone() -> None:
     # PyYAML reads the key `on` as True.
     assert _load("publish.yml")[True] == {"push": {"branches": ["main"]}}
-    for called in ("image.yml", "sign.yml"):
-        # No inputs, so a caller cannot steer what is built or signed.
-        assert _load(called)[True] == {"workflow_call": None}, called
+    # No inputs and no secrets, so a caller cannot steer what is built or signed.
+    assert _load("image.yml")[True] == {"workflow_call": None}
+    (called,) = _load("sign.yml")[True].values()
+    assert set(called) == {"outputs"}
+    # Its one output is the digest its own push step returned, which the deploy pins.
+    assert called["outputs"] == {
+        "digest": {
+            "description": "The digest of the runtime image this run pushed and attested.",
+            "value": "${{ jobs.publish.outputs.digest }}",
+        }
+    }
+    assert _load("sign.yml")["jobs"]["publish"]["outputs"] == {
+        "digest": "${{ steps.push.outputs.digest }}"
+    }
     assert _load("sign.yml")["jobs"]["publish"]["if"] == (
         "github.event_name == 'push' && github.ref == 'refs/heads/main'"
     )
@@ -90,27 +100,17 @@ def test_id_token_reaches_the_test_role_job_and_the_sign_job_alone() -> None:
         for job_name, job in _load(name)["jobs"].items()
         if (job.get("permissions") or {}).get("id-token") == "write"
     }
-    assert holders == {("publish.yml", "aws"), ("publish.yml", "publish"), ("sign.yml", "publish")}
+    assert holders == {
+        ("publish.yml", "aws"),
+        ("publish.yml", "publish"),
+        ("publish.yml", "deploy"),
+        ("sign.yml", "publish"),
+    }
     # ci.yml's call of the build holds no token and no write.
     assert _load("ci.yml")["jobs"]["image"]["permissions"] == {"contents": "read"}
     assert _load("publish.yml")["jobs"]["image"]["permissions"] == {"contents": "read"}
     for job in _load("image.yml")["jobs"].values():
         assert job["permissions"] == {"contents": "read"}
-
-
-@pytest.mark.parametrize("name", IMAGE_WORKFLOWS)
-def test_every_action_is_pinned_and_no_checkout_keeps_its_token(name: str) -> None:
-    for job_name, job in _load(name)["jobs"].items():
-        if "uses" in job:
-            assert job["uses"].startswith("./.github/workflows/"), f"{name}:{job_name}"
-            continue
-        for step in job["steps"]:
-            uses = step.get("uses")
-            if uses is None:
-                continue
-            assert SHA_PIN.fullmatch(uses), f"{name}:{job_name} uses {uses}"
-            if uses.startswith("actions/checkout@"):
-                assert step["with"]["persist-credentials"] is False, f"{name}:{job_name}"
 
 
 def test_the_wheels_jobs_setup_uv_step_is_pinned_and_takes_only_these_inputs() -> None:
