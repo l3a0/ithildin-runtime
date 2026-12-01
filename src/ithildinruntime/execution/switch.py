@@ -13,7 +13,10 @@ ends the pass early.
    included, reads as pulled and halts with the reason "kill switch
    unreadable", which the loop alarms and tries again. The blob's tag and the
    time the store says it stored it name the pull, since two pulls of the same
-   bytes can share a tag.
+   bytes can share a tag. Where the run's plan holds no decision, as on a
+   weekday market holiday, no broker can be built. A pull the journal already
+   holds done, with no order open since, then ends the pass done, and any other
+   pull halts with the reason "the run's plan holds no decision".
 2. **It reads the broker's open orders**, stores the list under the decision
    the broker is built for, in a folder named for the pull under
    `SWITCH_STAGE`, at the pass's own time, and journals a `read` naming it
@@ -222,6 +225,12 @@ class KillSwitch:
                 f"{self._brokers.reason}, so the platform cancels nothing"
             )
         account = self._account
+        if not self._decisions:
+            # A run whose plan holds no decision, such as a weekday market holiday's, builds no
+            # broker. A pull a pass already journaled done, with no order open since, needs none.
+            held = account.view(report)
+            if pull in held.switched and not held.live:
+                return True
         at = self._at()
         faults: list[str] = []
         try:
