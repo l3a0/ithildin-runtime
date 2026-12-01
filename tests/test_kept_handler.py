@@ -543,16 +543,16 @@ def test_a_queue_that_refuses_the_kept_slot_past_the_bound_ends_the_loop_while_t
     assert not [reason for reason in alarms.reasons if "answered no receive" in reason]
 
 
-def test_each_refill_of_the_stage_handlers_starts_a_kept_loops_count_afresh(tmp_path) -> None:
-    """A backlog that refills the one stage handler within the bound holds the end back.
+def test_a_refill_of_the_stage_handlers_starts_no_count_afresh_on_a_kept_loop(tmp_path) -> None:
+    """A backlog that refills the one stage handler within the bound does not hold the end back.
 
     The queue refuses every receive from reading 0. At 0.2 decision 0 ends and
-    decision 1 fills the stage handler again, so the count that ends the loop
-    starts afresh at the next refusal, at 0.2. At 0.45 the refusals have
-    lasted 0.45 against a bound of 0.3, yet only 0.25 since the refill, so the
-    loop goes on and the alarm that the queue has answered nothing is the
-    page. At 0.51 the refusals since the refill pass the bound, and the loop
-    stops receiving with decision 1 still busy.
+    decision 1 fills the stage handler again. The kept slot was asking all the
+    while, so the count that ends the loop runs on from reading 0. At 0.3 the
+    refusals have lasted exactly the bound and the loop goes on. At 0.31 they
+    pass it, and the loop stops receiving with decision 1 still busy. Both
+    counts start at the same refusal, so the alarm that the queue has answered
+    nothing never goes out.
     """
     from ithildinruntime.core import QueueUnavailable
     from ithildinruntime.runtime.loop import LoopFailed
@@ -610,11 +610,10 @@ def test_each_refill_of_the_stage_handlers_starts_a_kept_loops_count_afresh(tmp_
         gates[0].set()
         assert until(lambda: len(started) == 2)
         two_more_receives()
-        clock.at = 0.45
+        clock.at = 0.3
         two_more_receives()
         assert thread.is_alive() and said("stopped receiving") == []
-        assert until(lambda: len(said("answered no receive")) == 1)
-        clock.at = 0.51
+        clock.at = 0.31
         assert until(lambda: bool(said("stopped receiving")))
         assert not gates[1].is_set() and made._running
     finally:
@@ -626,4 +625,4 @@ def test_each_refill_of_the_stage_handlers_starts_a_kept_loops_count_afresh(tmp_
     thread.join(10)
     assert not thread.is_alive()
     assert len(failures) == 1 and isinstance(failures[0], LoopFailed)
-    assert len(said("answered no receive")) == 1
+    assert said("answered no receive") == []
