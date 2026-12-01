@@ -710,9 +710,7 @@ class Supervisor:
                 if order.state is OrderState.CANCEL_SENT
             }
             late = past_deadline(doubtful, now, self._sessions, partners, self._switched)
-            return late + rows_past_deadline(
-                view.unsettled_rows, now, self._sessions, self._switched
-            )
+            return late + rows_past_deadline(view.pending_rows, now, self._sessions, self._switched)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [

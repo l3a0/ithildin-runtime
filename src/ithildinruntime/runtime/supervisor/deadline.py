@@ -24,10 +24,10 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    cutoff. Slice 1 decides 20 minutes before the close and its cutoff is 10
    minutes before it, so a limit of 30 minutes would always land on the
    cutoff, and the page would leave a person no time before it.
-   A cancel by the broker's id that no answer has settled, a `row_cancel` the
-   kill switch's pass journals for a row no cancel by client order id reaches,
-   has the same deadline, counted from its own entry and bounded by the cutoff
-   of the session of the decision its read was made for.
+   A cancel by the broker's id that no answer has settled or refused, a
+   `row_cancel` the kill switch's pass journals for a row no cancel by client
+   order id reaches, has the same deadline, counted from its own entry and
+   bounded by the cutoff of the session of the decision its read was made for.
 2. **The stop waits for the run's end.** Outside a backtest the run's stop is
    stored no earlier than `STOP_AFTER_CLOSE` past the run's end, the later of
    the close and the plan's last ping-only entry, so execution still serves a
@@ -198,7 +198,7 @@ def rows_past_deadline(
     sessions: SessionTable,
     switched: Callable[[], str | None] = lambda: None,
 ) -> list[str]:
-    """Each cancel by the broker's id no answer settled whose deadline `now` is past.
+    """Each cancel by the broker's id still pending whose deadline `now` is past.
 
     Only the kill switch's pass sends one, so the step is the pulled switch's:
     cancel the order and every other order still open at the broker's site.
@@ -228,7 +228,8 @@ def rows_past_deadline(
         elif state is None:
             rule = (
                 f"The account's kill switch is no longer pulled, and the platform does not cancel "
-                f"by the broker's id without it, so {every}"
+                f"by the broker's id without it, so {every}. Once the broker no longer lists the "
+                "order, the next decision's sync looks its id up and settles the cancel"
             )
         else:
             rule = (

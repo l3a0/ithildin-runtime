@@ -12,8 +12,9 @@ gives every order an id the journal takes.
 from __future__ import annotations
 
 import ast
+import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -21,25 +22,35 @@ import pytest
 
 from ithildinruntime.core import (
     CANCEL_LIMIT,
+    Ack,
+    BrokerOrder,
+    BrokerState,
     BrokerUnavailable,
     Halt,
     OrderState,
+    Outcome,
     Overdue,
+    StoreUnavailable,
+    account_lease_key,
+    kill_switch_key,
     load_sessions,
     order_id,
 )
 from ithildinruntime.core.broker_step import pulled_step
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, ForeignOrder, OrderFault
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.order_path import row_answer
 from ithildinruntime.journal import (
+    RAW_LIMIT,
     RowCancelAnswerEntry,
     RowCancelEntry,
     UnmatchedOrderEntry,
+    past_bounds,
 )
 from ithildinruntime.runtime.supervisor.deadline import rows_past_deadline
 from tests.support.journals import AT, add
 from tests.support.send_world import CHAN, SendWorld
-from tests.support.sim_world import USO
+from tests.support.sim_world import ACCOUNT, USO
 from tests.support.watched_broker import watch_cancels
 from tests.test_journal_book import accepts, at, refuses
 from tests.test_kill_switch import (
@@ -91,7 +102,7 @@ def journaled_first(made: SendWorld, monkeypatch) -> list[str]:
         mine = [
             row for row in made.view().row_cancels.values() if row.entry.broker_order_id == broker
         ]
-        assert mine and mine[-1].seq not in made.view().rows_settled, broker
+        assert mine and mine[-1].seq in [r.seq for r in made.view().pending_rows], broker
 
     return watch_cancels(monkeypatch, before)
 
@@ -114,8 +125,8 @@ def test_a_row_the_journal_does_not_hold_is_cancelled_by_its_id_journaled_first(
     # Its cause and its read are the pass's own read, which listed the row.
     assert row.read == row.cause and made.view().reads[row.read].ref.key.endswith(".json")
     (answer,) = answers_of(made)
-    assert answer.settled and answer.answers in made.view().row_cancels
-    assert made.view().unsettled_rows == ()
+    assert answer.outcome == "settled" and answer.answers in made.view().row_cancels
+    assert made.view().pending_rows == ()
     assert len(done_entries(made)) == 1
     assert made.broker().open_orders().orders == ()
 
@@ -135,7 +146,7 @@ def test_a_cancel_by_the_brokers_id_moves_no_order_and_ends_no_hold() -> None:
         made.view().book  # noqa: B018
     switch(made)(lambda: None)
     assert [r.broker_order_id for r in rows_of(made)] == [foreign]
-    assert made.view().unsettled_rows == ()
+    assert made.view().pending_rows == ()
     with pytest.raises(Halt, match="keeps an unmatched order, which holds the account"):
         made.view().book  # noqa: B018
 
@@ -189,7 +200,7 @@ def test_a_row_of_an_order_the_journal_holds_ended_is_cancelled_by_its_id(monkey
     assert all(r.client_order_id is None for r in rows_of(made))
     # The broker's copy shows each cancelled, so each cancel is settled, and the row a read
     # still lists is named until the broker stops listing it.
-    assert made.view().unsettled_rows == ()
+    assert made.view().pending_rows == ()
     said = halted.value.reason
     assert f"the broker still lists the order {FIRST}, the broker's sim-o-1" in said
     assert "which the journal holds Cancelled" in said and "is settled" in said
@@ -256,10 +267,11 @@ def test_a_row_of_an_order_a_lookup_leaves_in_doubt_is_cancelled_by_its_id(monke
     order = made.view().orders[FIRST]
     assert order.state is OrderState.IN_DOUBT and order.broker_order_id is None
     assert [e.kind for e in order.entries][-1] == "row_cancel"
-    assert made.view().unsettled_rows == ()
+    assert made.view().pending_rows == ()
     assert done_entries(made) == []
-    # Once the lookup answers, the order is acknowledged, its cancel settles it, and the pull
-    # is done. The cancel by its id is not sent again.
+    # Once the lookup answers, the order is acknowledged. The cancel by its id was settled, so
+    # the cancel by its client order id meets the order ended and journals it Cancelled, and the
+    # pull is done. The cancel by its id is not sent again.
     monkeypatch.undo()
     calls = watch_cancels(monkeypatch)
     assert stage(lambda: None) is True
@@ -284,9 +296,11 @@ def test_a_refused_cancel_by_the_brokers_id_goes_out_once_a_pull(monkeypatch) ->
     assert calls.count(foreign) == 1
     assert f"the cancel of the broker's {foreign} by its id was refused" not in halted.value.reason
     assert f"the broker still lists its order {foreign}" in halted.value.reason
-    assert "is unsettled" in halted.value.reason
+    assert "refused by the broker, and its repeat is #310's" in halted.value.reason
     (answer,) = answers_of(made)
-    assert not answer.settled and "refused" in answer.reason
+    assert answer.outcome == "refused" and "refused" in answer.reason
+    # A refused cancel is not pending, so it neither pages nor halts the run.
+    assert made.view().pending_rows == ()
     # A new pull sends it once more, as attempt 2.
     made.faults = Faults()
     pull(made, b'{"pulled": "second"}')
@@ -301,8 +315,8 @@ def test_a_lost_answer_is_looked_up_and_settles_the_cancel(monkeypatch) -> None:
     pull(made)
     assert switch(made)(lambda: None) is True
     lost, settled = answers_of(made)
-    assert not lost.settled and lost.raw is None
-    assert settled.settled and settled.answers == lost.answers
+    assert lost.outcome == "open" and lost.raw is None
+    assert settled.outcome == "settled" and settled.answers == lost.answers
 
 
 def test_an_unsettled_cancel_the_broker_no_longer_lists_is_looked_up(monkeypatch) -> None:
@@ -315,7 +329,7 @@ def test_an_unsettled_cancel_the_broker_no_longer_lists_is_looked_up(monkeypatch
     # The cancel never landed, and its lookup shows the order working.
     with pytest.raises(Halt):
         stage(lambda: None)
-    assert len(made.view().unsettled_rows) == 1
+    assert len(made.view().pending_rows) == 1
     # A person cancels it at the broker's site, so the next read no longer lists it.
     made.faults = Faults()
     sim = made.broker()
@@ -323,8 +337,8 @@ def test_an_unsettled_cancel_the_broker_no_longer_lists_is_looked_up(monkeypatch
     calls = watch_cancels(monkeypatch)
     assert stage(lambda: None) is True
     assert calls == []
-    assert made.view().unsettled_rows == ()
-    assert answers_of(made)[-1].settled
+    assert made.view().pending_rows == ()
+    assert answers_of(made)[-1].outcome == "settled"
 
 
 # The late page, in the pass and in the supervisor
@@ -343,7 +357,7 @@ def test_a_cancel_by_the_brokers_id_left_pending_pages_only_past_its_deadline(
     sent = made.clock.at
     with pytest.raises(Halt):
         stage(lambda: None)
-    (row,) = made.view().unsettled_rows
+    (row,) = made.view().pending_rows
     assert row.at == sent
     made.clock.at = sent + CANCEL_LIMIT + timedelta(microseconds=step)
     if not step:
@@ -376,7 +390,7 @@ def test_the_supervisor_halts_on_a_cancel_by_the_brokers_id_past_its_deadline(
     pull(made)
     with pytest.raises(Halt):
         switch(made)(lambda: None)
-    (row,) = made.view().unsettled_rows
+    (row,) = made.view().pending_rows
     table = load_sessions()
     assert rows_past_deadline([row], row.at + CANCEL_LIMIT, table, lambda: switched) == []
     read: list[int] = []
@@ -445,14 +459,14 @@ def test_the_fold_keeps_the_first_answer_that_settles_a_row_cancel() -> None:
     journal, _ = _folded("Acknowledged")
     view = accepts(journal, RowCancelEntry("x1", None, 2, 1, 2))
     seq = view.through.seq
-    view = accepts(journal, RowCancelAnswerEntry(seq, False, "pending", None, False, AT))
-    assert [row.seq for row in view.unsettled_rows] == [seq]
-    view = accepts(journal, RowCancelAnswerEntry(seq, True, "cancelled", b"{}", False, AT))
+    view = accepts(journal, RowCancelAnswerEntry(seq, "open", "pending", None, False, AT))
+    assert [row.seq for row in view.pending_rows] == [seq]
+    view = accepts(journal, RowCancelAnswerEntry(seq, "settled", "cancelled", b"{}", False, AT))
     first = view.through.seq
-    view = accepts(journal, RowCancelAnswerEntry(seq, True, "again", b"{}", False, AT))
-    assert view.rows_settled == {seq: first} and view.unsettled_rows == ()
+    view = accepts(journal, RowCancelAnswerEntry(seq, "settled", "again", b"{}", False, AT))
+    assert view.rows_settled == {seq: first} and view.pending_rows == ()
     journal, _ = _folded("Acknowledged")
-    refuses(journal, RowCancelAnswerEntry(2, True, "r", None, False, AT), "no row_cancel")
+    refuses(journal, RowCancelAnswerEntry(2, "settled", "r", None, False, AT), "no row_cancel")
 
 
 def test_the_initial_risk_reads_the_new_kinds() -> None:
@@ -462,5 +476,494 @@ def test_the_initial_risk_reads_the_new_kinds() -> None:
     journal, _ = _folded("Acknowledged")
     before = positions(journal)
     seq = add(journal, RowCancelEntry("x1", None, 2, 1, 2))
-    add(journal, RowCancelAnswerEntry(seq, True, "cancelled", b"{}", False, AT))
+    add(journal, RowCancelAnswerEntry(seq, "settled", "cancelled", b"{}", False, AT))
     assert positions(journal) == before and len(before) == 1
+
+
+# Round 1 of PR #336's review
+
+
+def lost_request(made: SendWorld) -> str:
+    """A row the journal does not hold whose cancel by its id never lands, and its id."""
+    (foreign,) = planted(
+        made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.LOSE_REQUEST}
+    )
+    return foreign
+
+
+def lookups_fail(monkeypatch) -> None:
+    def failed(self, broker_order_id):
+        raise BrokerUnavailable("lookup", TimeoutError)
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", failed)
+
+
+def test_a_row_a_read_that_did_not_come_whole_lists_is_cancelled(monkeypatch) -> None:
+    """A missing page leaves rows out and changes none it lists, so each listed row is served."""
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+    real = SimulatedBroker.open_orders
+    monkeypatch.setattr(
+        SimulatedBroker, "open_orders", lambda self: replace(real(self), whole=False)
+    )
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert foreign in calls
+    assert [row.broker_order_id for row in rows_of(made)] == [foreign]
+    assert "did not come whole" in halted.value.reason
+    # Only a whole read says nothing rests, so the pull is not done.
+    assert done_entries(made) == []
+
+
+def test_a_new_pull_sends_no_cancel_while_one_by_the_brokers_id_is_pending(monkeypatch) -> None:
+    made = resting()
+    foreign = lost_request(made)
+    lookups_fail(monkeypatch)
+    pull(made, b'{"pulled": "first"}')
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    (row,) = made.view().pending_rows
+    calls = watch_cancels(monkeypatch)
+    pull(made, b'{"pulled": "second"}')
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert foreign not in calls and len(rows_of(made)) == 1
+    assert f"the kill switch's cancel of it by its id at entry {row.seq} is pending" in (
+        halted.value.reason
+    )
+
+
+def test_a_cancel_by_client_order_id_waits_while_one_by_its_brokers_id_is_pending(
+    monkeypatch,
+) -> None:
+    """An order in doubt whose row's cancel never landed, then acknowledged, gets no second one."""
+    made = in_doubt(monkeypatch)
+    made.faults = Faults(cancels={FIRST: CancelFault.LOSE_REQUEST})
+    pull(made)
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    (row,) = made.view().pending_rows
+    monkeypatch.undo()
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert calls == []
+    assert made.states()[FIRST] == "Acknowledged"
+    assert f"at entry {row.seq} is pending, so no other cancel of it goes out" in (
+        halted.value.reason
+    )
+
+
+def test_a_cancel_by_client_order_id_after_a_refused_one_by_its_id_waits_for_the_next_pull(
+    monkeypatch,
+) -> None:
+    made = in_doubt(monkeypatch)
+    made.faults = Faults(cancels={FIRST: CancelFault.REFUSE})
+    pull(made)
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    monkeypatch.undo()
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert calls == []
+    assert "so this cancel is not sent, and its repeat is #310's" in halted.value.reason
+
+
+def test_a_row_cancel_the_store_refuses_to_journal_is_never_sent(monkeypatch) -> None:
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    failed = []
+
+    def before(number: int, op: str, key: str) -> None:
+        # Every journal write fails once both legs are cancelled, so the row's entry never lands.
+        if op == "create" and key.startswith("journal/") and made.kinds().count("cancelled") == 2:
+            failed.append(key)
+            raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert failed and foreign not in calls
+    assert rows_of(made) == []
+    assert "was not stored in the journal" in halted.value.reason
+
+
+def test_a_row_cancel_whose_lease_is_lost_before_the_brokers_call_is_never_sent(
+    monkeypatch,
+) -> None:
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    lease = account_lease_key(ACCOUNT)
+    taken = []
+
+    def after(number: int, op: str, key: str) -> None:
+        # Another handler rewrites the lease once the row's cancel is journaled.
+        if not taken and op == "create" and made.kinds()[-1:] == ["row_cancel"]:
+            taken.append(key)
+            held = json.loads(made.store.blobs[lease])
+            made.store.put(lease, json.dumps({**held, "handler": "another-handler"}).encode())
+
+    made.store.after = after
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert taken and foreign not in calls
+    (answer,) = answers_of(made)
+    assert answer.outcome == "open" and answer.reason.startswith("it was not sent")
+    assert f"the cancel of the broker's {foreign} by its id was not sent" in halted.value.reason
+
+
+def test_an_answer_the_journal_does_not_take_is_kept_and_lands_later(monkeypatch) -> None:
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    armed = [True]
+
+    def before(number: int, op: str, key: str) -> None:
+        # The journal stops taking writes once the row's cancel is journaled, before its answer.
+        if armed[0] and op == "create" and key.startswith("journal/"):
+            if made.kinds()[-1:] == ["row_cancel"]:
+                raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    assert calls.count(foreign) == 1
+    assert answers_of(made) == []
+    kept = made.account._held().unstored.names()
+    assert any("the answer to the cancel by the broker's id" in one for one in kept), kept
+    armed[0] = False
+    assert stage(lambda: None) is True
+    (answer,) = answers_of(made)
+    assert answer.outcome == "settled" and calls.count(foreign) == 1
+
+
+def test_no_done_is_journaled_while_a_cancel_by_the_brokers_id_is_pending(monkeypatch) -> None:
+    """The broker no longer lists the row, and its lookup fails, so the cancel stays pending."""
+    made = resting()
+    foreign = lost_request(made)
+    pull(made)
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    made.faults = Faults()
+    sim = made.broker()
+    sim.cancel(foreign)
+    lookups_fail(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert done_entries(made) == []
+    assert len(made.view().pending_rows) == 1
+    assert f"the lookup of the broker's {foreign} failed" in halted.value.reason
+    assert "is unsettled though the broker no longer lists it" in halted.value.reason
+
+
+def test_a_row_under_a_platform_orders_client_id_and_another_broker_id_is_cancelled(
+    monkeypatch,
+) -> None:
+    """A second order at the broker under a leg's own client order id is no leg of the journal."""
+    made = resting()
+    calls_before = made.log.calls
+    made.faults = Faults(events={calls_before + 1: ForeignOrder(USO, Decimal(3), FIRST)})
+    (foreign,) = [
+        row.broker_order_id
+        for row in made.broker().open_orders().orders
+        if row.broker_order_id not in ("sim-o-1", "sim-o-2")
+    ]
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    assert switch(made)(lambda: None) is True
+    assert foreign in calls
+    assert [row.broker_order_id for row in rows_of(made)] == [foreign]
+
+
+def test_the_sync_settles_a_pending_cancel_by_the_brokers_id_once_the_switch_is_released(
+    monkeypatch,
+) -> None:
+    made = resting()
+    foreign = lost_request(made)
+    pull(made)
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    made.faults = Faults()
+    sim = made.broker()
+    sim.cancel(foreign)
+    made.store.blobs.pop(kill_switch_key(ACCOUNT))
+    assert switch(made)(lambda: None) is True
+    assert len(made.view().pending_rows) == 1
+    made.recover()
+    assert made.view().pending_rows == ()
+    assert answers_of(made)[-1].outcome == "settled"
+
+
+def test_a_late_page_of_a_row_of_an_order_in_doubt_says_so(monkeypatch) -> None:
+    made = in_doubt(monkeypatch)
+    made.faults = Faults(cancels={FIRST: CancelFault.LOSE_REQUEST})
+    pull(made)
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    (row,) = made.view().pending_rows
+    made.clock.at = row.at + CANCEL_LIMIT + timedelta(seconds=1)
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((_, reason),) = late.value.late
+    assert f"the order {FIRST}, which the journal holds in doubt" in reason
+
+
+@pytest.mark.parametrize("step", [0, 1])
+def test_a_cancel_by_the_brokers_id_pages_from_its_own_entry(monkeypatch, step) -> None:
+    """Sent 90 seconds after the decision, so a deadline counted from the decision fails."""
+    made = resting()
+    foreign = lost_request(made)
+    pull(made)
+    made.clock.at = made.clock.at + timedelta(seconds=90)
+    sent = made.clock.at
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    (row,) = made.view().pending_rows
+    assert row.at == sent and row.decision_at == DECIDED
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(microseconds=step)
+    if not step:
+        with pytest.raises(Halt):
+            stage(lambda: None)
+        return
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((scope, reason),) = late.value.late
+    assert scope == f"row-{foreign}"
+    assert f"deadline of {sent + CANCEL_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in reason
+
+
+@pytest.mark.parametrize("step", [0, 1])
+def test_a_cancel_by_the_brokers_id_sent_near_the_cutoff_pages_at_the_cutoff(
+    monkeypatch, step
+) -> None:
+    made = resting()
+    lost_request(made)
+    cutoff = DECIDED + timedelta(minutes=10)
+    made.clock.at = cutoff - timedelta(minutes=1)
+    pull(made)
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    made.clock.at = cutoff + timedelta(microseconds=step)
+    if not step:
+        with pytest.raises(Halt):
+            stage(lambda: None)
+        return
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((_, reason),) = late.value.late
+    assert f"deadline of {cutoff:%Y-%m-%d %H:%M:%S} UTC" in reason
+
+
+# The rule for an answer to a cancel by the broker's id
+
+
+WHEN = datetime(2026, 11, 4, 20, 40, tzinfo=UTC)
+
+
+def _copy(state: BrokerState, broker: str = "x1") -> BrokerOrder:
+    return BrokerOrder(broker, None, USO, Decimal(3), Decimal(0), None, None, state, WHEN)
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "lookup", "outcome", "lost", "words"),
+    [
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.CANCELLED), b"{}", WHEN),
+            None,
+            False,
+            "settled",
+            False,
+            "found it cancelled",
+        ),
+        (
+            Ack(Outcome.REJECTED, "x1", _copy(BrokerState.EXPIRED), b"{}", WHEN),
+            None,
+            False,
+            "settled",
+            False,
+            "found it expired",
+        ),
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.FILLED), b"{}", WHEN),
+            None,
+            False,
+            "settled",
+            False,
+            "found it filled",
+        ),
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.REJECTED), b"{}", WHEN),
+            None,
+            True,
+            "settled",
+            False,
+            "found it rejected",
+        ),
+        (
+            Ack(Outcome.REJECTED, "x1", _copy(BrokerState.WORKING), b"{}", WHEN),
+            None,
+            False,
+            "refused",
+            False,
+            "was refused",
+        ),
+        (
+            Ack(Outcome.REJECTED, "x1", _copy(BrokerState.WORKING), b"{}", WHEN),
+            None,
+            True,
+            "open",
+            False,
+            "found it working",
+        ),
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.WORKING), b"{}", WHEN),
+            None,
+            False,
+            "open",
+            False,
+            "so the cancel is pending",
+        ),
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.PENDING_CANCEL), b"{}", WHEN),
+            None,
+            False,
+            "open",
+            False,
+            "found it pending_cancel",
+        ),
+        (
+            Ack(Outcome.ACCEPTED, "x1", None, b"{}", WHEN),
+            None,
+            False,
+            "open",
+            False,
+            "taken with no copy",
+        ),
+        (
+            Ack(Outcome.REJECTED, None, None, b"{}", WHEN),
+            None,
+            False,
+            "open",
+            False,
+            "refused with no copy",
+        ),
+        (
+            Ack(Outcome.NOT_FOUND, None, None, b"{}", WHEN),
+            None,
+            False,
+            "open",
+            False,
+            "no such order",
+        ),
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.CANCELLED, "x2"), b"{}", WHEN),
+            None,
+            False,
+            "open",
+            False,
+            "a copy of another order",
+        ),
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.UNKNOWN), b"{}", WHEN),
+            None,
+            False,
+            "open",
+            False,
+            "a copy that says unknown",
+        ),
+        (None, "TimeoutError", False, "open", True, "has no answer"),
+        ("not an ack", None, False, "open", True, "the broker gave a str"),
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.CANCELLED), b"x" * RAW_LIMIT, WHEN),
+            None,
+            False,
+            "settled",
+            False,
+            "found it cancelled",
+        ),
+        (
+            Ack(Outcome.ACCEPTED, "x1", _copy(BrokerState.CANCELLED), b"x" * (RAW_LIMIT + 1), WHEN),
+            None,
+            False,
+            "open",
+            True,
+            f"longer than {RAW_LIMIT} bytes",
+        ),
+    ],
+)
+def test_each_answer_to_a_cancel_by_the_brokers_id_comes_to_its_outcome(
+    answer, error, lookup, outcome, lost, words
+) -> None:
+    record, said, was_lost = row_answer("x1", 9, answer, error, WHEN, lookup=lookup)
+    assert (record.outcome, was_lost) == (outcome, lost)
+    assert words in said and record.answers == 9
+
+
+def test_an_answer_whose_outcome_settles_nothing_is_lost() -> None:
+    odd = [o for o in Outcome if o not in (Outcome.ACCEPTED, Outcome.REJECTED, Outcome.NOT_FOUND)]
+    for one in odd:
+        record, _, lost = row_answer("x1", 9, Ack(one, "x1", None, b"{}", WHEN), None, WHEN)
+        assert (record.outcome, lost) == ("open", True), one
+
+
+# The fold's bounds
+
+
+@pytest.mark.parametrize(
+    ("record", "words"),
+    [
+        (RowCancelEntry("x1", None, 0, 1, 2), "names entry 0, which no journal holds"),
+        (RowCancelEntry("x1", None, 2, 0, 2), "names the attempt 0"),
+        (RowCancelEntry("x1", None, 2, 1, 0), "names entry 0 as its cause"),
+        (RowCancelEntry("not an id!", None, 2, 1, 2), "the broker's order id is not a broker's id"),
+        (RowCancelAnswerEntry(0, "open", "r", None, False, AT), "answers entry 0"),
+        (RowCancelAnswerEntry(9, "maybe", "r", None, False, AT), "its outcome is none of"),
+    ],
+)
+def test_each_bound_of_the_two_kinds_is_refused(record, words) -> None:
+    assert any(words in one for one in past_bounds(record)), past_bounds(record)
+
+
+def test_the_fold_refuses_a_cause_that_is_the_entry_itself() -> None:
+    journal, _ = _folded("Acknowledged")
+    seq = journal.view().through.seq + 1
+    refuses(journal, RowCancelEntry("x1", None, 2, 1, seq), f"names entry {seq} as its cause")
+
+
+def test_the_fold_refuses_a_second_cancel_of_an_id_whose_cancel_is_pending() -> None:
+    journal, _ = _folded("Acknowledged")
+    seq = accepts(journal, RowCancelEntry("x1", None, 2, 1, 2)).through.seq
+    refuses(journal, RowCancelEntry("x1", None, 2, 2, 2), f"while its cancel at entry {seq}")
+
+
+def test_the_fold_lets_a_refused_cancel_by_the_brokers_id_be_sent_again() -> None:
+    journal, _ = _folded("Acknowledged")
+    seq = accepts(journal, RowCancelEntry("x1", None, 2, 1, 2)).through.seq
+    view = accepts(journal, RowCancelAnswerEntry(seq, "refused", "no", b"{}", False, AT))
+    assert view.pending_rows == () and view.rows_refused == {seq: seq + 1}
+    accepts(journal, RowCancelEntry("x1", None, 2, 2, 2))
+
+
+def test_the_fold_refuses_a_cancel_by_client_order_id_while_its_brokers_id_is_pending() -> None:
+    journal, name = _folded("Cancelled")
+    # The order ended under "b1", so a cancel by that id is the kill switch's, and still pending.
+    seq = accepts(journal, RowCancelEntry("b1", None, 2, 1, 2)).through.seq
+    assert [row.seq for row in journal.view().pending_rows] == [seq]
+    journal, name = _folded("Acknowledged")
+    view = journal.view()
+    assert view.pending_row("b1") is None

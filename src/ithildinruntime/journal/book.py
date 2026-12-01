@@ -226,9 +226,10 @@ class _Shared:
         # Each `cancel` entry's cause, by the cancel's number, which a caller's refusal rule reads.
         self.causes: _Kept[int, int] = _Kept()
         # Each `row_cancel` entry, by its number, and the number of the first answer that settled
-        # it, by the cancel's number.
+        # it, and of the first that said the broker refused it, by the cancel's number.
         self.rows: _Kept[int, RowCancel] = _Kept()
         self.rows_settled: _Kept[int, int] = _Kept()
+        self.rows_refused: _Kept[int, int] = _Kept()
         # Each kill switch's pull, its tag and stored time, whose cancels a `switch_done` entry
         # says are done, by its number.
         self.switched: _Kept[tuple[str, datetime], int] = _Kept()
@@ -317,10 +318,29 @@ class View:
         return _Upto(self._shared.rows_settled, self.through.seq)
 
     @property
-    def unsettled_rows(self) -> tuple[RowCancel, ...]:
-        """Each `row_cancel` no answer has settled, oldest first."""
-        settled = self.rows_settled
-        return tuple(row for seq, row in self.row_cancels.items() if seq not in settled)
+    def rows_refused(self) -> Mapping[int, int]:
+        """The number of the first answer that said the broker refused each `row_cancel`."""
+        return _Upto(self._shared.rows_refused, self.through.seq)
+
+    @property
+    def pending_rows(self) -> tuple[RowCancel, ...]:
+        """Each `row_cancel` no answer has settled or refused, oldest first.
+
+        Each is a cancel whose fate the broker has not told, so no other cancel
+        of its id is sent while it stands, as none is while an order is
+        `CancelSent`, and it pages once past its deadline.
+        """
+        settled, refused = self.rows_settled, self.rows_refused
+        return tuple(
+            row
+            for seq, row in self.row_cancels.items()
+            if seq not in settled and seq not in refused
+        )
+
+    def pending_row(self, broker_order_id: str) -> RowCancel | None:
+        """The pending `row_cancel` of a broker's id, or `None` where none stands."""
+        mine = [row for row in self.pending_rows if row.entry.broker_order_id == broker_order_id]
+        return mine[-1] if mine else None
 
     @property
     def switched(self) -> Mapping[tuple[str, datetime], int]:
@@ -650,8 +670,12 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # the cancel's own answer, is kept by the first one's number and halts nothing.
             if record.answers not in view.row_cancels:
                 raise Halt(f"entry {seq} answers entry {record.answers}, which is no row_cancel")
-            if record.settled and record.answers not in view.rows_settled:
+            done = record.answers in view.rows_settled
+            if record.outcome == "settled" and not done:
                 step.add(view._shared.rows_settled, record.answers, seq)
+            elif record.outcome == "refused" and not done:
+                if record.answers not in view.rows_refused:
+                    step.add(view._shared.rows_refused, record.answers, seq)
         case AckEntry():
             _ack(step, record)
         case TakeoverEntry():
@@ -783,6 +807,11 @@ def _cancel(step: Step, record: CancelEntry) -> None:
             f"entry {seq} cancels {name} under a broker's id that is not the one the journal "
             "acknowledged it under"
         )
+    if (pending := step.view.pending_row(record.broker_order_id)) is not None:
+        raise Halt(
+            f"entry {seq} cancels {name} while the cancel by its broker's id at entry "
+            f"{pending.seq} is pending"
+        )
     if not 1 <= record.cause < seq:
         raise Halt(f"entry {seq} names entry {record.cause} as its cause, no entry before it")
     attempts = sum(1 for one in order.entries if one.kind == "cancel") + 1
@@ -819,6 +848,11 @@ def _row_cancel(step: Step, record: RowCancelEntry) -> None:
         raise Halt(
             f"entry {seq} is attempt {record.attempt} to cancel the broker's {broker}, and the "
             f"journal holds it as attempt {attempts}"
+        )
+    if (pending := view.pending_row(broker)) is not None:
+        raise Halt(
+            f"entry {seq} cancels the broker's {broker} by its id while its cancel at entry "
+            f"{pending.seq} is pending"
         )
     held = view.acknowledged(broker)
     if held is not None and held.state not in ENDED:

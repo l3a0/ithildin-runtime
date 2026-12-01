@@ -161,8 +161,8 @@ SAMPLES: tuple[Record, ...] = (
     dataclasses.replace(cancel_answer(NAME, 9, b"{}"), cut=True),
     RowCancelEntry("x-1", None, 2, 1, 2),
     RowCancelEntry("x-2", NAME, 2, 2, 3),
-    RowCancelAnswerEntry(9, True, "found it cancelled", b"{}", False, AT),
-    RowCancelAnswerEntry(9, False, "has no answer", None, True, AT),
+    RowCancelAnswerEntry(9, "settled", "found it cancelled", b"{}", False, AT),
+    RowCancelAnswerEntry(9, "refused", "refused", None, True, AT),
     StopFiredEntry("a" * 32, "d-1", "r-1", AT, PAST, "the day's loss read past its stop"),
     StopFiredEntry(
         "b" * 32, None, None, None, None, "stop.json holds no firing this release reads"
@@ -258,7 +258,7 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
     row = len(given) + 1
     given += [
         RowCancelEntry("x1", None, 2, 1, 2),
-        RowCancelAnswerEntry(row, True, "found it cancelled", b"{}", False, AT),
+        RowCancelAnswerEntry(row, "settled", "found it cancelled", b"{}", False, AT),
     ]
     view = journal.view()
     kept = []
@@ -947,7 +947,7 @@ def _committed() -> list[tuple[Record, datetime]]:
         # again. It names the read of entry 62, and moves no order and no hold.
         RowCancelEntry("x-1", None, 62, 1, 62),
         RowCancelAnswerEntry(
-            74, True, "found it cancelled", b'{"id":"x-1","status":"canceled"}', False, t(75)
+            74, "settled", "found it cancelled", b'{"id":"x-1","status":"canceled"}', False, t(75)
         ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]

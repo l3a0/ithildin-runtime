@@ -39,6 +39,7 @@ RECORDED = frozenset(
         "InDoubtEntry",
         "AbandonedEntry",
         "CancelEntry",
+        "RowCancelEntry",
         "journal_entry_key",
     }
 )

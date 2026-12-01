@@ -1282,15 +1282,15 @@ Monitoring's report says the switch is set.
 
 ##### What is built of the pull
 
-[#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds the pass with [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s first two items, in `execution/switch.py`. The receive loop keeps one handler of each execution instance for it, runs it at every start before the run's stop and on each event of the switch's key, holds the event's message until a pass is done, and runs the pass again on its ticker: 2 seconds after a wait on a held lease, and 10 seconds after a pass that is not done or that met a fault, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. One pass goes in seven steps.
+[#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds the pass with [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s first two items, in `execution/switch.py`, and [#305](https://github.com/l3a0/ithildin-runtime/issues/305) adds steps 3 and 5. The receive loop keeps one handler of each execution instance for it, runs it at every start before the run's stop and on each event of the switch's key, holds the event's message until a pass is done, and runs the pass again on its ticker: 2 seconds after a wait on a held lease, and 10 seconds after a pass that is not done or that met a fault, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. One pass goes in seven steps.
 
 1. It reads the switch's blob, whose tag and stored time name the pull, since two pulls of the same bytes can share a tag, and an absent switch ends the pass with nothing journaled. Where the run's plan holds no decision, no broker can be built. On a day with no session, such as a weekday market holiday, a pull the journal already holds done, with no order open since, ends the pass done. Any other pull, and any pull on an open day whose plan holds no decision, halts with "the run's plan holds no decision".
 2. It reads the broker's open orders, stores them under `execution/switch` of the decision the broker is built for, in a folder named for the pull, at the pass's own time, and journals a `read` naming them.
 3. It looks up each order the journal holds in doubt, through `OrderPath.settle`, so one the broker holds is acknowledged before the cancels.
 4. It cancels each order the journal holds acknowledged or partly filled, whatever the read listed, so a failed or empty list leaves none uncancelled. The refusal rule of [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) holds some back. It sends no cancel of an order whose cancel of this pull's the broker refused, checked under the lease, nor, while no read of the pull's open orders stands, of any order with a refused cancel. An order whose cancel was refused before the pull's first read stood gets one cancel more, however many instances run.
-5. It cancels by the broker's id alone each row a whole read lists that no cancel by client order id reaches, as [What a cancel by the broker's id does](#what-a-cancel-by-the-brokers-id-does) says.
-6. It reads the broker again where it cancelled anything, and looks up each order left `CancelSent`, and each row whose cancel by its id stands unsettled, that the read no longer lists.
-7. It journals a `switch_done` entry naming the pull and the read, where that read came whole and listed no open order, the journal holds no order that has not ended, and no cancel by the broker's id stands unsettled.
+5. It cancels by the broker's id alone each row a read lists, whole or not, that no cancel by client order id reaches, as [What a cancel by the broker's id does](#what-a-cancel-by-the-brokers-id-does) says.
+6. It reads the broker again where it cancelled anything, and looks up each order left `CancelSent`, and each row whose cancel by its id is pending, that a whole read no longer lists.
+7. It journals a `switch_done` entry naming the pull and the read, where that read came whole and listed no open order, the journal holds no order that has not ended, and no cancel by the broker's id is pending.
 
 A cancel left `CancelSent`, which the broker answered as pending or whose answer was lost while the broker still lists the order, leaves the pass not done with no fault, so the loop runs it again. Once that cancel is past the deadline the supervisor's halt on an unsettled cancel reads, 2 minutes from the first `cancel` entry since the order last left `CancelSent` or the cancel cutoff where that comes first, the pass ends with `core.Overdue`. The loop then pages the order under a scope of its own, `execution.switch-cancel-late`, beside any fault the pass collects, with the step the supervisor's page gives under a pulled switch. The cancel may be the pass's own or one pending before the pull, such as a pair-keeping cancel, which the pass does not send again. A pass that waits on the lease another holds, before it reaches another order's cancel, still pages a cancel already late, and the loop wakes it 2 seconds later as it wakes any wait, so a lease held by a live holder cannot hold the page back.
 
@@ -1298,7 +1298,7 @@ A cancel left `CancelSent`, which the broker answered as pending or whose answer
 
 ##### What a cancel by the broker's id does
 
-A cancel by client order id reaches only an order the journal holds acknowledged or partly filled. Three kinds of row a whole read lists have no such order, so the pass cancels each by the row's broker id alone, through `OrderPath.cancel_row`.
+A cancel by client order id reaches only an order the journal holds acknowledged or partly filled. Three kinds of row a read lists have no such order, so the pass cancels each by the row's broker id alone, through `OrderPath.cancel_row`. A read that did not come whole still lists real rows, so its rows are cancelled too, and only the absence of a row waits on a whole read.
 
 1. A row the journal does not hold, stamped or not, including one the sync kept as an `unmatched_order`.
 2. A row of an order the journal holds ended or `Lost`, which ended before the read listed it. A row of an order that ended after the read, such as by the pass's own cancel, is left to the next read.
@@ -1308,22 +1308,22 @@ A row under an id the journal refuses gets no cancel, because a cancel keyed by 
 
 Each cancel goes in four steps, under the account's lease.
 
-1. On the journal read under the lease, the order path checks that the row is still one of the three kinds, and that no `row_cancel` of the same broker id names a read of this pull. One cancel of a row goes out per pull, whatever its answer, and its repeat is [#310](https://github.com/l3a0/ithildin-runtime/issues/310)'s.
+1. On the journal read under the lease, the order path checks that the row is still one of the three kinds, that no `row_cancel` of the same broker id is pending, on any pull, and that none names a read of this pull. One cancel of a row goes out per pull, whatever its answer, and its repeat is [#310](https://github.com/l3a0/ithildin-runtime/issues/310)'s. The journal's fold refuses a second `row_cancel` of an id while one is pending, and a `cancel` of an order whose broker id one is pending on, as it refuses a cancel of an order already `CancelSent`.
 2. It journals a `row_cancel` naming the broker's id, the read that listed the row, the attempt and the cause, and for the third kind the order in doubt.
 3. It renews the lease, then asks the broker to cancel by that id.
-4. It journals the answer as a `row_cancel_answer`, which moves no order. An answer that is lost is looked up once by the broker's id, stored first with a `read` entry naming it.
+4. It journals the answer as a `row_cancel_answer`, which moves no order, keeping it in memory first, so an answer the journal does not take is tried again before the next send, as a cancel's answer is. An answer that is lost is looked up once by the broker's id, stored first with a `read` entry naming it.
 
 **Table:** What each answer to a cancel by the broker's id comes to
 
-| The broker answers | Whether it settles the cancel |
+| The broker answers | The answer's `outcome`, and what follows |
 | --- | --- |
-| A copy of the order under the id that says cancelled, expired, filled or rejected | Settled, since nothing of the order is left open |
-| A refusal with a copy that says working | Not settled, and the pass names it |
-| The cancel taken with no copy, or a copy that says working or waiting on a cancel | Not settled, since the cancel is pending |
-| No answer, an answer that is not plain bytes at a UTC time or is cut past the journal's limit, or an outcome that settles nothing | Not settled, and the id is looked up once |
-| No such order, a refusal with no copy, a copy of another id, or a copy in no known state | Not settled, and the pass names it |
+| A copy of the order under the id that says cancelled, expired, filled or rejected | `settled`, since nothing of the order is left open |
+| A refusal with a copy that says working | `refused`, so the cancel is pending no more. The pass names the row while the broker lists it, and a new pull may send one more cancel |
+| The cancel taken with no copy, or a copy that says working or waiting on a cancel | `open`, since the cancel is pending |
+| No answer, an answer that is not plain bytes at a UTC time or is cut past the journal's limit, or an outcome that settles nothing | `open`, and the id is looked up once |
+| No such order, a refusal with no copy, a copy of another id, or a copy in no known state | `open`, and the pass names it |
 
-Where a later whole read no longer lists the row of an unsettled `row_cancel`, the pass looks the id up, stores the answer, and journals a settling `row_cancel_answer` where the copy shows the order ended. A lookup that settles nothing journals nothing. The pass journals no `switch_done` while any `row_cancel` stands unsettled, and each row a read still lists is named until the broker stops listing it. An unsettled `row_cancel` pages past the same deadline as a `cancel`, 2 minutes from its own entry or the cancel cutoff of the session its read was made for, in the pass and in the supervisor's halt on an unsettled cancel. A `row_cancel` of a row an `unmatched_order` keeps ends no hold, which only the release test's `clear` ends.
+A `row_cancel` no answer has settled or refused is pending. Where a later whole read no longer lists its row, the pass looks the id up, stores the answer, and journals a settling `row_cancel_answer` where the copy shows the order ended. A lookup that settles nothing journals nothing. The sync at each decision looks up each pending `row_cancel` the same way, so one the switch's release left pending settles once the broker no longer lists the order. The pass journals no `switch_done` while any `row_cancel` is pending, and each row a read still lists is named until the broker stops listing it. A pending `row_cancel` pages past the same deadline as a `cancel`, 2 minutes from its own entry or the cancel cutoff of the session its read was made for, in the pass and in the supervisor's halt on an unsettled cancel, and the page after an unclean stop names it among the cancels sent and not settled. An order in doubt whose row was cancelled by its id, and which a lookup then acknowledges, gets no cancel by client order id while that cancel is pending, nor in the same pull where the broker refused it. Where the broker settled it, the cancel by client order id meets the order ended and journals it `Cancelled`. A `row_cancel` of a row an `unmatched_order` keeps ends no hold, which only the release test's `clear` ends.
 
 ##### What happens when the journal cannot be read or take a write
 

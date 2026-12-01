@@ -53,6 +53,7 @@ __all__ = [
     "EXPLAINING",
     "KINDS",
     "RAW_LIMIT",
+    "ROW_OUTCOMES",
     "AbandonedEntry",
     "AckEntry",
     "CancelAnswerEntry",
@@ -100,6 +101,8 @@ _WRITER = re.compile(r"[0-9a-f]{32}")
 _FIRING = re.compile(r"[0-9a-f]{32}")
 # How much of a value from outside a halt shows, since its reason is stored and sent.
 _SHOWN = 80
+# What an answer to a `row_cancel` comes to. Only `open` leaves the cancel pending.
+ROW_OUTCOMES = ("settled", "refused", "open")
 # The kinds of a broker's own record that move the book's cash with no halt: the closed list.
 # A kind may join it in a later release and never leave it, since every old entry still reads.
 EXPLAINING = frozenset({RecordKind.FEE, RecordKind.INTEREST, RecordKind.DIVIDEND})
@@ -374,13 +377,16 @@ class RowCancelEntry:
 class RowCancelAnswerEntry:
     """The broker's answer to a `row_cancel`, or a lookup of its id, in the platform's own words.
 
-    It moves no order. `settled` says the broker's copy shows the order ended,
-    so the cancel waits on nothing more. `raw` is `None` where no plain bytes
-    came, as for an answer that was lost.
+    It moves no order. `outcome` is one of `ROW_OUTCOMES`: `settled` where the
+    broker's copy shows the order ended, `refused` where the broker refused the
+    cancel and its copy shows the order working, and `open` for any other
+    answer, such as one that is lost, pending, not sent or that contradicts the
+    record, after which the cancel stays pending. `raw` is `None` where no plain
+    bytes came.
     """
 
     answers: int
-    settled: bool
+    outcome: str
     reason: str
     raw: bytes | None
     cut: bool
@@ -719,7 +725,12 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield f"it names entry {record.cause} as its cause, which no journal holds"
             if record.read < 1:
                 yield f"it names entry {record.read}, which no journal holds"
-        case CancelledEntry() | CancelRefusedEntry() | CancelAnswerEntry() | RowCancelAnswerEntry():
+        case RowCancelAnswerEntry():
+            if record.answers < 1:
+                yield f"it answers entry {record.answers}, which no journal holds"
+            if record.outcome not in ROW_OUTCOMES:
+                yield "its outcome is none of settled, refused or open"
+        case CancelledEntry() | CancelRefusedEntry() | CancelAnswerEntry():
             if record.answers < 1:
                 yield f"it answers entry {record.answers}, which no journal holds"
         case FillEntry(fill):
