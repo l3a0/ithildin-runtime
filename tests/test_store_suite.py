@@ -353,8 +353,9 @@ def test_a_rewrite_of_a_key_that_no_longer_exists_is_refused(spec: StoreSpec) ->
 def test_a_delete_takes_only_the_blob_its_tag_names(spec: StoreSpec) -> None:
     """The `ithildin` tool's conditional delete, which S3 checks with `If-Match`."""
     if not spec.can_remove:
-        # The test role deletes nothing, so the bucket runs none of this.
-        return
+        # The test role deletes nothing, so no run here shows that a real, versioned S3 bucket
+        # honours `If-Match` on a delete. That waits on a role that may delete, which #11 owns.
+        pytest.skip("the test role deletes nothing")
     store, lease, never = spec.open(), spec.lease(1), spec.lease(2)
     first = _create(store, lease, b"lease one")
     second = store.replace_if_match(lease, b"lease two", sha256_of(b"lease two"), first)

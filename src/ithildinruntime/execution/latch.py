@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import secrets
 import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import datetime
 from enum import Enum
 
@@ -30,24 +30,27 @@ from ithildinruntime.core import (
     BlobMissing,
     BlobStore,
     Clock,
-    CodecError,
     Halt,
     LossReading,
     StopBlob,
     StopState,
     Storage,
     StoreError,
-    decode,
     encode,
     loss_stop_key,
 )
 from ithildinruntime.journal import (
     Journal,
     NumberTaken,
+    Owed,
     Record,
     StopFiredEntry,
     StopStoredEntry,
     View,
+    orphan_firing,
+    owed,
+    stop_blob,
+    verdict_firing,
 )
 
 from .patience import Patience, Tries, code_of
@@ -240,17 +243,8 @@ class Latch:
             if wrote is _Wrote.FAILED:
                 self._create(entry, None, failing)
             return wrote is not _Wrote.FAILED
-        if latch.standing is None and latch.alone:
-            seq, verdict = latch.alone[-1]
-            entry = StopFiredEntry(
-                secrets.token_hex(16),
-                None,
-                None,
-                None,
-                verdict.verdict.loss,
-                f"the verdict of {verdict.client_order_id} at entry {seq} read the day's loss "
-                "past its stop",
-            )
+        if owed(latch, None) is Owed.VERDICT:
+            entry = verdict_firing(latch)
             wrote = self._write(view, entry, tries, failing, "the entry of a verdict's firing")
             if wrote is _Wrote.FAILED:
                 self._create(entry, None, failing)
@@ -275,20 +269,21 @@ class Latch:
             if wanted:
                 failing.append(f"{self._key} could not be read: {code_of(error)}")
             return False
-        if standing is not None:
-            if found is None:
-                if not self._create(standing.entry, standing.seq, failing):
-                    return False
-                try:
-                    found = self._tag(tries)
-                except StoreError as error:
-                    failing.append(f"the tag of {self._key} could not be read: {code_of(error)}")
-                    return False
-                if found is None:
-                    return False
-            if found in latch.tags:
-                # A covered firing's blob: a clear between its entry and its delete.
+        # `journal.stop.owed` decides the write, as it does for `ithildin stop clear`. A covered
+        # firing's blob, left by a clear between its entry and its delete, is owed nothing here.
+        step = owed(latch, found)
+        if step is Owed.BLOB:
+            assert standing is not None
+            if not self._create(standing.entry, standing.seq, failing):
                 return False
+            try:
+                found = self._tag(tries)
+            except StoreError as error:
+                failing.append(f"the tag of {self._key} could not be read: {code_of(error)}")
+                return False
+            step = owed(latch, found)
+        if step is Owed.STORED:
+            assert standing is not None and found is not None
             stored = StopStoredEntry(standing.seq, found)
             made = self._write(
                 view, stored, tries, failing, "its stop_stored", standing.entry.decision_at
@@ -297,10 +292,15 @@ class Latch:
                 _Wrote.WROTE,
                 _Wrote.TAKEN,
             )
-        if found is None or found in latch.tags:
+        if step is not Owed.ORPHAN:
             return False
         # A blob no entry names, with no firing standing.
-        entry = self._orphan(tries, latch.firings)
+        entry = orphan_firing(
+            lambda: tries(lambda: self._store.get(self._key)),
+            self._key,
+            self._account,
+            latch.firings,
+        )
         return self._write(view, entry, tries, failing, "the entry of a blob's firing") in (
             _Wrote.WROTE,
             _Wrote.TAKEN,
@@ -344,16 +344,7 @@ class Latch:
         if any(ref.key == self._key for ref in self._storage.unstored()):
             failing.append(f"{self._key} is held until S3 stores it")
             return False
-        blob = StopBlob(
-            entry.firing,
-            self._account,
-            entry.deployment,
-            entry.run,
-            entry.decision_at,
-            entry.reading,
-            entry.reason,
-            fired,
-        )
+        blob = stop_blob(entry, self._account, fired)
         try:
             self._storage.hold_create(self._key, encode(blob))
         except Exception as error:
@@ -367,25 +358,6 @@ class Latch:
             return tries(lambda: self._store.head(self._key)).etag
         except BlobMissing:
             return None
-
-    def _orphan(self, tries: Tries, taken: Mapping[str, int]) -> StopFiredEntry:
-        """The firing a blob no entry names holds, or one that says it holds none this reads.
-
-        A firing whose id an entry took already gets a new one, since its blob
-        is then a copy no entry names.
-        """
-        try:
-            blob = decode(tries(lambda: self._store.get(self._key)), StopBlob)
-        except (StoreError, CodecError) as error:
-            reason = f"{self._key} holds no firing this release reads: {_said(error)}"
-            return StopFiredEntry(secrets.token_hex(16), None, None, None, None, reason)
-        if blob.account != self._account:
-            reason = f"{self._key} holds a firing of another account"
-            return StopFiredEntry(secrets.token_hex(16), None, None, None, None, reason)
-        firing = secrets.token_hex(16) if blob.firing in taken else blob.firing
-        return StopFiredEntry(
-            firing, blob.deployment, blob.run, blob.decision_at, blob.reading, blob.reason
-        )
 
 
 def _on(reading: LossReading | None, reason: str) -> str:

@@ -388,6 +388,8 @@ class Supervisor:
         or that the journal could not be read, so no clear of it is known.
         """
         held = []
+        # Each standing halt's id, as `ithildin halt clear` takes it, so the alarm can name it.
+        ids: list[str] = []
         test: ReleaseTest | None = None
         unknown = False
         for strategy in sorted(s.name for s in self._table.strategies):
@@ -406,6 +408,7 @@ class Supervisor:
             found = test.standing(keys, prefix)
             if found is None:
                 continue
+            ids.append(f"{strategy}/{found[0].removesuffix('.json')}")
             if unknown:
                 held.append(f"{strategy} (whose journal could not be read, so no clear is known)")
             elif found[1] is not None:
@@ -417,8 +420,8 @@ class Supervisor:
                 HALT_STANDS,
                 f"{self._deployment}: on {today.isoformat()} {', '.join(held)} is still held "
                 f"by a halt no clear has released, so it sends no new order. "
-                f"{who(self._mode)}, with `ithildin halt clear --account {self._account} "
-                "<strategy>/<name> --reason <why>` for each strategy's halt",
+                f"{who(self._mode)}, with `ithildin halt clear --account {self._account} <id> "
+                f"--reason <why>` for each halt, whose ids are {', '.join(ids)}",
             )
         return held
 

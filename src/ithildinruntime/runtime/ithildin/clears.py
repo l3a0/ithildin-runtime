@@ -17,22 +17,19 @@ import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 
 from ithildinruntime.core import (
     Account,
     BlobMissing,
     BlobStore,
-    CodecError,
     Halt,
     KeyExists,
     ReleaseTest,
     StaleTag,
-    StopBlob,
     StoreError,
     account_halts_prefix,
     caps_key,
-    decode,
     encode,
     find_in,
     is_firing,
@@ -46,12 +43,16 @@ from ithildinruntime.journal import (
     ClearEntry,
     Journal,
     NumberTaken,
+    Owed,
     Record,
     StopClearedEntry,
-    StopFiredEntry,
     StopStoredEntry,
     View,
+    orphan_firing,
+    owed,
     past_bounds,
+    stop_blob,
+    verdict_firing,
 )
 
 from .release_check import GitHub, Refused, Unreachable, check
@@ -72,7 +73,7 @@ class Tools:
     store: BlobStore
     caller: Callable[[], str]
     github: GitHub
-    now: Callable[[], datetime] = lambda: datetime.now(UTC)
+    now: Callable[[], datetime]
     writer: str = ""
 
     def journal(self, account: Account) -> Journal:
@@ -86,9 +87,10 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
     """Journal a `clear` of one firing that holds `account`, naming why and who.
 
     It refuses a decision's result key, a firing no list of the account's open
-    firings shows, a halt over a capture not yet stored, and an account whose
-    hard caps are missing or unreadable. On an account whose caps set
-    `release_needs_blob` it writes the owner's release blob first.
+    firings shows, a halt over a capture not yet stored or whose blob it cannot
+    read, and an account whose hard caps are missing or unreadable. On an
+    account whose caps set `release_needs_blob` it writes the owner's release
+    blob first.
     """
     firing = given.strip()
     if (result := _RESULT.fullmatch(firing)) is not None:
@@ -108,12 +110,13 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
         done = _cleared(view, firing)
         if done is not None:
             seq, entry = done
-            say(f"nothing to do: {firing} is released, by entry {seq}, a clear by {entry.by}")
+            say(f"nothing to do: {firing} is released, by entry {seq}, a clear by {_who(entry.by)}")
             return
+        ids = ", ".join(standing) or "none"
         raise Refused(
             f"no list of {account.name}'s open firings shows {firing}, so a clear of it would "
             "release a halt that takes the name later. Run `ithildin halt clear` only for a firing "
-            "that stands"
+            f"that stands. The firings that stand are: {ids}"
         )
     key = standing[firing].key
     if key is not None:
@@ -137,14 +140,14 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             done = _cleared(view, firing, release)
             if done is not None:
                 seq, entry = done
-                say(f"nothing more to do: entry {seq} journals this clear, by {entry.by}")
+                say(f"nothing more to do: entry {seq} already clears it, by {_who(entry.by)}")
                 return
             continue
         except Halt as halt:
             raise Refused(f"the journal refuses the clear: {halt.reason}") from None
         except StoreError as error:
-            raise Unreachable(_wrote(error, "the clear was not journaled", release)) from None
-        say(f"entry {ack.seq} journals the clear of {firing}, by {by}")
+            raise _store_said(error, _unknown("the clear", release)) from None
+        say(f"entry {ack.seq} journals the clear of {firing}, by {_who(by)}")
         _after(tools, account, journal, firing, say)
         return
     raise Unreachable(f"other writers took the clear's number {_VIEWS} times in a row")
@@ -156,83 +159,72 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
     1. Where no firing stands and the blob is a covered firing's, an earlier
        clear died before its delete, so it deletes that blob on its tag and
        journals nothing.
-    2. It completes the firing as the latch's settle does, and goes on only
-       once the firing has its `stop_stored`.
-    3. It journals `stop_cleared`, once every release still running reads it.
+    2. It completes the firing as the latch's settle does, through the one
+       decision `journal.stop.owed` makes for both, and goes on only once the
+       firing has its `stop_stored`.
+    3. It journals `stop_cleared`.
     4. It deletes the blob with `If-Match` on the tag `stop_stored` names.
+
+    Before it writes anything it checks that every release still running reads
+    `stop_cleared`. A firing this run had to journal itself, from a verdict or
+    from a blob no entry named, is one the person has not read, so the run
+    stops once that firing is stored and asks for a second run to clear it.
     """
     by = _caller(tools)
     journal = tools.journal(account)
     key = loss_stop_key(account.name)
+    checked = False
+    fired_here: set[str] = set()
     for _ in range(_VIEWS):
         view = _view(journal)
         latch = view.stop
         tag = _tag(tools.store, key)
         standing = latch.standing
-        if standing is None:
-            if latch.alone:
-                seq, verdict = latch.alone[-1]
-                fired = StopFiredEntry(
-                    secrets.token_hex(16),
-                    None,
-                    None,
-                    None,
-                    verdict.verdict.loss,
-                    f"the verdict of {verdict.client_order_id} at entry {seq} read the day's loss "
-                    "past its stop",
-                )
-                _write(tools, journal, view, fired, "the firing of a verdict")
-                continue
-            if tag is not None and tag in latch.tags:
-                _delete(tools.store, key, tag, say, "the blob a cleared firing left")
-                return
-            if tag is not None:
-                _write(
-                    tools,
-                    journal,
-                    view,
-                    _orphan(tools.store, key, account, latch.firings),
-                    "the firing of a blob no entry names",
-                )
-                continue
-            cleared = [(n, e) for n, e in view.persons.items() if isinstance(e, StopClearedEntry)]
-            if cleared:
-                seq, entry = cleared[-1]
-                say(
-                    f"nothing to do: no loss stop stands, and entry {seq} cleared the last, "
-                    f"by {entry.by}"
-                )
-            else:
-                say("nothing to do: no loss stop stands")
+        step = owed(latch, tag)
+        if step is Owed.NOTHING and standing is None:
+            _nothing(view, say)
             return
-        if standing.stored is None:
-            if tag is not None and tag in latch.tags:
-                _delete(tools.store, key, tag, say, "the blob a cleared firing left")
-                continue
-            if tag is None:
-                entry = standing.entry
-                blob = StopBlob(
-                    entry.firing,
-                    account.name,
-                    entry.deployment,
-                    entry.run,
-                    entry.decision_at,
-                    entry.reading,
-                    entry.reason,
-                    standing.seq,
-                )
-                data = encode(blob)
-                try:
-                    tools.store.create(key, data, sha256_of(data))
-                except KeyExists:
-                    continue
-                except StoreError as error:
-                    raise Unreachable(f"{key} was not stored: {error.answer}") from None
-                say(f"stored {key} for the firing at entry {standing.seq}")
-                continue
-            _write(tools, journal, view, StopStoredEntry(standing.seq, tag), "its stop_stored")
+        if not checked:
+            check(tools.store, account, ["stop_cleared"], tools.github, tools.now())
+            checked = True
+        if step is Owed.VERDICT:
+            made = verdict_firing(latch)
+            _write(tools, journal, view, made, "the firing of a verdict", say)
+            fired_here.add(made.firing)
             continue
-        check(tools.store, account, ["stop_cleared"], tools.github, tools.now())
+        if step is Owed.ORPHAN:
+            made = orphan_firing(lambda: tools.store.get(key), key, account.name, latch.firings)
+            _write(tools, journal, view, made, "the firing of a blob no entry names", say)
+            fired_here.add(made.firing)
+            continue
+        if step is Owed.COVERED:
+            assert tag is not None
+            _delete(tools.store, key, tag, say, "the blob a cleared firing left")
+            if standing is None:
+                return
+            continue
+        assert standing is not None
+        if step is Owed.BLOB:
+            data = encode(stop_blob(standing.entry, account.name, standing.seq))
+            try:
+                tools.store.create(key, data, sha256_of(data))
+            except KeyExists:
+                continue
+            except StoreError as error:
+                raise _store_said(error, f"{key} may not have been stored") from None
+            say(f"stored {key} for the firing at entry {standing.seq}")
+            continue
+        if step is Owed.STORED:
+            assert tag is not None
+            _write(tools, journal, view, StopStoredEntry(standing.seq, tag), "its stop_stored", say)
+            continue
+        assert standing.stored is not None
+        if standing.entry.firing in fired_here:
+            raise Refused(
+                f"entry {standing.seq} fired the loss stop just now, journaled by this run "
+                f"because {standing.entry.reason}. Read why, then run `ithildin stop clear` "
+                "again to clear it"
+            )
         record = StopClearedEntry(standing.seq, reason, by)
         _bounds(record)
         try:
@@ -242,11 +234,24 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
         except Halt as halt:
             raise Refused(f"the journal refuses the clear: {halt.reason}") from None
         except StoreError as error:
-            raise Unreachable(_wrote(error, "the clear was not journaled", None)) from None
-        say(f"entry {ack.seq} journals the clear of the firing at entry {standing.seq}, by {by}")
+            raise _store_said(error, _unknown("the clear", None)) from None
+        said = f"entry {ack.seq} journals the clear of the firing at entry {standing.seq}"
+        say(f"{said}, by {_who(by)}")
         _delete(tools.store, key, standing.stored.etag, say, "the stop's blob")
         return
     raise Unreachable(f"other writers took the stop's numbers {_VIEWS} times in a row")
+
+
+def _nothing(view: View, say: Say) -> None:
+    cleared = [(n, e) for n, e in view.persons.items() if isinstance(e, StopClearedEntry)]
+    if cleared:
+        seq, entry = cleared[-1]
+        say(
+            f"nothing to do: no loss stop stands, and entry {seq} cleared the last, "
+            f"by {_who(entry.by)}"
+        )
+    else:
+        say("nothing to do: no loss stop stands")
 
 
 def _result(tools: Tools, account: Account, given: str, result: re.Match[str], say: Say) -> None:
@@ -301,16 +306,31 @@ def _cleared(
 
 
 def _stored_captures(store: BlobStore, key: str) -> None:
-    """Refuse while the halt names a capture not yet stored, as design.md's rule 1 asks."""
+    """Refuse while the halt names a capture not yet stored, as design.md's rule 1 asks.
+
+    Execution's holds (`HoldBlob`) and its absent lease's halt (`AbsentHalt`)
+    keep their `HaltRecord` under `halt`, whose `unstored` lists each capture
+    by key and SHA-256, and tests/test_ithildin.py writes both types with the
+    codec so a renamed field fails there. A strategy halt holds no `halt`. A
+    blob that is not a JSON object may name a capture this cannot see, so it
+    refuses. Only the key the halt names is looked at, so a capture stored
+    since under another attempt's key still refuses, until #11 journals one
+    as lost.
+    """
     try:
         body = json.loads(store.get(key))
     except BlobMissing:
         return
     except StoreError as error:
-        raise Unreachable(f"{key} could not be read: {error.answer}") from None
+        raise _store_said(error, f"{key} could not be read") from None
     except ValueError:
-        return
-    halt = body.get("halt") if isinstance(body, dict) else None
+        body = None
+    if not isinstance(body, dict):
+        raise Refused(
+            f"{key} is not a JSON object, so whether it names a capture not yet stored cannot be "
+            "read. Read it with `aws s3 cp`, and ask the owner"
+        )
+    halt = body.get("halt")
     unstored = halt.get("unstored") if isinstance(halt, dict) else None
     for ref in unstored or ():
         capture, sha = (
@@ -321,7 +341,7 @@ def _stored_captures(store: BlobStore, key: str) -> None:
         except BlobMissing:
             stored = None
         except StoreError as error:
-            raise Unreachable(f"{capture} could not be read: {error.answer}") from None
+            raise _store_said(error, f"{capture} could not be read") from None
         if stored is None or stored != sha:
             raise Refused(
                 f"{key} names a capture not yet stored at {capture}, so the clear is refused until "
@@ -342,9 +362,8 @@ def _release_blob(store: BlobStore, account: Account, firing: str, say: Say) -> 
     except KeyExists:
         return sha
     except StoreError as error:
-        raise Unreachable(
-            f"the release blob {key} was not stored ({error.answer}), and only the owner's role "
-            "may write it. Nothing was journaled"
+        raise _store_said(
+            error, f"the release blob {key} may not have been stored, and nothing was journaled"
         ) from None
     say(f"stored the release blob {key}")
     return sha
@@ -363,45 +382,17 @@ def _after(tools: Tools, account: Account, journal: Journal, firing: str, say: S
     say("the release test releases it" if why is None else f"it still holds: {why}")
 
 
-def _orphan(store: BlobStore, key: str, account: Account, taken: dict[str, int]) -> StopFiredEntry:
-    """The firing a blob no entry names holds, as the latch reads it."""
+def _write(tools: Tools, journal: Journal, view: View, record: Record, what: str, say: Say) -> None:
+    """Journal one entry that completes a firing, and say so. A number taken is read again."""
     try:
-        blob = decode(store.get(key), StopBlob)
-    except (StoreError, CodecError) as error:
-        why = error.answer if isinstance(error, StoreError) else str(error)
-        return StopFiredEntry(
-            secrets.token_hex(16),
-            None,
-            None,
-            None,
-            None,
-            f"{key} holds no firing this release reads: {why}",
-        )
-    if blob.account != account.name:
-        return StopFiredEntry(
-            secrets.token_hex(16),
-            None,
-            None,
-            None,
-            None,
-            f"{key} holds a firing of another account",
-        )
-    firing = secrets.token_hex(16) if blob.firing in taken else blob.firing
-    return StopFiredEntry(
-        firing, blob.deployment, blob.run, blob.decision_at, blob.reading, blob.reason
-    )
-
-
-def _write(tools: Tools, journal: Journal, view: View, record: Record, what: str) -> None:
-    """Journal one entry that completes a firing. A number another writer took is read again."""
-    try:
-        journal.record(view, record, tools.now())
+        ack, _ = journal.record(view, record, tools.now())
     except NumberTaken:
         return
     except Halt as halt:
         raise Refused(f"the journal refuses {what}: {halt.reason}") from None
     except StoreError as error:
-        raise Unreachable(f"{what} was not journaled: {error.answer}") from None
+        raise _store_said(error, f"{what} may not have been journaled") from None
+    say(f"entry {ack.seq} journals {what}")
 
 
 def _delete(store: BlobStore, key: str, tag: str, say: Say, what: str) -> None:
@@ -414,9 +405,8 @@ def _delete(store: BlobStore, key: str, tag: str, say: Say, what: str) -> None:
         say(f"{key} now holds a later firing's blob, which stays")
         return
     except StoreError as error:
-        raise Unreachable(
-            f"{what} at {key} was not deleted ({error.answer}). Run the command again, which "
-            "deletes it"
+        raise _store_said(
+            error, f"{what} at {key} may not have been deleted. A rerun deletes it if it stands"
         ) from None
     say(f"deleted {what} at {key}")
 
@@ -427,7 +417,7 @@ def _tag(store: BlobStore, key: str) -> str | None:
     except BlobMissing:
         return None
     except StoreError as error:
-        raise Unreachable(f"{key} could not be read: {error.answer}") from None
+        raise _store_said(error, f"{key} could not be read") from None
 
 
 def _find(find: Callable[[str], bytes | None], key: str) -> bytes | None:
@@ -448,7 +438,7 @@ def _view(journal: Journal) -> View:
             "read, update the checkout and run the command again"
         ) from None
     except StoreError as error:
-        raise Unreachable(f"the journal could not be read: {error.answer}") from None
+        raise _store_said(error, "the journal could not be read") from None
 
 
 def _caller(tools: Tools) -> str:
@@ -463,6 +453,29 @@ def _bounds(record: Record) -> None:
         raise Refused(f"the entry would be past a bound of its kind: {'; '.join(past)}")
 
 
-def _wrote(error: StoreError, what: str, release: str | None) -> str:
+def _unknown(what: str, release: str | None) -> str:
+    """What an append the store did not answer leaves: an entry that may or may not be stored."""
     stored = "" if release is None else f", after the release blob {release} was stored"
-    return f"{what} ({error.answer}){stored}. Run the command again, which goes on from there"
+    return f"{what} may not have been journaled{stored}"
+
+
+def _store_said(error: StoreError, what: str) -> Refused | Unreachable:
+    """A store's answer as the tool's own: a refusal by policy, or no answer to run again on.
+
+    An S3 refusal by policy, 403, answers the same on every rerun, so it is a
+    refusal naming who may, and anything else may answer on a rerun.
+    """
+    if error.answer.startswith("403"):
+        return Refused(
+            f"{what}: the store refused this login ({error.answer}). Only the owner's role may "
+            "write the journal, a release blob or a delete on this bucket"
+        )
+    return Unreachable(
+        f"{what} ({error.answer}). Run the command again once the store answers. A rerun reads "
+        "what is stored first, and journals each entry at most once"
+    )
+
+
+def _who(arn: str) -> str:
+    """The caller's ARN without its account number, for a line a person may paste elsewhere."""
+    return arn.split(":", 5)[-1] if arn.count(":") >= 5 else arn

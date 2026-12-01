@@ -773,8 +773,9 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "strategy_on": StrategyOnEntry,
     }
 )
-# The kinds only a person writes, through `runtime.ithildin`. None moves a book recover
-# stored, so the send's check for another writer lets them through, and each carries `by`.
+# The kinds only a person writes, through `runtime.ithildin`, and the one list of them. None moves
+# a book recover stored, so the fold keeps each in `View.persons`, which the send's check for
+# another writer lets through, and each carries `by`. `core.READERS` names the same kinds.
 PERSON_KINDS: tuple[type, ...] = (
     ClearEntry,
     StopClearedEntry,

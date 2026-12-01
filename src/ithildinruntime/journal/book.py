@@ -47,6 +47,7 @@ from ithildinruntime.core import (
 )
 
 from .entries import (
+    PERSON_KINDS,
     AbandonedEntry,
     AckEntry,
     CancelAnswerEntry,
@@ -653,8 +654,6 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             if refused is not None:
                 raise Halt(refused)
             step.add(view._shared.stops, seq, record)
-            if isinstance(record, StopClearedEntry):
-                step.add(view._shared.persons, seq, record)
         case AbandonedEntry():
             order, state = _next(step, record.client_order_id, Move.ABANDONED)
             # No other writer can know that an order whose `sending` is stored never left.
@@ -753,13 +752,12 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # first, so a clear whose release did not pass can be followed by one that does.
             # One for a firing nothing raised is kept too, and releases nothing.
             step.add(view._shared.clears, (record.firing, record.release, seq), seq)
-            step.add(view._shared.persons, seq, record)
         case SwitchPullEntry() | SwitchClearEntry() | StrategyOffEntry() | StrategyOnEntry():
             # None moves an order or the book. The kill switch's blob and each strategy's
             # off.json are what stop trading, and the send reads both before each order, so
             # these only record a person's act, and every one is kept under its own number.
             # #352 writes them, and this release reads them first.
-            step.add(view._shared.persons, seq, record)
+            pass
         case HoldEntry():
             # It moves no order. The blob in the account's halts folder is what holds, and a
             # second entry of one firing is kept by its first number and changes nothing.
@@ -767,6 +765,10 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
                 step.add(view._shared.holds, record.firing, seq)
         case _:
             raise Halt(f"entry {seq} is of the kind {kind}, which the book does not read")
+    # `PERSON_KINDS` is the one list of what a person writes, which the send's check for
+    # another writer lets through, so this is the only place an entry joins `persons`.
+    if isinstance(record, PERSON_KINDS):
+        step.add(view._shared.persons, seq, record)
     return step
 
 

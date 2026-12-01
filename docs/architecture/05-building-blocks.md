@@ -1244,6 +1244,7 @@ classDiagram
         +head(key) StoredBlob
         +list(prefix, after) list
         +replace_if_match(key, data, sha256, etag) str
+        +delete_if_match(key, etag)
         +announce(key)
     }
     class Storage {

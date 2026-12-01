@@ -1600,7 +1600,8 @@ class HaltRecord(_Record):
     for any reason, such as S3 not answering or its key holding other bytes, by
     the key it was trying and its SHA-256. design.md's `### Rule 1:
     a write S3 refuses or does not answer` refuses a `clear` of the halt until
-    each is stored or journaled as lost, and #11 builds that refusal.
+    each is stored or journaled as lost. `ithildin halt clear` refuses while
+    one is not stored at the key named here, and journaling one as lost is #11's.
     """
 
     reason: str

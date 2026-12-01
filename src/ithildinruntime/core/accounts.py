@@ -6,7 +6,8 @@ The tool may import only `core`, `adapters` and `journal`, as
 docs/architecture/05-building-blocks.md's import rule draws, so the table lives
 here, where both can read the one copy.
 
-Three rules hold, and tests/test_accounts.py holds each.
+Three rules hold. tests/test_ithildin.py holds the first and the third, and the
+second is a rule for whoever edits the table.
 
 1. **No live account.** The tool reaches only an account this table names, so
    it cannot reach live, and the operator's limit on live holds by the tool

@@ -18,6 +18,7 @@ import pytest
 
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
+    READERS,
     BlobRef,
     BrokerState,
     FillBasis,
@@ -38,6 +39,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import (
     KINDS,
+    PERSON_KINDS,
     RAW_LIMIT,
     AbandonedEntry,
     AckEntry,
@@ -1176,6 +1178,27 @@ def test_2_the_first_65_committed_entries_never_change() -> None:
     for one in files:
         digest.update(one.name.encode() + b"\0" + one.read_bytes() + b"\0")
     assert digest.hexdigest() == FIRST_65
+
+
+def test_2_only_a_persons_kinds_are_kept_as_a_persons_and_the_readers_name_them(
+    tmp_path: Path,
+) -> None:
+    """The send's check for another writer lets through exactly what `View.persons` holds."""
+    shutil.copytree(ORDERS / "journal", tmp_path / "journal")
+    journal = Journal(FolderStore(tmp_path), FIXED)
+    expected = [e.seq for e in journal.read() if isinstance(record_of(e), PERSON_KINDS)]
+    assert list(journal.view().persons) == expected
+    assert {kind_of(record) for record in SAMPLES if isinstance(record, PERSON_KINDS)} == set(
+        READERS
+    )
+    assert set(READERS) == {
+        "clear",
+        "stop_cleared",
+        "switch_pull",
+        "switch_clear",
+        "strategy_off",
+        "strategy_on",
+    }
 
 
 def test_2_the_committed_folder_holds_nothing_else() -> None:

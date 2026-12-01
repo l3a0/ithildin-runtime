@@ -15,6 +15,7 @@ from __future__ import annotations
 import dataclasses
 import io
 import json
+import re
 import shutil
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -1055,6 +1056,12 @@ def test_a_hold_a_failed_check_left_is_named_at_a_later_clean_start(world: World
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     (alarm,) = world.alarms()
     assert f"{CHAN} is still held by a halt no clear has released" in alarm
+    # The command names the account and each halt's id, so a person can run it as written.
+    command = f"`ithildin halt clear --account {ACCOUNT} <id> --reason <why>` for each halt"
+    assert re.search(
+        rf"{re.escape(command)}, whose ids are {CHAN}/supervisor-[a-z_]+-[0-9]{{8}}T[0-9]{{6}}Z-1",
+        alarm,
+    ), alarm
 
 
 def test_a_hold_check_that_fails_mid_session_says_the_workers_run_on(world: World) -> None:

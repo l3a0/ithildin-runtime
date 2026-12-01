@@ -1046,7 +1046,7 @@ A fired stop latches, which means it stays fired whatever the price does next. I
 1. The first time the send stage's test, or any verdict, reads the day's loss past the stop, execution records the firing and halts the decision. No order follows a firing until a person clears it, across a failed write and a restart, apart from the one exception [Which orders a stop refuses](#which-orders-a-stop-refuses) names.
 2. `OrderPath` reads the stop's state before every new order, as it reads the switch, and hands it to the gate. The submit reads it again just before the broker's call.
 3. The gate refuses every new order while a firing stands, across sessions and apart from that exception, so a price that recovers never resumes trading on its own.
-4. `ithildin stop clear --account <a>` journals the clear and then deletes the blob. On a live account only the owner may, and on shadow and paper the operator may too, as the charter's owner and risk engineer sections say. The command lives in `runtime/ithildin/clears.py`.
+4. `ithildin stop clear --account <a> --reason <why>` journals the clear and then deletes the blob. On a live account only the owner may, and on shadow and paper the operator may too, as the charter's owner and risk engineer sections say. The command lives in `runtime/ithildin/clears.py`.
 
 The figure below is a C4 dynamic diagram.
 
@@ -1064,7 +1064,7 @@ flowchart TD
 
 ##### Where a firing is kept
 
-A firing is kept in three places, and any one of them alone reads as fired. `execution/latch.py` writes and reads all three.
+A firing is kept in three places, and any one of them alone reads as fired. `execution/latch.py` writes and reads all three, and `ithildin stop clear` writes the entry and the blob the same way before it clears a firing, through the one decision `journal/stop.py`'s `owed` makes for both.
 
 **Table:** The three records of a firing
 

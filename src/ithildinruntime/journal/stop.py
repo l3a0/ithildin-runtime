@@ -15,18 +15,39 @@ stop, by its number, and `latched` reads them in order.
 
 The blob and what this process holds in memory are read by
 `execution.latch`, which adds them to what is here.
+
+`owed` decides the one write that completes a firing, from this state and the
+tag of the blob at `accounts/<account>/stop.json`, and `verdict_firing`,
+`stop_blob` and `orphan_firing` build what that write holds. Both completers
+call them: the latch's settle in `execution`, and `ithildin stop clear` in
+`runtime.ithildin`, which completes a firing before it clears it. So the two
+cannot complete a firing two ways.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import secrets
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
+from enum import Enum
 
-from ithildinruntime.core import Halt
+from ithildinruntime.core import CodecError, Halt, StopBlob, StoreError, code_of, decode
 
 from .entries import Record, StopClearedEntry, StopFiredEntry, StopStoredEntry, VerdictEntry
 
-__all__ = ["LATCH_KINDS", "Firing", "Latched", "is_latch_entry", "latched", "refusal"]
+__all__ = [
+    "LATCH_KINDS",
+    "Firing",
+    "Latched",
+    "Owed",
+    "is_latch_entry",
+    "latched",
+    "orphan_firing",
+    "owed",
+    "refusal",
+    "stop_blob",
+    "verdict_firing",
+]
 
 LATCH_KINDS = (StopFiredEntry, StopStoredEntry, StopClearedEntry)
 
@@ -148,4 +169,93 @@ def latched(kept: Iterable[tuple[int, Record]]) -> Latched:
         covered=frozenset(covered),
         firings=firings,
         entries=frozenset(entries),
+    )
+
+
+class Owed(Enum):
+    """The one write that completes a firing next, or that none is owed."""
+
+    # Nothing is owed: no firing stands and no blob does, or the standing one is wholly stored.
+    NOTHING = "nothing"
+    # A past verdict stands alone, so a `stop_fired` is journaled for it.
+    VERDICT = "verdict"
+    # The standing firing has no blob, so one is created for it.
+    BLOB = "blob"
+    # The standing firing's blob has a tag no entry names, so its `stop_stored` is journaled.
+    STORED = "stored"
+    # The blob is a cleared firing's, left by a clear that died before its delete.
+    COVERED = "covered"
+    # A blob no entry names stands with no firing, so a `stop_fired` is journaled from it.
+    ORPHAN = "orphan"
+
+
+def owed(state: Latched, tag: str | None) -> Owed:
+    """What completes a firing next, from the journal's state and the blob's tag or `None`.
+
+    A past verdict alone is owed its firing whatever the blob holds, so a
+    caller may pass `None` before it reads the tag, and reads it only where
+    the answer is not `VERDICT` and a firing stands unstored or none stands.
+    """
+    standing = state.standing
+    if standing is None:
+        if state.alone:
+            return Owed.VERDICT
+        if tag is None:
+            return Owed.NOTHING
+        return Owed.COVERED if tag in state.tags else Owed.ORPHAN
+    if standing.stored is not None:
+        return Owed.NOTHING
+    if tag is None:
+        return Owed.BLOB
+    return Owed.COVERED if tag in state.tags else Owed.STORED
+
+
+def verdict_firing(state: Latched) -> StopFiredEntry:
+    """The firing a past verdict that stands alone is owed, under a fresh random id."""
+    seq, verdict = state.alone[-1]
+    return StopFiredEntry(
+        secrets.token_hex(16),
+        None,
+        None,
+        None,
+        verdict.verdict.loss,
+        f"the verdict of {verdict.client_order_id} at entry {seq} read the day's loss past its "
+        "stop",
+    )
+
+
+def stop_blob(entry: StopFiredEntry, account: str, fired: int | None) -> StopBlob:
+    """What `stop.json` holds for a firing, with its entry's number where one was stored."""
+    return StopBlob(
+        entry.firing,
+        account,
+        entry.deployment,
+        entry.run,
+        entry.decision_at,
+        entry.reading,
+        entry.reason,
+        fired,
+    )
+
+
+def orphan_firing(
+    read: Callable[[], bytes], key: str, account: str, taken: Mapping[str, int]
+) -> StopFiredEntry:
+    """The firing a blob no entry names holds, or one that says it holds none this reads.
+
+    A firing whose id an entry took already gets a new one, since its blob is
+    then a copy no entry names. A read's error is named by `core.code_of`, so
+    each completer records the same reason for the same blob.
+    """
+    try:
+        blob = decode(read(), StopBlob)
+    except (StoreError, CodecError) as error:
+        reason = f"{key} holds no firing this release reads: {code_of(error)}"
+        return StopFiredEntry(secrets.token_hex(16), None, None, None, None, reason)
+    if blob.account != account:
+        reason = f"{key} holds a firing of another account"
+        return StopFiredEntry(secrets.token_hex(16), None, None, None, None, reason)
+    firing = secrets.token_hex(16) if blob.firing in taken else blob.firing
+    return StopFiredEntry(
+        firing, blob.deployment, blob.run, blob.decision_at, blob.reading, blob.reason
     )

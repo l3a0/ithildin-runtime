@@ -1,9 +1,9 @@
 """The loss stop's latch: the fold of its entries, its firing, its completion and its state.
 
 docs/architecture/06-runtime.md's `#### What happens when the stop fires` gives
-the rules, and #156 the cases. A clear is made by hand here in the three steps
-#203's command will take: complete the firing, journal `stop_cleared`, and
-delete the blob on its tag.
+the rules, and #156 the cases. A clear is made by hand here in the steps
+`ithildin stop clear` takes, which tests/test_ithildin.py runs: complete the
+firing, journal `stop_cleared`, and delete the blob on its tag.
 """
 
 from __future__ import annotations
@@ -420,7 +420,7 @@ def test_a_store_that_refuses_the_stored_entry_leaves_the_firing_unstored_until_
     assert stop_kinds(world) == ["stop_fired", "stop_stored"]
 
 
-# Clearing by hand, in #203's three steps
+# Clearing by hand, in the steps `ithildin stop clear` takes
 
 
 def clear(world: World) -> None:
