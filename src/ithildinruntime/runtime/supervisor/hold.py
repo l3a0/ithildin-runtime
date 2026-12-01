@@ -28,8 +28,10 @@ timer ended stored none.
    strategy, "supervisor", "unclean_stop", at, n)`, created once, where `at` is
    the run's last journaled decision, or the plan's first entry where the
    journal names none, a decision or, on a holiday's plan, a ping-only entry,
-   and `n` counts the run's pauses from 1, so each pause's
-   halts have keys of their own. Then for each stop, the oldest first, one
+   and `n` counts the run's pauses from 1, so each pause's halts have keys of
+   their own. A key already holding another write's halt is reused only where
+   the release test proves that firing unreleased, and otherwise `n` moves on
+   until a key is free or holds such a firing. Then for each stop, the oldest first, one
    `pause` journal entry and its alarm. A crash anywhere leaves halts a rerun
    finds, as #33 asks of every strategy halt, and a pause of a newer run never
    lands before the older run's.
@@ -48,15 +50,16 @@ timer ended stored none.
    again.
 
 Execution's `Controls.strategy` refuses every new order of a strategy whose
-halts folder holds a blob, at three points on the order path, so the halt is
-what stops the orders. Cancelling a held strategy's working orders that add to
-a position is #150's sort, so until it lands the alarm names each one for a
-person to cancel at the broker. Clearing the hold is #203's `halt clear`.
+halts folder holds a firing the release test does not release, at three points
+on the order path, so the halt is what stops the orders. Cancelling a held
+strategy's working orders that add to a position is #306's sort, so until it
+lands the alarm names each one for a person to cancel at the broker. Clearing
+the hold is a journaled `clear`, which #203's `halt clear` writes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -69,6 +72,7 @@ from ithildinruntime.core import (
     Mode,
     OrderState,
     Plan,
+    ReleaseTest,
     RunStop,
     SessionTable,
     Storage,
@@ -76,9 +80,11 @@ from ithildinruntime.core import (
     StrategyHalt,
     decode,
     encode,
+    firing_of,
     plan_key,
     run_part,
     run_stop_key,
+    sha256_of,
     strategy_halt_key,
 )
 from ithildinruntime.journal import DOUBTFUL, Journal, NumberTaken, PauseEntry, View
@@ -93,6 +99,7 @@ __all__ = [
     "Starts",
     "Unclean",
     "hold_after_unclean_stops",
+    "clears_of",
     "who",
     "write_halts",
 ]
@@ -101,6 +108,8 @@ COMPONENT = "supervisor"
 CAUSE = "unclean_stop"
 # How many times a pause is tried again after another writer took its number.
 _TRIES = 3
+# How many keys past its first a halt tries before it gives up, each holding a released firing.
+_FIRINGS = 100
 
 
 class HoldFailed(Exception):
@@ -192,6 +201,7 @@ def hold_after_unclean_stops(
             f"the hold check could not finish: {reason}",
             at,
             now(),
+            journal_clears=clears_of(journal),
             quiet=True,
         )
         if starts.released:
@@ -267,6 +277,7 @@ def _hold(
             unclean.reason,
             unclean.at,
             now(),
+            journal_clears=view.clears,
             count=unclean.count,
         )
     for unclean in reversed(found):
@@ -405,11 +416,22 @@ def write_halts(
     at: datetime,
     written_at: datetime,
     *,
+    journal_clears: Mapping[str, tuple[str | None, ...]] | None,
     count: int = 1,
     quiet: bool = False,
     cause: str = CAUSE,
 ) -> list[str]:
-    """Create each strategy's halt once, and return the strategies whose halt stands."""
+    """Create each strategy's halt once, and return the strategies whose halt stands.
+
+    `journal_clears` gives the journal's clears, or `None` where it could not be
+    read. A key that holds another write's halt is reused only where the release
+    test proves that firing unreleased. Otherwise the count moves on, so a
+    released firing never stands for this hold, and any answer the test cannot
+    read writes a new firing. A key this write creates is passed over too where
+    the clears it reads show a clear already releases it. Where they cannot be
+    read, it keeps its own key, which a reader that cannot read them holds too.
+    """
+    test = ReleaseTest(storage.find_blob, account, journal_clears)
     held = []
     for strategy in strategies:
         record = StrategyHalt(
@@ -421,15 +443,51 @@ def write_halts(
             run=run,
             halted_at=written_at,
         )
-        key = strategy_halt_key(account, strategy, COMPONENT, cause, at, count)
         try:
-            storage.keep(key, encode(record))
+            _hold_one(storage, test, account, strategy, cause, at, count, encode(record))
         except (Halt, StoreError):
             if not quiet:
                 raise
             continue
         held.append(strategy)
     return held
+
+
+def _hold_one(
+    storage: Storage,
+    test: ReleaseTest,
+    account: str,
+    strategy: str,
+    cause: str,
+    at: datetime,
+    count: int,
+    data: bytes,
+) -> None:
+    """Store one strategy's halt at the first key that is free or holds an unreleased firing."""
+    sha = sha256_of(data)
+    for n in range(count, count + _FIRINGS):
+        key = strategy_halt_key(account, strategy, COMPONENT, cause, at, n)
+        firing = firing_of(key, account)
+        # Bytes of this write's own stand where it created the key or an earlier try did.
+        ours = storage.keep(key, data).sha256 == sha
+        if firing is not None and test.proves_held(firing):
+            return
+        if ours and firing is not None and not test.released(firing):
+            # Not proved held only because an answer could not be read: this write's own
+            # firing stands, since a reader that cannot read releases nothing either.
+            return
+    raise Halt(
+        f"the halt of {strategy} found {_FIRINGS} keys from count {count} each holding a "
+        "firing a person released or that could not be read"
+    )
+
+
+def clears_of(journal: Journal) -> Mapping[str, tuple[str | None, ...]] | None:
+    """The journal's clears, or `None` where it cannot be read, which releases nothing."""
+    try:
+        return journal.view().clears
+    except Exception:
+        return None
 
 
 def _pause(

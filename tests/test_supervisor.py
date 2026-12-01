@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import json
 import shutil
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -41,6 +42,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     StrategyHalt,
     SupervisorStart,
+    caps_key,
     decode,
     encode,
     heartbeats_prefix,
@@ -737,7 +739,7 @@ def test_a_previous_run_with_no_stop_holds_every_strategy_and_journals_one_pause
     assert outcome.code == EXIT_STOPPED, outcome.line
     halt = decode(world.blob(_hold_key()), StrategyHalt)
     assert (halt.strategy, halt.cause, halt.run) == (CHAN, CAUSE, YESTERDAY.isoformat())
-    stops = Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call())
+    stops = Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict)
     assert stops is not None and "strategy off: strategy halt stands" in stops.reason
     (pause,) = world.pauses()
     assert (pause.deployment, pause.run, pause.since, pause.strategies) == (
@@ -792,7 +794,7 @@ def test_a_working_adding_order_is_named_and_nothing_new_is_sent(world: World) -
     (alarm,) = world.alarms()
     assert f"Working orders: {order.client_order_id} (the broker's bk-7)" in alarm
     assert "by 19:50 UTC today" in alarm
-    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
+    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
 
 
 def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
@@ -886,7 +888,7 @@ def test_a_restart_after_an_unclean_stop_leaves_each_strategy_off(world: World) 
         world.supervisor(boot="boot-a").run(TODAY)
     assert world.held() == [_hold_key().rpartition("/")[2]]
     assert len(world.pauses()) == 1
-    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
+    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
 
 
 def test_a_held_session_that_stops_cleanly_stays_held_at_its_next_start(world: World) -> None:
@@ -1023,7 +1025,7 @@ def test_a_hold_a_failed_check_left_is_named_at_a_later_clean_start(world: World
     world.lines.seek(0)
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     (alarm,) = world.alarms()
-    assert f"{CHAN} is still held by a halt nobody has cleared" in alarm
+    assert f"{CHAN} is still held by a halt no clear has released" in alarm
 
 
 def test_a_hold_check_that_fails_mid_session_says_the_workers_run_on(world: World) -> None:
@@ -1782,10 +1784,104 @@ def test_a_runs_halt_that_cannot_be_stored_says_to_pull_the_kill_switch(world: W
     assert _stop_of(world) is None
     # A halt of each strategy stands in its place, which execution's controls refuse orders on.
     assert world.held() and "supervisor-run_halt-" in world.held()[0]
-    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
+    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
     _refusing(world, lambda call, key: False)
     assert world.supervisor().run(TODAY).code == EXIT_HALTED
     assert world.blob(halt) is not None
+
+
+def test_a_runs_halt_in_place_passes_over_a_key_a_clear_already_releases(world: World) -> None:
+    from ithildinruntime.journal import ClearEntry
+    from ithildinruntime.runtime.supervisor import RUN_HALT_CAUSE
+
+    world.opened()
+    world.ran()
+    _doubtful(world, DECIDED[TODAY])
+    world.timer.at = at = _deadline(DECIDED[TODAY]) + timedelta(seconds=1)
+    world.put(
+        caps_key(ACCOUNT),
+        json.dumps(
+            {"format": 1, "account": ACCOUNT, "limits": {}, "release_needs_blob": False}
+        ).encode(),
+    )
+    first = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 1)
+    name = first.removeprefix(strategy_halts_prefix(ACCOUNT, CHAN)).removesuffix(".json")
+    add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "written in advance"))
+    halt = run_halt_key(DEPLOYMENT, TODAY.isoformat())
+    _refusing(world, lambda call, key: call == "create" and key == halt)
+    world.supervisor().run(TODAY)
+    # The key a clear already releases stands for nothing, so the next count holds.
+    assert world.blob(first) is not None
+    assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 2))
+
+
+def test_a_runs_halt_in_place_reads_a_clear_journaled_between_two_tries(world: World) -> None:
+    from ithildinruntime.journal import ClearEntry
+    from ithildinruntime.runtime.supervisor import RUN_HALT_CAUSE
+
+    world.opened()
+    world.ran()
+    _doubtful(world, DECIDED[TODAY])
+    world.timer.at = at = _deadline(DECIDED[TODAY]) + timedelta(seconds=1)
+    world.put(
+        caps_key(ACCOUNT),
+        json.dumps(
+            {"format": 1, "account": ACCOUNT, "limits": {}, "release_needs_blob": False}
+        ).encode(),
+    )
+    first = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 1)
+    name = first.removeprefix(strategy_halts_prefix(ACCOUNT, CHAN)).removesuffix(".json")
+    halt = run_halt_key(DEPLOYMENT, TODAY.isoformat())
+    cleared: list[bool] = []
+    # The first try stores no stand-in, and a person's clear of its key lands before the next.
+    _refusing(
+        world, lambda call, key: call == "create" and (key == halt or not cleared and key == first)
+    )
+
+    def clear(world: World) -> None:
+        if not cleared:
+            add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "journaled between two tries"))
+            cleared.append(True)
+
+    world.on_tick = clear
+    world.supervisor().run(TODAY)
+    assert cleared
+    assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 2))
+
+
+def test_a_runs_halt_in_place_keeps_its_last_read_of_the_clears_when_a_later_one_fails(
+    world: World,
+) -> None:
+    from ithildinruntime.journal import ClearEntry
+    from ithildinruntime.runtime.supervisor import RUN_HALT_CAUSE
+
+    world.opened()
+    world.ran()
+    _doubtful(world, DECIDED[TODAY])
+    world.timer.at = at = _deadline(DECIDED[TODAY]) + timedelta(seconds=1)
+    world.put(
+        caps_key(ACCOUNT),
+        json.dumps(
+            {"format": 1, "account": ACCOUNT, "limits": {}, "release_needs_blob": False}
+        ).encode(),
+    )
+    first = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 1)
+    second = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 2)
+    name = first.removeprefix(strategy_halts_prefix(ACCOUNT, CHAN)).removesuffix(".json")
+    add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "written in advance"))
+    halt = run_halt_key(DEPLOYMENT, TODAY.isoformat())
+    # The first try finds count 1 released and cannot store count 2, and from the next try on
+    # the journal cannot be read.
+    _refusing(
+        world,
+        lambda call, key: (
+            (call == "create" and key == halt)
+            or (call == "create" and key == second and world.ticks == 0)
+            or (call == "list" and key.startswith("journal/") and world.ticks >= 1)
+        ),
+    )
+    world.supervisor().run(TODAY)
+    assert world.blob(first) is not None and world.blob(second) is not None
 
 
 def test_a_runs_halt_that_cannot_be_stored_halts_each_strategy_of_the_table(world: World) -> None:

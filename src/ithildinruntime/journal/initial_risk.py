@@ -8,10 +8,10 @@ comes from the journal alone` says how this module reads it. In short:
 - The entries are folded with the journal's own fold, and a position's legs
   are read from the book each view gives, as the gate reads them. So an entry
   the fold refuses halts this read with the fold's reason, and so does what
-  halts the book: a journal with no entry, a fill in dispute and anything kept
-  as unmatched. While a strategy with a position open holds no share, an order
-  of it that has not ended, in a state outside `NOT_SENT` and `WORKING`, halts
-  it too.
+  halts the book: a journal with no entry, a fill in dispute and an entry
+  kept as unmatched that the release test has not released. While a strategy
+  with a position open holds no share, an order of it that has not ended, in a
+  state outside `NOT_SENT` and `WORKING`, halts it too.
 - A strategy is flat when it holds no share and has no order working or in
   doubt. A position opens at the `sending` entry of an order of a flat
   strategy, and closes at the first entry after which the strategy is flat.
@@ -79,15 +79,18 @@ def positions(journal: Journal) -> tuple[Position, ...]:
     """Every position the journal holds, in the order they opened, or a halt.
 
     It reads the journal's entries, checked as `Journal.read` checks them, and
-    nothing else. It halts where the fold halts and where the book of the
-    newest view halts, which an empty journal, a fill in dispute and anything
-    kept as unmatched do, since a position read past them could close where
-    the record does not say it did. While a strategy with a position open
-    holds no share, an order of it that has not ended, in a state outside
-    `NOT_SENT` and `WORKING`, halts it too.
+    the release test's answers the newest view holds. It halts where the fold
+    halts and where the book of the newest view halts, which an empty journal,
+    a fill in dispute and an unmatched entry the test has not released do,
+    since a position read past them could close where the record does not say
+    it did. While a strategy with a position open holds no share, an order of
+    it that has not ended, in a state outside `NOT_SENT` and `WORKING`, halts
+    it too.
     """
-    # The reading through no entry, which every reading of this journal folds from.
-    view = journal.view(through=0)
+    # The reading through no entry, which every reading of this journal folds from, with the
+    # release test's answers the newest view holds, so an unmatched entry a person released
+    # stops halting each view after it.
+    view = journal.view(through=0).releasing(journal.view().releases)
     figures: dict[str, Decimal] = {}
     held: dict[str, Position] = {}
     found: list[Position] = []
@@ -117,9 +120,8 @@ def positions(journal: Journal) -> tuple[Position, ...]:
                         position.account, strategy, position.opened, entry.seq, position.counted
                     )
                 )
-    # No entry releases a dispute or an unmatched entry yet, so the newest view's book halts on
-    # each one the read passed, and on a journal that holds no entry. The entries #203 and #151
-    # build to release them must be read here before either ships.
+    # The newest view's book halts on each dispute and each unmatched entry the release test did
+    # not release that the read passed, and on a journal that holds no entry.
     view.book  # noqa: B018
     found.extend(held.values())
     return tuple(sorted(found, key=lambda position: position.opened))

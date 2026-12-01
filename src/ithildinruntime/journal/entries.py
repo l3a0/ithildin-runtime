@@ -44,6 +44,7 @@ from ithildinruntime.core import (
     decode,
     encode,
     is_broker_id,
+    is_firing,
     is_sha256,
     shows_instrument,
 )
@@ -58,6 +59,7 @@ __all__ = [
     "CancelEntry",
     "CancelRefusedEntry",
     "CancelledEntry",
+    "ClearEntry",
     "DecisionEntry",
     "DisputedFillEntry",
     "ExpiredEntry",
@@ -505,6 +507,33 @@ class SwitchDoneEntry:
     read: int
 
 
+@dataclass(frozen=True)
+class ClearEntry:
+    """A person cleared one firing of a halt, which the release test reads.
+
+    `core.release` gives the test. The entry alone releases the firing only on
+    an account whose hard caps set `release_needs_blob` to `false`. Elsewhere it
+    also needs the owner's release blob that `release` names.
+
+    - `firing` is the firing's id: an account halt's name, `<strategy>/<name>`
+      for a strategy halt, or an unmatched entry's number in decimal.
+    - `release` is the SHA-256 of the release blob under the account's
+      `releases/` prefix, or `None` where the clear names none.
+    - `reason` is the person's account of why the halt may be left behind.
+
+    The fold keeps every `clear`, so a second one that names the same firing
+    and release blob changes nothing the test reads, and one naming another
+    release blob stands beside the first. It keeps one for a firing it knows
+    nothing of, which releases nothing that does not stand, and an unmatched
+    entry counts only the clears journaled after it. No writer outside the tests writes one in this
+    release, because the kind must be read one release before any is written.
+    """
+
+    firing: str
+    release: str | None
+    reason: str
+
+
 Record = (
     OpeningEntry
     | ReadEntry
@@ -534,6 +563,7 @@ Record = (
     | CancelRefusedEntry
     | CancelAnswerEntry
     | SwitchDoneEntry
+    | ClearEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -566,6 +596,7 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "cancel_refused": CancelRefusedEntry,
         "cancel_answer": CancelAnswerEntry,
         "switch_done": SwitchDoneEntry,
+        "clear": ClearEntry,
     }
 )
 _NAMES: Mapping[type, str] = MappingProxyType({kind: name for name, kind in KINDS.items()})
@@ -705,6 +736,13 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield "it names no tag"
             if record.read < 1:
                 yield f"it names entry {record.read}, which no journal holds"
+        case ClearEntry():
+            if not is_firing(record.firing):
+                yield "it names no firing's id"
+            if record.release is not None and not is_sha256(record.release):
+                yield "its release blob's SHA-256 is none"
+            if not record.reason:
+                yield "it gives no reason"
         case TakeoverEntry():
             yield from _blobs(record.orders)
             if not record.tag:

@@ -53,6 +53,7 @@ from .entries import (
     CancelEntry,
     CancelledEntry,
     CancelRefusedEntry,
+    ClearEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -213,6 +214,8 @@ class _Shared:
         self.switched: _Kept[tuple[str, datetime], int] = _Kept()
         # Each order a takeover found late, by its client order id, with the takeover's number.
         self.late: _Kept[str, int] = _Kept()
+        # Each `clear`'s firing and release blob SHA-256, with its own number, by that number.
+        self.clears: _Kept[tuple[str, str | None, int], int] = _Kept()
 
 
 @dataclass(frozen=True, eq=False)
@@ -227,7 +230,14 @@ class View:
       repeat whose content differs. `records` holds each broker's record that
       moved the cash, by its id.
     - `unmatched` holds each record, fill and order the journal keeps and gives
-      to no book, which holds the account.
+      to no book, which holds the account until the release test releases its
+      entry number.
+    - `releases` holds the release test's answer for each unmatched entry a
+      `clear` names, by its number: `None` where it is released, and otherwise
+      why it still holds. The fold leaves it empty, because the test reads the
+      store, and `Journal.view` fills it with `releasing`. A view `Journal.record`
+      returns carries the answers of the view it was built on, read before the
+      entry it adds.
     - `opened_at` is the `opening` entry's `built_at`, and `sent_at` the newest
       `sending` entry's, or `None` where there is none. Recover reads `sent_at` to
       tell a session's first decision from a second, so a cancel never moves it.
@@ -246,6 +256,7 @@ class View:
     live: Mapping[str, OrderRecord]
     disputes: tuple[Dispute, ...]
     unmatched: tuple[Unmatched, ...]
+    releases: Mapping[int, str | None]
     # The `Journal` that gave this view, so no other one builds an entry on it.
     _owner: object = field(repr=False)
     _cash: Decimal = field(repr=False)
@@ -279,6 +290,35 @@ class View:
     def switched(self) -> Mapping[tuple[str, datetime], int]:
         """The number of the first `switch_done` entry of each pull, by its tag and stored time."""
         return _Upto(self._shared.switched, self.through.seq)
+
+    @property
+    def clears(self) -> Mapping[str, tuple[str | None, ...]]:
+        """Each firing a `clear` names, with each release blob's SHA-256 its clears name.
+
+        `None` stands for a clear that names no release blob. Each SHA-256 is
+        named once, in the order the clears were journaled.
+        """
+        return self.clears_after(0)
+
+    def clears_after(self, seq: int) -> Mapping[str, tuple[str | None, ...]]:
+        """`clears`, counting only the clears journaled after entry `seq`.
+
+        An unmatched entry is tested on the clears after its own number, so a
+        clear written before the entry existed, such as one with a mistyped
+        number, never releases it.
+        """
+        found: dict[str, tuple[str | None, ...]] = {}
+        for firing, sha, number in _Upto(self._shared.clears, self.through.seq):
+            if number > seq and sha not in found.get(firing, ()):
+                found[firing] = (*found.get(firing, ()), sha)
+        return MappingProxyType(found)
+
+    def releasing(self, releases: Mapping[int, str | None]) -> View:
+        """This view with the release test's answers for its unmatched entries.
+
+        Only `None` releases an entry. One the mapping leaves out still holds.
+        """
+        return replace(self, releases=MappingProxyType(dict(releases)))
 
     @property
     def pauses(self) -> Mapping[int, PauseEntry]:
@@ -368,16 +408,20 @@ class View:
 
     @property
     def book(self) -> Book:
-        """The book, or a halt on an empty journal, a fill in dispute or anything unmatched.
+        """The book, or a halt on an empty journal, a fill in dispute or an unmatched entry held.
 
         An empty journal reads the same as a wrong account or a lost store, so
         it never reads as a flat book. An unmatched entry holds the account
-        until a person releases it, and no entry releases one yet.
+        until `releases` says the release test released it.
         """
         if self.through.seq == 0:
             raise Halt(f"journal {self.account}: it holds no entry, so there is no book")
-        if self.disputes or self.unmatched:
-            said = [*map(self._disputed, self.disputes), *map(_held, self.unmatched)]
+        held = [one for one in self.unmatched if self.releases.get(one.seq, "") is not None]
+        if self.disputes or held:
+            said = [
+                *map(self._disputed, self.disputes),
+                *(_held(one, self.releases.get(one.seq)) for one in held),
+            ]
             raise Halt(f"journal {self.account}: {'; '.join(said)}")
         filed: dict[str, tuple[OrderIntent, ...]] = {}
         for order in self.live.values():
@@ -415,6 +459,7 @@ def empty(account: str, owner: object, entry_hash: str) -> View:
         live=MappingProxyType({}),
         disputes=(),
         unmatched=(),
+        releases=MappingProxyType({}),
         _owner=owner,
         _cash=_ZERO,
         _positions=MappingProxyType({}),
@@ -607,6 +652,12 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             pull = (record.switch, record.pulled_at)
             if pull not in view.switched:
                 step.add(view._shared.switched, pull, seq)
+        case ClearEntry():
+            # It moves no order. Every one is kept under its own number, so a repeat changes
+            # nothing the test reads, and one naming another release blob stands beside the
+            # first, so a clear whose release did not pass can be followed by one that does.
+            # One for a firing nothing raised is kept too, and releases nothing.
+            step.add(view._shared.clears, (record.firing, record.release, seq), seq)
         case _:
             raise Halt(f"entry {seq} is of the kind {kind}, which the book does not read")
     return step
@@ -937,10 +988,11 @@ def _unmatched(
     step.change(unmatched=(*view.unmatched, Unmatched(seq, kind, name, held, reason)))
 
 
-def _held(one: Unmatched) -> str:
+def _held(one: Unmatched, why: str | None) -> str:
+    said = f", and its clear released nothing: {why}" if why else ""
     return (
         f"entry {one.seq} keeps an unmatched {one.kind}, which holds the account until a person "
-        f"releases it, and nothing releases one yet: {one.reason}"
+        f"releases it: {one.reason}{said}"
     )
 
 
