@@ -61,6 +61,7 @@ module "bucket" {
   switch_clearer_arns     = [local.owner_role]
   stop_clearer_arns       = [local.owner_role]
   off_switch_clearer_arns = [local.owner_role]
+  caps_writer_arns        = [local.owner_role]
 
   # No test write can lock a version for longer than a day, so the lifecycle can
   # always empty the bucket.

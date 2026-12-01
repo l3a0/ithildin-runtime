@@ -197,6 +197,27 @@
     },
     {
       "Action": [
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/caps.json",
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/releases/*"
+      ],
+      "Sid": "RefuseCapsAndReleaseWrites"
+    },
+    {
+      "Action": [
         "s3:PutBucketPolicy",
         "s3:DeleteBucketPolicy",
         "s3:PutBucketVersioning",

@@ -68,6 +68,12 @@ variable "off_switch_clearer_arns" {
   nullable    = false
 }
 
+variable "caps_writer_arns" {
+  description = "The principals that may write or delete an account's hard caps, accounts/<account>/caps.json, and its releases, accounts/<account>/releases/. The owner's alone, by 07-deployment.md's Rule 4. An empty list refuses everyone."
+  type        = list(string)
+  nullable    = false
+}
+
 variable "max_retention_days" {
   description = "When set, the policy refuses any write that sets an Object Lock retention date further out than this many days. Null sets no cap."
   type        = number

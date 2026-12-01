@@ -5,13 +5,12 @@
 # against the test bucket meet the statements production uses. Who the statements name,
 # the retention cap and the lifecycle are inputs.
 #
-# Two refusals the docs promise are not carried here yet. This module gains each, with
-# who it names as an input, before a later environment's bucket stores anything, so
-# the test bucket runs them too:
-# 1. Rule 4's refusal of every principal but the owner on accounts/<account>/caps.json
-#    and accounts/<account>/releases/, whose grants #11 holds.
-# 2. Live's limit on the approved drill role, which may delete the switch only with
-#    If-Match and never a version. switch_clearer_arns exempts a principal from both.
+# Rule 4's refusal of every principal but the owner on accounts/<account>/caps.json and
+# accounts/<account>/releases/ is here, with who it exempts as caps_writer_arns, so the
+# test bucket runs it too. One refusal the docs promise is not carried here yet: live's
+# limit on the approved drill role, which may delete the switch only with If-Match and
+# never a version. switch_clearer_arns exempts a principal from both. This module gains
+# it, with who it names as an input, before live's bucket stores anything.
 # #11 also weighs a refusal of a create-only write that carries no retention date, the
 # one control that holds against a lifecycle rule.
 #
@@ -49,6 +48,7 @@ locals {
     switch   = var.switch_clearer_arns
     stop     = var.stop_clearer_arns
     off      = var.off_switch_clearer_arns
+    caps     = var.caps_writer_arns
     settings = var.settings_principal_arns
   }
   all_but_condition = {
@@ -166,6 +166,18 @@ locals {
         Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
         Resource  = ["${local.bucket_arn}/accounts/*/strategies/*/off.json"]
       }, local.all_but_condition.off),
+      merge({
+        # Raising a cap raises a capital limit, which hard limit 1 keeps for the owner, and
+        # copying an older version back is a PutObject too.
+        Sid       = "RefuseCapsAndReleaseWrites"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource = [
+          "${local.bucket_arn}/accounts/*/caps.json",
+          "${local.bucket_arn}/accounts/*/releases/*",
+        ]
+      }, local.all_but_condition.caps),
       merge({
         Sid       = "RefuseSettingsChanges"
         Effect    = "Deny"

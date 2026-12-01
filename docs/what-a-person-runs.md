@@ -15,6 +15,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Measure the capture lag](#measure-the-capture-lag)
   - [The processes a VM runs](#the-processes-a-vm-runs)
   - [Set up the test environment](#set-up-the-test-environment)
+  - [Set up the shadow environment](#set-up-the-shadow-environment)
 
 ## What a person runs
 
@@ -423,7 +424,7 @@ Every command below runs under the owner's credential, signed in to the environm
 
 1. Create the connection with `aws events create-connection --region <region> --name ithildin-<e>-push --authorization-type API_KEY --auth-parameters '{"ApiKeyAuthParameters":{"ApiKeyName":"X-Ithildin-Route","ApiKeyValue":"ithildin-<e>-push"}}'`. ntfy's public topic needs no key, and EventBridge's connection needs one, so this key only names the route and is no secret. The command prints the connection's ARN.
 2. Read the topic's address without echoing it, with `read -rs address`, so it stays out of the shell's history, and create the destination with `aws events create-api-destination --region <region> --name ithildin-<e>-push --connection-arn <connection ARN> --invocation-endpoint "$address" --http-method POST --invocation-rate-limit-per-second 1`, then `unset address`. It prints the destination's ARN. Anyone who may read EventBridge's settings in that account can read the address, and CloudTrail records the call that set it.
-3. Hand the destination's ARN to the apply that instantiates the module in that environment, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202) provides on shadow, as the module's `push_destination_arn`, from where that apply keeps its untracked inputs, because the ARN names the account.
+3. Hand the destination's ARN to the apply that instantiates the module in that environment, which [#323](https://github.com/l3a0/ithildin-runtime/issues/323) provides on shadow, as the module's `push_destination_arn`, from where that apply keeps its untracked inputs, because the ARN names the account. On shadow that is the `shadow` GitHub environment's `SHADOW_PUSH_DESTINATION_ARN` secret, as [Set up the shadow environment](#set-up-the-shadow-environment) says.
 4. Once the apply has run, run the drill row for the push topic in [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm), which sends a push through the route and checks that it names this environment's topic and never marketlake's. After every apply that creates a deployment's schedule alarm, check the alarm once two full hours after the next weekday's due time have passed, since CloudWatch evaluates an alarm over several days once an hour, at a minute it does not state. Run `aws cloudwatch describe-alarms --region <region> --alarm-names <prefix>-session-ready-<deployment>-schedule --query 'MetricAlarms[0].StateValue' --output text`, where `<prefix>` and `<deployment>` are the module's `name_prefix` and `deployment` as the apply set them. A new alarm with no pulse yet may page once before then, or not at all. Any answer but `OK` fails the check. `ALARM` means the schedule writes nothing and the alarm will not page again, so the runbook row "The session-ready check's schedule stopped writing" applies, and `None` means the name or the region is wrong.
 
 To move the address to another topic, run `aws events update-api-destination --region <region> --name ithildin-<e>-push --invocation-endpoint "$address"` after the same `read -rs address`, then `unset address`, then the drill row again.
@@ -784,3 +785,75 @@ The bucket module carries OpenTofu's `prevent_destroy`, and other environments w
 5. The state bucket also carries `prevent_destroy`. Remove it from the bootstrap's state with `tofu -chdir=infra/test/bootstrap state rm aws_s3_bucket.state aws_s3_bucket_versioning.state`, and destroy the rest with `tofu -chdir=infra/test/bootstrap destroy -var state_bucket=<state bucket>`. The bootstrap's state stays in the bucket until the next step deletes it.
 6. Empty the state bucket of every version and delete it, with `aws s3api delete-objects` on each version `aws s3api list-object-versions` names, and then `aws s3api delete-bucket`.
 7. Delete the three secrets with `gh secret delete`, and the `test` GitHub environment under the repository's Settings.
+
+### Set up the shadow environment
+
+Shadow is the first environment a merge deploys to, so nothing it runs can start until its account holds a bucket, roles and routes. [#321](https://github.com/l3a0/ithildin-runtime/issues/321) holds the plan they were built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what shadow is for. The configuration sits under `infra/shadow/`, in three parts.
+
+1. `infra/shadow/bootstrap/` holds what a merge needs before it can apply or deploy to shadow: the state bucket, GitHub's OIDC provider, every role shadow runs, the two permissions boundaries the session-ready check's roles must take, and a budget alarm at 50 US dollars a month with the account's alarm topic. The owner applies it.
+2. `infra/shadow/bucket/` holds shadow's bucket, from `infra/modules/bucket`. Its settings are the owner's alone, so the owner applies it and no workflow does.
+3. `infra/shadow/` holds the queues and rules `infra/shadow/routes.json` lists. `.github/workflows/infra.yml` applies it after each merge that changes `infra/` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
+
+Each role's grant, and why each role holds it, sits in `infra/shadow/bootstrap/roles.tf`. Every role refuses the broker path, a recursive read of parameters, a write of any parameter under `/ithildin/`, a remote session or command on the VM, and any role in another account. The owner's role alone may open a Session Manager session on shadow's VM.
+
+#### Reach the shadow account
+
+Every command below runs as the shadow account's `OrganizationAccountAccessRole`, which AWS Organizations created with the account, and which shadow's bucket policy admits as the owner's role. It is reached the way [Reach the test account](#reach-the-test-account) reaches test's, from the management account's `ithildin-owner` user.
+
+1. The user holds `assume-shadow-admin`, which allows `sts:AssumeRole` on the shadow account's `OrganizationAccountAccessRole` alone, beside its `assume-test-admin`.
+2. An AWS CLI profile in `~/.aws/config` assumes the role from it, in the same form as test's profile with the shadow account's id.
+3. Before each step below, check that `aws sts get-caller-identity --query Account --output text` prints the shadow account, so nothing lands in test's.
+
+Run OpenTofu with the role's short-lived keys in the shell's environment, as test's section says, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`.
+
+#### Set it up, before the merge that adds it
+
+The order matters. Each step needs the one before it.
+
+1. **Create the account.** Create the shadow account in the organization from the management account, as test's was, then grant `ithildin-owner` the role and add the profile, as [Reach the shadow account](#reach-the-shadow-account) says.
+2. **Create the state bucket.** Run `aws s3api create-bucket --bucket <state bucket>` under a name of the owner's choosing, then `printf 'bucket = "%s"\n' <state bucket> > ~/.config/ithildin-runtime/shadow.tfbackend`.
+3. **Apply the bootstrap**, from the build's branch.
+   1. Run `tofu -chdir=infra/shadow/bootstrap init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend`.
+   2. Run `tofu -chdir=infra/shadow/bootstrap apply -var state_bucket=<state bucket> -var lake_bucket=<marketlake's bucket>`, where `<marketlake's bucket>` is the bucket the data worker's `lake_bucket` setting names. The apply prints the apply, deploy and data roles' ARNs, the two boundaries' ARNs and the alarm topic's ARN.
+   3. Subscribe an address to the alarm topic and confirm it, by the steps in [Confirm an alarm email subscription](#confirm-an-alarm-email-subscription), with `<region>` `us-east-1`.
+4. **Apply the bucket**, from the same branch, with `tofu -chdir=infra/shadow/bucket init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow/bucket apply`.
+5. **Write the ping and push addresses.** Create shadow's ntfy topic under a name nobody can guess, and shadow's dead-man check on healthchecks.io with the schedule [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives. Write each address as a `SecureString` under `/ithildin/shadow/heartbeat/`, reading it without echoing it, so it stays out of the shell's history.
+   1. Run `read -rs address`, then `aws ssm put-parameter --name /ithildin/shadow/heartbeat/push_topic --type SecureString --value "$address"`, then `unset address`.
+   2. Do the same for the check's ping address under `/ithildin/shadow/heartbeat/dead_man`.
+
+   The two names follow the keys of the same names in `runtime/settings.py`, which the VM's provisioning step writes from them. Only the VM's role may read them, and no role but the owner's may write any parameter under `/ithildin/`.
+6. **Create the session-ready route's connection and destination**, by the steps in [Write the session-ready route's address](#write-the-session-ready-routes-address), with `<e>` `shadow`. Keep the destination's ARN for step 8. The route's boundary admits only a destination named `ithildin-shadow-push`.
+7. **Write shadow's hard caps blob.** Write `accounts/shadow1/caps.json` in shadow's bucket, where `shadow1` is the account alias `runtime/deployment.py` gives shadow. The bucket refuses that key to every principal but the owner's role.
+   1. The blob is a JSON object with four top-level fields: `"format": 1`, `"account": "shadow1"`, `"limits"`, and `"release_needs_blob": false`. Write `release_needs_blob` at the top level, beside the other three, never inside `limits`. Only the JSON boolean `false` lets the operator's journaled `clear` end a halt on shadow, as the charter allows, and [PR #313](https://github.com/l3a0/ithildin-runtime/pull/313), which closes [#303](https://github.com/l3a0/ithildin-runtime/issues/303), adds the general step on this page as `#### Say who may clear a halt on the account`. A blob without the field, or with any other value such as `"false"` in quotes, reads as set, and every `clear` on shadow then needs the owner's release blob.
+   2. `limits` holds every field `parse_caps` in `core/limits.py` reads, and no other: `max_order_qty` and `max_position`, each a JSON object of instruments to decimal strings, `max_gross`, `loss_stop`, `share`, `share_step`, `stress_move`, `stress_low` and `stress_high` as decimal strings, `max_open_orders`, `moc_cutoff` and `stress_max_age_days` as JSON integers, `stress_vintage` as a SHA-256 and `stress_through` as a date. The owner sets each value, because a cap is a capital limit. [Measure a stress move](#measure-a-stress-move) gives the stress fields.
+   3. Write it with `aws s3api put-object --bucket ithildin-runtime-shadow --key accounts/shadow1/caps.json --body <file>`, from a file outside the repository.
+   4. Read it back with `aws s3 cp s3://ithildin-runtime-shadow/accounts/shadow1/caps.json -`, and check that `release_needs_blob` reads `false` with no quotes, at the top level.
+8. **Set up the `shadow` GitHub environment.** Run `scripts/setup-repo.sh l3a0/ithildin-runtime`, which creates the `shadow` GitHub environment, limited to `main` with no reviewer, as `test` is. Then set the environment's four secrets, each with `gh secret set <name> --env shadow --repo l3a0/ithildin-runtime`, which asks for its value, so none enters the shell's history. No tracked file names the shadow account.
+
+   **Table:** The `shadow` environment's secrets, and where each value comes from
+
+   | Secret | Value | Read by |
+   | --- | --- | --- |
+   | `AWS_SHADOW_APPLY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn` | `infra.yml`'s `tofu apply (shadow)` job |
+   | `TF_STATE_BUCKET_SHADOW` | The state bucket's name from step 2 | the same job |
+   | `AWS_SHADOW_DEPLOY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw deploy_role_arn` | the deploy job [#322](https://github.com/l3a0/ithildin-runtime/issues/322) adds |
+   | `SHADOW_PUSH_DESTINATION_ARN` | The destination's ARN from step 6 | the session-ready check [#323](https://github.com/l3a0/ithildin-runtime/issues/323) adds to `infra/shadow` |
+
+9. **Apply the routes**, from the same branch, with `tofu -chdir=infra/shadow init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow apply`.
+10. **Grant the data worker the lake.** Put the data role's ARN, from `tofu -chdir=infra/shadow/bootstrap output -raw data_role_arn`, under `shadow` in marketlake's `RUNTIME_READERS` secret and in its `live.tfvars`, and apply marketlake's `infra/live/` from the laptop, as [l3a0/marketlake#1051](https://github.com/l3a0/marketlake/issues/1051) lays out. Until then every download the data worker makes is refused and every decision halts.
+
+Two checks follow the merge.
+
+1. The merge's own `Infra` run is the apply role's first real plan of shadow, because step 9 ran as the owner's role. Check that its `tofu apply (shadow)` job ends with no changes to apply. A grant the apply role lacks fails that run with AWS's "access denied" naming the action. The fix is to add the grant in `infra/shadow/bootstrap/roles.tf`, merge it, re-apply the bootstrap from `main` as step 3 says, and re-run the workflow with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main`.
+2. In a checkout of `main`, run step 3's and step 4's `init`, then `plan` for each of `infra/shadow/bootstrap` and `infra/shadow/bucket` with the same variables, and expect no changes. Both were applied from the build's branch, and no workflow compares either with what merged.
+
+After every apply of the bootstrap, check that the alarm topic still has its confirmed subscription, as test's section says.
+
+#### Change a role's grant or the bucket's settings
+
+Every shadow role but the session-ready check's two lives in the bootstrap, so a change to a grant waits for the owner's apply. Merge the change, then run step 3's `init` and `apply` again from `main`. Change the bucket the same way, with step 4's. A component that starts a read or a write no grant allows halts on shadow until that apply, which costs a shadow session and no money.
+
+#### Roll back a bad apply on shadow
+
+- **`infra/shadow`:** revert the merge that changed it, in a pull request, and the revert's merge applies the earlier configuration. A rule stays even when a release drops its route, as [Environment rule 10](architecture/07-deployment.md#environment-rule-10-how-an-environments-infrastructure-is-applied) says, so the generator's file only grows.
+- **`infra/shadow/bootstrap` and `infra/shadow/bucket`:** revert the bad change in a pull request, and once it merges, run that configuration's `init` and `apply` again from `main`, from the laptop.

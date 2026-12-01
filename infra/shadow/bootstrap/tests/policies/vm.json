@@ -1,0 +1,158 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow"
+      ],
+      "Sid": "ListTheBucket"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/release/pin.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/promotions/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/plan.json"
+      ],
+      "Sid": "ReadThePinItsRecordsAndEachRunsPlan"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/shadow/heartbeat/*"
+      ],
+      "Sid": "ReadThePingAndPushAddresses"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-supervisor",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-data",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-alpha",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-cost",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-risk",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-portfolio",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-execution",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-monitoring"
+      ],
+      "Sid": "AssumeEachProcesssRole"
+    },
+    {
+      "Action": [
+        "autoscaling:CompleteLifecycleAction"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:*:autoScalingGroupName/ithildin-shadow-vm"
+      ],
+      "Sid": "CompleteItsGroupsLaunchHook"
+    },
+    {
+      "Action": [
+        "ssm:UpdateInstanceInformation"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:000000000000:instance/*"
+      ],
+      "Sid": "RegisterWithSessionManager"
+    },
+    {
+      "Action": [
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "OpenSessionManagersChannels"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefusePassingRoles"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*/broker/*"
+      ],
+      "Sid": "RefuseTheBrokerKey"
+    },
+    {
+      "Action": [
+        "ssm:GetParametersByPath"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRecursiveParameterReads"
+    },
+    {
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*"
+      ],
+      "Sid": "RefuseParameterWrites"
+    },
+    {
+      "Action": [
+        "ssm:StartSession",
+        "ssm:SendCommand"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:iam::000000000000:role/*"
+      ],
+      "Sid": "RefuseOtherAccountsRoles"
+    }
+  ],
+  "Version": "2012-10-17"
+}
