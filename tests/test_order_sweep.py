@@ -24,6 +24,10 @@ WAYS: dict[str, tuple[str, str]] = {
     "a broker called by hand": (IN_EXECUTION, "broker.submit(intent)"),
     "a broker's cancel called by hand": (IN_EXECUTION, "broker.cancel('b-1')"),
     "a cancel entry built around the path": (IN_EXECUTION, "CancelEntry(name, broker, 1, 3)"),
+    "a cancel by the broker's id built around the path": (
+        IN_EXECUTION,
+        "RowCancelEntry(broker, None, 2, 1, 3)",
+    ),
     "a broker called in a test": (IN_TESTS, "broker.submit(intent)"),
     "a broker called in a script": (IN_SCRIPTS, "Broker().submit(intent)"),
     "the private submit": (IN_TESTS, "path._submit(ack)"),

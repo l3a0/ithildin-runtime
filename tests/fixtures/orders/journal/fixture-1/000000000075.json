@@ -1,0 +1,1 @@
+{"body":{"attempt":1,"broker_order_id":"x-1","cause":62,"client_order_id":null,"kind":"row_cancel","read":62,"writer":"0123456789abcdef0123456789abcdef"},"built_at":"2026-10-01T19:41:15.000000Z","format":1,"prev_hash":"0a1ddda846e3a40ff24bd5c8ad0a5c1d6ccc4700d948999e027247344377c896","seq":75}

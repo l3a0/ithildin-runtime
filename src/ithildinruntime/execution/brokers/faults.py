@@ -132,10 +132,15 @@ class EditOrder:
 
 @dataclass(frozen=True)
 class ForeignOrder:
-    """Someone places a market-on-close order, which carries no stamp of the platform's."""
+    """Someone places a market-on-close order the platform did not send.
+
+    `client_order_id` is the client order id it carries, `None` for none, or a
+    stamp of the platform's no decision of this account planned.
+    """
 
     instrument: InstrumentId
     qty: Decimal
+    client_order_id: str | None = None
 
     def __post_init__(self) -> None:
         _finite(self.qty)

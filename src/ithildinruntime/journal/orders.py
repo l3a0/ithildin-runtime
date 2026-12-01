@@ -56,6 +56,7 @@ class Move(StrEnum):
     CANCEL_REFUSED = "a cancel_refused"
     CANCEL_REFUSED_AFTER_FILL = "a cancel_refused of an order part filled"
     CANCEL_ANSWER = "a cancel_answer"
+    ROW_CANCEL = "a row_cancel"
 
 
 _S = OrderState
@@ -68,6 +69,9 @@ _TABLE: tuple[tuple[Move, tuple[OrderState | None, ...], OrderState], ...] = (
     (Move.ACK, (_S.SENDING, _S.IN_DOUBT), _S.ACKNOWLEDGED),
     (Move.REJECTED, (_S.SENDING, _S.ACKNOWLEDGED), _S.REJECTED),
     (Move.IN_DOUBT, (_S.SENDING, _S.IN_DOUBT), _S.IN_DOUBT),
+    # The kill switch's cancel by the broker's id of a row a list returned. The row is not the
+    # order's acknowledgment, so it stays in doubt, blocked and counted, until a lookup settles it.
+    (Move.ROW_CANCEL, (_S.IN_DOUBT,), _S.IN_DOUBT),
     (Move.PART_FILL, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED), _S.PARTLY_FILLED),
     # A part fill while a cancel is pending keeps the cancel's state, so its deadline watches on.
     (Move.PART_FILL, (_S.CANCEL_SENT,), _S.CANCEL_SENT),

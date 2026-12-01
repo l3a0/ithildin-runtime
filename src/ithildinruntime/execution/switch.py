@@ -5,8 +5,8 @@ docs/architecture/06-runtime.md's `##### What is built of the pull` the steps
 built so far. The receive loop keeps one handler of each execution instance for
 this pass alone, runs it once at every start before the run's stop and on every
 event of the switch's key, and runs it again until it says the cancels are done, as
-`runtime/loop/receive.py` says. One pass goes in six steps, of which the fourth
-ends the pass early.
+`runtime/loop/receive.py` says. One pass goes in eight steps, of which the
+sixth ends the pass early.
 
 1. **It reads the switch**, through `core.read_kill_switch`. An absent switch
    ends the pass done, with nothing journaled. Any other answer, a timeout
@@ -25,7 +25,10 @@ ends the pass early.
    fails, or does not come whole, still lets the pass cancel every order the
    journal holds open, so an empty or failed answer never reads as nothing to
    cancel.
-3. **It cancels each order the journal holds acknowledged or partly filled**,
+3. **It looks up each order the journal holds in doubt**, through
+   `OrderPath.settle`, so one the broker holds is acknowledged before the
+   cancels. A lookup that leaves an order in doubt is named.
+4. **It cancels each order the journal holds acknowledged or partly filled**,
    whether or not the read lists it, through `OrderPath.cancel`, which journals
    the cancel before the broker's call. So a read that lists nothing, and one
    that disagrees with the journal, leave no such order uncancelled. A cancel
@@ -47,21 +50,35 @@ ends the pass early.
    and no more. Once a read of the pull stands, a
    refusal of any other cancel, such as one that kept a pair whole or one of an
    earlier pull, stops none of this pull's.
-4. **A take that finds the account's lease held ends the pass with a wait.**
+5. **It cancels by the broker's id each row a read lists, whole or not, that no
+   cancel by client order id reaches**, through `OrderPath.cancel_row`, which journals a
+   `row_cancel` first. Those are a row the journal does not hold, stamped or
+   not, a row of an order it holds ended or `Lost`, and a row of an order the
+   lookup of step 3 left in doubt, which stays in doubt. A row under an id the
+   journal refuses is named and left for the broker's own site, since a cancel
+   keyed by that id meets the same refusal. One such cancel of a row goes out
+   per pull, whatever its answer, and none while an earlier one of the id is
+   pending, ruled on the journal read under the lease, and its repeat is
+   #310's. It ends no hold an `unmatched_order` keeps.
+6. **A take that finds the account's lease held ends the pass with a wait.**
    `core.Waiting` carries the lease's key, the holder's words, the lease's
    `taken` and this handler's clock at the take, and the loop tries the pass
    again on its ticker. The take comes before the cancel's entry, so no answer
    of the broker's is left unjournaled. The pass after the wait reads the
    journal again, and an order whose cancel is pending is not sent again, while
-   step 3's rule decides one the broker refused. Where a cancel is already
+   step 4's rule decides one the broker refused. Where a cancel is already
    late, the pass ends instead with `core.Overdue` carrying the wait, as below.
-5. **It reads the broker again where it tried any cancel**, and looks up by
+7. **It reads the broker again where it tried any cancel**, and looks up by
    the broker's id each order left `CancelSent` that the read no longer lists,
-   storing each answer before it is judged. A lookup that settles nothing is
-   named, since the broker lists no such order open.
-6. **It journals `switch_done`** naming the pull and that read, only where the
-   read came whole and listed no open order and the journal holds no order
-   that has not ended. One already journaled for the pull is not written again.
+   and each row whose cancel by its id is pending, where the read came whole,
+   storing each answer before it is judged. A lookup that settles nothing is named, since
+   the broker lists no such order open. Each row the read still lists that no
+   cancel by client order id serves is named, so it alarms until its cancel
+   settles.
+8. **It journals `switch_done`** naming the pull and that read, only where the
+   read came whole and listed no open order, the journal holds no order that
+   has not ended, and no cancel by the broker's id is pending. One
+   already journaled for the pull is not written again.
 
 A pass that is not done, because a cancel is pending, an order is in doubt or a
 send stopped at the switch has not journaled its orders `Abandoned` yet, says so,
@@ -74,7 +91,9 @@ pass with `core.Overdue` rather than a halt, naming each such order with the
 step a person takes at the broker's site, and any fault beside them. The
 deadline is the one the supervisor's halt on an unsettled cancel reads: 2
 minutes from the first `cancel` entry since the order last left `CancelSent`,
-or the cancel cutoff where that comes first. So a cancel the broker answered as
+or the cancel cutoff where that comes first. A cancel by the broker's id left
+unsettled pages the same way, 2 minutes from its own `row_cancel` entry, or the
+cutoff of the session its read was made for. So a cancel the broker answered as
 pending, or whose answer was lost while the broker still lists the order, pages
 once it is late, and never before. The loop pages each order under a scope of
 its own, so one late cancel is never hidden behind another, or behind a fault
@@ -83,15 +102,8 @@ another holds, which the `core.Overdue` then carries so the loop wakes the pass
 as it wakes a wait. A fault that ends the pass before
 it reaches its end, such as a switch it cannot read, pages alone.
 
-Three faults are left to other parts of #150, each needing an entry of a kind
-the fold does not hold yet.
-
-1. A row the broker lists that the journal does not hold, stamped or not,
-   which #305 cancels.
-2. A row whose order the journal holds in doubt, which a cancel could reach by
-   the row's id, which #305 cancels too.
-3. A cancel the broker refused, or whose answer was lost, which only a repeat
-   would send again, and #310 repeats.
+A cancel the broker refused, or whose answer was lost, is sent again only by
+a repeat, which #310 builds.
 
 Where the journal's entries cannot be read, or the store cannot take a write,
 no cancel goes out, because `OrderPath.cancel` journals every cancel first and
@@ -110,6 +122,7 @@ from ithildinruntime.core import (
     SWITCH_STAGE,
     BlobStore,
     Broker,
+    BrokerOrder,
     BrokerUnavailable,
     Clock,
     Halt,
@@ -126,15 +139,17 @@ from ithildinruntime.core import (
     cancel_cutoff,
     cancel_deadline,
     error_name,
+    is_broker_id,
     kill_switch_key,
     pull_part,
     read_kill_switch,
     switch_capture_key,
 )
 from ithildinruntime.core.broker_step import leg_name, pulled_step
-from ithildinruntime.journal import ReadEntry, SwitchDoneEntry, View
+from ithildinruntime.journal import ENDED, ReadEntry, RowCancel, SwitchDoneEntry, View
 
 from .account import Account, StageRecord
+from .controls import Where
 from .lease import LeaseHeld
 from .order_path import OrderPath
 from .patience import code_of
@@ -147,6 +162,10 @@ FORMAT = 1
 
 # An order the broker took and has not finished, which a cancel can reach.
 _ACCEPTED = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
+
+# An order a row of which this pass names no more: a cancel by client order id serves it, or it
+# ended after the read listed it.
+_SERVED = _ACCEPTED | {OrderState.CANCEL_SENT} | ENDED
 
 # Where a person cancels when the platform cannot.
 _CONSOLE = (
@@ -260,7 +279,7 @@ class KillSwitch:
             # no order open since, needs none. An open day whose plan holds no decision, such as
             # an early close that dropped every decision, halts in `_at` instead.
             held = account.view(report)
-            if pull in held.switched and not held.live:
+            if pull in held.switched and not held.live and not held.pending_rows:
                 return True
         at = self._at()
         faults: list[str] = []
@@ -297,8 +316,19 @@ class KillSwitch:
                 return read_seq
             return _newest_read(under_lease, part) or under_lease.through.seq
 
+        # An order in doubt is looked up first, so one the broker holds is acknowledged and a
+        # cancel by its client order id reaches it.
+        view = self._doubts(path, view, keep, at, faults, report)
         try:
-            cancelled = self._cancel(path, view, cause_of, keep, at, faults, _refused_here(part))
+            cancelled = self._cancel(
+                path, view, cause_of, keep, at, faults, _refused_here(part), _row_this_pull(part)
+            )
+            if read is not None and seq is not None:
+                view = account.view(report)
+                cancelled = (
+                    self._cancel_rows(path, view, read, seq, cause_of, keep, at, faults, part)
+                    or cancelled
+                )
         except Waiting as waiting:
             # A lease another holder keeps renewing would hold a late cancel's page back for as
             # long as it is held, so a cancel already late pages now, beside the pass's other
@@ -313,10 +343,18 @@ class KillSwitch:
             view, read, seq = self._read(
                 path, decision, view, lambda n: key("orders", n), at, faults, report
             )
-        if read is not None:
+        if read is not None and read.whole:
+            # Only a whole read says the broker no longer lists an order.
             view = self._settle(path, view, read, keep, at, faults, report)
-            self._unserved(view, read, faults)
-        done = read is not None and read.whole and not read.orders and not view.live
+        if read is not None:
+            self._unserved(view, read, seq, faults)
+        done = (
+            read is not None
+            and read.whole
+            and not read.orders
+            and not view.live
+            and not view.pending_rows
+        )
         if done and seq is not None and pull not in view.switched:
             recorded(account, view, lambda v: _done(v, pull, seq), report)
         fault = f"the kill switch's cancels are not done: {'; '.join(faults)}" if faults else None
@@ -386,8 +424,9 @@ class KillSwitch:
         view = recorded(self._account, view, entry, report)
         seq = next(n for n, one in view.reads.items() if one.ref == ref)
         if not orders.whole:
+            # Each row it lists is still at the broker, so the pass cancels it, and only the
+            # absence of a row waits on a read that comes whole.
             faults.append(f"the broker's open orders did not come whole, as {ref.key}")
-            return view, None, seq
         return view, orders, seq
 
     def _cancel(
@@ -399,10 +438,11 @@ class KillSwitch:
         at: datetime,
         faults: list[str],
         refused: Callable[[View, ReadEntry | None], bool],
+        ruled_out: Callable[[View, OrderRecord], str | None],
     ) -> bool:
         """Cancel each order the journal holds acknowledged, whatever the broker's read listed.
 
-        `refused` is the refusal rule the module docstring's step 3 states,
+        `refused` is the refusal rule the module docstring's step 4 states,
         which the order path asks on the view it reads under the lease. A cancel
         that never reached its entry, such as one whose lease could not be
         taken, leaves the order as it was, so the next pass sends it. It says
@@ -421,6 +461,7 @@ class KillSwitch:
                     at,
                     refused=refused,
                     cause_of=cause_of,
+                    ruled_out=ruled_out,
                 )
             except LeaseHeld as held:
                 raise Waiting(
@@ -475,31 +516,175 @@ class KillSwitch:
                         f"it: {said or 'its lookup settled nothing'}"
                     )
             looked = True
+        for row in view.pending_rows:
+            if row.entry.broker_order_id in listed:
+                continue
+            # The broker no longer lists it, so its lookup says whether the cancel settled.
+            try:
+                settled, said = path.row_lookup(row, keep, SWITCH_STAGE, at)
+            except Halt as halt:
+                faults.append(halt.reason)
+            except Exception as error:
+                faults.append(
+                    f"the lookup of the broker's {row.entry.broker_order_id} raised "
+                    f"{error_name(error)}"
+                )
+            else:
+                if not settled:
+                    faults.append(
+                        f"the cancel at entry {row.seq} of the broker's "
+                        f"{row.entry.broker_order_id} by its id is unsettled though the broker "
+                        f"no longer lists it: {said}"
+                    )
+            looked = True
         return self._account.view(report) if looked else view
 
-    def _unserved(self, view: View, read: OrdersRead, faults: list[str]) -> None:
-        """Name each row the read lists that no cancel of this pass can reach."""
+    def _doubts(
+        self,
+        path: OrderPath,
+        view: View,
+        keep,
+        at: datetime,
+        faults: list[str],
+        report: Callable[[], None],
+    ) -> View:
+        """Look up each order the journal holds in doubt, through `OrderPath.settle`.
+
+        One the broker holds is acknowledged, so the pass's cancel by client order
+        id reaches it. One the lookup leaves in doubt is named, and a row of it
+        the read lists is cancelled by the broker's id.
+        """
+        looked = False
+        for name, order in _live_in_order(view):
+            if order.state is not OrderState.IN_DOUBT:
+                continue
+            looked = True
+            try:
+                path.settle(name, keep, SWITCH_STAGE, at)
+            except Halt as halt:
+                faults.append(halt.reason)
+            except Exception as error:
+                faults.append(f"the lookup of {name} raised {error_name(error)}")
+        return self._account.view(report) if looked else view
+
+    def _cancel_rows(
+        self,
+        path: OrderPath,
+        view: View,
+        read: OrdersRead,
+        seq: int,
+        cause_of: Callable[[View], int],
+        keep,
+        at: datetime,
+        faults: list[str],
+        part: str,
+    ) -> bool:
+        """Cancel by the broker's id each row the read lists that no other cancel can reach.
+
+        Those are a row the journal does not hold, stamped or not, a row of an
+        order it holds ended or `Lost`, and a row of an order a lookup left in
+        doubt. A row under an id the journal refuses is left for the broker's
+        site, since a cancel keyed by that id meets the same refusal. One cancel
+        of a row goes out per pull, whatever its answer, and its repeat is
+        #310's. It says whether any cancel was tried, and raises `core.Waiting`
+        on a held lease.
+        """
+        tried = False
         for row in read.orders:
-            held = view.acknowledged(row.broker_order_id)
-            if held is None and row.client_order_id is not None:
-                held = view.orders.get(row.client_order_id)
+            reached, in_doubt = _reach(view, row, seq)
+            if not reached or not is_broker_id(row.broker_order_id):
+                continue
+            try:
+                outcome = path.cancel_row(
+                    row,
+                    seq,
+                    in_doubt,
+                    keep,
+                    SWITCH_STAGE,
+                    at,
+                    ruled_out=_sent_this_pull(row.broker_order_id, part),
+                    cause_of=cause_of,
+                    where=Where("", self._deployment, self._run_name, at),
+                )
+            except LeaseHeld as held:
+                raise Waiting(
+                    f"the kill switch's cancel of the broker's {row.broker_order_id} waits on the "
+                    f"account's lease: {held.reason}",
+                    key=self.lease_key,
+                    holder=held.holder,
+                    taken=held.taken,
+                    seen=held.seen,
+                ) from None
+            except Halt as halt:
+                tried = True
+                faults.append(halt.reason)
+                continue
+            except Exception as error:
+                tried = True
+                faults.append(
+                    f"the cancel of the broker's {row.broker_order_id} raised {error_name(error)}"
+                )
+                continue
+            tried = tried or outcome.sent
+            if outcome.sent and not outcome.settled:
+                faults.append(outcome.said)
+        return tried
+
+    def _unserved(self, view: View, read: OrdersRead, seq: int | None, faults: list[str]) -> None:
+        """Name each row the read lists that this pass's cancels have not ended.
+
+        A row whose order a cancel by client order id serves is named by that
+        cancel's own words, so it is left out here. Each other row is named until
+        the broker stops listing it, so it alarms until its cancel settles.
+        """
+        for row in read.orders:
+            broker = row.broker_order_id
+            if not is_broker_id(broker):
+                faults.append(
+                    "the broker lists an order open under an id the journal refuses, so the "
+                    "platform cannot cancel it by that id"
+                )
+                continue
+            reached, in_doubt = _reach(view, row, seq or 0)
+            held = _held(view, row)
+            if not reached:
+                # A row of an order a cancel by client order id serves is named by that cancel,
+                # and one of an order that ended after the read by the next read.
+                if held is not None and held.state not in _SERVED:
+                    faults.append(
+                        f"the broker lists the order {held.intent.client_order_id}, the broker's "
+                        f"{broker}, open, which the journal holds {held.state}, so the platform "
+                        "does not cancel it"
+                    )
+                continue
             if held is None:
-                faults.append(
-                    f"the broker lists its order {row.broker_order_id} open, which the journal "
-                    "does not hold, so the platform does not cancel it"
+                what = f"its order {broker}, which the journal does not hold"
+            elif in_doubt is not None:
+                what = (
+                    f"the order {in_doubt}, the broker's {broker}, which the journal holds in doubt"
                 )
-            elif held.state is OrderState.IN_DOUBT:
-                faults.append(
-                    f"the broker lists the order {held.intent.client_order_id}, the broker's "
-                    f"{row.broker_order_id}, which the journal holds in doubt, so the platform "
-                    "does not cancel it"
+            else:
+                what = (
+                    f"the order {held.intent.client_order_id}, the broker's {broker}, which the "
+                    f"journal holds {held.state}"
                 )
-            elif held.state not in _ACCEPTED and held.state is not OrderState.CANCEL_SENT:
+            mine = [one for one in view.row_cancels.values() if one.entry.broker_order_id == broker]
+            if not mine:
                 faults.append(
-                    f"the broker lists the order {held.intent.client_order_id}, the broker's "
-                    f"{row.broker_order_id}, open, which the journal holds {held.state}, so the "
-                    "platform does not cancel it"
+                    f"the broker lists {what}, and no cancel of it by its id has gone out"
                 )
+                continue
+            last = mine[-1]
+            if last.seq in view.rows_settled:
+                state = "settled"
+            elif last.seq in view.rows_refused:
+                state = "refused by the broker, and its repeat is #310's"
+            else:
+                state = "pending"
+            faults.append(
+                f"the broker still lists {what}, and the kill switch's cancel of it by its id at "
+                f"entry {last.seq} is {state}"
+            )
 
 
 def _late(view: View, now: datetime) -> tuple[tuple[str, str], ...]:
@@ -532,7 +717,125 @@ def _late(view: View, now: datetime) -> tuple[tuple[str, str], ...]:
                 f"cutoff is {cutoff:%Y-%m-%d %H:%M} UTC",
             )
         )
+    for row in view.pending_rows:
+        late.extend(_row_late(row, now))
     return tuple(late)
+
+
+def _row_late(row: RowCancel, now: datetime) -> list[tuple[str, str]]:
+    """The page of a cancel by the broker's id pending past its deadline, or nothing.
+
+    Its deadline counts from its own `row_cancel` entry, bounded by the cancel
+    cutoff of the session of the decision the read that listed the row was made
+    for, so it pages at the time the supervisor's halt reads.
+    """
+    deadline = cancel_deadline(row.at, row.decision_at)
+    if now <= deadline:
+        return []
+    broker = row.entry.broker_order_id
+    whose = (
+        f"the order {row.entry.client_order_id}, which the journal holds in doubt"
+        if row.entry.client_order_id is not None
+        else "an order the journal holds no open order for"
+    )
+    cutoff = cancel_cutoff(row.decision_at)
+    return [
+        (
+            f"row-{broker}",
+            f"the cancel by its id of the broker's {broker}, {whose}, which the kill switch's "
+            f"pass waits on, has been pending since {row.at:%Y-%m-%d %H:%M:%S} UTC, past its "
+            f"deadline of {deadline:%Y-%m-%d %H:%M:%S} UTC. The account's kill switch is pulled, "
+            f"so {pulled_step(broker)}, and leave the kill switch pulled. The platform's cancel "
+            f"cutoff is {cutoff:%Y-%m-%d %H:%M} UTC",
+        )
+    ]
+
+
+def _ended_by(order) -> int:
+    """The number of the entry that ended an order, its last."""
+    return order.entries[-1].seq if order.entries else 0
+
+
+def _held(view: View, row: BrokerOrder):
+    """The order the journal holds for a row: by the broker's id, or by a client order id it has
+    not acknowledged under another id, or `None`."""
+    held = view.acknowledged(row.broker_order_id)
+    if held is None and row.client_order_id is not None:
+        named = view.orders.get(row.client_order_id)
+        if named is not None and named.broker_order_id is None:
+            held = named
+    return held
+
+
+def _reach(view: View, row: BrokerOrder, read: int) -> tuple[bool, str | None]:
+    """Whether a cancel by the broker's id is the one that reaches a row of the `read` entry
+    numbered `read`, and the order in doubt it names, if any.
+
+    A row of an order the journal holds acknowledged, partly filled or with a
+    cancel pending is a cancel by client order id's, and a row of an order still
+    being sent or not yet sent is the send's. A row of an order that ended after
+    the read, such as by this pass's own cancel, was open when it was listed, and
+    the next read says whether it still stands.
+    """
+    held = _held(view, row)
+    if held is None:
+        return True, None
+    if held.state in ENDED:
+        return _ended_by(held) <= read, None
+    if held.state is OrderState.IN_DOUBT:
+        return True, held.intent.client_order_id
+    return False, None
+
+
+def _row_this_pull(part: str) -> Callable[[View, OrderRecord], str | None]:
+    """Why a cancel by client order id goes out no more this pull, asked by the order path.
+
+    An order in doubt whose row the pass cancelled by its broker id, and which a
+    lookup then acknowledged, has had the pull's one cancel where the broker
+    refused that one, and its repeat is #310's. One still pending stops it in
+    the order path itself. One the broker settled leaves it the cancel that
+    journals the order's end, since the broker answers it with the order ended.
+    """
+
+    def rule(view: View, order: OrderRecord) -> str | None:
+        broker = order.broker_order_id
+        for row in view.row_cancels.values():
+            if row.entry.broker_order_id != broker or row.seq not in view.rows_refused:
+                continue
+            if row.seq in view.rows_settled:
+                continue
+            read = view.reads.get(row.entry.read)
+            if read is not None and _of_pull(read, part):
+                return (
+                    f"the broker refused the kill switch's cancel of {order.intent.client_order_id}"
+                    f", the broker's {broker}, by its id at entry {row.seq} for this pull, so "
+                    "this cancel is not sent, and its repeat is #310's"
+                )
+        return None
+
+    return rule
+
+
+def _sent_this_pull(broker: str, part: str) -> Callable[[View], str | None]:
+    """Why a cancel by the broker's id goes out no more this pull, asked by the order path.
+
+    One cancel of a row goes out per pull, whatever its answer, and its repeat is
+    #310's. A cancel of an earlier pull rules out none of this pull's.
+    """
+
+    def rule(view: View) -> str | None:
+        for row in view.row_cancels.values():
+            if row.entry.broker_order_id != broker:
+                continue
+            read = view.reads.get(row.entry.read)
+            if read is not None and _of_pull(read, part):
+                return (
+                    f"the kill switch's cancel of the broker's {broker} by its id went out at "
+                    f"entry {row.seq} for this pull, and is not sent again"
+                )
+        return None
+
+    return rule
 
 
 def _live_in_order(view: View) -> list[tuple[str, OrderRecord]]:
@@ -575,8 +878,9 @@ def _refused_here(part: str) -> Callable[[View, ReadEntry | None], bool]:
 
 
 def _done(view: View, pull: tuple[str, datetime], read: int) -> StageRecord | None:
-    """The done entry, unless the journal holds one for the pull or an order has not ended."""
-    if pull in view.switched or view.live:
+    """The done entry, unless the journal holds one for the pull, an order has not ended, or a
+    cancel by the broker's id is pending."""
+    if pull in view.switched or view.live or view.pending_rows:
         return None
     return SwitchDoneEntry(pull[0], pull[1], read)
 

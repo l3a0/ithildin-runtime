@@ -34,6 +34,7 @@ from ithildinruntime.journal import (
     Journal,
     NumberTaken,
     Record,
+    RowCancelEntry,
     SendingEntry,
     body_of,
     kind_of,
@@ -165,6 +166,8 @@ ALLOWED = {
     ("cancel_refused", "CancelSent"): "Acknowledged",
     ("cancel_refused", "CancelSent part"): "PartlyFilled",
     ("cancel_answer", "CancelSent"): "CancelSent",
+    # The kill switch's cancel by the broker's id of a row of an order in doubt keeps it there.
+    ("row_cancel", "InDoubt"): "InDoubt",
     # A dispute moves no state, and is allowed wherever its fill was applied.
     ("disputed_fill", "PartlyFilled"): "PartlyFilled",
     ("disputed_fill", "Filled"): "Filled",
@@ -216,6 +219,7 @@ ACTS = (
     "cancelled",
     "cancel_refused",
     "cancel_answer",
+    "row_cancel",
 )
 # The routes that gave the order a broker's id, which a fill names it by.
 MAPPED = {
@@ -244,6 +248,7 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     # The kill switch's done entry moves none, and tests/test_kill_switch.py folds it.
     # A clear moves none, and tests/test_release.py folds it.
     # A hold moves none, and tests/test_holds.py folds it.
+    # An answer to a cancel by the broker's id moves none, and tests/test_row_cancel.py folds it.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
@@ -253,6 +258,7 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
         "switch_done",
         "clear",
         "hold",
+        "row_cancel_answer",
         *unowned,
         *stop,
     }
@@ -288,6 +294,7 @@ def test_3_every_state_against_every_kind(route_: str, act: str) -> None:
         "cancelled": cancelled(name, asked, done),
         "cancel_refused": cancel_refused(name, asked),
         "cancel_answer": cancel_answer(name, asked),
+        "row_cancel": RowCancelEntry("r9", name, 2, 1, 2),
     }[act]
     if route_ in UNFILLED and act == "disputed_fill":
         end = None

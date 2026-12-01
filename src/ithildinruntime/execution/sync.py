@@ -21,7 +21,9 @@ attempt at either halts the same way where the account moved.
    A `CancelSent` order's lookup goes through `OrderPath.cancel_lookup` and is
    judged by the cancel's own rule. Any other goes through
    `OrderPath.ended_lookup`, and each halt names the stored answer where one
-   was stored.
+   was stored. Each pending `row_cancel` whose id the broker no longer lists
+   is looked up through `OrderPath.row_lookup`, which journals an answer only
+   where it settles the cancel.
 
 What a person reads shows a broker's order or fill id where it is one the
 journal takes, and no other text of the broker's.
@@ -299,6 +301,12 @@ def journal_read(
                 view = account.view(report)
             elif order.state in AT_THE_BROKER and order.broker_order_id not in listed:
                 view = _ended(account, name, order, path, report, keep, stage, at)
+        for row in view.pending_rows:
+            if row.entry.broker_order_id not in listed:
+                # A cancel by the broker's id the kill switch's pass left pending, whose lookup
+                # settles it once the broker no longer lists the order, whatever the switch reads.
+                path.row_lookup(row, keep.quietly, stage, at)
+                view = account.view(report)
     except Halt:
         # With no read of the journal, which may be what stopped answering, so the halt or the
         # outage that stopped the lookups goes on unchanged.
