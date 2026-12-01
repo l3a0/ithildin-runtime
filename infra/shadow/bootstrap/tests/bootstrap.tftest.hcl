@@ -1,0 +1,373 @@
+# Plan-mode checks on shadow's bootstrap, against literals. Every run plans, because test
+# cleanup cannot destroy a prevent_destroy resource.
+#
+# Each role's policy is written out whole under tests/policies/, so a widened action, a
+# wider resource, a dropped refusal or a new statement fails here. Read a change to one of
+# those files against 07-deployment.md's "Rule 5: the runtime's credential does only what
+# the rules need" and the code that calls the grant before updating it.
+
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "000000000000"
+    }
+  }
+
+  # The topic policy's ARN must look like an ARN, and the mock's random string does not.
+  mock_resource "aws_sns_topic" {
+    defaults = {
+      arn = "arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"
+    }
+  }
+
+  mock_resource "aws_iam_policy" {
+    defaults = {
+      arn = "arn:aws:iam::000000000000:policy/mock"
+    }
+  }
+}
+
+# Each ARN another resource names gets the value AWS would give it, so a condition naming the
+# wrong boundary or a trust naming the wrong role fails the checks below.
+override_resource {
+  target = aws_iam_policy.schedule_boundary
+  values = { arn = "arn:aws:iam::000000000000:policy/ithildin-shadow-session-ready-schedule-boundary" }
+}
+
+override_resource {
+  target = aws_iam_policy.route_boundary
+  values = { arn = "arn:aws:iam::000000000000:policy/ithildin-shadow-session-ready-route-boundary" }
+}
+
+override_resource {
+  target = aws_iam_role.vm
+  values = { arn = "arn:aws:iam::000000000000:role/ithildin-shadow-vm" }
+}
+
+variables {
+  state_bucket   = "example-state"
+  lake_bucket    = "example-lake"
+  adopt_existing = false
+}
+
+run "each_github_trust_names_the_shadow_environment_and_one_workflow_file_on_main" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role.apply.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Federated = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com" }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:l3a0@5200900/ithildin-runtime@1437672674:environment:shadow:job_workflow_ref:l3a0/ithildin-runtime/.github/workflows/infra.yml@refs/heads/main"
+        }
+      }
+    }]
+    error_message = "The apply role's trust is not exactly infra.yml in the shadow environment on main."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_role.deploy.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Federated = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com" }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:l3a0@5200900/ithildin-runtime@1437672674:environment:shadow:job_workflow_ref:l3a0/ithildin-runtime/.github/workflows/publish.yml@refs/heads/main"
+        }
+      }
+    }]
+    error_message = "The deploy role's trust is not exactly publish.yml in the shadow environment on main."
+  }
+
+  assert {
+    condition     = aws_iam_openid_connect_provider.github.url == "https://token.actions.githubusercontent.com" && aws_iam_openid_connect_provider.github.client_id_list == toset(["sts.amazonaws.com"])
+    error_message = "The OIDC provider is not GitHub's, with the sts audience alone."
+  }
+}
+
+run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role.vm.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = "000000000000" } }
+    }]
+    error_message = "The VM's role is not trusted by EC2 in this account alone."
+  }
+
+  assert {
+    condition     = aws_iam_instance_profile.vm.role == "ithildin-shadow-vm" && aws_iam_instance_profile.vm.name == "ithildin-shadow-vm"
+    error_message = "The VM's instance profile does not carry the VM's role."
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(aws_iam_role.process))) == jsonencode(["alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"])
+    error_message = "The processes with a role are not the supervisor and the seven workers."
+  }
+
+  assert {
+    condition = alltrue([for k, r in aws_iam_role.process :
+      r.name == "ithildin-shadow-${k}"
+      && r.max_session_duration == 3600
+      && jsondecode(r.assume_role_policy).Statement == [{
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::000000000000:role/ithildin-shadow-vm" }
+        Action    = "sts:AssumeRole"
+      }]
+    ])
+    error_message = "A process's role is not trusted by the VM's role alone, by its exact ARN, for sessions of an hour."
+  }
+}
+
+run "each_role_holds_exactly_its_reviewed_policy" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.apply.policy) == jsondecode(file("${path.module}/tests/policies/apply.json"))
+    error_message = "The apply role's policy differs from tests/policies/apply.json."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.deploy.policy) == jsondecode(file("${path.module}/tests/policies/deploy.json"))
+    error_message = "The deploy role's policy differs from tests/policies/deploy.json."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.vm.policy) == jsondecode(file("${path.module}/tests/policies/vm.json"))
+    error_message = "The VM's role's policy differs from tests/policies/vm.json."
+  }
+
+  assert {
+    condition = alltrue([for k, p in aws_iam_role_policy.process :
+      jsondecode(p.policy) == jsondecode(file("${path.module}/tests/policies/${k}.json"))
+    ])
+    error_message = "A process's policy differs from its file under tests/policies/."
+  }
+}
+
+run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
+  command = plan
+
+  # Pinned apart from the whole files, so an edit that drops a refusal from one file and the
+  # policy together still fails.
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [for v in values(aws_iam_role_policy.process) : v.policy],
+      ) : length(setsubtract([
+        "RefuseTheBrokerKey",
+        "RefuseRecursiveParameterReads",
+        "RefuseParameterWrites",
+        "RefuseRemoteSessionsAndCommands",
+        "RefuseOtherAccountsRoles",
+    ], [for s in jsondecode(p).Statement : s.Sid if s.Effect == "Deny"])) == 0])
+    error_message = "A role lacks one of the refusals every shadow role carries."
+  }
+
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [for v in values(aws_iam_role_policy.process) : v.policy],
+      ) : alltrue([for s in jsondecode(p).Statement :
+        alltrue([for a in s.Action : a != "*" && a != "ssm:StartSession" && a != "ssm:SendCommand" && a != "ssm:GetParametersByPath" && !startswith(a, "iam:Attach")]) if s.Effect == "Allow"
+    ])])
+    error_message = "A role allows every action, a remote session or command, a recursive parameter read, or attaching a managed policy."
+  }
+
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [for v in values(aws_iam_role_policy.process) : v.policy],
+      ) : alltrue([for s in jsondecode(p).Statement :
+        alltrue([for a in s.Action : !startswith(a, "iam:")]) if s.Effect == "Allow"
+    ])])
+    error_message = "A role other than the apply role allows an IAM action."
+  }
+}
+
+run "the_session_ready_boundaries_allow_only_the_checks_own_two_calls" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_policy.schedule_boundary.policy).Statement == [{
+      Sid       = "WriteTheSessionReadyNamespace"
+      Effect    = "Allow"
+      Action    = ["cloudwatch:PutMetricData"]
+      Resource  = ["*"]
+      Condition = { StringEquals = { "cloudwatch:namespace" = "Ithildin/SessionReady" } }
+    }]
+    error_message = "The schedule role's boundary allows more than writing the Ithildin/SessionReady namespace."
+  }
+
+  assert {
+    condition = jsondecode(aws_iam_policy.route_boundary.policy).Statement == [{
+      Sid      = "InvokeThePushDestination"
+      Effect   = "Allow"
+      Action   = ["events:InvokeApiDestination"]
+      Resource = ["arn:aws:events:us-east-1:000000000000:api-destination/ithildin-shadow-push/*"]
+    }]
+    error_message = "The route role's boundary allows more than invoking the push topic's destination."
+  }
+}
+
+run "the_state_bucket_keeps_every_version" {
+  command = plan
+
+  assert {
+    condition     = aws_s3_bucket.state.bucket == "example-state" && aws_s3_bucket_versioning.state.versioning_configuration[0].status == "Enabled"
+    error_message = "The state bucket is not versioned."
+  }
+}
+
+run "the_budget_alarm_is_fifty_dollars_a_month_to_its_topic" {
+  command = plan
+
+  assert {
+    condition     = aws_budgets_budget.monthly.limit_amount == "50" && aws_budgets_budget.monthly.limit_unit == "USD" && aws_budgets_budget.monthly.time_unit == "MONTHLY" && aws_budgets_budget.monthly.budget_type == "COST"
+    error_message = "The budget alarm is not 50 US dollars of cost a month."
+  }
+
+  assert {
+    condition     = aws_budgets_budget.monthly.cost_types[0].include_credit == false
+    error_message = "The budget subtracts AWS credits, so credits can hold its spend at zero and the alarm never fires."
+  }
+
+  assert {
+    condition = jsonencode([for n in aws_budgets_budget.monthly.notification : {
+      comparison_operator = n.comparison_operator
+      threshold           = n.threshold
+      threshold_type      = n.threshold_type
+      notification_type   = n.notification_type
+      topics              = n.subscriber_sns_topic_arns
+      emails              = n.subscriber_email_addresses
+      }]) == jsonencode([{
+      comparison_operator = "GREATER_THAN"
+      threshold           = 100
+      threshold_type      = "PERCENTAGE"
+      notification_type   = "ACTUAL"
+      topics              = ["arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"]
+      emails              = null
+    }])
+    error_message = "The budget alarm does not notify its topic, and only its topic, when actual spend passes the whole budget."
+  }
+
+  assert {
+    condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement == [{
+      Sid       = "AdmitOnlyThisAccountsBudgets"
+      Effect    = "Allow"
+      Principal = { Service = "budgets.amazonaws.com" }
+      Action    = "SNS:Publish"
+      Resource  = "arn:aws:sns:us-east-1:000000000000:ithildin-shadow-alarms"
+      Condition = { StringEquals = { "aws:SourceAccount" = "000000000000" } }
+    }]
+    error_message = "The alarm topic admits more than this account's budgets publishing to it."
+  }
+
+  assert {
+    condition     = aws_sns_topic.alarms.name == "ithildin-shadow-alarms"
+    error_message = "The shadow account's alarm topic is not named ithildin-shadow-alarms, the name the docs give."
+  }
+}
+
+# Each input that names a grant's resource refuses a value that would widen it.
+
+run "a_lake_prefix_with_a_wildcard_is_refused" {
+  command = plan
+
+  variables {
+    lake_prefix = "*"
+  }
+
+  expect_failures = [var.lake_prefix]
+}
+
+run "a_lake_prefix_with_a_slash_is_refused" {
+  command = plan
+
+  variables {
+    lake_prefix = "lake/x"
+  }
+
+  expect_failures = [var.lake_prefix]
+}
+
+run "an_empty_lake_prefix_is_refused" {
+  command = plan
+
+  variables {
+    lake_prefix = ""
+  }
+
+  expect_failures = [var.lake_prefix]
+}
+
+run "a_lake_bucket_that_is_no_bucket_name_is_refused" {
+  command = plan
+
+  variables {
+    lake_bucket = "*"
+  }
+
+  expect_failures = [var.lake_bucket]
+}
+
+run "a_state_bucket_that_is_no_bucket_name_is_refused" {
+  command = plan
+
+  variables {
+    state_bucket = "a/b"
+  }
+
+  expect_failures = [var.state_bucket]
+}
+
+run "a_deploy_workflow_outside_the_workflows_folder_is_refused" {
+  command = plan
+
+  variables {
+    deploy_workflow = "../ci.yml"
+  }
+
+  expect_failures = [var.deploy_workflow]
+}
+
+run "a_deploy_workflow_with_a_wildcard_is_refused" {
+  command = plan
+
+  variables {
+    deploy_workflow = "*.yml"
+  }
+
+  expect_failures = [var.deploy_workflow]
+}
+
+run "each_role_holds_its_one_inline_policy_and_no_attached_one" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "deploy", "vm", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"]))
+    error_message = "A role is missing from the exclusive list of inline policies."
+  }
+
+  assert {
+    condition = alltrue([for k, v in aws_iam_role_policies_exclusive.each :
+      v.role_name == "ithildin-shadow-${k}"
+      && length(v.policy_names) == 1
+    ])
+    error_message = "A role's exclusive list names another role, or more or fewer than its one inline policy."
+  }
+
+  assert {
+    condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
+      v.role_name == "ithildin-shadow-${k}" && length(v.policy_arns) == 0
+    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 11
+    error_message = "A role may hold an attached managed policy."
+  }
+}

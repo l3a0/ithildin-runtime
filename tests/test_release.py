@@ -28,6 +28,7 @@ from ithildinruntime.core import (
     parse_caps,
     parse_release_needs_blob,
     release_key,
+    result_key,
     sha256_of,
     strategy_halt_key,
     strategy_halts_prefix,
@@ -35,7 +36,7 @@ from ithildinruntime.core import (
 from ithildinruntime.execution.controls import Controls, Stopping, Where
 from ithildinruntime.journal import ClearEntry, Journal
 from ithildinruntime.journal.initial_risk import positions
-from ithildinruntime.runtime.supervisor import EXIT_HELD, EXIT_STOPPED
+from ithildinruntime.runtime.supervisor import EXIT_HELD, EXIT_STALLED, EXIT_STOPPED
 from ithildinruntime.runtime.supervisor.hold import clears_of, write_halts
 from tests.support.journals import (
     ACCOUNT,
@@ -758,6 +759,35 @@ def test_a_start_names_a_halt_whose_clear_released_nothing(tmp_path: Path) -> No
         f"{CHAN} (whose clear released nothing: a clear names it and no release blob, which the "
         "hard caps need) is still held by a halt no clear has released"
     ) in alarm
+
+
+@pytest.mark.parametrize("unknown", ["journal", "caps"])
+def test_a_stall_after_a_halt_no_clear_is_known_to_release_says_it_stays_while_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unknown: str
+) -> None:
+    """A halt stands at a start whose release test cannot tell whether a clear releases it,
+    because the journal or the hard caps could not be read, and the run stalls. The stall
+    alarm keeps its held wording rather than promise a restart keeps the next session clear."""
+    import ithildinruntime.runtime.supervisor as supervisor
+    from tests.test_supervisor import CLOSE, DECIDED, DEPLOYMENT
+
+    world = World(tmp_path)
+    _held_at_a_start(world)
+    for name in world.held():
+        add(world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed"))
+    if unknown == "journal":
+        world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
+        monkeypatch.setattr(supervisor, "clears_of", lambda journal: None)
+    # With no caps stored, the release test cannot tell whether a clear alone releases.
+    send = result_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY], "execution/send")
+    (world.root / send).unlink()
+    world.timer.at = CLOSE
+    assert world.supervisor().run(TODAY).code == EXIT_STALLED
+    named, stall = world.alarms()
+    reason = "whose journal could not be read" if unknown == "journal" else "hard caps"
+    assert f"{CHAN} (" in named and reason in named and "is still held" in named
+    assert "stays held while a halt no clear has released is there" in stall
+    assert "unless" not in stall
 
 
 # The order path's three checks, each reading the journal's clears.

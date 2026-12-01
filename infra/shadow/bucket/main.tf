@@ -1,0 +1,109 @@
+# Shadow's bucket, from infra/modules/bucket. Its settings are the owner's alone, so the
+# owner applies this from the laptop and no workflow does, as 07-deployment.md's
+# "Environment rule 10: how an environment's infrastructure is applied" says. Every role it
+# names is created by infra/shadow/bootstrap, which the owner applies first.
+# docs/what-a-person-runs.md's "Set up the shadow environment" carries the steps.
+
+terraform {
+  required_version = "~> 1.13"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+
+  # The bucket arrives through `tofu init -backend-config=<file>`, so no tracked file names
+  # it. Only the owner's role writes this key.
+  backend "s3" {
+    key          = "bucket/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}
+
+provider "aws" {
+  region = "us-east-1"
+}
+
+data "aws_caller_identity" "current" {}
+
+variable "promotion_principal_arns" {
+  description = "Paper's promotion role, which reads shadow's records from paper's account. Listing it only lifts the refusal of unlisted principals, and a read from another account also needs an Allow in this bucket's policy, so #205 adds both by an owner apply. Empty until then."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for a in var.promotion_principal_arns : can(regex("^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$", a))])
+    error_message = "Each promotion principal is an IAM role's ARN."
+  }
+}
+
+locals {
+  account_id = data.aws_caller_identity.current.account_id
+  role       = "arn:aws:iam::${local.account_id}:role"
+
+  # infra/shadow/bootstrap creates these with fixed names, and AWS Organizations creates the
+  # owner's role in every account it creates. No operator other than the owner exists yet,
+  # so shadow has no operator's role.
+  owner_role = "${local.role}/OrganizationAccountAccessRole"
+  runtime_roles = [for c in ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"] :
+    "${local.role}/ithildin-shadow-${c}"
+  ]
+  vm_role     = "${local.role}/ithildin-shadow-vm"
+  deploy_role = "${local.role}/ithildin-shadow-deploy"
+  apply_role  = "${local.role}/ithildin-shadow-apply"
+}
+
+module "bucket" {
+  source = "../../modules/bucket"
+
+  # runtime/deployment.py's bucket for shadow.
+  name = "ithildin-runtime-shadow"
+
+  # Environment rule 5: that environment's own runtime, deploy, promotion and apply roles,
+  # and the owner's. The apply role holds no grant on the bucket today, and Rule 5 gives it
+  # the reads of the window between sessions, which #11 builds.
+  allowed_principal_arns = concat(
+    local.runtime_roles,
+    [local.vm_role, local.deploy_role, local.apply_role, local.owner_role],
+    var.promotion_principal_arns,
+  )
+  runtime_principal_arns  = local.runtime_roles
+  settings_principal_arns = [local.owner_role]
+  owner_principal_arns    = [local.owner_role]
+  switch_clearer_arns     = [local.owner_role]
+  stop_clearer_arns       = [local.owner_role]
+  off_switch_clearer_arns = [local.owner_role]
+  caps_writer_arns        = [local.owner_role]
+
+  # A runtime bucket's lifecycle may do only these three, as design.md's "Rule 1: Object
+  # Lock and the lifecycle rules" says: expire heartbeats, expire the noncurrent versions
+  # of leases, and abort an unfinished upload.
+  lifecycle_rules = [
+    {
+      id                     = "expire-heartbeats"
+      prefix                 = "heartbeats/"
+      expire_current_days    = 7
+      expire_noncurrent_days = 1
+    },
+    {
+      id                     = "expire-old-lease-versions"
+      prefix                 = "leases/"
+      expire_noncurrent_days = 1
+    },
+    {
+      id                      = "abort-unfinished-uploads"
+      prefix                  = ""
+      abort_incomplete_upload = 1
+    },
+  ]
+}
+
+output "bucket" {
+  description = "Shadow's bucket's name."
+  value       = module.bucket.name
+}
