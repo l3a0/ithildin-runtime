@@ -16,6 +16,8 @@ __all__ = [
     "CLOCK_FAULT",
     "CLOCK_NEAR",
     "HALT_STORED",
+    "LOAD_NEAR",
+    "LOAD_PLANNING",
     "MOVE_FLAG",
     "SUPERVISOR_STALE",
     "WATCH_SILENT",
@@ -50,6 +52,12 @@ CLOCK_NEAR = Kind(
     "monitoring.clock-near",
     _MONITORING,
     "The machine's clock nears its bound of a time server",
+)
+LOAD_NEAR = Kind("monitoring.load-near", _OPERATIONS, "Load nears the 1x limit")
+LOAD_PLANNING = Kind(
+    "monitoring.load-planning",
+    _OPERATIONS,
+    "Load reaches the level where the rewrite's planning starts",
 )
 CLAIM_UNREAD = Kind(
     "monitoring.claim-unread",

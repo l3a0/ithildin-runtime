@@ -54,6 +54,7 @@ __all__ = [
     "Clock",
     "CostModel",
     "DataSource",
+    "Host",
     "Progress",
     "Queue",
     "RiskGate",
@@ -115,6 +116,14 @@ class Clock(Protocol):
         `at` returns whether or not a stop was asked.
         """
         ...
+
+
+class Host(Protocol):
+    """The VM's own load: `/proc/meminfo` and `/proc/stat` on Linux, which monitoring judges."""
+
+    def meminfo(self) -> str: ...
+
+    def stat(self) -> str: ...
 
 
 class Timer(Protocol):

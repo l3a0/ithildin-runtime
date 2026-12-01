@@ -889,7 +889,7 @@ when it starts or wakes, a claim older than a short limit with no sent
 record pushes again. So a
 monitoring killed between its claim and its push can repeat an alarm,
 rarely, and within its run never drops one, a repeat being the cheaper failure.
-A flag's page still owed is pushed again in the next run too. A run's own page
+A flag's page, or a page under `load/` at the rewrite's planning level or for a VM group, still owed is pushed again in the next run too. A run's own page
 still owed when the run ends is pushed again by no later run, which
 [#277](https://github.com/l3a0/ithildin-runtime/issues/277) builds, and until
 then the owner reads the host's journal before each session, as [What each

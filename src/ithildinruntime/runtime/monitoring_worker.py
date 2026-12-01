@@ -6,7 +6,8 @@ the rest of the table, and it keeps the plan's order. The worker builds one
 the stage's ping too. The watch also takes the plan's ping-only entries, so a
 holiday's run pings with no decision. A backtest runs the stage alone, with no
 watch and no ping, because its clock is history's and no dead-man check
-watches it.
+watches it. So a backtest judges no load either: the watch pages the load the
+release fixes and reads the VM's own, as `monitoring/watch.py` says.
 """
 
 from __future__ import annotations
@@ -19,13 +20,22 @@ from ithildinruntime.core import (
     MONITORING_STAGE,
     BlobStore,
     Clock,
+    Host,
     Mode,
     Plan,
     StageKind,
     Storage,
     Timer,
 )
-from ithildinruntime.monitoring import DeadMan, MonitoringStage, Pages, PingOnly, Pushes, Watch
+from ithildinruntime.monitoring import (
+    DeadMan,
+    LoadFinding,
+    MonitoringStage,
+    Pages,
+    PingOnly,
+    Pushes,
+    Watch,
+)
 
 from .loop import Stage, Table
 
@@ -62,6 +72,9 @@ class MonitoringWorker:
         refused_at: Callable[[], datetime | None] = lambda: None,
         recall: Callable[[], datetime | None] = lambda: None,
         remember: Callable[[datetime], None] = lambda at: None,
+        load: Callable[[Plan], Sequence[LoadFinding]] | None = None,
+        host: Host | None = None,
+        boot: str | None = None,
     ) -> None:
         instance = f"monitoring@{deployment}-{secrets.token_hex(4)}"
         record = _guarded(record)
@@ -116,6 +129,9 @@ class MonitoringWorker:
                 record=record,
                 counts=counts,
                 ping_only=ping_only,
+                load=None if load is None else lambda: load(plan),
+                host=host,
+                boot=boot,
             )
             if trading
             else None

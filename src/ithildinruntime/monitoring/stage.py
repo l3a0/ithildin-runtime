@@ -385,8 +385,8 @@ class MonitoringStage:
         if silence is not None and silence[0] > WATCH_SILENT_AFTER:
             silent, since = silence
             alarm = WATCH_SILENT(
-                f"monitoring's watch of the clock and the supervisor has not run for "
-                f"{silent:.0f} seconds at the decision of {at:%Y-%m-%dT%H:%M}Z, so neither is "
+                f"monitoring's watch of the clock, the supervisor and the VM's load has not run "
+                f"for {silent:.0f} seconds at the decision of {at:%Y-%m-%dT%H:%M}Z, so none is "
                 "watched. Restart monitoring's unit, on shadow and paper by the owner or the "
                 "operator and on live by the owner, unless a withheld ping's line says "
                 f"{NOT_KEPT}, since a restart drops that withhold",
