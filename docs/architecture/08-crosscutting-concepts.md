@@ -763,7 +763,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | An override | `accounts/<account>/overrides/<sha256>.json` |
 | A live release | `accounts/<account>/releases/<sha256>.json` |
 | An owner's record confirming a broker's trade, under a prefix [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names | [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds the key |
-| A load page's claim and its sent record, which outlive every run and release, one for each load parameter and level in the environment, such as `load/portfolios-8/` at the rewrite's planning level and `load/vm_group_deployments-2/` for a VM group's second deployment | `load/<parameter>-<level>/claim.json`, `load/<parameter>-<level>/sent.json` |
+| A load page's claim and its sent record, which outlive every run and release, one for each load parameter and level in the environment, such as `load/portfolios-8/` at the rewrite's planning level and `load/vm_group_deployments-<count>/` for each count of a VM group's deployments past its limit | `load/<parameter>-<level>/claim.json`, `load/<parameter>-<level>/sent.json` |
 | Monitoring's claim on a flag's page and its sent record, which outlive every run | `flags/<deployment>/<instrument>/<session>-<field>-<rule>/claim.json`, `.../sent.json` |
 | Monitoring's claim on each other page of a run and its sent record | `runs/<deployment>/<run>/monitoring/pages/<page>/claim.json`, `.../sent.json` |
 | Monitoring's record of each ping it sent or withheld, and the supervisor's heartbeat | `heartbeats/<deployment>/monitoring/<UTC time>.json`, `heartbeats/<deployment>/supervisor/<UTC time>.json` |

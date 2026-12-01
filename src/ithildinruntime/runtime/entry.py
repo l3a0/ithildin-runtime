@@ -121,6 +121,7 @@ from ithildinruntime.core import (
     Clock,
     CodecError,
     Halt,
+    Host,
     Mode,
     Plan,
     Queue,
@@ -134,7 +135,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.splits import SplitRecord
-from ithildinruntime.monitoring import Host, LoadFinding
+from ithildinruntime.monitoring import LoadFinding
 
 from .alarms import PLAN_UNRUN, SETTING
 from .alpha_worker import alpha_handlers

@@ -19,6 +19,7 @@ from ithildinruntime.core import (
     MONITORING_STAGE,
     BlobStore,
     Clock,
+    Host,
     Mode,
     Plan,
     StageKind,
@@ -27,7 +28,6 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.monitoring import (
     DeadMan,
-    Host,
     LoadFinding,
     MonitoringStage,
     Pages,

@@ -23,7 +23,11 @@ an alert channel and never the environment's name.
    watch pages what it finds. It reads the one environment the machine is in and
    the plan, never all of `ENVIRONMENTS`, because each environment reads only its
    own entry. It takes a sequence of deployments, so a test can feed it more than
-   the one `Environment` holds.
+   the one `Environment` holds. Monitoring is handed it bound to the environment,
+   the one exception to the rule above, because the plan is known only once
+   monitoring's worker is built, and a computation that fails must page from the
+   watch rather than stop the worker. Monitoring never reads which environment it
+   is in.
 4. **Schedules live here.** design.md's `### Strategies, schedules and
    decisions` leaves where schedules live to #11. A schedule here stays outside
    its strategy's hash, so changing one moves no hash, until #11 folds the
@@ -128,6 +132,11 @@ class Environment:
     # Seconds a received message stays hidden before SQS hands it out again.
     visibility: int = field(default=60)
 
+    @property
+    def deployments(self) -> tuple[Deployment, ...]:
+        """Every deployment the environment lists, which the load alarms count."""
+        return (self.deployment,)
+
     def queue_name(self, component: str) -> str:
         """Each reader's queue is `<prefix>-<reader>`, as the test environment's are."""
         return f"{self.queue_prefix}-{component}"
@@ -186,12 +195,12 @@ def release_load(
 ) -> tuple[LoadFinding, ...]:
     """What of the load the release fixes for `place` and `plan` is past its limit.
 
-    `deployments` defaults to the one `place` holds. Every deployment of an
+    `deployments` defaults to every one `place` lists. Every deployment of an
     environment sits on its one VM group today, so the group's count is theirs.
     The decisions are `plan`'s own, counted for each session, because the limit is
     one deployment's, and a sum across deployments would hide one past it.
     """
-    listed = tuple((place.deployment,) if deployments is None else deployments)
+    listed = tuple(place.deployments if deployments is None else deployments)
     table = sessions or load_sessions()
     found: list[LoadFinding] = []
     by_session: dict[Session, list[datetime]] = {}
@@ -238,18 +247,20 @@ def release_load(
                 f"the release lists {len(listed)} portfolios in the {place.name} environment "
                 f"({names}), at or past the level of {PLANNING_LEVEL} where the rewrite's "
                 "planning starts. design.md's `## Design for 10x, plan the rewrite before "
-                "100x, build at 1x` says what the rewrite replaces, and the owner holds at "
-                "ten until it lands",
+                "100x, build at 1x` says what the rewrite replaces, and proposes holding at "
+                "ten portfolios until it lands",
                 True,
             )
         )
-    if _near(len(listed), GROUP_LIMIT):
-        first = GROUP_LIMIT + 1 if GROUP_LIMIT <= 1 else int(GROUP_LIMIT * NEAR) + 1
+    # At a limit of one deployment, a second pages. #11 writes the 75% rule for a group when
+    # it measures a larger limit on paper.
+    # Each further deployment pages once, under a claim that names its count.
+    if len(listed) > GROUP_LIMIT:
         found.append(
             LoadFinding(
                 False,
                 "vm_group_deployments",
-                str(first),
+                str(len(listed)),
                 f"the release lists {len(listed)} deployments on the {place.name} "
                 f"environment's VM group ({names}), past its limit of {GROUP_LIMIT}. A "
                 "second group, or a measured limit, comes before another deployment",
@@ -260,5 +271,5 @@ def release_load(
 
 
 def _near(count: int, limit: int) -> bool:
-    """Whether `count` passes 75% of `limit`, or, where the limit is one, passes the limit."""
-    return count > limit if limit <= 1 else count > limit * NEAR
+    """Whether `count` passes 75% of `limit`."""
+    return count > limit * NEAR

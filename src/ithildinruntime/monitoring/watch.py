@@ -57,6 +57,7 @@ from ithildinruntime.core import (
     ClockReading,
     CodecError,
     Heartbeat,
+    Host,
     StoreError,
     Timer,
     answer_fault,
@@ -79,7 +80,6 @@ from .load import (
     CPU_LIMIT,
     CPU_WINDOW,
     MEMORY_LIMIT,
-    Host,
     LoadFinding,
     cpu_times,
     memory_of,
@@ -159,7 +159,7 @@ def clock_alarms(reading: ClockReading) -> list[tuple[str, str, bool]]:
 
 
 class Watch:
-    """Monitoring's timer: the clock, the supervisor's heartbeat and owed pages, each tick."""
+    """Monitoring's timer: the clock, the supervisor's heartbeat, load and owed pages, each tick."""
 
     def __init__(
         self,
@@ -399,11 +399,11 @@ class Watch:
         found: list[tuple[str, str]] = []
         try:
             total, available = memory_of(self._host.meminfo())
+            used = 1 - available / total
         except Exception as error:
             line["memory"] = {"failed": type(error).__name__}
             found.append(("memory-unread", _unread("memory", "/proc/meminfo", error)))
         else:
-            used = 1 - available / total
             line["memory"] = {"total_kb": total, "available_kb": available, "used": round(used, 4)}
             if used > MEMORY_LIMIT:
                 found.append(

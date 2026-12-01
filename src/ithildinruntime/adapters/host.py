@@ -1,4 +1,4 @@
-"""The reader of the VM's own load, behind monitoring's `Host` port.
+"""The reader of the VM's own load, behind `core`'s `Host` port.
 
 Linux writes `/proc/meminfo` and `/proc/stat` for the whole machine, and neither
 is namespaced, so a container reads the VM's figures. Tests hand monitoring's

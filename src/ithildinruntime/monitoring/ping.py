@@ -10,10 +10,10 @@ channel refused. The answer is this withhold, in three cases.
 1. **A page monitoring owes.** While a page it claimed has no sent record
    because the channel refused it, monitoring sends no ping, so the dead-man
    check pages through healthchecks.io's own route. As it starts, monitoring
-   holds owed every claim of its run, and every flag claim, with no sent
-   record, and a listing of them the store will not give withholds too, so a
-   restart forgets no refused page within a run, and a flag claim is held in
-   every run. #277 covers a run's own pages in the next run.
+   holds owed every claim of its run, every flag claim and every claim under
+   `load/`, with no sent record, and a listing of them the store will not give
+   withholds too, so a restart forgets no refused page within a run, and a flag
+   or load claim is held in every run. #277 covers a run's own pages in the next run.
 2. **A push the forwarder had refused.** The forwarder on the host writes the
    latest refusal to a marker and never removes it. Each ping and each withhold
    is a `PingRecord` at `heartbeat_key(deployment, "monitoring", at)`, which

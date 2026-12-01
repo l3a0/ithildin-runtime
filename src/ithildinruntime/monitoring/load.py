@@ -10,7 +10,7 @@ of finding, and a measure that cannot be read pages too, never reading as zero.
    release's table. `runtime/deployment.py`'s `release_load` turns them into
    `LoadFinding`s, and the watch pages them once, at its first tick.
 2. **What the VM measures.** The watch reads `/proc/meminfo` and `/proc/stat`
-   through a `Host`, on each tick, and judges them here.
+   through `core`'s `Host` port, on each tick, and judges them here.
    - Memory use is 1 less `MemAvailable` over `MemTotal`, because `MemFree`
      counts the page cache as used. It pages past `MEMORY_LIMIT`.
    - CPU is judged against the machine's baseline, not its whole. 07-deployment.md
@@ -28,7 +28,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import timedelta
-from typing import Protocol
 
 __all__ = [
     "CPU_BASELINE",
@@ -36,7 +35,6 @@ __all__ = [
     "CPU_WINDOW",
     "MEMORY_LIMIT",
     "NEAR",
-    "Host",
     "LoadFinding",
     "cpu_times",
     "memory_of",
@@ -49,16 +47,9 @@ MEMORY_LIMIT = NEAR
 # (https://aws.amazon.com/ec2/instance-types/t4/, read 2026-11-30). A change of machine type
 # changes it in the same pull request.
 CPU_BASELINE = 0.20
-CPU_LIMIT = NEAR * CPU_BASELINE
+# Rounded so an hour of exactly 15% reads as at the limit, not a float's width past it.
+CPU_LIMIT = round(NEAR * CPU_BASELINE, 9)
 CPU_WINDOW = timedelta(hours=1)
-
-
-class Host(Protocol):
-    """The port that reads the VM's own load, `/proc/meminfo` and `/proc/stat` on Linux."""
-
-    def meminfo(self) -> str: ...
-
-    def stat(self) -> str: ...
 
 
 @dataclass(frozen=True)
