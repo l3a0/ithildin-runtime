@@ -14,7 +14,8 @@ pages none of it.
    writes through no link, since it runs as root.
 2. `alarm <unit>` is every unit's `OnFailure` handler, and `docker.service`'s.
    It pages the environment's push topic with the unit, whether it restarts,
-   stays down or reached its start limit, its result and its count of restarts.
+   stays down, reached its start limit or could not be read, its result and its
+   count of restarts.
    A restarting unit pages once, and again each `REPEAT` while it goes on, so a
    crash loop cannot spend the push server's daily limit, and every other
    outcome pages each time. It reads the topic's address from the file the host's settings
@@ -33,8 +34,8 @@ pages none of it.
 6. `stop` is the stop timer's service. It stops `ithildin.target`, waits until
    each of its units has stopped, and removes the run's local release file, so no
    worker started by hand before the next run starts on the last run's release.
-   Where a unit still runs past its bound, or systemd cannot say, it fails, which
-   pages, and keeps the file.
+   Where a unit still runs past its bound it fails, which pages, and still removes
+   the file. Where systemd cannot say which units run, it fails and keeps the file.
 7. `digest <path>` prints the one release digest a pin or release file holds,
    read in one open that refuses a link, a pipe or anything but a regular file,
    or ends with 2. Each container's unit reads its image's digest through it.
@@ -113,7 +114,7 @@ def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
         "StartLimitBurst",
     )
     shown = runner(["systemctl", "show", unit, *(f"--property={name}" for name in names)])
-    if shown.returncode != 0 or not shown.stdout.strip():
+    if shown.returncode != 0 or "ActiveState=" not in shown.stdout:
         # A state that cannot be read is no state, so the page says so and is never held.
         return {}
     state = dict.fromkeys(names, "")
@@ -121,7 +122,7 @@ def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
         key, _, value = line.partition("=")
         if key in state:
             state[key] = value
-    return state
+    return state if state["ActiveState"] else {}
 
 
 # 1. The stop handler
@@ -254,6 +255,8 @@ def alarm_text(unit: str, environment: str, state: Mapping[str, str]) -> tuple[s
         # systemd 259 counts the restart the limit refused, so the restarts that ran are one fewer.
         restarts = str(int(restarts) - 1)
     status = state.get("ExecMainStatus") or "unknown"
+    if happened == "unread":
+        restarts = "an unknown number of"
     title = f"ithildin {environment}: {unit} {headline}"
     killed = (
         " A status of 137 is a kill, such as the host's watchdog's, whose own journal "
@@ -612,6 +615,10 @@ def running_units(runner: Run = run) -> list[str]:
     # Each row is the unit, its load state, its active state and its sub-state. Any active
     # state but a stopped one counts, so a state systemd adds later reads as running.
     rows = [line.split() for line in listed.stdout.splitlines() if line.strip()]
+    # With `--all` systemd lists every member, so one it left out is a read that failed.
+    missing = sorted(set(members) - {row[0] for row in rows})
+    if missing:
+        raise UnitsUnread(f"systemd listed no state for {', '.join(missing)}")
     return [row[0] for row in rows if len(row) < 3 or row[2] not in ("inactive", "failed")]
 
 

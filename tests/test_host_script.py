@@ -48,7 +48,12 @@ class Runner:
         self.calls: list[list[str]] = []
         # The target always names its services, none of them running unless a test says so.
         members = ("systemctl", "show", "--property=ConsistsOf")
-        self.answers = {members: (0, "ithildin-supervisor.service\n"), **(answers or {})}
+        stopped = (0, "ithildin-supervisor.service loaded inactive dead supervisor\n")
+        self.answers = {
+            members: (0, "ithildin-supervisor.service\n"),
+            ("systemctl", "list-units"): stopped,
+            **(answers or {}),
+        }
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
@@ -166,9 +171,13 @@ class Stopping:
         if argv[1] == "show":
             return subprocess.CompletedProcess(argv, 0, self.members + "\n", "")
         if argv[1] == "list-units":
-            out = self.listings.pop(0) if self.listings else ""
-            # Like systemd with `--all`, list each member whatever its state.
+            # Like systemd with `--all`, list each member whatever its state: the rows a test
+            # gives, and every other member asked about as stopped.
             assert "--all" in argv
+            out = self.listings.pop(0) if self.listings else ""
+            named = {line.split()[0] for line in out.splitlines() if line.strip()}
+            asked = [a for a in argv[2:] if not a.startswith("--")]
+            out += "".join(f"{m} loaded inactive dead x\n" for m in asked if m not in named)
             return subprocess.CompletedProcess(argv, 0, out, "")
         if self.release is not None and argv[1] == "stop":
             # The release file stays until the target has been asked to stop.
@@ -207,7 +216,7 @@ def test_the_stop_waits_for_each_unit_then_removes_the_runs_release_file(tmp_pat
 def test_a_unit_outside_the_target_is_never_waited_on(tmp_path: Path) -> None:
     """A host unit of the provisioning step runs all day and is no member of the run."""
     runner = Stopping([""], members="ithildin-supervisor.service")
-    # A unit that has stopped is no longer listed, whatever else systemd still knows of it.
+    # A member that has stopped is listed as inactive.
     assert host.running_units(runner) == []
     (listed,) = [call for call in runner.calls if call[1] == "list-units"]
     assert not any("*" in word for word in listed)
@@ -955,3 +964,31 @@ def test_a_page_whose_state_systemd_would_not_give_says_so_and_is_never_held(
         assert code == 0
     unread = "ithildin shadow: ithildin-stop.service failed, and its state could not be read"
     assert titles == [unread, unread]
+    _, body = host.alarm_text("ithildin-stop.service", "shadow", {})
+    assert "restarted an unknown number of times" in body
+
+
+def test_a_listing_that_leaves_out_a_member_reads_as_unread(tmp_path: Path) -> None:
+    """With `--all` systemd lists every member, so one missing is a read that failed."""
+
+    def short(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if argv[1] == "show":
+            return subprocess.CompletedProcess(argv, 0, MEMBERS + "\n", "")
+        if argv[1] == "list-units":
+            row = "ithildin-supervisor.service loaded inactive dead x\n"
+            return subprocess.CompletedProcess(argv, 0, row, "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with pytest.raises(host.UnitsUnread):
+        host.running_units(short)
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    assert host.stop(runner=short, release_file=release, pause=lambda s: None, within=6) == 1
+    assert release.exists()
+
+
+def test_a_state_with_no_active_state_reads_as_unread() -> None:
+    def partial(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, "NRestarts=1\n", "")
+
+    assert host.unit_state("ithildin-data@1.service", partial) == {}

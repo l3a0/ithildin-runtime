@@ -519,3 +519,15 @@ def test_the_units_check_reads_the_release_tables_names() -> None:
     assert check.RUN == Path(units.RUN)
     keys = ("mirror", "pin", "release_file", "store", "pipes", "lake")
     assert check.worker_settings() == {"environment": "ci", **{k: CONTAINER_PATHS[k] for k in keys}}
+
+
+def test_the_runbooks_start_after_the_evening_stop_names_the_targets_own_units() -> None:
+    """The units a person starts after 17:30, with the supervisor, are those the target wants."""
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    section = runbook.split("#### After the stop timer's 17:30", 1)[1].split("\n#### ", 1)[0]
+    (line,) = [
+        line for line in section.splitlines() if line.startswith("sudo systemctl start ithildin-f")
+    ]
+    started = set(line.removeprefix("sudo systemctl start ").split())
+    wanted = set(setting(SHADOW["systemd/ithildin.target"], "Wants")[0].split())
+    assert started | {"ithildin-supervisor.service"} == wanted

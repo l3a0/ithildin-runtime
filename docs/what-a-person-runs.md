@@ -711,7 +711,7 @@ A worker's unit takes its instance's name, such as `ithildin-data@1.service`, in
 
 #### After the stop timer's 17:30
 
-The stop timer's service stops every unit of the run at 17:30 New York time, the forwarder, the watchdog and the workers' path unit included, and removes the run's local release file. A boot outside 09:00 to 17:30 starts none of them. A start of the supervisor's unit alone then brings back none of the three, so no alarm line pages and no worker starts. Start them first, before the supervisor's first start.
+The stop timer's service stops every unit of the run at 17:30 New York time, the forwarder, the watchdog and the workers' path unit included, and removes the run's local release file. A boot outside 09:00 to 17:30 starts none of them. A start of the supervisor's unit alone then brings back none of the three, so no alarm line pages and no worker starts, and a worker's unit started by hand, monitoring's included, ends with 2 until the supervisor's first start writes the release file again. Start the three first, before the supervisor's first start, and the path unit starts the workers once the supervisor writes the file.
 
 ```bash
 sudo systemctl start ithildin-forwarder.service ithildin-watchdog.service ithildin-release.path
@@ -729,7 +729,7 @@ The morning start fails and pages where it finds `ithildin.target` or any unit o
 sudo systemctl start ithildin-start.service
 ```
 
-The stop service waits for every unit of the run to stop, for a bound past the longest unit's own stop. It fails and pages, keeping the release file, where one is still running then, or where systemd cannot say which units still run. Its journal, `journalctl -u ithildin-stop.service`, names each unit left, or says the units could not be listed. In the second case, and where the morning start says it could not tell what runs, read `systemctl list-units 'ithildin-*'` and `systemctl is-system-running`, stop each unit still running by name, then start the stop service again, and the morning's service after it.
+The stop service waits for every unit of the run to stop, for a bound past the longest unit's own stop. It fails and pages where one is still running then, and still removes the release file. Where systemd cannot say which units still run, it fails, pages and keeps the file. Its journal, `journalctl -u ithildin-stop.service`, names each unit left, or says the units could not be listed. In the second case, and where the morning start says it could not tell what runs, read `systemctl list-units 'ithildin-*'` and `systemctl is-system-running`, stop each unit still running by name, then start the stop service again. Where it was the morning start that could not tell, start the morning's service after it.
 
 #### After a stop with no clean-shutdown record
 
