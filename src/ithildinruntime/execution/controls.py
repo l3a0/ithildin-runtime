@@ -6,6 +6,13 @@ Only a key that holds no blob, and an empty list, read as nothing standing. Any
 other answer stops the order, and its reason names the error's code and never
 the store's text.
 
+A halts folder stands while it holds one firing the release test in
+`core.release` does not release. The test reads the journal's clears only once
+the folder lists a blob, so a folder that holds none costs one list as before.
+A journal whose clears cannot be read makes the folder unreadable, which halts
+the decision, and any other answer the test cannot read releases nothing, so the
+halt stands.
+
 A control that halts the decision is read before the strategy's, so a strategy
 that is off never hides the run's halt. The plan's lease is read here too once
 #11 builds it. The account's lease is not read here: the order path renews it
@@ -14,6 +21,7 @@ right after these, which proves its tag.
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import NamedTuple
 
@@ -21,6 +29,7 @@ from ithildinruntime.core import (
     SEND_STAGE,
     BlobMissing,
     BlobStore,
+    ReleaseTest,
     StoreError,
     account_halts_prefix,
     kill_switch_key,
@@ -33,7 +42,11 @@ from ithildinruntime.core import (
 
 from .patience import Tries, code_of
 
-__all__ = ["Controls", "Stopping", "Where"]
+__all__ = ["Clears", "Controls", "Stopping", "Where"]
+
+# The journal's clears, read only when a halts folder lists a blob. It raises where the
+# journal cannot be read, and the folder then reads as unreadable, which halts the decision.
+type Clears = Callable[[], Mapping[str, tuple[str | None, ...]]]
 
 
 class Where(NamedTuple):
@@ -72,11 +85,14 @@ class Controls:
         self._store = store
         self._account = account
 
-    def stopping(self, where: Where, tries: Tries, *, with_stop: bool) -> Stopping | None:
+    def stopping(
+        self, where: Where, tries: Tries, *, with_stop: bool, clears: Clears
+    ) -> Stopping | None:
         """The first control that stops an order, or `None` where every one read as absent.
 
         `with_stop` reads the loss stop too. The check ahead of the gate leaves
         it out, because the gate is handed the stop's state and names it.
+        `clears` gives the journal's clears for the release test.
         """
         account, (strategy, deployment, run, at) = self._account, where
         halting: list[tuple[str, str, bool]] = [
@@ -88,14 +104,14 @@ class Controls:
         if with_stop:
             halting.append(("loss stop", loss_stop_key(account), False))
         for name, key, folder in halting:
-            read = self._read(key, folder, tries)
+            read = self._read(key, folder, tries, clears)
             if read.error is not None:
                 return Stopping(f"{name} unreadable: {read.error}", True, read.down)
             if read.found is not None:
                 return Stopping(f"{name} stands{read.found}", True)
-        return self.strategy(strategy, tries)
+        return self.strategy(strategy, tries, clears)
 
-    def strategy(self, strategy: str, tries: Tries) -> Stopping | None:
+    def strategy(self, strategy: str, tries: Tries, clears: Clears) -> Stopping | None:
         """The strategy's own control that stops its orders, or `None` where neither stands.
 
         Its off switch and its halts stop the strategy and not the decision. One
@@ -106,14 +122,14 @@ class Controls:
             ("strategy off switch", off_switch_key(account, strategy), False),
             ("strategy halt", strategy_halts_prefix(account, strategy), True),
         ):
-            read = self._read(key, folder, tries)
+            read = self._read(key, folder, tries, clears)
             if read.error is not None:
                 return Stopping(f"{name} unreadable: {read.error}", True, read.down)
             if read.found is not None:
                 return Stopping(f"strategy off: {name} stands{read.found}", False)
         return None
 
-    def _read(self, key: str, folder: bool, tries: Tries) -> _Read:
+    def _read(self, key: str, folder: bool, tries: Tries, clears: Clears) -> _Read:
         try:
             if not folder:
                 tries(lambda: self._store.get(key))
@@ -123,7 +139,7 @@ class Controls:
                 return _Read(None, type(keys).__name__)
             if not keys:
                 return _Read(None, None)
-            return _Read(f": {str(keys[0]).removeprefix(key)}", None)
+            return self._unreleased(key, keys, tries, clears)
         except BlobMissing as missing:
             # A folder that lists answers with an empty list, never with a missing blob.
             return _Read(None, code_of(missing) if folder else None)
@@ -132,3 +148,30 @@ class Controls:
             return _Read(None, code_of(error), True)
         except Exception as error:
             return _Read(None, code_of(error))
+
+    def _unreleased(self, prefix: str, keys: list | tuple, tries: Tries, clears: Clears) -> _Read:
+        """The first halt in a folder's listing that the release test does not release.
+
+        A journal whose clears cannot be read makes the folder unreadable, which
+        halts the decision, and a store that did not answer pages as an outage,
+        as a folder that cannot be listed does.
+        """
+        try:
+            known = clears()
+        except Exception as error:
+            return _Read(None, f"its journal: {code_of(error)}", isinstance(error, StoreError))
+        found = ReleaseTest(lambda k: self._find(k, tries), self._account, known).standing(
+            keys, prefix
+        )
+        if found is None:
+            return _Read(None, None)
+        name, why = found
+        if why is None:
+            return _Read(f": {name}", None)
+        return _Read(f": {name}, whose clear released nothing: {why}", None)
+
+    def _find(self, key: str, tries: Tries) -> bytes | None:
+        try:
+            return tries(lambda: self._store.get(key))
+        except BlobMissing:
+            return None

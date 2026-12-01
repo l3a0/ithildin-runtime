@@ -57,12 +57,25 @@ How the loop runs, in order.
    Any error from the queue other than `QueueUnavailable` ends it with
    `LoopFailed`, and so does a queue that has refused every receive for longer
    than `deaf_after`, because a loop that can no longer receive must not go on
-   beating as if it worked. Each queue failure alarms first. The refusals
-   count from the first one since the queue last answered or every handler was
-   last busy, so a pool busy for a while and then refused once goes on. A
-   queue that has answered nothing for longer than `deaf_after` while a
-   backlog keeps every handler busy alarms once, and the loop ends once a
-   handler frees and the refusals go on.
+   beating as if it worked. Each queue failure alarms first. On a loop that
+   keeps no handler, the refusals count from the first one since the queue
+   last answered or every stage handler was last busy, so a pool busy for a
+   while and then refused once goes on. A receive asked before every stage
+   handler was last busy, and refused after, starts no count there, and the
+   count starts at the next refusal instead. A queue that has answered nothing
+   for longer than `deaf_after` after a backlog filled every stage handler
+   alarms once there, and an answer lets a later silence alarm again. With no
+   handler kept, the loop ends once a handler frees and the refusals go on. A
+   loop that keeps a handler, as
+   item 13 says, goes on asking with the kept handler's slot while every stage
+   handler is busy, so those refusals count. A queue that refuses them for
+   longer than `deaf_after` stops it receiving while the stage handlers are
+   still busy, and item 8's drain follows, because a refused kept slot cannot
+   hear its control blob's event, which on execution is the kill switch's,
+   and a restart runs the kept handler at its start. Filling the stage
+   handlers starts no count afresh there, so a backlog never holds that end
+   back, the alarm that the queue has answered nothing never goes out there,
+   and the alarm that the loop stopped receiving is the page.
 7. **A hung handler stops the heartbeat.** A handler reports progress through
    the function it is handed. The loop beats only while every busy handler
    has reported within the heartbeat limit, so the host's watchdog kills a
@@ -436,6 +449,10 @@ class ReceiveLoop:
         self._retrying = False
         self._retried = float("-inf")
         self._refused_since: float | None = None
+        # How many times every stage handler of a loop that keeps no handler
+        # has been busy at once, so a refusal from a receive asked before the
+        # latest such fill does not start the count across it.
+        self._fills = 0
         # The first refusal since the queue last answered, which a busy pool
         # never clears, and whether its alarm has gone out.
         self._unanswered_since: float | None = None
@@ -830,6 +847,7 @@ class ReceiveLoop:
             # A check can take a handler while this receive waits. An event
             # that then finds no free handler goes back to the queue at once.
             limit = min(self._receivable(), _MOST_PER_RECEIVE)
+            fills = self._fills
             try:
                 events = await self._loop.run_in_executor(
                     self._receiving, self._receive_or_return, limit
@@ -839,14 +857,19 @@ class ReceiveLoop:
                 self._alarmed_unanswered = False
             except QueueUnavailable as refused:
                 # Counted from the first refusal since the queue last answered
-                # or the loop last waited with every handler busy, so time it
-                # spent asking nothing never counts as the queue refusing.
+                # or, on a loop that keeps no handler, since the pool last
+                # filled, so time such a loop spent asking nothing never counts
+                # as the queue refusing. A loop that keeps a handler goes on
+                # asking with the kept handler's slot, so a fill restarts
+                # nothing and its refusals while the pool is full count.
                 now = self._timer.monotonic()
-                if self._refused_since is None:
+                if self._fills == fills and self._refused_since is None:
+                    # A receive asked before the pool last filled spans the busy
+                    # time, so its refusal starts no count after it.
                     self._refused_since = now
                 if self._unanswered_since is None:
                     self._unanswered_since = now
-                refusing = now - self._refused_since
+                refusing = 0.0 if self._refused_since is None else now - self._refused_since
                 if refusing > self._deaf_after:
                     # A queue that refuses every receive for this long leaves a
                     # worker that hears nothing, which must not go on beating.
@@ -878,11 +901,14 @@ class ReceiveLoop:
     def _alarm_unanswered(self, now: float, refused: QueueUnavailable) -> None:
         """Alarm once when the queue has answered nothing for longer than `deaf_after`.
 
-        The count that ends the loop starts afresh each time the pool fills,
-        so a backlog that keeps every handler busy could hold a deaf queue's
-        halt back until the work runs out. This alarm counts from the first
+        On a loop that keeps no handler, the count that ends the loop starts
+        afresh each time the pool fills, so a backlog that keeps every stage
+        handler busy could hold a deaf queue's halt back for as long as it
+        refills the pool within `deaf_after`. This alarm counts from the first
         refusal since the queue last answered, which a busy pool never
-        clears, so the owner hears of it on time.
+        clears, so the owner hears of it on time. On a loop that keeps a
+        handler both counts start at the same refusal, so the halt comes
+        first and this alarm never goes out.
         """
         assert self._unanswered_since is not None
         silent = now - self._unanswered_since
@@ -897,7 +923,9 @@ class ReceiveLoop:
                 )
             )
         except Exception:
-            # The loop goes on, and the halt on the deaf queue still comes.
+            # On a loop that keeps no handler, the only one this alarm reaches,
+            # the loop goes on, and the halt on the deaf queue comes once the
+            # pool stops filling, which a backlog can hold back.
             pass
 
     def _receive_or_return(self, limit: int) -> Sequence[Event]:
@@ -1091,10 +1119,13 @@ class ReceiveLoop:
         now = self._timer.monotonic()
         running = _Running(item, last_report=now, extended=now)
         self._running[item] = running
-        if self._free() <= 0:
-            # Every handler is busy, so the loop asks the queue nothing until
-            # one frees. Refusals before this do not carry across it.
+        if self._free() <= 0 and self._kept is None:
+            # Every stage handler is busy, so the loop asks the queue nothing
+            # until one frees. Refusals before this do not carry across it, nor
+            # does one from a receive asked before it. A loop that keeps a
+            # handler goes on asking with its slot, so its count runs on.
             self._refused_since = None
+            self._fills += 1
         future = self._loop.run_in_executor(self._handlers_pool, self._work, running)
         future.add_done_callback(lambda done: self._handler_ended(running, done))
         return running

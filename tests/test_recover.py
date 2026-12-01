@@ -1153,10 +1153,7 @@ def test_2_a_fill_no_order_of_the_platforms_takes_is_kept_as_unmatched_and_holds
     brokers = doctored(world, fills=lambda since: read)
     result = world.attempt(world.stage(brokers=brokers))
     reason = halts(world, said, ["account.json"], ["read", "unmatched_fill"], CAPTURED, result)
-    assert (
-        "keeps an unmatched fill, which holds the account until a person releases it, and "
-        "nothing releases one yet" in reason
-    )
+    assert "keeps an unmatched fill, which holds the account until a person releases it: " in reason
     assert SECRET not in reason
     (row,) = [r for r in world.rows() if r["body"]["kind"] == "unmatched_fill"]
     # Kept as it came.

@@ -17,10 +17,10 @@ becomes, or `None` where the view holds it already.
    `unmatched_order`, kept as it came.
 
 An unmatched entry moves nothing and holds the account, because the book halts
-while one stands, until a person releases it. Nothing yet releases one. An order
-that may be with the broker unmapped, one `Sending` or `InDoubt`, could own the
-fill or the order, so while one stands nothing is kept as unmatched and the read
-halts instead.
+while one stands, until a `clear` journaled after it passes the release test in
+`core.release`. An order that may be with the broker unmapped, one `Sending` or
+`InDoubt`, could own the fill or the order, so while one stands nothing is kept
+as unmatched and the read halts instead.
 
 What a person reads names a record, fill or order by an id the journal takes,
 an instrument where it is a name and a client order id where it is a stamp of
