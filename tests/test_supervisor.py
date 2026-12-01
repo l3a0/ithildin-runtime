@@ -95,6 +95,7 @@ from ithildinruntime.runtime.supervisor.hold import CAUSE, COMPONENT
 from tests.support.journals import (
     ACCOUNT,
     AT,
+    BY,
     CHAN,
     GLD,
     OTHER,
@@ -1941,7 +1942,7 @@ def test_a_runs_halt_in_place_passes_over_a_key_a_clear_already_releases(world: 
     )
     first = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 1)
     name = first.removeprefix(strategy_halts_prefix(ACCOUNT, CHAN)).removesuffix(".json")
-    add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "written in advance"))
+    add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "written in advance", BY))
     halt = run_halt_key(DEPLOYMENT, TODAY.isoformat())
     _refusing(world, lambda call, key: call == "create" and key == halt)
     world.supervisor().run(TODAY)
@@ -1975,7 +1976,9 @@ def test_a_runs_halt_in_place_reads_a_clear_journaled_between_two_tries(world: W
 
     def clear(world: World) -> None:
         if not cleared:
-            add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "journaled between two tries"))
+            add(
+                world.journal, ClearEntry(f"{CHAN}/{name}", None, "journaled between two tries", BY)
+            )
             cleared.append(True)
 
     world.on_tick = clear
@@ -2003,7 +2006,7 @@ def test_a_runs_halt_in_place_keeps_its_last_read_of_the_clears_when_a_later_one
     first = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 1)
     second = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 2)
     name = first.removeprefix(strategy_halts_prefix(ACCOUNT, CHAN)).removesuffix(".json")
-    add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "written in advance"))
+    add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "written in advance", BY))
     halt = run_halt_key(DEPLOYMENT, TODAY.isoformat())
     # The first try finds count 1 released and cannot store count 2, and from the next try on
     # the journal cannot be read.

@@ -45,14 +45,20 @@ from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.order_path import Asked, OrderPath
 from ithildinruntime.execution.send import SendStage
 from ithildinruntime.journal import (
+    ClearEntry,
     DecisionEntry,
     Journal,
     ReadEntry,
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
+    StrategyOffEntry,
+    StrategyOnEntry,
+    SwitchClearEntry,
+    SwitchPullEntry,
 )
 from tests.support import gates
+from tests.support.journals import BY
 from tests.support.send_world import CHAN, SendWorld, strategy
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
 from tests.support.watched_broker import watch_submits
@@ -596,7 +602,11 @@ def test_a_loss_stop_that_fired_refuses_the_next_sessions_order_until_a_clear() 
     made.account._shared.latch.complete(lambda: None)
     standing = made.view().stop.standing
     clearer = Journal(made.store, ACCOUNT, "c" * 32)
-    clearer.record(clearer.view(), StopClearedEntry(standing.seq), made.clock.now())
+    clearer.record(
+        clearer.view(),
+        StopClearedEntry(standing.seq, "a person looked at the stop", BY),
+        made.clock.now(),
+    )
     made.store.delete_if_match(loss_stop_key(ACCOUNT), standing.stored.etag)
     made.ready(close_of(days[3]), {CHAN: {GLD: 0, USO: 0}})
     result = made.send_stage()
@@ -643,9 +653,28 @@ def test_the_stops_entries_between_recovers_book_and_the_sync_move_no_book() -> 
     _, view = writer.record(writer.view(), entry, made.clock.now())
     seq = view.through.seq
     _, view = writer.record(view, StopStoredEntry(seq, "t"), made.clock.now())
-    writer.record(view, StopClearedEntry(seq), made.clock.now())
+    writer.record(view, StopClearedEntry(seq, "a person looked at the stop", BY), made.clock.now())
     result = made.send_stage()
     assert result.halt is None, result.halt.reason
+
+
+def test_a_persons_entries_between_recovers_book_and_the_sync_move_no_book() -> None:
+    """A clear, a pull and a switch-off a person journals mid-decision halt no strategy's send."""
+    made = world()
+    made.ready(close_of(FULL), PAIR)
+    writer = Journal(made.store, ACCOUNT, "c" * 32)
+    view, now = writer.view(), made.clock.now()
+    for entry in (
+        ClearEntry("99", None, "a firing nothing raised", BY),
+        SwitchPullEntry('"pull-1"', now, "a drill", BY),
+        SwitchClearEntry('"pull-1"', now, "the drill is done", BY),
+        StrategyOffEntry("idle", '"off-1"', now, "a fault in its data", BY),
+        StrategyOnEntry("idle", '"off-1"', now, "its data is mended", BY),
+    ):
+        _, view = writer.record(view, entry, now)
+    result = made.send_stage()
+    assert result.halt is None, result.halt.reason
+    assert made.submits() == gates_names(made)
 
 
 def test_the_ask_halts_on_an_order_the_journal_already_holds() -> None:

@@ -7,7 +7,9 @@ VM's provisioning step names only which environment it is in, and the entry
 points read everything else here, so a module is handed a store, a queue and
 an alert channel and never the environment's name.
 
-1. **What the table holds.** Names, and no secret. The account alias is the
+1. **What the table holds.** Names, and no secret. Each environment's bucket,
+   region and account come from `core.ACCOUNTS`, the one copy the `ithildin`
+   tool reads too. The account alias is the
    platform's own, and the broker account behind it stays under the
    environment's parameter path, because the image and this repository are
    public. marketlake's bucket and prefix are machine values the provisioning
@@ -54,6 +56,7 @@ from pathlib import Path
 from types import MappingProxyType
 
 from ithildinruntime.core import (
+    ACCOUNTS,
     STRATEGIES,
     BeforeClose,
     EventKind,
@@ -172,17 +175,21 @@ class Environment:
         return f"{self.queue_prefix}-{component}"
 
 
+# Shadow's one account, whose bucket, region and deployment `core.ACCOUNTS` holds, so the
+# `ithildin` tool, which cannot import this module, reads the same copy.
+_SHADOW = ACCOUNTS["shadow1"]
+
 ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
     {
         "shadow": Environment(
-            name="shadow",
-            mode=Mode.SHADOW,
-            region="us-east-1",
-            bucket="ithildin-runtime-shadow",
+            name=_SHADOW.environment,
+            mode=_SHADOW.mode,
+            region=_SHADOW.region,
+            bucket=_SHADOW.bucket,
             queue_prefix="ithildin-shadow",
             deployment=Deployment(
-                "shadow",
-                "shadow1",
+                _SHADOW.deployment,
+                _SHADOW.name,
                 {"chan_bollinger": (BeforeClose(20),)},
                 check_cron="40 15 * * 1-5",
             ),

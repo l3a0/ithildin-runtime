@@ -9,7 +9,7 @@ the runtime's clients.
 
 from .alerts import LogAlerts
 from .bucket import FolderBucket, S3Bucket
-from .clients import AwsClients, CredentialFileError
+from .clients import AwsClients, CallerUnknown, CredentialFileError
 from .clocks import HistoryClock, SystemTimer, WallClock
 from .folder import Faults, FolderStore
 from .host import ProcHost
@@ -30,6 +30,7 @@ __all__ = [
     "TIME_SERVERS",
     "AskFailed",
     "AwsClients",
+    "CallerUnknown",
     "CloudWatchReady",
     "CredentialFileError",
     "Exchange",

@@ -63,6 +63,7 @@ __all__ = [
     "read_result_key",
     "release_key",
     "release_pin_key",
+    "strategies_prefix",
     "restart_key",
     "result_key",
     "run_halt_key",
@@ -436,6 +437,11 @@ def account_halts_prefix(account: str) -> str:
 
 def account_halt_key(account: str, component: str, cause: str, at: datetime, count: int) -> str:
     return f"{account_halts_prefix(account)}{_halt_name(component, cause, at, count)}"
+
+
+def strategies_prefix(account: str) -> str:
+    """The folder every strategy's folder on an account sits in, which a reader lists."""
+    return f"accounts/{_name(account, 'account')}/strategies/"
 
 
 def off_switch_key(account: str, strategy: str) -> str:

@@ -181,7 +181,9 @@ class Wired(Memory):
         self.tags.pop(key, None)
 
     def delete_if_match(self, key: str, etag: str) -> None:
-        """Delete a blob only while it carries `etag`, as #203's clear will."""
+        """Delete a blob only while it carries `etag`, as the `ithildin` tool's clears do."""
+        if key not in self.blobs:
+            raise BlobMissing(key, "NoSuchKey: the store's own text")
         if self.tags.get(key) != etag:
             raise StaleTag(key, f"the blob's tag is {self.tags.get(key)}, not {etag}")
         self.drop(key)

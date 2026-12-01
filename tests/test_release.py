@@ -41,6 +41,7 @@ from ithildinruntime.runtime.supervisor.hold import clears_of, write_halts
 from tests.support.journals import (
     ACCOUNT,
     AT,
+    BY,
     CHAN,
     Memory,
     add,
@@ -326,11 +327,11 @@ def test_the_caps_are_read_once_for_a_test_and_only_once_a_clear_names_a_firing(
 
 def test_each_release_a_firings_clears_name_is_kept_once() -> None:
     journal = started()
-    first = add(journal, ClearEntry(HALT, None, "confirmed"))
-    add(journal, ClearEntry(HALT, None, "confirmed by a second writer"))
-    add(journal, ClearEntry(HALT, "a" * 64, "confirmed again"))
-    add(journal, ClearEntry(HALT, "a" * 64, "and again"))
-    add(journal, ClearEntry("99", None, "a firing nothing raised"))
+    first = add(journal, ClearEntry(HALT, None, "confirmed", BY))
+    add(journal, ClearEntry(HALT, None, "confirmed by a second writer", BY))
+    add(journal, ClearEntry(HALT, "a" * 64, "confirmed again", BY))
+    add(journal, ClearEntry(HALT, "a" * 64, "and again", BY))
+    add(journal, ClearEntry("99", None, "a firing nothing raised", BY))
     view = journal.view()
     assert dict(view.clears) == {HALT: (None, "a" * 64), "99": (None,)}
     assert dict(journal.view(through=first).clears) == {HALT: (None,)}
@@ -359,7 +360,7 @@ def test_an_unmatched_entry_holds_until_a_clear_releases_it() -> None:
     journal, seq = held_journal(caps(release_needs_blob=False))
     with pytest.raises(Halt, match=f"entry {seq} keeps an unmatched record"):
         _ = journal.view().book
-    add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
+    add(journal, ClearEntry(str(seq), None, "the owner's own deposit", BY))
     view = journal.view()
     assert view.releases == {seq: None}
     assert view.book.cash == journal.view(through=seq - 1).book.cash
@@ -369,7 +370,7 @@ def test_an_unmatched_entry_holds_until_a_clear_releases_it() -> None:
 
 def test_an_unmatched_entry_a_clear_does_not_release_says_why() -> None:
     journal, seq = held_journal(caps())
-    add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
+    add(journal, ClearEntry(str(seq), None, "the owner's own deposit", BY))
     with pytest.raises(Halt) as halted:
         _ = journal.view().book
     assert (
@@ -388,14 +389,14 @@ def test_an_unmatched_entry_is_released_by_the_owners_blob_where_the_caps_need_o
     journal, seq = held_journal(caps())
     body = release(str(seq))
     journal._store.blobs[release_key(ACCOUNT, sha256_of(body))] = body  # type: ignore[attr-defined]
-    add(journal, ClearEntry(str(seq), sha256_of(body), "the owner's own deposit"))
+    add(journal, ClearEntry(str(seq), sha256_of(body), "the owner's own deposit", BY))
     assert journal.view().releases == {seq: None}
     _ = journal.view().book
 
 
 def test_a_journal_with_no_clear_of_an_unmatched_entry_reads_nothing_more() -> None:
     journal, seq = held_journal(caps(release_needs_blob=False))
-    add(journal, ClearEntry(HALT, None, "a halt's firing, not this entry's"))
+    add(journal, ClearEntry(HALT, None, "a halt's firing, not this entry's", BY))
     store, keys = journal._store, []
     real = store.get
     store.get = lambda key: keys.append(key) or real(key)  # type: ignore[method-assign]
@@ -409,11 +410,11 @@ def test_a_clear_journaled_before_its_entry_releases_nothing() -> None:
     journal = started()
     journal._store.blobs[caps_key(ACCOUNT)] = caps(release_needs_blob=False)  # type: ignore[attr-defined]
     ahead = journal.view().through.seq + 2
-    add(journal, ClearEntry(str(ahead), None, "a mistyped number"))
+    add(journal, ClearEntry(str(ahead), None, "a mistyped number", BY))
     assert add(journal, unmatched_record(broker_record("r::9", "100"))) == ahead
     with pytest.raises(Halt, match=f"entry {ahead} keeps an unmatched record"):
         _ = journal.view().book
-    add(journal, ClearEntry(str(ahead), None, "the owner's own deposit"))
+    add(journal, ClearEntry(str(ahead), None, "the owner's own deposit", BY))
     assert journal.view().releases == {ahead: None}
 
 
@@ -424,7 +425,7 @@ def test_each_cleared_unmatched_entry_is_released_on_one_caps_read(cleared: int)
     first = add(journal, unmatched_record(broker_record("r::8", "100")))
     second = add(journal, unmatched_record(broker_record("r::9", "200")))
     for seq in (first, second)[:cleared]:
-        add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
+        add(journal, ClearEntry(str(seq), None, "the owner's own deposit", BY))
     store, keys = journal._store, []
     real = store.get
     store.get = lambda key: keys.append(key) or real(key)  # type: ignore[method-assign]
@@ -440,7 +441,7 @@ def test_each_cleared_unmatched_entry_is_released_on_one_caps_read(cleared: int)
 
 def test_an_unmatched_entry_holds_where_the_caps_cannot_be_read() -> None:
     journal, seq = held_journal(None)
-    add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
+    add(journal, ClearEntry(str(seq), None, "the owner's own deposit", BY))
     with pytest.raises(Halt, match="the hard caps could not be read"):
         _ = journal.view().book
 
@@ -705,7 +706,7 @@ def test_a_start_names_a_blob_whose_name_is_no_firing(tmp_path: Path) -> None:
     world.ran()
     world.results()
     world.put(f"{strategy_halts_prefix(ACCOUNT, CHAN)}a.json", b"")
-    add(world.journal, ClearEntry(f"{CHAN}/{HALT}", None, "another halt's firing"))
+    add(world.journal, ClearEntry(f"{CHAN}/{HALT}", None, "another halt's firing", BY))
     world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     (alarm,) = world.alarms()
@@ -716,7 +717,9 @@ def test_a_start_names_a_halt_whose_caps_cannot_be_read(tmp_path: Path) -> None:
     world = World(tmp_path)
     _held_at_a_start(world)
     for name in world.held():
-        add(world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed"))
+        add(
+            world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed", BY)
+        )
     # No caps blob is stored, so the release test cannot tell whether a clear alone releases.
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     (alarm,) = world.alarms()
@@ -742,7 +745,9 @@ def test_a_start_names_no_halt_a_person_released(tmp_path: Path) -> None:
     _held_at_a_start(world)
     world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
     for name in world.held():
-        add(world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed"))
+        add(
+            world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed", BY)
+        )
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     assert not any("still held by a halt" in alarm for alarm in world.alarms())
 
@@ -752,7 +757,9 @@ def test_a_start_names_a_halt_whose_clear_released_nothing(tmp_path: Path) -> No
     _held_at_a_start(world)
     world.put(caps_key(ACCOUNT), caps())
     for name in world.held():
-        add(world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed"))
+        add(
+            world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed", BY)
+        )
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     (alarm,) = world.alarms()
     assert (
@@ -774,7 +781,9 @@ def test_a_stall_after_a_halt_no_clear_is_known_to_release_says_it_stays_while_t
     world = World(tmp_path)
     _held_at_a_start(world)
     for name in world.held():
-        add(world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed"))
+        add(
+            world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed", BY)
+        )
     if unknown == "journal":
         world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
         monkeypatch.setattr(supervisor, "clears_of", lambda journal: None)
@@ -807,8 +816,8 @@ def test_a_released_halt_lets_an_order_through_every_check_on_the_order_path(
     world.store.put(f"{account_halts_prefix(ACCOUNT)}{HALT}.json", b"{}")
     world.store.put(f"{strategy_halts_prefix(ACCOUNT, gates.CHAN)}{HALT}.json", b"{}")
     if released:
-        world.record(ClearEntry(HALT, None, "the account's halt, confirmed"))
-        world.record(ClearEntry(f"{gates.CHAN}/{HALT}", None, "the strategy's, confirmed"))
+        world.record(ClearEntry(HALT, None, "the account's halt, confirmed", BY))
+        world.record(ClearEntry(f"{gates.CHAN}/{HALT}", None, "the strategy's, confirmed", BY))
     # The send stage asks each strategy's controls before it sends.
     if released:
         assert world.path().off(gates.CHAN) is None
@@ -836,6 +845,10 @@ READERS = {
     ("execution/holds.py", "journal_holds"): False,
     ("runtime/supervisor/__init__.py", "Supervisor._name_standing_halts"): True,
     ("runtime/supervisor/__init__.py", "Supervisor._owed_run_halt"): False,
+    ("core/firings.py", "open_firings"): True,
+    # A result key's halt ended with its decision, so `halt clear` lists the account's folder only
+    # to name the hold its fault wrote, and releases nothing by what it finds.
+    ("runtime/ithildin/clears.py", "_result"): False,
 }
 # Each function that builds a halt's own key to write it, and whether it reuses a firing only
 # where `ReleaseTest.proves_held` says so. The absent lease's halt counts by the journal's entry

@@ -67,7 +67,11 @@ from ithildinruntime.journal import (
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
+    StrategyOffEntry,
+    StrategyOnEntry,
+    SwitchClearEntry,
     SwitchDoneEntry,
+    SwitchPullEntry,
     TakeoverEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -81,6 +85,7 @@ from ithildinruntime.journal import (
 from tests.support.journals import (
     ACCOUNT,
     AT,
+    BY,
     CHAN,
     GLD,
     OTHER,
@@ -169,7 +174,7 @@ SAMPLES: tuple[Record, ...] = (
         "b" * 32, None, None, None, None, "stop.json holds no firing this release reads"
     ),
     StopStoredEntry(2, '"9b2cf535f27731c974343645a3985328"'),
-    StopClearedEntry(2),
+    StopClearedEntry(2, "a person looked at the stop", BY),
     PauseEntry("paper", "2026-11-02", AT, (CHAN, OTHER), "the run's stop is missing", (), True),
     PauseEntry("paper", "2026-11-02", None, (), "a machine was lost", ("b-1", "b-2"), False),
     TakeoverEntry(
@@ -183,19 +188,26 @@ SAMPLES: tuple[Record, ...] = (
     ),
     TakeoverEntry('"e1"', 9, None, None, AT, BlobRef("t.json", "b" * 64), ()),
     SwitchDoneEntry('"switch-1"', AT, 2),
-    ClearEntry("51", None, "the deposit was the owner's own, read at the broker"),
+    ClearEntry("51", None, "the deposit was the owner's own, read at the broker", BY),
     ClearEntry(
-        "chan_bollinger/supervisor-unclean_stop-20261001T194000Z-1", "c" * 64, "positions confirmed"
+        "chan_bollinger/supervisor-unclean_stop-20261001T194000Z-1",
+        "c" * 64,
+        "positions confirmed",
+        BY,
     ),
     HoldEntry("execution-book_differs-20261001T194000Z-1", "the book and the broker differ"),
+    SwitchPullEntry('"switch-2"', AT, "a drill", BY),
+    SwitchClearEntry('"switch-2"', AT, "the drill is done", BY),
+    StrategyOffEntry(CHAN, '"off-1"', AT, "a fault in its data", BY),
+    StrategyOnEntry(CHAN, '"off-1"', AT, "its data is mended", BY),
 )
 
-TAKEOVER = SAMPLES[-6]
+TAKEOVER = SAMPLES[-10]
 
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 32
+    assert len(KINDS) == 36
 
 
 # Acceptance 1: each kind there and back.
@@ -251,12 +263,18 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
     given += [
         StopFiredEntry("c" * 32, "d-1", "r-1", AT, PAST, "the day's loss read past its stop"),
         StopStoredEntry(fired, "tag-1"),
-        StopClearedEntry(fired),
+        StopClearedEntry(fired, "a person looked at the stop", BY),
         TakeoverEntry('"tag-2"', 2, None, None, AT, BlobRef("t.json", "c" * 64), ()),
     ]
     given += [PauseEntry("paper", "2026-11-02", AT, (CHAN,), "no stop", (), True)]
-    given += [SwitchDoneEntry('"switch-1"', AT, 2), ClearEntry("1", None, "confirmed")]
+    given += [SwitchDoneEntry('"switch-1"', AT, 2), ClearEntry("1", None, "confirmed", BY)]
     given += [HoldEntry("execution-quote_fault-20261001T194000Z-1", "a quote fault")]
+    given += [
+        SwitchPullEntry('"switch-2"', AT, "a drill", BY),
+        SwitchClearEntry('"switch-2"', AT, "the drill is done", BY),
+        StrategyOffEntry(CHAN, '"off-1"', AT, "a fault in its data", BY),
+        StrategyOnEntry(CHAN, '"off-1"', AT, "its data is mended", BY),
+    ]
     # A cancel by the broker's id of the unmatched order "x1", and the answer that settles it.
     row = len(given) + 1
     given += [
@@ -593,16 +611,16 @@ BIG = b"x" * RAW_LIMIT
         (SwitchDoneEntry('"t"', AT, 1), None),
         (SwitchDoneEntry("", AT, 1), "it names no tag"),
         (SwitchDoneEntry('"t"', AT, 0), "it names entry 0, which no journal holds"),
-        (ClearEntry("1", None, "r"), None),
-        (ClearEntry("a-b-20261001T194000Z-1", "a" * 64, "r"), None),
-        (ClearEntry("0", None, "r"), "it names no firing's id"),
-        (ClearEntry("01", None, "r"), "it names no firing's id"),
-        (ClearEntry("a-b-1-1", None, "r"), "it names no firing's id"),
-        (ClearEntry("a..b-c-20261001T194000Z-1", None, "r"), "it names no firing's id"),
-        (ClearEntry("a-b-20261001T194000Z-0", None, "r"), "it names no firing's id"),
-        (ClearEntry("1", "a" * 63, "r"), "its release blob's SHA-256 is none"),
-        (ClearEntry("1", "A" * 64, "r"), "its release blob's SHA-256 is none"),
-        (ClearEntry("1", None, ""), "it gives no reason"),
+        (ClearEntry("1", None, "r", BY), None),
+        (ClearEntry("a-b-20261001T194000Z-1", "a" * 64, "r", BY), None),
+        (ClearEntry("0", None, "r", BY), "it names no firing's id"),
+        (ClearEntry("01", None, "r", BY), "it names no firing's id"),
+        (ClearEntry("a-b-1-1", None, "r", BY), "it names no firing's id"),
+        (ClearEntry("a..b-c-20261001T194000Z-1", None, "r", BY), "it names no firing's id"),
+        (ClearEntry("a-b-20261001T194000Z-0", None, "r", BY), "it names no firing's id"),
+        (ClearEntry("1", "a" * 63, "r", BY), "its release blob's SHA-256 is none"),
+        (ClearEntry("1", "A" * 64, "r", BY), "its release blob's SHA-256 is none"),
+        (ClearEntry("1", None, "", BY), "it gives no reason"),
         (HoldEntry("execution-book_differs-20261001T194000Z-1", "r"), None),
         (HoldEntry("1", "r"), "it names no account halt's firing"),
         (HoldEntry("chan/a-b-20261001T194000Z-1", "r"), "it names no account halt's firing"),
@@ -887,7 +905,7 @@ def _committed() -> list[tuple[Record, datetime]]:
             "the day's loss read past its stop",
         ),
         StopStoredEntry(54, '"5d41402abc4b2a76b9719d911017c592"'),
-        StopClearedEntry(54),
+        StopClearedEntry(54, "a person looked at the stop", BY),
         # A plan of the next day, whose closing-auction order a crash leaves sending, and which
         # the recover after it gives up when a whole list omits it.
         dataclasses.replace(
@@ -944,11 +962,12 @@ def _committed() -> list[tuple[Record, datetime]]:
         # Two clears, appended after entry 71 so no earlier entry is written again: one of the
         # unmatched record at entry 51 naming no release blob, and one of a strategy halt's
         # firing naming one. Neither moves the book.
-        ClearEntry("51", None, "the deposit was the owner's own, read at the broker"),
+        ClearEntry("51", None, "the deposit was the owner's own, read at the broker", BY),
         ClearEntry(
             "chan_bollinger/supervisor-unclean_stop-20261001T194000Z-1",
             "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
             "each position confirmed at the broker",
+            BY,
         ),
         # A hold, appended after entry 73 so no earlier entry is written again. It names the halt
         # a book that differs from the broker wrote in the account's halts folder, and moves
@@ -963,6 +982,32 @@ def _committed() -> list[tuple[Record, datetime]]:
         RowCancelEntry("x-1", None, 62, 1, 62),
         RowCancelAnswerEntry(
             75, "settled", "found it cancelled", b'{"id":"x-1","status":"canceled"}', False, t(76)
+        ),
+        # A person's pull of the kill switch and its clear, then a strategy switched off and back
+        # on, appended after entry 76 so no earlier entry is written again. #352 writes these, and
+        # this release reads them first. None moves an order or the book.
+        SwitchPullEntry(
+            '"6a1d0b9c3e2f4a5b8c7d6e5f4a3b2c1d"', t(77) - timedelta(seconds=1), "a drill", BY
+        ),
+        SwitchClearEntry(
+            '"6a1d0b9c3e2f4a5b8c7d6e5f4a3b2c1d"',
+            t(77) - timedelta(seconds=1),
+            "the drill is done, and no order rests",
+            BY,
+        ),
+        StrategyOffEntry(
+            CHAN,
+            '"0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b"',
+            t(79) - timedelta(seconds=1),
+            "a fault in its data",
+            BY,
+        ),
+        StrategyOnEntry(
+            CHAN,
+            '"0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b"',
+            t(79) - timedelta(seconds=1),
+            "its data is mended",
+            BY,
         ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
@@ -1118,8 +1163,10 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
 
 # The SHA-256 of entries 1 to 65, each file's name and bytes in order. The script that writes
 # the folder again refuses to move an entry the ref holds, and this pins them in CI as well,
-# so a copy by hand that rewrites an old entry fails here.
-FIRST_65 = "ab20c56f61f91ad78d906e91a838a1b8dd794b7924c7a5316b4bb05bff006774"
+# so a copy by hand that rewrites an old entry fails here. #351 moved it once, when
+# `stop_cleared` at entry 56 gained `reason` and `by`, which the rules on kinds allowed
+# because no journal outside a test held a `stop_cleared`.
+FIRST_65 = "11dbd352c10899485ece73c09c660f45c2a90b82c31ffe1712e1ef331991f688"
 
 
 def test_2_the_first_65_committed_entries_never_change() -> None:

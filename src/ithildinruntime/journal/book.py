@@ -74,7 +74,11 @@ from .entries import (
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
+    StrategyOffEntry,
+    StrategyOnEntry,
+    SwitchClearEntry,
     SwitchDoneEntry,
+    SwitchPullEntry,
     TakeoverEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -240,6 +244,9 @@ class _Shared:
         self.clears: _Kept[tuple[str, str | None, int], int] = _Kept()
         # The number of the first `hold` entry of each firing.
         self.holds: _Kept[str, int] = _Kept()
+        # Each entry a person wrote through the `ithildin` tool, by its number. None moves a
+        # book, and the tool reads each command's retry key here.
+        self.persons: _Kept[int, Record] = _Kept()
 
 
 @dataclass(frozen=True, eq=False)
@@ -358,6 +365,15 @@ class View:
         named once, in the order the clears were journaled.
         """
         return self.clears_after(0)
+
+    @property
+    def persons(self) -> Mapping[int, Record]:
+        """Each entry a person wrote through the `ithildin` tool, by its number.
+
+        Those are `clear`, `stop_cleared`, `switch_pull`, `switch_clear`,
+        `strategy_off` and `strategy_on`. None moves a book recover stored.
+        """
+        return _Upto(self._shared.persons, self.through.seq)
 
     @property
     def holds(self) -> Mapping[str, int]:
@@ -637,6 +653,8 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             if refused is not None:
                 raise Halt(refused)
             step.add(view._shared.stops, seq, record)
+            if isinstance(record, StopClearedEntry):
+                step.add(view._shared.persons, seq, record)
         case AbandonedEntry():
             order, state = _next(step, record.client_order_id, Move.ABANDONED)
             # No other writer can know that an order whose `sending` is stored never left.
@@ -735,6 +753,13 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # first, so a clear whose release did not pass can be followed by one that does.
             # One for a firing nothing raised is kept too, and releases nothing.
             step.add(view._shared.clears, (record.firing, record.release, seq), seq)
+            step.add(view._shared.persons, seq, record)
+        case SwitchPullEntry() | SwitchClearEntry() | StrategyOffEntry() | StrategyOnEntry():
+            # None moves an order or the book. The kill switch's blob and each strategy's
+            # off.json are what stop trading, and the send reads both before each order, so
+            # these only record a person's act, and every one is kept under its own number.
+            # #352 writes them, and this release reads them first.
+            step.add(view._shared.persons, seq, record)
         case HoldEntry():
             # It moves no order. The blob in the account's halts folder is what holds, and a
             # second entry of one firing is kept by its first number and changes nothing.

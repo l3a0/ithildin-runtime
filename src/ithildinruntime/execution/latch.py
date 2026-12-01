@@ -13,7 +13,9 @@ the rules. A firing is kept three ways, and each alone reads as fired.
 `complete` writes whichever part is missing, at the order path's settle before
 each send, hold, ask and loss, and at the worker's last settle. It
 deletes nothing, since no worker deletes, and writes no clear. Only the
-`ithildin stop clear` command (#203) clears a firing.
+`ithildin stop clear` command in `runtime.ithildin` clears a firing.
+`StopBlob`, what the blob holds, lives in `core`, because that command
+completes a firing the same way before it clears it.
 """
 
 from __future__ import annotations
@@ -21,7 +23,6 @@ from __future__ import annotations
 import secrets
 import threading
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
 
@@ -32,6 +33,7 @@ from ithildinruntime.core import (
     CodecError,
     Halt,
     LossReading,
+    StopBlob,
     StopState,
     Storage,
     StoreError,
@@ -54,20 +56,6 @@ __all__ = ["Latch", "StopBlob"]
 
 # How many writes one completion makes at most, each on a fresh view.
 _PASSES = 8
-
-
-@dataclass(frozen=True)
-class StopBlob:
-    """What `stop.json` holds: the firing, and the number of its entry where one was stored."""
-
-    firing: str
-    account: str
-    deployment: str | None
-    run: str | None
-    decision_at: datetime | None
-    reading: LossReading | None
-    reason: str
-    fired: int | None
 
 
 class _Wrote(Enum):
@@ -203,8 +191,8 @@ class Latch:
         else:
             what = f"{self._key} stands, and the journal holds no firing of it yet"
         return (
-            f"loss stop stands: {what}. `ithildin stop clear --account {self._account}` clears it, "
-            "once #203 builds that command"
+            f"loss stop stands: {what}. `ithildin stop clear --account {self._account} --reason "
+            "<why>` clears it"
         )
 
     # Completing
