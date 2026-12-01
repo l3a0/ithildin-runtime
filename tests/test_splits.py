@@ -64,13 +64,19 @@ def write(tmp_path: Path, *rows: str, head: str = HEAD) -> Path:
     return path
 
 
-def load(path: Path) -> SplitRecord:
-    return load_splits(path, master=MASTER, sessions=TABLE)
+def load(path: Path, answers: Path | None = None) -> SplitRecord:
+    """Read a written record against a listing beside it, written with the made-up entry."""
+    if answers is None:
+        answers = path.parent / "split_answers.csv"
+        if not answers.exists():
+            answers.write_text(made.listing(), encoding="utf-8")
+    return load_splits(path, master=MASTER, sessions=TABLE, answers=answers)
 
 
-SPLIT = "2026-11-27,split,USO,2020-04-29,,1,8,2020-04-22T13:30:00Z,a filing"
+CITED = made.CITED
+SPLIT = f"2026-11-27,split,USO,2020-04-29,,1,8,2020-04-22T13:30:00Z,a filing {CITED}"
 # Its last session is the fifth before the day it was added, the latest a covered row may reach.
-COVERED = "2026-11-27,covered,GLD,2026-10-30,2026-11-19,,,,two lists"
+COVERED = f"2026-11-27,covered,GLD,2026-10-30,2026-11-19,,,,two lists {CITED}"
 
 
 def test_1_the_tracked_file_loads_and_holds_the_seed_rows() -> None:
@@ -98,7 +104,7 @@ def test_1_a_good_file_reads_each_row_with_its_line(tmp_path: Path) -> None:
 
 def test_1_a_known_at_at_the_open_of_the_first_session_passes(tmp_path: Path) -> None:
     opens = TABLE.session(date(2020, 4, 29)).open.isoformat().replace("+00:00", "Z")
-    row = f"2026-11-27,split,USO,2020-04-29,,1,8,{opens},a filing"
+    row = f"2026-11-27,split,USO,2020-04-29,,1,8,{opens},a filing {CITED}"
     assert load(write(tmp_path, row)).rows[0].known_at == TABLE.session(date(2020, 4, 29)).open
 
 
@@ -152,7 +158,7 @@ def test_1_a_withdrawn_row_needs_a_split_row_added_before_it(tmp_path: Path) -> 
 
 
 def test_8_a_newer_split_row_on_the_key_replaces_the_ratio(tmp_path: Path) -> None:
-    newer = "2026-11-28,split,USO,2020-04-29,,1,4,2020-04-22T13:30:00Z,a correction"
+    newer = f"2026-11-28,split,USO,2020-04-29,,1,4,2020-04-22T13:30:00Z,a correction {CITED}"
     (row,) = load(write(tmp_path, SPLIT, newer)).known(USO, AT)
     assert (row.new_shares, row.old_shares, row.line) == (1, 4, 4)
 
@@ -499,7 +505,7 @@ def test_8_a_withdrawn_row_ends_it(tmp_path: Path) -> None:
     known = TABLE.before(DAY).open.isoformat().replace("+00:00", "Z")
     path = write(
         tmp_path,
-        f"2026-11-27,split,USO,{first},,1,8,{known},a filing",
+        f"2026-11-27,split,USO,{first},,1,8,{known},a filing {CITED}",
         f"2026-11-28,withdrawn,USO,{first},,,,,the filing named another fund",
     )
     assert load(path).known(USO, AT) == ()
