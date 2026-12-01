@@ -74,7 +74,7 @@ def made_loop(tmp_path, script, *, queue=None, alpha=None, pool_size=4, **limits
     folder = Folder(tmp_path / "store", tmp_path / "queues")
     alarms = Alarms()
     store = storage(folder.store(announce=False), alarms)
-    the_plan = plan(1)
+    the_plan = plan(limits.pop("decisions", 1))
     by_stage = handlers(store, the_plan, Calls())
     if alpha is not None:
         by_stage["alpha"] = alpha
@@ -100,7 +100,7 @@ def made_loop(tmp_path, script, *, queue=None, alpha=None, pool_size=4, **limits
         bucket=folder.bucket,
         handlers={"alpha": by_stage["alpha"]},
         alerts=alarms,
-        timer=SystemTimer(),
+        timer=limits.pop("timer", None) or SystemTimer(),
         beat=beat,
         pool_size=pool_size,
         kept=kept,
@@ -500,3 +500,161 @@ def test_a_loop_that_keeps_no_handler_receives_again_as_soon_as_a_handler_frees(
         # Each is served well inside the 3-second tick.
         assert time.monotonic() - start < 2.0
     stopped(made, thread, failures)
+
+
+# #312 item 2: a queue that refuses the kept slot's receives ends the loop while the stages are busy
+
+
+def test_a_queue_that_refuses_the_kept_slot_past_the_bound_ends_the_loop_while_the_stages_are_busy(
+    tmp_path,
+) -> None:
+    """The kept slot asks the queue while the one stage handler is busy, so its refusals count.
+
+    A refused receive there is a worker that cannot hear the kill switch's
+    event, so after `deaf_after` of refusals the loop stops receiving, alarms
+    and ends, without waiting for the stage handler to free. The count starts
+    at the first refusal since the queue last answered, here reading 0, and ends the
+    loop only once the refusals last longer than the bound.
+    """
+    from ithildinruntime.core import QueueUnavailable
+    from ithildinruntime.runtime.loop import LoopFailed
+    from tests.test_receive_loop import CountedQueue, HeldClock
+
+    release = threading.Event()
+    busy = threading.Event()
+
+    def alpha(item, report):
+        busy.set()
+        while not release.wait(0.02):
+            report()
+        raise Halt("the stand-in ends")
+
+    clock = HeldClock()
+    queue = CountedQueue(clock)
+    queue.error = QueueUnavailable("AccessDenied: the role may not receive")
+    made, queue, alarms, store, the_plan = made_loop(
+        tmp_path, Script(True), queue=queue, alpha=alpha, pool_size=2, deaf_after=0.3, timer=clock
+    )
+    feed = handlers(store, the_plan, Calls())["feed"]
+    store.put_result(
+        result_key(DEPLOYMENT, RUN, FIRST, "feed"), feed(Item(FIRST, "feed"), lambda: None)
+    )
+
+    def two_more_receives() -> None:
+        # The second receive starting shows the loop dealt with the first.
+        asked = queue.received
+        assert until(lambda: queue.received >= asked + 2 or not thread.is_alive())
+
+    def stopped_receiving() -> list[str]:
+        return [reason for reason in alarms.reasons if "stopped receiving" in reason]
+
+    thread, failures = in_thread(made)
+    try:
+        assert until(busy.is_set)
+        assert made._free() == 0
+        # Refused at reading 0, once the pool has filled.
+        two_more_receives()
+        # Refused for exactly the bound, so the loop goes on.
+        clock.at = 0.3
+        two_more_receives()
+        assert thread.is_alive() and stopped_receiving() == []
+        # Refused for longer than the bound, with the stage handler still busy.
+        clock.at = 0.31
+        assert until(lambda: bool(stopped_receiving()))
+        assert not release.is_set() and made._running
+        (reason,) = stopped_receiving()
+        assert "refused every receive" in reason and "AccessDenied" in reason
+    finally:
+        # The held clock never runs the stop timeout out, so the drain waits for
+        # it, and a loop a failing case leaves receiving is stopped.
+        release.set()
+        made.stop()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert len(failures) == 1 and isinstance(failures[0], LoopFailed)
+    assert not [reason for reason in alarms.reasons if "answered no receive" in reason]
+
+
+def test_a_refill_of_the_stage_handlers_starts_no_count_afresh_on_a_kept_loop(tmp_path) -> None:
+    """A backlog that refills the one stage handler within the bound does not hold the end back.
+
+    The queue refuses every receive from reading 0. At 0.2 decision 0 ends and
+    decision 1 fills the stage handler again. The kept slot was asking all the
+    while, so the count that ends the loop runs on from reading 0. At 0.3 the
+    refusals have lasted exactly the bound and the loop goes on. At 0.31 they
+    pass it, and the loop stops receiving with decision 1 still busy. Both
+    counts start at the same refusal, so the alarm that the queue has answered
+    nothing never goes out.
+    """
+    from ithildinruntime.core import QueueUnavailable
+    from ithildinruntime.runtime.loop import LoopFailed
+    from tests.test_receive_loop import CountedQueue, HeldClock
+
+    gates = [threading.Event(), threading.Event()]
+    started: list[datetime] = []
+
+    def alpha(item, report):
+        started.append(item.decision_at)
+        gate = gates[int((item.decision_at - FIRST) / timedelta(minutes=1))]
+        while not gate.wait(0.02):
+            report()
+        raise Halt("the stand-in ends")
+
+    clock = HeldClock()
+    queue = CountedQueue(clock)
+    queue.error = QueueUnavailable("ServiceUnavailable: the queue is down")
+    made, queue, alarms, store, the_plan = made_loop(
+        tmp_path,
+        Script(True),
+        queue=queue,
+        alpha=alpha,
+        pool_size=2,
+        deaf_after=0.3,
+        timer=clock,
+        decisions=2,
+    )
+    feed = handlers(store, the_plan, Calls())["feed"]
+
+    def feed_one(n: int) -> None:
+        at = the_plan.decisions[n].at
+        store.put_result(
+            result_key(DEPLOYMENT, RUN, at, "feed"), feed(Item(at, "feed"), lambda: None)
+        )
+
+    def two_more_receives() -> None:
+        # The second receive starting shows the loop dealt with the first,
+        # which was asked after everything the case did before.
+        asked = queue.received
+        assert until(lambda: queue.received >= asked + 2 or not thread.is_alive())
+
+    def said(words: str) -> list[str]:
+        return [reason for reason in alarms.reasons if words in reason]
+
+    feed_one(0)
+    thread, failures = in_thread(made)
+    try:
+        assert until(lambda: len(started) == 1)
+        two_more_receives()
+        clock.at = 0.2
+        two_more_receives()
+        # Decision 0 ends, and the check after it starts decision 1.
+        feed_one(1)
+        gates[0].set()
+        assert until(lambda: len(started) == 2)
+        two_more_receives()
+        clock.at = 0.3
+        two_more_receives()
+        assert thread.is_alive() and said("stopped receiving") == []
+        clock.at = 0.31
+        assert until(lambda: bool(said("stopped receiving")))
+        assert not gates[1].is_set() and made._running
+    finally:
+        # The held clock never runs the stop timeout out, so the drain waits for
+        # them, and a loop a failing case leaves receiving is stopped.
+        for gate in gates:
+            gate.set()
+        made.stop()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert len(failures) == 1 and isinstance(failures[0], LoopFailed)
+    assert said("answered no receive") == []
