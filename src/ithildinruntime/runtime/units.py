@@ -252,16 +252,20 @@ def _kind(component: str) -> str:
     return component if component in ("supervisor", "forwarder") else "worker"
 
 
-def _digest_check(path: str, command: str = "") -> list[str]:
+def _digest_check(path: str, command: str = "", bound: str = "/usr/bin/timeout 10") -> list[str]:
     """Shell that reads one digest from `path` into `d`, or ends with 2, which no unit restarts.
 
     The supervisor's container writes the release file, and root reads it, so the read
     is the host script's `digest`, one open that refuses a link, never waits on a pipe
     and reads only a regular file, of at most 100 bytes, holding `sha256:` and 64
     lowercase hex digits. A check by name before a read by name would leave a moment to
-    swap another file in. `command` names the host script, the installed one by default.
+    swap another file in. `command` names the host script, the installed one by default,
+    and `bound` the command that limits it in time, which a test on a machine with no
+    `timeout` leaves out.
     """
-    return [f"d=$({command or _COMMAND} digest {path}) || exit 2;"]
+    # A bound in time too, so a read that ever waited ends the unit with a failure that pages.
+    limit = f"{bound} " if bound else ""
+    return [f"d=$({limit}{command or _COMMAND} digest {path}) || exit 2;"]
 
 
 def _docker_run(place: Environment, box: _Container) -> str:

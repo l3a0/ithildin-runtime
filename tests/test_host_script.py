@@ -817,3 +817,16 @@ def test_a_unit_started_by_hand_after_the_stop_fails_the_morning_start(tmp_path:
 def test_the_handler_times_its_repeats_on_the_monotonic_clock() -> None:
     """A step of the wall clock, such as the units check's own, must hold back no page."""
     assert inspect.signature(host.alarm).parameters["clock"].default is time.monotonic
+
+
+def test_a_digest_reads_at_most_100_bytes_of_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root reads a file the supervisor's container writes, so it reads no more than a line."""
+    path = tmp_path / "release"
+    path.write_text(f"sha256:{'d' * 64}\n" + "x" * 10_000)
+    asked: list[int] = []
+    real = os.read
+    monkeypatch.setattr(host.os, "read", lambda fd, n: (asked.append(n), real(fd, n))[1])
+    assert host.digest(path) == f"sha256:{'d' * 64}"
+    assert asked == [100]

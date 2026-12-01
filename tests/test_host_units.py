@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -277,7 +278,8 @@ def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> Non
     # each read and checked before `docker run`.
     source = "release/release" if component in WORKERS else "pin/pin"
     assert start.startswith(
-        "/bin/sh -c 'd=$$(/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py digest "
+        "/bin/sh -c 'd=$$(/usr/bin/timeout 10 /usr/bin/python3 "
+        "/usr/lib/ithildin/ithildin_host.py digest "
         f"/run/ithildin/{source}) || exit 2; exec /usr/bin/docker run "
     )
     assert ' "ghcr.io/l3a0/ithildin-runtime@$$d" ' in start
@@ -450,7 +452,10 @@ def test_a_unit_runs_only_a_digest_read_from_a_regular_file(
     elif written is not None:
         path.write_text(written)
     command = f"{sys.executable} {HOST / 'ithildin_host.py'}"
-    script = " ".join(_digest_check(str(path), command)) + ' echo "ran $d"'
+    # The units' own bound, where this machine has `timeout`, as CI's runner does.
+    found = shutil.which("timeout")
+    bound = f"{found} 10" if found else ""
+    script = " ".join(_digest_check(str(path), command, bound)) + ' echo "ran $d"'
     # Its own session, so a bound that ends the shell ends whatever it started too.
     with subprocess.Popen(
         ["/bin/sh", "-c", script],
