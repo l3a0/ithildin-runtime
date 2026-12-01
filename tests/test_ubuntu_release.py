@@ -41,10 +41,11 @@ OUTSIDE_CALLS = {("board.yml", "board")}
 # The prose that names the release or its runner, which a move changes by hand.
 PROSE = ("Dockerfile", ".github/workflows/image.yml", "docs/architecture/07-deployment.md")
 # A release named after `ubuntu-`, `ubuntu:` or "Ubuntu ", as `ubuntu-26.04-arm`,
-# `ubuntu:26.04` or "Ubuntu 26.04", which is how the prose names one. A bare number such as
-# "26.04" or "12.10" is not read, so a figure or an example passes, and a release written
-# bare is not checked.
-NAMED = re.compile(r"(?:ubuntu[-:]|Ubuntu )(\d{2}\.\d{2})")
+# `ubuntu:26.04` or "Ubuntu 26.04", which is how the prose names one, including "Ubuntu"
+# at the end of a comment or Markdown line and the release at the start of the next. A
+# bare number such as "26.04" or "12.10" is not read, so a figure or an example passes,
+# and a release written bare is not checked.
+NAMED = re.compile(r"(?:ubuntu[-:]|Ubuntu\s+(?:#\s*)?)(\d{2}\.\d{2})")
 # The systemd the prose says writes the host's journal, in the one phrase "the same systemd
 # N that writes", which SYSTEMD lists for the release. Another wording is not read.
 SYSTEMD_NAMED = re.compile(r"same systemd (\d+)")
@@ -145,11 +146,15 @@ def test_prose_naming_another_release_or_systemd_fails() -> None:
     texts = {
         "a": "Its base is Ubuntu 26.04, on ubuntu-26.04-arm, at about 12.10 a month, not 26.10.",
         "b": "`ubuntu:24.04`",
+        "e": "runs on `ubuntu-24.04-arm`",
         "c": "The Ubuntu 24.04 base holds the same systemd 255 that writes it.",
+        "d": "# Its base is Ubuntu\n# 24.04, and its docs say Ubuntu\n  24.04 too.",
     }
     assert prose_problems(texts, "26.04", 259) == [
         "b names Ubuntu 24.04, not 26.04",
+        "e names Ubuntu 24.04, not 26.04",
         "c names Ubuntu 24.04, not 26.04",
+        "d names Ubuntu 24.04, not 26.04",
         "c names systemd 255, not 259",
     ]
     # The systemd compared is the one given, not a fixed number.

@@ -20,7 +20,7 @@
 # which reuses the image it first built, for a week.
 #
 # Both run on GitHub's ubuntu-26.04-arm runner, because the VM is Graviton, and a build
-# on an x86 runner would test other bytes than the VM runs. 26.04 is the release
+# on an x86 runner would test other bytes than the VM runs. Ubuntu 26.04 is the release
 # .ubuntu-version names, which tests/test_ubuntu_release.py holds every runner to. Every
 # action is pinned to a commit, because this output is what the publish job signs.
 name: Image
