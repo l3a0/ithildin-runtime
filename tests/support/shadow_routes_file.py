@@ -48,6 +48,12 @@ COMMAND = "uv run python -m tests.support.shadow_routes_file"
 # SQS's largest receive count.
 MAX_RECEIVES = 1000
 
+# EventBridge's default quota of rules on a bus, which Service Quotas lists as "Number of
+# rules". `tests/test_shadow_routes.py` holds the file under three quarters of it, since
+# rules only grow. EventBridge also refuses a bus more than 30 rules that match by
+# wildcard, which Service Quotas does not list, as #357 measured.
+RULE_LIMIT = 300
+
 
 def kept(committed: str) -> tuple[Route, ...]:
     """Every route whose rule a routes file holds, read back from its patterns.

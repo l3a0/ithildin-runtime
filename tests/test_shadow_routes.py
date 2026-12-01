@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ithildinruntime.core import EventKind, Route
+from ithildinruntime.core import EventKind, Route, kill_switch_key, run_stop_key
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS, deployment_table
 from ithildinruntime.runtime.loop import QueueSettings, routes, routes_file
 from tests.support import shadow_routes_file
@@ -106,3 +106,20 @@ def test_a_rule_matching_its_key_another_way_is_refused() -> None:
     }
     with pytest.raises(ValueError, match="matches its key by prefix"):
         shadow_routes_file.kept(json.dumps({"rules": [rule]}))
+
+
+def test_every_worker_hears_the_runs_stop_and_execution_every_switch() -> None:
+    """Each route is checked against the key the key builder writes, not its own string."""
+    table = routes(deployment_table(SHADOW.deployment), SHADOW.deployment.name)
+    stop = run_stop_key(SHADOW.deployment.name, "2026-12-01")
+    for worker in WORKERS:
+        assert any(r.reader == worker and r.matches(EventKind.CREATED, stop) for r in table)
+    for account in ("shadow1", "a-2"):
+        switch = kill_switch_key(account)
+        assert any(r.reader == "execution" and r.matches(EventKind.CREATED, switch) for r in table)
+
+
+def test_shadows_bus_stays_well_under_its_rule_quota() -> None:
+    """EventBridge holds 300 rules on a bus, and an apply past it would be refused."""
+    rules = json.loads(shadow_routes_file.PATH.read_text())["rules"]
+    assert len(rules) <= shadow_routes_file.RULE_LIMIT * 3 // 4

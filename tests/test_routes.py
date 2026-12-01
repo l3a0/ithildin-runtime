@@ -47,14 +47,6 @@ def test_the_routes_follow_each_stages_inputs_and_its_order() -> None:
     assert set(routes(TABLE, "ci")) == set(routes(TABLE, "cd"))
 
 
-def test_a_stage_whose_name_ends_with_anothers_is_refused() -> None:
-    # One route would hear both stages' results.
-    send = Stage("send", StageKind.DETERMINISTIC, ("feed",))
-    nested = Stage("execution/send", StageKind.DETERMINISTIC, ("feed",))
-    with pytest.raises(ValueError, match="ends with stage send"):
-        Table((*TABLE.stages, send, nested))
-
-
 def test_a_route_matches_only_its_own_kind_and_keys_of_its_ending() -> None:
     route = Route("alpha", EventKind.CREATED, "/feed/result.json")
     key = result_key("ci", RUN, FIRST, "feed")
@@ -72,6 +64,8 @@ def test_a_wildcard_route_matches_as_the_rules_a_bus_already_holds() -> None:
     route = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json", wildcard=True)
     assert route.matches(EventKind.CREATED, result_key("ci", RUN, FIRST, "feed"))
     assert not route.matches(EventKind.CREATED, result_key("cd", RUN, FIRST, "feed"))
+    # The pattern matches the whole key, so a key that runs on past it is not heard.
+    assert not route.matches(EventKind.CREATED, result_key("ci", RUN, FIRST, "feed") + ".x")
     # A literal dot or bracket in a pattern matches only itself.
     dotted = Route("alpha", EventKind.CREATED, "a.b", wildcard=True)
     assert not dotted.matches(EventKind.CREATED, "axb")
@@ -384,3 +378,11 @@ def test_an_sqs_call_botocore_refuses_before_sending_leaves_as_pythons_own_error
     with pytest.raises(TypeError, match="refused the call") as raised:
         queue.done(event)
     assert not isinstance(raised.value, BotoCoreError) and raised.value.__cause__ is None
+
+
+def test_no_generator_writes_a_wildcard_rule() -> None:
+    """EventBridge refuses a bus a 31st wildcard rule, as #357 measured, so none is new."""
+    assert not any(r.wildcard for r in routes(TABLE, DEPLOYMENT))
+    document = json.loads(test_environment.text())
+    keys = [r["pattern"]["detail"]["object"]["key"] for r in document["rules"]]
+    assert keys and all(list(k[0]) == ["suffix"] for k in keys)

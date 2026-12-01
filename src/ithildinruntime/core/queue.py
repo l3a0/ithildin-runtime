@@ -74,10 +74,10 @@ class Route:
     EventBridge's `suffix`. It starts with a `/`, so it matches a whole part of a
     key and never the tail of a longer name, and it holds no `*` or `\\`, which
     no key builder writes. A suffix matches every deployment's and every run's
-    key of that ending, so the number of rules stays flat as deployments are
-    added. A reader checks the exact key it builds from its plan before it acts,
-    so an event of another deployment, or of another blob that shares the ending,
-    only wakes it.
+    key of that ending, so no rule names a deployment. A reader acts only on the
+    exact key it builds from its plan, and deletes from its queue every event it
+    does not own, of another deployment, another account or another blob that
+    shares the ending, so a queue serves one deployment and one account.
 
     `wildcard` marks a route of the earlier form, whose `key` is EventBridge's
     `wildcard` pattern, where `*` matches any run of characters, `/` included.

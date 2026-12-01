@@ -759,7 +759,7 @@ def test_a_case_reads_its_own_keys_and_no_other_cases() -> None:
     assert first.mine(run_stop_key(q.DEPLOYMENT, first.run))
     assert not first.mine(second.result("feed"))
     assert not first.mine(retry.result("feed"))
-    assert not first.mine(f"runs/ci/{first.run}/smoke/x.json")
+    assert not first.mine(f"runs/ci/{first.run}/x/smoke.json")
     with pytest.raises(ValueError, match="hour"):
         first.plan(61)
 

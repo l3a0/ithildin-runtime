@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from ithildinruntime.core import EventKind, Halt, Kind, Overdue, Waiting, result_key
+from ithildinruntime.runtime.deployment import STOP_ROUTE, SWITCH_ROUTE
 from ithildinruntime.runtime.loop import Hears, Item, Kept, ReceiveLoop, Table
 from tests.support.queues import (
     DEPLOYMENT,
@@ -38,8 +39,14 @@ HELD = Kind("execution.lease-held-long", "Alarms on leases and takeover", "The k
 LATE = Kind("execution.switch-cancel-late", "Alarms on the order path", "A cancel")
 WITH_KEPT = Table(
     stages=TABLE.stages,
-    # The route hears the end of the key, which only this account's switch ends with.
-    hears=(*TABLE.hears, Hears("alpha", EventKind.CREATED, "/a-1/switch.json")),
+    # Execution's own ending, which every account's switch shares, and the run's stop's,
+    # which an account's loss stop shares, so the handler's exact key check is what
+    # keeps another account's pull from running it.
+    hears=(
+        *TABLE.hears,
+        Hears("alpha", EventKind.CREATED, SWITCH_ROUTE),
+        Hears("alpha", EventKind.CREATED, STOP_ROUTE),
+    ),
     strategies=TABLE.strategies,
 )
 TAKEN = datetime(2026, 11, 29, 20, 40, tzinfo=UTC)
@@ -682,3 +689,18 @@ def test_a_refill_of_the_stage_handlers_starts_no_count_afresh_on_a_kept_loop(tm
     assert not thread.is_alive()
     assert len(failures) == 1 and isinstance(failures[0], LoopFailed)
     assert said("answered no receive") == []
+
+
+def test_another_accounts_switch_or_a_loss_stop_only_wakes_the_loop(tmp_path) -> None:
+    """A route matches the end of a key, so these reach execution and run nothing."""
+    script = Script(True)
+    made, queue, _alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 1)
+    others = ("accounts/a-2/switch.json", "accounts/a-1/stop.json", "x/a-1/switch.json")
+    for key in others:
+        queue.put(key)
+    assert until(lambda: all(key in queue.done_keys for key in others))
+    time.sleep(0.3)
+    stopped(made, thread, failures)
+    assert script.calls == 1
