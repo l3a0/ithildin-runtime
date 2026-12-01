@@ -358,6 +358,7 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
         mode=Mode.BACKTEST,
         release=RELEASE,
         decisions=(PlanDecision(at, (NAME,)),),
+        pings=(),
     )
     monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
     seen: dict = {}
