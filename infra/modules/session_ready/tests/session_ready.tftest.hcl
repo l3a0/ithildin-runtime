@@ -159,7 +159,7 @@ run "each_grant_writes_this_namespace_alone_and_each_role_trusts_its_own_source"
   }
 
   assert {
-    condition     = alltrue([for role, service in { scheduler = "scheduler.amazonaws.com", route = "events.amazonaws.com" } : length(output.check.trusts[role].Statement) == 1 && output.check.trusts[role].Statement[0].Principal == { Service = service } && output.check.trusts[role].Statement[0].Condition.StringEquals["aws:SourceAccount"] == "000000000000"])
+    condition     = alltrue([for role, service in { scheduler = "scheduler.amazonaws.com", route = "events.amazonaws.com" } : length(output.check.trusts[role].Statement) == 1 && output.check.trusts[role].Statement[0].Effect == "Allow" && output.check.trusts[role].Statement[0].Action == "sts:AssumeRole" && output.check.trusts[role].Statement[0].Principal == { Service = service } && output.check.trusts[role].Statement[0].Condition.StringEquals["aws:SourceAccount"] == "000000000000"])
     error_message = "Each role has one trust, for its own AWS service, from this account alone."
   }
 
@@ -284,5 +284,10 @@ run "a_prefix_and_a_deployment_of_20_characters_each_are_accepted" {
   variables {
     name_prefix = "a-prefix-of-20-chars"
     deployment  = "a-deployment-20-char"
+  }
+
+  assert {
+    condition     = alltrue([for n in [aws_scheduler_schedule_group.due.name, aws_scheduler_schedule.due.name, aws_iam_role.scheduler.name, aws_iam_role.route.name, aws_cloudwatch_metric_alarm.ready.alarm_name, aws_cloudwatch_metric_alarm.pulse.alarm_name, aws_cloudwatch_event_rule.page["ready"].name, aws_cloudwatch_event_rule.page["schedule"].name, aws_sqs_queue.dead_letter.name] : length(n) <= 64])
+    error_message = "At 20 characters each, every name the module gives fits AWS's 64-character limit."
   }
 }

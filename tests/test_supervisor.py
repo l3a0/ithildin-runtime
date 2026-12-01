@@ -1061,7 +1061,10 @@ def test_a_stall_alarm_says_a_later_restart_can_still_store_the_stop(world: Worl
     world.timer.at = CLOSE
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()
-    assert "unless the missing result lands and a person starts the supervisor's unit" in alarm
+    assert (
+        "unless the missing result or monitoring's record lands and a person starts the "
+        "supervisor's unit" in alarm
+    )
     assert world.raised()[0].clears is Clears.OPERATOR
 
 
@@ -2515,6 +2518,8 @@ def test_each_unrecorded_ping_only_entry_stalls_an_hour_after_its_own_time(world
     assert hour <= world.timer.at - early < hour + timedelta(seconds=TICK)
     (alarm,) = world.alarms()
     assert "ping-only entry at 2026-11-26T15:00Z an hour after it" in alarm
+    # The later entry is not yet due an hour, so the alarm leaves it out.
+    assert "2026-11-26T20:40Z" not in alarm
 
 
 def test_a_start_after_two_overdue_entries_names_both(world: World) -> None:

@@ -778,7 +778,7 @@ The host's timer starts a session's supervisor at a time known in advance, as th
 
 ###### When a session counts as open
 
-A session is open while its run's plan exists, its stop does not and the run's end has not passed by design.md's margin. The run's end is the later of its close and its plan's last ping-only entry, so a weekday market holiday's run, which has no close, counts as open until its ping has passed by that margin. That margin runs past the host's timer, so a run still reading the day's fills counts as open, as [What a lease is and when it is held](../design.md#rule-9-what-a-lease-is-and-when-it-is-held) says.
+A session is open while its run's plan exists, its stop does not and the run's end has not passed by design.md's margin. The run's end is the later of its close and its plan's last ping-only entry, so a weekday market holiday's run, which has no close, counts as open until its ping has passed by that margin. That margin runs past the host's timer, and past the hour the supervisor waits beyond each item before it ends with exit code 4, so a run still reading the day's fills or still waiting counts as open, as [What a lease is and when it is held](../design.md#rule-9-what-a-lease-is-and-when-it-is-held) says.
 
 ###### What a session checks before it starts
 
@@ -1067,7 +1067,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Each environment's worker roles trust only that environment's VM role, by its exact ARN. Every role but the owner's refuses two actions.
 
-   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone for EC2 and on the session-ready schedule's role alone for Scheduler, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202)'s apply provides.
+   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply that instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge, as [#202](https://github.com/l3a0/ithildin-runtime/issues/202)'s apply provides.
    2. `sts:AssumeRole` on another environment's roles.
 
    Every VM and volume carries a tag naming its environment, and every principal but the owner's refuses to add, change or remove it.
@@ -1133,7 +1133,7 @@ A schedule that stops writing would leave every period empty and the check silen
 
 Each alarm has an EventBridge rule of its own that carries its change to ALARM to the environment's push topic, through an API destination the owner creates by hand once per environment, which the module names by its ARN. OpenTofu reads every attribute of a resource it manages into its state, so the module manages neither the destination, which holds the topic's address, nor its connection. [Write the session-ready route's address](../what-a-person-runs.md#write-the-session-ready-routes-address) gives the owner's steps.
 
-The price is five pieces besides the first alarm: the schedule, its group, which costs nothing, its role, which the apply passes to Scheduler, the schedule's own alarm, and the destination's connection, whose key EventBridge keeps in a secret billed at about $0.40 a month. The owner's hand step creates two resources, once per environment.
+Besides the first alarm, four pieces carry a cost or a step for the owner: the schedule, its role, which the apply passes to Scheduler, the schedule's own alarm, and the destination's connection, whose key EventBridge keeps in a secret billed at about $0.40 a month. The owner's hand step creates two resources, once per environment.
 
 #### Environment rule 9: how each check reaches the owner
 
@@ -1220,7 +1220,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
    A schedule it cannot read, or one that is empty or has run out, pages. On the promotion check and the live drill check, each of those pages also sends the email.
 
    CloudWatch [runs an alarm's actions](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) and [sends its state-change event](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html) only when the alarm changes state. So an alarm still in alarm on a second missed day sends neither, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how a repeat reaches both routes.
-2. Its reporter holds only the grant for its own metric.
+2. Its reporter's grant names the check's namespace and no other, the narrowest a CloudWatch metric write allows, so it reaches every metric in that namespace.
 3. An EventBridge rule carries the alarm's change to that environment's push topic, and the page carries the three lines [From an alarm to a command](../what-a-person-runs.md#from-an-alarm-to-a-command) requires. The email carries the same three lines.
 
    1. The first line names the environment, the account, the decision and the reason.

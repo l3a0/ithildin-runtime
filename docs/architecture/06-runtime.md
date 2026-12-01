@@ -499,7 +499,8 @@ sequenceDiagram
     X->>J: journals each fill,<br/>and each record as an outside entry
     X->>X: reconciles the book
     X->>F: stores a result saying, for each order the journal<br/>holds as open, whether it is settled or still open
-    V->>F: reads that result, and only then stores the run's stop
+    V->>F: reads that result
+    V->>F: once the run's end has passed and monitoring<br/>has recorded each ping-only entry, stores the run's stop
     Note over V,J: A read that fails or misses a written time<br/>pages the owner, and the supervisor stores no stop.<br/>A difference halts and pages whether or not<br/>the result and the stop follow
 ```
 
@@ -771,7 +772,7 @@ Once every decision has a result, the day ends in three steps, which this doc pr
    A difference halts and pages with its reason. Execution journals the open halt the holding-halt check reads, and neither that write nor the page waits on the result or the stop. [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) hold whether those are still stored after it.
 
 2. Execution stores a result naming each order the journal holds as open as settled or still open.
-3. The supervisor reads that result, and only then stores the run's stop.
+3. The supervisor reads that result, and stores the run's stop once the run's end has passed and monitoring has recorded each ping-only entry, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
 A read that fails or misses a written time pages the owner, and no stop is stored, as [The life of a run](#the-life-of-a-run) says.
 

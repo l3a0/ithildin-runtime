@@ -46,3 +46,24 @@ def test_the_module_reads_the_names_the_adapter_writes() -> None:
     text = MODULE.read_text()
     found = dict(re.findall(r'^\s*(namespace|metric|dimension)\s*=\s*"([^"]+)"', text, re.M))
     assert found == {"namespace": NAMESPACE, "metric": METRIC, "dimension": DIMENSION}
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _runbook_rows() -> set[str]:
+    """The first cell of every table row in the runbook."""
+    rows = set()
+    for line in (ROOT / "docs" / "halts-and-drills.md").read_text().splitlines():
+        if line.startswith("| ") and not line.startswith("| ---"):
+            rows.add(line.split(" | ")[0][2:].strip())
+    return rows
+
+
+def test_each_session_ready_page_names_a_row_the_runbook_holds() -> None:
+    module = (ROOT / "infra" / "modules" / "session_ready" / "main.tf").read_text()
+    named = re.findall(r"Runbook: docs/halts-and-drills\.md, ([^\"]+)\"", module)
+    # One page for a missed report and one for the schedule that stopped writing.
+    assert len(named) == 2
+    rows = _runbook_rows()
+    assert [row for row in named if row not in rows] == []
