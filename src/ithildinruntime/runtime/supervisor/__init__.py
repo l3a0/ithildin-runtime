@@ -139,7 +139,7 @@ from .alarms import (
     STOP_ASKED_BEFORE_HALT,
     raised,
 )
-from .deadline import STALL_AFTER_CLOSE, STOP_AFTER_CLOSE, past_deadline
+from .deadline import STALL_AFTER_CLOSE, STOP_AFTER_CLOSE, past_deadline, rows_past_deadline
 from .hold import COMPONENT as HOLD_COMPONENT
 from .hold import (
     HoldFailed,
@@ -709,7 +709,10 @@ class Supervisor:
                 for order, _ in doubtful
                 if order.state is OrderState.CANCEL_SENT
             }
-            return past_deadline(doubtful, now, self._sessions, partners, self._switched)
+            late = past_deadline(doubtful, now, self._sessions, partners, self._switched)
+            return late + rows_past_deadline(
+                view.unsettled_rows, now, self._sessions, self._switched
+            )
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [
@@ -734,7 +737,7 @@ class Supervisor:
     ) -> Outcome:
         """Halt the whole run: its halt first, then a halt as every result still missing."""
         reason = "; ".join(late)
-        cancels = [one for one in late if one.startswith("the cancel of ")]
+        cancels = [one for one in late if one.startswith("the cancel ")]
         doubts = [one for one in late if one not in cancels]
         # Alarmed first, so the orders are named even where the halt cannot be stored. A cancel
         # past its deadline has a row of its own, and its step leads its page.

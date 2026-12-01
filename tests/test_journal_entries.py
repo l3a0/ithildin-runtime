@@ -60,6 +60,8 @@ from ithildinruntime.journal import (
     ReadEntry,
     Record,
     RejectedEntry,
+    RowCancelAnswerEntry,
+    RowCancelEntry,
     SendingEntry,
     StopClearedEntry,
     StopFiredEntry,
@@ -157,6 +159,10 @@ SAMPLES: tuple[Record, ...] = (
     cancel_refused(NAME, 9),
     cancel_answer(NAME, 9),
     dataclasses.replace(cancel_answer(NAME, 9, b"{}"), cut=True),
+    RowCancelEntry("x-1", None, 2, 1, 2),
+    RowCancelEntry("x-2", NAME, 2, 2, 3),
+    RowCancelAnswerEntry(9, True, "found it cancelled", b"{}", False, AT),
+    RowCancelAnswerEntry(9, False, "has no answer", None, True, AT),
     StopFiredEntry("a" * 32, "d-1", "r-1", AT, PAST, "the day's loss read past its stop"),
     StopFiredEntry(
         "b" * 32, None, None, None, None, "stop.json holds no firing this release reads"
@@ -187,7 +193,7 @@ TAKEOVER = SAMPLES[-5]
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 29
+    assert len(KINDS) == 31
 
 
 # Acceptance 1: each kind there and back.
@@ -248,6 +254,12 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
     ]
     given += [PauseEntry("paper", "2026-11-02", AT, (CHAN,), "no stop", (), True)]
     given += [SwitchDoneEntry('"switch-1"', AT, 2), ClearEntry("1", None, "confirmed")]
+    # A cancel by the broker's id of the unmatched order "x1", and the answer that settles it.
+    row = len(given) + 1
+    given += [
+        RowCancelEntry("x1", None, 2, 1, 2),
+        RowCancelAnswerEntry(row, True, "found it cancelled", b"{}", False, AT),
+    ]
     view = journal.view()
     kept = []
     for record in given:
@@ -930,6 +942,13 @@ def _committed() -> list[tuple[Record, datetime]]:
             "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
             "each position confirmed at the broker",
         ),
+        # A kill switch's cancel by the broker's id of the row entry 53 keeps as unmatched, and
+        # the answer that settles it, appended after entry 73 so no earlier entry is written
+        # again. It names the read of entry 62, and moves no order and no hold.
+        RowCancelEntry("x-1", None, 62, 1, 62),
+        RowCancelAnswerEntry(
+            74, True, "found it cancelled", b'{"id":"x-1","status":"canceled"}', False, t(75)
+        ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -1014,14 +1033,20 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # crash leaves sending and the recover after it gives up as lost. A pause moves nothing,
     # and a take of the lease that crash left held finds no order late. Order 11's cancel comes
     # next: an answer that settles nothing, a refusal, and a second cancel the broker confirms.
-    # A kill switch's cancels journaled done come next, and move nothing. Two clears come last
-    # and move nothing either. The clear of the unmatched record at entry 51 releases nothing,
-    # because the fixture holds no hard caps, so the book still halts on it and says why.
+    # A kill switch's cancels journaled done come next, and move nothing. Two clears come next
+    # and move nothing either, and a cancel by the broker's id of the unmatched order at entry
+    # 53 comes last, settled by its answer, and ends no hold. The clear of the unmatched record
+    # at entry 51 releases nothing, because the fixture holds no hard caps, so the book still
+    # halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
     assert {
         "through": whole.through.seq,
         "switched": [[tag, at.isoformat(), seq] for (tag, at), seq in whole.switched.items()],
         "clears": {firing: list(shas) for firing, shas in whole.clears.items()},
+        "rows": [
+            [seq, row.entry.broker_order_id, whole.rows_settled.get(seq)]
+            for seq, row in whole.row_cancels.items()
+        ],
         "cash": format(whole._cash, "f"),
         "records": list(whole.records),
         "unmatched": [[one.seq, one.kind, one.name] for one in whole.unmatched],

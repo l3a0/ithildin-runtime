@@ -24,6 +24,10 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    cutoff. Slice 1 decides 20 minutes before the close and its cutoff is 10
    minutes before it, so a limit of 30 minutes would always land on the
    cutoff, and the page would leave a person no time before it.
+   A cancel by the broker's id that no answer has settled, a `row_cancel` the
+   kill switch's pass journals for a row no cancel by client order id reaches,
+   has the same deadline, counted from its own entry and bounded by the cutoff
+   of the session of the decision its read was made for.
 2. **The stop waits for the run's end.** Outside a backtest the run's stop is
    stored no earlier than `STOP_AFTER_CLOSE` past the run's end, the later of
    the close and the plan's last ping-only entry, so execution still serves a
@@ -50,6 +54,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from ithildinruntime.core import (
     CANCEL_LIMIT,
@@ -60,6 +65,9 @@ from ithildinruntime.core import (
     cancel_deadline,
 )
 from ithildinruntime.core.broker_step import leg_name, pair_step, pulled_step
+
+if TYPE_CHECKING:
+    from ithildinruntime.journal import RowCancel
 
 __all__ = [
     "CANCEL_LIMIT",
@@ -76,6 +84,7 @@ __all__ = [
     "cancel_cutoff",
     "in_doubt_deadline",
     "past_deadline",
+    "rows_past_deadline",
 ]
 
 IN_DOUBT_LIMIT = timedelta(minutes=30)
@@ -180,4 +189,57 @@ def past_deadline(
                 f"{order.sent_at or decision_at:%Y-%m-%d %H:%M:%S} UTC, "
                 f"past its deadline of {deadline:%Y-%m-%d %H:%M:%S} UTC"
             )
+    return late
+
+
+def rows_past_deadline(
+    rows: Iterable[RowCancel],
+    now: datetime,
+    sessions: SessionTable,
+    switched: Callable[[], str | None] = lambda: None,
+) -> list[str]:
+    """Each cancel by the broker's id no answer settled whose deadline `now` is past.
+
+    Only the kill switch's pass sends one, so the step is the pulled switch's:
+    cancel the order and every other order still open at the broker's site.
+    `switched` reads the switch only once one is late, as `past_deadline` does,
+    and the page says where it was released or could not be read. Each starts
+    "the cancel ", so the run's halt pages it as an unsettled cancel.
+    """
+    read: list[str | None] = []
+    late = []
+    for row in rows:
+        deadline = cancel_deadline(row.at, row.decision_at, sessions)
+        if now <= deadline:
+            continue
+        if not read:
+            read.append(switched())
+        state = read[0]
+        broker = row.entry.broker_order_id
+        cutoff = cancel_cutoff(row.decision_at, sessions)
+        whose = (
+            f"the order {row.entry.client_order_id}, which the journal holds in doubt"
+            if row.entry.client_order_id is not None
+            else "an order the journal holds no open order for"
+        )
+        every = pulled_step(broker)
+        if state == "pulled":
+            rule = f"The account's kill switch is pulled, so {every}"
+        elif state is None:
+            rule = (
+                f"The account's kill switch is no longer pulled, and the platform does not cancel "
+                f"by the broker's id without it, so {every}"
+            )
+        else:
+            rule = (
+                f"The account's kill switch could not be read ({state}), which reads as pulled, "
+                f"so {every}"
+            )
+        late.append(
+            f"the cancel by its id of the broker's {broker}, {whose}, has been unsettled since "
+            f"{row.at:%Y-%m-%d %H:%M:%S} UTC, past its deadline of "
+            f"{deadline:%Y-%m-%d %H:%M:%S} UTC. {rule}. The platform's cancel cutoff is "
+            f"{cutoff:%Y-%m-%d %H:%M} UTC, and clearing the hold alone does not end this halt "
+            "while the cancel stays unsettled"
+        )
     return late

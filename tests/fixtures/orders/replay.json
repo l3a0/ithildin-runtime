@@ -97,7 +97,8 @@
   "newest_sent_at": "2026-10-01T19:40:42+00:00",
   "stop_alone": [45],
   "afterwards": {
-    "through": 73,
+    "through": 75,
+    "rows": [[74, "x-1", 75]],
     "clears": {
       "51": [null],
       "chan_bollinger/supervisor-unclean_stop-20261001T194000Z-1": ["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"]

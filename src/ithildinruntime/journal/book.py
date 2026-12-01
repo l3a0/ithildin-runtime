@@ -67,6 +67,8 @@ from .entries import (
     ReadEntry,
     Record,
     RejectedEntry,
+    RowCancelAnswerEntry,
+    RowCancelEntry,
     SendingEntry,
     StopClearedEntry,
     StopFiredEntry,
@@ -134,6 +136,20 @@ class Unmatched(NamedTuple):
     name: str
     held: BrokerRecord | Fill | BrokerOrder
     reason: str
+
+
+class RowCancel(NamedTuple):
+    """A `row_cancel` entry, with when it was journaled and the decision its read was made for.
+
+    `at` is the entry's `built_at`, which the unsettled cancel's deadline counts
+    from, and `decision_at` the decision of the `read` that listed the row,
+    whose session's cancel cutoff bounds that deadline.
+    """
+
+    seq: int
+    entry: RowCancelEntry
+    at: datetime
+    decision_at: datetime
 
 
 class _Kept[K, V]:
@@ -209,6 +225,10 @@ class _Shared:
         self.pauses: _Kept[int, PauseEntry] = _Kept()
         # Each `cancel` entry's cause, by the cancel's number, which a caller's refusal rule reads.
         self.causes: _Kept[int, int] = _Kept()
+        # Each `row_cancel` entry, by its number, and the number of the first answer that settled
+        # it, by the cancel's number.
+        self.rows: _Kept[int, RowCancel] = _Kept()
+        self.rows_settled: _Kept[int, int] = _Kept()
         # Each kill switch's pull, its tag and stored time, whose cancels a `switch_done` entry
         # says are done, by its number.
         self.switched: _Kept[tuple[str, datetime], int] = _Kept()
@@ -285,6 +305,22 @@ class View:
     def causes(self) -> Mapping[int, int]:
         """The cause each `cancel` entry names, by the cancel's own number."""
         return _Upto(self._shared.causes, self.through.seq)
+
+    @property
+    def row_cancels(self) -> Mapping[int, RowCancel]:
+        """Each `row_cancel` entry, by its number."""
+        return _Upto(self._shared.rows, self.through.seq)
+
+    @property
+    def rows_settled(self) -> Mapping[int, int]:
+        """The number of the first answer that settled each `row_cancel`, by the cancel's number."""
+        return _Upto(self._shared.rows_settled, self.through.seq)
+
+    @property
+    def unsettled_rows(self) -> tuple[RowCancel, ...]:
+        """Each `row_cancel` no answer has settled, oldest first."""
+        settled = self.rows_settled
+        return tuple(row for seq, row in self.row_cancels.items() if seq not in settled)
 
     @property
     def switched(self) -> Mapping[tuple[str, datetime], int]:
@@ -607,6 +643,15 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             step.order(
                 kind, order, moved(seq, record.client_order_id, Move.CANCEL_ANSWER, order.state)
             )
+        case RowCancelEntry():
+            _row_cancel(step, record)
+        case RowCancelAnswerEntry():
+            # It moves no order. A second answer that settles one cancel, such as a lookup after
+            # the cancel's own answer, is kept by the first one's number and halts nothing.
+            if record.answers not in view.row_cancels:
+                raise Halt(f"entry {seq} answers entry {record.answers}, which is no row_cancel")
+            if record.settled and record.answers not in view.rows_settled:
+                step.add(view._shared.rows_settled, record.answers, seq)
         case AckEntry():
             _ack(step, record)
         case TakeoverEntry():
@@ -753,6 +798,45 @@ def _cancel(step: Step, record: CancelEntry) -> None:
     # must hold that with a test.
     step.order("cancel", order, state, cancel_at=step.at)
     step.add(step.view._shared.causes, seq, record.cause)
+    _touched(step)
+
+
+def _row_cancel(step: Step, record: RowCancelEntry) -> None:
+    """A cancel by the broker's id of a row no cancel by client order id can reach.
+
+    The row's order is one the journal does not hold, one it holds ended, or,
+    where `client_order_id` names it, one it holds in doubt, which stays in
+    doubt, since the row is not its acknowledgment.
+    """
+    seq, view, broker = step.seq, step.view, record.broker_order_id
+    _require_read(step, record.read)
+    if not 1 <= record.cause < seq:
+        raise Halt(f"entry {seq} names entry {record.cause} as its cause, no entry before it")
+    attempts = 1 + sum(
+        1 for row in view.row_cancels.values() if row.entry.broker_order_id == broker
+    )
+    if record.attempt != attempts:
+        raise Halt(
+            f"entry {seq} is attempt {record.attempt} to cancel the broker's {broker}, and the "
+            f"journal holds it as attempt {attempts}"
+        )
+    held = view.acknowledged(broker)
+    if held is not None and held.state not in ENDED:
+        raise Halt(
+            f"entry {seq} cancels by the broker's id {held.intent.client_order_id}, which the "
+            f"journal holds {held.state.value}, and a cancel by its client order id reaches it"
+        )
+    name = record.client_order_id
+    if name is not None:
+        if held is not None:
+            raise Halt(
+                f"entry {seq} cancels {name} under the broker's {broker}, which is "
+                f"{held.intent.client_order_id}'s"
+            )
+        order, state = _next(step, name, Move.ROW_CANCEL)
+        step.order("row_cancel", order, state)
+    decision_at = view.reads[record.read].decision_at
+    step.add(view._shared.rows, seq, RowCancel(seq, record, step.at, decision_at))
     _touched(step)
 
 
