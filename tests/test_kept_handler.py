@@ -425,8 +425,14 @@ def test_a_wait_comes_back_after_wake_after_and_not_again_after(tmp_path) -> Non
     stopped(made, thread, failures)
 
 
-def test_a_run_that_is_not_done_comes_back_after_again_after(tmp_path) -> None:
-    script = Script(False, True)
+@pytest.mark.parametrize(
+    "first",
+    [False, Halt("a fault"), Overdue((("o-1", "the cancel of o-1 is late"),))],
+    ids=["not done", "a fault", "a late piece"],
+)
+def test_a_run_that_is_not_done_comes_back_after_again_after(tmp_path, first) -> None:
+    """A run not done, one that fails and one with a late piece all rerun after `again_after`."""
+    script = Script(first, True)
     made, queue, alarms, *_ = made_loop(tmp_path, script, wake_after=30.0, again_after=0.05)
     thread, failures = in_thread(made)
     assert until(lambda: script.calls == 2, timeout=5.0)

@@ -1387,7 +1387,7 @@ So while another instance is running and receiving, a pull held by an instance t
 3. A pull after the run's stop waits for the next start, whose own pass serves it.
 4. A queue that keeps the test environment's `max_receive_count` of 3 sends the pull's message to its dead-letter queue after three receives, after which only a start serves it.
 
-Two checks are meant to tell a person in each case, monitoring's alarm on a late `switch_done` and `ithildin switch pull`'s own read of the journal, both [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, and neither is built. Until they land, no page says that a pull went unserved, so after a pull a person checks the broker's own site and cancels any order still open there, as [what a person runs after a pull](what-a-person-runs.md#ithildin-switch-pull---account-a) says. `tests/test_kill_switch_drill.py` runs the pass inside two receive loops that share one queue: one instance fails a plan's item while it holds the pull, and the other serves it, and a pull drained past three receives is served by the next start.
+`ithildin switch pull`'s own read of the journal is meant to tell a person in each case, and monitoring's alarm on a late `switch_done` where monitoring runs and reads the journal, both [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, and neither is built. Until they land, no page says that a pull went unserved, and a person stops trading by cancelling every open order at the broker's own site, as [what a person runs](what-a-person-runs.md#ithildin-switch-pull---account-a) says. `tests/test_kill_switch_drill.py` runs the pass inside two receive loops that share one queue: one instance fails a plan's item while it holds the pull, and the other serves it, and a pull drained past three receives is served by the next start.
 
 The runtime's credential can create the switch but never delete it.
 Clearing the switch deletes its blob, and every clearing is journaled.
@@ -1899,9 +1899,10 @@ The price is six things.
    paper gate names the measured delay.
 4. Deadlines and heartbeat limits long enough to cover delivery's slow tail,
    or a healthy decision alarms, and the dead-man check's grace above them.
-5. A pull's delivery delay against the cancel cutoff, bounded only by the
-   tool's deadline and the broker's console, accepted as the price of a pull
-   that sends no direct message.
+5. A pull's delivery delay against the cancel cutoff, bounded by the tool's
+   deadline and the broker's console once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the tool, and until
+   then only by a person checking the broker's own site, accepted as the
+   price of a pull that sends no direct message.
 6. A second implementation of delivery in the folder adapter, held to S3's
    behaviour only as far as the contract suite reaches.
 

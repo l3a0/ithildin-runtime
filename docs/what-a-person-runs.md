@@ -197,7 +197,7 @@ This is one command with a default reason, because stopping should never be slow
 
 A pull past that deadline names the console at once.
 
-Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds this tool, its read of the journal in step 4 and monitoring's alarm on a late `switch_done`, no page says that a pull went unserved. So after a pull, open the broker's own site and cancel any order still open there.
+Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds this tool, its read of the journal in step 4 and monitoring's alarm on a late `switch_done`, a person has no command to pull the switch with, and no page says that a pull went unserved. So to stop trading, cancel every open order at the broker's own site.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
 
