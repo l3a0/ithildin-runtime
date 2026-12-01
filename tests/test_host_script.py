@@ -9,12 +9,15 @@ The watchdog's kernel events are Linux's, so its test runs only there.
 from __future__ import annotations
 
 import importlib.util
+import inspect
 import json
 import os
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -119,11 +122,11 @@ def test_the_morning_start_clears_failures_removes_the_last_release_file_and_sta
     (alarms / "ithildin-alpha@1.service.json").write_text('{"outcome": "limit", "at": 1}')
     runner = Runner({("systemctl", "is-active"): (3, "")})
     assert host.start(runner=runner, release_file=release, alarms=alarms) == 0
-    assert runner.calls == [
+    assert runner.calls[:2] == [
         ["systemctl", "reset-failed", "ithildin-*"],
         ["systemctl", "is-active", "--quiet", "ithildin.target"],
-        ["systemctl", "start", "--no-block", "ithildin.target"],
     ]
+    assert runner.calls[-1] == ["systemctl", "start", "--no-block", "ithildin.target"]
     assert not release.exists()
     # A new run's first failure of each unit pages again.
     assert list(alarms.iterdir()) == []
@@ -140,19 +143,34 @@ def test_a_start_while_the_target_runs_keeps_its_release_file_and_fails(tmp_path
     assert release.exists()
 
 
-class Stopping:
-    """`systemctl` that stops the target at once and lists its units stopping for a while."""
+MEMBERS = "ithildin-supervisor.service ithildin-data@1.service ithildin-workers.target"
 
-    def __init__(self, listings: list[str], code: int = 0, release: Path | None = None) -> None:
-        self.listings, self.code, self.release = listings, code, release
+
+class Stopping:
+    """`systemctl` whose target's members, read from `ConsistsOf`, go on stopping a while."""
+
+    def __init__(
+        self,
+        listings: list[str],
+        code: int = 0,
+        release: Path | None = None,
+        members: str = MEMBERS,
+    ) -> None:
+        self.listings, self.code, self.release, self.members = listings, code, release, members
         self.calls: list[list[str]] = []
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
+        if argv[1] == "show":
+            return subprocess.CompletedProcess(argv, 0, self.members + "\n", "")
         if argv[1] == "list-units":
             out = self.listings.pop(0) if self.listings else ""
-            return subprocess.CompletedProcess(argv, 0, out, "")
-        if self.release is not None:
+            # Like systemd, list only the rows whose state the call names.
+            (states,) = [a.removeprefix("--state=") for a in argv if a.startswith("--state=")]
+            named = set(states.split(","))
+            kept = [row for row in out.splitlines() if row.split()[2] in named]
+            return subprocess.CompletedProcess(argv, 0, "".join(r + "\n" for r in kept), "")
+        if self.release is not None and argv[1] == "stop":
             # The release file stays until the target has been asked to stop.
             assert self.release.exists()
         return subprocess.CompletedProcess(argv, self.code, "", "")
@@ -163,12 +181,7 @@ def test_the_stop_waits_for_each_unit_then_removes_the_runs_release_file(tmp_pat
     release = tmp_path / "release"
     release.write_text("sha256:today\nrun\nboot\n")
     still = "ithildin-supervisor.service loaded deactivating stop-sigterm the supervisor\n"
-    # The timers stay active, and the stop service runs while it waits, so neither counts.
-    others = (
-        "ithildin-stop.service loaded activating start stop\n"
-        "ithildin-alarm@ithildin-supervisor.service.service loaded activating start page\n"
-    )
-    runner = Stopping([still + others, still + others, others], release=release)
+    runner = Stopping([still, still, ""], release=release)
     pauses: list[float] = []
 
     def pause(seconds: float) -> None:
@@ -178,18 +191,49 @@ def test_the_stop_waits_for_each_unit_then_removes_the_runs_release_file(tmp_pat
 
     assert host.stop(runner=runner, release_file=release, pause=pause) == 0
     assert runner.calls[0] == ["systemctl", "stop", "ithildin.target"]
-    assert runner.calls[1][:3] == ["systemctl", "list-units", "ithildin-*.service"]
-    assert len(pauses) == 2 and not release.exists()
+    # It asks systemd for the target's members, and lists those services alone by state.
+    assert runner.calls[1] == [
+        "systemctl",
+        "show",
+        "--property=ConsistsOf",
+        "--value",
+        "ithildin.target",
+    ]
+    assert runner.calls[2][:2] == ["systemctl", "list-units"]
+    assert runner.calls[2][-2:] == ["ithildin-data@1.service", "ithildin-supervisor.service"]
+    assert pauses == [host.STOP_PAUSE] * 2 and not release.exists()
 
 
-@pytest.mark.parametrize(("code", "listings"), [(1, []), (0, ["ithildin-data@1.service x\n"] * 9)])
+def test_a_unit_outside_the_target_is_never_waited_on(tmp_path: Path) -> None:
+    """A host unit of the provisioning step runs all day and is no member of the run."""
+    runner = Stopping([""], members="ithildin-supervisor.service")
+    # A unit that has stopped is no longer listed, whatever else systemd still knows of it.
+    assert host.running_units(runner) == []
+    (listed,) = [call for call in runner.calls if call[1] == "list-units"]
+    assert not any("*" in word for word in listed)
+    assert listed[-1] == "ithildin-supervisor.service"
+
+
+@pytest.mark.parametrize(
+    ("code", "listings"), [(1, []), (0, ["ithildin-data@1.service loaded active running x\n"] * 99)]
+)
 def test_a_stop_that_does_not_finish_fails_and_still_removes_the_release_file(
     tmp_path: Path, code: int, listings: list[str]
 ) -> None:
     release = tmp_path / "release"
     release.write_text("sha256:today\nrun\nboot\n")
     runner = Stopping(listings, code)
-    assert host.stop(runner=runner, release_file=release, pause=lambda s: None, ticks=3) == 1
+    now = [0.0]
+
+    def pause(seconds: float) -> None:
+        now[0] += seconds
+
+    assert (
+        host.stop(runner=runner, release_file=release, pause=pause, within=6, clock=lambda: now[0])
+        == 1
+    )
+    # It waited no longer than its bound.
+    assert now[0] <= 8
     # A worker started by hand before the next run finds no release to start on.
     assert not release.exists()
 
@@ -679,7 +723,9 @@ def test_a_digest_is_read_once_from_a_regular_file(tmp_path: Path) -> None:
     assert host.digest(path) == f"sha256:{'b' * 64}"
 
 
-@pytest.mark.parametrize("kind", ["link", "pipe", "folder", "missing", "form", "no prefix"])
+@pytest.mark.parametrize(
+    "kind", ["link", "pipe", "folder", "missing", "form", "no prefix", "bare digits"]
+)
 def test_a_digest_refuses_anything_but_one_digest_in_a_regular_file(
     tmp_path: Path, kind: str
 ) -> None:
@@ -698,8 +744,16 @@ def test_a_digest_refuses_anything_but_one_digest_in_a_regular_file(
         path.write_text(f"sha256:{'B' * 64}\n")
     elif kind == "no prefix":
         path.write_text("b" * 71 + "\n")
-    with pytest.raises(ValueError):
-        host.digest(path)
+    elif kind == "bare digits":
+        # The right length with no prefix, which only the prefix's own check refuses.
+        path.write_text("b" * 64 + "\n")
+    # A read that waited on the pipe would hang the test, so a bound ends it.
+    signal.alarm(10)
+    try:
+        with pytest.raises(ValueError):
+            host.digest(path)
+    finally:
+        signal.alarm(0)
 
 
 @pytest.mark.parametrize("command", ["start", "stop"])
@@ -709,7 +763,8 @@ def test_the_command_ends_with_what_its_step_returns(
 ) -> None:
     """systemd reads the exit status, so a 1 lost here would fail no service and page nobody."""
     monkeypatch.setattr(host, command, lambda **kwargs: code)
-    assert host.main([command]) == code
+    argv = [command, "--within", "1"] if command == "stop" else [command]
+    assert host.main(argv) == code
 
 
 def test_the_digest_command_prints_the_digest_or_ends_with_2(
@@ -738,3 +793,27 @@ def test_a_regular_file_planted_where_the_record_is_written_is_left_alone(tmp_pa
         now=lambda: at,
     )
     assert written is None and planted.read_text() == "kept\n"
+
+
+def test_a_unit_started_by_hand_after_the_stop_fails_the_morning_start(tmp_path: Path) -> None:
+    """The target reads inactive, yet a worker of the last run still runs on its release."""
+    release = tmp_path / "release"
+    release.write_text("sha256:yesterday\nrun\nboot\n")
+    running = "ithildin-execution@1.service loaded active running execution\n"
+
+    class Hand(Stopping):
+        def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+            if argv[1] == "is-active":
+                self.calls.append(argv)
+                return subprocess.CompletedProcess(argv, 3, "", "")
+            return super().__call__(argv)
+
+    runner = Hand([running], members="ithildin-execution@1.service")
+    assert host.start(runner=runner, release_file=release, alarms=tmp_path / "none") == 1
+    assert ["systemctl", "start", "--no-block", "ithildin.target"] not in runner.calls
+    assert release.exists()
+
+
+def test_the_handler_times_its_repeats_on_the_monotonic_clock() -> None:
+    """A step of the wall clock, such as the units check's own, must hold back no page."""
+    assert inspect.signature(host.alarm).parameters["clock"].default is time.monotonic

@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import signal
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -39,6 +40,7 @@ from ithildinruntime.runtime.units import (
     RESTARTS,
     STALE_AFTER,
     STOP_TIMEOUTS,
+    STOP_WAITS,
     USERS,
     _digest_check,
     host_files,
@@ -184,11 +186,13 @@ def test_the_timers_read_the_release_tables_calendars() -> None:
         assert setting(timer, "AccuracySec") == ["1s"]
         assert setting(timer, "WantedBy") == ["timers.target"]
     assert setting(SHADOW["systemd/ithildin-stop.service"], "ExecStart") == [
-        "/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stop"
+        f"/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stop --within {STOP_WAITS}"
     ]
     # The stop waits for every unit, so it outlasts the longest stop of any.
     (waits,) = setting(SHADOW["systemd/ithildin-stop.service"], "TimeoutStartSec")
-    assert int(waits.removesuffix("s")) > max(STOP_TIMEOUTS.values())
+    # It waits past the longest stop of any unit, and systemd's timeout comes after that,
+    # so the stop removes the release file before systemd would kill it.
+    assert max(STOP_TIMEOUTS.values()) < STOP_WAITS < int(waits.removesuffix("s"))
 
 
 def test_systemd_kills_and_restarts_a_watchdog_that_froze() -> None:
@@ -407,6 +411,7 @@ def test_ci_lets_every_container_user_but_the_forwarders_into_the_folder_and_the
         ("pipe", False),
         ("folder", False),
         ("a" * 71, False),
+        ("a" * 64, False),
     ],
     ids=[
         "three lines",
@@ -422,6 +427,7 @@ def test_ci_lets_every_container_user_but_the_forwarders_into_the_folder_and_the
         "a pipe",
         "a folder",
         "no prefix",
+        "bare digits",
     ],
 )
 def test_a_unit_runs_only_a_digest_read_from_a_regular_file(
@@ -445,7 +451,20 @@ def test_a_unit_runs_only_a_digest_read_from_a_regular_file(
         path.write_text(written)
     command = f"{sys.executable} {HOST / 'ithildin_host.py'}"
     script = " ".join(_digest_check(str(path), command)) + ' echo "ran $d"'
-    done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30)
+    # Its own session, so a bound that ends the shell ends whatever it started too.
+    with subprocess.Popen(
+        ["/bin/sh", "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as shell:
+        try:
+            out, err = shell.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            os.killpg(shell.pid, signal.SIGKILL)
+            raise
+    done = subprocess.CompletedProcess(shell.args, shell.returncode, out, err)
     assert (done.returncode == 0) is runs, done.stderr
     if runs:
         assert done.stdout == f"ran sha256:{'a' * 64}\n"

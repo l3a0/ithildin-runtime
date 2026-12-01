@@ -64,12 +64,13 @@ BEATS = RUN / "beat"
 STOPS = RUN / "stops"
 RELEASE_FILE = RUN / "release" / "release"
 HOST_SETTINGS = RUN / "host" / "settings.toml"
-# What the alarm handler last paged for each unit, so one cause pages once.
+# What the alarm handler last paged for each unit, so a restarting unit pages again only
+# after `REPEAT`.
 ALARMS = RUN / "host" / "alarms"
 # How long a restarting unit goes on before it pages again, as the forwarder's later repeat.
 REPEAT = 3600.0
-# How many two-second looks the stop takes for its units, past the supervisor's 10 minutes.
-STOP_TICKS = 360
+# The seconds between the stop's looks at its units.
+STOP_PAUSE = 2.0
 # How many lines of a start's journal a stop record keeps.
 TAIL = 40
 # How many times the alarm handler tries its push, and how long it waits between.
@@ -540,9 +541,9 @@ def boot(
 def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path = ALARMS) -> int:
     """Clear the last run's failures, remove its release file, and start the run's units.
 
-    A target that already runs, which a person started early or the stop timer did not
-    stop, is left alone and fails this start, which pages, since its workers may run on
-    the last run's release.
+    A target or any unit of it that already runs, which a person started by hand or the
+    stop timer did not stop, is left alone and fails this start, which pages, since it
+    may run on the last run's release.
     """
     runner(["systemctl", "reset-failed", "ithildin-*"])
     # A new run's first failure of each unit pages again. A record left only holds back
@@ -552,10 +553,14 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
             record.unlink(missing_ok=True)
     except OSError as error:
         say(f"the last run's page records were not all cleared: {type(error).__name__}")
-    if runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode == 0:
+    target = runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode == 0
+    left = running_units(runner)
+    if target or left:
+        # A unit a person started by hand after the last stop leaves the target inactive.
+        said = "ithildin.target" if target else ", ".join(left)
         say(
-            "ithildin.target was already running at the morning start, so it is left alone. "
-            "Its workers may run on the last run's release: stop the target, then run "
+            f"{said} was already running at the morning start, so it is left alone. It may "
+            "run on the last run's release: run `systemctl start ithildin-stop.service`, then "
             "`systemctl start ithildin-start.service`"
         )
         return 1
@@ -568,28 +573,28 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
     return 0
 
 
-# The ithildin services that are not part of `ithildin.target`, so a stop waits on none.
-_OUTSIDE = ("ithildin-stop.service", "ithildin-start.service", "ithildin-boot.service")
-
-
 def running_units(runner: Run = run) -> list[str]:
     """Every service part of `ithildin.target` still running, starting or stopping.
 
-    The timers stay active all day, and the handlers and the timers' services are
-    not part of the target, so none of them is counted.
+    systemd lists the target's members, each unit that names `PartOf=ithildin.target`,
+    as the target's `ConsistsOf`, so the generated units are the one source and a host
+    unit outside the run, such as the provisioning step's, is never waited on.
     """
+    shown = runner(["systemctl", "show", "--property=ConsistsOf", "--value", "ithildin.target"])
+    members = sorted(name for name in shown.stdout.split() if name.endswith(".service"))
+    if not members:
+        return []
     listed = runner(
         [
             "systemctl",
             "list-units",
-            "ithildin-*.service",
             "--state=active,activating,deactivating,reloading",
             "--plain",
             "--no-legend",
+            *members,
         ]
     )
-    names = [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
-    return [n for n in names if n not in _OUTSIDE and not n.startswith("ithildin-alarm@")]
+    return [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
 
 
 def stop(
@@ -597,20 +602,22 @@ def stop(
     runner: Run = run,
     release_file: Path = RELEASE_FILE,
     pause: Callable[[float], None] = time.sleep,
-    ticks: int = STOP_TICKS,
+    within: float = 660.0,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Stop the run's units, wait until each has stopped, then remove the run's release file.
 
     The target's stop returns once its own job ends, while each unit part of it goes
-    on stopping, so this waits on the units, which the service's own timeout bounds.
+    on stopping, so this waits on the units for up to `within` seconds, which the unit
+    passes from runtime/units.py, past the longest stop of any unit and short of the
+    service's own timeout.
     """
     stopped_ = runner(["systemctl", "stop", "ithildin.target"])
-    left: list[str] = []
-    for _ in range(ticks):
+    ends = clock() + within
+    left = running_units(runner)
+    while left and clock() < ends:
+        pause(STOP_PAUSE)
         left = running_units(runner)
-        if not left:
-            break
-        pause(2.0)
     release_file.unlink(missing_ok=True)
     if stopped_.returncode != 0 or left:
         said = stopped_.stderr.strip() or f"still running: {', '.join(left)}"
@@ -657,7 +664,7 @@ def main(argv: list[str] | None = None) -> int:
     window.add_argument("--stop", type=clock_time.fromisoformat, required=True)
     window.add_argument("--zone", type=ZoneInfo, required=True)
     commands.add_parser("start")
-    commands.add_parser("stop")
+    commands.add_parser("stop").add_argument("--within", type=float, required=True)
     commands.add_parser("digest").add_argument("path", type=Path)
     args = parser.parse_args(argv)
     if args.command == "stopped":
@@ -677,7 +684,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"ithildin: {error}", file=sys.stderr)
             return 2
     else:
-        return stop()
+        return stop(within=args.within)
     return 0
 
 

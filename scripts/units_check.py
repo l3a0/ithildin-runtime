@@ -47,9 +47,10 @@ Then it checks, in order, and stops at the first that fails.
    so its marker names the line's cause.
 9. systemd kills the host watchdog when it freezes, and its unit restarts it.
 10. Each timer starts its own service.
-11. The stop timer's service stops every unit, leaves no container and no
-    release file, and pages nothing but the supervisor stopped before its run's
-    stop. The next morning's start then runs every unit again, those at their
+11. A `docker stop` of the forwarder restarts it. Then the stop timer's service
+    stops every unit, keeps the release file until each has stopped, leaves no
+    container and no release file, and pages nothing but the supervisor stopped
+    before its run's stop. The next morning's start then runs every unit again, those at their
     cap or down included.
 
 Usage: sudo python3 scripts/units_check.py
@@ -647,11 +648,37 @@ def each_timer_starts_its_own_service() -> None:
 
 
 def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) -> None:
+    # A SIGTERM systemd did not send ends the forwarder with 143, a clean end, and its
+    # unit restarts it all the same.
+    forwarder = "ithildin-forwarder.service"
+    restarts = int(state(forwarder)["NRestarts"])
+    sh("docker", "stop", "ithildin-forwarder")
+    wait(
+        "the forwarder's restart after a docker stop",
+        lambda: int(state(forwarder)["NRestarts"]) == restarts + 1 and active(forwarder),
+        90,
+    )
+    wait("the forwarder to run again", lambda: running("ithildin-forwarder"), 60)
     before = len(push.pages)
-    sh("systemctl", "start", "ithildin-stop.service")
-    # The stop of the target returns at once, and each unit part of it goes on stopping.
+    records = len(stop_records(forwarder))
+    release = RUN / "release" / "release"
     stopped = ("inactive", "failed")
-    wait("every unit to stop", lambda: all(state(u)["ActiveState"] in stopped for u in UNITS), 300)
+    sh("systemctl", "start", "--no-block", "ithildin-stop.service")
+    # The release file stays while any unit is still stopping, since the supervisor writes
+    # it, and goes once every unit has stopped.
+    ends = time.monotonic() + 900
+    while time.monotonic() < ends:
+        states = [state(u)["ActiveState"] for u in UNITS]
+        if any(s == "deactivating" for s in states) and not release.exists():
+            raise CheckFailed("the stop removed the release file while units were still stopping")
+        if state("ithildin-stop.service")["ActiveState"] in stopped:
+            break
+        time.sleep(1)
+    got = state("ithildin-stop.service")
+    if got["ActiveState"] != "inactive" or got["Result"] != "success":
+        raise CheckFailed(f"the stop service did not end cleanly: {got}")
+    if not all(state(u)["ActiveState"] in stopped for u in UNITS):
+        raise CheckFailed("the stop service ended with units still running")
 
     def containers() -> list[str]:
         named = sh("docker", "ps", "--all", "--filter", "name=ithildin-", "--format", "{{.Names}}")
@@ -661,12 +688,16 @@ def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) 
         wait("every container to go", lambda: not containers(), 60)
     except CheckFailed:
         raise CheckFailed(f"the stop left containers: {containers()}") from None
-    if (RUN / "release" / "release").exists():
+    if release.exists():
         raise CheckFailed("the stop left the run's release file")
     if state("ithildin-forwarder.service")["ActiveState"] == "failed":
         raise CheckFailed("the forwarder's unit failed at the stop, which pages each evening")
-    # It ended by the stop's signal, 143, which its unit counts as a clean end.
-    ended = stop_records("ithildin-forwarder.service")[-1]
+    # It ended by the stop's signal, 143, which its unit counts as a clean end, in the one
+    # record this stop wrote.
+    written = stop_records(forwarder)[records:]
+    if len(written) != 1:
+        raise CheckFailed(f"the stop wrote {len(written)} forwarder stop records")
+    (ended,) = written
     if ended["exit_status"] != "143" or ended["result"] != "success":
         raise CheckFailed(f"the forwarder did not end cleanly on the stop's signal: {ended}")
     # A supervisor stopped before its run's stop ends with 7 and pages, as it should.

@@ -5,5 +5,5 @@ OnFailure=ithildin-alarm@%n.service
 
 [Service]
 Type=oneshot
-TimeoutStartSec=900s
-ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stop
+TimeoutStartSec=780s
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stop --within 660
