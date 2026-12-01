@@ -120,6 +120,12 @@ def _drop(events: Any, name: str) -> None:
     events.delete_rule(Name=name)
 
 
+def _retarget(events: Any, name: str, **target: str) -> None:
+    """Replace the rule's one target in place, keeping its id, so it stays one target."""
+    (old,) = events.list_targets_by_rule(Rule=name)["Targets"]
+    events.put_targets(Rule=name, Targets=[{"Id": old["Id"], **target}])
+
+
 def _names(events: Any) -> list[str]:
     pages = events.get_paginator("list_rules").paginate()
     return sorted(r["Name"] for page in pages for r in page["Rules"])
@@ -428,8 +434,20 @@ def test_a_run_again_after_a_failed_check_fails_until_the_rules_are_back(events:
         lambda e: e.put_targets(
             Rule="ithildin-shadow-data-s02", Targets=[{"Id": "x", "Arn": _queue("risk")}]
         ),
+        lambda e: _retarget(e, "ithildin-shadow-data-s02", Arn=_queue("risk")),
+        lambda e: _retarget(e, "ithildin-shadow-data-s02", Arn=_queue("data"), Input="{}"),
+        lambda e: e.put_rule(
+            Name="ithildin-shadow-data-s02", EventPattern=_pattern("suffix", "/other.json")
+        ),
     ],
-    ids=["missing", "disabled", "second-target"],
+    ids=[
+        "missing",
+        "disabled",
+        "second-target",
+        "another-queue",
+        "another-body",
+        "another-pattern",
+    ],
 )
 def test_a_dry_run_refuses_a_bus_without_the_routes_files_rules(events: Any, change: Any) -> None:
     _shadow(events)

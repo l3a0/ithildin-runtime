@@ -36,9 +36,9 @@ A run stopped partway is run again: it finds the wildcard rules left and deletes
 wildcard rule whose targets a stopped run already removed carries nothing, and pairs
 with the suffix rule of the same reader, ending and pattern. A run that finds none prints
 so and exits 0. It prints rule names and queue names, never an ARN, which names the
-account, and of a call AWS refuses only the call and AWS's error code. A run that fails
-its check deletes nothing more, and running it again fails the same way until the apply
-puts the rules back, as the runbook step says.
+account, and of a call AWS refuses only the call and AWS's error code. A run whose check
+finds a twin gone, disabled or changed fails the same way when run again, until the rule is
+set back as the runbook step says.
 
 Usage: `uv run python scripts/delete_shadow_wildcard_rules.py [--delete]`, with the
 shadow account's keys in the environment.
