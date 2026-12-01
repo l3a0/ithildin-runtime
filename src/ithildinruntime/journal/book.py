@@ -746,8 +746,12 @@ def _cancel(step: Step, record: CancelEntry) -> None:
             f"entry {seq} is attempt {record.attempt} to cancel {name}, and the journal holds it "
             f"as attempt {attempts}"
         )
-    first = step.at if order.cancel_at is None else order.cancel_at
-    step.order("cancel", order, state, cancel_at=first)
+    # A cancel moves only an order that is not `CancelSent`, so each one starts the clock of the
+    # cancel the order then waits on, and a refused cancel lends a later one none of its age. A
+    # move that sends a cancel again while the order is still `CancelSent`, which #310 may add,
+    # must keep this clock, since a resend of a cancel still pending never resets it, and #310
+    # must hold that with a test.
+    step.order("cancel", order, state, cancel_at=step.at)
     step.add(step.view._shared.causes, seq, record.cause)
     _touched(step)
 

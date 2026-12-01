@@ -137,6 +137,11 @@ def add(journal: Journal, record: Record) -> int:
     return journal._append(journal._build(body_of(record, WRITER), AT)).seq
 
 
+def plant_body(journal: Journal, body: dict[str, object], at: datetime) -> int:
+    """Plant a body no record gives, such as one of a kind no release reads, as the next entry."""
+    return journal._append(journal._build(body, at)).seq
+
+
 def placed(journal: Journal, record: Record) -> Record:
     """A verdict that names no book, on the entry before its own."""
     if isinstance(record, VerdictEntry) and record.book is None:

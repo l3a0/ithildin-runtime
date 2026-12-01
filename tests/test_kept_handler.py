@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from ithildinruntime.core import EventKind, Halt, Kind, Waiting, result_key
+from ithildinruntime.core import EventKind, Halt, Kind, Overdue, Waiting, result_key
 from ithildinruntime.runtime.loop import Hears, Item, Kept, ReceiveLoop, Table
 from tests.support.queues import (
     DEPLOYMENT,
@@ -35,6 +35,7 @@ KEY = "accounts/a-1/switch.json"
 LEASE = "leases/accounts/a-1.json"
 FAILED = Kind("execution.switch-not-done", "Alarms on the order path", "The kill switch")
 HELD = Kind("execution.lease-held-long", "Alarms on leases and takeover", "The kill switch")
+LATE = Kind("execution.switch-cancel-late", "Alarms on the order path", "A cancel")
 WITH_KEPT = Table(
     stages=TABLE.stages,
     hears=(*TABLE.hears, Hears("alpha", EventKind.CREATED, KEY)),
@@ -82,6 +83,7 @@ def made_loop(tmp_path, script, *, queue=None, alpha=None, pool_size=4, **limits
         handler=script,
         failed=FAILED,
         held=HELD,
+        overdue=limits.pop("overdue", LATE),
         held_after=limits.pop("held_after", 70.0),
         again_after=limits.pop("again_after", 0.05),
         wake_after=limits.pop("wake_after", 0.05),
@@ -332,6 +334,36 @@ def test_a_run_that_fails_alarms_and_is_tried_again(tmp_path) -> None:
     assert "kill switch unreadable: AccessDenied" in alarm.reason
 
 
+@pytest.mark.parametrize("fault", [None, "the broker's open orders could not be read"])
+def test_an_overdue_run_pages_each_late_piece_apart_and_is_tried_again(tmp_path, fault) -> None:
+    """#304 item 2: each late cancel pages under its own scope, beside the run's fault."""
+    late = (("o-1", "the cancel of o-1 is late"), ("o-2", "the cancel of o-2 is late"))
+    script = Script(Overdue(late, fault), True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 2)
+    stopped(made, thread, failures)
+    # The loop scopes every alarm by its component too, after the kept handler's scope.
+    pages = {alarm.cause.removesuffix(":alpha"): alarm.reason for alarm in alarms.alarms}
+    want = {f"{LATE.cause}:{KEY}:o-1", f"{LATE.cause}:{KEY}:o-2"}
+    if fault is not None:
+        want.add(f"{FAILED.cause}:{KEY}")
+        assert fault in pages[f"{FAILED.cause}:{KEY}"]
+    assert set(pages) == want
+    assert "the cancel of o-1 is late" in pages[f"{LATE.cause}:{KEY}:o-1"]
+    assert "o-2" not in pages[f"{LATE.cause}:{KEY}:o-1"]
+
+
+def test_an_overdue_run_with_no_kind_of_its_own_pages_each_piece_as_a_failure(tmp_path) -> None:
+    script = Script(Overdue((("o-1", "the cancel of o-1 is late"),)), True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script, overdue=None)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 2)
+    stopped(made, thread, failures)
+    (alarm,) = alarms.alarms
+    assert alarm.cause == f"{FAILED.cause}:{KEY}:o-1:alpha"
+
+
 def test_a_stage_handler_that_raises_a_wait_halts_its_decision(tmp_path) -> None:
     def alpha(item, report):
         raise waiting(TAKEN, 1)
@@ -374,6 +406,18 @@ def test_a_stop_while_waiting_returns_its_message_and_a_restart_serves_the_pull(
 # Round 1 of the review of PR #279: each case below failed under a mutant no test caught
 
 
+def test_a_late_piece_found_while_waiting_pages_and_counts_toward_the_held_alarm(tmp_path) -> None:
+    """An overdue run that waited on a lease pages its late piece and the lease held too long."""
+    late = (("o-1", "the cancel of o-1 is late"),)
+    script = Script(Overdue(late, None, waiting(TAKEN, 71)), True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 2)
+    stopped(made, thread, failures)
+    pages = {alarm.cause.removesuffix(":alpha"): alarm.reason for alarm in alarms.alarms}
+    assert set(pages) == {f"{LATE.cause}:{KEY}:o-1", f"{HELD.cause}:{LEASE}:{TAKEN.isoformat()}"}
+
+
 def test_a_holder_held_for_exactly_the_bound_does_not_alarm(tmp_path) -> None:
     """Ruling 3 on #237: the alarm fires once the lease has been held more than 70 seconds."""
     script = Script(waiting(TAKEN, 70), waiting(TAKEN + timedelta(minutes=1), 70.000001), True)
@@ -385,16 +429,27 @@ def test_a_holder_held_for_exactly_the_bound_does_not_alarm(tmp_path) -> None:
     assert (TAKEN + timedelta(minutes=1)).isoformat() in alarm.reason
 
 
-def test_a_wait_comes_back_after_wake_after_and_not_again_after(tmp_path) -> None:
-    script = Script(waiting(TAKEN, 1), True)
+@pytest.mark.parametrize("late", [False, True], ids=["a wait", "a late piece with a wait"])
+def test_a_wait_comes_back_after_wake_after_and_not_again_after(tmp_path, late) -> None:
+    """A late piece found while the run waits on a lease reruns as the wait does."""
+    wait = waiting(TAKEN, 1)
+    script = Script(
+        Overdue((("o-1", "the cancel of o-1 is late"),), None, wait) if late else wait, True
+    )
     made, queue, alarms, *_ = made_loop(tmp_path, script, wake_after=0.05, again_after=30.0)
     thread, failures = in_thread(made)
     assert until(lambda: script.calls == 2, timeout=5.0)
     stopped(made, thread, failures)
 
 
-def test_a_run_that_is_not_done_comes_back_after_again_after(tmp_path) -> None:
-    script = Script(False, True)
+@pytest.mark.parametrize(
+    "first",
+    [False, Halt("a fault"), Overdue((("o-1", "the cancel of o-1 is late"),))],
+    ids=["not done", "a fault", "a late piece"],
+)
+def test_a_run_that_is_not_done_comes_back_after_again_after(tmp_path, first) -> None:
+    """A run not done, one that fails and one with a late piece all rerun after `again_after`."""
+    script = Script(first, True)
     made, queue, alarms, *_ = made_loop(tmp_path, script, wake_after=30.0, again_after=0.05)
     thread, failures = in_thread(made)
     assert until(lambda: script.calls == 2, timeout=5.0)

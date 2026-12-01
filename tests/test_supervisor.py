@@ -83,6 +83,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     IN_DOUBT_LIMIT,
     STALL_AFTER_CLOSE,
     STOP_AFTER_CLOSE,
+    past_deadline,
 )
 from ithildinruntime.runtime.supervisor.hold import CAUSE, COMPONENT
 from tests.support.journals import (
@@ -94,6 +95,7 @@ from tests.support.journals import (
     WRITER,
     add,
     cancel,
+    cancel_refused,
     decision,
     opening,
     placed,
@@ -537,6 +539,55 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
     assert "Clearing this alarm settles nothing" in alarm
     assert alarm.endswith("so the owner rules on the account until then")
+
+
+@pytest.mark.parametrize("step", [-1, 0, 1])
+def test_a_cancel_after_a_refused_one_counts_its_deadline_from_its_own_entry(
+    world: World, step: int
+) -> None:
+    """#304: a cancel the broker refused lends the next cancel of the order none of its age."""
+    world.opened()
+    world.ran()
+    held = _cancel_pending(world, CLOSE - timedelta(minutes=40), CLOSE - timedelta(minutes=30))
+    asked = world.journal.head().seq
+    world.journal.record(
+        world.journal.view(), cancel_refused(held, asked), CLOSE - timedelta(minutes=30)
+    )
+    # Sent a minute after the decision, so the page's time is the cancel's and not the decision's.
+    again = cancel(held, "b1", 2, asked)
+    world.journal.record(world.journal.view(), again, CLOSE - timedelta(minutes=19))
+    deadline = CLOSE - timedelta(minutes=17)
+    world.timer.at = deadline + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    halt = world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat()))
+    if step <= 0:
+        assert halt is None and outcome.code == EXIT_ASKED, outcome.line
+        return
+    assert outcome.code == EXIT_HALTED, outcome.line
+    reason = decode(halt, RunHalt).reason
+    assert f"unsettled since {CLOSE - timedelta(minutes=19):%Y-%m-%d %H:%M:%S} UTC" in reason
+    assert f"{deadline:%Y-%m-%d %H:%M:%S}" in reason
+
+
+def test_an_unsettled_cancel_with_no_cancel_time_dates_its_page_from_the_send(
+    world: World,
+) -> None:
+    """A `CancelSent` record with no `cancel_at`, which no fold gives, dates from its sending.
+
+    That is where its deadline counts from, the in-doubt limit's start. The send
+    is early enough that 30 minutes from it comes before the cancel cutoff, so
+    the deadline tells the send apart from the decision and from the 2-minute limit.
+    """
+    world.opened()
+    sent = CLOSE - timedelta(minutes=60)
+    held = _cancel_pending(world, sent, CLOSE - timedelta(minutes=20))
+    view = world.journal.view()
+    order = dataclasses.replace(view.orders[held], cancel_at=None)
+    decision_at = view.decisions[order.decision].decision_at
+    (late,) = past_deadline([(order, decision_at)], CLOSE, SESSIONS, {})
+    assert f"unsettled since {sent:%Y-%m-%d %H:%M:%S} UTC" in late
+    assert f"past its deadline of {sent + IN_DOUBT_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in late
 
 
 def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:

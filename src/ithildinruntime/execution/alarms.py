@@ -30,6 +30,7 @@ __all__ = [
     "OTHER_PLAN",
     "PROCESS_ENDING",
     "PROCESS_ENDS",
+    "SWITCH_CANCEL_LATE",
     "SWITCH_NOT_DONE",
     "TAKEOVER_FAILED",
     "UNJOURNALED",
@@ -157,6 +158,13 @@ SWITCH_NOT_DONE = Kind(
     "execution.switch-not-done",
     _ORDER,
     "The kill switch's pass met a fault",
+    STATUS,
+    Clears.BY_MODE,
+)
+SWITCH_CANCEL_LATE = Kind(
+    "execution.switch-cancel-late",
+    _ORDER,
+    "A cancel the kill switch's pass waits on, left pending past its deadline",
     STATUS,
     Clears.BY_MODE,
 )
