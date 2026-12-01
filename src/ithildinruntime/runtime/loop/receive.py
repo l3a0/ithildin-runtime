@@ -61,8 +61,7 @@ How the loop runs, in order.
    count from the first one since the queue last answered or every handler was
    last busy, so a pool busy for a while and then refused once goes on. A
    receive asked before every handler was last busy, and refused after, starts
-   no count, so the busy time never counts as the queue refusing, and the halt
-   comes at most one receive later than the bound. A
+   no count, and the count starts at the next refusal instead. A
    queue that has answered nothing for longer than `deaf_after` while a
    backlog keeps every handler busy alarms once, and the loop ends once a
    handler frees and the refusals go on.
