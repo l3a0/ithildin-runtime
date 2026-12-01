@@ -1,7 +1,8 @@
 """Run the real unit files under the runner's own systemd, and check how they start and restart.
 
-ci.yml's `units` job runs this as root on GitHub's ubuntu-24.04-arm runner, with
-the runtime image its `image` job built loaded as `ithildin-runtime:build`. It
+ci.yml's `units` job runs this as root on GitHub's ubuntu-26.04-arm runner, the
+VM's own release, with the runtime image its `image` job built loaded as
+`ithildin-runtime:build`. It
 installs `host/ci/`, which runtime/units.py writes from the release's `ci` row and
 which differs from `host/shadow/` only in the folders the units mount and the
 registry they pull from, and `host/ithildin_host.py`. It uses the standard
@@ -195,6 +196,7 @@ class PushServer(threading.Thread):
 
         self.server = Server((PUSH, 443), Handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(certificate, key)
         self.server.socket = context.wrap_socket(
             self.server.socket, server_side=True, do_handshake_on_connect=False
@@ -292,6 +294,8 @@ def install() -> None:
     """Install host/ci and the host script as the provisioning step would, and make the users."""
     units = ROOT / "host" / "ci"
     shutil.copytree(units / "systemd", "/etc/systemd/system", dirs_exist_ok=True)
+    for folder in ("/etc/sysusers.d", "/etc/tmpfiles.d"):
+        Path(folder).mkdir(parents=True, exist_ok=True)
     shutil.copy(units / "sysusers.d" / "ithildin.conf", "/etc/sysusers.d/ithildin.conf")
     shutil.copy(units / "tmpfiles.d" / "ithildin.conf", "/etc/tmpfiles.d/ithildin.conf")
     Path("/usr/lib/ithildin").mkdir(parents=True, exist_ok=True)
