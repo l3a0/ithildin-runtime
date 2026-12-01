@@ -35,6 +35,7 @@ from ithildinruntime.execution.lease import Holder
 from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.journal import ReadEntry, SwitchDoneEntry, record_of
+from tests.support.journals import plant_body
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
 from tests.support.watched_broker import watch_cancels
@@ -564,7 +565,7 @@ def test_a_late_cancel_pages_beside_a_fault_of_the_pass(monkeypatch) -> None:
 def _unreadable(made: SendWorld, how: str, monkeypatch) -> None:
     journal = made.account._held().journal
     if how == "a kind this release does not know":
-        journal._append(journal._build({"kind": "fixture", "n": 1}, made.clock.at))
+        plant_body(journal, {"kind": "fixture", "n": 1}, made.clock.at)
     elif how == "bytes that are not canonical":
         seq = made.view().through.seq + 1
         data = b'{"seq": %d}' % seq
