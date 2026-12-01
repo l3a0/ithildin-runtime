@@ -89,6 +89,7 @@ from tests.support.journals import (
     WRITER,
     add,
     cancel,
+    cancel_refused,
     decision,
     opening,
     placed,
@@ -522,6 +523,34 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
     assert "Clearing this alarm settles nothing" in alarm
     assert alarm.endswith("so the owner rules on the account until then")
+
+
+@pytest.mark.parametrize("step", [-1, 0, 1])
+def test_a_cancel_after_a_refused_one_counts_its_deadline_from_its_own_entry(
+    world: World, step: int
+) -> None:
+    """#304: a cancel the broker refused lends the next cancel of the order none of its age."""
+    world.opened()
+    world.ran()
+    held = _cancel_pending(world, CLOSE - timedelta(minutes=40), CLOSE - timedelta(minutes=30))
+    asked = world.journal.head().seq
+    world.journal.record(
+        world.journal.view(), cancel_refused(held, asked), CLOSE - timedelta(minutes=30)
+    )
+    again = cancel(held, "b1", 2, asked)
+    world.journal.record(world.journal.view(), again, CLOSE - timedelta(minutes=20))
+    deadline = CLOSE - timedelta(minutes=18)
+    world.timer.at = deadline + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    halt = world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat()))
+    if step <= 0:
+        assert halt is None and outcome.code == EXIT_ASKED, outcome.line
+        return
+    assert outcome.code == EXIT_HALTED, outcome.line
+    reason = decode(halt, RunHalt).reason
+    assert f"unsettled since {CLOSE - timedelta(minutes=20):%Y-%m-%d %H:%M:%S} UTC" in reason
+    assert f"{deadline:%Y-%m-%d %H:%M:%S}" in reason
 
 
 def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:

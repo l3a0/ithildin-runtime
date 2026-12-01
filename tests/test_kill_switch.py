@@ -14,16 +14,21 @@ from datetime import timedelta
 import pytest
 
 from ithildinruntime.core import (
+    CANCEL_LIMIT,
     BlobRef,
     BrokerUnavailable,
     Halt,
     OrderState,
+    Overdue,
     StoreUnavailable,
     Waiting,
     account_lease_key,
+    journal_entry_key,
     kill_switch_key,
     order_id,
+    sha256_of,
 )
+from ithildinruntime.core.broker_step import pulled_step
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.lease import Holder
@@ -37,7 +42,11 @@ from tests.support.watched_broker import watch_cancels
 DAYS = [FULL, after(FULL)]
 CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: {day: 20 for day in DAYS}}
 PAIR = {CHAN: {GLD: 3, USO: -5}}
-FIRST, SECOND = order_id(CHAN, close_of(FULL), 1), order_id(CHAN, close_of(FULL), 2)
+# Slice 1 decides 20 minutes before the close, so a cancel the pass sends has 2 minutes before
+# its deadline, and the cancel cutoff 10 minutes before the close comes later. The account opens
+# at the first day's close, so the decision is on the second day.
+DECIDED = close_of(after(FULL)) - timedelta(minutes=20)
+FIRST, SECOND = order_id(CHAN, DECIDED, 1), order_id(CHAN, DECIDED, 2)
 
 
 @pytest.fixture(autouse=True, params=["names", "reversed"])
@@ -58,7 +67,7 @@ def pass_order(request, monkeypatch) -> str:
 def resting() -> SendWorld:
     """A pair the send stage sent, each leg acknowledged and resting at the broker."""
     made = SendWorld(CLOSES)
-    made.ready(close_of(FULL), PAIR)
+    made.ready(DECIDED, PAIR)
     result = made.send_stage()
     assert result.halt is None, result.halt.reason
     assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
@@ -78,7 +87,7 @@ def switch(made: SendWorld, brokers=None) -> KillSwitch:
         made.store,  # type: ignore[arg-type]
         made.storage(),
         made.clock,  # type: ignore[arg-type]
-        decisions=(close_of(FULL),),
+        decisions=(DECIDED,),
         deployment=DEPLOYMENT,
         run=made.run,
         release=made.release,
@@ -300,7 +309,7 @@ def test_a_lease_left_past_its_expiry_is_taken_over_and_the_pull_served() -> Non
 def test_a_send_that_finds_the_lease_held_keeps_its_halt() -> None:
     """Ruling 1: a send keeps #148's halt, and only the switch's pass waits."""
     made = SendWorld(CLOSES)
-    made.ready(close_of(FULL), PAIR)
+    made.ready(DECIDED, PAIR)
     shared = made.account._held()
     other = Holder("f" * 32 + "-other")
     shared.lease.take(other, shared.patience.tries(lambda: None), False, lambda: Halt("x"))
@@ -322,7 +331,7 @@ def test_no_broker_halts_the_pass_naming_the_console() -> None:
 def faulted(fault) -> SendWorld:
     """A resting pair whose first leg's cancel meets `fault` at the simulated broker."""
     made = SendWorld(CLOSES, faults=Faults(cancels={FIRST: fault}))
-    made.ready(close_of(FULL), PAIR)
+    made.ready(DECIDED, PAIR)
     assert made.send_stage().halt is None
     return made
 
@@ -360,7 +369,7 @@ def test_one_orders_lookup_that_halts_leaves_the_next_orders_lookup_running(
         CLOSES,
         faults=Faults(cancels={FIRST: CancelFault.LOSE_REQUEST, SECOND: CancelFault.LOSE_REQUEST}),
     )
-    made.ready(close_of(FULL), PAIR)
+    made.ready(DECIDED, PAIR)
     assert made.send_stage().halt is None
     pull(made)
     stage = switch(made)
@@ -375,7 +384,7 @@ def test_one_orders_lookup_that_halts_leaves_the_next_orders_lookup_running(
 
     def lookup(self, broker_order_id):
         if broker_order_id == halts:
-            return Ack(Outcome.NOT_FOUND, None, None, b"{}", close_of(FULL))
+            return Ack(Outcome.NOT_FOUND, None, None, b"{}", DECIDED)
         return real(self, broker_order_id)
 
     monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
@@ -414,8 +423,8 @@ def test_the_switch_and_a_sync_look_up_one_order_and_journal_one_end(monkeypatch
         release=made.release,
         config_hashes=dict(made.hashes),
     )
-    decision = run.decision(close_of(FULL), lambda: None)
-    keep = keeper(decision, DEPLOYMENT, made.run, SEND_STAGE, close_of(FULL))
+    decision = run.decision(DECIDED, lambda: None)
+    keep = keeper(decision, DEPLOYMENT, made.run, SEND_STAGE, DECIDED)
     real = SimulatedBroker.lookup
     calls: list[str] = []
 
@@ -423,7 +432,7 @@ def test_the_switch_and_a_sync_look_up_one_order_and_journal_one_end(monkeypatch
         calls.append(broker_order_id)
         if len(calls) == 1:
             path = made.account.path(made.broker(), lambda: None)
-            state, _ = path.cancel_lookup(FIRST, keep.quietly, SEND_STAGE, close_of(FULL))
+            state, _ = path.cancel_lookup(FIRST, keep.quietly, SEND_STAGE, DECIDED)
             assert state is OrderState.CANCELLED
         return real(self, broker_order_id)
 
@@ -441,18 +450,161 @@ def test_the_switch_and_a_sync_look_up_one_order_and_journal_one_end(monkeypatch
     assert decision._captures == tuple(mine)
 
 
-def test_a_cancel_left_pending_leaves_the_pass_owed_again_with_no_fault(monkeypatch) -> None:
+@pytest.mark.parametrize("step", [0, 1])
+def test_a_cancel_left_pending_is_owed_again_and_pages_only_past_its_deadline(
+    monkeypatch, step
+) -> None:
+    """#304 item 1: a pending cancel is the normal answer, so it pages only once it is late."""
     made = faulted(CancelFault.LOSE_REQUEST)
     pull(made)
     stage = switch(made)
     calls = watch_cancels(monkeypatch)
+    sent = made.clock.at
     # The first leg's cancel never reached the broker, and its lookup shows it working.
     assert stage(lambda: None) is False
     assert made.view().orders[FIRST].state is OrderState.CANCEL_SENT
+    assert made.view().orders[FIRST].cancel_at == sent
     assert done_entries(made) == []
-    # The next pass sends no cancel again, and is still owed.
-    assert stage(lambda: None) is False
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(microseconds=step)
+    if not step:
+        # At the deadline itself the pass is still owed again, with no fault and no page.
+        assert stage(lambda: None) is False
+    else:
+        with pytest.raises(Overdue) as late:
+            stage(lambda: None)
+        ((name, reason),) = late.value.late
+        assert name == FIRST and late.value.fault is None
+        assert reason.startswith(f"the kill switch's cancel of {FIRST}, the broker's sim-o-1,")
+        assert f"pending since {sent:%Y-%m-%d %H:%M:%S} UTC" in reason
+        assert f"deadline of {sent + CANCEL_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in reason
+        # The supervisor's step under a pulled switch, from the one function both pages read.
+        assert pulled_step("sim-o-1 to buy 3 GLD") in reason
+        assert "leave the kill switch pulled" in reason
+        assert reason.endswith(
+            f"cancel cutoff is {close_of(after(FULL)) - timedelta(minutes=10):%Y-%m-%d %H:%M} UTC"
+        )
+    # No pass sends the cancel again, since the repeat is #310's.
     assert calls.count("sim-o-1") == 1
+
+
+@pytest.mark.parametrize("step", [0, 1])
+def test_a_cancel_sent_near_the_cutoff_pages_at_the_cutoff(step) -> None:
+    """The deadline is the earlier of 2 minutes and the cancel cutoff, 10 minutes before close."""
+    made = faulted(CancelFault.LOSE_REQUEST)
+    cutoff = close_of(after(FULL)) - timedelta(minutes=10)
+    made.clock.at = cutoff - timedelta(minutes=1)
+    pull(made)
+    stage = switch(made)
+    assert stage(lambda: None) is False
+    made.clock.at = cutoff + timedelta(microseconds=step)
+    if not step:
+        assert stage(lambda: None) is False
+        return
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((name, reason),) = late.value.late
+    assert name == FIRST
+    assert f"deadline of {cutoff:%Y-%m-%d %H:%M:%S} UTC" in reason
+
+
+def test_a_cancel_refused_before_the_pull_lends_the_pulls_cancel_none_of_its_age(
+    monkeypatch,
+) -> None:
+    """#304 item 1: the deadline counts from this pull's cancel, never from a refused one.
+
+    The pair-keeping cancel is refused at the decision, 5 minutes before the pull, which is
+    past the 2-minute limit while still before the cancel cutoff.
+    """
+    made = faulted(CancelFault.REFUSE)
+    path = made.account.path(made.broker(), lambda: None)
+    keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
+    refused = path.cancel(FIRST, made.view().through.seq, keep, "execution/send", DECIDED)
+    assert refused.state is OrderState.ACKNOWLEDGED
+    # The broker takes cancels again, and loses the request of the pull's own.
+    made.faults = Faults(cancels={FIRST: CancelFault.LOSE_REQUEST})
+    made.clock.at = DECIDED + timedelta(minutes=5)
+    pull(made)
+    stage = switch(made)
+    assert stage(lambda: None) is False
+    assert made.view().orders[FIRST].cancel_at == made.clock.at
+    made.clock.at += CANCEL_LIMIT
+    assert stage(lambda: None) is False
+    made.clock.at += timedelta(microseconds=1)
+    with pytest.raises(Overdue):
+        stage(lambda: None)
+
+
+def test_a_late_cancel_pages_beside_a_fault_of_the_pass(monkeypatch) -> None:
+    """#304 item 2: a late cancel is named in its own page, not hidden behind the pass's fault."""
+    made = faulted(CancelFault.LOSE_REQUEST)
+    pull(made)
+    stage = switch(made)
+    assert stage(lambda: None) is False
+    made.clock.at += CANCEL_LIMIT + timedelta(seconds=1)
+
+    def failed(self):
+        raise BrokerUnavailable("open_orders", TimeoutError)
+
+    monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((name, _),) = late.value.late
+    assert name == FIRST
+    fault = late.value.fault
+    assert fault is not None
+    assert fault.startswith("the kill switch's cancels are not done: ")
+    assert "the broker's open orders could not be read" in fault
+    assert fault.endswith("leave the kill switch pulled")
+
+
+# #304 item 6: a journal the pass cannot read, or that reads and does not replay, sends no
+# cancel, since every cancel is journaled first, and the page names the broker's own site.
+
+
+def _unreadable(made: SendWorld, how: str, monkeypatch) -> None:
+    journal = made.account._held().journal
+    if how == "a kind this release does not know":
+        journal._append(journal._build({"kind": "fixture", "n": 1}, made.clock.at))
+    elif how == "bytes that are not canonical":
+        seq = made.view().through.seq + 1
+        data = b'{"seq": %d}' % seq
+        made.store.create(journal_entry_key(ACCOUNT, seq), data, sha256_of(data))
+    else:
+        real = made.store.get
+
+        def refused(key: str):
+            if key.startswith(journal_entry_key(ACCOUNT, 1).rsplit("/", 1)[0]):
+                raise StoreUnavailable(key, "503 SlowDown: the endpoint is blocked")
+            return real(key)
+
+        monkeypatch.setattr(made.store, "get", refused)
+        # A fresh account reads the whole journal again, through the refusing store.
+        made.restart()
+
+
+@pytest.mark.parametrize(
+    "how",
+    ["a kind this release does not know", "bytes that are not canonical", "a store that refuses"],
+)
+def test_a_journal_that_does_not_replay_sends_no_cancel_and_names_the_console(
+    monkeypatch, how
+) -> None:
+    made = resting()
+    pull(made)
+    _unreadable(made, how, monkeypatch)
+    folder = journal_entry_key(ACCOUNT, 1).rsplit("/", 1)[0]
+    stored = sorted(key for key in made.store.blobs if key.startswith(folder))
+    calls = watch_cancels(monkeypatch)
+    for _ in range(2):
+        with pytest.raises(Halt) as halted:
+            switch(made)(lambda: None)
+        assert halted.value.reason.endswith(
+            "Cancel each order still open in the account at the broker's own site, and leave "
+            "the kill switch pulled"
+        )
+    # No cancel reached the broker, and no entry, a `switch_done` included, joined the journal.
+    assert calls == []
+    assert sorted(key for key in made.store.blobs if key.startswith(folder)) == stored
 
 
 def test_a_read_that_lists_nothing_is_not_done_while_the_journal_holds_an_order_open(
@@ -693,7 +845,7 @@ def test_a_refused_pair_keeping_cancel_stops_none_of_the_switchs_own(monkeypatch
     path = made.account.path(made.broker(), lambda: None)
     view = made.view()
     keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
-    outcome = path.cancel(FIRST, view.through.seq, keep, "execution/send", close_of(FULL))
+    outcome = path.cancel(FIRST, view.through.seq, keep, "execution/send", DECIDED)
     assert outcome.state is OrderState.ACKNOWLEDGED
     assert shared is made.account._held()
     pull(made)
@@ -719,12 +871,12 @@ def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch, befor
     made = SendWorld(
         CLOSES, faults=Faults(cancels={FIRST: CancelFault.REFUSE, SECOND: CancelFault.REFUSE})
     )
-    made.ready(close_of(FULL), PAIR)
+    made.ready(DECIDED, PAIR)
     assert made.send_stage().halt is None
     # One leg's cancel that would keep the pair whole is refused, before any pull.
     path = made.account.path(made.broker(), lambda: None)
     keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
-    done = path.cancel(before, made.view().through.seq, keep, "execution/send", close_of(FULL))
+    done = path.cancel(before, made.view().through.seq, keep, "execution/send", DECIDED)
     assert done.state is OrderState.ACKNOWLEDGED
     pull(made)
     calls = watch_cancels(monkeypatch)
@@ -1128,7 +1280,7 @@ def test_a_lookup_of_another_order_is_no_read_of_the_pull(monkeypatch, pass_orde
     made = SendWorld(
         CLOSES, faults=Faults(cancels={refused: CancelFault.REFUSE, lost: CancelFault.LOSE_ANSWER})
     )
-    made.ready(close_of(FULL), PAIR)
+    made.ready(DECIDED, PAIR)
     assert made.send_stage().halt is None
     pull(made)
 

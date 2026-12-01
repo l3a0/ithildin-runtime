@@ -29,7 +29,7 @@ ends the pass early.
    take, leaves the order as it was, so the next pass sends it. The refusal
    rule, which the order path asks on the journal it reads under the lease, so
    a restart or a second instance meets it too, sends no cancel in two cases,
-   since the repeat of a refused cancel is #150's.
+   since the repeat of a refused cancel is #310's.
     1. A cancel of this pull's the broker refused. A cancel names as its cause
        the pass's own `read`, or the pull's newest read of the broker's open
        orders where this pass's read failed, chosen on that same view under the
@@ -62,15 +62,28 @@ A pass that is not done, because a cancel is pending, an order is in doubt or a
 send stopped at the switch has not journaled its orders `Abandoned` yet, says so,
 and the loop runs it again. A pass that meets a fault halts, naming each fault,
 and every halt that leaves the pass ends with the person's step at the broker's
-own site. The loop alarms it and runs the pass again. Three faults are what the
-cut of #150's item 1 leaves to that issue, each needing an entry of a kind the
-fold does not hold yet.
+own site. The loop alarms it and runs the pass again.
 
-1. A row the broker lists that the journal does not hold, stamped or not.
-2. A row whose order the journal holds in doubt, which a cancel could reach by the
-   row's id.
+A cancel left `CancelSent` past its deadline, `core.cancel_deadline`, ends the
+pass with `core.Overdue` rather than a halt, naming each such order with the
+step a person takes at the broker's site, and any fault beside them. The
+deadline is the one the supervisor's halt on an unsettled cancel reads: 2
+minutes from the first `cancel` entry since the order last left `CancelSent`,
+or the cancel cutoff where that comes first. So a cancel the broker answered as
+pending, or whose answer was lost while the broker still lists the order, pages
+once it is late, and never before. The loop pages each order under a scope of
+its own, so one late cancel is never hidden behind another, or behind a fault
+of the pass already paging.
+
+Three faults are left to other parts of #150, each needing an entry of a kind
+the fold does not hold yet.
+
+1. A row the broker lists that the journal does not hold, stamped or not,
+   which #305 cancels.
+2. A row whose order the journal holds in doubt, which a cancel could reach by
+   the row's id, which #305 cancels too.
 3. A cancel the broker refused, or whose answer was lost, which only a repeat
-   would send again.
+   would send again, and #310 repeats.
 
 Where the journal's entries cannot be read, or the store cannot take a write,
 no cancel goes out, because `OrderPath.cancel` journals every cancel first and
@@ -95,18 +108,22 @@ from ithildinruntime.core import (
     OrderRecord,
     OrdersRead,
     OrderState,
+    Overdue,
     StageKind,
     StageRun,
     Storage,
     SwitchUnreadable,
     Waiting,
     account_lease_key,
+    cancel_cutoff,
+    cancel_deadline,
     error_name,
     kill_switch_key,
     pull_part,
     read_kill_switch,
     switch_capture_key,
 )
+from ithildinruntime.core.broker_step import leg_name, pulled_step
 from ithildinruntime.journal import ReadEntry, SwitchDoneEntry, View
 
 from .account import Account, StageRecord
@@ -185,10 +202,11 @@ class KillSwitch:
     def __call__(self, report: Callable[[], None]) -> bool:
         """Run one pass, and say whether the switch is absent or its cancels are done.
 
-        It raises `core.Waiting` on a lease another handler holds, and `Halt`
-        on any fault. Every halt that leaves the pass ends with the person's
-        step at the broker's own site, since a pass that halts may have
-        cancelled nothing.
+        It raises `core.Waiting` on a lease another handler holds,
+        `core.Overdue` where a cancel it waits on is past its deadline, and
+        `Halt` on any other fault. Every halt that leaves the pass ends with the
+        person's step at the broker's own site, since a pass that halts may have
+        cancelled nothing, and so does an overdue's fault and each late cancel.
         """
         try:
             return self._pass(report)
@@ -196,7 +214,7 @@ class KillSwitch:
             if halt.reason.endswith(_CONSOLE):
                 raise
             raise Halt(f"{halt.reason}. {_CONSOLE}") from None
-        except Waiting:
+        except (Waiting, Overdue):
             raise
         except Exception as error:
             # An error the pass did not handle still tells the person where to cancel. Its
@@ -268,8 +286,12 @@ class KillSwitch:
         done = read is not None and read.whole and not read.orders and not view.live
         if done and seq is not None and pull not in view.switched:
             recorded(account, view, lambda v: _done(v, pull, seq), report)
-        if faults:
-            raise Halt(f"the kill switch's cancels are not done: {'; '.join(faults)}")
+        fault = f"the kill switch's cancels are not done: {'; '.join(faults)}" if faults else None
+        late = _late(view, self._clock.now())
+        if late:
+            raise Overdue(late, None if fault is None else f"{fault}. {_CONSOLE}")
+        if fault is not None:
+            raise Halt(fault)
         return done
 
     # The steps
@@ -443,6 +465,36 @@ class KillSwitch:
                 )
 
 
+def _late(view: View, now: datetime) -> tuple[tuple[str, str], ...]:
+    """Each order whose cancel is pending past its deadline, by its name, with its page's words.
+
+    The deadline is the one the supervisor's halt on an unsettled cancel reads,
+    so the two pages fire at one time, and the step is the supervisor's under a
+    pulled switch.
+    """
+    late = []
+    for name, order in _live_in_order(view):
+        if order.state is not OrderState.CANCEL_SENT or order.cancel_at is None:
+            continue
+        decision_at = view.decisions[order.decision].decision_at
+        deadline = cancel_deadline(order.cancel_at, decision_at)
+        if now <= deadline:
+            continue
+        shown = leg_name(order.intent, str(order.broker_order_id))
+        cutoff = cancel_cutoff(decision_at)
+        late.append(
+            (
+                name,
+                f"the kill switch's cancel of {name}, the broker's {order.broker_order_id}, has "
+                f"been pending since {order.cancel_at:%Y-%m-%d %H:%M:%S} UTC, past its deadline "
+                f"of {deadline:%Y-%m-%d %H:%M:%S} UTC. The account's kill switch is pulled, so "
+                f"{pulled_step(shown)}, and leave the kill switch pulled. The platform's cancel "
+                f"cutoff is {cutoff:%Y-%m-%d %H:%M} UTC",
+            )
+        )
+    return tuple(late)
+
+
 def _live_in_order(view: View) -> list[tuple[str, OrderRecord]]:
     """The orders the journal holds live, in their names' order, so each pass goes the same way."""
     return sorted(view.live.items())
@@ -468,7 +520,7 @@ def _refused_here(part: str) -> Callable[[View, ReadEntry | None], bool]:
     """Whether a refused cancel rules this pull's cancel out, asked by the order path.
 
     A refused cancel whose cause names one of this pull's reads of the broker's
-    open orders is this pull's own, and its repeat is #150's. Where no read of the
+    open orders is this pull's own, and its repeat is #310's. Where no read of the
     pull stands, as while every read of the broker's open orders fails, no refusal
     can be told apart, so any refusal rules the cancel out, and the page still
     names the broker's own site.

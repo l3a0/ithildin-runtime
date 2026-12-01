@@ -1283,17 +1283,19 @@ Monitoring's report says the switch is set.
 4. It reads the broker again where it cancelled anything, and looks up each order left `CancelSent` that the read no longer lists.
 5. It journals a `switch_done` entry naming the pull and the read, where that read came whole and listed no open order and the journal holds no order that has not ended.
 
-Three pieces stay with [#150](https://github.com/l3a0/ithildin-runtime/issues/150): a row the journal does not hold, a row of an order the journal holds in doubt, and the repeat of a cancel the broker refused or did not answer. A pass that meets one names it, journals no done entry and alarms naming the broker's own console.
+A cancel left `CancelSent`, which the broker answered as pending or whose answer was lost while the broker still lists the order, leaves the pass not done with no fault, so the loop runs it again. Once that cancel is past the deadline the supervisor's halt on an unsettled cancel reads, 2 minutes from the first `cancel` entry since the order last left `CancelSent` or the cancel cutoff where that comes first, the pass ends with `core.Overdue`. The loop then pages the order under a scope of its own, `execution.switch-cancel-late`, beside any fault of the pass, with the step the supervisor's page gives under a pulled switch.
+
+Three pieces are other parts of [#150](https://github.com/l3a0/ithildin-runtime/issues/150). [#305](https://github.com/l3a0/ithildin-runtime/issues/305) cancels a row the journal does not hold and a row of an order the journal holds in doubt, and [#310](https://github.com/l3a0/ithildin-runtime/issues/310) repeats a cancel the broker refused or did not answer. Until each lands, a pass that meets one names it, journals no done entry and alarms naming the broker's own console. How long a pull waits when the instance that heard it stops serving it is [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob)'s.
 
 ##### What happens when the journal cannot be read or take a write
 
 A pull sends no cancel the journal cannot hold, because an outside write with no record cannot be matched afterwards. Where the journal's entries cannot be read, or the store cannot take a write, execution sends no cancel and alarms, monitoring's second alarm fires at the pull's deadline, and `ithildin switch pull` names the broker's own console, where a person cancels by hand. [Rule 10: the kill switch is a blob](../design.md#rule-10-the-kill-switch-is-a-blob) and the [2026-11-07](../design.md#2026-11-07) entries in design.md hold the rule.
 
-The same holds where the entries read and do not replay, because [every entry is recorded on a view](05-building-blocks.md#nothing-is-stored-that-a-replay-would-refuse) and there is none. Execution sends no cancel and alarms, and a person cancels at the broker's console, as entry 6 of [2026-11-25](../design.md#2026-11-25) says. [#150](https://github.com/l3a0/ithildin-runtime/issues/150) builds it.
+The same holds where the entries read and do not replay, because [every entry is recorded on a view](05-building-blocks.md#nothing-is-stored-that-a-replay-would-refuse) and there is none. Execution sends no cancel and alarms, and a person cancels at the broker's console, as entry 6 of [2026-11-25](../design.md#2026-11-25) says. `test_a_journal_that_does_not_replay_sends_no_cancel_and_names_the_console` in `tests/test_kill_switch.py` holds it for an entry of a kind this release does not know, for bytes that are not an entry, and for a store that refuses the read.
 
 ##### What happens when execution is down at the pull
 
-A starting execution instance checks the switch as soon as its digest and journal checks pass. If it finds the switch set, it takes the account's lease and cancels by the steps under [What happens after a pull](#what-happens-after-a-pull). So a switch pulled while execution is down still cancels once the host restarts it.
+A starting execution instance checks the switch as soon as its digest check passes and its journal check, which reads every entry to the head and replays them, passes. If it finds the switch set, it takes the account's lease and cancels by the steps under [What happens after a pull](#what-happens-after-a-pull). So a switch pulled while execution is down still cancels once the host restarts it.
 
 ##### What happens when the switch cannot be read
 

@@ -22,26 +22,57 @@ format 1.
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`
 says. It errs early, and a change to it is a change to a limit.
+
+`CANCEL_LIMIT` is how long a cancel may stay pending, counted from the `cancel`
+entry the order waits on, before it pages. `cancel_deadline` takes the earlier
+of that and the cancel cutoff of the order's own decision's session. The
+supervisor's halt on an unsettled cancel and the kill switch's page on a cancel
+left pending both read these, so the two fire at one deadline. They live here
+and not in a caps blob, so a caps blob that is missing or unreadable cannot
+move them. #153 measures the 2 minutes against Alpaca's own time to confirm a
+cancel.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from .records import _Record
+from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
 
 __all__ = [
     "CANCEL_CUTOFF",
+    "CANCEL_LIMIT",
     "RUN_RECORD_FORMAT",
     "RunHalt",
     "RunStop",
     "StrategyHalt",
     "SupervisorStart",
+    "cancel_cutoff",
+    "cancel_deadline",
 ]
 
 RUN_RECORD_FORMAT = 1
 CANCEL_CUTOFF = 10
+CANCEL_LIMIT = timedelta(minutes=2)
+
+
+def cancel_cutoff(at: datetime, sessions: SessionTable | None = None) -> datetime:
+    """The cancel cutoff of the session the time `at` falls in."""
+    table = sessions or load_sessions()
+    return to_utc(table.opened_by(at).day, BeforeClose(CANCEL_CUTOFF), table)
+
+
+def cancel_deadline(
+    cancel_at: datetime, decision_at: datetime, sessions: SessionTable | None = None
+) -> datetime:
+    """When a cancel journaled at `cancel_at` and still pending pages, once past it.
+
+    It is the earlier of `CANCEL_LIMIT` after the cancel and the cancel cutoff
+    of the session of the order's decision, `decision_at`.
+    """
+    return min(cancel_at + CANCEL_LIMIT, cancel_cutoff(decision_at, sessions))
 
 
 @dataclass(frozen=True)

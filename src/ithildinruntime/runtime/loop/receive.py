@@ -134,10 +134,14 @@ How the loop runs, in order.
     the event until a run is done with nothing owed. An event that comes while it runs runs it again
     once it ends. A run that returns `False`, or raises anything but
     `core.Waiting`, is run again `again_after` later from the ticker, and one
-    that raises alarms with its reason. One that raises `core.Waiting` is run
-    again `wake_after` later, and alarms once for each lease `taken` it has
-    waited past `held_after`, counted from the lease's own `taken` to the
-    handler's clock at the take, so no wall clock of the loop's counts. A wait
+    that raises alarms with its reason. One that raises `core.Overdue` is run
+    again the same way, and alarms each late piece it names under a scope of
+    its own, the key and the piece's, beside its fault where it names one, so
+    a late piece is never hidden behind a fault already paging. One that
+    raises `core.Waiting` is run again `wake_after` later, and alarms once
+    for each lease `taken` it has waited past `held_after`, counted from the
+    lease's own `taken` to the handler's clock at the take, so no wall clock
+    of the loop's counts. A wait
     with no `taken` counts toward no bound. Its message is extended while it
     runs or is owed a run, and a drain returns it unless the last run was done.
     No check starts it, and a stage handler that raises `core.Waiting` halts
@@ -166,6 +170,7 @@ from ithildinruntime.core import (
     EventKind,
     Halt,
     Kind,
+    Overdue,
     Plan,
     Progress,
     Queue,
@@ -233,8 +238,9 @@ class KeptHandler(Protocol):
 
     It returns `True` once its work is done, or where the blob is absent, and
     `False` where a later run is owed, such as while a cancel is pending. It
-    raises `core.Waiting` on a lease another handler holds, and anything else on
-    a fault, which the loop alarms. Either way the loop runs it again later, so
+    raises `core.Overdue` where owed work is past its deadline,
+    `core.Waiting` on a lease another handler holds, and anything else on a
+    fault, which the loop alarms. Either way the loop runs it again later, so
     each run reads what storage holds afresh.
     """
 
@@ -248,6 +254,8 @@ class Kept:
     - `key` is the blob's key, whose events reach the loop through a `Hears`
       row of the table.
     - `failed` is the kind of alarm a run that raises sends, scoped by the key.
+    - `overdue` is the kind of alarm each late piece of a `core.Overdue` sends,
+      scoped by the key and the piece, or `failed` where it is `None`.
     - `held` is the kind of alarm a wait sends once the lease's holder has held
       it for more than `held_after` seconds, counted from the lease's own `taken`.
     - `again_after` is how long after a run that is not done, or that failed,
@@ -258,6 +266,7 @@ class Kept:
     handler: KeptHandler
     failed: Kind
     held: Kind
+    overdue: Kind | None = None
     held_after: float = 70.0
     again_after: float = 10.0
     wake_after: float = 2.0
@@ -307,7 +316,7 @@ class _KeptRun:
     last_report: float = 0.0
     extended: float = 0.0
     extending: bool = False
-    # What its last run ended with: done, again, wait, failed or stopped.
+    # What its last run ended with: done, again, overdue, wait, failed or stopped.
     outcome: str | None = None
     # Each lease's key and `taken` whose long hold this instance has alarmed on.
     alarmed: set[tuple[str, datetime]] = field(default_factory=set)
@@ -1345,6 +1354,8 @@ class ReceiveLoop:
             done = self._kept.handler(report)
         except Waiting as waiting:
             return "wait", waiting
+        except Overdue as overdue:
+            return "overdue", overdue
         except Halt as halt:
             return "failed", _escaped(halt.reason)
         except Stopped as stopped:
@@ -1380,10 +1391,23 @@ class ReceiveLoop:
         elif outcome == "failed":
             kept.due = now + rules.again_after
             self._send(rules.failed(f"{self._worker}: {said}", scope=rules.key))
+        elif outcome == "overdue" and isinstance(said, Overdue):
+            kept.due = now + rules.again_after
+            self._overdue(said)
         else:
             kept.due = now + rules.again_after
         if kept.again:
             self._start_kept()
+
+    def _overdue(self, overdue: Overdue) -> None:
+        """Alarm each late piece under a scope of its own, and the run's fault under the key's."""
+        rules = self._kept
+        assert rules is not None
+        if overdue.fault is not None:
+            self._send(rules.failed(f"{self._worker}: {_escaped(overdue.fault)}", scope=rules.key))
+        kind = rules.overdue or rules.failed
+        for piece, reason in overdue.late:
+            self._send(kind(f"{self._worker}: {_escaped(reason)}", scope=f"{rules.key}:{piece}"))
 
     def _held_long(self, waiting: Waiting) -> None:
         """Alarm once for each lease `taken` this instance has waited past the bound."""

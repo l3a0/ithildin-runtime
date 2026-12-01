@@ -19,13 +19,17 @@ result stored for it.
 `Waiting` ends the one handler a loop keeps for a control blob, such as
 execution's kill switch, at a take of a lease another handler holds. It is no
 `Halt`, so no `except Halt` inside the handler turns a wait into a failure.
+
+`Overdue` ends a run of that kept handler that is not done and holds work past
+its own deadline, such as a cancel left pending. It is no `Halt` either, so
+each late piece pages under a scope of its own, beside any fault of the run.
 """
 
 from __future__ import annotations
 
 from datetime import datetime
 
-__all__ = ["Halt", "Outage", "Stopped", "Waiting"]
+__all__ = ["Halt", "Outage", "Overdue", "Stopped", "Waiting"]
 
 
 class Halt(Exception):
@@ -100,3 +104,22 @@ class Waiting(Exception):
         self.holder = holder
         self.taken = taken
         self.seen = seen
+
+
+class Overdue(Exception):
+    """End a kept handler's run that is not done, naming each piece of its work past its deadline.
+
+    The receive loop runs the handler again as it runs one that is not done,
+    and pages each piece apart, so one late piece is never hidden behind
+    another or behind a fault already paging.
+
+    - `late` holds one pair for each late piece: a scope of its own, such as an
+      order's client order id, and the words its page gives.
+    - `fault` is the run's other faults, as a halt's reason would give them, or
+      `None` where it met none.
+    """
+
+    def __init__(self, late: tuple[tuple[str, str], ...], fault: str | None = None) -> None:
+        super().__init__("; ".join(reason for _, reason in late))
+        self.late = late
+        self.fault = fault
