@@ -17,6 +17,8 @@ imports no adapter and every mode runs the same code.
   capture and its conversion to a `Quote`.
 - `reference` reads the security master and the two kind contracts, the three
   tracked files beside it.
+- `splits` reads the record of splits and checks each decision against it,
+  and `split_answers` reads the listing of the saved answers its rows cite.
 - `spikes` flags a price judged wrong, beside the price.
 - `stage` is data's stage, which stores each decision's snapshot.
 

@@ -92,3 +92,17 @@ def record(*rows: SplitRow) -> SplitRecord:
 def all_covered(instruments: Iterable[str]) -> SplitRecord:
     """A record whose covered rows hold every session of each instrument, with no split."""
     return record(*(covered(i, line=n) for n, i in enumerate(instruments, 1)))
+
+
+# A saved answer a made-up row of a written record cites, and the listing that holds it.
+ANSWER = "2026-11-27,made-up.json,a made-up call,2026-11-27T04:26Z,2026-11-27T04:26Z,{sha}"
+CITED = f"at sha256 {SHA}"
+
+
+def listing(*shas: str) -> str:
+    """A listing of saved answers holding one made-up entry per SHA-256, the made-up one if none."""
+    rows = [
+        ANSWER.replace("made-up.json", f"made-up-{n}.json").format(sha=sha)
+        for n, sha in enumerate(shas or (SHA,))
+    ]
+    return "\n".join(["date,name,address,fetched_from,fetched_to,sha256", *rows]) + "\n"

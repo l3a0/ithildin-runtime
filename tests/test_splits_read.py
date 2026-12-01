@@ -423,6 +423,25 @@ def test_15_a_missing_record_halts_every_decision_through_the_stage(
         made_source.read(AT)
 
 
+def test_15_a_missing_listing_of_saved_answers_halts_every_decision_through_the_stage(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.data import splits as splits_module
+
+    gone = tmp_path / "split_answers.csv"
+    monkeypatch.setitem(splits_module.load_splits.__kwdefaults__, "answers", gone)
+    made_source = LakeSource(
+        Mirror(FolderBucket(lake), tmp_path / "mirror"),
+        SETTINGS,
+        live=FolderBucket(tmp_path),
+        clock=Clock(),
+        timer=Timer(),
+        measured=False,
+    )
+    with pytest.raises(Halt, match="split_answers.csv cannot be read"):
+        made_source.read(AT)
+
+
 def test_15_a_bad_row_halts_every_decision(lake: Path, tmp_path: Path, monkeypatch) -> None:
     from ithildinruntime.data import splits as splits_module
 

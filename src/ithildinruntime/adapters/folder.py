@@ -1,7 +1,11 @@
-"""The memory-backed folder store, which a backtest and CI use in place of S3.
+"""The folder store, which a backtest and CI use in place of S3, and which saves split answers.
 
-It keeps S3's rules on a folder, which a backtest puts on a memory-backed file
-system such as `/dev/shm`, so its blobs vanish when the run ends.
+It keeps S3's rules on a folder. A backtest puts the folder on a memory-backed
+file system such as `/dev/shm`, so its blobs vanish when the run ends.
+`runtime.save_answer` puts it on the owner's disk, under
+`~/.config/ithildin-runtime/splits/`, where each saved answer stays and is
+locked, so there a create's refusal of an existing key is what keeps an
+answer from being written over.
 
 1. A create writes the bytes to a temporary file under `.incoming/` in the
    same folder, reads them back, checks their SHA-256, and links the file to
@@ -30,7 +34,10 @@ beyond the refusals `core` names is `StoreUnavailable`, as S3's are.
 
 Two limits differ from S3. The folder must sit on a case-sensitive file
 system, as Linux's memory-backed ones are, because on macOS's default volume
-two keys that differ only in case share a file. And a key cannot sit below
+two keys that differ only in case share a file. The saved answers sit on
+that volume, so there a second name that differs only in case meets the first
+file as existing, and the save command and the listing's reader both refuse
+it rather than write over it. And a key cannot sit below
 another stored key, such as `a.json/b.json` beside `a.json`, which S3 stores
 and the folder refuses as existing, so the storage contract finds no blob
 there, holds the capture and halts. No key builder in `core` writes either.
