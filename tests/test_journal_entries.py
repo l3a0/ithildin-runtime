@@ -177,7 +177,9 @@ SAMPLES: tuple[Record, ...] = (
     TakeoverEntry('"e1"', 9, None, None, AT, BlobRef("t.json", "b" * 64), ()),
     SwitchDoneEntry('"switch-1"', AT, 2),
     ClearEntry("51", None, "the deposit was the owner's own, read at the broker"),
-    ClearEntry("supervisor-unclean_stop-20261001T194000Z-1", "c" * 64, "positions confirmed"),
+    ClearEntry(
+        "chan_bollinger/supervisor-unclean_stop-20261001T194000Z-1", "c" * 64, "positions confirmed"
+    ),
 )
 
 TAKEOVER = SAMPLES[-5]
@@ -924,7 +926,7 @@ def _committed() -> list[tuple[Record, datetime]]:
         # firing naming one. Neither moves the book.
         ClearEntry("51", None, "the deposit was the owner's own, read at the broker"),
         ClearEntry(
-            "supervisor-unclean_stop-20261001T194000Z-1",
+            "chan_bollinger/supervisor-unclean_stop-20261001T194000Z-1",
             "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
             "each position confirmed at the broker",
         ),

@@ -31,8 +31,9 @@ timer ended stored none.
    and `n` counts the run's pauses from 1, so each pause's halts have keys of
    their own. A key already holding another write's halt is reused only where
    the release test proves that firing unreleased, and otherwise `n` moves on
-   until a key is free or holds such a firing, so a halt a person released
-   never stands for a new hold. Then for each stop, the oldest first, one
+   until a key is free or holds such a firing, and past a key it creates that a
+   clear written in advance releases, so a halt a person released never
+   stands for a new hold. Then for each stop, the oldest first, one
    `pause` journal entry and its alarm. A crash anywhere leaves halts a rerun
    finds, as #33 asks of every strategy halt, and a pause of a newer run never
    lands before the older run's.

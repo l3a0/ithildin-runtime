@@ -494,6 +494,39 @@ def test_a_journal_that_cannot_be_read_halts_the_decision_where_a_halt_is_listed
     assert stops == Stopping(f"strategy halt {said}", True, True)
 
 
+class Refusing(Memory):
+    """A store whose reads of the named keys do not answer."""
+
+    def __init__(self, blobs: Mapping[str, bytes], refused: set[str]) -> None:
+        super().__init__(blobs)
+        self.refused = refused
+
+    def get(self, key: str) -> bytes:
+        if key in self.refused:
+            raise StoreUnavailable(key, "503")
+        return super().get(key)
+
+
+@pytest.mark.parametrize("unread", ["caps", "release"])
+def test_a_halt_whose_release_cannot_be_read_still_stops_the_order(unread: str) -> None:
+    prefix = account_halts_prefix(ACCOUNT)
+    body = release(HALT)
+    sha = sha256_of(body)
+    blobs = {
+        caps_key(ACCOUNT): caps(),
+        release_key(ACCOUNT, sha): body,
+        f"{prefix}{HALT}.json": b"",
+    }
+    refused = {caps_key(ACCOUNT) if unread == "caps" else release_key(ACCOUNT, sha)}
+    made = Controls(Refusing(blobs, refused), ACCOUNT)
+    stops = made.stopping(WHERE, tries, with_stop=False, clears=lambda: {HALT: (sha,)})
+    assert stops is not None and stops.halts
+    assert stops.reason.startswith(
+        f"account halt stands: {HALT}.json, whose clear released nothing"
+    )
+    assert "could not be read (StoreUnavailable)" in stops.reason
+
+
 def test_a_folder_that_holds_nothing_reads_no_journal_and_no_caps() -> None:
     made, store = controls({})
     read: list[int] = []
@@ -655,6 +688,31 @@ def test_a_start_names_a_blob_whose_name_is_no_firing(tmp_path: Path) -> None:
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     (alarm,) = world.alarms()
     assert f"{CHAN} is still held by a halt no clear has released" in alarm
+
+
+def test_a_start_names_a_halt_whose_caps_cannot_be_read(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    _held_at_a_start(world)
+    for name in world.held():
+        add(world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed"))
+    # No caps blob is stored, so the release test cannot tell whether a clear alone releases.
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    (alarm,) = world.alarms()
+    assert f"{CHAN} (whose clear released nothing: a clear names it, and the hard caps" in alarm
+
+
+def test_a_start_says_when_its_journal_could_not_be_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import ithildinruntime.runtime.supervisor as supervisor
+
+    world = World(tmp_path)
+    _held_at_a_start(world)
+    # The hold read the journal, and the read for the alarm right after it fails.
+    monkeypatch.setattr(supervisor, "clears_of", lambda journal: None)
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    (alarm,) = world.alarms()
+    assert f"{CHAN} (whose journal could not be read, so no clear is known)" in alarm
 
 
 def test_a_start_names_no_halt_a_person_released(tmp_path: Path) -> None:

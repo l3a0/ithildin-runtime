@@ -178,18 +178,24 @@ class Journal:
         """`view` with the release test's answer for each unmatched entry a later `clear` names.
 
         The test reads the store only where such an entry stands, so a journal
-        with none costs nothing more. The answers are read afresh at each view,
+        with none costs nothing more. Where one does, each view reads the caps
+        once and each release blob a later clear names once, and a released
+        entry stays in `unmatched`, so that count grows with the entries ever
+        released. The answers are read afresh at each view,
         because the owner's caps and release blobs can change with no entry.
         """
-        find = find_in(self._store.get)
-        answers: dict[int, str | None] = {}
+        # Only a clear journaled after the entry counts, so one written before it, such as with
+        # a mistyped number, releases nothing. Each entry's number is its own firing, so one
+        # test, and one read of the caps, serves every entry.
+        named: dict[str, tuple[str | None, ...]] = {}
         for one in view.unmatched:
-            # Only a clear journaled after the entry counts, so one written before it, such
-            # as with a mistyped number, releases nothing.
-            later = view.clears_after(one.seq)
-            if str(one.seq) in later:
-                answers[one.seq] = ReleaseTest(find, self._account, later).why_held(str(one.seq))
-        return view.releasing(answers) if answers else view
+            later = view.clears_after(one.seq).get(str(one.seq))
+            if later is not None:
+                named[str(one.seq)] = later
+        if not named:
+            return view
+        test = ReleaseTest(find_in(self._store.get), self._account, named)
+        return view.releasing({int(firing): test.why_held(firing) for firing in named})
 
     def replay(self) -> Book:
         """The book through the newest entry."""

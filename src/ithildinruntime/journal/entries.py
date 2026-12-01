@@ -515,8 +515,8 @@ class ClearEntry:
     an account whose hard caps set `release_needs_blob` to `false`. Elsewhere it
     also needs the owner's release blob that `release` names.
 
-    - `firing` is the firing's id: a blob halt's name, or an unmatched entry's
-      number in decimal.
+    - `firing` is the firing's id: an account halt's name, `<strategy>/<name>`
+      for a strategy halt, or an unmatched entry's number in decimal.
     - `release` is the SHA-256 of the release blob under the account's
       `releases/` prefix, or `None` where the clear names none.
     - `reason` is the person's account of why the halt may be left behind.

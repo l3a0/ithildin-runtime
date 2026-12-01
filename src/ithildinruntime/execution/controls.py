@@ -45,7 +45,7 @@ from .patience import Tries, code_of
 __all__ = ["Clears", "Controls", "Stopping", "Where"]
 
 # The journal's clears, read only when a halts folder lists a blob. It raises where the
-# journal cannot be read, which releases nothing.
+# journal cannot be read, and the folder then reads as unreadable, which halts the decision.
 type Clears = Callable[[], Mapping[str, tuple[str | None, ...]]]
 
 
