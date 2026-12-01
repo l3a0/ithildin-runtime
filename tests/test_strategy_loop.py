@@ -61,6 +61,7 @@ def _plan(*deciding: tuple[str, ...]) -> Plan:
             PlanDecision(FIRST + timedelta(minutes=n), strategies)
             for n, strategies in enumerate(deciding)
         ),
+        pings=(),
     )
 
 

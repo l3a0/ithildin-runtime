@@ -1,4 +1,5 @@
-"""The adapters behind `core`'s ports: stores, buckets, queues, clocks, time servers, alerts, host.
+"""The adapters behind `core`'s ports: stores, buckets, queues, clocks, time servers, alerts,
+host and the session-ready report.
 
 Only `runtime` imports this package, and it imports nothing from
 `ithildinruntime` but `core`, so no module builds an adapter and picks its own
@@ -13,6 +14,7 @@ from .clocks import HistoryClock, SystemTimer, WallClock
 from .folder import Faults, FolderStore
 from .host import ProcHost
 from .pipe import PipeQueue
+from .ready import CloudWatchReady
 from .s3 import S3Store
 from .sqs import SqsQueue
 from .time_servers import (
@@ -28,6 +30,7 @@ __all__ = [
     "TIME_SERVERS",
     "AskFailed",
     "AwsClients",
+    "CloudWatchReady",
     "CredentialFileError",
     "Exchange",
     "Faults",

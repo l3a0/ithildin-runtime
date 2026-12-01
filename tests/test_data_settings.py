@@ -663,6 +663,7 @@ def test_7_a_refused_section_halts_each_decision_through_the_loop(
         mode=Mode.PAPER,
         release="r1",
         decisions=tuple(PlanDecision(close(LAST) + timedelta(minutes=n), names) for n in range(2)),
+        pings=(),
     )
     raised: list[Halt] = []
 

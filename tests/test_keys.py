@@ -91,6 +91,10 @@ ROWS = [
     (core.caps_key("paper1"), "accounts/paper1/caps.json"),
     (core.override_key("paper1", SHA), f"accounts/paper1/overrides/{SHA}.json"),
     (core.release_key("paper1", SHA), f"accounts/paper1/releases/{SHA}.json"),
+    (
+        core.ping_entry_key("paper", RUN, AT),
+        "runs/paper/2026-11-02/monitoring/pings/20261102T204000Z.json",
+    ),
     (core.load_claim_key("journal", "1x"), "load/journal-1x/claim.json"),
     (core.load_sent_key("journal", "1x"), "load/journal-1x/sent.json"),
     (

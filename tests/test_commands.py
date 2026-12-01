@@ -343,7 +343,9 @@ def _store_plan(worker: entry.Worker, mode: Mode) -> None:
     )
 
     at = to_utc(date(2026, 11, 30), BeforeClose(20), load_sessions())
-    plan = Plan(1, "ci", "2026-11-30", mode, "sha256:r", (PlanDecision(at, ("chan_bollinger",)),))
+    plan = Plan(
+        1, "ci", "2026-11-30", mode, "sha256:r", (PlanDecision(at, ("chan_bollinger",)),), ()
+    )
     data = encode(plan)
     worker.store.create(plan_key("ci", "2026-11-30"), data, sha256_of(data))
 
@@ -431,6 +433,9 @@ class StandInClients:
 
     def sqs(self):
         return self._real.sqs()
+
+    def cloudwatch(self):
+        return self._real.cloudwatch()
 
     def queue_url(self, sqs, name: str) -> str:
         self.asked.append(name)
@@ -531,6 +536,8 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     assert dict(made._schedules) == {
         "chan_bollinger": ENVIRONMENTS["shadow"].deployment.schedules["chan_bollinger"]
     }
+    # It reports to its own deployment's session-ready check.
+    assert made._ready._deployment == "shadow"
 
 
 def test_every_setting_reaches_its_field(tmp_path: Path, boot: Path) -> None:
@@ -557,6 +564,7 @@ def test_every_setting_reaches_its_field(tmp_path: Path, boot: Path) -> None:
     ("at", "day"),
     [
         ("2026-12-01T00:59:59+00:00", "2026-11-30"),
+        ("2026-12-01T04:59:59+00:00", "2026-11-30"),
         ("2026-12-01T01:00:00+00:00", "2026-11-30"),
         ("2026-12-01T05:00:00+00:00", "2026-12-01"),
         ("2026-07-01T03:59:59+00:00", "2026-06-30"),

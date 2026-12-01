@@ -1,8 +1,8 @@
-"""Monitoring's watch, on its own timer: the clock, the supervisor, load and owed pages.
+"""Monitoring's watch, on its own timer: the clock, the supervisor, load, pages and entries.
 
 A decision runs a few times a day, and a fault between two of them must still
 page. So monitoring runs a watch beside its receive loop, every `WATCH_EVERY`
-seconds from its start through the session, and each tick does five things.
+seconds from its start through the session, and each tick does six things.
 
 1. **It reads the clock** through `Clock.reading`, from the time servers'
    answers in memory, and records each reading as one line of the host's
@@ -34,10 +34,15 @@ seconds from its start through the session, and each tick does five things.
 5. **It pushes again each claim left unsent** past `pages.CLAIM_LIMIT`, at its
    start and every `SWEEP_EVERY` seconds, under the run's pages, the
    deployment's flags and the load pages.
+6. **It takes each ping-only entry whose time has come**, as
+   `monitoring/entries.py` says, after the sweep, so a page the sweep pushed
+   again no longer holds the entry's ping back.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
-silent, as `monitoring/stage.py` says.
+silent, as `monitoring/stage.py` says. For a ping-only entry with no decision after
+it, as on a market holiday or after an early close's last decision, the dead-man
+check catches it instead, because the entry's ping does not come.
 """
 
 from __future__ import annotations
@@ -75,6 +80,7 @@ from ithildinruntime.core import (
 )
 
 from .alarms import CLOCK_FAULT, CLOCK_NEAR, LOAD_NEAR, LOAD_PLANNING, SUPERVISOR_STALE
+from .entries import PingOnly
 from .load import (
     CPU_BASELINE,
     CPU_LIMIT,
@@ -159,7 +165,7 @@ def clock_alarms(reading: ClockReading) -> list[tuple[str, str, bool]]:
 
 
 class Watch:
-    """Monitoring's timer: the clock, the supervisor's heartbeat, load and owed pages, each tick."""
+    """Monitoring's timer: the clock, the supervisor, load, owed pages and ping-only entries."""
 
     def __init__(
         self,
@@ -178,6 +184,7 @@ class Watch:
         every: float = WATCH_EVERY,
         sweep_every: float = SWEEP_EVERY,
         supervisor_limit: timedelta = SUPERVISOR_LIMIT,
+        ping_only: PingOnly | None = None,
     ) -> None:
         self._pages = pages
         self._store = store
@@ -190,6 +197,7 @@ class Watch:
         self._every = every
         self._sweep_every = sweep_every
         self._supervisor_limit = supervisor_limit
+        self._ping_only = ping_only
         if host is not None and boot is None:
             raise ValueError("a watch that reads the VM's load is handed the VM's boot id")
         self._load = load
@@ -256,6 +264,7 @@ class Watch:
             self._watch_release_load,
             self._watch_host,
             self._sweep,
+            self._take_pings,
         )
         for part in parts:
             try:
@@ -271,6 +280,11 @@ class Watch:
         self._last_tick = self._timer.monotonic()
         self._last_tick_at = self._timer.now()
         return outcomes
+
+    def _take_pings(self, now: datetime) -> list[Paged]:
+        if self._ping_only is not None:
+            self._ping_only.take(now)
+        return []
 
     def _watch_clock(self, now: datetime) -> list[Paged]:
         if self._clock is None:
@@ -469,7 +483,7 @@ class Watch:
         return (busy - first_busy) / (ticks - first_ticks)
 
     def hold_unsent(self) -> None:
-        """Hold owed each page the sweep covers with no sent record, before the first decision."""
+        """Hold owed each page the sweep covers with no sent record, before the first ping."""
         for prefix in self._prefixes():
             self._pages.hold_unsent(prefix)
 

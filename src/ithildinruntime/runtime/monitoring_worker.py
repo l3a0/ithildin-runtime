@@ -3,10 +3,11 @@
 Monitoring's stage reads every other stage's result, so its row is built from
 the rest of the table, and it keeps the plan's order. The worker builds one
 `Pages`, which its stage and its watch share, so a page the watch owes withholds
-the stage's ping too. A backtest runs the stage alone, with no watch and no
-ping, because its clock is history's and no dead-man check watches it. So a
-backtest judges no load either: the watch pages the load the release fixes and
-reads the VM's own, as `monitoring/watch.py` says.
+the stage's ping too. The watch also takes the plan's ping-only entries, so a
+holiday's run pings with no decision. A backtest runs the stage alone, with no
+watch and no ping, because its clock is history's and no dead-man check
+watches it. So a backtest judges no load either: the watch pages the load the
+release fixes and reads the VM's own, as `monitoring/watch.py` says.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from ithildinruntime.monitoring import (
     LoadFinding,
     MonitoringStage,
     Pages,
+    PingOnly,
     Pushes,
     Watch,
 )
@@ -87,23 +89,6 @@ class MonitoringWorker:
             record=record,
         )
         trading = Mode(mode) is not Mode.BACKTEST
-        self.watch = (
-            Watch(
-                pages=self.pages,
-                store=store,
-                deployment=deployment,
-                run=plan.run,
-                timer=timer,
-                clock=clock,
-                record=record,
-                counts=counts,
-                load=None if load is None else lambda: load(plan),
-                host=host,
-                boot=boot,
-            )
-            if trading
-            else None
-        )
         dead_man = (
             DeadMan(
                 store=store,
@@ -116,8 +101,43 @@ class MonitoringWorker:
             if trading
             else None
         )
+        ping_only = (
+            PingOnly(
+                store=store,
+                storage=storage,
+                pages=self.pages,
+                dead_man=dead_man,
+                deployment=deployment,
+                run=plan.run,
+                pings=plan.pings,
+                decisions=[d.at for d in plan.decisions],
+                instance=instance,
+                now=timer.now,
+                record=record,
+            )
+            if dead_man is not None and plan.pings
+            else None
+        )
+        self.watch = (
+            Watch(
+                pages=self.pages,
+                store=store,
+                deployment=deployment,
+                run=plan.run,
+                timer=timer,
+                clock=clock,
+                record=record,
+                counts=counts,
+                ping_only=ping_only,
+                load=None if load is None else lambda: load(plan),
+                host=host,
+                boot=boot,
+            )
+            if trading
+            else None
+        )
         if self.watch is not None:
-            # A page refused before a restart is owed again before the first decision pings.
+            # A page refused before a restart is owed again before the first ping.
             self.watch.hold_unsent()
         row = table.stage(MONITORING_STAGE)
         watch = self.watch

@@ -117,6 +117,7 @@ def plan(decisions: int, run: str = RUN, first: datetime = FIRST) -> Plan:
         decisions=tuple(
             PlanDecision(first + timedelta(minutes=n), ("standin",)) for n in range(decisions)
         ),
+        pings=(),
     )
 
 

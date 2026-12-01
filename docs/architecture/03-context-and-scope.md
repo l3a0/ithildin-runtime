@@ -44,7 +44,7 @@ flowchart LR
     loop -->|"orders"| broker
     broker -->|"answers, fills, positions"| loop
     loop -->|"reports, alarms"| alerts
-    loop -->|"pings after each decision"| heartbeat
+    loop -->|"pings after each decision and at each ping-only entry"| heartbeat
     loop -->|"asks the time"| times
     times -->|"answer, which nothing authenticates"| loop
     heartbeat -->|"alarms when a ping is late"| alerts
@@ -760,7 +760,8 @@ Two switches come from outside the loop.
 ### The heartbeat
 
 A dead-man check raises an alarm when a ping it expects fails to arrive. Here
-monitoring pings a heartbeat service as each decision's last step, and the
+monitoring pings a heartbeat service as each decision's last step and at each
+ping-only entry of the plan, and the
 service alarms when a ping is late against the deployment's schedule. The service sits outside the machine because a
 check on the same machine dies with it, and a machine where nothing runs is
 the failure the check exists for. The heartbeat service is healthchecks.io, in the

@@ -28,8 +28,8 @@ How a worker runs, in order.
 
 Each command ends with one of these codes, which #202's units read.
 
-- 0: the run's stop is stored, or SIGTERM ended a worker, or a day with no
-  session started nothing.
+- 0: the run's stop is stored, or SIGTERM ended a worker, or a weekend, a day the
+  dead-man check expects no ping, started nothing.
 - 1, or any other: a failure, whose traceback goes to the host's journal, and
   so does a crash by a signal. The supervisor also ends with 1, and alarms, where
   it cannot read the run's halt, or store it, so the host restarts it to try
@@ -46,14 +46,16 @@ Each command ends with one of these codes, which #202's units read.
 - 3: the supervisor halted the run, which stores no stop, or was asked to stop
   before a run's halt it could not store, or any halt in its place, had landed,
   and alarms that nothing records the halt.
-- 4: the supervisor found a result still missing an hour after the close.
+- 4: the supervisor found a result still missing an hour after the close, or a
+  ping-only entry monitoring had not recorded an hour after its time.
 - 5: the hold check after an unclean stop could not finish, or the start could
   not be recorded or its records read, so the supervisor writes no plan and no release file.
   Workers this machine released before run on with no supervisor, and no
   other worker starts.
 - 6: the supervisor could not store its run's plan or write the local release
-  file, or a worker found a plan it cannot read or one of another mode. Each
-  alarms.
+  file, or a worker found a plan it cannot read or one of another mode, or,
+  for execution, a run's day the session table cannot place or a run that names
+  no date. Each alarms.
 - 7: SIGTERM ended the supervisor before the run's stop was stored, so nothing
   watches the rest of the session. It alarms.
 
@@ -90,6 +92,7 @@ from zoneinfo import ZoneInfo
 from ithildinruntime.adapters import (
     TIME_SERVERS,
     AwsClients,
+    CloudWatchReady,
     CredentialFileError,
     LogAlerts,
     ProcHost,
@@ -129,6 +132,7 @@ from ithildinruntime.core import (
     Storage,
     Timer,
     decode,
+    load_sessions,
     plan_key,
     run_part,
     run_stop_key,
@@ -306,9 +310,14 @@ def _serve(
     handlers_for: Callable[[Plan], Mapping[str, Handler]],
     run: Callable[[ReceiveLoop], None] | None = None,
     kept_for: Callable[[], Kept] | None = None,
+    check: Callable[[Plan], None] | None = None,
 ) -> int:
     try:
         plan = wait_for_plan(worker)
+        if plan is not None and check is not None:
+            # A check of the plan this component makes before it builds anything halts here
+            # too, so it pages as a plan this worker cannot run, rather than crashing.
+            check(plan)
     except Halt as halt:
         # A plan this worker cannot run is no reason to restart into the same plan.
         worker.alerts.alarm(
@@ -422,9 +431,29 @@ def run_portfolio(worker: Worker) -> int:
     )
 
 
+def closed_day(plan: Plan) -> bool:
+    """Whether a run's day holds no session, as a weekday market holiday's does.
+
+    A day the session table cannot place, past its range or on a weekend, halts
+    rather than reading as closed, since closed lets the kill switch's pass skip
+    the broker.
+    """
+    if Mode(plan.mode) is Mode.BACKTEST:
+        return False
+    try:
+        day = date.fromisoformat(plan.run)
+    except ValueError:
+        raise Halt(f"the plan's run {plan.run!r} is no date") from None
+    table = load_sessions()
+    table.offset_on(day)
+    return day not in table.sessions
+
+
 def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) -> int:
     """Execution's worker, which settles its account once the loop has ended."""
     made: list[ExecutionWorker] = []
+    # Whether the run's day holds no session, which the plan's check in `_serve` reads first.
+    closed: dict[str, bool] = {}
 
     def handlers(plan: Plan) -> Mapping[str, Handler]:
         made.append(
@@ -443,6 +472,7 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
                 table=worker.table,
                 stress_moves=worker.stress_moves,
                 decisions=tuple(decision.at for decision in plan.decisions),
+                closed=closed[plan.run],
             )
         )
         return made[0].handlers
@@ -455,8 +485,11 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
         # One handler of the pool is kept for the account's kill switch alone.
         return made[0].kept
 
+    def check(plan: Plan) -> None:
+        closed[plan.run] = closed_day(plan)
+
     return _with_servers(
-        servers, lambda: _serve(worker, "execution", handlers, run, kept), wait=False
+        servers, lambda: _serve(worker, "execution", handlers, run, kept, check), wait=False
     )
 
 
@@ -744,6 +777,7 @@ def supervisor_for(
         alerts=alerts,
         release_file=settings.release_file,
         wait=stop.wait,
+        ready=CloudWatchReady(clients.cloudwatch(), place.deployment.name),
     )
 
 

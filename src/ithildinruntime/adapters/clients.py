@@ -1,4 +1,4 @@
-"""The AWS clients the entry points hand the S3 store, marketlake's bucket and SQS.
+"""The AWS clients the entry points hand the S3 store, marketlake's bucket, SQS and CloudWatch.
 
 boto3 is imported here and nowhere else, as the import rule says. Each client is
 built the way the adapter that takes it refuses otherwise.
@@ -42,12 +42,15 @@ from botocore.credentials import CredentialProvider, CredentialResolver, Refresh
 
 from .sqs import LONGEST_WAIT, READ_MARGIN
 
-__all__ = ["REREAD", "AwsClients", "CredentialFileError"]
+__all__ = ["REPORT_CONNECT", "REPORT_READ", "REREAD", "AwsClients", "CredentialFileError"]
 
 # How often the credential file is read again. botocore refreshes a credential
 # fifteen minutes before the expiry it is given, so the expiry sits this much past that.
 REREAD = timedelta(minutes=5)
 _ADVISORY = timedelta(minutes=15)
+# The session-ready report's waits for a connection and for an answer, in seconds.
+REPORT_CONNECT = 2
+REPORT_READ = 5
 _METHOD = "ithildin-credential-file"
 
 
@@ -124,6 +127,21 @@ class AwsClients:
         return self._session.client(
             "sqs", config=Config(read_timeout=LONGEST_WAIT + READ_MARGIN // 2)
         )
+
+    def cloudwatch(self) -> Any:
+        """The client of the supervisor's session-ready report, which sends each report once.
+
+        The report runs on the supervisor's tick, before the next check of orders in
+        doubt, so its waits are short: `REPORT_CONNECT` and `REPORT_READ` seconds,
+        well below the two minutes an unsettled cancel is given. A report dropped on
+        a timeout costs nothing, since the next one follows a minute later.
+        """
+        config = Config(
+            connect_timeout=REPORT_CONNECT,
+            read_timeout=REPORT_READ,
+            retries={"total_max_attempts": 1},
+        )
+        return self._session.client("cloudwatch", config=config)
 
     def queue_url(self, sqs: Any, name: str) -> str:
         """The URL of the queue `name`, which carries the account's id and so is never tracked."""
