@@ -4,7 +4,9 @@ Every answer fetched for the record of splits is saved once on the owner's
 machine, under `~/.config/ithildin-runtime/splits/<date>/<name>`, and copied
 under the same key to marketlake's backup bucket. `runtime.save_answer` does
 both and then adds an entry here, so an entry says the copy exists and its
-SHA-256 matched. The answers themselves never enter this public repository.
+SHA-256 matched. The ten entries of 2026-11-27 were saved and copied by hand
+before the command existed, as the listing's header says. The answers
+themselves never enter this public repository.
 docs/what-a-person-runs.md's `### Write a row of the record of splits` says how
 a person runs it.
 

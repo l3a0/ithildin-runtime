@@ -683,7 +683,7 @@ def test_the_temporary_listing_is_one_git_ignores(
     root = Path(__file__).parents[1]
     where = ANSWERS.parent.relative_to(root) / source.name
     ignored = subprocess.run(
-        # The tracked .gitignore alone, never a machine's own ignore file.
+        # Never the machine's global ignore file.
         ["git", "-C", str(root), "-c", "core.excludesFile=/dev/null"]
         + ["check-ignore", "--no-index", "-q", str(where)],
         check=False,
