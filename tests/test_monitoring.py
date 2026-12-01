@@ -2392,6 +2392,8 @@ def test_an_entry_waits_while_an_earlier_decision_has_no_monitoring_result(world
     from ithildinruntime.core import ping_entry_key
 
     assert world.store.list(ping_entry_key(DEPLOYMENT, RUN, entry), None) == []
+    # It writes no line either, which the runbook's list of causes relies on.
+    assert not [line for line in world.lines if '"ping_only"' in line]
     # Once the decision's result lands, the entry pings late, once.
     world.decide(FIRST)
     pings = world.channel.pings
@@ -2419,6 +2421,7 @@ def test_a_store_that_does_not_answer_for_an_earlier_decision_holds_the_entry(
     pings = world.channel.pings
     # The decision's result is stored, but the store does not say so: no ping, no record.
     assert entries.take(entry) == [] and world.channel.pings == pings
+    assert not [line for line in world.lines if '"ping_only"' in line]
     silent["on"] = False
     assert entries.take(entry) == [entry] and world.channel.pings == pings + 1
 

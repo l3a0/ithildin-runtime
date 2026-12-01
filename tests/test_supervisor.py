@@ -1142,7 +1142,7 @@ def test_another_boot_starts_the_supervisor_first_then_again_once_the_result_lan
     assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
     assert _stop_of(world) is None
     stall = world.alarms()[-1]
-    assert "This start already holds every strategy" in stall
+    assert "Each strategy this start's alarms name as held stays held" in stall
     # The result lands, as monitoring's does once the path unit has started it.
     world.results()
     second = world.supervisor(boot="boot-b").run(day)
@@ -1161,13 +1161,29 @@ def test_a_stall_alarm_after_a_hold_says_every_strategy_is_already_held(world: W
     world.supervisor(boot="boot-b").run(TODAY)
     (stall,) = [a for a in world.alarms() if "ends with no stop" in a][1:]
     assert stall.endswith(
-        "so the supervisor ends with no stop. This start already holds every strategy after an "
-        "unclean stop, and they stay held until a person clears them. Once every missing result "
-        "and record lands, a person who starts the supervisor's unit again on this boot before "
-        "midnight in New York on the run's day still stores the stop, or the run's halt where "
-        "one is owed, and otherwise the next session's start holds every strategy again"
+        "so the supervisor ends with no stop. Each strategy this start's alarms name as held "
+        "stays held until a person clears it. Once every missing result and record lands, a "
+        "person who starts the supervisor's unit again on this boot before midnight in New York "
+        "on the run's day still stores the stop, or the run's halt where one is owed, and "
+        "otherwise the next session's start holds every strategy"
     )
     assert "unless" not in stall
+
+
+def test_a_second_stall_on_the_new_boot_says_the_standing_halts_stay(world: World) -> None:
+    """A start on the new boot before the result lands finds no new unclean stop, yet the
+    first start's halts still stand, so its stall alarm makes no promise either."""
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    world.supervisor().run(TODAY)
+    world.supervisor(boot="boot-b").run(TODAY)
+    assert world.supervisor(boot="boot-b").run(TODAY).code == EXIT_STALLED
+    alarms = world.alarms()
+    assert "chan_bollinger is still held by a halt nobody has cleared" in alarms[-2]
+    assert "Each strategy this start's alarms name as held stays held" in alarms[-1]
+    assert "unless" not in alarms[-1]
 
 
 def test_a_restart_after_midnight_on_a_weekend_starts_no_run_and_stores_no_stop(
