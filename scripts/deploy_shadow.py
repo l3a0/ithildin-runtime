@@ -18,16 +18,19 @@ them in this order.
    rollback leaves for the digest it replaced. A read that fails refuses, rather than
    reading as no block.
 5. **The attestation names `sign.yml` on `main`, built from this commit.**
-6. **The deploy record exists.** It is created only where none exists, which the bucket
+6. **The commit is still `main`'s head**, checked again, because the wait in step 3 can
+   be long.
+7. **The digest is still not blocked**, checked again, because a rollback's block can
+   land while the deploy runs.
+8. **The deploy record exists.** It is created only where none exists, which the bucket
    enforces under `release/deploys/`. A re-run finds its own, reads it back, and goes on
-   where it names the same digest.
-7. **The commit is still `main`'s head**, checked again just before the pin, because the
-   wait in step 3 can be long.
-8. **The pin names the digest.** `release/pin.json` holds the digest alone, which the VM
+   where it names the same digest. So a record names a digest that passed every check
+   before its pin write, which can still fail after it.
+9. **The pin names the digest.** `release/pin.json` holds the digest alone, which the VM
    reads once a session.
 
 Deploy jobs run one at a time, in publish.yml's `deploy-shadow` concurrency group, so two
-runs never interleave steps 7 and 8.
+runs never interleave steps 6 to 9.
 
 A public repository's logs are readable by anyone, so it prints only a pass or a fail for
 each step, why a step failed in words of its own, and a count. It never prints what the
@@ -81,6 +84,10 @@ def _run(command: list[str]) -> subprocess.CompletedProcess:
 
 
 def _glob(pattern: str) -> re.Pattern[str]:
+    if any(c in pattern for c in "?[]+"):
+        # GitHub's glob gives these a meaning this reads literally, so it refuses them
+        # rather than answering differently from GitHub.
+        raise ValueError(f"{pattern} uses a glob character this does not read")
     out, at = [], 0
     while at < len(pattern):
         if pattern.startswith("**/", at):
@@ -111,6 +118,14 @@ def starts_the_apply(paths: Iterable[str], patterns: Iterable[str] = APPLY_PATHS
     return False
 
 
+def _read_apply(repo: str, commit: str) -> list[Mapping] | None:
+    """infra.yml's push run's jobs, with what gh printed on a failed read left out."""
+    try:
+        return wait_for_checks.ci_jobs(repo, commit, APPLY_WORKFLOW)
+    except wait_for_checks.Unreadable:
+        raise wait_for_checks.Unreadable(f"gh could not read {APPLY_WORKFLOW}'s runs") from None
+
+
 class Deploy:
     """The steps against one commit and digest. Each seam is a function a test stands in."""
 
@@ -127,7 +142,7 @@ class Deploy:
     ) -> None:
         self.repo, self.commit, self.digest, self.run_id = repo, commit, digest, run_id
         self.run, self.sleep, self.now = run, sleep, now
-        self.read_apply = read_apply or (lambda r, c: wait_for_checks.ci_jobs(r, c, APPLY_WORKFLOW))
+        self.read_apply = read_apply or _read_apply
         self.pull_request: int | None = None
 
     # -- reads ------------------------------------------------------------------------
@@ -256,7 +271,9 @@ class Deploy:
                 "--content-type", "application/json",
             )  # fmt: skip
         if done.returncode != 0:
-            raise Refused("the pin could not be written, so shadow keeps its earlier pin")
+            raise Refused(
+                "the pin write did not succeed, so the pin may still name the earlier digest"
+            )
 
     def steps(self) -> list[tuple[str, Callable[[], None]]]:
         return [
@@ -265,8 +282,9 @@ class Deploy:
             ("the merge's apply to shadow, where it has one, passed", self.apply),
             ("the digest is not blocked", self.not_blocked),
             ("the digest is attested by sign.yml on main for this commit", self.attested),
-            ("the deploy record exists", self.deploy_record),
             ("the commit is still main's head", self.head),
+            ("the digest is still not blocked", self.not_blocked),
+            ("the deploy record exists", self.deploy_record),
             ("shadow's pin names the digest", self.pin),
         ]
 
@@ -277,7 +295,12 @@ class Deploy:
                 step()
             except Refused as why:
                 print(f"::error::fail: {name}: {why}.")
-                print(f"{count - 1} of {len(steps)} steps passed. Shadow keeps its earlier pin.")
+                left = (
+                    "The pin may name either digest."
+                    if step == self.pin
+                    else "Shadow keeps its earlier pin."
+                )
+                print(f"{count - 1} of {len(steps)} steps passed. {left}")
                 return 1
             print(f"pass: {name}")
         print(f"{len(steps)} of {len(steps)} steps passed. Shadow's pin names {self.digest}.")

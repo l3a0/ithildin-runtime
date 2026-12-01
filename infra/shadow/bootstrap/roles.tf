@@ -3,16 +3,16 @@
 # credential does only what the rules need", narrowed to the calls its code makes at the
 # commit that last changed it. A row of that table no code calls yet is left out, so a
 # component that starts a new read or write halts on shadow until the owner applies the
-# grant here. The deploy role holds what publish.yml's deploy job calls, and the VM's
-# role what #323 plans, by #321's plan, before any code calls it. Every policy is a
-# jsonencode() literal rather than an aws_iam_policy_document, because under tofu
+# grant here. The deploy role and the VM's role hold what the steps #322 and #323 plan need,
+# by #321's plan, before any code calls them. Every policy
+# is a jsonencode() literal rather than an aws_iam_policy_document, because under tofu
 # test's mock provider that data source returns a random string and no test could read
 # the document. tests/bootstrap.tftest.hcl holds each policy whole.
 #
 # 1. The apply role, for .github/workflows/infra.yml's shadow apply job, in the `shadow`
 #    GitHub environment. It plans and applies infra/shadow. Its IAM writes reach only the
 #    session-ready check's two roles, each created only with its boundary attached.
-# 2. The deploy role, for publish.yml's deploy job, beside its publish job, in the
+# 2. The deploy role, for the deploy job #322 adds beside #319's publish job, in the
 #    `shadow` GitHub environment.
 # 3. The VM's role, which shadow's VM holds through its instance profile.
 # 4. One role per process that calls AWS, each trusting only the VM's role by its exact

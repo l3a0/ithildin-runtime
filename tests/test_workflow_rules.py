@@ -13,11 +13,14 @@ rule 6, "GitHub's tokens reach a role only from one workflow file on `main`", an
    `WRITERS` names, with exactly those scopes and that environment. Adding one is a change
    to this file, which a review reads beside 07-deployment.md's table of who holds what.
 3. Such a job runs only on a push or a manual dispatch on `main`: its workflow runs on a
-   push to `main` alone, or the job's `if` names both.
-4. No workflow runs on `pull_request_target`, `workflow_run`, `issues` or
-   `issue_comment`, the triggers that run `main`'s code on a stranger's event.
-5. Every action, and every workflow called from another repository, is pinned to a full
-   commit hash.
+   push to `main` alone, or the job's `if` is one of `MAIN_CONDITIONS`, word for word.
+4. A workflow with such a job runs on nothing but `WRITER_TRIGGERS`, and a push there is
+   to `main` alone. Many events run `main`'s code on a stranger's act, `discussion`,
+   `watch` and `fork` among them, so the lint lists what is allowed rather than what is
+   not. No workflow at all runs on `pull_request_target`, `workflow_run`, `issues` or
+   `issue_comment`.
+5. Every action is pinned to a full commit hash, and every job calls only a workflow in
+   this repository.
 6. Every checkout sets `persist-credentials: false`, so no later step finds the token in
    `.git/config`.
 
@@ -42,7 +45,16 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 SHA_PIN = re.compile(r"[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}")
 UNSAFE_TRIGGERS = {"pull_request_target", "workflow_run", "issues", "issue_comment"}
-ON_MAIN = "github.ref == 'refs/heads/main'"
+# The only triggers a workflow holding a token may have. A pull request's run has a ref
+# other than main, so each such job's condition skips it.
+WRITER_TRIGGERS = {"push", "workflow_dispatch", "workflow_call", "pull_request"}
+# The only conditions that keep a job holding a token to main, matched whole, since a
+# substring match passes `a || b`.
+MAIN_CONDITIONS = {
+    "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+    " && github.ref == 'refs/heads/main'",
+}
 
 # Each job that holds a write or a token, or runs in a GitHub environment: its scopes
 # and its environment. 07-deployment.md's "Which job holds which permission" says why.
@@ -99,13 +111,17 @@ def _held(job: dict) -> frozenset[str]:
 
 
 def _main_only(name: str, loaded: dict, job: dict) -> bool:
-    triggers = _triggers(loaded)
-    if triggers == {"push": {"branches": ["main"]}}:
+    if _triggers(loaded) == {"push": {"branches": ["main"]}}:
         return True
-    condition = job.get("if") or ""
-    return ON_MAIN in condition and (
-        "github.event_name == 'push'" in condition
-        or "github.event_name == 'workflow_dispatch'" in condition
+    return job.get("if") in MAIN_CONDITIONS
+
+
+def _push_to_main_alone(loaded: dict) -> bool:
+    push = _triggers(loaded).get("push", {"branches": ["main"]})
+    return (
+        isinstance(push, dict)
+        and push.get("branches") == ["main"]
+        and set(push) <= {"branches", "paths", "paths-ignore"}
     )
 
 
@@ -120,12 +136,14 @@ def problems(name: str, loaded: dict) -> list[str]:
     unsafe = UNSAFE_TRIGGERS & set(_triggers(loaded))
     if unsafe and name != "board.yml":
         found.append(f"{name} runs on {', '.join(sorted(unsafe))}")
+    writes = False
     for job_name, job in loaded["jobs"].items():
         where = f"{name}:{job_name}"
         held, environment = _held(job), job.get("environment")
         if isinstance(environment, dict):
             environment = environment.get("name")
         if held or environment:
+            writes = True
             if WRITERS.get((name, job_name)) != (held, environment):
                 found.append(
                     f"{where} holds {sorted(held)} in environment {environment}, "
@@ -134,8 +152,11 @@ def problems(name: str, loaded: dict) -> list[str]:
             if name != "board.yml" and not _main_only(name, loaded, job):
                 found.append(f"{where} holds a write or a token on more than a push to main")
         uses = job.get("uses")
-        if uses and not uses.startswith("./.github/workflows/") and not SHA_PIN.fullmatch(uses):
-            found.append(f"{where} calls {uses}, which is not pinned to a commit")
+        if uses and not uses.startswith("./.github/workflows/"):
+            if name != "board.yml":
+                found.append(f"{where} calls {uses}, a workflow from another repository")
+            elif not SHA_PIN.fullmatch(uses):
+                found.append(f"{where} calls {uses}, which is not pinned to a commit")
         for step in job.get("steps", []):
             action = step.get("uses")
             if action is None or name == "ci.yml":
@@ -145,6 +166,12 @@ def problems(name: str, loaded: dict) -> list[str]:
             if action.startswith("actions/checkout@"):
                 if (step.get("with") or {}).get("persist-credentials") is not False:
                     found.append(f"{where} checks out without persist-credentials: false")
+    if writes and name != "board.yml":
+        extra = set(_triggers(loaded)) - WRITER_TRIGGERS
+        if extra:
+            found.append(f"{name} holds a token and runs on {', '.join(sorted(extra))}")
+        if not _push_to_main_alone(loaded):
+            found.append(f"{name} holds a token and runs on a push beyond main")
     return found
 
 
@@ -218,6 +245,30 @@ def _widen_trigger(w: dict) -> None:
     w[True]["pull_request"] = None
 
 
+def _call_remote(w: dict) -> None:
+    w["jobs"]["image"]["uses"] = "someone/else/.github/workflows/image.yml@" + "a" * 40
+
+
+def _job_write_all(w: dict) -> None:
+    w["jobs"]["checks"]["permissions"] = "write-all"
+
+
+def _top_write_all(w: dict) -> None:
+    w["permissions"] = "write-all"
+
+
+def _trigger_as_string(w: dict) -> None:
+    w[True] = "workflow_run"
+
+
+def _discussion(w: dict) -> None:
+    w[True]["discussion"] = None
+
+
+def _push_tags(w: dict) -> None:
+    w[True]["push"]["tags"] = ["v*"]
+
+
 @pytest.mark.parametrize(
     ("breaks", "said"),
     [
@@ -231,6 +282,12 @@ def _widen_trigger(w: dict) -> None:
         (_unpin, "uses actions/checkout@v7, which is not pinned"),
         (_keep_token, "checks out without persist-credentials: false"),
         (_widen_trigger, "holds a write or a token on more than a push to main"),
+        (_call_remote, "publish.yml:image calls someone/else/"),
+        (_job_write_all, "publish.yml:checks holds ['*']"),
+        (_top_write_all, "grants a write at its top"),
+        (_trigger_as_string, "runs on workflow_run"),
+        (_discussion, "publish.yml holds a token and runs on discussion"),
+        (_push_tags, "publish.yml holds a token and runs on a push beyond main"),
     ],
 )
 def test_the_lint_fails_each_break(breaks, said: str) -> None:
@@ -244,9 +301,30 @@ def test_the_lint_fails_each_break(breaks, said: str) -> None:
 def test_a_job_s_own_condition_keeps_a_token_to_main() -> None:
     infra = copy.deepcopy(_workflows()["infra.yml"])
     assert problems("infra.yml", infra) == []
-    infra["jobs"]["apply-shadow"]["if"] = "github.event_name == 'push'"
-    assert problems("infra.yml", infra) == [
-        "infra.yml:apply-shadow holds a write or a token on more than a push to main"
+    for condition in (
+        "github.event_name == 'push'",
+        # Holds both phrases, and runs on any push.
+        "github.event_name == 'push' || github.ref == 'refs/heads/main'",
+    ):
+        infra["jobs"]["apply-shadow"]["if"] = condition
+        assert problems("infra.yml", infra) == [
+            "infra.yml:apply-shadow holds a write or a token on more than a push to main"
+        ]
+
+
+def test_a_workflow_holding_a_token_runs_on_its_listed_triggers_alone() -> None:
+    infra = copy.deepcopy(_workflows()["infra.yml"])
+    # Each job keeps its condition, so only the trigger rule can catch it.
+    infra[True]["discussion"] = None
+    assert problems("infra.yml", infra) == ["infra.yml holds a token and runs on discussion"]
+
+
+def test_the_board_s_own_call_stays_pinned() -> None:
+    board = copy.deepcopy(_workflows()["board.yml"])
+    board["jobs"]["board"]["uses"] = "l3a0/repo-template/.github/workflows/build-board.yml@main"
+    assert problems("board.yml", board) == [
+        "board.yml:board calls l3a0/repo-template/.github/workflows/build-board.yml@main, "
+        "which is not pinned to a commit"
     ]
 
 

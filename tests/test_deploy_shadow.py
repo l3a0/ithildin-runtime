@@ -134,12 +134,16 @@ def test_a_merged_head_writes_its_record_then_the_pin(capsys) -> None:
     assert "--if-none-match" not in puts[1]
     for call in [c for c in stand.calls if c[0] == "aws"]:
         assert call[call.index("--bucket") + 1] == ENVIRONMENTS["shadow"].bucket
-    # Head read twice, the second after the record and before the pin.
+    # Head and block each read twice, the second time after the attestation and before
+    # the record, so a record names only a digest that passed every check.
     heads = [i for i, c in enumerate(stand.calls) if c[-1].endswith("/git/ref/heads/main")]
+    blocks = [i for i, c in enumerate(stand.calls) if c[:3] == ["aws", "s3api", "head-object"]]
+    (verify,) = [i for i, c in enumerate(stand.calls) if c[:3] == ["gh", "attestation", "verify"]]
     record_at = stand.calls.index(puts[0])
-    assert len(heads) == 2 and heads[1] > record_at and heads[1] < stand.calls.index(puts[1])
+    assert len(heads) == 2 and verify < heads[1] < record_at
+    assert len(blocks) == 2 and verify < blocks[1] < record_at
     out = capsys.readouterr().out
-    assert "8 of 8 steps passed" in out
+    assert "9 of 9 steps passed" in out
 
 
 def test_the_attestation_is_checked_against_sign_yml_on_main_and_this_commit() -> None:
@@ -156,11 +160,11 @@ def test_the_attestation_is_checked_against_sign_yml_on_main_and_this_commit() -
         assert verify[verify.index(flag) + 1] == value, flag
 
 
-def _refuse(stand: Stand, said: str, capsys, **kw) -> None:
+def _refuse(stand: Stand, said: str, capsys, left="Shadow keeps its earlier pin", **kw) -> None:
     assert _deploy(stand, **kw) == 1
     out = capsys.readouterr().out
     assert said in out, out
-    assert "Shadow keeps its earlier pin" in out
+    assert left in out
     # Nothing a refused step comes before is written.
     assert keys.release_pin_key() not in stand.written
 
@@ -196,7 +200,24 @@ def test_a_merge_after_the_record_stops_the_pin(capsys) -> None:
     stand = Stand()
     stand.heads = [COMMIT, OTHER]
     _refuse(stand, "fail: the commit is still main's head", capsys)
-    assert keys.deploy_record_key(DIGEST) in stand.written
+    assert not stand.written
+
+
+def test_a_block_after_the_first_check_stops_the_record_and_the_pin(capsys) -> None:
+    """A rollback's block written while a deploy runs stops that deploy before any write."""
+    stand = Stand()
+    answers = [stand.blocked, _done(0)]
+    stand_call = stand.__call__
+
+    def run(command):
+        if command[:3] == ["aws", "s3api", "head-object"]:
+            stand.calls.append(command)
+            return answers.pop(0)
+        return stand_call(command)
+
+    assert _deploy(run) == 1
+    assert "fail: the digest is still not blocked" in capsys.readouterr().out
+    assert not stand.written
 
 
 @pytest.mark.parametrize(
@@ -250,7 +271,7 @@ def test_a_record_that_cannot_be_created_or_read_back_stops_the_pin(
 def test_a_pin_that_cannot_be_written_fails_the_run(capsys) -> None:
     stand = Stand()
     stand.put_pin = _done(254, err="An error occurred (AccessDenied)")
-    _refuse(stand, "the pin could not be written", capsys)
+    _refuse(stand, "the pin write did not succeed", capsys, left="The pin may name either digest")
 
 
 def _apply(name="tofu apply (shadow)", conclusion="success"):
@@ -357,11 +378,106 @@ def test_bad_arguments_are_refused_before_any_call(monkeypatch, capsys, argv, en
     assert stand.calls == []
 
 
-def test_nothing_the_clis_print_reaches_the_log(capsys) -> None:
+LEAK = "arn:aws:iam::123456789012:role/x (AccessDenied)"
+
+
+@pytest.mark.parametrize("where", ["blocked", "put_record", "kept", "put_pin", "gh", "apply"])
+def test_nothing_the_clis_print_reaches_the_log(capsys, monkeypatch, where) -> None:
+    """Each AWS call, a gh read and the apply's wait fail in turn, printing an account."""
+    module = _script()
     stand = Stand()
-    stand.blocked = _done(254, err="arn:aws:s3:::secret-123456789012 (403)")
-    assert _deploy(stand) == 1
+    read_apply = None
+    if where == "put_record":
+        stand.put_record = _done(254, err=LEAK)
+    elif where == "kept":
+        stand.put_record = _done(254, err="(PreconditionFailed) " + LEAK)
+    elif where in ("blocked", "put_pin"):
+        setattr(stand, where, _done(254, err=LEAK))
+    elif where == "gh":
+        original = stand.__call__
+
+        def failing(command):
+            if command[:3] == ["gh", "api", "--paginate"]:
+                return _done(1, err=LEAK)
+            return original(command)
+
+        stand = failing
+    else:
+        stand.files = [{"filename": "infra/shadow/main.tf"}]
+
+        def api(path):
+            raise module.wait_for_checks.Unreadable(LEAK)
+
+        monkeypatch.setattr(module.wait_for_checks, "_api", api)
+        read_apply = module._read_apply
+    code = module.Deploy(
+        REPO, COMMIT, DIGEST, "1-1", run=stand, read_apply=read_apply,
+        sleep=lambda s: None, now=lambda: datetime(2026, 12, 1, tzinfo=UTC),
+    )()  # fmt: skip
+    assert code == 1
     assert "123456789012" not in capsys.readouterr().out
+
+
+def test_the_deploy_reads_infra_yml_s_push_run_by_default(monkeypatch) -> None:
+    module = _script()
+    asked = []
+
+    def api(path):
+        asked.append(path)
+        if "/actions/workflows/" in path:
+            run = {"id": 9, "head_sha": COMMIT, "event": "push",
+                   "path": ".github/workflows/infra.yml"}  # fmt: skip
+            return [{"workflow_runs": [run]}]
+        return [{"jobs": _apply()}]
+
+    monkeypatch.setattr(module.wait_for_checks, "_api", api)
+    stand = Stand()
+    stand.files = [{"filename": "infra/shadow/main.tf"}]
+    deploy = module.Deploy(REPO, COMMIT, DIGEST, "1-1", run=stand, sleep=lambda s: None)
+    assert deploy() == 0
+    assert asked[0].startswith(f"repos/{REPO}/actions/workflows/infra.yml/runs?head_sha={COMMIT}")
+
+
+@pytest.mark.parametrize(
+    ("answer", "said"),
+    [(_done(1, err="HTTP 502"), "did not answer"), (_done(out="<html>"), "not JSON")],
+)
+def test_a_failed_or_garbled_read_of_github_refuses(capsys, answer, said) -> None:
+    stand = Stand()
+    original = stand.__call__
+
+    def reads(command):
+        if command[:3] == ["gh", "api", "--paginate"] and command[3].endswith("/pulls"):
+            return answer
+        return original(command)
+
+    assert _deploy(reads) == 1
+    assert said in capsys.readouterr().out
+    assert not stand.written
+
+
+def test_a_partly_printed_paginated_read_that_fails_refuses(capsys) -> None:
+    """gh can print a page and then fail on the next, which must not read as the whole."""
+    stand = Stand()
+    stand.files = [{"filename": "src/a.py"}, {"filename": "infra/shadow/main.tf"}]
+    original = stand.__call__
+
+    def reads(command):
+        done = original(command)
+        if command[:3] == ["gh", "api", "--paginate"] and command[3].endswith(f"/{COMMIT}"):
+            first = done.stdout.split("\n")[0]
+            return _done(1, out=first, err="HTTP 502")
+        return done
+
+    assert _deploy(reads) == 1
+    assert "did not answer" in capsys.readouterr().out
+    assert not stand.written
+
+
+@pytest.mark.parametrize("pattern", ["infra/?.tf", "infra/[ab].tf", "infra/a+.tf"])
+def test_a_glob_character_this_does_not_read_is_refused(pattern: str) -> None:
+    with pytest.raises(ValueError, match="does not read"):
+        _script().starts_the_apply(["infra/a.tf"], (pattern,))
 
 
 # -- the job --------------------------------------------------------------------------

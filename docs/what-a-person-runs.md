@@ -904,6 +904,12 @@ Run this once, after the merge that adds `infra/shadow` and before [#323](https:
 3. Merge the revert of that pull request, and expect step 2's job to have run again and its read to show 86400.
 4. Check that the job's guard refuses a plan that removes a rule. In a checkout of `main`, after step 9's `init`, delete one rule from `infra/shadow/routes.json`, run `tofu -chdir=infra/shadow plan -out=<plan file>` and then `tofu -chdir=infra/shadow show -json <plan file> | python3 infra/ci/refuse_route_deletes.py`, and expect exit 1 with the guard's message. Restore the file with `git checkout -- infra/shadow/routes.json`, run `uv run python -m tests.support.shadow_routes_file`, plan and pipe again, and expect "the plan deletes, replaces and disables no queue, rule, target or queue policy".
 5. Check the backstop. The apply role trusts only GitHub's token, so ask IAM's policy simulator as the owner's role: `aws iam simulate-principal-policy --policy-source-arn $(tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn) --action-names events:DeleteRule events:RemoveTargets events:DisableRule sqs:DeleteQueue --resource-arns <a rule's ARN> <a queue's ARN> --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text`, with the ARNs from `aws events list-rules --name-prefix ithildin-shadow-data` and `aws sqs get-queue-attributes --queue-url <the data queue's URL> --attribute-names QueueArn`, and expect `explicitDeny` for each.
+6. Check the release's two rollback routes, which need `publish.yml`'s `deploy` job, so run steps 1 and 3 after the pull request that adds it has merged. Read the pin each time with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`.
+   1. After step 1's merge, wait for its `Publish` run to end, and expect the pin to name the digest its `deploy` job printed.
+   2. After step 3's revert, do the same for the revert's digest. That shows route 1 of [Roll shadow back](#roll-shadow-back).
+   3. Roll back by route 2 of [Roll shadow back](#roll-shadow-back), to step 1's digest, which blocks the revert's.
+   4. With no other merge in between, re-run the revert run's `deploy` job alone, from its own re-run button or with `gh run rerun <run> --job <the deploy job's id>`, never "Re-run all jobs", which would build a new digest. Expect `fail: the digest is not blocked`.
+   5. Read the pin and expect step 1's digest. Merge nothing else until the record is written, then merge any pull request to put the pin back on `main`'s head.
 
 #### Change a role's grant or the bucket's settings
 
@@ -966,7 +972,7 @@ A re-run of failed jobs works for 7 days, while the run keeps the images it buil
 
 Each push to `main` that publishes an image also writes it as shadow's pin, through `publish.yml`'s `deploy` job and `scripts/deploy_shadow.py`, whose docstring lists the steps. [Environment rule 1](architecture/07-deployment.md#the-rules-that-keep-the-environments-apart) says why each step is there. The VM reads the pin once a session, so a merge during a session reaches the next one.
 
-The job prints `pass` or `fail` for each step, why a step failed, and how many of the eight passed. It prints nothing the AWS CLI or `gh` printed, so a failure names the step and never the account.
+The job prints `pass` or `fail` for each step, why a step failed, and how many of its steps passed, and while it waits for the apply, which job it waits for. It prints nothing the AWS CLI or `gh` printed, so a failure names the step and never the account.
 
 #### When a deploy to shadow fails
 
@@ -974,18 +980,19 @@ A failed deploy pages nobody, and shadow keeps its earlier pin, so the next sess
 
 **Table:** What each failed step of the deploy asks
 
-| The job's `fail` line names | What it means | What to do |
+| The failed step, or the start of the job's `fail` line | What it means | What to do |
 | --- | --- | --- |
-| `Refuse an empty secret` | The `shadow` environment has no `AWS_SHADOW_DEPLOY_ROLE_ARN` | Set it as step 8 of [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it) says, then re-run |
+| `Refuse an empty secret` | The `shadow` environment has no `AWS_SHADOW_DEPLOY_ROLE_ARN` | Set it as step 8 of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) says, then re-run |
 | `configure-aws-credentials` | The deploy role's trust does not name `publish.yml` on `main` in `shadow` | Apply `infra/shadow/bootstrap` from `main`, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says, then re-run |
 | the commit is a merged pull request's | The commit reached `main` other than as a pull request's squash merge | Nothing. The next merge deploys |
 | the commit is main's head, or is still main's head | A newer merge reached `main` | Nothing. The newer merge's own run deploys |
-| the merge's apply to shadow passed | The push's `tofu apply (shadow)` job failed or did not finish | Fix the apply, by [Clear a lock a failed apply leaves on shadow](#clear-a-lock-a-failed-apply-leaves-on-shadow) where it holds a lock, then re-run the `Infra` run and, once it passes, the deploy |
-| the digest is not blocked, with "blocked by a rollback's block record" | A rollback blocked this digest | Nothing, unless the block was a mistake, which `ithildin pin unblock` frees once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it |
-| the digest is not blocked, with "could not be read" | S3 refused or failed the read | Re-run once. A second failure means the role's grant or the bucket changed |
+| the merge's apply to shadow, where it has one, passed | The `tofu apply (shadow)` job of this push's `Infra` run failed or was cancelled | Where it was cancelled and a newer merge has reached `main`, nothing, because the newer merge's own run deploys. Otherwise fix the apply, by [Clear a lock a failed apply leaves on shadow](#clear-a-lock-a-failed-apply-leaves-on-shadow) where it holds a lock, then re-run the failed `tofu apply (shadow)` job of this push's own `Infra` run with "Re-run failed jobs", and once it passes, the deploy. A dispatched `Infra` run does not count, because the deploy reads only the push's own run |
+| the digest is not blocked, or is still not blocked, with "blocked by a rollback's block record" | A rollback blocked this digest | Nothing, unless the block was a mistake, which `ithildin pin unblock` frees once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it |
+| the digest is not blocked, or is still not blocked, with "could not be read" | S3 refused or failed the read | Re-run once. A second failure means the role's grant or the bucket changed |
 | the digest is attested | `gh attestation verify` refused the digest | Re-run once. A second failure means the digest was not signed by `sign.yml` on `main` for this commit, so tell the owner and do not pin it by hand |
 | the deploy record exists | S3 refused the record, or a record already there names another digest | Re-run once. A record naming another digest cannot come from this job, so tell the owner |
-| shadow's pin names the digest | S3 refused the pin | Re-run |
+| shadow's pin names the digest | The pin write did not succeed, so the pin may still name the earlier digest, or may name this one where S3 took the write and its answer was lost | Re-run, which writes the same digest |
+| No `fail` line, and the job hit its 45-minute limit or was cancelled | The job waited for the push's `tofu apply (shadow)` past its limit, or a newer merge's deploy replaced it while it waited for its turn | Where a newer merge has reached `main`, nothing. Otherwise re-run once that apply has ended |
 
 #### Roll shadow back
 
@@ -993,12 +1000,14 @@ Two routes roll shadow back. During a session, take [Roll a release back during 
 
 1. **A revert, merged.** Revert the bad pull request in a pull request of its own. Its merge builds and deploys a new image, and the bad digest is never `main`'s head again, so no deploy writes it again. This is the route to take where it is fast enough, because it leaves `main` and shadow naming the same code.
 2. **A pin to a recorded digest, by hand.** This puts an earlier digest back at once, before a revert can merge. `ithildin pin set` will take these steps once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it. Until then the owner writes the block record and the pin by hand, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says.
-   1. Read the pin, with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`. Its `digest` is the digest being replaced, `<bad>`.
-   2. List the digests shadow has deploy records for, with `aws s3 ls s3://ithildin-runtime-shadow/release/deploys/`, and read the one to roll back to with `aws s3 cp s3://ithildin-runtime-shadow/release/deploys/<earlier>.json -`, whose `commit` and `at` say which merge built it and when it deployed. Pick a digest with a record, because the VM refuses one with none.
-   3. Check its attestation, with `gh attestation verify oci://ghcr.io/l3a0/ithildin-runtime@<earlier> --repo l3a0/ithildin-runtime --signer-workflow l3a0/ithildin-runtime/.github/workflows/sign.yml --source-ref refs/heads/main`, and stop if it fails.
-   4. Write the block record for `<bad>` first, so a deploy re-run cannot put it back. Write a file outside the repository holding `{"format": 1, "digest": "<bad>", "replaced_by": "<earlier>", "at": "<UTC time>", "by": "owner", "why": "<reason>"}`, with the time as `2026-12-01T20:30:00Z`, and run `aws s3api put-object --bucket ithildin-runtime-shadow --key release/blocked/<bad>.json --body <file> --if-none-match '*'`. An answer of `PreconditionFailed` means `<bad>` is blocked already, which is fine.
-   5. Write the pin. Write a file holding `{"digest": "<earlier>"}` and nothing else, and run `aws s3api put-object --bucket ithildin-runtime-shadow --key release/pin.json --body <file>`.
-   6. Read the pin back, as in sub-step 1, and expect `<earlier>`.
-   7. Record the rollback as a dated line on the issue of the fault, naming both digests and no account.
+   1. Check that no `deploy` job of [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml) is running, and wait for any that is to end, because this route takes no turn in the deploys' own queue.
+   2. Read the pin, with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`. Its `digest` is the digest being replaced, `<bad>`.
+   3. List the digests shadow has deploy records for, with `aws s3 ls s3://ithildin-runtime-shadow/release/deploys/`, and read the one to roll back to with `aws s3 cp s3://ithildin-runtime-shadow/release/deploys/<earlier>.json -`. Its `commit` names the merge that built it, and its `at` when its deploy wrote the record. A record means that deploy passed every check before its pin write, and the pin write can still have failed after it, so prefer a digest a session has run, which `aws s3 ls s3://ithildin-runtime-shadow/runs/shadow/` and each run's plan show. Pick a digest with a record, because the VM refuses one with none.
+   4. Check its attestation, with `gh attestation verify oci://ghcr.io/l3a0/ithildin-runtime@<earlier> --repo l3a0/ithildin-runtime --signer-workflow l3a0/ithildin-runtime/.github/workflows/sign.yml --source-ref refs/heads/main --source-digest <its commit>`, and stop if it fails.
+   5. Check that `<earlier>` is not blocked, with `aws s3api head-object --bucket ithildin-runtime-shadow --key release/blocked/<earlier>.json`, and stop unless the answer is `Not Found`.
+   6. Write the block record for `<bad>` before the pin, so a re-run of `<bad>`'s deploy is refused. Write a file outside the repository holding `{"format": 1, "digest": "<bad>", "replaced_by": "<earlier>", "at": "<UTC time>", "by": "owner", "why": "<reason>"}`, with the time as `2026-12-01T20:30:00Z`, and run `aws s3api put-object --bucket ithildin-runtime-shadow --key release/blocked/<bad>.json --body <file> --if-none-match '*'`. An answer of `PreconditionFailed` means `<bad>` is blocked already, which is fine. The deploy reads only whether the record exists. [#203](https://github.com/l3a0/ithildin-runtime/issues/203) defines its fields, and the change record under `release/changes/` that `ithildin pin set` writes beside it, so a record written by hand before then is checked against that format when it lands.
+   7. Write the pin. Write a file holding `{"digest": "<earlier>"}` and nothing else, and run `aws s3api put-object --bucket ithildin-runtime-shadow --key release/pin.json --body <file>`.
+   8. Read the pin back, as in sub-step 2, and expect `<earlier>`.
+   9. Record the rollback as a dated line on the issue of the fault, naming both digests and no account.
 
-A block covers `<bad>` alone. The next merge to `main` builds a new digest and the deploy writes it as the pin, whatever it carries, so revert or fix the fault before the next merge.
+A block covers `<bad>` alone, and never its commit. Until the revert merges, the bad commit is still `main`'s head, so re-run no job of its `Publish` run but `deploy`, and never "Re-run all jobs", because a rebuild gets a new digest no block covers and the deploy writes it over the rollback. The next merge to `main` also builds a new digest and the deploy writes it as the pin, whatever it carries, so revert or fix the fault before the next merge.

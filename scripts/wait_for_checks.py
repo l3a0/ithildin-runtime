@@ -147,7 +147,7 @@ def wait(
             return 0
         if state == "fail":
             for line in names:
-                print(f"::error::{line}. {refused}")
+                print(f"::error::{workflow}: {line}. {refused}")
             return 1
         print(f"Waiting for {', '.join(names)}")
         sleep(POLL_SECONDS)
