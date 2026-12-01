@@ -280,7 +280,8 @@ def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> Non
     assert start.startswith(
         "/bin/sh -c 'd=$$(/usr/bin/timeout 10 /usr/bin/python3 "
         "/usr/lib/ithildin/ithildin_host.py digest "
-        f"/run/ithildin/{source}) || exit 2; exec /usr/bin/docker run "
+        f'/run/ithildin/{source}) || {{ echo "ithildin: no one sha256 digest was read '
+        f'from /run/ithildin/{source} in time" >&2; exit 2; }}; exec /usr/bin/docker run '
     )
     assert ' "ghcr.io/l3a0/ithildin-runtime@$$d" ' in start
     assert "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m" in start

@@ -27,8 +27,9 @@ pages none of it.
 5. `start` is the start timer's service. It clears every `ithildin-*` unit's
    failures and start counts, so a cap reached late never refuses the next
    morning, removes the last run's local release file, and starts
-   `ithildin.target`. A target already running fails it, which pages, because
-   its workers may run on the last run's release.
+   `ithildin.target`. A target or any unit of the run already running, or a list
+   of the run's units systemd cannot give, fails it, which pages, because it may
+   run on the last run's release.
 6. `stop` is the stop timer's service. It stops `ithildin.target`, waits until
    each of its units has stopped, and removes the run's local release file, so no
    worker started by hand before the next run starts on the last run's release.
@@ -554,7 +555,12 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
     except OSError as error:
         say(f"the last run's page records were not all cleared: {type(error).__name__}")
     target = runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode == 0
-    left = running_units(runner)
+    try:
+        left = running_units(runner)
+    except UnitsUnread as error:
+        # What cannot be read may run on the last run's release, so the start waits for a person.
+        say(f"the morning start could not tell what runs, so it starts nothing: {error}")
+        return 1
     if target or left:
         # A unit a person started by hand after the last stop leaves the target inactive.
         said = "ithildin.target" if target else ", ".join(left)
@@ -573,6 +579,10 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
     return 0
 
 
+class UnitsUnread(Exception):
+    """systemd did not say which units of the run run, which reads as nothing known."""
+
+
 def running_units(runner: Run = run) -> list[str]:
     """Every service part of `ithildin.target` still running, starting or stopping.
 
@@ -581,6 +591,8 @@ def running_units(runner: Run = run) -> list[str]:
     unit outside the run, such as the provisioning step's, is never waited on.
     """
     shown = runner(["systemctl", "show", "--property=ConsistsOf", "--value", "ithildin.target"])
+    if shown.returncode != 0:
+        raise UnitsUnread(f"the run's units could not be listed: {shown.stderr.strip()}")
     members = sorted(name for name in shown.stdout.split() if name.endswith(".service"))
     if not members:
         return []
@@ -594,6 +606,8 @@ def running_units(runner: Run = run) -> list[str]:
             *members,
         ]
     )
+    if listed.returncode != 0:
+        raise UnitsUnread(f"the run's units' states could not be read: {listed.stderr.strip()}")
     return [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
 
 
@@ -602,7 +616,7 @@ def stop(
     runner: Run = run,
     release_file: Path = RELEASE_FILE,
     pause: Callable[[float], None] = time.sleep,
-    within: float = 660.0,
+    within: float,
     clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Stop the run's units, wait until each has stopped, then remove the run's release file.
@@ -614,10 +628,15 @@ def stop(
     """
     stopped_ = runner(["systemctl", "stop", "ithildin.target"])
     ends = clock() + within
-    left = running_units(runner)
-    while left and clock() < ends:
-        pause(STOP_PAUSE)
+    try:
         left = running_units(runner)
+        while left and clock() < ends:
+            pause(STOP_PAUSE)
+            left = running_units(runner)
+    except UnitsUnread as error:
+        # A stop that cannot tell what still runs keeps the release file and pages.
+        say(f"ithildin.target's stop could not be checked: {error}")
+        return 1
     release_file.unlink(missing_ok=True)
     if stopped_.returncode != 0 or left:
         said = stopped_.stderr.strip() or f"still running: {', '.join(left)}"

@@ -265,7 +265,8 @@ def _digest_check(path: str, command: str = "", bound: str = "/usr/bin/timeout 1
     """
     # A bound in time too, so a read that ever waited ends the unit with a failure that pages.
     limit = f"{bound} " if bound else ""
-    return [f"d=$({limit}{command or _COMMAND} digest {path}) || exit 2;"]
+    said = f"ithildin: no one sha256 digest was read from {path} in time"
+    return [f'd=$({limit}{command or _COMMAND} digest {path}) || {{ echo "{said}" >&2; exit 2; }};']
 
 
 def _docker_run(place: Environment, box: _Container) -> str:

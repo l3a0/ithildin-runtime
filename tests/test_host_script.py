@@ -189,7 +189,7 @@ def test_the_stop_waits_for_each_unit_then_removes_the_runs_release_file(tmp_pat
         assert release.exists()
         pauses.append(seconds)
 
-    assert host.stop(runner=runner, release_file=release, pause=pause) == 0
+    assert host.stop(runner=runner, release_file=release, pause=pause, within=60) == 0
     assert runner.calls[0] == ["systemctl", "stop", "ithildin.target"]
     # It asks systemd for the target's members, and lists those services alone by state.
     assert runner.calls[1] == [
@@ -830,3 +830,42 @@ def test_a_digest_reads_at_most_100_bytes_of_the_file(
     monkeypatch.setattr(host.os, "read", lambda fd, n: (asked.append(n), real(fd, n))[1])
     assert host.digest(path) == f"sha256:{'d' * 64}"
     assert asked == [100]
+
+
+class Unreadable(Stopping):
+    """`systemctl` that cannot say which units of the run run: `show` or `list-units` fails."""
+
+    def __init__(self, failing: str) -> None:
+        super().__init__(["ithildin-data@1.service loaded active running data\n"])
+        self.failing = failing
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if argv[1] == self.failing:
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 1, "", "Connection timed out")
+        if argv[1] == "is-active":
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 3, "", "")
+        return super().__call__(argv)
+
+
+@pytest.mark.parametrize("failing", ["show", "list-units"])
+def test_a_stop_that_cannot_read_its_units_fails_and_keeps_the_release_file(
+    tmp_path: Path, failing: str
+) -> None:
+    """A query that failed is no list of nothing running, so the stop pages rather than end."""
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    stop = host.stop(
+        runner=Unreadable(failing), release_file=release, pause=lambda s: None, within=6
+    )
+    assert stop == 1 and release.exists()
+
+
+@pytest.mark.parametrize("failing", ["show", "list-units"])
+def test_a_morning_start_that_cannot_read_the_units_starts_nothing(
+    tmp_path: Path, failing: str
+) -> None:
+    runner = Unreadable(failing)
+    assert host.start(runner=runner, release_file=tmp_path / "release", alarms=tmp_path / "x") == 1
+    assert ["systemctl", "start", "--no-block", "ithildin.target"] not in runner.calls
