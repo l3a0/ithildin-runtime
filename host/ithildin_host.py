@@ -114,8 +114,8 @@ def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
         "StartLimitBurst",
     )
     shown = runner(["systemctl", "show", unit, *(f"--property={name}" for name in names)])
-    if shown.returncode != 0 or "ActiveState=" not in shown.stdout:
-        # A state that cannot be read is no state, so the page says so and is never held.
+    if shown.returncode != 0:
+        # A state that cannot be read is no state, so the page says so.
         return {}
     state = dict.fromkeys(names, "")
     for line in shown.stdout.splitlines():
@@ -302,17 +302,20 @@ def post(address: str, title: str, body: str, timeout: float = 10.0) -> int:
 
 
 def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
-    """Whether an outcome pages: any but a restart, the first restart, or one `REPEAT` on.
+    """Whether an outcome pages: the first of a restart or an unread state, or one `REPEAT` on.
 
-    Only a unit that restarts can fail again on its own, so only that outcome is held,
-    which bounds a crash loop. A unit that stays down or reached its limit fails again
-    only after a person or the timer starts it, and each such failure is news. This
+    A unit that restarts can fail again on its own, and so can one whose state could not
+    be read, since nothing shows it does not restart. So those two outcomes are held,
+    which bounds a crash loop while systemd answers and while it does not. A unit that
+    stays down or reached its limit fails again only after a person or the timer starts
+    it, and each such failure is news. This
     is the host's own rule, beside `adapters/ntfy.Pager`, because the handler must page
     when the image or the forwarder is what failed, so it runs without the package. It
     times on the monotonic clock, which a reboot restarts along with `/run`, so a step
     of the wall clock holds no page.
     """
-    if happened != "restarts" or record is None or record.get("outcome") != happened:
+    held = ("restarts", "unread")
+    if happened not in held or record is None or record.get("outcome") != happened:
         return True
     at = record.get("at")
     return not isinstance(at, (int, float)) or now - at >= REPEAT
@@ -378,7 +381,7 @@ def alarm(
         if happened == paged:
             break
         if not due(_last(alarms, unit), happened, clock()):
-            say(f"held the page for {unit}, which still restarts as when it last paged")
+            say(f"held the page for {unit}, whose outcome is {happened} as when it last paged")
             break
         title, body = alarm_text(unit, environment, state)
         if not _push(unit, address, title, body, send, pause):
@@ -615,17 +618,27 @@ def running_units(runner: Run = run) -> list[str]:
     if not members:
         # The target always names the supervisor, the forwarder and the watchdog.
         raise UnitsUnread("systemd names no service as part of ithildin.target")
-    listed = runner(["systemctl", "list-units", "--all", "--plain", "--no-legend", *members])
-    if listed.returncode != 0:
-        raise UnitsUnread(f"the run's units' states could not be read: {listed.stderr.strip()}")
-    # Each row is the unit, its load state, its active state and its sub-state. Any active
-    # state but a stopped one counts, so a state systemd adds later reads as running.
-    rows = [line.split() for line in listed.stdout.splitlines() if line.strip()]
-    # With `--all` systemd lists every member, so one it left out is a read that failed.
-    missing = sorted(set(members) - {row[0] for row in rows})
+    states = runner(["systemctl", "show", "--property=Id", "--property=ActiveState", *members])
+    if states.returncode != 0:
+        raise UnitsUnread(f"the run's units' states could not be read: {states.stderr.strip()}")
+    # `show` prints a block for each unit asked, with a blank line between, and loads a
+    # unit to answer, so an instance never started reads as inactive. `list-units` leaves
+    # out a unit systemd has not loaded, which is every instance of a stopped run.
+    read: dict[str, str] = {}
+    for block in states.stdout.split("\n\n"):
+        fields: dict[str, str] = {}
+        for line in block.splitlines():
+            key, _, value = line.partition("=")
+            fields[key] = value
+        if "Id" in fields:
+            read[fields["Id"]] = fields.get("ActiveState", "")
+    # Every member asked gets a block, so one with none is a read that failed.
+    missing = sorted(set(members) - read.keys())
     if missing:
-        raise UnitsUnread(f"systemd listed no state for {', '.join(missing)}")
-    return [row[0] for row in rows if len(row) < 3 or row[2] not in ("inactive", "failed")]
+        raise UnitsUnread(f"systemd gave no state for {', '.join(missing)}")
+    # Any active state but a stopped one counts, so a state systemd adds later, or an
+    # empty one, reads as running.
+    return [member for member in members if read[member] not in ("inactive", "failed")]
 
 
 def stop(
