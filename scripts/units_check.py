@@ -267,6 +267,10 @@ def set_clock() -> None:
     sh("timedatectl", "set-ntp", "false")
     sh("systemctl", "stop", "chrony.service", "systemd-timesyncd.service", check=False)
     sh("date", "--utc", "--set", f"@{int(at)}")
+    # journald woke its followers on a timer the jump left hours away, so every
+    # `journalctl --follow`, the forwarder's included, stopped seeing new lines.
+    sh("systemctl", "restart", "systemd-journald")
+    sh("journalctl", "--rotate")
     say(f"the runner's clock now reads {sh('date', '--utc', '--iso-8601=seconds').stdout.strip()}")
 
 
