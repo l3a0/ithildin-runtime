@@ -361,7 +361,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
   latest scheduled run as that evidence, and a written number of resends.
   The kill switch alone needs no run. Until [#273](https://github.com/l3a0/ithildin-runtime/issues/273) builds the resend, a
   cancel with no answer is looked up once by the broker's id and never sent
-  again. A cancel unsettled 2 minutes after its first entry, or at the cancel
+  again. A cancel unsettled 2 minutes after its first entry since the order last left `CancelSent`, or at the cancel
   cutoff where that comes first, halts new orders and pages the owner, and a
   lookup finding the order cancelled, filled or expired settles it.
   Gives each dependency on the order path its timeout, its
@@ -848,7 +848,7 @@ running, each placed where it is cheapest (AoS L6250, L6377).
   the reason. Read only, compare every component's artifact digest with the
   session's pin and capture's with marketlake's record, check the tracked
   configuration's keys against the committed list, read the risk gate's hard
-  caps, each strategy's written maximum age and widest spread on a quote and the close's written wait, verify the journal's checksums and sequence to its head, check the
+  caps, each strategy's written maximum age and widest spread on a quote and the close's written wait, verify the journal's checksums and sequence to its head and that its entries replay, check the
   journal and every protected store as the design doc's
   [A release is checked where it runs](design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault)
   says, which also says what each finding serves, read every component's
