@@ -1261,7 +1261,8 @@ The two cover different failures.
    supervisor that died, since monitoring pings only as each decision's last
    step and at each ping-only entry of the plan. The check runs on the deployment's schedule, and its grace period has
    to exceed the longest chain of worker deadlines plus the report, or a slow,
-   healthy decision alarms.
+   healthy decision alarms. It also has to stay under monitoring's one-hour
+   withhold after a refused push, or the withhold does not take the check down.
 
 #### How a pull cancels
 
