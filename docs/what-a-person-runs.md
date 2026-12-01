@@ -17,6 +17,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Set up the test environment](#set-up-the-test-environment)
   - [Set up the shadow environment](#set-up-the-shadow-environment)
   - [Publish the runtime's image](#publish-the-runtimes-image)
+  - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
 
 ## What a person runs
 
@@ -877,7 +878,7 @@ The order matters. Each step needs the one before it.
    | --- | --- | --- |
    | `AWS_SHADOW_APPLY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn` | `infra.yml`'s `tofu apply (shadow)` job |
    | `TF_STATE_BUCKET_SHADOW` | The state bucket's name from step 2 | the same job |
-   | `AWS_SHADOW_DEPLOY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw deploy_role_arn` | the deploy job [#322](https://github.com/l3a0/ithildin-runtime/issues/322) adds |
+   | `AWS_SHADOW_DEPLOY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw deploy_role_arn` | `publish.yml`'s `deploy` job |
    | `SHADOW_PUSH_DESTINATION_ARN` | The destination's ARN from step 6 | the session-ready check [#323](https://github.com/l3a0/ithildin-runtime/issues/323) adds to `infra/shadow` |
 
 9. **Apply the routes**, from the same branch, with `tofu -chdir=infra/shadow init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow apply`.
@@ -957,5 +958,47 @@ A failed run pages nobody, and shadow stays on the image it last deployed. GitHu
 7. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
 8. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
 9. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
+10. **`deploy` failed.** The image is published and attested, and shadow stays on its earlier pin. [When a deploy to shadow fails](#when-a-deploy-to-shadow-fails) says what each of its lines asks.
 
 A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest.
+
+### Deploy each merge to shadow
+
+Each push to `main` that publishes an image also writes it as shadow's pin, through `publish.yml`'s `deploy` job and `scripts/deploy_shadow.py`, whose docstring lists the steps. [Environment rule 1](architecture/07-deployment.md#the-rules-that-keep-the-environments-apart) says why each step is there. The VM reads the pin once a session, so a merge during a session reaches the next one.
+
+The job prints `pass` or `fail` for each step, why a step failed, and how many of the eight passed. It prints nothing the AWS CLI or `gh` printed, so a failure names the step and never the account.
+
+#### When a deploy to shadow fails
+
+A failed deploy pages nobody, and shadow keeps its earlier pin, so the next session runs the earlier digest. Read the `deploy` job of [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml). "Re-run failed jobs" on the run's page re-runs `deploy` alone, on the digest `publish` returned.
+
+**Table:** What each failed step of the deploy asks
+
+| The job's `fail` line names | What it means | What to do |
+| --- | --- | --- |
+| `Refuse an empty secret` | The `shadow` environment has no `AWS_SHADOW_DEPLOY_ROLE_ARN` | Set it as step 8 of [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it) says, then re-run |
+| `configure-aws-credentials` | The deploy role's trust does not name `publish.yml` on `main` in `shadow` | Apply `infra/shadow/bootstrap` from `main`, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says, then re-run |
+| the commit is a merged pull request's | The commit reached `main` other than as a pull request's squash merge | Nothing. The next merge deploys |
+| the commit is main's head, or is still main's head | A newer merge reached `main` | Nothing. The newer merge's own run deploys |
+| the merge's apply to shadow passed | The push's `tofu apply (shadow)` job failed or did not finish | Fix the apply, by [Clear a lock a failed apply leaves on shadow](#clear-a-lock-a-failed-apply-leaves-on-shadow) where it holds a lock, then re-run the `Infra` run and, once it passes, the deploy |
+| the digest is not blocked, with "blocked by a rollback's block record" | A rollback blocked this digest | Nothing, unless the block was a mistake, which `ithildin pin unblock` frees once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it |
+| the digest is not blocked, with "could not be read" | S3 refused or failed the read | Re-run once. A second failure means the role's grant or the bucket changed |
+| the digest is attested | `gh attestation verify` refused the digest | Re-run once. A second failure means the digest was not signed by `sign.yml` on `main` for this commit, so tell the owner and do not pin it by hand |
+| the deploy record exists | S3 refused the record, or a record already there names another digest | Re-run once. A record naming another digest cannot come from this job, so tell the owner |
+| shadow's pin names the digest | S3 refused the pin | Re-run |
+
+#### Roll shadow back
+
+Two routes roll shadow back. During a session, take [Roll a release back during a session](#roll-a-release-back-during-a-session)'s first step before either, because the VM keeps the session's digest until the session ends.
+
+1. **A revert, merged.** Revert the bad pull request in a pull request of its own. Its merge builds and deploys a new image, and the bad digest is never `main`'s head again, so no deploy writes it again. This is the route to take where it is fast enough, because it leaves `main` and shadow naming the same code.
+2. **A pin to a recorded digest, by hand.** This puts an earlier digest back at once, before a revert can merge. `ithildin pin set` will take these steps once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it. Until then the owner writes the block record and the pin by hand, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says.
+   1. Read the pin, with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`. Its `digest` is the digest being replaced, `<bad>`.
+   2. List the digests shadow has deploy records for, with `aws s3 ls s3://ithildin-runtime-shadow/release/deploys/`, and read the one to roll back to with `aws s3 cp s3://ithildin-runtime-shadow/release/deploys/<earlier>.json -`, whose `commit` and `at` say which merge built it and when it deployed. Pick a digest with a record, because the VM refuses one with none.
+   3. Check its attestation, with `gh attestation verify oci://ghcr.io/l3a0/ithildin-runtime@<earlier> --repo l3a0/ithildin-runtime --signer-workflow l3a0/ithildin-runtime/.github/workflows/sign.yml --source-ref refs/heads/main`, and stop if it fails.
+   4. Write the block record for `<bad>` first, so a deploy re-run cannot put it back. Write a file outside the repository holding `{"format": 1, "digest": "<bad>", "replaced_by": "<earlier>", "at": "<UTC time>", "by": "owner", "why": "<reason>"}`, with the time as `2026-12-01T20:30:00Z`, and run `aws s3api put-object --bucket ithildin-runtime-shadow --key release/blocked/<bad>.json --body <file> --if-none-match '*'`. An answer of `PreconditionFailed` means `<bad>` is blocked already, which is fine.
+   5. Write the pin. Write a file holding `{"digest": "<earlier>"}` and nothing else, and run `aws s3api put-object --bucket ithildin-runtime-shadow --key release/pin.json --body <file>`.
+   6. Read the pin back, as in sub-step 1, and expect `<earlier>`.
+   7. Record the rollback as a dated line on the issue of the fault, naming both digests and no account.
+
+A block covers `<bad>` alone. The next merge to `main` builds a new digest and the deploy writes it as the pin, whatever it carries, so revert or fix the fault before the next merge.
