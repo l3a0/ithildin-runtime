@@ -595,12 +595,13 @@ def running_units(runner: Run = run) -> list[str]:
         raise UnitsUnread(f"the run's units could not be listed: {shown.stderr.strip()}")
     members = sorted(name for name in shown.stdout.split() if name.endswith(".service"))
     if not members:
-        return []
+        # The target always names the supervisor, the forwarder and the watchdog.
+        raise UnitsUnread("systemd names no service as part of ithildin.target")
     listed = runner(
         [
             "systemctl",
             "list-units",
-            "--state=active,activating,deactivating,reloading",
+            "--state=active,activating,deactivating",
             "--plain",
             "--no-legend",
             *members,

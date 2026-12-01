@@ -46,7 +46,9 @@ class Runner:
 
     def __init__(self, answers: dict[tuple[str, ...], tuple[int, str]] | None = None) -> None:
         self.calls: list[list[str]] = []
-        self.answers = answers or {}
+        # The target always names its services, none of them running unless a test says so.
+        members = ("systemctl", "show", "--property=ConsistsOf")
+        self.answers = {members: (0, "ithildin-supervisor.service\n"), **(answers or {})}
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
@@ -232,8 +234,9 @@ def test_a_stop_that_does_not_finish_fails_and_still_removes_the_release_file(
         host.stop(runner=runner, release_file=release, pause=pause, within=6, clock=lambda: now[0])
         == 1
     )
-    # It waited no longer than its bound.
-    assert now[0] <= 8
+    # With a unit still running it waited its bound and no longer, three pauses of two
+    # seconds, and with none it waited not at all.
+    assert now[0] == (6 if listings else 0)
     # A worker started by hand before the next run finds no release to start on.
     assert not release.exists()
 
@@ -747,7 +750,12 @@ def test_a_digest_refuses_anything_but_one_digest_in_a_regular_file(
     elif kind == "bare digits":
         # The right length with no prefix, which only the prefix's own check refuses.
         path.write_text("b" * 64 + "\n")
-    # A read that waited on the pipe would hang the test, so a bound ends it.
+
+    # A read that waited on the pipe would hang the test, so a bound fails it by name.
+    def overdue(signum: int, frame: object) -> None:
+        raise TimeoutError("the read waited on the pipe")
+
+    signal.signal(signal.SIGALRM, overdue)
     signal.alarm(10)
     try:
         with pytest.raises(ValueError):
@@ -762,9 +770,12 @@ def test_the_command_ends_with_what_its_step_returns(
     monkeypatch: pytest.MonkeyPatch, command: str, code: int
 ) -> None:
     """systemd reads the exit status, so a 1 lost here would fail no service and page nobody."""
-    monkeypatch.setattr(host, command, lambda **kwargs: code)
+    given: list[dict[str, object]] = []
+    monkeypatch.setattr(host, command, lambda **kwargs: given.append(kwargs) or code)
     argv = [command, "--within", "1"] if command == "stop" else [command]
     assert host.main(argv) == code
+    # The unit's own bound reaches the stop.
+    assert given == ([{"within": 1.0}] if command == "stop" else [{}])
 
 
 def test_the_digest_command_prints_the_digest_or_ends_with_2(
@@ -795,11 +806,21 @@ def test_a_regular_file_planted_where_the_record_is_written_is_left_alone(tmp_pa
     assert written is None and planted.read_text() == "kept\n"
 
 
-def test_a_unit_started_by_hand_after_the_stop_fails_the_morning_start(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "running",
+    [
+        "ithildin-execution@1.service loaded active running execution\n",
+        # Between two crashes it is starting again, which counts as running too.
+        "ithildin-execution@1.service loaded activating auto-restart execution\n",
+    ],
+    ids=["running", "restarting"],
+)
+def test_a_unit_started_by_hand_after_the_stop_fails_the_morning_start(
+    tmp_path: Path, running: str
+) -> None:
     """The target reads inactive, yet a worker of the last run still runs on its release."""
     release = tmp_path / "release"
     release.write_text("sha256:yesterday\nrun\nboot\n")
-    running = "ithildin-execution@1.service loaded active running execution\n"
 
     class Hand(Stopping):
         def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -869,3 +890,9 @@ def test_a_morning_start_that_cannot_read_the_units_starts_nothing(
     runner = Unreadable(failing)
     assert host.start(runner=runner, release_file=tmp_path / "release", alarms=tmp_path / "x") == 1
     assert ["systemctl", "start", "--no-block", "ithildin.target"] not in runner.calls
+
+
+def test_a_target_that_names_no_service_reads_as_unread() -> None:
+    """The target always names the supervisor, so a list of none is a read that failed."""
+    with pytest.raises(host.UnitsUnread):
+        host.running_units(Stopping([""], members="ithildin-workers.target"))

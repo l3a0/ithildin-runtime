@@ -194,6 +194,9 @@ def test_the_timers_read_the_release_tables_calendars() -> None:
     # It waits past the longest stop of any unit, and systemd's timeout comes after that,
     # so the stop removes the release file before systemd would kill it.
     assert max(STOP_TIMEOUTS.values()) < STOP_WAITS < int(waits.removesuffix("s"))
+    # The service's timeout leaves room past the wait for the stop's own calls and last look.
+    assert int(waits.removesuffix("s")) - STOP_WAITS >= 60
+    assert STOP_WAITS - max(STOP_TIMEOUTS.values()) >= 30
 
 
 def test_systemd_kills_and_restarts_a_watchdog_that_froze() -> None:

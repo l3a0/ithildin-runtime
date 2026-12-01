@@ -117,8 +117,13 @@ _PREVENT = {"supervisor": "2 3 4 5 6", "worker": "2 6", "forwarder": "2"}
 STOP_TIMEOUTS: Mapping[str, int] = {"supervisor": 600, "worker": 300, "forwarder": 60}
 # The seconds `docker stop` waits before it kills, short of systemd's own timeout.
 _STOP_MARGIN = 30
-# The seconds the stop timer's service waits for every unit of the run to stop.
+# The seconds the stop timer's service waits for every unit of the run to stop: the longest
+# unit's own stop, and a minute for systemd to finish the stop it kills.
 STOP_WAITS = max(STOP_TIMEOUTS.values()) + 60
+# What the stop service is given past that wait: its own `systemctl` calls and its last look,
+# a few seconds, with room to spare, so the stop removes the release file before systemd
+# would kill it.
+_STOP_ALLOWANCE = 120
 
 # A worker's or the forwarder's heartbeat file older than this is killed by the watchdog.
 STALE_AFTER = 30
@@ -505,7 +510,7 @@ def _schedule() -> dict[str, str]:
             f"{_COMMAND} stop --within {STOP_WAITS}",
             # The stop waits on its units past the longest stop of any, and systemd's own
             # timeout falls after that, so the stop removes the release file before it.
-            service=(f"TimeoutStartSec={STOP_WAITS + 120}s",),
+            service=(f"TimeoutStartSec={STOP_WAITS + _STOP_ALLOWANCE}s",),
         ),
         "ithildin-boot.service": boot,
     }

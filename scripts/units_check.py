@@ -667,13 +667,22 @@ def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) 
     # The release file stays while any unit is still stopping, since the supervisor writes
     # it, and goes once every unit has stopped.
     ends = time.monotonic() + 900
+    seen = 0
     while time.monotonic() < ends:
+        # The file is read before the states, so a unit seen stopping was stopping when it was.
+        kept = release.exists()
         states = [state(u)["ActiveState"] for u in UNITS]
-        if any(s == "deactivating" for s in states) and not release.exists():
-            raise CheckFailed("the stop removed the release file while units were still stopping")
+        if any(s == "deactivating" for s in states):
+            if not kept:
+                raise CheckFailed("the stop removed the release file while units were stopping")
+            seen += 1
         if state("ithildin-stop.service")["ActiveState"] in stopped:
             break
         time.sleep(1)
+    # The supervisor takes seconds to stop, so a look that saw no unit stopping saw no order.
+    if not seen:
+        raise CheckFailed("no look saw a unit stopping, so the release file's order went unchecked")
+    say(f"   {seen} looks saw a unit stopping with the release file still there")
     got = state("ithildin-stop.service")
     if got["ActiveState"] != "inactive" or got["Result"] != "success":
         raise CheckFailed(f"the stop service did not end cleanly: {got}")
