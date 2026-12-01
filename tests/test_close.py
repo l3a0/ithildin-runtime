@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     MONITORING_STAGE,
     RECOVER_STAGE,
     SEND_STAGE,
+    AccountRead,
     AfterClose,
     Broker,
     DecisionResult,
@@ -38,9 +39,10 @@ from ithildinruntime.core import (
     output_key,
     result_key,
 )
-from ithildinruntime.execution.alarms import LONE_LEG
-from ithildinruntime.execution.brokers.faults import Faults, ForeignOrder, OrderFault
+from ithildinruntime.execution.alarms import CLOSE_READ, LONE_LEG
+from ithildinruntime.execution.brokers.faults import Faults, ForeignOrder, OrderFault, ReadFault
 from ithildinruntime.execution.close import READ_AFTER, CloseStage, lone_legs
+from ithildinruntime.execution.recover import fills_since
 from ithildinruntime.journal import TakeoverEntry
 from ithildinruntime.runtime.deployment import stage_table
 from ithildinruntime.runtime.execution_worker import CLOSE_ROW, RECOVER_ROW
@@ -49,7 +51,7 @@ from tests.support import gates
 from tests.support.order_world import order
 from tests.support.recover_world import HASHES, RecoverWorld, Waits
 from tests.support.sim_world import DEPLOYMENT, GLD, USO, close_of
-from tests.test_recover import DAYS, doctored, flat_prices
+from tests.test_recover import DAYS, READS, doctored, flat_prices
 from tests.test_risk import CHAN
 
 MOC, MARKET = (OrderType.MARKET_ON_CLOSE, TimeInForce.CLS), (OrderType.MARKET, TimeInForce.DAY)
@@ -157,8 +159,10 @@ def test_the_last_decision_reads_after_the_close_and_names_what_settled() -> Non
     before = len(world.rows())
     result = closed(world)
     assert result.halt is None, result.halt.reason
-    # It waited for the close and the margin, then read the broker once.
-    assert world.clock.at == close_of(DAYS[1]) + READ_AFTER
+    # It waited for the close and the five minutes 06-runtime.md's `### After the close` gives.
+    assert (
+        world.clock.at == close_of(DAYS[1]) + timedelta(minutes=5) == close_of(DAYS[1]) + READ_AFTER
+    )
     keys = [ref.key.rpartition("/")[2] for ref in result.outputs]
     assert keys == [f"{ACCOUNT_OUTPUT}.json", f"{AFTER_CLOSE_OUTPUT}.json"]
     # The market order's fill, which the send stage left to the next read.
@@ -318,6 +322,54 @@ def test_an_order_no_answer_settled_halts_before_any_read() -> None:
     assert world.log.calls == calls
 
 
+@pytest.mark.parametrize("fault", [ReadFault.FAILS, ReadFault.SHORT])
+@pytest.mark.parametrize("read", READS)
+def test_a_read_that_fails_or_comes_short_halts_and_pages(read: str, fault: ReadFault) -> None:
+    world, _ = traded((5, GLD, MOC))
+    world.faults = Faults(reads={(read, 1): fault})
+    world.restart()
+    rows = len(world.rows())
+    result = closed(world)
+    assert result.halt is not None
+    assert any(a.cause.startswith("execution.close-read") for a in world.alarms.alarms)
+    if fault is ReadFault.SHORT:
+        # The read entry is journaled before the halt on a read that did not come whole.
+        assert world.kinds(rows) == ["read"]
+        assert "did not come whole" in result.halt.reason
+
+
+def test_a_page_that_differs_only_in_a_stored_lookups_key_is_sent_once() -> None:
+    world, _ = traded((5, GLD, MOC))
+    made = stage(world)
+    for n in (1, 2):
+        made._alarm(CLOSE_READ, f"looked up, as runs/d-7/x/lookup-{n}.json", "s", lambda: None)
+    assert len([a for a in world.alarms.alarms if a.cause.startswith("execution.close-read")]) == 1
+
+
+def test_the_read_asks_fills_from_the_time_recovers_next_read_would() -> None:
+    world, _ = traded((5, GLD, MOC))
+    # A later session's decision, whose recover read moves the bound past the opening.
+    world.decide(close_of(DAYS[2]) - timedelta(minutes=20))
+    since = fills_since(world.view())
+    assert since != world.view().opened_at
+    assert closed(world).halt is None
+    key = output_key(DEPLOYMENT, world.run, world.at, CLOSE_STAGE, ACCOUNT_OUTPUT)
+    (read,) = decode_output(world.store.blobs[key], AccountRead).entries
+    assert read.since == since
+
+
+def test_after_close_names_the_orders_of_its_own_session_alone() -> None:
+    world, first = traded((5, GLD, MARKET))
+    assert closed(world).halt is None
+    at = close_of(DAYS[2]) - timedelta(minutes=20)
+    (second,) = world.decide(at, [order(1, -2, GLD, at=at)])
+    world.send(second)
+    assert closed(world).halt is None
+    found = after_close(world)
+    assert (found.session, found.settled, found.open) == (DAYS[2], (), names(second))
+    assert first[0].client_order_id not in found.settled
+
+
 # A lone leg
 
 
@@ -368,7 +420,42 @@ def test_a_strategy_with_one_order_has_no_pair() -> None:
     world, planned = traded((5, GLD, MARKET))
     view = world.view()
     (entry,) = view.decisions.values()
-    assert lone_legs(view, [(entry, planned[0])], DAYS[1]) == []
+    # Filled in part, which a leg of a pair would be alone at.
+    leg = view.orders[planned[0].client_order_id]
+    held = SimpleNamespace(
+        orders={leg.intent.client_order_id: replace(leg, filled=Decimal(2))}, fills={}
+    )
+    assert lone_legs(held, [(entry, planned[0])], DAYS[1]) == []  # type: ignore[arg-type]
+
+
+def test_two_decisions_of_one_strategy_are_no_pair() -> None:
+    world, planned = traded((5, GLD, MARKET), (-3, USO, MOC))
+    view = world.view()
+    (entry,) = view.decisions.values()
+    later = replace(entry, decision_at=entry.decision_at + timedelta(minutes=1))
+    gld, uso = (view.orders[o.client_order_id] for o in planned)
+    orders = {
+        gld.intent.client_order_id: replace(gld, filled=Decimal(5)),
+        uso.intent.client_order_id: uso,
+    }
+    held = SimpleNamespace(orders=orders, fills={})
+    found = lone_legs(held, [(entry, planned[0]), (later, planned[1])], DAYS[1])  # type: ignore[arg-type]
+    assert found == []
+
+
+def test_the_net_exposure_counts_the_pairs_fills_alone() -> None:
+    world, planned = traded((5, GLD, MARKET), (-3, USO, MOC))
+    assert closed(world).halt is None
+    view = world.view()
+    (fill,) = view.fills.values()
+    stranger = replace(fill, fill_id="other-1", broker_order_id="other-order")
+    held = SimpleNamespace(orders=view.orders, fills={**view.fills, "other-1": stranger})
+    (entry,) = view.decisions.values()
+    ((_, reason),) = lone_legs(held, [(entry, o) for o in planned], DAYS[1])  # type: ignore[arg-type]
+    assert f"a net exposure of {5 * fill.price} at its fill prices" in reason
+    # Each leg is named by the id the broker's site shows.
+    for o in planned:
+        assert f"{view.orders[o.client_order_id].broker_order_id} to " in reason
 
 
 @pytest.mark.parametrize(

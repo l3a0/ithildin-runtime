@@ -607,6 +607,18 @@ def test_9_a_table_whose_close_row_is_another_halts_the_read_alone_and_pages(cas
     assert worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet()).halt is None
 
 
+def test_9_the_worker_reads_after_the_close_at_its_sessions_last_decision_alone(
+    case: Case,
+) -> None:
+    case.opened()
+    earlier = AT[0] - timedelta(hours=1)
+    worker = case.worker(decisions=(earlier, AT[0]))
+    assert worker.close is not None
+    result = worker.close(Item(earlier, CLOSE_STAGE), _Quiet())
+    # The plan holds a later decision in the session, so this one reads nothing.
+    assert result.halt is None and result.outputs == ()
+
+
 def test_9_with_no_broker_the_read_after_the_close_halts_and_pages_nothing(case: Case) -> None:
     case.opened()
     worker = case.worker(mode=Mode.SHADOW)
