@@ -55,8 +55,9 @@ One start runs in this order.
    alarms, naming each against its own time, and the start ends with no stop.
    Where this start's alarms named a strategy held, by its own hold or by a
    halt nobody has cleared, the alarm says it stays held until a person clears
-   it, and that a later start still stores the stop, rather than promise that
-   the start keeps the next session from holding it.
+   it, or only where a halt is there for one whose halts could not be read, and
+   that a later start still stores the stop, rather than promise that the start
+   keeps the next session from holding it.
 
 It is safe as one instance, because each write it makes is create-only. A
 second instance acting on the same read of the run needs the plan's lease,
@@ -548,7 +549,9 @@ class Supervisor:
                 if held:
                     after = (
                         "Each strategy this start's alarms name as held stays held until a "
-                        "person clears it. Once every missing result and record lands, a person "
+                        "person clears it, and one whose halts could not be read stays held only "
+                        "where a halt is there. Once every missing result and record lands, a "
+                        "person "
                         "who starts the supervisor's unit again on this boot before midnight in "
                         "New York on the run's day still stores the stop, or the run's halt "
                         "where one is owed, and otherwise the next session's start holds every "

@@ -1162,7 +1162,8 @@ def test_a_stall_alarm_after_a_hold_says_every_strategy_is_already_held(world: W
     (stall,) = [a for a in world.alarms() if "ends with no stop" in a][1:]
     assert stall.endswith(
         "so the supervisor ends with no stop. Each strategy this start's alarms name as held "
-        "stays held until a person clears it. Once every missing result and record lands, a "
+        "stays held until a person clears it, and one whose halts could not be read stays held "
+        "only where a halt is there. Once every missing result and record lands, a "
         "person who starts the supervisor's unit again on this boot before midnight in New York "
         "on the run's day still stores the stop, or the run's halt where one is owed, and "
         "otherwise the next session's start holds every strategy"
@@ -1179,11 +1180,17 @@ def test_a_second_stall_on_the_new_boot_says_the_standing_halts_stay(world: Worl
     world.timer.at = CLOSE
     world.supervisor().run(TODAY)
     world.supervisor(boot="boot-b").run(TODAY)
+    held, pauses = world.held(), world.pauses()
     assert world.supervisor(boot="boot-b").run(TODAY).code == EXIT_STALLED
     alarms = world.alarms()
     assert "chan_bollinger is still held by a halt nobody has cleared" in alarms[-2]
     assert "Each strategy this start's alarms name as held stays held" in alarms[-1]
     assert "unless" not in alarms[-1]
+    # The repeated start is safe: it adds no halt and no pause, and stores no stop.
+    assert (world.held(), world.pauses(), _stop_of(world)) == (held, pauses, None)
+    world.results()
+    assert world.supervisor(boot="boot-b").run(TODAY).code == EXIT_STOPPED
+    assert _stop_of(world) is not None and world.held() == held
 
 
 def test_a_restart_after_midnight_on_a_weekend_starts_no_run_and_stores_no_stop(
