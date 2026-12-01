@@ -240,8 +240,8 @@ def _write(listing: Path, read: str, text: str) -> None:
     the instant between that read and the rename is not seen, so the runbook
     says to change nothing in the checkout while the command runs. The rename
     replaces the file in one step, so a reader sees the old listing or the new
-    one whole. Through a crash, the entry is still held beside its copy in S3,
-    and every earlier entry in git.
+    one whole. Through a crash, every entry the command wrote is still held
+    beside its copy in S3, and every committed entry in git.
     """
     temporary = listing.with_name(f".{listing.name}.{uuid.uuid4().hex}")
     try:

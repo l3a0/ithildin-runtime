@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import fnmatch
 import io
 import os
 import stat
@@ -181,6 +182,9 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         ("github_pat_11ABCDEFG0_" + "a" * 40, "shaped like an access key"),
         ('{"apiKey": "K1K1K1"}', "'apiKey'"),
         ('{"key": "K1K1K1"}', "'key'"),
+        ("https://x.test/q?Key=K1", "'Key'"),
+        ('{"key-id": "K1K1K1"}', "'key-id'"),
+        ('{"sig" : "K1K1K1"}', "'sig'"),
         ("{'sig': 'K1K1K1'}", "'sig'"),
         ("params={'token': 'K1K1K1'}", "'token'"),
         ('GET /v1/x {"api_key":"K1K1K1"}', "'api_key'"),
@@ -627,7 +631,51 @@ def test_a_listing_write_that_fails_leaves_the_old_listing_whole(
     monkeypatch.setattr(save_answer.os, "replace", refuse)
     assert world.run() == 1
     assert world.listing.read_bytes() == before
-    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".split_answers")] == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == HELD
+
+
+# What the test folder holds after a run: no temporary listing is left behind.
+HELD = ["copy", "fetched", "split_answers.csv", "splits"]
+
+
+def test_a_temporary_listing_that_fails_partway_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(tmp_path)
+    before = world.listing.read_bytes()
+    write = Path.write_text
+
+    def partly(path: Path, text: str, *args: object, **kwargs: object) -> int:
+        if path.name.startswith(f".{world.listing.name}."):
+            write(path, text[:5], *args, **kwargs)
+            raise OSError("the disk is full")
+        return write(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", partly)
+    assert world.run() == 1
+    assert world.listing.read_bytes() == before
+    assert sorted(p.name for p in tmp_path.iterdir()) == HELD
+
+
+def test_the_temporary_listing_is_one_gitignore_hides(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(tmp_path)
+    named: list[str] = []
+    replace = save_answer.os.replace
+
+    def recorded(source: Path, target: Path) -> None:
+        named.append(Path(source).name)
+        replace(source, target)
+
+    monkeypatch.setattr(save_answer.os, "replace", recorded)
+    assert world.run() == 0, world.err.getvalue()
+    ignored = Path(__file__).parents[1].joinpath(".gitignore").read_text(encoding="utf-8")
+    pattern = "src/ithildinruntime/data/.split_answers.csv.*"
+    assert pattern in ignored.splitlines()
+    assert [fnmatch.fnmatch(f"src/ithildinruntime/data/{name}", pattern) for name in named] == [
+        True
+    ]
 
 
 @pytest.mark.parametrize("written", ["nothing", "other values"])
