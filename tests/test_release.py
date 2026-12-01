@@ -784,7 +784,8 @@ def test_a_stall_after_a_halt_no_clear_is_known_to_release_says_it_stays_while_t
     world.timer.at = CLOSE
     assert world.supervisor().run(TODAY).code == EXIT_STALLED
     named, stall = world.alarms()
-    assert f"{CHAN} (whose " in named and "is still held" in named
+    reason = "whose journal could not be read" if unknown == "journal" else "hard caps"
+    assert f"{CHAN} (" in named and reason in named and "is still held" in named
     assert "stays held while a halt no clear has released is there" in stall
     assert "unless" not in stall
 

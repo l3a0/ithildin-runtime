@@ -1678,7 +1678,7 @@ def test_halts_that_cannot_be_listed_are_named_and_halt_the_run(world: World) ->
     assert "a halt still owed cannot be ruled out" in stored.reason
 
 
-def test_a_stall_after_halts_that_could_not_be_read_says_they_stay_only_where_there(
+def test_a_stall_after_halts_that_could_not_be_read_says_they_stay_while_a_halt_is_there(
     world: World,
 ) -> None:
     """The start's read of a strategy's halts fails once, and the watch's reads answer, so the
