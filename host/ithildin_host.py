@@ -33,6 +33,8 @@ pages none of it.
 6. `stop` is the stop timer's service. It stops `ithildin.target`, waits until
    each of its units has stopped, and removes the run's local release file, so no
    worker started by hand before the next run starts on the last run's release.
+   Where a unit still runs past its bound, or systemd cannot say, it fails, which
+   pages, and keeps the file.
 7. `digest <path>` prints the one release digest a pin or release file holds,
    read in one open that refuses a link, a pipe or anything but a regular file,
    or ends with 2. Each container's unit reads its image's digest through it.
@@ -597,19 +599,13 @@ def running_units(runner: Run = run) -> list[str]:
     if not members:
         # The target always names the supervisor, the forwarder and the watchdog.
         raise UnitsUnread("systemd names no service as part of ithildin.target")
-    listed = runner(
-        [
-            "systemctl",
-            "list-units",
-            "--state=active,activating,deactivating",
-            "--plain",
-            "--no-legend",
-            *members,
-        ]
-    )
+    listed = runner(["systemctl", "list-units", "--all", "--plain", "--no-legend", *members])
     if listed.returncode != 0:
         raise UnitsUnread(f"the run's units' states could not be read: {listed.stderr.strip()}")
-    return [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
+    # Each row is the unit, its load state, its active state and its sub-state. Any active
+    # state but a stopped one counts, so a state systemd adds later reads as running.
+    rows = [line.split() for line in listed.stdout.splitlines() if line.strip()]
+    return [row[0] for row in rows if len(row) < 3 or row[2] not in ("inactive", "failed")]
 
 
 def stop(

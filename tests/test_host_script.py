@@ -167,11 +167,9 @@ class Stopping:
             return subprocess.CompletedProcess(argv, 0, self.members + "\n", "")
         if argv[1] == "list-units":
             out = self.listings.pop(0) if self.listings else ""
-            # Like systemd, list only the rows whose state the call names.
-            (states,) = [a.removeprefix("--state=") for a in argv if a.startswith("--state=")]
-            named = set(states.split(","))
-            kept = [row for row in out.splitlines() if row.split()[2] in named]
-            return subprocess.CompletedProcess(argv, 0, "".join(r + "\n" for r in kept), "")
+            # Like systemd with `--all`, list each member whatever its state.
+            assert "--all" in argv
+            return subprocess.CompletedProcess(argv, 0, out, "")
         if self.release is not None and argv[1] == "stop":
             # The release file stays until the target has been asked to stop.
             assert self.release.exists()
@@ -812,8 +810,11 @@ def test_a_regular_file_planted_where_the_record_is_written_is_left_alone(tmp_pa
         "ithildin-execution@1.service loaded active running execution\n",
         # Between two crashes it is starting again, which counts as running too.
         "ithildin-execution@1.service loaded activating auto-restart execution\n",
+        "ithildin-execution@1.service loaded reloading reload execution\n",
+        # A state the code does not know counts as running.
+        "ithildin-execution@1.service loaded refreshing refresh execution\n",
     ],
-    ids=["running", "restarting"],
+    ids=["running", "restarting", "reloading", "unknown"],
 )
 def test_a_unit_started_by_hand_after_the_stop_fails_the_morning_start(
     tmp_path: Path, running: str
@@ -896,3 +897,13 @@ def test_a_target_that_names_no_service_reads_as_unread() -> None:
     """The target always names the supervisor, so a list of none is a read that failed."""
     with pytest.raises(host.UnitsUnread):
         host.running_units(Stopping([""], members="ithildin-workers.target"))
+
+
+def test_a_unit_stopped_or_failed_is_not_running() -> None:
+    rows = (
+        "ithildin-supervisor.service loaded inactive dead supervisor\n"
+        "ithildin-data@1.service loaded failed failed data\n"
+        "ithildin-data@2.service loaded deactivating stop-sigterm data\n"
+    )
+    members = "ithildin-supervisor.service ithildin-data@1.service ithildin-data@2.service"
+    assert host.running_units(Stopping([rows], members=members)) == ["ithildin-data@2.service"]
