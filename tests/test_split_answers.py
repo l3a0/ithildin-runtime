@@ -186,9 +186,10 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         ('{"key-id": "K1K1K1"}', "'key-id'"),
         ('{"sig" : "K1K1K1"}', "'sig'"),
         ('{"sig"\t: "K1K1K1"}', "'sig'"),
-        ("https://x.test/q?private_key=K1", "'key'"),
-        ("https://x.test/q?subscription-key=K1", "'key'"),
-        ("curl -H 'Ocp-Apim-Subscription-Key: K1' https://x.test/q", "'Key'"),
+        # The refusal names the field, whole or by its tail.
+        ("https://x.test/q?private_key=K1", "key'"),
+        ("https://x.test/q?subscription-key=K1", "key'"),
+        ("curl -H 'Ocp-Apim-Subscription-Key: K1' https://x.test/q", "Key'"),
         ("{'sig': 'K1K1K1'}", "'sig'"),
         ("params={'token': 'K1K1K1'}", "'token'"),
         ('GET /v1/x {"api_key":"K1K1K1"}', "'api_key'"),
@@ -682,8 +683,14 @@ def test_the_temporary_listing_is_one_git_ignores(
     root = Path(__file__).parents[1]
     where = ANSWERS.parent.relative_to(root) / source.name
     ignored = subprocess.run(
-        ["git", "-C", str(root), "check-ignore", "--no-index", "-q", str(where)], check=False
+        # The tracked .gitignore alone, never a machine's own ignore file.
+        ["git", "-C", str(root), "-c", "core.excludesFile=/dev/null"]
+        + ["check-ignore", "--no-index", "-q", str(where)],
+        check=False,
+        capture_output=True,
+        text=True,
     )
+    assert ignored.returncode != 128, f"this test needs a git checkout: {ignored.stderr}"
     assert ignored.returncode == 0, f"git does not ignore {where}"
 
 
