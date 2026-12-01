@@ -61,7 +61,10 @@
           { "context": "replication", "integration_id": 15368 },
           { "context": "slow-data", "integration_id": 15368 },
           { "context": "docs", "integration_id": 15368 },
-          { "context": "infra", "integration_id": 15368 }
+          { "context": "infra", "integration_id": 15368 },
+          { "context": "image / wheels", "integration_id": 15368 },
+          { "context": "image / image", "integration_id": 15368 },
+          { "context": "units", "integration_id": 15368 }
         ]
       }
     }

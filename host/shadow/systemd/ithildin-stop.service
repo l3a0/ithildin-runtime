@@ -1,0 +1,8 @@
+[Unit]
+Description=ithildin: stop the run's units
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl stop ithildin.target

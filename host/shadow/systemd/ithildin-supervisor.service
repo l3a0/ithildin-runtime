@@ -1,0 +1,20 @@
+[Unit]
+Description=ithildin: the supervisor container
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+PartOf=ithildin.target
+Wants=docker.service
+After=docker.service
+OnFailure=ithildin-alarm@%n.service
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+
+[Service]
+Type=exec
+Restart=on-failure
+RestartSec=15s
+RestartPreventExitStatus=2 3 4 5 6
+TimeoutStopSec=600s
+ExecStartPre=-/usr/bin/docker rm --force ithildin-supervisor
+ExecStart=/bin/sh -c 'exec /usr/bin/docker run --name ithildin-supervisor --rm --init --pull never --log-driver none --user 60101:60101 --cap-drop ALL --security-opt no-new-privileges --read-only --network bridge --ipc private --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m --env HOME=/tmp --env ITHILDIN_SETTINGS=/run/ithildin/own/settings.toml --mount type=bind,source=/run/ithildin/own/supervisor,target=/run/ithildin/own,readonly --mount type=bind,source=/run/ithildin/pin,target=/run/ithildin/pin,readonly --mount type=bind,source=/run/ithildin/release,target=/run/ithildin/release "ghcr.io/l3a0/ithildin-runtime@$$(/usr/bin/head -n1 /run/ithildin/pin/pin)" ithildin-supervisor'
+ExecStop=-/usr/bin/docker stop --time 570 ithildin-supervisor
+ExecStopPost=-/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stopped %n

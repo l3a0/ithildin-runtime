@@ -1,0 +1,564 @@
+"""The host's systemd units, its users and its directories, written from the release's table.
+
+07-deployment.md's `### Rule 7: systemd keeps every process running, up to a
+limit` says what the host runs. This module writes it as text, one set per
+environment, and `scripts/write_host_units.py` commits each set under
+`host/<environment>/`, where the VM's provisioning step installs it.
+`tests/test_host_units.py` fails when a committed file differs from what this
+writes, so the timers, the restart caps and the mounts have one source.
+
+1. **One unit per container.** The supervisor runs from
+   `ithildin-supervisor.service`, which is not templated, until #210 builds the
+   plan's lease. Each worker runs from `ithildin-<component>@.service`, with
+   the instances in `INSTANCES`. The forwarder runs from
+   `ithildin-forwarder.service`. Every unit is part of `ithildin.target`, and
+   the forwarder's `RUNTIME_UNIT` reads these names.
+2. **Each container runs attached, in its unit's process.** So its standard
+   error reaches the journal under its own unit. `--log-driver none` keeps a
+   second copy out of Docker's own log. Each unit names its container,
+   removes a leftover of that name before it starts, and stops it by name,
+   because a killed `docker run` client leaves its container running.
+3. **Each container is fenced.** It runs as its component's own user, by the
+   fixed id `sysusers.d` gives it, with every capability dropped, a read-only
+   root, no privilege gain, `--init` so a signal reaches its process, and no
+   host network, process ids or IPC. It mounts its own directories and no
+   other's, and `--pull never` runs only an image the pin check already pulled.
+4. **Which image.** The supervisor's and the forwarder's units run the digest
+   in the pin file. Each worker's runs the first line of the local release
+   file, read with `head -n1`, which the supervisor writes once its hold check
+   is done.
+5. **Restarts.** Every unit with a cap restarts on failure, which includes an
+   exit by a signal, since `docker run` then ends with 128 and the signal's
+   number. `RESTARTS` holds each cap N, and `StartLimitBurst` is N + 1, because
+   the burst counts the first start. Execution's units have no start limit,
+   restart on any exit, and back off from 5 seconds to 5 minutes, so a crash
+   loop pages about 12 times an hour at most.
+6. **The handlers.** Every unit and `docker.service` start
+   `ithildin-alarm@<unit>.service` on each failure, a restarted one included,
+   and each container's unit records why it stopped through its
+   `ExecStopPost`. Both run `HOST_SCRIPT`, which `host/ithildin_host.py` is.
+7. **The timers and the boot.** The start timer runs at `timer_calendar()`,
+   the stop timer at `stop_calendar()`, and a boot inside that window on a
+   weekday starts the run's units.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from .deployment import (
+    ENVIRONMENTS,
+    SESSION_STOP,
+    SESSION_TIMER,
+    WORKERS,
+    Environment,
+    stop_calendar,
+    timer_calendar,
+)
+
+__all__ = [
+    "BEATS",
+    "CONTAINER_PATHS",
+    "HOST_SCRIPT",
+    "INSTANCES",
+    "RESTARTS",
+    "STALE_AFTER",
+    "STOP_TIMEOUTS",
+    "USERS",
+    "host_files",
+    "main",
+]
+
+# Two instances of each worker on slice 1's one VM, by the 2026-11-09 decisions.
+INSTANCES = (1, 2)
+
+# Each component's user, by a fixed id, since `docker run --user` resolves a name inside the
+# image. The range sits below systemd's dynamic users, which start at 61184.
+USERS: Mapping[str, int] = {
+    "supervisor": 60101,
+    "data": 60102,
+    "alpha": 60103,
+    "cost": 60104,
+    "risk": 60105,
+    "portfolio": 60106,
+    "execution": 60107,
+    "monitoring": 60108,
+    "forwarder": 60109,
+}
+
+# Each capped unit's N: restart N runs, and the crash after it fails the unit. Monitoring's
+# is 2, because each start of it is a new instance whose store outage pages up to 27 times a
+# session, and two instances over three starts each stay under the push server's 75% warning
+# of about 187 pages a day, as halts-and-drills.md's row on the pages a day says. Execution
+# has none, so it is not here.
+RESTARTS: Mapping[str, int] = {
+    "supervisor": 3,
+    "data": 3,
+    "alpha": 3,
+    "cost": 3,
+    "risk": 3,
+    "portfolio": 3,
+    "monitoring": 2,
+    "forwarder": 3,
+    "watchdog": 3,
+}
+
+# The exit codes `runtime/entry.py`'s docstring says a restart would only repeat.
+_PREVENT = {"supervisor": "2 3 4 5 6", "worker": "2 6", "forwarder": "2"}
+
+# How long systemd waits for a unit to stop. The supervisor's halts at its stop can each take
+# about 24 seconds with the store down, one per strategy and one for the run, so 10 minutes
+# covers 24 strategies, past the ten the design promises a deployment.
+STOP_TIMEOUTS: Mapping[str, int] = {"supervisor": 600, "worker": 300, "forwarder": 60}
+# The seconds `docker stop` waits before it kills, short of systemd's own timeout.
+_STOP_MARGIN = 30
+
+# A worker's or the forwarder's heartbeat file older than this is killed by the watchdog.
+STALE_AFTER = 30
+
+# Where the host keeps each thing. Every directory under /run is memory-backed.
+RUN = "/run/ithildin"
+BEATS = f"{RUN}/beat"
+_OWN = f"{RUN}/own"
+_PIN = f"{RUN}/pin"
+_RELEASE = f"{RUN}/release"
+_STATE = f"{RUN}/state"
+_FORWARDER = f"{RUN}/forwarder"
+_STOPS = f"{RUN}/stops"
+_HOST = f"{RUN}/host"
+_MIRROR = "/var/lib/ithildin/mirror"
+_JOURNAL = "/var/log/journal"
+# The folders an environment on one machine keeps in place of AWS.
+_LOCAL = "/srv/ithildin"
+
+# The paths each container sees, which the provisioning step's settings files name.
+CONTAINER_PATHS: Mapping[str, str] = {
+    "settings": f"{_OWN}/settings.toml",
+    "heartbeat": f"{BEATS}/heartbeat",
+    "pin": f"{_PIN}/pin",
+    "release_file": f"{_RELEASE}/release",
+    "mirror": _MIRROR,
+    "state": _STATE,
+    "forwarder_state": _FORWARDER,
+    "journal": f"{RUN}/journal",
+    "store": f"{_LOCAL}/store",
+    "pipes": f"{_LOCAL}/pipes",
+    "lake": f"{_LOCAL}/lake",
+}
+
+HOST_SCRIPT = "/usr/lib/ithildin/ithildin_host.py"
+_PYTHON = "/usr/bin/python3"
+_DOCKER = "/usr/bin/docker"
+_HOST = f"{_PYTHON} {HOST_SCRIPT}"
+_DOCS = "https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md"
+_ALARM = "OnFailure=ithildin-alarm@%n.service"
+
+
+@dataclass(frozen=True)
+class _Mount:
+    source: str
+    target: str
+    writes: bool = False
+
+    def flag(self) -> str:
+        made = f"--mount type=bind,source={self.source},target={self.target}"
+        return made if self.writes else made + ",readonly"
+
+
+@dataclass(frozen=True)
+class _Container:
+    """One container's unit: who it runs as, what it mounts, and which file names its image."""
+
+    component: str
+    templated: bool
+    image_file: str
+    mounts: tuple[_Mount, ...]
+    groups: tuple[str, ...] = field(default=())
+    beats: bool = True
+
+    @property
+    def unit(self) -> str:
+        return f"ithildin-{self.component}{'@' if self.templated else ''}.service"
+
+    @property
+    def instance(self) -> str:
+        """The unit's name without `.service`, with `%i` for a template's instance."""
+        return f"ithildin-{self.component}{'@%i' if self.templated else ''}"
+
+    @property
+    def container(self) -> str:
+        return f"ithildin-{self.component}{'-%i' if self.templated else ''}"
+
+
+def _containers(place: Environment) -> tuple[_Container, ...]:
+    own = lambda component: _Mount(f"{_OWN}/{component}", f"{_OWN}")  # noqa: E731
+    beat = lambda name: _Mount(f"{BEATS}/{name}", BEATS, writes=True)  # noqa: E731
+    pin = _Mount(_PIN, _PIN)
+    local: tuple[_Mount, ...] = ()
+    if place.machine is not None:
+        local = (
+            _Mount(f"{_LOCAL}/store", CONTAINER_PATHS["store"], writes=True),
+            _Mount(f"{_LOCAL}/pipes", CONTAINER_PATHS["pipes"], writes=True),
+        )
+    made = [
+        _Container(
+            "supervisor",
+            False,
+            f"{_PIN}/pin",
+            (own("supervisor"), pin, _Mount(_RELEASE, _RELEASE, writes=True), *local),
+            beats=False,
+        )
+    ]
+    for component in WORKERS:
+        mounts = [own(component), beat(f"ithildin-{component}@%i"), pin, _Mount(_RELEASE, _RELEASE)]
+        groups: tuple[str, ...] = ()
+        if component == "data":
+            mounts.append(_Mount(_MIRROR, _MIRROR, writes=True))
+            if place.machine is not None:
+                # Data reads the lake's folder and its live sibling, as `data_buckets` names it.
+                mounts.append(_Mount(f"{_LOCAL}/lake", CONTAINER_PATHS["lake"]))
+                mounts.append(_Mount(f"{_LOCAL}/lake-live", CONTAINER_PATHS["lake"] + "-live"))
+        if component == "monitoring":
+            mounts.append(_Mount(f"{_STATE}/ithildin-monitoring@%i", _STATE, writes=True))
+            mounts.append(_Mount(_FORWARDER, _FORWARDER))
+            groups = (str(USERS["forwarder"]),)
+        made.append(_Container(component, True, f"{_RELEASE}/release", (*mounts, *local), groups))
+    made.append(
+        _Container(
+            "forwarder",
+            False,
+            f"{_PIN}/pin",
+            (
+                own("forwarder"),
+                beat("ithildin-forwarder"),
+                _Mount(_FORWARDER, _FORWARDER, writes=True),
+                _Mount(_JOURNAL, CONTAINER_PATHS["journal"]),
+            ),
+            # The journal's files are its group's to read, and its id differs between hosts.
+            ("$(getent group systemd-journal | cut -d: -f3)",),
+        )
+    )
+    return tuple(made)
+
+
+def _kind(component: str) -> str:
+    return component if component in ("supervisor", "forwarder") else "worker"
+
+
+def _docker_run(place: Environment, box: _Container) -> str:
+    """The shell line that runs `box`'s container attached, by `exec`, as the unit's process."""
+    uid = USERS[box.component]
+    words = [
+        "exec",
+        _DOCKER,
+        "run",
+        f"--name {box.container}",
+        "--rm",
+        "--init",
+        "--pull never",
+        "--log-driver none",
+        f"--user {uid}:{uid}",
+        *(f'--group-add "{group}"' for group in box.groups),
+        "--cap-drop ALL",
+        "--security-opt no-new-privileges",
+        "--read-only",
+        "--network bridge",
+        "--ipc private",
+        "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m",
+        "--env HOME=/tmp",
+        f"--env ITHILDIN_SETTINGS={CONTAINER_PATHS['settings']}",
+        *(mount.flag() for mount in box.mounts),
+        f'"{place.image}@$(/usr/bin/head -n1 {box.image_file})"',
+        f"ithildin-{box.component}",
+    ]
+    # systemd reads `$$` as one `$`, so the shell sees its own substitutions.
+    return " ".join(words).replace("$", "$$")
+
+
+def _restart(component: str) -> tuple[list[str], list[str]]:
+    """The [Unit] and [Service] lines that say how `component`'s unit restarts."""
+    if component == "execution":
+        return (
+            ["StartLimitIntervalSec=0"],
+            [
+                "Restart=always",
+                "RestartSec=5s",
+                "RestartSteps=6",
+                "RestartMaxDelaySec=5min",
+            ],
+        )
+    service = ["Restart=on-failure", "RestartSec=15s"]
+    if component != "watchdog":
+        service.append(f"RestartPreventExitStatus={_PREVENT[_kind(component)]}")
+    return (
+        ["StartLimitIntervalSec=1d", f"StartLimitBurst={RESTARTS[component] + 1}"],
+        service,
+    )
+
+
+def _container_unit(place: Environment, box: _Container) -> str:
+    what = "instance %i of the " if box.templated else "the "
+    unit_lines, service_lines = _restart(box.component)
+    timeout = STOP_TIMEOUTS[_kind(box.component)]
+    pre = [f"ExecStartPre=-{_DOCKER} rm --force {box.container}"]
+    if box.beats:
+        uid = USERS[box.component]
+        # A fresh beat at each start, so the watchdog counts from the start.
+        pre.append(
+            f"ExecStartPre=/usr/bin/install -o {uid} -g {uid} -m 0600 /dev/null "
+            f"{BEATS}/{box.instance}/heartbeat"
+        )
+    lines = [
+        "[Unit]",
+        f"Description=ithildin: {what}{box.component} container",
+        f"Documentation={_DOCS}",
+        "PartOf=ithildin.target",
+        "Wants=docker.service",
+        "After=docker.service",
+        _ALARM,
+        *unit_lines,
+        "",
+        "[Service]",
+        "Type=exec",
+        *service_lines,
+        f"TimeoutStopSec={timeout}s",
+        *pre,
+        f"ExecStart=/bin/sh -c '{_docker_run(place, box)}'",
+        f"ExecStop=-{_DOCKER} stop --time {timeout - _STOP_MARGIN} {box.container}",
+        f"ExecStopPost=-{_HOST} stopped %n",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _watchdog_unit() -> str:
+    unit_lines, service_lines = _restart("watchdog")
+    lines = [
+        "[Unit]",
+        "Description=ithildin: the host's watchdog of each container's heartbeat file",
+        f"Documentation={_DOCS}",
+        "PartOf=ithildin.target",
+        "Wants=docker.service",
+        "After=docker.service",
+        _ALARM,
+        *unit_lines,
+        "",
+        "[Service]",
+        # It tells systemd it is alive on each tick, so systemd kills a watchdog that froze.
+        "Type=notify",
+        "NotifyAccess=main",
+        f"WatchdogSec={STALE_AFTER}s",
+        *service_lines,
+        f"ExecStart={_HOST} watchdog --beats {BEATS} --stale {STALE_AFTER}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _alarm_unit() -> str:
+    lines = [
+        "[Unit]",
+        "Description=ithildin: page the push topic that %i failed",
+        f"Documentation={_DOCS}",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        "TimeoutStartSec=90s",
+        f"ExecStart={_HOST} alarm %i",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _targets() -> dict[str, str]:
+    workers = " ".join(
+        f"ithildin-{component}@{n}.service" for component in WORKERS for n in INSTANCES
+    )
+    return {
+        "ithildin.target": "\n".join(
+            [
+                "[Unit]",
+                "Description=ithildin: every unit of the day's run",
+                f"Documentation={_DOCS}",
+                "Wants=ithildin-supervisor.service ithildin-forwarder.service "
+                "ithildin-watchdog.service ithildin-release.path",
+            ]
+        )
+        + "\n",
+        "ithildin-workers.target": "\n".join(
+            [
+                "[Unit]",
+                "Description=ithildin: the workers, once the supervisor writes the release file",
+                f"Documentation={_DOCS}",
+                "PartOf=ithildin.target",
+                f"Wants={workers}",
+            ]
+        )
+        + "\n",
+        "ithildin-release.path": "\n".join(
+            [
+                "[Unit]",
+                "Description=ithildin: start the workers once the local release file exists",
+                f"Documentation={_DOCS}",
+                "PartOf=ithildin.target",
+                "",
+                "[Path]",
+                f"PathExists={CONTAINER_PATHS['release_file']}",
+                "Unit=ithildin-workers.target",
+            ]
+        )
+        + "\n",
+    }
+
+
+def _oneshot(description: str, command: str, extra: tuple[str, ...] = ()) -> str:
+    lines = [
+        "[Unit]",
+        f"Description=ithildin: {description}",
+        f"Documentation={_DOCS}",
+        *extra,
+        _ALARM,
+        "",
+        "[Service]",
+        "Type=oneshot",
+        f"ExecStart={command}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _timer(description: str, calendar: str, unit: str) -> str:
+    lines = [
+        "[Unit]",
+        f"Description=ithildin: {description}",
+        f"Documentation={_DOCS}",
+        "",
+        "[Timer]",
+        f"OnCalendar={calendar}",
+        "AccuracySec=1s",
+        f"Unit={unit}",
+        "",
+        "[Install]",
+        "WantedBy=timers.target",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def _schedule() -> dict[str, str]:
+    start, stop = SESSION_TIMER.local, SESSION_STOP.local
+    boot = _oneshot(
+        "start the run's units at a boot inside a weekday's window",
+        f"{_HOST} boot --start {start:%H:%M:%S} --stop {stop:%H:%M:%S} --zone America/New_York",
+        ("Wants=network-online.target", "After=network-online.target docker.service"),
+    )
+    boot += "\n[Install]\nWantedBy=multi-user.target\n"
+    return {
+        "ithildin-start.timer": _timer(
+            "start each weekday's run", timer_calendar(), "ithildin-start.service"
+        ),
+        "ithildin-start.service": _oneshot(
+            "clear the last run's failures and start the run's units", f"{_HOST} start"
+        ),
+        "ithildin-stop.timer": _timer(
+            "stop the run's units after the run's end", stop_calendar(), "ithildin-stop.service"
+        ),
+        "ithildin-stop.service": _oneshot(
+            "stop the run's units", "/usr/bin/systemctl stop ithildin.target"
+        ),
+        "ithildin-boot.service": boot,
+    }
+
+
+def _sysusers() -> str:
+    lines = ["# Each component's user, by the fixed id runtime/units.py's USERS gives it."]
+    for component, uid in USERS.items():
+        lines.append(f"g ithildin-{component} {uid}")
+        lines.append(f'u ithildin-{component} {uid}:{uid} "ithildin {component}" - -')
+    lines.append(
+        "# Monitoring reads the forwarder's marker and count through the forwarder's group."
+    )
+    lines.append("m ithildin-monitoring ithildin-forwarder")
+    return "\n".join(lines) + "\n"
+
+
+def _tmpfiles(place: Environment) -> str:
+    user = lambda component: f"ithildin-{component} ithildin-{component}"  # noqa: E731
+    lines = [
+        "# Every directory the units mount. Those under /run are memory-backed, and a reboot",
+        "# empties them. A stop record older than a week is cleaned away.",
+        f"d {RUN} 0755 root root -",
+        f"d {_HOST} 0700 root root -",
+        f"d {_OWN} 0755 root root -",
+    ]
+    lines += [f"d {_OWN}/{component} 0700 {user(component)} -" for component in USERS]
+    lines += [
+        f"d {_PIN} 0755 root root -",
+        # Written by the supervisor's user alone, and read by every worker's.
+        f"d {_RELEASE} 0755 {user('supervisor')} -",
+        f"d {BEATS} 0755 root root -",
+    ]
+    for component in WORKERS:
+        for n in INSTANCES:
+            lines.append(f"d {BEATS}/ithildin-{component}@{n} 0700 {user(component)} -")
+    lines.append(f"d {BEATS}/ithildin-forwarder 0700 {user('forwarder')} -")
+    lines += [
+        f"d {_STATE} 0755 root root -",
+        *(f"d {_STATE}/ithildin-monitoring@{n} 0700 {user('monitoring')} -" for n in INSTANCES),
+        # The forwarder's to write and its group's, which holds monitoring's user, to read.
+        f"d {_FORWARDER} 0750 {user('forwarder')} -",
+        f"d {_STOPS} 0755 root root -",
+        f"d {_STOPS}/ithildin-supervisor 0700 {user('supervisor')} 7d",
+    ]
+    for component in WORKERS:
+        for n in INSTANCES:
+            lines.append(f"d {_STOPS}/ithildin-{component}@{n} 0700 {user(component)} 7d")
+    lines += [
+        f"d {_STOPS}/ithildin-forwarder 0700 {user('forwarder')} 7d",
+        "d /var/lib/ithildin 0755 root root -",
+        f"d {_MIRROR} 0700 {user('data')} -",
+    ]
+    if place.machine is not None:
+        # Every container's user writes the folder and the pipes, whichever user made a file.
+        users = ",".join(f"u:{uid}:rwx" for name, uid in USERS.items() if name != "forwarder")
+        both = f"{users},{','.join('d:' + entry for entry in users.split(','))}"
+        lines += [
+            "# The folders an environment on one machine keeps in place of AWS.",
+            f"d {_LOCAL} 0755 root root -",
+            f"d {_LOCAL}/store 0700 root root -",
+            f"A+ {_LOCAL}/store - - - - {both}",
+            f"d {_LOCAL}/pipes 0700 root root -",
+            f"A+ {_LOCAL}/pipes - - - - {both}",
+            f"d {_LOCAL}/lake 0755 root root -",
+            f"d {_LOCAL}/lake-live 0755 root root -",
+        ]
+    return "\n".join(lines) + "\n"
+
+
+def host_files(place: Environment) -> dict[str, str]:
+    """Every file the host installs for `place`, by its path under `host/<environment>/`."""
+    files: dict[str, str] = {}
+    for box in _containers(place):
+        files[f"systemd/{box.unit}"] = _container_unit(place, box)
+    files["systemd/ithildin-watchdog.service"] = _watchdog_unit()
+    files["systemd/ithildin-alarm@.service"] = _alarm_unit()
+    files.update({f"systemd/{name}": text for name, text in _targets().items()})
+    files.update({f"systemd/{name}": text for name, text in _schedule().items()})
+    files["systemd/docker.service.d/ithildin.conf"] = f"[Unit]\n{_ALARM}\n"
+    files["sysusers.d/ithildin.conf"] = _sysusers()
+    files["tmpfiles.d/ithildin.conf"] = _tmpfiles(place)
+    return dict(sorted(files.items()))
+
+
+def main(argv: list[str] | None = None) -> None:
+    """Write every environment's host files under the folder given, `host` by default."""
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("folder", nargs="?", default="host", type=Path)
+    folder = parser.parse_args(argv).folder
+    for name, place in sorted(ENVIRONMENTS.items()):
+        for relative, text in host_files(place).items():
+            path = folder / name / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+
+
+if __name__ == "__main__":
+    main()

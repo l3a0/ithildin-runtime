@@ -1,0 +1,21 @@
+[Unit]
+Description=ithildin: the forwarder container
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+PartOf=ithildin.target
+Wants=docker.service
+After=docker.service
+OnFailure=ithildin-alarm@%n.service
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+
+[Service]
+Type=exec
+Restart=on-failure
+RestartSec=15s
+RestartPreventExitStatus=2
+TimeoutStopSec=60s
+ExecStartPre=-/usr/bin/docker rm --force ithildin-forwarder
+ExecStartPre=/usr/bin/install -o 60109 -g 60109 -m 0600 /dev/null /run/ithildin/beat/ithildin-forwarder/heartbeat
+ExecStart=/bin/sh -c 'exec /usr/bin/docker run --name ithildin-forwarder --rm --init --pull never --log-driver none --user 60109:60109 --group-add "$$(getent group systemd-journal | cut -d: -f3)" --cap-drop ALL --security-opt no-new-privileges --read-only --network bridge --ipc private --tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m --env HOME=/tmp --env ITHILDIN_SETTINGS=/run/ithildin/own/settings.toml --mount type=bind,source=/run/ithildin/own/forwarder,target=/run/ithildin/own,readonly --mount type=bind,source=/run/ithildin/beat/ithildin-forwarder,target=/run/ithildin/beat --mount type=bind,source=/run/ithildin/forwarder,target=/run/ithildin/forwarder --mount type=bind,source=/var/log/journal,target=/run/ithildin/journal,readonly "localhost:5000/ithildin-runtime@$$(/usr/bin/head -n1 /run/ithildin/pin/pin)" ithildin-forwarder'
+ExecStop=-/usr/bin/docker stop --time 30 ithildin-forwarder
+ExecStopPost=-/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stopped %n

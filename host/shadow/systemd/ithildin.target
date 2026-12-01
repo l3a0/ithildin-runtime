@@ -1,0 +1,4 @@
+[Unit]
+Description=ithildin: every unit of the day's run
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+Wants=ithildin-supervisor.service ithildin-forwarder.service ithildin-watchdog.service ithildin-release.path

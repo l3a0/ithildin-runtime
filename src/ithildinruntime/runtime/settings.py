@@ -22,6 +22,17 @@ The file is TOML with these keys, each a machine value no tracked file holds.
 7. `heartbeat`, the local file a worker touches while it is healthy, which the
    host's watchdog reads. Optional, and nothing is touched without it.
 
+An environment whose row names `OnOneMachine`, which only CI's units check runs,
+has no AWS. Its file holds none of `credentials`, `lake_bucket` and
+`lake_prefix`, and holds these three instead, each a directory.
+
+1. `store`, the folder that plays the environment's bucket.
+2. `pipes`, the folder of each reader's named pipe.
+3. `lake`, the folder that plays marketlake's bucket.
+
+The environment's row decides which set a file must hold, so a file of one
+set naming an environment of the other is refused as a key no reader knows.
+
 The forwarder on the host reads a file of its own, through
 `read_forwarder_settings`, whose keys that function lists. It needs none of a
 worker's keys, and it holds the push topic's address, which no other worker's does.
@@ -64,12 +75,12 @@ BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
 _REQUIRED = (
     "environment",
     "mirror",
-    "lake_bucket",
-    "lake_prefix",
     "pin",
     "release_file",
-    "credentials",
 )
+# The keys only an environment on AWS reads, and the ones only an environment on one machine does.
+_ON_AWS = ("lake_bucket", "lake_prefix", "credentials")
+_ON_ONE_MACHINE = ("store", "pipes", "lake")
 _OPTIONAL = ("heartbeat",)
 
 
@@ -81,13 +92,17 @@ class SettingError(Exception):
 class Settings:
     environment: Environment
     mirror: Path
-    lake_bucket: str
-    lake_prefix: str
+    lake_bucket: str | None
+    lake_prefix: str | None
     pin: Path
     release_file: Path
     boot: str
-    credentials: Path
+    credentials: Path | None
     heartbeat: Path | None = None
+    # Set only for an environment on one machine, and then all three.
+    store: Path | None = None
+    pipes: Path | None = None
+    lake: Path | None = None
 
     def release(self) -> str:
         """The session's release, as the VM resolved its pin. Read when it is needed."""
@@ -101,9 +116,16 @@ class Settings:
 
 
 def _values(
-    variables: Mapping[str, str] | None, required: tuple[str, ...], optional: tuple[str, ...]
+    variables: Mapping[str, str] | None,
+    required: tuple[str, ...],
+    optional: tuple[str, ...],
+    by_place: bool = False,
 ) -> dict[str, str]:
-    """The keys of the settings file `ITHILDIN_SETTINGS` names, each checked to hold text."""
+    """The keys of the settings file `ITHILDIN_SETTINGS` names, each checked to hold text.
+
+    With `by_place`, the environment the file names adds the keys its row needs, as
+    the module's docstring says, which the file is checked for too.
+    """
     variables = os.environ if variables is None else variables
     named = variables.get(SETTINGS_VARIABLE, "")
     if not named:
@@ -114,6 +136,14 @@ def _values(
         raise SettingError(f"the settings file {named} cannot be read: {error}") from None
     except tomllib.TOMLDecodeError as error:
         raise SettingError(f"the settings file {named} is not TOML: {error}") from None
+    if by_place:
+        name = values.get("environment")
+        row = ENVIRONMENTS.get(name) if isinstance(name, str) else None
+        if row is None:
+            # The environment's own error names what is wrong, so neither set is refused here.
+            optional = (*optional, *_ON_AWS, *_ON_ONE_MACHINE)
+        else:
+            required = (*required, *_place_keys(row))
     extra = sorted(set(values) - set(required) - set(optional))
     if extra:
         raise SettingError(f"the settings file {named} holds keys no reader knows: {extra}")
@@ -126,6 +156,11 @@ def _values(
     return values
 
 
+def _place_keys(row: Environment) -> tuple[str, ...]:
+    """The keys an environment's row adds: AWS's three, or one machine's."""
+    return _ON_ONE_MACHINE if row.machine is not None else _ON_AWS
+
+
 def _environment(name: str) -> Environment:
     try:
         return environment(name)
@@ -135,7 +170,7 @@ def _environment(name: str) -> Environment:
 
 def read_settings(variables: Mapping[str, str] | None = None, boot_id: Path = BOOT_ID) -> Settings:
     """The settings the file `ITHILDIN_SETTINGS` names, or a `SettingError` saying what is wrong."""
-    return _settings(_values(variables, _REQUIRED, _OPTIONAL), boot_id)
+    return _settings(_values(variables, _REQUIRED, _OPTIONAL, by_place=True), boot_id)
 
 
 def _settings(values: Mapping[str, str], boot_id: Path) -> Settings:
@@ -146,17 +181,17 @@ def _settings(values: Mapping[str, str], boot_id: Path) -> Settings:
         raise SettingError(f"the boot id at {boot_id} cannot be read: {error}") from None
     if not is_name(boot):
         raise SettingError(f"the boot id at {boot_id} cannot name a key: {boot!r}")
-    optional = {key: Path(values[key]) for key in _OPTIONAL if key in values}
+    paths = {key: Path(values[key]) for key in (*_OPTIONAL, *_ON_ONE_MACHINE) if key in values}
     return Settings(
         environment=place,
         mirror=Path(values["mirror"]),
-        lake_bucket=values["lake_bucket"],
-        lake_prefix=values["lake_prefix"],
+        lake_bucket=values.get("lake_bucket"),
+        lake_prefix=values.get("lake_prefix"),
         pin=Path(values["pin"]),
         release_file=Path(values["release_file"]),
         boot=boot,
-        credentials=Path(values["credentials"]),
-        **optional,
+        credentials=Path(values["credentials"]) if "credentials" in values else None,
+        **paths,
     )
 
 
@@ -271,8 +306,12 @@ def read_monitoring_settings(
         variables,
         (*_REQUIRED, *_MONITORING_REQUIRED),
         (*_OPTIONAL, *_MONITORING_OPTIONAL),
+        by_place=True,
     )
-    worker = _settings({k: v for k, v in values.items() if k in (*_REQUIRED, *_OPTIONAL)}, boot_id)
+    worker = _settings(
+        {k: v for k, v in values.items() if k not in _MONITORING_REQUIRED + _MONITORING_OPTIONAL},
+        boot_id,
+    )
     state = Path(values["state"])
     if not state.is_dir():
         raise SettingError("the directory the key state names is not a directory")
