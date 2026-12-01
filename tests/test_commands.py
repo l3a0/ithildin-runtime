@@ -19,6 +19,8 @@ import sys
 import textwrap
 import time
 import types
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.metadata import entry_points
 from pathlib import Path
 
@@ -271,29 +273,37 @@ def _ended(child: subprocess.Popen[str], hang: str) -> tuple[str, str]:
         return child.communicate(timeout=HANG)
     except subprocess.TimeoutExpired:
         pytest.fail(f"the child did not end within {HANG} seconds: {hang}")
+
+
+@contextmanager
+def _child(tmp_path: Path, source: str, *args: str) -> Iterator[subprocess.Popen[str]]:
+    """A Python child running `source`, killed on the way out if it is still alive.
+
+    The kill covers a check that fails before the test waits for the child to
+    end, so a failed test never leaves a worker running.
+    """
+    script = tmp_path / "child.py"
+    script.write_text(source)
+    child = subprocess.Popen(
+        [sys.executable, str(script), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        yield child
     finally:
         if child.poll() is None:
             child.kill()
             child.communicate()
 
 
-def _start(tmp_path: Path, source: str, *args: str) -> subprocess.Popen[str]:
-    script = tmp_path / "child.py"
-    script.write_text(source)
-    return subprocess.Popen(
-        [sys.executable, str(script), *args],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
-
 def test_sigterm_ends_a_worker_waiting_for_its_plan_with_code_0(tmp_path: Path) -> None:
-    child = _start(tmp_path, CHILD, str(tmp_path))
-    assert child.stdout is not None
-    assert child.stdout.readline().strip() == "waiting"
-    child.send_signal(signal.SIGTERM)
-    out, err = _ended(child, "the worker did not stop on SIGTERM")
+    with _child(tmp_path, CHILD, str(tmp_path)) as child:
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == "waiting"
+        child.send_signal(signal.SIGTERM)
+        out, err = _ended(child, "the worker did not stop on SIGTERM")
     assert child.returncode == 0, err
     # It beat more than once while it waited, and ran no loop.
     assert out.strip() == "ended 0 True"
@@ -309,6 +319,8 @@ HELD_LOCK_CHILD = textwrap.dedent(
     from ithildinruntime.runtime import entry
 
     stop = entry._stop_on_sigterm()
+    # Nothing has signalled the process, so the stop is not set yet.
+    assert not stop.is_set()
     print("armed", flush=True)
     with stop._cond:
         # os.kill runs the handler before it returns, inside this block.
@@ -321,10 +333,10 @@ HELD_LOCK_CHILD = textwrap.dedent(
 def test_sigterm_sets_the_stop_event_while_the_main_thread_holds_its_lock(
     tmp_path: Path,
 ) -> None:
-    child = _start(tmp_path, HELD_LOCK_CHILD)
-    assert child.stdout is not None
-    assert child.stdout.readline().strip() == "armed"
-    out, err = _ended(child, "SIGTERM's handler deadlocked on the stop event's lock")
+    with _child(tmp_path, HELD_LOCK_CHILD) as child:
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == "armed"
+        out, err = _ended(child, "SIGTERM's handler deadlocked on the stop event's lock")
     assert child.returncode == 0, err
     assert out.strip() == "stopped True"
 
@@ -346,8 +358,8 @@ UNSIGNALLED_CHILD = textwrap.dedent(
 def test_a_process_that_armed_the_stop_exits_with_its_own_code_when_no_sigterm_comes(
     tmp_path: Path,
 ) -> None:
-    child = _start(tmp_path, UNSIGNALLED_CHILD)
-    _, err = _ended(child, "the thread waiting for SIGTERM kept the process alive")
+    with _child(tmp_path, UNSIGNALLED_CHILD) as child:
+        _, err = _ended(child, "the thread waiting for SIGTERM kept the process alive")
     assert child.returncode == 3, err
 
 
@@ -371,8 +383,8 @@ BURST_CHILD = textwrap.dedent(
 def test_a_burst_of_sigterms_that_fills_the_pipe_neither_blocks_nor_raises(
     tmp_path: Path,
 ) -> None:
-    child = _start(tmp_path, BURST_CHILD)
-    out, err = _ended(child, "a burst of SIGTERMs blocked the handler")
+    with _child(tmp_path, BURST_CHILD) as child:
+        out, err = _ended(child, "a burst of SIGTERMs blocked the handler")
     assert child.returncode == 0, err
     assert out.strip() == "stopped True"
 
