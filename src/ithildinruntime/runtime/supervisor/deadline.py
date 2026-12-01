@@ -15,12 +15,15 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    with no `sent_at` counts from its decision. Only a time strictly past the
    deadline halts, since the rule says "past".
    An order whose cancel is unsettled, `CancelSent`, has a deadline of its own
-   in the same pair of functions. It counts from its first `cancel` entry,
-   `cancel_at`, never from `sent_at`, and is the earlier of `CANCEL_LIMIT` later
-   and the same cutoff. Slice 1 decides 20 minutes before the close and its
-   cutoff is 10 minutes before it, so a limit of 30 minutes would always land on
-   the cutoff, and the page would leave a person no time before it. #153
-   measures the 2 minutes against Alpaca's own time to confirm a cancel.
+   in the same pair of functions, `core.cancel_deadline`, which the kill
+   switch's page on a cancel left pending reads too. It counts from the first
+   `cancel` entry since the order last left `CancelSent`, `cancel_at`, never
+   from `sent_at`, so a cancel the broker refused earlier lends a later cancel
+   none of its age, and a repeat of the cancel the order waits on does not
+   reset it. It is the earlier of `core.CANCEL_LIMIT` later and the same
+   cutoff. Slice 1 decides 20 minutes before the close and its cutoff is 10
+   minutes before it, so a limit of 30 minutes would always land on the
+   cutoff, and the page would leave a person no time before it.
 2. **The stop waits for the run's end.** Outside a backtest the run's stop is
    stored no earlier than `STOP_AFTER_CLOSE` past the run's end, the later of
    the close and the plan's last ping-only entry, so execution still serves a
@@ -48,14 +51,14 @@ from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
-    CANCEL_CUTOFF,
-    BeforeClose,
+    CANCEL_LIMIT,
     OrderRecord,
     OrderState,
     SessionTable,
-    to_utc,
+    cancel_cutoff,
+    cancel_deadline,
 )
-from ithildinruntime.core.broker_step import leg_name, pair_step
+from ithildinruntime.core.broker_step import leg_name, pair_step, pulled_step
 
 __all__ = [
     "CANCEL_LIMIT",
@@ -75,7 +78,6 @@ __all__ = [
 ]
 
 IN_DOUBT_LIMIT = timedelta(minutes=30)
-CANCEL_LIMIT = timedelta(minutes=2)
 STOP_AFTER_CLOSE = timedelta(minutes=5)
 STALL_AFTER_CLOSE = timedelta(minutes=60)
 # The dead-man check's grace, which #201 reads. It exceeds every deadline above
@@ -90,25 +92,14 @@ PAGES_A_DAY = 250
 PAGES_WARN_AT = 188
 
 
-def cancel_cutoff(at: datetime, sessions: SessionTable) -> datetime:
-    """The cancel cutoff of the session the time `at` falls in."""
-    session = sessions.opened_by(at)
-    return to_utc(session.day, BeforeClose(CANCEL_CUTOFF), sessions)
-
-
 def in_doubt_deadline(
     order: OrderRecord, decision_at: datetime, sessions: SessionTable
 ) -> datetime:
     """When an order in doubt or one whose cancel is unsettled halts the run, once past it."""
-    start, limit = _start(order, decision_at)
-    return min(start + limit, cancel_cutoff(decision_at, sessions))
-
-
-def _start(order: OrderRecord, decision_at: datetime) -> tuple[datetime, timedelta]:
-    """When an order's deadline counts from, and how long it runs."""
     if order.state is OrderState.CANCEL_SENT and order.cancel_at is not None:
-        return order.cancel_at, CANCEL_LIMIT
-    return (order.sent_at if order.sent_at is not None else decision_at), IN_DOUBT_LIMIT
+        return cancel_deadline(order.cancel_at, decision_at, sessions)
+    start = order.sent_at if order.sent_at is not None else decision_at
+    return min(start + IN_DOUBT_LIMIT, cancel_cutoff(decision_at, sessions))
 
 
 def past_deadline(
@@ -142,7 +133,7 @@ def past_deadline(
         if now > deadline:
             name = order.intent.client_order_id
             if order.state is OrderState.CANCEL_SENT:
-                start, _ = _start(order, decision_at)
+                start = order.cancel_at or order.sent_at or decision_at
                 cutoff = cancel_cutoff(decision_at, sessions)
                 # Dated, since a cancel left by an earlier session has a cutoff already past. The
                 # cutoff is the platform's own, set early, so the step reads true at any time.
@@ -158,11 +149,7 @@ def past_deadline(
                 pair_rule = pair_step(
                     [shown, *partners.get(name, [])], [str(order.broker_order_id)]
                 )
-                every = (
-                    f"on the broker's site cancel {shown} and every other order still open in the "
-                    "account at once, a leg of a pair with a filled partner included, since the "
-                    "platform does not resend"
-                )
+                every = pulled_step(shown)
                 state = switch()
                 if state is None:
                     rule = pair_rule

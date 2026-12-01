@@ -55,6 +55,7 @@ from ithildinruntime.execution.alarms import (
     LEASE_HELD_LONG,
     PROCESS_ENDING,
     PROCESS_ENDS,
+    SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
 )
 from ithildinruntime.execution.brokers.faults import Faults
@@ -246,6 +247,7 @@ class ExecutionWorker:
             handler=self.switch,
             failed=SWITCH_NOT_DONE,
             held=LEASE_HELD_LONG,
+            overdue=SWITCH_CANCEL_LATE,
             held_after=HELD_AFTER,
         )
 
