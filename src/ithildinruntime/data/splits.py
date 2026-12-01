@@ -14,6 +14,15 @@ instrument over a span of sessions. A `withdrawn` row ends a false split row.
 missing, unreadable or empty, on a wrong header, and on any row that fails a
 check, naming the row by its line.
 
+**What a row cites.** A row cites each saved answer it was read from as
+`sha256 <64 lowercase hex digits>` in its `read_from`, and every SHA-256 it
+cites must be listed in data/split_answers.csv, which `runtime.save_answer`
+writes only once the answer's copy off the machine matched. A `split` or
+`covered` row cites at least one, and a `withdrawn` row may cite none. A run of
+64 hex digits written any other way halts too, so a citation cannot pass
+unread. So no row is read before its answer is copied, and a fault in the
+listing halts every decision as a fault here does.
+
 **What a decision checks.** `LakeSource.read` gathers what covers each pair of
 consecutive sessions into `Snapshot.splits`, and `check_splits` judges it from
 the stored snapshot and the session table alone, so `source.judge` repeats it
@@ -55,6 +64,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import itertools
+import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -78,6 +88,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.sessions import SessionTable
 
 from .reference import SCHWAB_IMPORT, SecurityMaster
+from .split_answers import ANSWERS, load_answers
 
 __all__ = [
     "FALL",
@@ -121,6 +132,10 @@ _RAW = "raw"
 # How many sessions before the day both vendor lists were read a covered row ends, at least.
 _LATE = 5
 _FILE = "data/splits.csv"
+_LISTING = "data/split_answers.csv"
+# How a row cites a saved answer, and any run of hex digits as long as a SHA-256.
+_CITED = re.compile(r"(?<![0-9A-Za-z])sha256 ([0-9a-f]{64})(?![0-9A-Za-z])")
+_HEX_RUN = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64,}(?![0-9A-Fa-f])")
 # What follows a halt on the decision's own pair, which no covered row known by a live
 # decision can reach, since a row ends 5 sessions before the day it was added.
 _NEXT_SESSION = (
@@ -191,10 +206,19 @@ class SplitRecord:
 
 
 def load_splits(
-    path: Path = SPLITS, *, master: SecurityMaster, sessions: SessionTable
+    path: Path = SPLITS,
+    *,
+    master: SecurityMaster,
+    sessions: SessionTable,
+    answers: Path = ANSWERS,
 ) -> SplitRecord:
-    """Read the record, raising `Halt` as missing input on any fault in the file or a row."""
+    """Read the record, raising `Halt` as missing input on any fault in the file or a row.
+
+    `answers` is the listing of saved answers every SHA-256 a row cites must be in.
+    """
     name = _FILE if path == SPLITS else path.name
+    listed = load_answers(answers).sha256s
+    listing = _LISTING if answers == ANSWERS else answers.name
     try:
         data = path.read_bytes()
     except OSError as error:
@@ -220,6 +244,8 @@ def load_splits(
             "every decision halts until a release corrects it"
         )
     rows = [_row(n, line, name, master, sessions) for n, line in body]
+    for row in rows:
+        _refuse_citations(row, name, listed, listing)
     if not rows:
         raise Halt(f"{name} holds no row, and an empty record of splits is a missing one")
     _refuse_keys(rows, name)
@@ -286,6 +312,28 @@ def _row(n: int, line: str, name: str, master: SecurityMaster, sessions: Session
         read_from=raw["read_from"],
         line=n,
     )
+
+
+def _refuse_citations(row: SplitRow, name: str, listed: frozenset[str], listing: str) -> None:
+    """Refuse a row whose citations of saved answers are missing, unlisted or unreadable."""
+    where = f"{name} line {row.line}"
+    cited = _CITED.findall(row.read_from)
+    for run in _HEX_RUN.findall(row.read_from):
+        if run not in cited:
+            raise _bad(
+                where,
+                f"holds {run[:12]}..., a run of {len(run)} hex digits not written "
+                "`sha256 <64 lowercase hex digits>`, so its citation cannot be checked",
+            )
+    if not cited and row.kind != WITHDRAWN:
+        raise _bad(where, f"is a {row.kind} row that cites no SHA-256 of a saved answer")
+    for sha in cited:
+        if sha not in listed:
+            raise _bad(
+                where,
+                f"cites sha256 {sha}, which {listing} does not list, so its answer may not "
+                "be copied off the machine",
+            )
 
 
 def _refuse_keys(rows: Sequence[SplitRow], name: str) -> None:

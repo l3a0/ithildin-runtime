@@ -488,17 +488,35 @@ A withdrawal ends what the record held, so the net cap can grow with nothing hal
 
 `src/ithildinruntime/data/splits.csv` records every split of every instrument the platform reads, and the spans of sessions over which it holds every split. Every decision halts on a split it does not hold, apart from the three kinds the design doc's rule names as still reading as a move, and on a pair of sessions no covered row and no quote covers, so a person writes a row before a split's first session and when the covered rows fall behind. The design doc's rule that [a split reads as neither a gain nor a loss](design.md#a-backtest-names-what-it-could-not-have-traded-and-each-model-states-how-it-fails) says why. Rows are only ever added, by a pull request the owner merges, and `tests/test_data_files.py` pins each by hand.
 
-#### Fetch what a row is read from
+#### Fetch and save what a row is read from
 
-1. Save every answer fetched for the record of splits, whether or not a row cites it, under `~/.config/ithildin-runtime/splits/<date>/`, where `<date>` is the UTC date of the fetch, never in the repository. Save an issuer's filing as fetched and a vendor's answer as its connector returned it, and list each file's address and UTC fetch time in a `README.md` there. A later fetch of the date adds an entry and never changes one, and on a date whose listing is already locked [#250](https://github.com/l3a0/ithildin-runtime/issues/250) says how.
-2. Write the SHA-256 of each file a row cites into the row's `read_from`, beside its address and fetch time. `read_from` holds no comma, because the loader splits the row on commas.
+An answer a row is read from is recorded data. An issuer's filing can be fetched again, while a vendor's answer of that day cannot. So `runtime.save_answer` keeps two things true for every saved answer.
 
-These answers are recorded data, and an issuer's filing can be fetched again while a vendor's answer of that day cannot. So two things must hold for every saved answer, and [#250](https://github.com/l3a0/ithildin-runtime/issues/250) builds how.
+1. A saved answer and its entry are never replaced or deleted. The saved file is written only where no file of its key exists, and then locked with `chflags uchg`, which the same user can clear, so the lock guards against a mistake only. The copy and the entry's copy are written with S3's create-only write. The listing only grows, and `tests/test_data_files.py` pins each entry.
+2. A copy off the machine, checked against the answer's SHA-256, exists before any row can cite the answer. The command adds an entry only once the copy's SHA-256, read back from S3, matches. The loader halts every decision on a row that cites a SHA-256 the listing does not hold.
 
-1. A saved answer, and the listing of its address and fetch time, is never replaced or deleted.
-2. A copy off the machine of each answer and its listing, checked against each answer's SHA-256, exists before anything relies on the answer. Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) gives saved published texts a prefix the [replication rule](design.md#rule-1-the-replica-before-live) copies, the owner makes that copy by hand.
+The steps, in order.
 
-Until [#250](https://github.com/l3a0/ithildin-runtime/issues/250) lands, the owner keeps both by hand. Each date's folder is copied under the prefix `ithildin-runtime/splits/<date>/` of marketlake's backup bucket, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) gives the runtime a prefix of its own, with each SHA-256 compared against the folder's. The folder of 2026-11-27 is copied this way, and all its files, the listing included, are locked with `chflags uchg`. The same user can clear that flag, so it guards against a mistake only. Nothing reads the folder or the copy back on a schedule, an answer no row cites has its SHA-256 written nowhere, and the listing has none either. Nothing deploys yet, so the first reads that rely on a row are a stress run or a backtest run by hand, and then the first shadow decision, once [#202](https://github.com/l3a0/ithildin-runtime/issues/202) deploys on merge. The price is that losing or changing a file leaves rows citing answers nobody holds, and losing the listing loses the only address and fetch time of each answer no row cites. No vendor gives those answers again. A connector's rendering of a vendor's answer is what is kept, so a connector that drops a row or a page also goes unseen in the saved file.
+1. Fetch each answer for the record of splits into a file outside the repository, whether or not a row will cite it. Keep an issuer's filing as fetched and a vendor's answer as its connector returned it. The command never fetches.
+2. Save each file from a checkout on a branch, under the owner's AWS login, on the owner's Mac, because only macOS has `chflags`.
+
+   ```bash
+   uv run --with 'botocore[crt]' python -m ithildinruntime.runtime.save_answer --file <path> --address '<where it came from>' --fetched-from <YYYY-MM-DDTHH:MM:SSZ> --bucket <marketlake's backup bucket>
+   ```
+
+   - `--address` names the address fetched, or the call a connector made and its parameters, and keeps any comma. The listing is public, so the command refuses an address that carries a key, a token or a password.
+   - `--fetched-from` is the UTC instant the fetch started, to the second or to the minute. `--fetched-to` gives where a fetch that spans a time ended, and is the start where left out.
+   - `--name` gives the file a name other than its own. A name is letters, digits, dots, dashes and underscores, starting with no dot.
+   - `--bucket` is marketlake's backup bucket, the one a worker's settings name as `lake_bucket`.
+   - `--with 'botocore[crt]'` adds what botocore needs to read a login made with `aws login`.
+
+   It saves the file under `~/.config/ithildin-runtime/splits/<date>/<name>`, where `<date>` is the UTC date the fetch started, and locks it. It copies the file under `ithildin-runtime/splits/<date>/<name>` of the backup bucket, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) gives saved published texts a prefix the [replication rule](design.md#rule-1-the-replica-before-live) copies. It writes the entry beside the copy as `<name>.entry.csv`, so the address and fetch time leave the machine before the branch that lists them merges. Last, it adds the entry to `src/ithildinruntime/data/split_answers.csv` and prints the file's SHA-256.
+3. Write each SHA-256 a row cites into its `read_from` as `sha256 <64 lowercase hex digits>`, beside the address and fetch time. `read_from` holds no comma, because the loader splits the row on commas.
+4. Commit the listing's new entries on the branch, those no row cites included, and open a pull request.
+
+A run that stops partway, such as on a refused or unanswered call to S3, is finished by running the same command again. It goes on past each step already done, and locks a saved file it finds unlocked. Where a saved file, a copy or an entry already holds something else, it refuses, naming the key, and never writes over it, so a person decides which is right.
+
+The folder of 2026-11-27 was saved and copied by hand before the command existed. Its ten files are listed with the addresses and times its locked `README.md` gives, at the minute where that is all it gives, and its copy was checked against each SHA-256 with `S3Store.head`. Nothing reads the copy back on a schedule. [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s restore drill will, reading each answer's expected SHA-256 from the listing. Nothing deploys yet, so the first reads that rely on a row are a stress run or a backtest run by hand, and then the first shadow decision, once [#202](https://github.com/l3a0/ithildin-runtime/issues/202) deploys on merge. A connector's rendering of a vendor's answer is what is kept, so a connector that drops a row or a page also goes unseen in the saved file.
 
 #### Write a split row
 

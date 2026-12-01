@@ -1,0 +1,24 @@
+# The listing of saved split answers: every file saved for data/splits.csv, which stays
+# outside this repository under ~/.config/ithildin-runtime/splits/<date>/<name> and under
+# the same key in marketlake's backup bucket. data/split_answers.py reads it, and
+# data/splits.py refuses a row of data/splits.csv citing a SHA-256 not listed here.
+# `python -m ithildinruntime.runtime.save_answer` adds each entry once the copy's SHA-256
+# matched, and docs/what-a-person-runs.md says how a person runs it. Entries are only ever
+# added, and tests/test_data_files.py pins every one, so an edit or a removal fails CI.
+# - `address` names where the file was fetched from, or the call a connector made, and is
+#   kept as written, so a field holding a comma is quoted. It never holds a key or a token.
+# - `fetched_from` and `fetched_to` are the earliest and latest UTC instant of the fetch, to
+#   the second or to the minute as it was recorded, never padded.
+# - The entries of 2026-11-27 were saved and copied by hand, and take the addresses and times
+#   that date's locked README.md gives.
+date,name,address,fetched_from,fetched_to,sha256
+2026-11-27,i20263_ex99-1.htm,https://www.sec.gov/Archives/edgar/data/1327068/000117120020000271/i20263_ex99-1.htm,2026-11-27T04:25:21Z,2026-11-27T04:25:21Z,f120a201940f53769492893c6ab8baab35d99c99c7cd11065b9201c33167c5e2
+2026-11-27,0001171200-20-000271-index.htm,EDGAR's index page of the 8-K accession 0001171200-20-000271,2026-11-27T04:25:30Z,2026-11-27T04:25:30Z,80f0dacfcfb3aaf08496ed717ea3a4e0898ee6aacf7b898ce16840cef32e2a5b
+2026-11-27,i20281_uso-8k.htm,https://www.sec.gov/Archives/edgar/data/1327068/000117120020000310/i20281_uso-8k.htm,2026-11-27T04:25:30Z,2026-11-27T04:25:30Z,ed92f5717309dc282cb4759375063c5b46e193bbf48221bacd18d15a722a858a
+2026-11-27,0001171200-20-000310-index.htm,EDGAR's index page of the 8-K accession 0001171200-20-000310,2026-11-27T04:25:31Z,2026-11-27T04:25:31Z,8b7c96022bef5c7e32c44e9399fb1516eac957fd50401a21878597bf925e4ead
+2026-11-27,alphavantage-splits-GLD.json,"Alpha Vantage's SPLITS function for symbol GLD with datatype json, read through the Alpha Vantage connector",2026-11-27T04:26Z,2026-11-27T04:28Z,e2385bb7b104c384ed8f892724ba70e3297d3b8a3c2f1e4b5571de73e0a7c6e3
+2026-11-27,alphavantage-splits-QQQ.json,"Alpha Vantage's SPLITS function for symbol QQQ with datatype json, read through the Alpha Vantage connector",2026-11-27T04:26Z,2026-11-27T04:28Z,c64147e09228910757fb33cd3a495a079e5b8954d9f76e25272a684ccc3e642f
+2026-11-27,alphavantage-splits-SPY.json,"Alpha Vantage's SPLITS function for symbol SPY with datatype json, read through the Alpha Vantage connector",2026-11-27T04:26Z,2026-11-27T04:28Z,e1779bbaf798a1718970fbe3a88b5da27d10b2548bddf00ce089f13121c4afe1
+2026-11-27,alphavantage-splits-USO.json,"Alpha Vantage's SPLITS function for symbol USO with datatype json, read through the Alpha Vantage connector",2026-11-27T04:26Z,2026-11-27T04:28Z,fb893bfd2323a979f2f54e9452e2331f96247c8311d9055cdd409b3adecd5b15
+2026-11-27,massive-stocks-v1-splits-GLD-USO-SPY-QQQ.csv,"Massive's GET /stocks/v1/splits with ticker.any_of=GLD,USO,SPY,QQQ, limit 5000, sorted by execution_date ascending, read through the Massive connector, which returned the answer as CSV",2026-11-27T04:26Z,2026-11-27T04:26Z,aea349d40de211b9fe5f18c09b6227df8639692fe839924f25d246cc99ab33cc
+2026-11-27,README.md,"No fetch: the listing of this date's other nine files, written by hand before this file replaced it. Its time is the modification time the folder records",2026-11-27T04:26:30Z,2026-11-27T04:26:30Z,98b464fba2042c162297760cb50bb9df1fcad57221340cbc05ed105564dd080b

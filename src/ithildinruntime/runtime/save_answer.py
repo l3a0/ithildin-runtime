@@ -1,0 +1,277 @@
+"""The command that saves one fetched split answer once, locks it, copies it and lists it.
+
+    python -m ithildinruntime.runtime.save_answer --file PATH --address TEXT \
+        --fetched-from INSTANT [--fetched-to INSTANT] [--name NAME] --bucket NAME
+
+An answer a row of data/splits.csv is read from is recorded data: an issuer's
+filing can be fetched again, and a vendor's answer of that day cannot. So the
+command never fetches. A vendor's answer reaches a person through a session's
+connector, so the command takes a file already written, its address and its
+UTC fetch time, and keeps two promises for it.
+
+1. A saved answer, and the listing of its address and fetch time, is never
+   replaced or deleted.
+2. A copy off the machine, checked against the answer's SHA-256, exists before
+   any row can cite the answer.
+
+Its key is `<UTC date the fetch started>/<name>`, the name the file's own
+unless `--name` gives one. It makes four writes, in this order, and a run can
+stop between any two.
+
+1. **The saved file**, under `~/.config/ithildin-runtime/splits/<key>`,
+   through `FolderStore.create`, which links the checked bytes to the key and
+   refuses a key that exists.
+2. **The lock**, `chflags uchg`, which refuses a write, a rename over the file
+   and a delete. The same user clears it with no privilege, so it guards
+   against a mistake only, and only macOS has it.
+3. **The copy**, under `ithildin-runtime/splits/<key>` of marketlake's backup
+   bucket, through `S3Store.create`, which sends `If-None-Match: *` and the
+   SHA-256, and then `S3Store.head`, which reads the stored SHA-256 back.
+4. **The entry**, first copied beside the answer's as `<key>.entry.csv`, so
+   the address and fetch time leave the machine with the answer, then added to
+   data/split_answers.csv in the checkout, which a pull request merges.
+
+A second run with the same file and values finishes what the first left. A
+saved file, a copy or an entry that exists with the same bytes counts as done,
+and one that differs refuses, naming the key, and is never written over. A
+saved file found unlocked is locked. S3 accepts a create over a delete marker,
+so a rerun writes a deleted copy again. `S3Store` sends each call once, so a
+rerun is how a refused or unanswered call is tried again.
+
+The copy runs under the AWS login of the person running it, the owner's,
+because marketlake declares no role that may write under that prefix. On any
+refusal it writes one line to stderr and exits nonzero, having written
+nothing past the step that refused. docs/what-a-person-runs.md says when to
+run it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import stat
+import sys
+from collections.abc import Callable, Mapping, Sequence
+from datetime import date
+from pathlib import Path
+from typing import NoReturn, TextIO
+
+from ithildinruntime.adapters import AwsClients, FolderStore, S3Store
+from ithildinruntime.core import BlobStore, Halt, KeyExists, StoreError, sha256_of
+from ithildinruntime.data.split_answers import (
+    ANSWERS,
+    ENTRY_SUFFIX,
+    Answer,
+    answer_lines,
+    parse_answers,
+    refuse_answer,
+)
+
+__all__ = ["COPY_PREFIX", "FOLDER", "Lock", "chflags_lock", "main", "save"]
+
+FOLDER = Path.home() / ".config" / "ithildin-runtime" / "splits"
+COPY_PREFIX = "ithildin-runtime/splits/"
+# The region of marketlake's backup bucket and of every environment's row.
+_REGION = "us-east-1"
+
+
+class Lock:
+    """How the saved file is locked and how a lock is read, a seam a test on Linux replaces."""
+
+    def __init__(self, lock: Callable[[Path], None], locked: Callable[[Path], bool]) -> None:
+        self.lock = lock
+        self.locked = locked
+
+
+def _chflags_locked(path: Path) -> bool:
+    # Linux's stat carries no flags, so a file there reads as unlocked and its lock refuses.
+    return bool(getattr(os.stat(path), "st_flags", 0) & stat.UF_IMMUTABLE)
+
+
+def _chflags_lock(path: Path) -> None:
+    if not hasattr(os, "chflags"):
+        raise Halt(
+            "this machine has no chflags, which only macOS gives a user, so the saved file "
+            "cannot be locked. Save answers on the owner's Mac"
+        )
+    os.chflags(path, os.stat(path).st_flags | stat.UF_IMMUTABLE)
+
+
+chflags_lock = Lock(_chflags_lock, _chflags_locked)
+
+
+def save(
+    data: bytes,
+    answer: Answer,
+    *,
+    saved: BlobStore,
+    folder: Path,
+    copy: BlobStore,
+    listing: Path,
+    lock: Lock,
+) -> list[str]:
+    """Carry out each step not done yet, and say what each one found."""
+    if answer.sha256 != sha256_of(data):
+        raise Halt("the file's bytes do not hash to the SHA-256 the entry names")
+    if refused := refuse_answer(answer):
+        raise Halt(f"the entry {refused}")
+    text = _listing_text(listing)
+    held = parse_answers(text, listing.name).entry(answer.date, answer.name)
+    if held is not None and held != answer:
+        raise Halt(
+            f"{listing.name} already lists {held.key} with other values, and an entry is "
+            "never changed. Save the file under another name"
+        )
+    said = [_create(saved, answer.key, data, "the saved file")]
+    path = folder.joinpath(*answer.key.split("/"))
+    if lock.locked(path):
+        said.append("the saved file was already locked")
+    else:
+        lock.lock(path)
+        if not lock.locked(path):
+            raise Halt(f"the saved file {answer.key} reads as unlocked after its lock")
+        said.append("the saved file is locked")
+    said.append(_create(copy, COPY_PREFIX + answer.key, data, "the copy"))
+    entry = answer_lines(answer, header=True).encode("utf-8")
+    said.append(_create(copy, COPY_PREFIX + answer.key + ENTRY_SUFFIX, entry, "the entry's copy"))
+    if held is None:
+        if not text.endswith("\n"):
+            raise Halt(f"{listing.name} does not end in a new line, so no entry can follow it")
+        added = text + answer_lines(answer)
+        parse_answers(added, listing.name)
+        _write(listing, added)
+        said.append(f"{listing.name} lists it")
+    else:
+        said.append(f"{listing.name} already listed it")
+    return said
+
+
+def _create(store: BlobStore, key: str, data: bytes, what: str) -> str:
+    """Create a blob, or find it there with the same SHA-256, and read its SHA-256 back."""
+    sha = sha256_of(data)
+    try:
+        store.create(key, data, sha)
+        found = "written"
+    except KeyExists:
+        found = "already held"
+    stored = store.head(key).ref.sha256
+    if stored != sha:
+        raise Halt(
+            f"{what} at {key} holds bytes that hash to {stored}, not {sha}, so it is never "
+            "written over. A person decides which is right"
+        )
+    return f"{what} {found} at {key}, its SHA-256 read back"
+
+
+def _listing_text(listing: Path) -> str:
+    try:
+        return listing.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise Halt(f"{listing.name} cannot be read ({type(error).__name__})") from None
+
+
+def _write(listing: Path, text: str) -> None:
+    """Write the listing whole, so a reader sees the old file or the new one."""
+    temporary = listing.with_name(f".{listing.name}.{os.getpid()}")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        os.replace(temporary, listing)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+# The command
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        raise Halt(message)
+
+
+def _arguments(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = _Parser(prog="save_answer", allow_abbrev=False)
+    parser.add_argument("--file", required=True, type=Path)
+    parser.add_argument("--name")
+    parser.add_argument("--address", required=True)
+    parser.add_argument("--fetched-from", required=True)
+    parser.add_argument("--fetched-to")
+    parser.add_argument("--bucket", required=True)
+    return parser.parse_args(argv)
+
+
+def main(
+    argv: Sequence[str] | None = None,
+    *,
+    folder: Path = FOLDER,
+    copy: BlobStore | None = None,
+    listing: Path = ANSWERS,
+    lock: Lock = chflags_lock,
+    out: TextIO | None = None,
+    err: TextIO | None = None,
+) -> int:
+    hidden = {folder: "<folder>", Path.home(): "~"}
+    try:
+        given = _arguments(argv)
+        hidden[given.file.absolute().parent] = "<file's folder>"
+        data = given.file.read_bytes()
+        name = given.name or given.file.name
+        started = _started(given.fetched_from)
+        answer = Answer(
+            date=started,
+            name=name,
+            address=given.address,
+            fetched_from=given.fetched_from,
+            fetched_to=given.fetched_to or given.fetched_from,
+            sha256=sha256_of(data),
+        )
+        if refused := refuse_answer(answer):
+            raise Halt(f"the entry {refused}")
+        if copy is None:
+            copy = S3Store(AwsClients(_REGION).s3(), given.bucket)
+        said = save(
+            data,
+            answer,
+            saved=FolderStore(folder),
+            folder=folder,
+            copy=copy,
+            listing=listing,
+            lock=lock,
+        )
+        print(f"saved {answer.key} at sha256 {answer.sha256}", file=out or sys.stdout)
+        for line in said:
+            print(f"- {line}", file=out or sys.stdout)
+    except Exception as error:
+        if isinstance(error, Halt):
+            said = error.reason
+        elif isinstance(error, StoreError):
+            said = f"{type(error).__name__}: {error}. Run the command again to go on"
+        else:
+            said = f"{type(error).__name__}: {error}"
+        print(f"save_answer: {_one_line(said, hidden)}", file=err or sys.stderr)
+        return 1
+    return 0
+
+
+def _started(text: str) -> date:
+    if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T.*", text):
+        raise Halt(f"the fetch time {text!r} is no UTC instant")
+    try:
+        return date.fromisoformat(text[:10])
+    except ValueError:
+        raise Halt(f"the fetch time {text!r} is no UTC instant") from None
+
+
+_ABSOLUTE = re.compile(r"(?<![\w.>/~])/[^\s'\":,]+")
+
+
+def _one_line(said: str, hidden: Mapping[Path, str]) -> str:
+    """The reason on one line, with each folder the command knows replaced by a word for it."""
+    for path in sorted(hidden, key=lambda p: len(str(p)), reverse=True):
+        if len(str(path)) > 1:
+            said = said.replace(str(path), hidden[path])
+    return " ".join(_ABSOLUTE.sub("<path>", said).split())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

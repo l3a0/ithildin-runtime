@@ -1,9 +1,10 @@
-"""The data module's four files that only grow, pinned row by row.
+"""The data module's five files that only grow, pinned row by row.
 
-Acceptance test 20 on #5, and acceptance 1 of #189 for the record of splits.
-CI's checkout holds no history to compare with, so each row the security
-master, the two kind contracts and the record of splits held when it was
-added is written here by hand. Editing or removing a row fails the test, and
+Acceptance test 20 on #5, acceptance 1 of #189 for the record of splits, and
+#250 for the listing of saved split answers. CI's checkout holds no history to
+compare with, so each row the security master, the two kind contracts, the
+record of splits and the listing held when it was added is written here by
+hand. Editing or removing a row fails the test, and
 adding one means adding it here too.
 """
 
@@ -35,6 +36,7 @@ from ithildinruntime.data.reference import (
     load_price_kinds,
     load_quote_kinds,
 )
+from ithildinruntime.data.split_answers import ANSWERS, load_answers
 from ithildinruntime.data.splits import SPLITS, load_splits
 
 MASTER_ROWS = [
@@ -324,6 +326,68 @@ SPLIT_ROWS = [
 ]
 
 
+# Each entry of the listing of saved split answers, which only grows as the record does.
+ANSWER_ROWS = [
+    (
+        "2026-11-27,i20263_ex99-1.htm,https://www.sec.gov/Archives/edgar/data/1327068/000"
+        "117120020000271/i20263_ex99-1.htm,2026-11-27T04:25:21Z,2026-11-27T04:25:21Z,f120"
+        "a201940f53769492893c6ab8baab35d99c99c7cd11065b9201c33167c5e2"
+    ),
+    (
+        "2026-11-27,0001171200-20-000271-index.htm,EDGAR's index page of the 8-K accessio"
+        "n 0001171200-20-000271,2026-11-27T04:25:30Z,2026-11-27T04:25:30Z,80f0dacfcfb3aaf"
+        "08496ed717ea3a4e0898ee6aacf7b898ce16840cef32e2a5b"
+    ),
+    (
+        "2026-11-27,i20281_uso-8k.htm,https://www.sec.gov/Archives/edgar/data/1327068/000"
+        "117120020000310/i20281_uso-8k.htm,2026-11-27T04:25:30Z,2026-11-27T04:25:30Z,ed92"
+        "f5717309dc282cb4759375063c5b46e193bbf48221bacd18d15a722a858a"
+    ),
+    (
+        "2026-11-27,0001171200-20-000310-index.htm,EDGAR's index page of the 8-K accessio"
+        "n 0001171200-20-000310,2026-11-27T04:25:31Z,2026-11-27T04:25:31Z,8b7c96022bef5c7"
+        "e32c44e9399fb1516eac957fd50401a21878597bf925e4ead"
+    ),
+    (
+        "2026-11-27,alphavantage-splits-GLD.json,\"Alpha Vantage's SPLITS function for sym"
+        'bol GLD with datatype json, read through the Alpha Vantage connector",2026-11-27'
+        "T04:26Z,2026-11-27T04:28Z,e2385bb7b104c384ed8f892724ba70e3297d3b8a3c2f1e4b5571de"
+        "73e0a7c6e3"
+    ),
+    (
+        "2026-11-27,alphavantage-splits-QQQ.json,\"Alpha Vantage's SPLITS function for sym"
+        'bol QQQ with datatype json, read through the Alpha Vantage connector",2026-11-27'
+        "T04:26Z,2026-11-27T04:28Z,c64147e09228910757fb33cd3a495a079e5b8954d9f76e25272a68"
+        "4ccc3e642f"
+    ),
+    (
+        "2026-11-27,alphavantage-splits-SPY.json,\"Alpha Vantage's SPLITS function for sym"
+        'bol SPY with datatype json, read through the Alpha Vantage connector",2026-11-27'
+        "T04:26Z,2026-11-27T04:28Z,e1779bbaf798a1718970fbe3a88b5da27d10b2548bddf00ce089f1"
+        "3121c4afe1"
+    ),
+    (
+        "2026-11-27,alphavantage-splits-USO.json,\"Alpha Vantage's SPLITS function for sym"
+        'bol USO with datatype json, read through the Alpha Vantage connector",2026-11-27'
+        "T04:26Z,2026-11-27T04:28Z,fb893bfd2323a979f2f54e9452e2331f96247c8311d9055cdd409b"
+        "3adecd5b15"
+    ),
+    (
+        "2026-11-27,massive-stocks-v1-splits-GLD-USO-SPY-QQQ.csv,\"Massive's GET /stocks/v"
+        "1/splits with ticker.any_of=GLD,USO,SPY,QQQ, limit 5000, sorted by execution_dat"
+        "e ascending, read through the Massive connector, which returned the answer as CS"
+        'V",2026-11-27T04:26Z,2026-11-27T04:26Z,aea349d40de211b9fe5f18c09b6227df8639692fe'
+        "839924f25d246cc99ab33cc"
+    ),
+    (
+        "2026-11-27,README.md,\"No fetch: the listing of this date's other nine files, wri"
+        "tten by hand before this file replaced it. Its time is the modification time the"
+        ' folder records",2026-11-27T04:26:30Z,2026-11-27T04:26:30Z,98b464fba2042c1622977'
+        "60cb50bb9df1fcad57221340cbc05ed105564dd080b"
+    ),
+]
+
+
 HEAD = "added,source,first_session,last_session,price_kind,venues,delay,volume_counted,read_from"
 
 
@@ -339,6 +403,7 @@ def _data_rows(path: Path) -> list[str]:
         (PRICE_KINDS, KIND_ROWS),
         (QUOTE_KINDS, QUOTE_ROWS),
         (SPLITS, SPLIT_ROWS),
+        (ANSWERS, ANSWER_ROWS),
     ],
 )
 def test_every_row_held_when_it_was_added_is_still_there_unchanged(
@@ -349,7 +414,7 @@ def test_every_row_held_when_it_was_added_is_still_there_unchanged(
     assert len(rows) == len(pinned), f"a row was added to {path.name}, so pin it here too"
 
 
-@pytest.mark.parametrize("path", [MASTER, PRICE_KINDS, QUOTE_KINDS])
+@pytest.mark.parametrize("path", [MASTER, PRICE_KINDS, QUOTE_KINDS, ANSWERS])
 def test_every_row_has_the_fields_its_header_names(path: Path) -> None:
     """A comma inside a field splits it, and the reader would drop what follows unseen."""
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line]
@@ -362,6 +427,7 @@ def test_every_file_loads() -> None:
     assert len(load_price_kinds().rows) == len(KIND_ROWS)
     assert len(load_quote_kinds().rows) == len(QUOTE_ROWS)
     assert len(load_splits(master=load_master(), sessions=load_sessions()).rows) == len(SPLIT_ROWS)
+    assert len(load_answers().entries) == len(ANSWER_ROWS)
 
 
 CHAN = "quantitative-trading:data/inputdata_etf/{}.csv"
