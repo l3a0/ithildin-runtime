@@ -331,6 +331,7 @@ def test_a_memory_reading_that_fails_pages_and_never_reads_as_zero(world: World)
     (alarm,) = world.channel.alarms
     assert alarm.cause == f"monitoring.load-near:memory-unread:{BOOT}"
     assert "FileNotFoundError" in alarm.reason
+    assert f"read at {FIRST:%Y-%m-%dT%H:%M}Z" in alarm.reason
     assert json.loads(lines[0][5:])["memory"] == {"failed": "FileNotFoundError"}
 
 
@@ -349,6 +350,7 @@ def test_cpu_pages_only_once_a_whole_hour_averages_past_15_percent(world: World)
     (alarm,) = world.channel.alarms
     assert alarm.cause == f"monitoring.load-near:cpu:{BOOT}"
     assert "averaged 50.0%" in alarm.reason and f"{CPU_LIMIT:.0%}" in alarm.reason
+    assert "read at " in alarm.reason
     assert json.loads(lines[-1][5:])["cpu"]["hour"] == 0.5
 
 
