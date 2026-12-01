@@ -1164,10 +1164,10 @@ def test_a_stall_alarm_after_a_hold_says_every_strategy_is_already_held(world: W
     (stall,) = [a for a in world.alarms() if "ends with no stop" in a][1:]
     assert stall.endswith(
         "so the supervisor ends with no stop. Each strategy this start's alarms name as held "
-        "stays held until a person clears it, and one whose halts could not be read stays held "
-        "only where a halt is there. Once every missing result and record lands, a "
-        "person who starts the supervisor's unit again on this boot before midnight in New York "
-        "on the run's day still stores the stop, or the run's halt where one is owed, and "
+        "stays held while a halt no clear has released is there. Once every missing result and "
+        "record lands, a person who starts the supervisor's unit again on this boot before "
+        "midnight in New York on the run's day still stores the stop, or the run's halt where "
+        "one is owed, and "
         "otherwise the next session's start holds every strategy"
     )
     assert "unless" not in stall
@@ -1702,7 +1702,7 @@ def test_a_stall_after_halts_that_could_not_be_read_says_they_stay_only_where_th
     assert outcome.code == EXIT_STALLED, outcome.line
     assert world.held() == []
     stall = world.alarms()[-1]
-    assert "one whose halts could not be read stays held only where a halt is there" in stall
+    assert "stays held while a halt no clear has released is there" in stall
     assert "unless" not in stall
 
 

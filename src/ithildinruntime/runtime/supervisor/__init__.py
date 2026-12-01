@@ -53,11 +53,11 @@ One start runs in this order.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, or a ping-only
    entry monitoring has not recorded that long past the entry's own time,
    alarms, naming each against its own time, and the start ends with no stop.
-   Where this start's alarms named a strategy held, by its own hold or by a
-   halt no clear has released, the alarm says it stays held until a person clears
-   it, or only where a halt is there for one whose halts could not be read, and
-   that a later start still stores the stop, rather than promise that the start
-   keeps the next session from holding it.
+   Where this start's alarms named a strategy held, by its own hold, by a halt
+   no clear has released or by a read that failed, the alarm says it stays held
+   while a halt no clear has released is there, and that a later start still
+   stores the stop, rather than promise that the start keeps the next session
+   from holding it.
 
 It is safe as one instance, because each write it makes is create-only. A
 second instance acting on the same read of the run needs the plan's lease,
@@ -524,9 +524,9 @@ class Supervisor:
 
     def _watch(self, plan: Plan, *, held: bool = False) -> Outcome:
         """Watch the run to its stop, or to the reason it ends. `held` says this start's alarms
-        named a strategy held, by its own hold, by a halt no clear has released or by halts it could
-        not read, so the stall alarm says it stays held rather than promise a restart can keep the
-        next session from holding it."""
+        named a strategy held, by its own hold, by a halt no clear has released or by a read that
+        failed, so the stall alarm says it stays held while a halt no clear has released is there,
+        rather than promise a restart can keep the next session from holding it."""
         stages = [stage.name for stage in self._table.stages]
         decisions = [d.at for d in plan.decisions]
         end = _end(plan, self._sessions)
@@ -580,12 +580,11 @@ class Supervisor:
                 said = "; and ".join(parts)
                 if held:
                     after = (
-                        "Each strategy this start's alarms name as held stays held until a "
-                        "person clears it, and one whose halts could not be read stays held only "
-                        "where a halt is there. Once every missing result and record lands, a "
-                        "person "
-                        "who starts the supervisor's unit again on this boot before midnight in "
-                        "New York on the run's day still stores the stop, or the run's halt "
+                        "Each strategy this start's alarms name as held stays held while a halt "
+                        "no clear has released is there. Once every missing result and record "
+                        "lands, a person who starts the supervisor's unit again on this boot "
+                        "before midnight in New York on the run's day still stores the stop, or "
+                        "the run's halt "
                         "where one is owed, and otherwise the next session's start holds every "
                         "strategy"
                     )
