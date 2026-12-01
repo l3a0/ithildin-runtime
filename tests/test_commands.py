@@ -272,17 +272,28 @@ def _first_line(child: subprocess.Popen[str], hang: str) -> str:
     """The child's first line of stdout, or a failure that names `hang`.
 
     It reads the pipe a byte at a time, because a buffered `readline` could take
-    the child's later lines too, and `communicate` would never see them.
+    the child's later lines too, and `communicate` would never see them. A child
+    that ends first fails with its exit code and stderr, so a crash reads as a
+    crash rather than as a hang.
     """
     assert child.stdout is not None
     fd = child.stdout.fileno()
     deadline = time.monotonic() + HANG
     line = b""
     while not line.endswith(b"\n"):
-        ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
-        byte = os.read(fd, 1) if ready else b""
+        left = deadline - time.monotonic()
+        ready, _, _ = select.select([fd], [], [], max(0.0, left))
+        if not ready or left <= 0:
+            pytest.fail(f"the child printed no first line within {HANG} seconds: {hang}")
+        byte = os.read(fd, 1)
         if not byte:
-            pytest.fail(f"the child ended or waited {HANG} seconds before a first line: {hang}")
+            try:
+                _, err = child.communicate(timeout=HANG)
+            except subprocess.TimeoutExpired:
+                err = "it closed its stdout and went on running"
+            pytest.fail(
+                f"the child ended with code {child.returncode} before a first line: {hang}\n{err}"
+            )
         line += byte
     return line.decode().strip()
 
