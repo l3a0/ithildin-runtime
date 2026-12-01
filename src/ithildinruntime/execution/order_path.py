@@ -418,9 +418,11 @@ class Unstored:
     ) -> None:
         """Append an answer to a `row_cancel` until it lands.
 
-        It appends nothing where the journal already holds this answer, as an
-        append whose reply was lost leaves it, or where an earlier answer settled
-        the cancel, so one broker answer is never journaled twice.
+        It appends nothing where the journal already holds this very answer, as
+        an append whose reply was lost leaves it, so one broker answer is never
+        journaled twice. Another answer of the same cancel, such as a lookup's
+        that settled it first, is another message of the broker's, so this one
+        is journaled beside it, and the fold keeps the first settling one.
         """
         tries = None if once else self._patience.tries(report)
 
@@ -432,11 +434,15 @@ class Unstored:
             finally:
                 report()
 
-        for _ in range(_NUMBERS):
+        for attempt in range(_NUMBERS):
             view = tried(self._journal.view)
-            if record.outcome == "settled" and record.answers in view.rows_settled:
-                break
-            held = tried(lambda: [record_of(e) for e in self._journal.read(after=record.answers)])
+            # The first try of a fresh answer can find nothing landed, so it reads no tail.
+            fresh = once and attempt == 0
+            held = (
+                []
+                if fresh
+                else tried(lambda: [record_of(e) for e in self._journal.read(after=record.answers)])
+            )
             if record in held:
                 # An append whose reply was lost landed all the same.
                 break
@@ -651,7 +657,7 @@ def _row_what(record: RowCancelAnswerEntry, broker: str | None = None) -> str:
     """An answer to a `row_cancel`, as a page names it: the broker's id, the entry and its words."""
     whose = "" if broker is None else f" of the broker's {_shown(broker)}"
     return (
-        f"the answer to the cancel{whose} by its id at entry {record.answers}, which says it "
+        f"the answer to the cancel{whose} by its id at entry {record.answers}, which says: "
         f"{record.reason}"
     )
 

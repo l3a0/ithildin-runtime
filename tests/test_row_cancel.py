@@ -47,13 +47,14 @@ from ithildinruntime.journal import (
     CancelEntry,
     RowCancelAnswerEntry,
     RowCancelEntry,
+    TakeoverEntry,
     UnmatchedOrderEntry,
     past_bounds,
 )
 from ithildinruntime.runtime.supervisor.deadline import rows_past_deadline
 from tests.support.journals import AT, add
 from tests.support.send_world import CHAN, SendWorld
-from tests.support.sim_world import ACCOUNT, USO
+from tests.support.sim_world import ACCOUNT, DEPLOYMENT, USO
 from tests.support.watched_broker import watch_cancels
 from tests.test_journal_book import accepts, at, refuses
 from tests.test_kill_switch import (
@@ -723,6 +724,8 @@ def test_one_answer_whose_append_lands_but_reads_as_failed_is_journaled_once(mon
         switch(made)(lambda: None)
     assert lost and calls.count(foreign) == 1
     assert [a.outcome for a in answers_of(made)] == ["refused"]
+    # It is kept no more, so nothing names it as an answer the journal did not take.
+    assert made.account._held().unstored.names() == ()
 
 
 def test_no_done_is_journaled_while_a_cancel_by_the_brokers_id_is_pending(monkeypatch) -> None:
@@ -1085,6 +1088,9 @@ def test_a_row_cancel_that_is_the_first_take_of_a_dead_holders_lease_journals_th
     assert calls == [foreign]
     kinds = made.kinds()
     assert "takeover" in kinds and kinds.index("takeover") < kinds.index("row_cancel")
+    # Its list, which the broker cannot give again, is filed under the pass's own run.
+    (took,) = [e for e in entries(made) if isinstance(e, TakeoverEntry)][-1:]
+    assert took.orders.key.startswith(f"runs/{DEPLOYMENT}/{made.run}/execution/takeovers/")
 
 
 def test_an_answer_the_store_refuses_once_lands_on_the_retry_and_pages_once(monkeypatch) -> None:
@@ -1132,3 +1138,109 @@ def test_a_read_that_did_not_come_whole_looks_up_no_pending_row_it_leaves_out(
     assert foreign not in lookups
     assert "no longer lists" not in halted.value.reason
     assert len(made.view().pending_rows) == 1
+
+
+@pytest.mark.parametrize("case", ["absent", "takeover fails"])
+def test_a_row_cancel_goes_out_on_an_absent_lease_and_under_a_failed_takeover(
+    monkeypatch, case
+) -> None:
+    """As a cancel by client order id does, so no lease fault stops the kill switch's cancel."""
+    made = resting()
+    pull(made, b'{"pulled": "first"}')
+    assert switch(made)(lambda: None) is True
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    made.store.drop(account_lease_key(ACCOUNT))
+    if case == "takeover fails":
+
+        def orders(self, since):
+            raise BrokerUnavailable("orders", TimeoutError)
+
+        monkeypatch.setattr(SimulatedBroker, "orders", orders)
+    pull(made, b'{"pulled": "second"}')
+    calls = watch_cancels(monkeypatch)
+    # The lease's own alarm pages its fault, and the cancel goes out and settles.
+    assert switch(made)(lambda: None) is True
+    assert calls == [foreign]
+    assert [row.broker_order_id for row in rows_of(made)] == [foreign]
+    kinds = made.kinds()
+    if case == "absent":
+        assert kinds.index("takeover") < kinds.index("row_cancel")
+    else:
+        assert "takeover" not in kinds[kinds.index("switch_done") :]
+
+
+def test_pulling_the_switch_again_settles_a_cancel_by_the_brokers_id_past_its_deadline(
+    monkeypatch,
+) -> None:
+    """The route the unsettled-cancel page gives once the switch was released, past the deadline."""
+    made = resting()
+    foreign = lost_request(made)
+    pull(made, b'{"pulled": "first"}')
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    (row,) = made.view().pending_rows
+    made.store.blobs.pop(kill_switch_key(ACCOUNT))
+    assert switch(made)(lambda: None) is True
+    made.clock.at = row.at + CANCEL_LIMIT + timedelta(seconds=30)
+    made.faults = Faults()
+    sim = made.broker()
+    sim.cancel(foreign)
+    pull(made, b'{"pulled": "second"}')
+    calls = watch_cancels(monkeypatch)
+    assert switch(made)(lambda: None) is True
+    assert calls == [] and made.view().pending_rows == ()
+    assert answers_of(made)[-1].outcome == "settled"
+
+
+def test_a_kept_reply_lands_beside_a_lookups_answer_that_settled_the_cancel_first(
+    monkeypatch,
+) -> None:
+    """Each is a message of the broker's, so neither stands in for the other."""
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+    armed = [True]
+
+    def before(number: int, op: str, key: str) -> None:
+        if armed[0] and op == "create" and key.startswith("journal/"):
+            if made.kinds()[-1:] == ["row_cancel"]:
+                raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    shared = made.account._held()
+    # What is kept names the broker's id, which the page for it gives.
+    assert any(f"the broker's {foreign}" in one for one in shared.unstored.names())
+    (kept,) = [record for record, _ in shared.unstored._rows]
+    armed[0] = False
+    # A lookup's settled answer lands first, as another instance's pass would journal it.
+    other = replace(
+        kept, raw=b'{"lookup": true}', received_at=kept.received_at + timedelta(seconds=5)
+    )
+    journal = shared.unstored._journal
+    journal.record(journal.view(), other, other.received_at)
+    shared.unstored.settle(lambda: None)
+    assert answers_of(made) == [other, kept]
+    assert shared.unstored.names() == ()
+
+
+def test_a_kept_answer_the_journal_still_refuses_halts_the_next_send(monkeypatch) -> None:
+    """While the broker's answer is held only in memory, nothing new goes out."""
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+
+    def before(number: int, op: str, key: str) -> None:
+        if op == "create" and key.startswith("journal/") and made.kinds()[-1:] == ["row_cancel"]:
+            raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    with pytest.raises(Halt) as halted:
+        made.account._held().settle(lambda: None)
+    assert (
+        f"the journal still does not take the answer to the cancel of the broker's {foreign}"
+        in (halted.value.reason)
+    )

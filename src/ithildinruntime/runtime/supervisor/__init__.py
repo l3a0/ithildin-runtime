@@ -742,13 +742,15 @@ class Supervisor:
         # Alarmed first, so the orders are named even where the halt cannot be stored. A cancel
         # past its deadline has a row of its own, and its step leads its page.
         if cancels:
-            # A cancel by the broker's id settles once a lookup of its id finds the order ended,
-            # which the kill switch's pass and each decision's sync make.
+            # A cancel by the broker's id settles once a lookup of its id finds the order ended.
+            # Past its deadline the supervisor halts each run before its sync, so only a pulled
+            # kill switch's pass makes that lookup then.
             rows = [one for one in cancels if one.startswith("the cancel by its id ")]
             by_id = (
                 " A cancel by the broker's id settles once the broker no longer lists its order "
                 "and a lookup of its id finds the order ended, which a pulled kill switch's pass "
-                "makes, so pulling the switch again looks it up. A lookup that never finds it "
+                "makes on its own while the switch is pulled, so where it was released, pulling it "
+                "again looks it up. A lookup that never finds it "
                 "ended leaves it to the owner."
                 if rows
                 else ""
