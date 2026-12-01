@@ -15,9 +15,17 @@ tries four writes after one, as the class says.
 `except Exception` inside a handler cannot turn a stop into a halt. A stop says
 nothing about the decision, which a later check starts again where it finds no
 result stored for it.
+
+`Waiting` ends the one handler a loop keeps for a control blob, such as
+execution's kill switch, at a take of a lease another handler holds. It is no
+`Halt`, so no `except Halt` inside the handler turns a wait into a failure.
 """
 
-__all__ = ["Halt", "Outage", "Stopped"]
+from __future__ import annotations
+
+from datetime import datetime
+
+__all__ = ["Halt", "Outage", "Stopped", "Waiting"]
 
 
 class Halt(Exception):
@@ -62,3 +70,33 @@ class Stopped(BaseException):
     any message the handler holds to the queue. A clock's wait raises it, and a
     handler waits that way only before it has written anything.
     """
+
+
+class Waiting(Exception):
+    """End a kept handler's item at a take of a lease another handler holds, to be tried again.
+
+    The receive loop cannot read a lease, so the wait carries what it needs.
+
+    - `key` is the lease's key.
+    - `holder` is the holder's words, as the take's halt gives them.
+    - `taken` is when that holder took the lease, as the lease records it, or
+      `None` where the take lost a race and read no lease of the winner's.
+    - `seen` is the handler's clock at the take, which the loop compares with
+      `taken`, so the loop reads no wall clock of its own.
+    """
+
+    def __init__(
+        self,
+        reason: str,
+        *,
+        key: str,
+        holder: str | None = None,
+        taken: datetime | None = None,
+        seen: datetime | None = None,
+    ) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.key = key
+        self.holder = holder
+        self.taken = taken
+        self.seen = seen

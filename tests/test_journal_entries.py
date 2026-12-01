@@ -63,6 +63,7 @@ from ithildinruntime.journal import (
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
+    SwitchDoneEntry,
     TakeoverEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -173,14 +174,15 @@ SAMPLES: tuple[Record, ...] = (
         (NAME,),
     ),
     TakeoverEntry('"e1"', 9, None, None, AT, BlobRef("t.json", "b" * 64), ()),
+    SwitchDoneEntry('"switch-1"', AT, 2),
 )
 
-TAKEOVER = SAMPLES[-2]
+TAKEOVER = SAMPLES[-3]
 
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 27
+    assert len(KINDS) == 28
 
 
 # Acceptance 1: each kind there and back.
@@ -240,6 +242,7 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         TakeoverEntry('"tag-2"', 2, None, None, AT, BlobRef("t.json", "c" * 64), ()),
     ]
     given += [PauseEntry("paper", "2026-11-02", AT, (CHAN,), "no stop", (), True)]
+    given += [SwitchDoneEntry('"switch-1"', AT, 2)]
     view = journal.view()
     kept = []
     for record in given:
@@ -567,6 +570,9 @@ BIG = b"x" * RAW_LIMIT
         (cancel(NAME, "b-1", 0, 1), "it names the attempt 0, which no cancel is"),
         (cancel(NAME, "b-1", 1, 0), "it names entry 0 as its cause, which no journal holds"),
         (cancel(NAME, "b 1", 1, 1), "the broker's order id is not a broker's id"),
+        (SwitchDoneEntry('"t"', AT, 1), None),
+        (SwitchDoneEntry("", AT, 1), "it names no tag"),
+        (SwitchDoneEntry('"t"', AT, 0), "it names entry 0, which no journal holds"),
         *(
             (dataclasses.replace(answer, answers=number), past)
             for answer in (cancelled(NAME, 1), cancel_refused(NAME, 1), cancel_answer(NAME, 1))
@@ -897,6 +903,9 @@ def _committed() -> list[tuple[Record, datetime]]:
         ),
         CancelEntry(names[10], "o-11", 2, 43),
         CancelledEntry(names[10], 69, Decimal(0), b'{"status":"canceled"}', False, t(70)),
+        # A kill switch's cancels journaled done, appended after entry 70 so no earlier entry
+        # is written again. It names the read of entry 62.
+        SwitchDoneEntry('"5f1c0e9a2b7d4c3e8a6f0b1d2c3e4f5a"', t(71) - timedelta(seconds=30), 62),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -980,10 +989,12 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # firing stored and cleared, and a plan of the next day whose one closing-auction order a
     # crash leaves sending and the recover after it gives up as lost. A pause moves nothing,
     # and a take of the lease that crash left held finds no order late. Order 11's cancel comes
-    # last: an answer that settles nothing, a refusal, and a second cancel the broker confirms.
+    # next: an answer that settles nothing, a refusal, and a second cancel the broker confirms.
+    # A kill switch's cancels journaled done come last, and move nothing.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
     assert {
         "through": whole.through.seq,
+        "switched": [[tag, at.isoformat(), seq] for (tag, at), seq in whole.switched.items()],
         "cash": format(whole._cash, "f"),
         "records": list(whole.records),
         "unmatched": [[one.seq, one.kind, one.name] for one in whole.unmatched],
@@ -1065,3 +1076,13 @@ def test_2_the_old_fixture_still_reads_and_its_replay_halts_on_its_kind(tmp_path
     assert len(list(journal.read())) == 3
     with pytest.raises(Halt, match="entry 1 is of the kind 'fixture'"):
         journal.view()
+
+
+def test_a_done_entry_that_names_no_read_halts_the_fold() -> None:
+    """A `switch_done` stands on a read of the broker, so one naming any other entry halts."""
+    journal = Journal(Memory(), ACCOUNT, WRITER)
+    view = journal.view()
+    _, view = journal.record(view, opening(), AT)
+    with pytest.raises(Halt) as halted:
+        journal.record(view, SwitchDoneEntry('"t"', AT, 1), AT)
+    assert "names entry 1, which is no read before it" in halted.value.reason

@@ -599,7 +599,7 @@ Each component runs as its own process, from a command that `pyproject.toml` ins
 | `ithildin-supervisor` | Holds every strategy after a stop that left no clean-shutdown record, writes the day's plan and the local release file, halts the run past an order's deadline, and writes the run's stop after the close |
 | `ithildin-data` | Starts the time servers, waits for the day's plan and cuts each decision's snapshot |
 | `ithildin-alpha`, `ithildin-cost`, `ithildin-risk`, `ithildin-portfolio` | Wait for the day's plan and run their stages |
-| `ithildin-execution` | Starts the time servers, waits for the day's plan, recovers and sends |
+| `ithildin-execution` | Starts the time servers, waits for the day's plan, recovers and sends, and runs the kill switch's pass at every start before the run's stop and on each pull |
 | `ithildin-monitoring` | Starts the time servers, waits for the day's plan, pages each decision's stored halts and flags once, pings the dead-man check after each decision, and watches the clock and the supervisor's heartbeat between decisions |
 | `ithildin-forwarder` | Reads the host's journal from where it left off and pages each alarm line a runtime unit writes to the environment's push topic, one page per cause. One runs per host, and a journal that ends stops it with an error, so its unit restarts it |
 
