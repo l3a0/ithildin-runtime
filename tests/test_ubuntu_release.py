@@ -40,7 +40,11 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 OUTSIDE_CALLS = {("board.yml", "board")}
 # The prose that names the release or its runner, which a move changes by hand.
 PROSE = ("Dockerfile", ".github/workflows/image.yml", "docs/architecture/07-deployment.md")
-NAMED = re.compile(r"(?:ubuntu[-:]|Ubuntu )(\d{2}\.\d{2})")
+# A release with or without "Ubuntu" before it, as `ubuntu-26.04-arm`, `ubuntu:26.04` or
+# "The 26.04 base", and not a version such as uv's 0.13.10.
+NAMED = re.compile(r"(?<![\d.])(\d{2}\.(?:04|10))(?![\d.])")
+# The systemd the prose says writes the host's journal, which SYSTEMD lists for the release.
+SYSTEMD_NAMED = re.compile(r"same systemd (\d+)")
 
 
 def _release() -> str:
@@ -88,13 +92,20 @@ def runner_problems(workflows: dict[str, dict], release: str) -> list[str]:
     return found
 
 
-def prose_problems(texts: dict[str, str], release: str) -> list[str]:
-    """Each release a file names other than `release`."""
-    return [
+def prose_problems(texts: dict[str, str], release: str, systemd: int) -> list[str]:
+    """Each release a file names other than `release`, and each other systemd it says writes
+    the host's journal."""
+    found = [
         f"{name} names Ubuntu {named}, not {release}"
         for name, text in texts.items()
         for named in sorted(set(NAMED.findall(text)) - {release})
     ]
+    found.extend(
+        f"{name} names systemd {named}, not {systemd}"
+        for name, text in texts.items()
+        for named in sorted(set(SYSTEMD_NAMED.findall(text)) - {str(systemd)})
+    )
+    return found
 
 
 def _workflows() -> dict[str, dict]:
@@ -122,12 +133,22 @@ def test_every_job_runs_on_the_named_release() -> None:
 def test_the_prose_names_the_release_and_no_other() -> None:
     texts = {name: (ROOT / name).read_text(encoding="utf-8") for name in PROSE}
     assert all(NAMED.search(text) for text in texts.values())
-    assert prose_problems(texts, _release()) == []
+    assert SYSTEMD_NAMED.search(texts["Dockerfile"])
+    assert SYSTEMD_NAMED.search(texts["docs/architecture/07-deployment.md"])
+    assert prose_problems(texts, _release(), _systemd()[_release()]) == []
 
 
-def test_prose_naming_another_release_fails() -> None:
-    texts = {"a": "Its base is Ubuntu 26.04, on ubuntu-26.04-arm.", "b": "`ubuntu:24.04`"}
-    assert prose_problems(texts, "26.04") == ["b names Ubuntu 24.04, not 26.04"]
+def test_prose_naming_another_release_or_systemd_fails() -> None:
+    texts = {
+        "a": "Its base is Ubuntu 26.04, on ubuntu-26.04-arm, with uv 0.13.10.",
+        "b": "`ubuntu:24.04`",
+        "c": "The 24.04 base holds the same systemd 255 that writes it.",
+    }
+    assert prose_problems(texts, "26.04", 259) == [
+        "b names Ubuntu 24.04, not 26.04",
+        "c names Ubuntu 24.04, not 26.04",
+        "c names systemd 255, not 259",
+    ]
 
 
 @pytest.mark.parametrize(

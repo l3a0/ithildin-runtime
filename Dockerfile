@@ -11,8 +11,8 @@
 # or this header, image.yml's or 07-deployment.md's text names another release, and
 # scripts/image_check.py fails an image whose release or systemd major differs from it.
 # So a move to another release starts with that file, and these checks name everything
-# else here it must change. The VM's machine image is held to it by #323, which builds
-# the VM.
+# else here it must change. #323, which builds the VM, must hold the VM's machine image
+# to it too.
 #
 # Its Python is the exact release .python-version pins, the release the runner jobs in
 # ci.yml run the suite on, which image.yml passes in as PYTHON_VERSION. The build of it is

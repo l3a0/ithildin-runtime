@@ -314,9 +314,13 @@ def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
 
 def test_dependabot_proposes_the_bases_and_the_rescan_runs_on_a_schedule() -> None:
     updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
-    assert {"package-ecosystem": "docker", "directory": "/"}.items() <= next(
-        u for u in updates["updates"] if u["package-ecosystem"] == "docker"
-    ).items()
+    docker = next(u for u in updates["updates"] if u["package-ecosystem"] == "docker")
+    assert {"package-ecosystem": "docker", "directory": "/"}.items() <= docker.items()
+    # The base follows the VM's release, so Dependabot proposes digests and no new release.
+    assert {
+        "dependency-name": "ubuntu",
+        "update-types": ["version-update:semver-major", "version-update:semver-minor"],
+    } in docker["ignore"]
     rescan = _load("rescan.yml")
     assert rescan[True]["schedule"]
     (scan,) = [s for s in _steps("rescan.yml", "rescan") if "scan-action" in s.get("uses", "")]

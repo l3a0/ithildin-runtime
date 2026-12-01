@@ -18,8 +18,8 @@ prints every check that fails, and exits 1 when any does.
 7. The image's /etc/os-release names the VM's release.
 8. `journalctl` runs and is the systemd major that release ships, the one that writes
    the VM's journal, which the forwarder reads from a read-only mount. A newer major
-   fails as an older one does, because only the VM's own major is tested against a
-   real journal, by #320's units check on a runner of the VM's release.
+   fails as an older one does, because only the VM's own major is to be tested against
+   a real journal, by #320's units check on a runner of the VM's release.
 
 Standard library only, so it needs nothing the image does not already hold.
 """
