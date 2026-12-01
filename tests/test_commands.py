@@ -13,6 +13,7 @@ handler's pipe, and once not at all, where the process must still exit.
 from __future__ import annotations
 
 import os
+import select
 import signal
 import subprocess
 import sys
@@ -261,10 +262,29 @@ CHILD = textwrap.dedent(
 )
 
 
-# How long a test waits for a child to end. A working child ends well within it. A
-# child whose handler deadlocked, or whose thread kept it alive, never ends, so this
-# only turns that hang into a failure.
+# How long a test waits for a child's first line, and then for it to end. A working
+# child does each well within it. A child whose handler deadlocked, or whose thread
+# kept it alive, never ends, so this only turns that hang into a failure.
 HANG = 30
+
+
+def _first_line(child: subprocess.Popen[str], hang: str) -> str:
+    """The child's first line of stdout, or a failure that names `hang`.
+
+    It reads the pipe a byte at a time, because a buffered `readline` could take
+    the child's later lines too, and `communicate` would never see them.
+    """
+    assert child.stdout is not None
+    fd = child.stdout.fileno()
+    deadline = time.monotonic() + HANG
+    line = b""
+    while not line.endswith(b"\n"):
+        ready, _, _ = select.select([fd], [], [], max(0.0, deadline - time.monotonic()))
+        byte = os.read(fd, 1) if ready else b""
+        if not byte:
+            pytest.fail(f"the child ended or waited {HANG} seconds before a first line: {hang}")
+        line += byte
+    return line.decode().strip()
 
 
 def _ended(child: subprocess.Popen[str], hang: str) -> tuple[str, str]:
@@ -295,13 +315,13 @@ def _child(tmp_path: Path, source: str, *args: str) -> Iterator[subprocess.Popen
     finally:
         if child.poll() is None:
             child.kill()
-            child.communicate()
+        # Reaps a killed child and closes both pipes, whichever way it ended.
+        child.communicate()
 
 
 def test_sigterm_ends_a_worker_waiting_for_its_plan_with_code_0(tmp_path: Path) -> None:
     with _child(tmp_path, CHILD, str(tmp_path)) as child:
-        assert child.stdout is not None
-        assert child.stdout.readline().strip() == "waiting"
+        assert _first_line(child, "the worker never reached its plan wait") == "waiting"
         child.send_signal(signal.SIGTERM)
         out, err = _ended(child, "the worker did not stop on SIGTERM")
     assert child.returncode == 0, err
@@ -334,8 +354,7 @@ def test_sigterm_sets_the_stop_event_while_the_main_thread_holds_its_lock(
     tmp_path: Path,
 ) -> None:
     with _child(tmp_path, HELD_LOCK_CHILD) as child:
-        assert child.stdout is not None
-        assert child.stdout.readline().strip() == "armed"
+        assert _first_line(child, "the child never armed the stop") == "armed"
         out, err = _ended(child, "SIGTERM's handler deadlocked on the stop event's lock")
     assert child.returncode == 0, err
     assert out.strip() == "stopped True"
