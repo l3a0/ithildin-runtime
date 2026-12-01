@@ -195,9 +195,9 @@ This is one command with a default reason, because stopping should never be slow
 4. The tool reads the journal once, at a deadline set before the [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff), for execution's entry saying the cancels are done, which names the switch version the pull wrote, so an entry left by an earlier pull never counts.
 5. If that entry is not there or cannot be read, the tool tells the person to cancel at the broker's own console.
 
-Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds this tool, its read of the journal in step 4 and monitoring's alarm on a late `switch_done`, no page says that a pull went unserved where execution never ran its pass. So after a pull, open the broker's own site and cancel any order still open there.
-
 A pull past that deadline names the console at once.
+
+Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds this tool, its read of the journal in step 4 and monitoring's alarm on a late `switch_done`, no page says that a pull went unserved. So after a pull, open the broker's own site and cancel any order still open there.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
 

@@ -573,17 +573,19 @@ def test_an_unsettled_cancel_with_no_cancel_time_dates_its_page_from_the_send(
 ) -> None:
     """A `CancelSent` record with no `cancel_at`, which no fold gives, dates from its sending.
 
-    That is where its deadline counts from, the in-doubt limit's start, so the
-    page's time and its deadline agree.
+    That is where its deadline counts from, the in-doubt limit's start. The send
+    is early enough that 30 minutes from it comes before the cancel cutoff, so
+    the deadline tells the send apart from the decision and from the 2-minute limit.
     """
     world.opened()
-    sent = CLOSE - timedelta(minutes=40)
+    sent = CLOSE - timedelta(minutes=60)
     held = _cancel_pending(world, sent, CLOSE - timedelta(minutes=20))
     view = world.journal.view()
     order = dataclasses.replace(view.orders[held], cancel_at=None)
     decision_at = view.decisions[order.decision].decision_at
     (late,) = past_deadline([(order, decision_at)], CLOSE, SESSIONS, {})
     assert f"unsettled since {sent:%Y-%m-%d %H:%M:%S} UTC" in late
+    assert f"past its deadline of {sent + IN_DOUBT_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in late
 
 
 def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:
