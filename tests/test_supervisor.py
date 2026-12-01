@@ -1062,8 +1062,8 @@ def test_a_stall_alarm_says_a_later_restart_can_still_store_the_stop(world: Worl
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()
     assert (
-        "unless the missing result or monitoring's record lands and a person starts the "
-        "supervisor's unit" in alarm
+        "unless every missing result and record lands and a person starts the supervisor's unit"
+        in alarm
     )
     assert world.raised()[0].clears is Clears.OPERATOR
 

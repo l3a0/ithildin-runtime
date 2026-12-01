@@ -1,7 +1,7 @@
 # One deployment's session-ready check: an alarm due each weekday morning that pages its
 # environment's push topic when the supervisor has not reported, as 07-deployment.md's
-# "What the session-ready check catches" says. #202's apply instantiates it in each
-# environment's account, once for each deployment there.
+# "What the session-ready check catches" says. Each environment's apply instantiates it in that
+# account, once for each deployment there, which #202 provides on shadow.
 #
 # A metric alarm follows UTC and knows no weekday, so it cannot be due at a New York time on
 # its own. Three pieces make it due:
@@ -24,7 +24,7 @@
 # the four latest 24-hour spans, which CloudWatch slides to end on the hour, and treats a
 # span with none as a failure, firing once all four hold none. Friday's pulse to Monday's
 # is 72 hours, and 73 across November's clock change, which three spans would not cover,
-# so four do. A schedule that stops pages about four days after its last pulse, while the
+# so four do. A schedule that stops pages four days or more after its last pulse, while the
 # dead-man check still pages a dead VM at its own time.
 #
 # The route carries either alarm's change to ALARM to the push topic, through an API
@@ -35,9 +35,9 @@
 # file and no OpenTofu state. A push the topic refuses lands on the route's dead-letter
 # queue.
 #
-# Besides the first alarm, four pieces carry a cost or a step for the owner: the schedule, its
-# role, which the apply must be allowed to pass to Scheduler, the schedule's own alarm, and the
-# destination's connection, whose key EventBridge keeps in a Secrets Manager secret billed at about $0.40
+# Besides the first alarm, five pieces carry a cost or a step for the owner: the schedule, its
+# role, which the apply must be allowed to pass to Scheduler, the route's role, which it must be
+# allowed to pass to EventBridge, the schedule's own alarm, and the destination's connection, whose key EventBridge keeps in a Secrets Manager secret billed at about $0.40
 # a month and which the owner creates once per environment.
 
 terraform {
@@ -137,7 +137,8 @@ locals {
   name       = "${var.name_prefix}-session-ready-${var.deployment}"
   account_id = data.aws_caller_identity.current.account_id
   region     = data.aws_region.current.region
-  # Each page is three lines: what happened, the command to run first, and the runbook's row.
+  # Each page is three lines, what happened, the command to run first and the runbook's row, and
+  # then the alarm's time and CloudWatch's reason.
   # The route sends the alarm's description, so each alarm carries its own.
   ready_lines = [
     "${var.environment} ${var.account}: the supervisor of ${var.deployment} did not report ready by the session-ready check's due time. The VM may not have booted, the supervisor may not have stored or read today's plan, or it halted the run before its first tick.",

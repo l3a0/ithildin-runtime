@@ -535,8 +535,8 @@ class Supervisor:
                     STALL,
                     f"{self._deployment}: {said}, so the supervisor ends with no stop. The next "
                     "session's start "
-                    "holds every strategy, unless the missing result or monitoring's record "
-                    "lands and a person "
+                    "holds every strategy, unless every missing result and record lands and a "
+                    "person "
                     "starts the supervisor's unit again before then, which stores the stop, "
                     "or the run's "
                     "halt where one is owed",

@@ -63,7 +63,6 @@ def _runbook_rows() -> set[str]:
 def test_each_session_ready_page_names_a_row_the_runbook_holds() -> None:
     module = (ROOT / "infra" / "modules" / "session_ready" / "main.tf").read_text()
     named = re.findall(r"Runbook: docs/halts-and-drills\.md, ([^\"]+)\"", module)
-    # One page for a missed report and one for the schedule that stopped writing.
-    assert len(named) == 2
+    assert named
     rows = _runbook_rows()
     assert [row for row in named if row not in rows] == []

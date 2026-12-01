@@ -40,6 +40,20 @@ mock_provider "aws" {
 }
 
 override_resource {
+  target = aws_iam_role.scheduler
+  values = {
+    arn = "arn:aws:iam::000000000000:role/example-session-ready-shadow-due"
+  }
+}
+
+override_resource {
+  target = aws_iam_role.route
+  values = {
+    arn = "arn:aws:iam::000000000000:role/example-session-ready-shadow-route"
+  }
+}
+
+override_resource {
   target = aws_cloudwatch_metric_alarm.ready
   values = {
     arn = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:example-session-ready-shadow"
@@ -179,6 +193,20 @@ run "each_grant_writes_this_namespace_alone_and_each_role_trusts_its_own_source"
   }
 }
 
+run "each_target_assumes_the_role_whose_trust_names_its_service" {
+  command = apply
+
+  assert {
+    condition     = aws_scheduler_schedule.due.target[0].role_arn == "arn:aws:iam::000000000000:role/example-session-ready-shadow-due" && output.scheduler_role_arn == aws_scheduler_schedule.due.target[0].role_arn
+    error_message = "The schedule assumes the role that trusts Scheduler, and the output names that role."
+  }
+
+  assert {
+    condition     = alltrue([for target in aws_cloudwatch_event_target.page : target.role_arn == "arn:aws:iam::000000000000:role/example-session-ready-shadow-route"]) && output.route_role_arn == "arn:aws:iam::000000000000:role/example-session-ready-shadow-route"
+    error_message = "Each route assumes the role that trusts EventBridge, and the output names that role."
+  }
+}
+
 run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destination" {
   command = apply
 
@@ -287,7 +315,12 @@ run "a_prefix_and_a_deployment_of_20_characters_each_are_accepted" {
   }
 
   assert {
-    condition     = alltrue([for n in [aws_scheduler_schedule_group.due.name, aws_scheduler_schedule.due.name, aws_iam_role.scheduler.name, aws_iam_role.route.name, aws_cloudwatch_metric_alarm.ready.alarm_name, aws_cloudwatch_metric_alarm.pulse.alarm_name, aws_cloudwatch_event_rule.page["ready"].name, aws_cloudwatch_event_rule.page["schedule"].name, aws_sqs_queue.dead_letter.name] : length(n) <= 64])
-    error_message = "At 20 characters each, every name the module gives fits AWS's 64-character limit."
+    condition     = alltrue([for n in [aws_scheduler_schedule_group.due.name, aws_scheduler_schedule.due.name, aws_iam_role.scheduler.name, aws_iam_role.route.name, aws_cloudwatch_event_rule.page["ready"].name, aws_cloudwatch_event_rule.page["schedule"].name] : length(n) <= 64])
+    error_message = "At 20 characters each, every schedule, group, role and rule name fits AWS's 64-character limit."
+  }
+
+  assert {
+    condition     = length(aws_sqs_queue.dead_letter.name) <= 80 && alltrue([for n in [aws_cloudwatch_metric_alarm.ready.alarm_name, aws_cloudwatch_metric_alarm.pulse.alarm_name] : length(n) <= 255])
+    error_message = "The queue's name fits SQS's 80 characters and each alarm's fits CloudWatch's 255."
   }
 }
