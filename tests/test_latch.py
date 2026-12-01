@@ -254,8 +254,8 @@ def test_the_order_after_a_firing_is_refused_with_the_firing_named_once_the_pric
     reason = halted(world, "loss stop stands")
     assert (
         f"entry {seq} fired it, on a day's loss of 100.0001 past its stop of 100.0000, measured "
-        "from the valuation of 2026-09-30. `ithildin stop clear --account paper-1 --reason <why>` "
-        "clears it"
+        f"from the valuation of 2026-09-30. `ithildin stop clear --account paper-1 --fired {seq} "
+        "--reason <why>` clears it"
     ) in reason
     assert world.state() is OrderState.REFUSED
     halted(

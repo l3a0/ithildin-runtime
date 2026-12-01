@@ -198,9 +198,12 @@ class Latch:
                 if latch.covered
                 else ""
             )
+        # The command clears only the firing it is told, so the page names the entry where one
+        # stands, and otherwise the command journals one and names it.
+        fired = latch.standing.seq if latch.standing is not None else "<entry>"
         return (
-            f"loss stop stands: {what}. `ithildin stop clear --account {self._account} --reason "
-            "<why>` clears it"
+            f"loss stop stands: {what}. `ithildin stop clear --account {self._account} --fired "
+            f"{fired} --reason <why>` clears it"
         )
 
     # Completing

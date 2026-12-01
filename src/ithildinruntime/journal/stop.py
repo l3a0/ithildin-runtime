@@ -183,7 +183,7 @@ class Owed(Enum):
     BLOB = "blob"
     # The standing firing's blob has a tag no entry names, so its `stop_stored` is journaled.
     STORED = "stored"
-    # The blob is a cleared firing's, left by a clear that died before its delete.
+    # The blob is a cleared firing's, left by a clear whose delete did not land.
     COVERED = "covered"
     # A blob no entry names stands with no firing, so a `stop_fired` is journaled from it.
     ORPHAN = "orphan"

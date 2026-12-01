@@ -116,8 +116,9 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             return
         ids = ", ".join(standing) or "none"
         held = (
-            f". {', '.join(str(k) for k in strays)} holds as well, a blob no clear can name, so "
-            "the owner reads it"
+            f". {', '.join(str(k) for k in strays)} holds as well, a blob no clear can name. "
+            "The owner reads it, and since the bucket refuses every delete in a halts folder, "
+            "removing it waits on #11"
             if strays
             else ""
         )
@@ -157,7 +158,7 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             raise _store_said(
                 error,
                 _unknown("the clear", release),
-                _unknown("the clear", release).replace("may not have been", "was not"),
+                _unknown("the clear", release, refused=True),
             ) from None
         say(f"entry {ack.seq} journals the clear of {firing}, by {_who(by)}")
         _after(tools, account, journal, firing, say)
@@ -165,45 +166,44 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
     raise Unreachable(f"other writers took the clear's number {_VIEWS} times in a row")
 
 
-def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
-    """Clear the account's fired loss stop in the four steps 06-runtime.md gives.
+def stop_clear(tools: Tools, account: Account, fired: int, reason: str, say: Say) -> None:
+    """Clear the loss stop's firing at entry `fired`, in the four steps 06-runtime.md gives.
 
-    1. Where the blob is a covered firing's, an earlier clear died before its
-       delete, so it deletes that blob on its tag and journals nothing. Where
-       no firing stands, it stops there.
-    2. It completes the firing as the latch's settle does, through the one
-       decision `journal.stop.owed` makes for both, and goes on only once the
-       firing has its `stop_stored`.
-    3. It journals `stop_cleared`.
+    1. Where the blob is a covered firing's, an earlier clear's delete did not
+       land, so it deletes that blob on its tag and journals nothing. Where no
+       firing stands, it stops there.
+    2. It completes the firing that stands as the latch's settle does, through
+       the one decision `journal.stop.owed` makes for both, and goes on only
+       once the firing has its `stop_stored`.
+    3. It journals `stop_cleared`, but only for the firing at entry `fired`,
+       the one the person read on the loss stop's page and named. Any other
+       firing that stands, such as one this run journaled from a verdict or a
+       blob no entry named, one a worker journaled while it ran, or one that
+       fired after a clear whose delete did not land, is completed and
+       refused, naming its entry and why it fired, so the person reads it and
+       runs the command again naming it. An entry journaled after the run
+       began is refused too, even where its number is the one named, since
+       nobody can have read it.
     4. It deletes the blob with `If-Match` on the tag `stop_stored` names.
 
     Before it writes anything it checks that every release still running reads
-    `stop_cleared`. It clears only the firing that stood at its first read of
-    the journal. A firing journaled since, by this run from a verdict or a
-    blob no entry named, or by a worker or another person racing it, is one
-    the person has not read, so the run stops once that firing is stored and
-    asks for a second run to clear it. So is a firing that stands beside a
-    cleared firing's leftover blob at the first read, since it fired after a
-    clear whose delete did not land.
+    `stop_cleared`.
     """
     by = _caller(tools)
     journal = tools.journal(account)
     key = loss_stop_key(account.name)
     checked = False
-    # The entry of the firing that stood at the first read, the one the person ran this for.
-    seen: int | None = None
-    # The entries this run journaled itself, so its refusal can say which kind of firing it was.
-    wrote: set[int] = set()
-    for attempt in range(_VIEWS):
+    # The journal's newest entry when the run began. A firing journaled after it, by this run or
+    # by anyone racing it, is one the person cannot have read, whatever number they named.
+    began: int | None = None
+    for _ in range(_VIEWS):
         view = _view(journal)
+        if began is None:
+            began = view.through.seq
         latch = view.stop
         tag = _tag(tools.store, key)
         standing = latch.standing
         step = owed(latch, tag)
-        if attempt == 0 and standing is not None and step is not Owed.COVERED:
-            # A firing beside a cleared firing's leftover blob came after that clear, which a
-            # refused or lost delete left, so the person has not read it, and it waits too.
-            seen = standing.seq
         if step is Owed.NOTHING and standing is None:
             _nothing(view, say)
             return
@@ -212,13 +212,11 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
             checked = True
         if step is Owed.VERDICT:
             made = verdict_firing(latch)
-            wrote.add(_write(tools, journal, view, made, "the firing of a verdict", say))
+            _write(tools, journal, view, made, "the firing of a verdict", say)
             continue
         if step is Owed.ORPHAN:
             made = orphan_firing(lambda: tools.store.get(key), key, account.name, latch.firings)
-            wrote.add(
-                _write(tools, journal, view, made, "the firing of a blob no entry names", say)
-            )
+            _write(tools, journal, view, made, "the firing of a blob no entry names", say)
             continue
         if step is Owed.COVERED:
             if tag is None:
@@ -248,15 +246,19 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
             continue
         if standing.stored is None:
             raise Refused("journal.stop.owed owed nothing to a firing with no stop_stored")
-        if standing.seq != seen:
-            how = (
-                "was journaled by this run from what stood before it"
-                if standing.seq in wrote
-                else "fired the loss stop after this run first read the journal"
-            )
+        if standing.seq == fired and fired > began:
             raise Refused(
-                f"entry {standing.seq} {how}, because {standing.entry.reason}. Read why, then run "
-                "`ithildin stop clear` again to clear it"
+                f"entry {fired} was journaled after this run began, because "
+                f"{standing.entry.reason}, so it is no firing you read. Read why it fired, then "
+                f"run `ithildin stop clear --account {account.name} --fired {fired} --reason "
+                "<why>` again to clear it"
+            )
+        if standing.seq != fired:
+            raise Refused(
+                f"the loss stop's firing that stands is entry {standing.seq}, which fired because "
+                f"{standing.entry.reason}, not entry {fired}, which --fired names. Read why it "
+                f"fired, then run `ithildin stop clear --account {account.name} --fired "
+                f"{standing.seq} --reason <why>` to clear it"
             )
         record = StopClearedEntry(standing.seq, reason, by)
         _bounds(record)
@@ -451,8 +453,7 @@ def _delete(store: BlobStore, key: str, tag: str, say: Say, what: str) -> None:
                 "stands, so the gate still "
                 f"reads the stop as fired: the store refused this login's delete ({error.answer}). "
                 "Run `ithildin stop clear` again under a role that may delete it, today the "
-                "owner's. It deletes this blob, and stops on any loss stop that fired since, for "
-                "you to read before a further run clears it"
+                "owner's. It deletes this blob, and clears no firing but the one --fired names"
             ) from None
         raise _store_said(
             error, f"{what} at {key} may not have been deleted. A rerun deletes it if it stands"
@@ -502,10 +503,10 @@ def _bounds(record: Record) -> None:
         raise Refused(f"the entry would be past a bound of its kind: {'; '.join(past)}")
 
 
-def _unknown(what: str, release: str | None) -> str:
-    """What an append the store did not answer leaves: an entry that may or may not be stored."""
+def _unknown(what: str, release: str | None, refused: bool = False) -> str:
+    """What an append left: one the store did not answer may be stored, a refused one is not."""
     stored = "" if release is None else f", after the release blob {release} was stored"
-    return f"{what} may not have been journaled{stored}"
+    return f"{what} {'was not' if refused else 'may not have been'} journaled{stored}"
 
 
 def _store_said(error: StoreError, what: str, refused: str | None = None) -> Refused | Unreachable:

@@ -1,7 +1,8 @@
 """The `ithildin` tool: the commands a person runs against an account, from a laptop.
 
     uv run --locked --extra ithildin ithildin halt clear --account <a> <haltid> --reason <why>
-    uv run --locked --extra ithildin ithildin stop clear --account <a> --reason <why>
+    uv run --locked --extra ithildin ithildin stop clear --account <a> --fired <entry> \
+        --reason <why>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool and its two clears, and the
@@ -72,8 +73,16 @@ def _parser() -> argparse.ArgumentParser:
     stop = groups.add_parser("stop").add_subparsers(dest="command", required=True)
     cleared = stop.add_parser("clear", allow_abbrev=False)
     cleared.add_argument("--account", required=True)
+    cleared.add_argument("--fired", required=True, type=_entry)
     cleared.add_argument("--reason", required=True)
     return parser
+
+
+def _entry(text: str) -> int:
+    """A journal entry's number, as the loss stop's page names its firing."""
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"{text!r} is no entry's number")
+    return int(text)
 
 
 def _tools(place: Account) -> Tools:
@@ -110,7 +119,7 @@ def main(
         if given.group == "halt":
             halt_clear(made, place, given.haltid, reason, say)
         else:
-            stop_clear(made, place, reason, say)
+            stop_clear(made, place, given.fired, reason, say)
     except _Usage as error:
         print(f"ithildin: {_one_line(str(error))}", file=err)
         return USAGE

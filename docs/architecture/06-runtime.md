@@ -1046,7 +1046,7 @@ A fired stop latches, which means it stays fired whatever the price does next. I
 1. The first time the send stage's test, or any verdict, reads the day's loss past the stop, execution records the firing and halts the decision. No order follows a firing until a person clears it, across a failed write and a restart, apart from the one exception [Which orders a stop refuses](#which-orders-a-stop-refuses) names.
 2. `OrderPath` reads the stop's state before every new order, as it reads the switch, and hands it to the gate. The submit reads it again just before the broker's call.
 3. The gate refuses every new order while a firing stands, across sessions and apart from that exception, so a price that recovers never resumes trading on its own.
-4. `ithildin stop clear --account <a> --reason <why>` journals the clear and then deletes the blob. On a live account only the owner may, and on shadow and paper the operator may too, as the charter's owner and risk engineer sections say. The command lives in `runtime/ithildin/clears.py`.
+4. `ithildin stop clear --account <a> --fired <entry> --reason <why>` journals the clear of the firing the person names and then deletes the blob. On a live account only the owner may, and on shadow and paper the operator may too, as the charter's owner and risk engineer sections say. The command lives in `runtime/ithildin/clears.py`.
 
 The figure below is a C4 dynamic diagram.
 
@@ -1101,8 +1101,8 @@ The journal's fold works out the state from those entries.
 
 The command, in `runtime/ithildin/clears.py`, first checks that every release still running reads `stop_cleared`, and then takes four steps.
 
-1. Where the blob is a covered firing's, an earlier clear died before its delete, so it deletes that blob on its tag and journals nothing. Where no firing stands, it stops there.
-2. It completes the firing as the order path's settle before each send does, and stops unless the firing then has its `stop_stored`. It stops too where the firing is not the one that stood at its first read of the journal, such as one it journaled itself from a verdict or a blob no entry named, or one that stood beside a cleared firing's leftover blob and so fired after a clear whose delete did not land, so a person reads why it fired and a second run clears it.
+1. Where the blob is a covered firing's, an earlier clear's delete did not land, so it deletes that blob on its tag and journals nothing. Where no firing stands, it stops there.
+2. It completes the firing as the order path's settle before each send does, and stops unless the firing then has its `stop_stored`. It stops too where the firing that stands is not the entry `--fired` names, or was journaled after the run began, such as one it journaled itself from a verdict or a blob no entry named or one a worker journaled while it ran, so a person reads why it fired and a run naming that entry clears it.
 3. It journals `stop_cleared` with the person's reason and the caller's ARN.
 4. It deletes the blob with `If-Match` on the tag the firing's `stop_stored` names.
 

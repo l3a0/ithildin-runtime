@@ -137,7 +137,7 @@ The operator approves no apply to any environment.
 The tool runs on a laptop from a checkout of this repository, under the person's own AWS login, and never on the VM.
 
 1. Sign in to AWS with `aws login`, and to GitHub with `gh auth login`.
-2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
+2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --fired <entry> --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
 3. Read the one line each step prints. Each `clear` and `stop_cleared` the tool journals names the caller's ARN, which AWS's STS gives, as `by`, and the reason the person gave. The `stop_fired` and `stop_stored` it writes to complete a firing carry no `by`, as the latch's do not.
 
 Before it journals anything, the tool asks GitHub, through `gh`, whether every release still running, and the pin the next session takes, reads the kind it is about to write. It refuses while one does not, because the journal halts on a kind its release does not read, and it says which release and which commit. A GitHub it cannot reach refuses too, as [Each blob names what made it](design.md#rule-5-each-blob-names-what-made-it) asks of every writer.
@@ -316,9 +316,9 @@ This deletes the strategy's off switch and journals it. It refuses three kinds o
 
 On a live account only the owner may. On shadow and paper this doc proposes that the operator may too, read from the rule for a fired loss stop and the kill switch. It waits on a ruling in [Proposals awaiting a ruling](architecture/09-decisions.md#proposals-awaiting-a-ruling).
 
-###### `ithildin stop clear --account <a> --reason <why>`
+###### `ithildin stop clear --account <a> --fired <entry> --reason <why>`
 
-This journals the clear of a fired loss stop, then deletes its blob, so the gate takes new orders again. Deleting the blob by hand clears nothing, because the journal keeps the firing, as [When a clear counts](architecture/06-runtime.md#when-a-clear-counts) says. It checks that every release still running reads `stop_cleared` before it writes anything. Where the firing has no blob or no `stop_stored` yet, it completes them first, as execution's settle would, and where an earlier clear died before its delete, it deletes that blob. It clears only the firing that stood when it first read the journal, so where it had to journal a firing itself, a worker journaled one while it ran, or one fired after an earlier clear whose delete did not land, it stops once that firing is stored and says why it fired, and a second run clears it. On a live account only the owner may, and on shadow and paper the operator may too.
+This journals the clear of a fired loss stop, then deletes its blob, so the gate takes new orders again. Deleting the blob by hand clears nothing, because the journal keeps the firing, as [When a clear counts](architecture/06-runtime.md#when-a-clear-counts) says. It checks that every release still running reads `stop_cleared` before it writes anything. `--fired` names the entry of the firing to clear, which the "loss stop stands" page names, so a person clears only a firing they have read. Where the firing has no blob or no `stop_stored` yet, it completes them first, as execution's settle would, and where an earlier clear's delete did not land, it deletes that blob. Where the firing that stands is not the one `--fired` names, or was journaled after the run began, by the run itself from a verdict or a blob no entry named or by a worker racing it, it stops once that firing is stored and names its entry and why it fired, and a run naming that entry clears it. On a live account only the owner may, and on shadow and paper the operator may too.
 
 ###### `ithildin switch clear --account <a>`
 
