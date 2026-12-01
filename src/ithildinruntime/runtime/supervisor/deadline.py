@@ -228,8 +228,7 @@ def rows_past_deadline(
         elif state is None:
             rule = (
                 f"The account's kill switch is no longer pulled, and the platform does not cancel "
-                f"by the broker's id without it, so {every}. Once the broker no longer lists the "
-                "order, the next decision's sync looks its id up and settles the cancel"
+                f"by the broker's id without it, so {every}"
             )
         else:
             rule = (

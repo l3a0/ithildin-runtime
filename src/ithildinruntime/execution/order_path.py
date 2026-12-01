@@ -1685,8 +1685,8 @@ class OrderPath:
         The answer is journaled as a `row_cancel_answer`, which moves no order.
         One that is lost is looked up once by the broker's id, stored through
         `keep` as a `read` of `stage` at the decision `at` before it is judged.
-        Where the journal does not take the answer, it raises an `Outage` naming
-        it, and the pass's next read of the broker says where the row stands.
+        Where the journal does not take the answer, it is kept in `Unstored` and
+        tried again before the next send, and the call halts naming it.
         """
         self._one_account()
         broker = row.broker_order_id
