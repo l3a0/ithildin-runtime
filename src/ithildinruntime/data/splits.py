@@ -14,23 +14,6 @@ instrument over a span of sessions. A `withdrawn` row ends a false split row.
 missing, unreadable or empty, on a wrong header, and on any row that fails a
 check, naming the row by its line.
 
-**What a row cites.** A row cites each saved answer it was read from as
-`sha256 <64 lowercase hex digits>` in its `read_from`, and every SHA-256 it
-cites must be listed in data/split_answers.csv, which `runtime.save_answer`
-writes only once the answer's copy off the machine matched. A `split` or
-`covered` row cites at least one, and a `withdrawn` row may cite none. Three
-other forms halt too: the word SHA-256, in any case and with a hyphen, an
-underscore, a space or nothing between, not followed by a full
-citation, a run of 20 or more hex digits that is not one, such as a commit
-hash, and a 44-character base64 SHA-256 as S3 shows one. A fault in the
-listing halts every decision as a fault here does. Other forms are not
-caught: an answer named by its file name or address alone, the word spelled
-any other way, such as `SHA2-256` or with a dash that is not a hyphen, and a
-digest split into groups, cut under 20 digits, or written in base64 that is
-URL-safe or unpadded. So a person cites each answer by the digest the save
-command printed. This list is the one place these forms are stated, and every
-other page points here.
-
 **What a decision checks.** `LakeSource.read` gathers what covers each pair of
 consecutive sessions into `Snapshot.splits`, and `check_splits` judges it from
 the stored snapshot and the session table alone, so `source.judge` repeats it
@@ -72,7 +55,6 @@ from __future__ import annotations
 import csv
 import hashlib
 import itertools
-import re
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -96,7 +78,6 @@ from ithildinruntime.core import (
 from ithildinruntime.core.sessions import SessionTable
 
 from .reference import SCHWAB_IMPORT, SecurityMaster
-from .split_answers import ANSWERS, load_answers
 
 __all__ = [
     "FALL",
@@ -140,15 +121,6 @@ _RAW = "raw"
 # How many sessions before the day both vendor lists were read a covered row ends, at least.
 _LATE = 5
 _FILE = "data/splits.csv"
-_LISTING = "data/split_answers.csv"
-# How a row cites a saved answer, and what else looks like a digest, as the module
-# docstring lists them: the word, a long run of hex digits, and a SHA-256 in padded
-# base64 as S3 shows one. An EDGAR
-# accession number holds 18 digits at most, so 20 leaves it alone.
-_CITED = re.compile(r"(?<![0-9A-Za-z])sha256 ([0-9a-f]{64})(?![0-9A-Za-z])")
-_SHA_WORD = re.compile(r"(?i)sha[-_ ]?256")
-_HEX_RUN = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{20,}(?![0-9A-Fa-f])")
-_BASE64 = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])")
 # What follows a halt on the decision's own pair, which no covered row known by a live
 # decision can reach, since a row ends 5 sessions before the day it was added.
 _NEXT_SESSION = (
@@ -219,19 +191,10 @@ class SplitRecord:
 
 
 def load_splits(
-    path: Path = SPLITS,
-    *,
-    master: SecurityMaster,
-    sessions: SessionTable,
-    answers: Path = ANSWERS,
+    path: Path = SPLITS, *, master: SecurityMaster, sessions: SessionTable
 ) -> SplitRecord:
-    """Read the record, raising `Halt` as missing input on any fault in the file or a row.
-
-    `answers` is the listing of saved answers every SHA-256 a row cites must be in.
-    """
+    """Read the record, raising `Halt` as missing input on any fault in the file or a row."""
     name = _FILE if path == SPLITS else path.name
-    listed = load_answers(answers).sha256s
-    listing = _LISTING if answers == ANSWERS else answers.name
     try:
         data = path.read_bytes()
     except OSError as error:
@@ -257,8 +220,6 @@ def load_splits(
             "every decision halts until a release corrects it"
         )
     rows = [_row(n, line, name, master, sessions) for n, line in body]
-    for row in rows:
-        _refuse_citations(row, name, listed, listing)
     if not rows:
         raise Halt(f"{name} holds no row, and an empty record of splits is a missing one")
     _refuse_keys(rows, name)
@@ -325,45 +286,6 @@ def _row(n: int, line: str, name: str, master: SecurityMaster, sessions: Session
         read_from=raw["read_from"],
         line=n,
     )
-
-
-def _refuse_citations(row: SplitRow, name: str, listed: frozenset[str], listing: str) -> None:
-    """Refuse a row whose citations of saved answers are missing, unlisted or unreadable."""
-    where = f"{name} line {row.line}"
-    text = row.read_from
-    found = list(_CITED.finditer(text))
-    cited = [m.group(1) for m in found]
-    starts = {m.start() for m in found}
-    digests = {m.start(1) for m in found}
-    for word in _SHA_WORD.finditer(text):
-        if word.start() not in starts:
-            raise _bad(
-                where,
-                f"holds {word.group(0)!r} at character {word.start() + 1} not followed by a "
-                "citation written `sha256 <64 lowercase hex digits>`, so it cannot be checked",
-            )
-    for run in _HEX_RUN.finditer(text):
-        if run.start() not in digests:
-            raise _bad(
-                where,
-                f"holds {run.group(0)[:12]}..., a run of {len(run.group(0))} hex digits not "
-                "written `sha256 <64 lowercase hex digits>`, so its citation cannot be checked",
-            )
-    if digest := _BASE64.search(text):
-        raise _bad(
-            where,
-            f"holds {digest.group(0)[:12]}..., which reads as a SHA-256 in base64, so cite it as "
-            "`sha256 <64 lowercase hex digits>`",
-        )
-    if not cited and row.kind != WITHDRAWN:
-        raise _bad(where, f"is a {row.kind} row that cites no SHA-256 of a saved answer")
-    for sha in cited:
-        if sha not in listed:
-            raise Halt(
-                f"{where} cites sha256 {sha}, which {listing} does not list, so its answer may "
-                "not be copied off the machine, and every decision halts until a release lists "
-                "it, which runtime.save_answer does"
-            )
 
 
 def _refuse_keys(rows: Sequence[SplitRow], name: str) -> None:

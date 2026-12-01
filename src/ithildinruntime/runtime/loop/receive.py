@@ -60,6 +60,8 @@ How the loop runs, in order.
    beating as if it worked. Each queue failure alarms first. The refusals
    count from the first one since the queue last answered or every handler was
    last busy, so a pool busy for a while and then refused once goes on. A
+   receive asked before every handler was last busy, and refused after, starts
+   no count, since the busy time is not the queue refusing. A
    queue that has answered nothing for longer than `deaf_after` while a
    backlog keeps every handler busy alarms once, and the loop ends once a
    handler frees and the refusals go on.
@@ -436,6 +438,9 @@ class ReceiveLoop:
         self._retrying = False
         self._retried = float("-inf")
         self._refused_since: float | None = None
+        # How many times the pool has filled, so a refusal from a receive asked
+        # before the latest fill does not start the count across it.
+        self._fills = 0
         # The first refusal since the queue last answered, which a busy pool
         # never clears, and whether its alarm has gone out.
         self._unanswered_since: float | None = None
@@ -830,6 +835,7 @@ class ReceiveLoop:
             # A check can take a handler while this receive waits. An event
             # that then finds no free handler goes back to the queue at once.
             limit = min(self._receivable(), _MOST_PER_RECEIVE)
+            fills = self._fills
             try:
                 events = await self._loop.run_in_executor(
                     self._receiving, self._receive_or_return, limit
@@ -842,11 +848,13 @@ class ReceiveLoop:
                 # or the loop last waited with every handler busy, so time it
                 # spent asking nothing never counts as the queue refusing.
                 now = self._timer.monotonic()
-                if self._refused_since is None:
+                if self._fills == fills and self._refused_since is None:
+                    # A receive asked before the pool last filled spans the busy
+                    # time, so its refusal starts no count after it.
                     self._refused_since = now
                 if self._unanswered_since is None:
                     self._unanswered_since = now
-                refusing = now - self._refused_since
+                refusing = 0.0 if self._refused_since is None else now - self._refused_since
                 if refusing > self._deaf_after:
                     # A queue that refuses every receive for this long leaves a
                     # worker that hears nothing, which must not go on beating.
@@ -1093,8 +1101,10 @@ class ReceiveLoop:
         self._running[item] = running
         if self._free() <= 0:
             # Every handler is busy, so the loop asks the queue nothing until
-            # one frees. Refusals before this do not carry across it.
+            # one frees. Refusals before this do not carry across it, nor does
+            # one from a receive asked before it.
             self._refused_since = None
+            self._fills += 1
         future = self._loop.run_in_executor(self._handlers_pool, self._work, running)
         future.add_done_callback(lambda done: self._handler_ended(running, done))
         return running
