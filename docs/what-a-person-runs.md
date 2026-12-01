@@ -995,9 +995,9 @@ Run this once, after the pull request that adds `publish.yml`'s `deploy` job has
 1. Merge a pull request that changes nothing under `src/`, such as a line of a document. Wait for its `Publish` run to end, and expect the pin to name the digest its `deploy` job printed.
 2. Merge the revert of that pull request, which is route 1. Wait for its `Publish` run to end, and expect the pin to name the revert's digest.
 3. Roll back by route 2 to step 1's digest, which blocks the revert's. No session has run yet, so step 1's digest qualifies on its deploy record alone. Route 2's last dated line goes on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
-4. With no other merge in between, re-run the revert run's `deploy` job alone, from its own re-run button or with `gh run rerun <run> --job <the deploy job's id>`, never "Re-run all jobs", which would build a new digest. Expect `fail: the digest is not blocked`, and GitHub's email on the failed run at the address of the person who re-ran it, where their notification settings send one. A missing email means those settings, which [GitHub's notification settings](https://github.com/settings/notifications) show, before it means a fault.
+4. With no other merge in between, re-run the revert run's `deploy` job alone, from its own re-run button or with `gh run rerun <run> --job <the deploy job's id>`, never "Re-run all jobs", which would build a new digest. Expect `fail: the digest is not blocked`, and GitHub's email on the failed run at the address of the person who re-ran it, where their notification settings send one. A missing email means those settings, which [GitHub's notification settings](https://github.com/settings/notifications) show, before it means a fault, so fix them and re-run the same `deploy` job alone until the email arrives. The drill does not pass without it.
 5. Read the pin and expect step 1's digest.
-6. Record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323) before merging anything else. The next merge then moves the pin back to `main`'s head.
+6. Record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323) before merging anything else, naming who saw step 4's email and when. The next merge then moves the pin back to `main`'s head.
 
 #### Roll shadow back
 
