@@ -86,7 +86,7 @@ locals {
     {
       # The owner's role alone opens a session on shadow's VM. A command, an association and
       # an Instance Connect key are refused too. A change to the VM's user data or launch
-      # template also runs code on it, and #323, which adds those grants, refuses them to
+      # template also runs code on it, so #323, which adds those grants, must refuse them to
       # every role but the apply role.
       Sid    = "RefuseRemoteSessionsAndCommands"
       Effect = "Deny"

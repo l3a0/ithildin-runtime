@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 
@@ -272,6 +273,21 @@ REMOTE = (
     "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
     "ec2-instance-connect:OpenTunnel",
 )
+
+
+def test_the_evaluator_reads_conditions_and_brackets_the_safe_way(monkeypatch) -> None:
+    statements = [
+        {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "a[b]*", "Condition": {"x": 1}},
+        {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "a[b]*"},
+        {"Effect": "Deny", "Action": "s3:PutObject", "Resource": "*", "Condition": {"x": 1}},
+    ]
+    monkeypatch.setattr(sys.modules[__name__], "_policy", lambda role: statements)
+    # A conditional Allow grants the call only to a row that asks whether it is refused.
+    assert not allowed("r", "s3:GetObject", "a[b]x")
+    assert allowed("r", "s3:GetObject", "a[b]x", even_if_conditional=True)
+    # A conditional Deny refuses nothing, and brackets are plain text.
+    assert allowed("r", "s3:PutObject", "a[b]x")
+    assert not allowed("r", "s3:PutObject", "ab", even_if_conditional=True)
 
 
 @pytest.mark.parametrize(("role", "action", "resource", "expected"), ROWS)

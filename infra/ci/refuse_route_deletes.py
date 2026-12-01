@@ -50,11 +50,24 @@ EXEMPT = ("module.session_ready.", "module.session_ready[")
 
 def _disabled(change: Mapping[str, Any]) -> bool:
     # A plan holds `state` as the rule's stored value on an update and null on a create, and
-    # `is_enabled` null unless set, so only an explicit DISABLED or false disables it.
+    # `is_enabled` null unless set, so only an explicit DISABLED or false disables it. A
+    # value the plan does not know yet could be either, so it counts as a disable.
+    if change.get("type") != "aws_cloudwatch_event_rule":
+        return False
     after = change.get("change", {}).get("after") or {}
-    return change.get("type") == "aws_cloudwatch_event_rule" and (
-        after.get("state") == "DISABLED" or after.get("is_enabled") is False
+    unknown = change.get("change", {}).get("after_unknown") or {}
+    return (
+        after.get("state") == "DISABLED"
+        or after.get("is_enabled") is False
+        or unknown.get("state") is True
+        or unknown.get("is_enabled") is True
     )
+
+
+def _exempt(change: Mapping[str, Any]) -> bool:
+    # A resource moved into the session-ready module from anywhere else is still guarded.
+    addresses = [change.get("address", ""), change.get("previous_address") or ""]
+    return all(a.startswith(EXEMPT) for a in addresses if a)
 
 
 def refused(plan: Mapping[str, Any]) -> list[str]:
@@ -62,7 +75,7 @@ def refused(plan: Mapping[str, Any]) -> list[str]:
     found = []
     for change in plan.get("resource_changes") or []:
         address = change.get("address", "")
-        if change.get("type") not in GUARDED or address.startswith(EXEMPT):
+        if change.get("type") not in GUARDED or _exempt(change):
             continue
         actions = change.get("change", {}).get("actions") or []
         if "delete" in actions:

@@ -6,9 +6,9 @@ its id and, where the account's hard caps blob sets `release_needs_blob`, that
 `clear` names the SHA-256 of a blob at `accounts/<account>/releases/<sha256>.json`
 whose body names the same account and the same id. A field that is absent or
 not the JSON boolean `false` reads as set. Nothing but the owner ends a halt on
-an account that sets it once the bucket refuses every other principal's write
-to the caps blob and to `releases/`, which #11's bucket policy builds. Until
-then any role that may write those keys can satisfy the test.
+an account that sets it where the bucket refuses every other principal's write
+to the caps blob and to `releases/`, as `infra/modules/bucket` does on test's
+and shadow's buckets, and on live's once #11 builds it from that module.
 
 Every reader of a halt calls this one test, and every answer it cannot read
 releases nothing.

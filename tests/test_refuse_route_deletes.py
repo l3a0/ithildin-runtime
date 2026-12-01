@@ -1,4 +1,4 @@
-"""The shadow apply job's guard refuses a plan that would remove a queue, rule, target or policy."""
+"""The shadow apply job's guard refuses a plan that would remove or disable a route."""
 
 from __future__ import annotations
 
@@ -107,6 +107,36 @@ def test_the_session_ready_checks_own_route_may_go_and_every_other_address_is_gu
     assert guard.main(io.StringIO(json.dumps(outside)), io.StringIO()) == 1
 
 
+@pytest.mark.parametrize("unknown", [{"state": True}, {"is_enabled": True}])
+def test_a_rule_whose_state_the_plan_does_not_know_yet_is_refused(unknown) -> None:
+    change = _change(
+        'module.routes.aws_cloudwatch_event_rule.this["data-x"]',
+        "aws_cloudwatch_event_rule",
+        ["update"],
+        {"state": None},
+    )
+    change["change"]["after_unknown"] = unknown
+    plan = {"resource_changes": [change]}
+    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 1
+
+
+def test_a_route_moved_into_the_session_ready_module_is_still_guarded() -> None:
+    change = _change(
+        'module.session_ready.aws_sqs_queue_policy.this["alpha"]',
+        "aws_sqs_queue_policy",
+        ["delete"],
+        None,
+    )
+    change["previous_address"] = 'module.routes.aws_sqs_queue_policy.this["alpha"]'
+    plan = {"resource_changes": [change]}
+    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 1
+
+
+def test_a_module_whose_name_only_starts_like_the_session_ready_check_is_guarded() -> None:
+    plan = _plan(("module.session_ready_x.aws_sqs_queue.q", "aws_sqs_queue", ["delete"]))
+    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 1
+
+
 def test_an_empty_plan_passes() -> None:
     assert guard.main(io.StringIO(json.dumps({})), io.StringIO()) == 0
 
@@ -125,7 +155,7 @@ def _run(steps: list[dict], name: str) -> dict:
 def test_the_shadow_apply_job_runs_the_guard_on_the_plan_it_then_applies() -> None:
     steps = _shadow_steps()
     names = [s.get("name") for s in steps]
-    guard_name = "Refuse a plan that removes a queue, rule, target or queue policy"
+    guard_name = "Refuse a plan that removes or disables a queue, rule, target or queue policy"
     assert names.index("Plan") < names.index(guard_name) < names.index("Apply")
     plan, guard_step, apply = _run(steps, "Plan"), _run(steps, guard_name), _run(steps, "Apply")
     # The guard reads the plan file the Apply step applies, and nothing lets a failure pass.

@@ -211,7 +211,7 @@ Pulling the switch needs no deploy.
 
 #### Who may write the hard caps and the releases
 
-The hard caps blob can be written or deleted only by the owner's credential. An explicit refusal in the bucket's policy for every other principal enforces that, because raising a cap raises a capital limit, which hard limit 1 keeps for the owner. Copying an older version back counts as a write, so the same refusal covers it. Only the owner's credential may write `accounts/<account>/releases/`, under the same refusal.
+The hard caps blob can be written or deleted only by the owner's credential. An explicit refusal in the bucket's policy for every other principal enforces that, because raising a cap raises a capital limit, which hard limit 1 keeps for the owner. Copying an older version back counts as a write, so the same refusal covers it. Only the owner's credential may write `accounts/<account>/releases/`, under the same refusal, and no principal deletes a release's version, so the owner revokes one with a plain delete.
 
 ### Rule 5: the runtime's credential does only what the rules need
 
@@ -1266,7 +1266,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 | Environment | When its drills run |
 | --- | --- |
 | Test | Drills that depend only on code run once, in test, and the drills whose Gate is before [#78](https://github.com/l3a0/ithildin-runtime/issues/78) or [#98](https://github.com/l3a0/ithildin-runtime/issues/98) closes run once before that issue closes |
-| Shadow | Before paper's gate, and the drills whose Gate is before [#323](https://github.com/l3a0/ithildin-runtime/issues/323) closes run once before that issue closes, before shadow's first session |
+| Shadow | Before paper's gate, and the drills whose Gate is before [#323](https://github.com/l3a0/ithildin-runtime/issues/323) or [#332](https://github.com/l3a0/ithildin-runtime/issues/332) closes run once before that issue closes |
 | Paper | Before paper's gate |
 | Live | Before the owner switches, in a live session started with the kill switch already set. After the switch only while no live session is open: on a fixed schedule, and after any apply in the environment's account or any host patch |
 

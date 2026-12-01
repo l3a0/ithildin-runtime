@@ -268,8 +268,9 @@ jobs:
             | python3 infra/ci/plan_summary.py "Plan this run applies to infra/shadow" >> "$GITHUB_STEP_SUMMARY"
 
       # Rules only grow on shadow. The apply role is refused each delete too, but OpenTofu
-      # deletes a queue's policy before the refused call, so the plan is refused first.
-      - name: Refuse a plan that removes a queue, rule, target or queue policy
+      # deletes a queue's policy before the refused call, and a disable through PutRule has
+      # no refusal of its own, so the plan is refused first.
+      - name: Refuse a plan that removes or disables a queue, rule, target or queue policy
         run: |
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
             | python3 infra/ci/refuse_route_deletes.py
