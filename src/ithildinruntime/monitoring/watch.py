@@ -40,8 +40,9 @@ seconds from its start through the session, and each tick does six things.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
-silent, as `monitoring/stage.py` says. On a day whose plan holds no decision the
-dead-man check catches it instead, because the entry's ping does not come.
+silent, as `monitoring/stage.py` says. For a ping-only entry with no decision after
+it, as on a market holiday or after an early close's last decision, the dead-man
+check catches it instead, because the entry's ping does not come.
 """
 
 from __future__ import annotations
@@ -482,7 +483,7 @@ class Watch:
         return (busy - first_busy) / (ticks - first_ticks)
 
     def hold_unsent(self) -> None:
-        """Hold owed each page the sweep covers with no sent record, before the first decision."""
+        """Hold owed each page the sweep covers with no sent record, before the first ping."""
         for prefix in self._prefixes():
             self._pages.hold_unsent(prefix)
 

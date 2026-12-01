@@ -470,9 +470,9 @@ def test_execution_on_a_day_the_session_table_cannot_place_pages_and_builds_noth
     assert "Execution serves no cancel and no kill switch on this machine" in alarm
 
 
-@pytest.mark.parametrize("run", ["2026-11-28", "2099-01-05"])
+@pytest.mark.parametrize("run", ["2026-11-28", "2099-01-05", "bogus"])
 def test_a_runs_day_the_session_table_cannot_place_halts_rather_than_reading_closed(run) -> None:
-    """A Saturday, and a Monday past the table's last date."""
+    """A Saturday, a Monday past the table's last date, and a run that names no date."""
     from ithildinruntime.core import Halt, Plan
 
     plan = Plan(

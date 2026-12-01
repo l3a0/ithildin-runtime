@@ -53,8 +53,8 @@ Each command ends with one of these codes, which #202's units read.
   Workers this machine released before run on with no supervisor, and no
   other worker starts.
 - 6: the supervisor could not store its run's plan or write the local release
-  file, or a worker found a plan it cannot read or one of another mode. Each
-  alarms.
+  file, or a worker found a plan it cannot read or one of another mode, or,
+  for execution, a run's day the session table cannot place. Each alarms.
 - 7: SIGTERM ended the supervisor before the run's stop was stored, so nothing
   watches the rest of the session. It alarms.
 
@@ -315,7 +315,7 @@ def _serve(
         plan = wait_for_plan(worker)
         if plan is not None and check is not None:
             # A check of the plan this component makes before it builds anything halts here
-            # too, so it pages rather than restarting into the same plan.
+            # too, so it pages as a plan this worker cannot run, rather than crashing.
             check(plan)
     except Halt as halt:
         # A plan this worker cannot run is no reason to restart into the same plan.
@@ -439,7 +439,10 @@ def closed_day(plan: Plan) -> bool:
     """
     if Mode(plan.mode) is Mode.BACKTEST:
         return False
-    day = date.fromisoformat(plan.run)
+    try:
+        day = date.fromisoformat(plan.run)
+    except ValueError:
+        raise Halt(f"the plan's run {plan.run!r} is no date") from None
     table = load_sessions()
     table.offset_on(day)
     return day not in table.sessions
