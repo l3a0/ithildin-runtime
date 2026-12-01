@@ -44,7 +44,7 @@ updates:
           - minor
           - patch
 
-  # Actions pinned in ci.yml. They move together and are low-risk, so one
+  # Actions pinned in the workflows. They move together and are low-risk, so one
   # grouped pull request is enough.
   - package-ecosystem: github-actions
     directory: /
@@ -57,3 +57,15 @@ updates:
       actions:
         patterns:
           - "*"
+
+  # The image's two bases in the Dockerfile, Ubuntu and uv, each pinned by digest.
+  # Dependabot proposes a new digest when the tag moves, which is how a patched base
+  # reaches the image. Each base gets its own pull request, since each moves the
+  # image's digest and is read on its own.
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: chore(image)

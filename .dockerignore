@@ -1,0 +1,5 @@
+# The image's build context is dist/image alone: the wheels and hashed lists that
+# scripts/image_wheels.py writes there. The Dockerfile copies nothing, so everything else
+# stays out, .git, .venv, every .env file and .claude/ among it.
+*
+!dist/image/

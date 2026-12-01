@@ -1,0 +1,78 @@
+# The runtime's one image. Every component runs as its own container from it, as
+# docs/architecture/07-deployment.md's "Rule 10: the release is one container image" says.
+#
+# It is built for linux/arm64, because shadow's VM is a t4g.medium, which is Graviton,
+# and CI builds and tests it on GitHub's ubuntu-24.04-arm runner. Its base is Ubuntu
+# 24.04, the VM's own release, so its `journalctl` is the same systemd 255 that writes
+# the host's journal, which the forwarder reads from a read-only mount. Its Python is the
+# exact release .python-version pins, the release the runner jobs in ci.yml run the suite
+# on, which image.yml passes in as PYTHON_VERSION. The build of it is the one this uv picks
+# for arm64, while the runner jobs run the x86_64 build their own uv picks.
+#
+# It installs every Python package from a wheel. scripts/image_wheels.py builds the
+# three that have none on PyPI, in a job that holds no token, and writes the hashed
+# lists below into dist/image. That folder is the whole build context, which
+# .dockerignore says, and it is mounted for the install rather than copied, so no wheel
+# or list lands in a layer. uv is mounted the same way, so the image holds no installer.
+#
+# Two targets. `runtime` is what the VM runs and what the publishing workflow pushes.
+# `test` adds the dev group and git, for the `aws` suite that .github/workflows/publish.yml
+# runs inside it against a checkout mounted at run time.
+#
+# Both bases are pinned by digest. Dependabot's `docker` entry in .github/dependabot.yml
+# proposes each new one, and .github/workflows/rescan.yml rescans the published image
+# every day.
+
+FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
+
+FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS runtime
+
+# ca-certificates for TLS to AWS and the push service, and systemd for `journalctl`
+# alone. No unit runs inside a container.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates systemd \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV UV_PYTHON_INSTALL_DIR=/opt/python \
+    PATH=/opt/venv/bin:$PATH \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# uv checks the interpreter it downloads against the SHA-256 its own release carries, and
+# the build fails on an empty version rather than taking whatever 3.12 is newest.
+ARG PYTHON_VERSION
+
+# `--no-build` refuses any package that has no wheel, so no package's build code runs.
+# `--require-hashes` refuses any file whose SHA-256 differs from the list's. The lists
+# hold every package, so `--no-deps` installs exactly them. Without it the project's own
+# metadata, which names marketlake by its git URL, would send the resolver to git.
+# `uv pip check` then fails the build on a dependency the lists left out.
+RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=bind,source=dist/image,target=/wheels \
+    test -n "$PYTHON_VERSION" \
+    && uv python install --no-cache "$PYTHON_VERSION" \
+    && uv venv --managed-python --python "$PYTHON_VERSION" /opt/venv \
+    && uv pip install --python /opt/venv/bin/python --no-cache --compile-bytecode \
+        --no-deps --no-build --require-hashes --requirement /wheels/requirements.txt \
+    && uv pip check --python /opt/venv/bin/python
+
+# A container runs as its unit's own user, which the unit names. This default only keeps
+# a container started without one off root.
+USER 65534:65534
+
+FROM runtime AS test
+
+USER root
+
+# The suite reads which files git tracks while it collects, so the test image holds git.
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=bind,source=dist/image,target=/wheels \
+    uv pip install --python /opt/venv/bin/python --no-cache \
+        --no-deps --no-build --require-hashes --requirement /wheels/requirements-test.txt \
+    && uv pip check --python /opt/venv/bin/python
+
+USER 65534:65534

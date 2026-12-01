@@ -1,0 +1,510 @@
+"""What the image's build and publishing must keep, which no run can show for itself, for #319.
+
+publish.yml and sign.yml run only on a push to `main`, so a pull request that widened a
+trigger or a permission there, or unpinned an action, would pass every check it runs.
+These read the workflows, the Dockerfile and `.dockerignore` as text, so they cannot see
+whether a pinned commit honours an input or whether a registry accepts a push. The
+build itself runs on every pull request, through ci.yml's `image` job.
+
+The rules come from docs/architecture/07-deployment.md's "Which jobs build and publish
+the image", "Which job holds which permission" and "What else the build pins and keeps
+out". It also holds scripts/image_wheels.py's rewrite of the hashed lists, the one part
+of the build that runs on no pull request in a form a test can break.
+
+#322's workflow lint, which #32 asks for, will hold the rules every workflow shares, such
+as triggers, action pins and `persist-credentials`. #322 decides whether the cases here
+that repeat those rules stay once the lint exists.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import re
+import tomllib
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = ROOT / ".github" / "workflows"
+# The workflows whose jobs build, test, push or scan the image.
+IMAGE_WORKFLOWS = ("image.yml", "publish.yml", "sign.yml", "rescan.yml")
+SHA_PIN = re.compile(r"[\w.-]+/[\w.-]+(/[\w./-]+)?@[0-9a-f]{40}")
+WRITES = {"packages", "attestations"}
+
+
+def _load(name: str) -> dict:
+    return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+
+
+def _workflows() -> list[Path]:
+    return sorted([*WORKFLOWS.glob("*.yml"), *WORKFLOWS.glob("*.yaml")])
+
+
+def _wheels_module():
+    spec = importlib.util.spec_from_file_location(
+        "image_wheels", ROOT / "scripts" / "image_wheels.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_publishing_runs_on_a_push_to_main_alone() -> None:
+    # PyYAML reads the key `on` as True.
+    assert _load("publish.yml")[True] == {"push": {"branches": ["main"]}}
+    for called in ("image.yml", "sign.yml"):
+        # No inputs, so a caller cannot steer what is built or signed.
+        assert _load(called)[True] == {"workflow_call": None}, called
+    assert _load("sign.yml")["jobs"]["publish"]["if"] == (
+        "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    )
+
+
+def test_only_the_sign_job_holds_a_write_to_packages_or_attestations() -> None:
+    holders = set()
+    for workflow in _workflows():
+        loaded = yaml.safe_load(workflow.read_text(encoding="utf-8"))
+        granted = loaded.get("permissions") or {}
+        assert not WRITES & set(granted), f"{workflow.name} grants a write at its top"
+        for name, job in loaded["jobs"].items():
+            for scope, level in (job.get("permissions") or {}).items():
+                if scope in WRITES and level == "write":
+                    holders.add((workflow.name, name, scope))
+    assert holders == {
+        ("publish.yml", "publish", "packages"),
+        ("publish.yml", "publish", "attestations"),
+        ("sign.yml", "publish", "packages"),
+        ("sign.yml", "publish", "attestations"),
+    }
+    assert _load("publish.yml")["jobs"]["publish"]["uses"] == "./.github/workflows/sign.yml"
+
+
+def test_id_token_reaches_the_test_role_job_and_the_sign_job_alone() -> None:
+    holders = {
+        (name, job_name)
+        for name in IMAGE_WORKFLOWS
+        for job_name, job in _load(name)["jobs"].items()
+        if (job.get("permissions") or {}).get("id-token") == "write"
+    }
+    assert holders == {("publish.yml", "aws"), ("publish.yml", "publish"), ("sign.yml", "publish")}
+    # ci.yml's call of the build holds no token and no write.
+    assert _load("ci.yml")["jobs"]["image"]["permissions"] == {"contents": "read"}
+    assert _load("publish.yml")["jobs"]["image"]["permissions"] == {"contents": "read"}
+    for job in _load("image.yml")["jobs"].values():
+        assert job["permissions"] == {"contents": "read"}
+
+
+@pytest.mark.parametrize("name", IMAGE_WORKFLOWS)
+def test_every_action_is_pinned_and_no_checkout_keeps_its_token(name: str) -> None:
+    for job_name, job in _load(name)["jobs"].items():
+        if "uses" in job:
+            assert job["uses"].startswith("./.github/workflows/"), f"{name}:{job_name}"
+            continue
+        for step in job["steps"]:
+            uses = step.get("uses")
+            if uses is None:
+                continue
+            assert SHA_PIN.fullmatch(uses), f"{name}:{job_name} uses {uses}"
+            if uses.startswith("actions/checkout@"):
+                assert step["with"]["persist-credentials"] is False, f"{name}:{job_name}"
+
+
+def test_the_wheels_jobs_setup_uv_step_is_pinned_and_takes_only_these_inputs() -> None:
+    """The wheels it builds go into the signed image, so uv comes from the pinned list.
+
+    The job stays green with `require-checksums` removed or misspelled, since GitHub only
+    warns about an input an action does not name, and setup-uv before 10.4.0 ignores
+    `require-checksums`.
+    """
+    job = _load("image.yml")["jobs"]["wheels"]
+    (step,) = [step for step in job["steps"] if "setup-uv" in step.get("uses", "")]
+    # A name changes nothing. `if`, `env` or `continue-on-error` could skip the check.
+    assert set(step) - {"name", "id"} == {"uses", "with"}
+    assert re.fullmatch(r"astral-sh/setup-uv@[0-9a-f]{40}", step["uses"])
+    # Every input is named, so none that supplies another checksum or list, such as
+    # `checksum` or `manifest-file`, can join them here.
+    assert step["with"] == {
+        "version": "latest-known",
+        "require-checksums": True,
+        "enable-cache": False,
+    }
+
+
+def test_the_image_installs_from_wheels_alone_on_bases_pinned_by_digest() -> None:
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    bases = re.findall(r"^FROM (\S+)", text, flags=re.MULTILINE)
+    stages = re.findall(r"^FROM \S+ AS (\S+)", text, flags=re.MULTILINE)
+    outside = [b for b in bases if b not in stages]
+    assert outside and all(re.search(r"@sha256:[0-9a-f]{64}$", b) for b in outside), outside
+    installs = re.findall(r"uv pip install\b(?:[^\n]*\\\n)*[^\n]*", text)
+    assert len(installs) == 2
+    for install in installs:
+        for flag in ("--no-build", "--require-hashes", "--no-deps"):
+            assert flag in install, install
+    assert "COPY" not in text and "ADD" not in text
+    ignored = (ROOT / ".dockerignore").read_text(encoding="utf-8").split("\n")
+    assert [line for line in ignored if line and not line.startswith("#")] == ["*", "!dist/image/"]
+
+
+def test_a_git_line_becomes_the_wheel_built_for_it() -> None:
+    wheels = _wheels_module()
+    export = "\n".join(
+        [
+            "boto3==1.0 \\",
+            "    --hash=sha256:aa",
+            "marketlake @ git+https://github.com/l3a0/marketlake@" + "1" * 40,
+            "ithildincore[whiteboard] @ git+https://github.com/l3a0/ithildin-core@"
+            + "2" * 40
+            + " ; python_version >= '3.12'",
+        ]
+    )
+    built = {
+        "marketlake": ("marketlake-0.0.0-py3-none-any.whl", "b" * 64),
+        "ithildincore": ("ithildincore-0.5.0-py3-none-any.whl", "c" * 64),
+        "ithildinruntime": ("ithildinruntime-0.0.0-py3-none-any.whl", "d" * 64),
+    }
+    assert wheels.pinned(export, built, "ithildinruntime").splitlines() == [
+        "boto3==1.0 \\",
+        "    --hash=sha256:aa",
+        "marketlake @ file:///wheels/marketlake-0.0.0-py3-none-any.whl --hash=sha256:" + "b" * 64,
+        "ithildincore @ file:///wheels/ithildincore-0.5.0-py3-none-any.whl"
+        " ; python_version >= '3.12' --hash=sha256:" + "c" * 64,
+        "ithildinruntime @ file:///wheels/ithildinruntime-0.0.0-py3-none-any.whl"
+        " --hash=sha256:" + "d" * 64,
+    ]
+
+
+def test_a_git_line_with_no_wheel_or_no_project_wheel_is_refused() -> None:
+    wheels = _wheels_module()
+    export = "marketlake @ git+https://github.com/l3a0/marketlake@" + "1" * 40
+    project = {"ithildinruntime": ("ithildinruntime-0.0.0-py3-none-any.whl", "d" * 64)}
+    with pytest.raises(ValueError, match="marketlake comes from git"):
+        wheels.pinned(export, project, "ithildinruntime")
+    with pytest.raises(ValueError, match="no wheel was built for the project"):
+        wheels.pinned("boto3==1.0", {}, "ithildinruntime")
+    # A form the line pattern misses still cannot leave git in the list.
+    with pytest.raises(ValueError, match="still names git"):
+        wheels.pinned("marketlake@ git+https://example/x", project, "ithildinruntime")
+
+
+def test_the_lock_names_the_three_packages_with_no_wheel() -> None:
+    wheels = _wheels_module()
+    lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+    project, git = wheels.sources(lock)
+    assert project == "ithildinruntime"
+    assert sorted(git) == ["ithildincore", "marketlake"]
+    for url, commit in git.values():
+        assert url.startswith("https://github.com/l3a0/") and re.fullmatch(r"[0-9a-f]{40}", commit)
+
+
+def _steps(name: str, job: str) -> list[dict]:
+    return _load(name)["jobs"][job]["steps"]
+
+
+def _runs(name: str, job: str) -> str:
+    return "\n".join(step.get("run", "") for step in _steps(name, job))
+
+
+def test_the_image_is_pushed_only_after_the_aws_suite_and_this_commits_checks_pass() -> None:
+    jobs = _load("publish.yml")["jobs"]
+    # Exactly these keys, so an `if: always()` or a dropped need fails here.
+    assert jobs["publish"] == {
+        "needs": ["image", "aws", "checks"],
+        "uses": "./.github/workflows/sign.yml",
+        "permissions": {"packages": "write", "attestations": "write", "id-token": "write"},
+    }
+    assert jobs["aws"]["needs"] == "image"
+    for name in ("aws", "checks"):
+        assert "if" not in jobs[name] and "continue-on-error" not in jobs[name], name
+    assert jobs["checks"]["permissions"] == {"contents": "read", "actions": "read"}
+
+
+def test_the_checks_job_waits_for_every_required_ci_job_past_its_ceiling() -> None:
+    """The names are the ruleset's required checks that ci.yml's jobs report.
+
+    A job ci.yml adds that no ruleset requires, such as an informational one, holds back
+    no publish. The time limit sits above every named job's own, so a slow suite is waited
+    for rather than read as a failure.
+    """
+    ci = _load("ci.yml")["jobs"]
+    ruleset = json.loads((ROOT / ".github" / "rulesets" / "default.json").read_text("utf-8"))
+    (rule,) = [r for r in ruleset["rules"] if r["type"] == "required_status_checks"]
+    required = [c["context"] for c in rule["parameters"]["required_status_checks"]]
+    named = [name for name in required if name in ci and "if" not in ci[name]]
+    (run,) = [
+        step["run"]
+        for step in _steps("publish.yml", "checks")
+        if "wait_for_checks" in step.get("run", "")
+    ]
+    assert run.split()[:4] == ["python3", "scripts/wait_for_checks.py", '"$REPO"', '"$SHA"']
+    assert sorted(run.split()[4:]) == sorted(named) == ["docs", "replication", "slow-data", "test"]
+    ceiling = max(ci[name]["timeout-minutes"] for name in named)
+    assert _load("publish.yml")["jobs"]["checks"]["timeout-minutes"] >= ceiling + 10
+
+
+def test_sign_pushes_the_runtime_image_image_yml_saved_and_builds_nothing() -> None:
+    (download,) = [
+        s for s in _steps("sign.yml", "publish") if "download-artifact" in s.get("uses", "")
+    ]
+    assert download["with"] == {"name": "runtime-image"}
+    runs = _runs("sign.yml", "publish")
+    assert "docker load --input runtime.tar" in runs
+    (tag,) = [line.split() for line in runs.splitlines() if line.strip().startswith("docker tag")]
+    assert tag[2] == "ithildin-runtime:build", tag
+    assert re.search(r'\[\[ "\$\{?digest\}?" =~ \^sha256:\[0-9a-f\]\{64\}\$ \]\]', runs)
+    for word in ("docker build", "uv ", "pytest", "pip "):
+        assert word not in runs, word
+    assert not [s for s in _steps("sign.yml", "publish") if "checkout" in s.get("uses", "")]
+    image = _steps("image.yml", "image")
+    (upload,) = [s for s in image if s.get("with", {}).get("name") == "runtime-image"]
+    assert upload["with"]["path"] == "runtime.tar"
+    assert "docker save --output runtime.tar ithildin-runtime:build" in _runs("image.yml", "image")
+
+
+def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
+    # The jobs that build, test or push the image, so they run the VM's architecture.
+    for name, job_name in [
+        ("image.yml", "wheels"),
+        ("image.yml", "image"),
+        ("publish.yml", "aws"),
+        ("sign.yml", "publish"),
+    ]:
+        assert _load(name)["jobs"][job_name]["runs-on"] == "ubuntu-24.04-arm", job_name
+    builds = [line for line in _runs("image.yml", "image").splitlines() if "docker build" in line]
+    assert len(builds) == 2
+    for line in builds:
+        assert "--platform linux/arm64" in line and '--build-arg "PYTHON_VERSION=$python"' in line
+    (check,) = [s["run"] for s in _steps("image.yml", "image") if "/check.py" in s.get("run", "")]
+    words = check.split()
+    # The words that carry the rule, so a hardening flag added beside them passes.
+    assert words[:2] == ["docker", "run"] and "--network" in words
+    assert words[words.index("--network") + 1] == "none"
+    for mount in (
+        '"$PWD/scripts/image_check.py:/check.py:ro"',
+        '"$PWD/src/ithildinruntime:/expected:ro"',
+    ):
+        assert words[words.index(mount) - 1] == "--volume", mount
+    at = words.index("ithildin-runtime:build")
+    assert words[at + 1 :] == ["python", "/check.py", '"$(cat', '.python-version)"', "/expected"]
+    runs = _runs("image.yml", "image")
+    assert "pytest -m aws --collect-only" in runs
+    assert '"${runtime%]},"*' in runs
+    assert _load("ci.yml")["jobs"]["image"] == {
+        "if": "github.event_name != 'push'",
+        "uses": "./.github/workflows/image.yml",
+        "permissions": {"contents": "read"},
+    }
+
+
+def test_dependabot_proposes_the_bases_and_the_rescan_runs_on_a_schedule() -> None:
+    updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
+    assert {"package-ecosystem": "docker", "directory": "/"}.items() <= next(
+        u for u in updates["updates"] if u["package-ecosystem"] == "docker"
+    ).items()
+    rescan = _load("rescan.yml")
+    assert rescan[True]["schedule"]
+    (scan,) = [s for s in _steps("rescan.yml", "rescan") if "scan-action" in s.get("uses", "")]
+    assert scan["with"]["fail-build"] is True and scan["with"]["severity-cutoff"] == "high"
+    assert scan["with"]["image"].endswith("@${{ steps.image.outputs.digest }}")
+    runs = _runs("rescan.yml", "rescan")
+    assert (
+        '--signer-workflow "$REPO/.github/workflows/sign.yml" --source-ref refs/heads/main' in runs
+    )
+
+
+def test_each_stage_checks_its_install_and_ends_on_a_user_other_than_root() -> None:
+    lines = (ROOT / "Dockerfile").read_text(encoding="utf-8").splitlines()
+    text = "\n".join(line for line in lines if not line.lstrip().startswith("#"))
+    stages = re.split(r"^FROM ", text, flags=re.MULTILINE)[2:]
+    assert len(stages) == 2
+    for stage in stages:
+        assert re.findall(r"^USER (\S+)", stage, flags=re.MULTILINE)[-1] == "65534:65534"
+        assert stage.count("uv pip install") == stage.count("uv pip check") == 1
+    assert 'test -n "$PYTHON_VERSION"' in stages[0]
+    assert 'uv python install --no-cache "$PYTHON_VERSION"' in stages[0]
+
+
+# -- the steps' own shell, run under bash with stand-in commands ---------------------
+
+STAND_IN_DOCKER = """#!/bin/bash
+echo "docker $*" >> "$CALLS"
+case "$1 $2" in
+  "image inspect") last="${@: -1}"
+    if [[ "$last" == *:test ]]; then echo "$FAKE_TEST"; else echo "$FAKE_RUNTIME"; fi ;;
+  "run "*) echo "$FAKE_OUT" ;;
+  "login "*) cat >/dev/null ;;
+  "pull "*) exit "${FAKE_PULL:-0}" ;;
+esac
+"""
+STAND_IN_GH = """#!/bin/bash
+echo "gh $*" >> "$CALLS"
+exit "${FAKE_VERIFY:-0}"
+"""
+
+
+def _step(name: str, job: str, title: str) -> dict:
+    (step,) = [s for s in _steps(name, job) if s.get("name") == title]
+    return step
+
+
+def _bash(body: str, tmp_path: Path, **env: str) -> int:
+    """Run a step's `run:` text as GitHub does for bash, with docker and gh stood in."""
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, text in (("docker", STAND_IN_DOCKER), ("gh", STAND_IN_GH)):
+        (bin_dir / name).write_text(text, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    output, calls = tmp_path / "output", tmp_path / "calls"
+    output.write_text("", encoding="utf-8")
+    calls.write_text("", encoding="utf-8")
+    environment = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    environment.update(GITHUB_OUTPUT=str(output), CALLS=str(calls), **env)
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", body],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode
+
+
+def test_no_step_of_the_image_workflows_may_fail_or_be_skipped() -> None:
+    for name in IMAGE_WORKFLOWS:
+        for job_name, job in _load(name)["jobs"].items():
+            assert "continue-on-error" not in job, f"{name}:{job_name}"
+            for step in job.get("steps", []):
+                assert "continue-on-error" not in step, f"{name}:{job_name}:{step}"
+    for title in (
+        "Check the runtime image from inside it",
+        "Check the test image extends the runtime image",
+        "Collect the aws suite in the test image",
+    ):
+        assert "if" not in _step("image.yml", "image", title), title
+    (wait,) = [s for s in _steps("publish.yml", "checks") if "wait_for_checks" in s.get("run", "")]
+    assert "if" not in wait
+    assert wait["env"]["SHA"] == "${{ github.sha }}"
+    assert wait["env"]["REPO"] == "${{ github.repository }}"
+    # GitHub names a check by a job's `name` where one is set, and the gate reads names.
+    ci = _load("ci.yml")["jobs"]
+    assert not [n for n in ("test", "replication", "slow-data", "docs") if "name" in ci[n]]
+
+
+def test_only_a_push_saves_the_test_image_and_every_run_saves_the_runtime_image() -> None:
+    image = _steps("image.yml", "image")
+    test_steps = [
+        s
+        for s in image
+        if "test.tar" in s.get("run", "") or s.get("with", {}).get("name") == "test-image"
+    ]
+    assert len(test_steps) == 2
+    assert all(s["if"] == "github.event_name == 'push'" for s in test_steps)
+    (runtime,) = [s for s in image if s.get("with", {}).get("name") == "runtime-image"]
+    assert "if" not in runtime
+
+
+@pytest.mark.parametrize(
+    ("test_layers", "passes"),
+    [
+        ('["sha256:a","sha256:b","sha256:c"]', True),
+        ('["sha256:a","sha256:b"]', False),
+        ('["sha256:a","sha256:x","sha256:c"]', False),
+        ('["sha256:ab","sha256:b","sha256:c"]', False),
+    ],
+)
+def test_the_layer_check_passes_only_a_test_image_that_extends_the_runtime(
+    tmp_path: Path, test_layers: str, passes: bool
+) -> None:
+    body = _step("image.yml", "image", "Check the test image extends the runtime image")["run"]
+    code = _bash(body, tmp_path, FAKE_RUNTIME='["sha256:a","sha256:b"]', FAKE_TEST=test_layers)
+    assert (code == 0) is passes
+
+
+@pytest.mark.parametrize(
+    ("collected", "passes"),
+    [
+        ("45/12874 tests collected (12829 deselected) in 9.01s", True),
+        ("no tests collected (12874 deselected) in 9.00s", False),
+        ("12874 tests collected in 9.00s", False),
+        ("", False),
+    ],
+)
+def test_the_collect_step_passes_only_a_selection_of_the_aws_suite(
+    tmp_path: Path, collected: str, passes: bool
+) -> None:
+    body = _step("image.yml", "image", "Collect the aws suite in the test image")["run"]
+    assert (_bash(body, tmp_path, FAKE_OUT=collected) == 0) is passes
+    # The same options as the aws job, less its credentials, and with no network.
+    (call,) = (tmp_path / "calls").read_text().splitlines()
+    for option in (
+        "--network none",
+        f"--user {os.getuid()}:{os.getgid()}",
+        "--env PYTHONPATH=/src/src",
+        "--env HOME=/tmp",
+        "--workdir /src",
+        "ithildin-runtime:test pytest -m aws --collect-only",
+    ):
+        assert option in call, option
+    assert "AWS_" not in call
+
+
+@pytest.mark.parametrize(
+    ("fakes", "passes"),
+    [
+        ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 64}, True),
+        ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 64, "FAKE_VERIFY": "1"}, False),
+        ({"FAKE_RUNTIME": ""}, False),
+        ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 64, "FAKE_PULL": "1"}, False),
+        ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 63}, False),
+    ],
+)
+def test_the_rescan_scans_only_an_attested_digest(
+    tmp_path: Path, fakes: dict, passes: bool
+) -> None:
+    step = _step(
+        "rescan.yml",
+        "rescan",
+        "Pull the image this ref's head published, and check its attestation",
+    )
+    env = {"REPOSITORY": "ghcr.io/x", "SHA": "b" * 40, "REF": "refs/heads/main"}
+    env.update(GH_TOKEN="t", ACTOR="a", REPO="l3a0/ithildin-runtime", **fakes)
+    assert (_bash(step["run"], tmp_path, **env) == 0) is passes
+    if passes:
+        assert (tmp_path / "output").read_text().strip() == "digest=sha256:" + "a" * 64
+        calls = (tmp_path / "calls").read_text().splitlines()
+        image = "ghcr.io/x:" + "b" * 40
+        assert any(c.startswith("docker pull") and c.endswith(image) for c in calls)
+        assert any(c.startswith("docker image inspect") and c.endswith(image) for c in calls)
+        # Logged in until gh has read the registry: no logout in this step at all.
+        assert not [c for c in calls if "logout" in c]
+        (verify,) = [c.split() for c in calls if c.startswith("gh attestation verify")]
+        assert verify[3] == "oci://ghcr.io/x@sha256:" + "a" * 64
+        for flag, value in (
+            ("--repo", "l3a0/ithildin-runtime"),
+            ("--signer-workflow", "l3a0/ithildin-runtime/.github/workflows/sign.yml"),
+            ("--source-ref", "refs/heads/main"),
+        ):
+            assert verify[verify.index(flag) + 1] == value, flag
+
+
+def test_the_rescan_logs_out_after_the_attestation_and_before_the_scan() -> None:
+    steps = _steps("rescan.yml", "rescan")
+    login = next(i for i, s in enumerate(steps) if "docker login" in s.get("run", ""))
+    verify = next(i for i, s in enumerate(steps) if "gh attestation verify" in s.get("run", ""))
+    logout = [i for i, s in enumerate(steps) if "docker logout" in s.get("run", "")]
+    scan = next(i for i, s in enumerate(steps) if "scan-action" in s.get("uses", ""))
+    assert login == verify and logout == [verify + 1] and scan == verify + 2
+    (scan_step,) = [s for s in steps if "scan-action" in s.get("uses", "")]
+    assert scan_step["with"]["only-fixed"] is True
+
+
+def test_the_test_image_sets_no_pytest_variable() -> None:
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(ENV|ARG)\b[^\n]*PYTEST", text, flags=re.MULTILINE)

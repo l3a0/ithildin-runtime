@@ -1,6 +1,6 @@
 """The test environment's smoke check: the bucket and routes production uses, in AWS.
 
-These cases run only in ci.yml's `aws` job, on a push to main, with the test role. They
+These cases run only in publish.yml's `aws` job, on a push to main, with the test role. They
 show that the test bucket carries the refusals the store suite relies on, that an
 object's event reaches its route's queue through EventBridge, and that the test role
 can do nothing else. #78 holds the reasoning and the grants, and
@@ -50,7 +50,7 @@ _CONFIG = Config(region_name=REGION, retries={"mode": "standard", "total_max_att
 def run() -> str:
     value = os.environ.get("ITHILDIN_TEST_RUN", "")
     if not value:
-        pytest.fail("ITHILDIN_TEST_RUN is empty. ci.yml's aws job sets it.")
+        pytest.fail("ITHILDIN_TEST_RUN is empty. publish.yml's aws job sets it.")
     return value
 
 
