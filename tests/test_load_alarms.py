@@ -350,7 +350,7 @@ def test_cpu_pages_only_once_a_whole_hour_averages_past_15_percent(world: World)
     (alarm,) = world.channel.alarms
     assert alarm.cause == f"monitoring.load-near:cpu:{BOOT}"
     assert "averaged 50.0%" in alarm.reason and f"{CPU_LIMIT:.0%}" in alarm.reason
-    assert "read at " in alarm.reason
+    assert f"read at {FIRST + timedelta(hours=1):%Y-%m-%dT%H:%M}Z" in alarm.reason
     assert json.loads(lines[-1][5:])["cpu"]["hour"] == 0.5
 
 
