@@ -1112,7 +1112,11 @@ def test_an_answer_the_store_refuses_once_lands_on_the_retry_and_pages_once(monk
     seq = next(iter(made.view().row_cancels))
     assert refused and [a.outcome for a in answers_of(made)] == ["settled"]
     scoped = [a for a in made.alarms.alarms if f":row-cancel-{seq}:" in a.cause]
-    assert len(scoped) == 1 and "the journal did not take" in scoped[0].reason
+    assert len(scoped) == 1
+    assert scoped[0].reason.startswith(
+        f"account {ACCOUNT}: the journal did not take it (StoreUnavailable): the answer to the "
+        f"cancel of the broker's {foreign} by its id at entry {seq}, which says: found it cancelled"
+    ), scoped[0].reason
     # It names the broker's id and what the answer says, since the journal may not be readable.
     assert f"the cancel of the broker's {foreign} by its id at entry {seq}" in scoped[0].reason
     assert "found it cancelled" in scoped[0].reason
@@ -1262,3 +1266,28 @@ def test_a_kept_answer_another_thread_lands_first_is_journaled_once(monkeypatch)
     monkeypatch.setattr(Unstored, "_store_row", store_row)
     assert switch(made)(lambda: None) is True
     assert len(answers_of(made)) == 1
+
+
+def test_an_answer_the_journal_refuses_on_every_try_halts_the_pass_naming_it(monkeypatch) -> None:
+    """Only the answer's appends fail, so the pass goes on and reports the halt in its words."""
+    from ithildinruntime.journal import Journal
+
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+    real = Journal.record
+
+    def record(self, view, entry, at):
+        if isinstance(entry, RowCancelAnswerEntry):
+            raise StoreUnavailable("journal/answer", "the store's own text")
+        return real(self, view, entry, at)
+
+    monkeypatch.setattr(Journal, "record", record)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    said = halted.value.reason
+    assert (
+        "the journal did not take it (StoreUnavailable): the answer to the cancel of the broker's "
+        f"{foreign} by its id at entry" in said
+    )
+    assert "It is kept and tried again before the next send" in said
