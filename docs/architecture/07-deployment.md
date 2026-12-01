@@ -567,7 +567,7 @@ digest that fails.
 - Every action is pinned to a full commit hash.
 - The image's base, `ubuntu:26.04`, and the uv image it installs with are each
   pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
-  each new digest. That entry ignores a new Ubuntu release, such as the interim one after it,
+  each new digest. That entry ignores a new Ubuntu release, such as 26.10,
   because the base follows the VM's release. `.github/workflows/rescan.yml` rescans the image `main`'s head
   published with grype, every day, so a run GitHub drops is followed by another within a day, and
   fails on a hole rated high or critical that a fixed version exists for. It
@@ -583,7 +583,7 @@ digest that fails.
 - The base is Ubuntu 26.04, the VM's own release, so the image's `journalctl` is
   the same systemd 259 that writes the host's journal. The image names
   `libzstd1` among its packages, because that `journalctl` loads zstd only when
-  it reads a journal written in zstd. The 26.04 base holds it already, and
+  it reads a journal written in zstd. The Ubuntu 26.04 base holds it already, and
   naming it keeps it if a later base digest drops it. `.ubuntu-version` names
   that release once. The image check fails an image whose `/etc/os-release` or
   whose systemd major differs from it, a newer major included, and prints both.

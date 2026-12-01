@@ -20,7 +20,7 @@ So .ubuntu-version names the release once, and these cases hold the rest to it.
 
 Moving the platform to another release starts with .ubuntu-version, and these cases fail
 on each place that still names the old one. The VM's machine image is not held here yet:
-#323, which builds the VM, holds its image id to the file.
+#323, which builds the VM, must hold its image id to the file.
 """
 
 from __future__ import annotations
@@ -40,10 +40,13 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 OUTSIDE_CALLS = {("board.yml", "board")}
 # The prose that names the release or its runner, which a move changes by hand.
 PROSE = ("Dockerfile", ".github/workflows/image.yml", "docs/architecture/07-deployment.md")
-# A release with or without "Ubuntu" before it, as `ubuntu-26.04-arm`, `ubuntu:26.04` or
-# "The 26.04 base", and not a version such as uv's 0.13.10.
-NAMED = re.compile(r"(?<![\d.])(\d{2}\.(?:04|10))(?![\d.])")
-# The systemd the prose says writes the host's journal, which SYSTEMD lists for the release.
+# A release named after `ubuntu-`, `ubuntu:` or "Ubuntu ", as `ubuntu-26.04-arm`,
+# `ubuntu:26.04` or "Ubuntu 26.04", which is how the prose names one. A bare number such as
+# "26.04" or "12.10" is not read, so a figure or an example passes, and a release written
+# bare is not checked.
+NAMED = re.compile(r"(?:ubuntu[-:]|Ubuntu )(\d{2}\.\d{2})")
+# The systemd the prose says writes the host's journal, in the one phrase "the same systemd
+# N that writes", which SYSTEMD lists for the release. Another wording is not read.
 SYSTEMD_NAMED = re.compile(r"same systemd (\d+)")
 
 
@@ -140,15 +143,19 @@ def test_the_prose_names_the_release_and_no_other() -> None:
 
 def test_prose_naming_another_release_or_systemd_fails() -> None:
     texts = {
-        "a": "Its base is Ubuntu 26.04, on ubuntu-26.04-arm, with uv 0.13.10.",
+        "a": "Its base is Ubuntu 26.04, on ubuntu-26.04-arm, at about 12.10 a month, not 26.10.",
         "b": "`ubuntu:24.04`",
-        "c": "The 24.04 base holds the same systemd 255 that writes it.",
+        "c": "The Ubuntu 24.04 base holds the same systemd 255 that writes it.",
     }
     assert prose_problems(texts, "26.04", 259) == [
         "b names Ubuntu 24.04, not 26.04",
         "c names Ubuntu 24.04, not 26.04",
         "c names systemd 255, not 259",
     ]
+    # The systemd compared is the one given, not a fixed number.
+    assert prose_problems(
+        {"d": "Ubuntu 26.10, the same systemd 259 that writes"}, "26.10", 260
+    ) == ["d names systemd 259, not 260"]
 
 
 @pytest.mark.parametrize(

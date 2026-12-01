@@ -39,7 +39,7 @@ FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da0
 
 # ca-certificates for TLS to AWS and the push service, and systemd for `journalctl`
 # alone. No unit runs inside a container. systemd 256 and later load zstd only when a
-# journal needs it, and the host writes its journal in zstd. The 26.04 base holds
+# journal needs it, and the host writes its journal in zstd. The Ubuntu 26.04 base holds
 # libzstd1 already, and naming it keeps it if a later base digest drops it, which no
 # build step would notice.
 RUN apt-get update \
