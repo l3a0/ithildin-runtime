@@ -182,7 +182,7 @@ def run_case(number: int, attempt: int, index: int) -> Case:
 
 
 def case_from_environment(index: int) -> Case:
-    """Case `index`'s keys in this run of ci.yml, from what GitHub sets in every step."""
+    """Case `index`'s keys in this run of publish.yml, from what GitHub sets in every step."""
     read = {}
     for name in ("GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT"):
         value = os.environ.get(name, "")

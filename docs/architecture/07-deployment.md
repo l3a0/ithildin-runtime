@@ -522,7 +522,7 @@ Five things follow.
 
 #### What CI runs on a pull request
 
-CI builds the image on every pull request, in `ci.yml`'s `image` job, through the same reusable workflow, `.github/workflows/image.yml`, that publishing calls, and checks the runtime image from inside it with no network. The check, `scripts/image_check.py`, confirms the interpreter is the version `.python-version` pins, the default user is not root, every command the wheel declares loads from the image's venv, and `journalctl` is systemd 255 or later. The required `test` check runs the tests on the runner, and the image check that [How CI runs them](10-quality.md#how-ci-runs-them) describes runs the units in the image.
+CI builds the image on every pull request, in `ci.yml`'s `image` job, through the same reusable workflow, `.github/workflows/image.yml`, that publishing calls. That job checks the runtime image from inside it with no network, with `scripts/image_check.py`, whose docstring lists what it checks, and collects the `aws` suite in the test image. It is not yet a required check. Today the required `test` check runs the suite on the runner, on the same Python release the image holds. The required check that runs the units in the image under systemd, which [How CI runs them](10-quality.md#how-ci-runs-them) describes, is [#320](https://github.com/l3a0/ithildin-runtime/issues/320)'s and is not built yet.
 
 #### Why the guard on publishing is provenance
 
@@ -533,12 +533,13 @@ it never publishes. The control is provenance.
 
 #### Which jobs build and publish the image
 
-`.github/workflows/publish.yml` runs only on a push to `main`, never on `pull_request_target`, `workflow_run` or a manual dispatch. Its jobs build the image once, so the image published is the image tested. A rebuild could not give the tested digest back, because `apt-get update` reads Ubuntu's archive as it stands that minute and each layer carries its build time.
+`.github/workflows/publish.yml` runs only on a push to `main`, never on `pull_request_target`, `workflow_run` or a manual dispatch. Its jobs build the image once, so the runtime layers published are the ones the `aws` suite ran on, and the project's code in them is the commit's, which the image check compares file by file. A rebuild could not give the tested digest back, because `apt-get update` reads Ubuntu's archive as it stands that minute and each layer carries its build time.
 
-1. **A wheels job builds the three packages PyPI has no wheel for.** They are the project itself and its two git dependencies, `marketlake` and `ithildincore`. `scripts/image_wheels.py` builds them and writes the hashed lists the image installs from. Building from source runs each package's build backend, so this job holds no `id-token` and no write scope, and its only output is that folder.
-2. **An image job builds the image from those wheels.** It installs every package from a wheel, with `uv`'s `--no-build` and `--require-hashes`, so it runs no package's build code. It builds two targets, the runtime image and a test image that adds the dev group, checks the runtime image from inside it, and saves both as the run's artifacts. It too holds no `id-token` and no write scope. Both jobs are `.github/workflows/image.yml`, which a pull request runs as well.
+1. **A wheels job builds the three packages PyPI has no wheel for.** They are the project itself and its two git dependencies, `marketlake` and `ithildincore`. `scripts/image_wheels.py` builds them and writes the hashed lists the image installs from. Building from source runs each package's build backend, which `scripts/image_build_constraints.txt` pins by hash, so a new release of it changes no wheel until a pull request moves that file. This job holds no `id-token` and no write scope, and its only output is that folder.
+2. **An image job builds the image from those wheels.** It installs every package from a wheel, with `uv`'s `--no-build` and `--require-hashes`, so it runs no package's build code. It builds two targets, the runtime image and a test image that adds the dev group, on the exact Python release `.python-version` pins, checks the runtime image from inside it, checks that the test image's layers start with the runtime image's, and saves both as the run's artifacts for 7 days. It too holds no `id-token` and no write scope. Both jobs are `.github/workflows/image.yml`, which a pull request runs as well.
 3. **A test job runs the `aws` suite in the test image**, against the test bucket and queues with the test role. It mounts the commit's checkout, because the suite reads which files git tracks, and puts the checkout's `src/` ahead of the installed wheel, because the suite reads the package's files from under the checkout. So the interpreter, the system libraries and every installed package are the image's, and the project's code is the commit's, which the wheel was built from. It moved here from `ci.yml`, and the test role's trust moved with it, rather than gaining a second copy, because two jobs purging the same queues would break each other.
-4. **A publish job, which needs the test job, pushes the runtime image's own bytes** to GitHub's container registry, tagged with its commit, and attests its build provenance. It runs in `.github/workflows/sign.yml`, a reusable workflow with no inputs, so each certificate names that file and no caller can steer what it signs. It builds nothing and runs no project code, so no test code or build code reaches its token, and the VM and the deploy job require that signer.
+4. **A checks job waits for the commit's own `ci.yml` checks**, `test`, `replication`, `slow-data` and `docs`, with `scripts/wait_for_checks.py`, and fails as soon as one does not pass. A workflow cannot wait on another workflow's jobs, and a commit on `main` can be one no check ran on until its push, so without this a commit whose suite failed would still publish an attested image. It reads check runs and nothing else.
+5. **A publish job, which needs the test and checks jobs, pushes the runtime image's own bytes** to GitHub's container registry, tagged with its commit, and attests its build provenance. It runs in `.github/workflows/sign.yml`, a reusable workflow with no inputs, so each certificate names that file and no caller can steer what it signs. It builds nothing and runs no project code, so no test code or build code reaches its token, and the VM and the deploy job require that signer.
 
 #### Which job holds which permission
 
@@ -555,7 +556,7 @@ it never publishes. The control is provenance.
 #### How a digest is checked before it becomes a pin
 
 Before a digest becomes a pin, the deploy job, and the owner for live, runs `gh attestation verify` on it, requiring the signer `.github/workflows/sign.yml` on
-`refs/heads/main`, as in `gh attestation verify oci://ghcr.io/l3a0/ithildin-runtime@<digest> --repo l3a0/ithildin-runtime --signer-workflow l3a0/ithildin-runtime/.github/workflows/sign.yml --source-ref refs/heads/main`, and the deploy runbook on
+`refs/heads/main`, and the deploy runbook on
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11) refuses a
 digest that fails.
 
@@ -565,13 +566,23 @@ digest that fails.
 - The image's base, `ubuntu:24.04`, and the uv image it installs with are each
   pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
   each new digest. `.github/workflows/rescan.yml` rescans the image `main`'s head
-  published every Monday with grype, and fails on a hole rated high or critical
-  that a fixed version exists for. It scans the whole image rather than the base
-  alone, because the packages the image adds from Ubuntu's archive, Python and
-  systemd among them, sit outside both the base's digest and Dependabot.
+  published with grype, twice a day because GitHub drops many scheduled runs, and
+  fails on a hole rated high or critical that a fixed version exists for. It
+  checks the image's attestation names `sign.yml` on `main` and scans by that
+  digest, since a tag can be moved. It scans the whole image rather than the base
+  alone, because the packages the image adds from Ubuntu's archive, systemd among
+  them, and the interpreter uv installs sit outside both the base's digest and
+  Dependabot. It scans `main`'s head, which a deploy pins until
+  [#322](https://github.com/l3a0/ithildin-runtime/issues/322) records the pin, so
+  after a rollback the digest that runs can differ from the one scanned. Like
+  `lake-pin.yml`, a failed or missed rescan is a red run, or no run, that pages
+  nobody.
 - The base is Ubuntu 24.04, the VM's own release, so the image's `journalctl` is
-  the same systemd 255 that writes the host's journal. Its Python is Ubuntu's
-  3.12, the version `.python-version` pins.
+  the same systemd 255 that writes the host's journal. Its Python is the exact
+  release `.python-version` pins, 3.12.16, which uv installs from the same builds
+  the runner jobs in `ci.yml` run the suite on, and checks against the SHA-256 its
+  own release carries. A patch release moves only by a pull request that changes
+  that file.
 - `.dockerignore` lets in `dist/image` alone, the wheels and lists the wheels job
   writes, so `.git`, `.venv`, every `.env` file and `.claude/` stay out. The
   Dockerfile copies nothing and mounts that folder only for the install, so no
@@ -976,7 +987,7 @@ The figure below is a C4 dynamic diagram.
 
 ```mermaid
 flowchart TB
-    merge["The owner's merge to main"] --> publish["Publishing job<br/>rebuilds, tests, publishes and attests the image"]
+    merge["The owner's merge to main"] --> publish["Publishing workflow<br/>builds the image once, tests it,<br/>then pushes and attests those bytes"]
     publish --> deploy["Deploy job<br/>writes the deploy record and shadow's pin"]
     deploy --> shadow["Shadow runs the digest"]
     shadow --> promote{"Promotion job after each session<br/>is shadow healthy, paper clear,<br/>and the digest blocked in neither bucket?"}
@@ -994,7 +1005,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 1. **A merge deploys to shadow, and a healthy shadow promotes to paper.** CI runs the tests on every pull request, with no AWS credential.
 
-   When the owner merges a pull request to `main`, the publishing workflow of [The release is one container image](#rule-10-the-release-is-one-container-image) builds the image, runs the store and queue suites in it against the test bucket and queues, publishes that same image and attests its provenance, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
+   When the owner merges a pull request to `main`, the publishing workflow of [The release is one container image](#rule-10-the-release-is-one-container-image) builds the image, runs the store and queue suites in it against the test bucket and queues, waits for the commit's own `ci.yml` checks to pass, publishes that same image and attests its provenance, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
 
    A deploy job then takes these steps.
 
@@ -1078,7 +1089,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    The tags and paths are this doc's proposal.
 
-6. **GitHub's tokens reach a role only from one workflow file on `main`.** The repository's OIDC subject template includes `context`, which carries `environment:<name>` for a job that runs in a GitHub environment, and the calling workflow's `job_workflow_ref`. Each deploy, promotion, publish, plan, apply, VM change and approved drill role's trust matches both exactly: its own GitHub environment, and its one workflow file on `refs/heads/main`. The approved drill role's environment is live's deploy environment, the one that names live's reviewer, and its workflow starts only by `workflow_dispatch`. The test job runs in no deploy environment, so its token matches none of those roles.
+6. **GitHub's tokens reach a role only from one workflow file on `main`.** The repository's OIDC subject template includes `context`, which carries `environment:<name>` for a job that runs in a GitHub environment, and the `job_workflow_ref` of the workflow file the job is written in, which for a job of a reusable workflow is the called file, such as `sign.yml`, rather than its caller. Each deploy, promotion, publish, plan, apply, VM change and approved drill role's trust matches both exactly: its own GitHub environment, and its one workflow file on `refs/heads/main`. The approved drill role's environment is live's deploy environment, the one that names live's reviewer, and its workflow starts only by `workflow_dispatch`. The test job runs in no deploy environment, so its token matches none of those roles.
 
    The deploy, promotion and infrastructure workflows have no `pull_request_target`, `workflow_run`, `issues` or `issue_comment` trigger, check out only the commit that started them, and read no event payload. Each GitHub environment's branch rule names `main` alone, with no tag rule.
 

@@ -22,8 +22,10 @@ install runs with `--require-hashes`, and installs exactly the files this wrote.
 
 It runs in a job that holds no `id-token` and no write scope, because building a
 package from source runs that package's build backend, which `uv build` fetches from
-PyPI. Docker mounts the output folder at `/wheels` for the install, so no wheel or
-list lands in a layer of the image.
+PyPI. Each build reads `scripts/image_build_constraints.txt` with `--require-hashes`, so
+the backend and its dependencies are the files that list pins, and a new release of any
+of them changes no wheel until a pull request moves it. Docker mounts the output folder
+at `/wheels` for the install, so no wheel or list lands in a layer of the image.
 
 Usage: `uv run --no-project python scripts/image_wheels.py <out>`, from the
 repository root. It fetches each git dependency from GitHub with git's credential
@@ -43,6 +45,8 @@ from collections.abc import Mapping
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# The build backend every wheel here is built with, pinned by hash.
+BUILD_CONSTRAINTS = ROOT / "scripts" / "image_build_constraints.txt"
 # Where the Dockerfile mounts the output folder while it installs.
 MOUNT = "/wheels"
 # A git dependency's line in `uv export`, with any environment marker after it.
@@ -72,7 +76,7 @@ def pinned(export: str, wheels: Mapping[str, tuple[str, str]], project: str) -> 
     `wheels` maps a package's name to its wheel's file name and SHA-256. A git line
     with no wheel is refused, because the install would build it.
     """
-    out, used = [], set()
+    out = []
     for line in export.splitlines():
         match = GIT_LINE.match(line)
         if match is None:
@@ -82,7 +86,6 @@ def pinned(export: str, wheels: Mapping[str, tuple[str, str]], project: str) -> 
         if name not in wheels:
             raise ValueError(f"{name} comes from git and no wheel was built for it")
         out.append(_wheel_line(name, *wheels[name], match["rest"]))
-        used.add(name)
     if project not in wheels:
         raise ValueError(f"no wheel was built for the project {project}")
     out.append(_wheel_line(project, *wheels[project], ""))
@@ -102,9 +105,17 @@ def _run(*command: str, cwd: Path | None = None) -> str:
     return done.stdout
 
 
+def build_command(source: Path, out: Path) -> list[str]:
+    """The `uv build` command for one wheel, with its backend pinned by hash."""
+    return [
+        "uv", "build", "--wheel", "--out-dir", str(out),
+        "--build-constraints", str(BUILD_CONSTRAINTS), "--require-hashes", str(source),
+    ]  # fmt: skip
+
+
 def _build(source: Path, out: Path) -> Path:
     before = set(out.glob("*.whl"))
-    _run("uv", "build", "--wheel", "--out-dir", str(out), str(source))
+    _run(*build_command(source, out))
     (made,) = set(out.glob("*.whl")) - before
     return made
 

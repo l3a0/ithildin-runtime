@@ -1,23 +1,31 @@
 """Check a runtime image from inside it, before anything saves or publishes it.
 
 .github/workflows/image.yml runs this in the `runtime` image it just built, with no
-network, as `python /check.py <python version>`. It fails on the first of these that
-does not hold.
+network, as `python /check.py <python version> /expected`. The first argument is what
+.python-version pins, and /expected is the commit's `src/ithildinruntime`, mounted read
+only. It prints every check that fails, and exits 1 when any does.
 
-1. The interpreter is the version .python-version pins, which the workflow passes in.
-2. The container runs as a user other than root.
-3. The runtime is installed from its wheel in /opt/venv, the folder the image's PATH
-   names.
-4. Every command the project's wheel declares is on PATH, and its entry point loads.
-5. `journalctl` runs and is systemd 255 or later, which the host's journal reads need.
+1. The interpreter is exactly the release .python-version pins, the one the runner jobs
+   in ci.yml run the suite on.
+2. The container's default user is not root.
+3. The runtime is installed in /opt/venv, the folder the image's PATH names.
+4. The installed package holds exactly the commit's files under `src/ithildinruntime`,
+   byte for byte, so a wheel that dropped a data file, such as `data/splits.csv`, fails.
+5. Every command the project's wheel declares is on PATH from /opt/venv, and its entry
+   point loads.
+6. Nothing from the dev group, and no installer or git, reached the runtime image.
+7. `journalctl` runs and is systemd 255 or later, which the host's journal reads need.
 
 Standard library only, so it needs nothing the image does not already hold.
 """
 
 from __future__ import annotations
 
+import hashlib
 import importlib.metadata
+import importlib.util
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -26,41 +34,94 @@ from pathlib import Path
 
 VENV = Path("/opt/venv")
 LEAST_SYSTEMD = 255
+# What only the dev group or the build brings, which the runtime image must not hold.
+DEV_MODULES = ("pytest", "moto", "ruff", "ithildincore")
+TOOLS = ("uv", "pip", "git")
+
+
+def _version() -> str:
+    return platform.python_version()
+
+
+def _uid() -> int:
+    return os.getuid()
+
+
+def _runtime() -> importlib.metadata.Distribution:
+    return importlib.metadata.distribution("ithildinruntime")
+
+
+def _which(name: str) -> str | None:
+    return shutil.which(name)
+
+
+def _importable(name: str) -> bool:
+    return importlib.util.find_spec(name) is not None
+
+
+def _journalctl() -> str:
+    return subprocess.run(
+        ["journalctl", "--version"], check=True, capture_output=True, text=True
+    ).stdout
+
+
+def _files(folder: Path) -> dict[str, str]:
+    """Each file under `folder` but bytecode caches, with its SHA-256."""
+    return {
+        path.relative_to(folder).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file() and "__pycache__" not in path.parts
+    }
+
+
+def problems(wanted: str, expected: Path) -> list[str]:
+    """Every check above that fails, each as one sentence."""
+    found = []
+    if _version() != wanted.strip():
+        found.append(
+            f"the image runs Python {_version()}, and .python-version pins {wanted.strip()}"
+        )
+    if _uid() == 0:
+        found.append("the image's default user is root")
+    runtime = _runtime()
+    installed = Path(runtime.locate_file("")).resolve() / "ithildinruntime"
+    if VENV.resolve() not in installed.parents:
+        found.append(f"the runtime is installed at {installed}, outside {VENV}")
+    have, want = _files(installed), _files(expected)
+    if not want:
+        found.append(f"{expected} holds no file to compare the runtime with")
+    elif have != want:
+        differ = sorted(n for n in have.keys() | want.keys() if have.get(n) != want.get(n))
+        found.append(f"the installed runtime differs from the commit's in {differ[:5]}")
+    commands = [e for e in runtime.entry_points if e.group == "console_scripts"]
+    if not commands:
+        found.append("the runtime's wheel declares no command")
+    for entry in commands:
+        path = _which(entry.name)
+        if path is None or Path(path).parent != VENV / "bin":
+            found.append(f"{entry.name} is not on PATH from {VENV / 'bin'}: {path}")
+            continue
+        entry.load()
+    found.extend(
+        f"{name}, from the dev group, imports" for name in DEV_MODULES if _importable(name)
+    )
+    found.extend(f"{tool} is on PATH: {_which(tool)}" for tool in TOOLS if _which(tool))
+    version = _journalctl()
+    match = re.match(r"systemd (\d+)", version)
+    if match is None or int(match[1]) < LEAST_SYSTEMD:
+        found.append(f"journalctl is not systemd {LEAST_SYSTEMD} or later: {version!r}")
+    return found
 
 
 def main(argv: list[str]) -> int:
-    (wanted,) = argv
-    found = f"{sys.version_info.major}.{sys.version_info.minor}"
-    if found != wanted.strip():
-        return _fail(f"the image runs Python {found}, and .python-version pins {wanted.strip()}")
-    if os.getuid() == 0:
-        return _fail("the image's default user is root")
-    runtime = importlib.metadata.distribution("ithildinruntime")
-    where = Path(runtime.locate_file("")).resolve()
-    if VENV.resolve() not in where.parents:
-        return _fail(f"the runtime is installed at {where}, outside {VENV}")
-    commands = [e for e in runtime.entry_points if e.group == "console_scripts"]
-    if not commands:
-        return _fail("the runtime's wheel declares no command")
-    for entry in commands:
-        path = shutil.which(entry.name)
-        if path is None or Path(path).parent != VENV / "bin":
-            return _fail(f"{entry.name} is not on PATH from {VENV / 'bin'}: {path}")
-        entry.load()
-    version = subprocess.run(
-        ["journalctl", "--version"], check=True, capture_output=True, text=True
-    ).stdout
-    match = re.match(r"systemd (\d+)", version)
-    if match is None or int(match[1]) < LEAST_SYSTEMD:
-        return _fail(f"journalctl is not systemd {LEAST_SYSTEMD} or later: {version!r}")
-    names = ", ".join(sorted(e.name for e in commands))
-    print(f"Python {found}, {len(commands)} commands ({names}), journalctl systemd {match[1]}")
+    wanted, expected = argv
+    found = problems(wanted, Path(expected))
+    for problem in found:
+        print(f"::error::{problem}")
+    if found:
+        return 1
+    print(f"Python {_version()}, the commit's runtime files, its commands, and journalctl pass")
     return 0
-
-
-def _fail(message: str) -> int:
-    print(f"::error::{message}")
-    return 1
 
 
 if __name__ == "__main__":

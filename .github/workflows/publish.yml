@@ -8,8 +8,12 @@
 # 1. `image` calls image.yml, which builds the image once and saves it as this run's
 #    artifact, with no token and no write scope.
 # 2. `aws` runs the suites marked `aws` inside that image, with the test role.
-# 3. `publish` calls sign.yml, the one job that holds `packages: write` and
-#    `attestations: write`, which pushes the same image and attests it.
+# 3. `checks` waits for this commit's own ci.yml checks, `test`, `replication`,
+#    `slow-data` and `docs`, to pass, and fails as soon as one does not, because a
+#    workflow cannot wait on another workflow's jobs.
+# 4. `publish` calls sign.yml, the one job that holds `packages: write` and
+#    `attestations: write`, which pushes the same image and attests it, only once the
+#    other three have passed.
 #
 # The test role trusts any job of this file on main, and `aws` is the one job here that
 # holds `id-token: write`, which is what keeps the role to that job. sign.yml's job holds
@@ -148,8 +152,30 @@ jobs:
           --env GITHUB_RUN_ATTEMPT
           ithildin-runtime:test pytest -m aws -v
 
+  # Reads check runs alone. tests/test_image_workflows.py holds the names against ci.yml's
+  # jobs that run on a push.
+  checks:
+    runs-on: ubuntu-24.04-arm
+    # Above the slowest of ci.yml's jobs, replication's 35-minute ceiling, since they start
+    # with this run.
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      checks: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Wait for this commit's ci.yml checks to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: python3 scripts/wait_for_checks.py "$REPO" "$SHA" test replication slow-data docs
+
   publish:
-    needs: [image, aws]
+    needs: [image, aws, checks]
     uses: ./.github/workflows/sign.yml
     permissions:
       packages: write

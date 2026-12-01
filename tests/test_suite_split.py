@@ -15,6 +15,11 @@ and nothing in `addopts`, the rest of pytest's settings or a `conftest.py`, may 
 a path, a `-k` expression, a deselection or an ignore, and no job may be allowed to
 fail.
 
+The `aws` job runs pytest inside the test image with `docker run`, so its options before
+the image are held to a short list, and none may set a `PYTEST` variable. ci.yml's `image`
+job runs no pytest, so the test that every job a pull request runs is required leaves it
+out, and #320 makes the image's build a required check.
+
 These checks read text, so they see only the forms they name: pyproject.toml's
 pytest section, a second settings file at the root, the words in `DROPPING` in a
 `conftest.py`, and the environment variables in `ENVIRONMENT` in a workflow. pytest
@@ -47,6 +52,10 @@ CI = ROOT / ".github" / "workflows" / "ci.yml"
 PUBLISH = ROOT / ".github" / "workflows" / "publish.yml"
 # The image publish.yml's `aws` job runs pytest in, which image.yml builds.
 TEST_IMAGE = "ithildin-runtime:test"
+# The options that `docker run` may pass before that image, each with its value but
+# `--rm`. Any other, such as `--entrypoint`, could run something other than pytest.
+DOCKER_FLAGS = {"--rm"}
+DOCKER_OPTIONS = {"--user", "--volume", "--workdir", "--env"}
 RULESET = ROOT / ".github" / "rulesets" / "default.json"
 # The arguments a job's pytest step may pass, other than `-m` and its expression.
 ALLOWED = {"-n", "auto", "--dist", "loadgroup", "-v"}
@@ -110,8 +119,17 @@ def pytest_arguments(run: str) -> list[str] | None:
         return words[3:]
     if words[:2] == ["docker", "run"] and TEST_IMAGE in words:
         at = words.index(TEST_IMAGE)
-        if words[at + 1 : at + 2] == ["pytest"]:
-            return words[at + 2 :]
+        options = iter(words[2:at])
+        for option in options:
+            if option in DOCKER_OPTIONS:
+                value = next(options, None)
+                assert value is not None, f"{option} takes a value: {run!r}"
+                if option == "--env":
+                    assert "PYTEST" not in value, f"the container sets {value}: {run!r}"
+            else:
+                assert option in DOCKER_FLAGS, f"docker run passes {option}: {run!r}"
+        assert words[at + 1 : at + 2] == ["pytest"], f"the test image runs no pytest: {run!r}"
+        return words[at + 2 :]
     assert "pytest" not in words, f"a step runs pytest in a form this does not read: {run!r}"
     return None
 

@@ -15,6 +15,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Measure the capture lag](#measure-the-capture-lag)
   - [The processes a VM runs](#the-processes-a-vm-runs)
   - [Set up the test environment](#set-up-the-test-environment)
+  - [Publish the runtime's image](#publish-the-runtimes-image)
 
 ## What a person runs
 
@@ -684,7 +685,7 @@ A run that ended without its stop, such as one the host's timer ended or a machi
 
 ### Set up the test environment
 
-The test environment is the bucket, queues and roles that CI's `aws` job runs the store and queue suites against, in real S3 and SQS. [#78](https://github.com/l3a0/ithildin-runtime/issues/78) holds the plan it was built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what test is for. The configuration sits under `infra/`.
+The test environment is the bucket, queues and roles that `publish.yml`'s `aws` job runs the store and queue suites against, in real S3 and SQS. [#78](https://github.com/l3a0/ithildin-runtime/issues/78) holds the plan it was built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what test is for. The configuration sits under `infra/`.
 
 1. `infra/test/bootstrap/` holds what CI needs before it can run: the state bucket, GitHub's OIDC provider, the apply role, the test role, and a budget alarm with the account's alarm topic. The owner applies it.
 2. `infra/test/` holds the test bucket and the queues and rules `infra/test/routes.json` lists. `.github/workflows/infra.yml` applies it after each merge that changes `infra/` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
@@ -793,3 +794,44 @@ The bucket module carries OpenTofu's `prevent_destroy`, and other environments w
 5. The state bucket also carries `prevent_destroy`. Remove it from the bootstrap's state with `tofu -chdir=infra/test/bootstrap state rm aws_s3_bucket.state aws_s3_bucket_versioning.state`, and destroy the rest with `tofu -chdir=infra/test/bootstrap destroy -var state_bucket=<state bucket>`. The bootstrap's state stays in the bucket until the next step deletes it.
 6. Empty the state bucket of every version and delete it, with `aws s3api delete-objects` on each version `aws s3api list-object-versions` names, and then `aws s3api delete-bucket`.
 7. Delete the three secrets with `gh secret delete`, and the `test` GitHub environment under the repository's Settings.
+
+### Publish the runtime's image
+
+Each push to `main` publishes the runtime's image, through `.github/workflows/publish.yml`, as [Which jobs build and publish the image](architecture/07-deployment.md#which-jobs-build-and-publish-the-image) says. Three steps are the owner's, two once at the start and one whenever a run fails.
+
+#### Move the test role's trust, when the publishing workflow merges
+
+The test role trusts one workflow file on `main`. The pull request that adds `publish.yml` moves that trust from `ci.yml` to `publish.yml` in `infra/test/bootstrap/roles.tf`, and no workflow applies the bootstrap.
+
+1. Merge the pull request. Its first `Publish` run fails at its `aws` job's `configure-aws-credentials` step, with AWS refusing to assume the role, so nothing publishes yet. Applying before the merge instead would fail every `aws` run of a merge that lands in between.
+2. In a checkout of `main`, run step 5's `init` and `apply` from [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it) again.
+3. Read the trust back with `aws iam get-role --role-name ithildin-test-ci --query 'Role.AssumeRolePolicyDocument.Statement[0].Condition'`, and expect its `sub` to end in `workflows/publish.yml@refs/heads/main`.
+4. Re-run the failed `aws` job from the run's page, with "Re-run failed jobs". It reuses the image the run built, which the run keeps 7 days.
+5. Record the apply as a dated line on [#319](https://github.com/l3a0/ithildin-runtime/issues/319).
+
+Reverting the publishing workflow needs the same apply from `main` after the revert merges, as [Roll back a bad apply](#roll-back-a-bad-apply) says of the bootstrap.
+
+#### Make the image's package public, after its first publish
+
+The VM pulls the image by digest with no GitHub credential, which works only once the package is public. GitHub makes a new package private.
+
+1. Wait for the first `Publish` run whose `publish` job passed. Its summary names the digest it pushed.
+2. Open the package's settings, at `https://github.com/users/l3a0/packages/container/ithildin-runtime/settings`, and under "Danger Zone" change its visibility to public.
+3. Check it with `docker logout ghcr.io` and then `docker pull ghcr.io/l3a0/ithildin-runtime@<digest>`, which should pull with no login.
+4. Record it as a dated line on [#319](https://github.com/l3a0/ithildin-runtime/issues/319).
+
+#### When a Publish run fails
+
+A failed run pages nobody, and shadow stays on the image it last deployed. GitHub emails the person who pushed the commit, where their notification settings send one. Read [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml) to see which job failed.
+
+1. **`checks` failed.** One of the commit's `ci.yml` checks did not pass, and its error line names it. Fix the cause in a pull request. Its merge publishes a new image.
+2. **`aws` failed on the role.** The test role's trust does not name `publish.yml`, so apply the bootstrap from `main` as the first subsection above says.
+3. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
+4. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
+5. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
+
+A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest.
+
+#### Use a uv that knows the pinned Python
+
+`.python-version` pins the exact release the image and the runner jobs run, 3.12.16. A uv too old to know that release refuses every `uv run` and `uv sync` with "No interpreter found". uv 0.11.2 does not know it and uv 0.13.9 does, so upgrade with `brew upgrade uv` or `uv self update`, whichever installed it.

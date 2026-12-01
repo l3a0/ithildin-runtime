@@ -4,8 +4,9 @@
 # It is built for linux/arm64, because shadow's VM is a t4g.medium, which is Graviton,
 # and CI builds and tests it on GitHub's ubuntu-24.04-arm runner. Its base is Ubuntu
 # 24.04, the VM's own release, so its `journalctl` is the same systemd 255 that writes
-# the host's journal, which the forwarder reads from a read-only mount. Its Python is
-# Ubuntu's 3.12, the version .python-version pins for CI.
+# the host's journal, which the forwarder reads from a read-only mount. Its Python is the
+# exact release .python-version pins, from the same uv-managed builds the runner jobs in
+# ci.yml install, which image.yml passes in as PYTHON_VERSION.
 #
 # It installs every Python package from a wheel. scripts/image_wheels.py builds the
 # three that have none on PyPI, in a job that holds no token, and writes the hashed
@@ -25,17 +26,20 @@ FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa
 
 FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS runtime
 
-# ca-certificates for TLS to AWS and the push service, python3.12 for the runtime, and
-# systemd for `journalctl` alone. No unit runs inside a container.
+# ca-certificates for TLS to AWS and the push service, and systemd for `journalctl`
+# alone. No unit runs inside a container.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates python3.12 systemd \
+    && apt-get install --yes --no-install-recommends ca-certificates systemd \
     && rm -rf /var/lib/apt/lists/*
 
-# uv never downloads an interpreter here, so the venv runs Ubuntu's.
-ENV UV_PYTHON_DOWNLOADS=never \
+ENV UV_PYTHON_INSTALL_DIR=/opt/python \
     PATH=/opt/venv/bin:$PATH \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
+
+# uv checks the interpreter it downloads against the SHA-256 its own release carries, and
+# the build fails on an empty version rather than taking whatever 3.12 is newest.
+ARG PYTHON_VERSION
 
 # `--no-build` refuses any package that has no wheel, so no package's build code runs.
 # `--require-hashes` refuses any file whose SHA-256 differs from the list's. The lists
@@ -44,7 +48,9 @@ ENV UV_PYTHON_DOWNLOADS=never \
 # `uv pip check` then fails the build on a dependency the lists left out.
 RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,source=dist/image,target=/wheels \
-    uv venv --python /usr/bin/python3.12 /opt/venv \
+    test -n "$PYTHON_VERSION" \
+    && uv python install --no-cache "$PYTHON_VERSION" \
+    && uv venv --managed-python --python "$PYTHON_VERSION" /opt/venv \
     && uv pip install --python /opt/venv/bin/python --no-cache --compile-bytecode \
         --no-deps --no-build --require-hashes --requirement /wheels/requirements.txt \
     && uv pip check --python /opt/venv/bin/python
