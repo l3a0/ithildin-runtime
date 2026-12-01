@@ -595,6 +595,60 @@ def test_a_cancel_sent_near_the_cutoff_pages_at_the_cutoff(step) -> None:
     assert f"deadline of {cutoff:%Y-%m-%d %H:%M:%S} UTC" in reason
 
 
+@pytest.mark.parametrize("step", [0, 1])
+def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
+    monkeypatch, pass_order, step
+) -> None:
+    """A lease another holder keeps does not hold a late cancel's page back.
+
+    The cancel of the leg the pass meets first is lost, and another holder then
+    takes the account's lease, so the next pass waits on it before it reaches
+    the other leg. At the deadline the wait is all the pass raises, and past it
+    the late cancel pages, carrying the wait so the loop wakes it as a wait.
+    """
+    first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
+    made = SendWorld(CLOSES, faults=Faults(cancels={first: CancelFault.LOSE_REQUEST}))
+    made.ready(DECIDED, PAIR)
+    assert made.send_stage().halt is None
+    pull(made)
+    shared = made.account._held()
+    stage = switch(made)
+    real = OrderPath.cancel
+    sent = made.clock.at
+
+    def hold(name: str):
+        other = Holder("f" * 32 + f"-{name}")
+        tries = shared.patience.tries(lambda: None)
+        return shared.lease.take(other, tries, True, lambda: Halt("held"))
+
+    def cancel_then_hold(path, name, *args, **kwargs):
+        outcome = real(path, name, *args, **kwargs)
+        hold("other")
+        return outcome
+
+    monkeypatch.setattr(OrderPath, "cancel", cancel_then_hold)
+    with pytest.raises(Waiting):
+        stage(lambda: None)
+    monkeypatch.setattr(OrderPath, "cancel", real)
+    assert made.states() == {first: "CancelSent", second: "Acknowledged"}
+    # The other holder is live, and holds the lease again as the clock reaches the deadline.
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(microseconds=step)
+    hold("again")
+    if not step:
+        with pytest.raises(Waiting):
+            stage(lambda: None)
+        return
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((name, reason),) = late.value.late
+    assert name == first and reason.startswith(f"the cancel of {first},")
+    assert late.value.fault is None
+    waited = late.value.waiting
+    assert waited is not None and waited.key == account_lease_key(ACCOUNT)
+    assert waited.reason.startswith(f"the kill switch's cancel of {second} waits on the account's")
+    assert made.states() == {first: "CancelSent", second: "Acknowledged"}
+
+
 def test_a_fault_that_ends_the_pass_early_pages_alone_without_the_late_cancel(
     monkeypatch,
 ) -> None:

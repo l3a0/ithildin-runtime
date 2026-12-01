@@ -117,9 +117,18 @@ class Overdue(Exception):
       order's client order id, and the words its page gives.
     - `fault` is the run's other faults, as a halt's reason would give them, or
       `None` where it met none.
+    - `waiting` is the wait on a lease another holds that ended the run, or
+      `None` where none did. The loop then wakes the run as it wakes a wait,
+      and counts the wait toward its alarm on a lease held too long.
     """
 
-    def __init__(self, late: tuple[tuple[str, str], ...], fault: str | None = None) -> None:
+    def __init__(
+        self,
+        late: tuple[tuple[str, str], ...],
+        fault: str | None = None,
+        waiting: Waiting | None = None,
+    ) -> None:
         super().__init__("; ".join(reason for _, reason in late))
         self.late = late
         self.fault = fault
+        self.waiting = waiting

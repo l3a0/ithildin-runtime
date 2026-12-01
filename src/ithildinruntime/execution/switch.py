@@ -213,7 +213,8 @@ class KillSwitch:
         """Run one pass, and say whether the switch is absent or its cancels are done.
 
         It raises `core.Waiting` on a lease another handler holds,
-        `core.Overdue` where a cancel it waits on is past its deadline, and
+        `core.Overdue` where a cancel it waits on is past its deadline, carrying
+        the wait where it also waits on that lease, and
         `Halt` on any other fault. Every halt that leaves the pass ends with the
         person's step at the broker's own site, since a pass that halts may have
         cancelled nothing, and so does an overdue's fault and each late cancel.
@@ -293,7 +294,18 @@ class KillSwitch:
                 return read_seq
             return _newest_read(under_lease, part) or under_lease.through.seq
 
-        if self._cancel(path, view, cause_of, keep, at, faults, _refused_here(part)):
+        try:
+            cancelled = self._cancel(path, view, cause_of, keep, at, faults, _refused_here(part))
+        except Waiting as waiting:
+            # A lease another holder keeps renewing would hold a late cancel's page back for as
+            # long as it is held, so a cancel already late pages now, beside the pass's other
+            # faults, and the loop wakes the pass as it wakes a wait.
+            late = _late(view, self._clock.now())
+            if not late:
+                raise
+            told = f"the kill switch's cancels are not done: {'; '.join(faults)}. {_CONSOLE}"
+            raise Overdue(late, told if faults else None, waiting) from None
+        if cancelled:
             view = account.view(report)
             view, read, seq = self._read(
                 path, decision, view, lambda n: key("orders", n), at, faults, report

@@ -406,6 +406,18 @@ def test_a_stop_while_waiting_returns_its_message_and_a_restart_serves_the_pull(
 # Round 1 of the review of PR #279: each case below failed under a mutant no test caught
 
 
+def test_a_late_piece_found_while_waiting_pages_and_counts_toward_the_held_alarm(tmp_path) -> None:
+    """An overdue run that waited on a lease pages its late piece and the lease held too long."""
+    late = (("o-1", "the cancel of o-1 is late"),)
+    script = Script(Overdue(late, None, waiting(TAKEN, 71)), True)
+    made, queue, alarms, *_ = made_loop(tmp_path, script)
+    thread, failures = in_thread(made)
+    assert until(lambda: script.calls == 2)
+    stopped(made, thread, failures)
+    pages = {alarm.cause.removesuffix(":alpha"): alarm.reason for alarm in alarms.alarms}
+    assert set(pages) == {f"{LATE.cause}:{KEY}:o-1", f"{HELD.cause}:{LEASE}:{TAKEN.isoformat()}"}
+
+
 def test_a_holder_held_for_exactly_the_bound_does_not_alarm(tmp_path) -> None:
     """Ruling 3 on #237: the alarm fires once the lease has been held more than 70 seconds."""
     script = Script(waiting(TAKEN, 70), waiting(TAKEN + timedelta(minutes=1), 70.000001), True)
@@ -417,8 +429,13 @@ def test_a_holder_held_for_exactly_the_bound_does_not_alarm(tmp_path) -> None:
     assert (TAKEN + timedelta(minutes=1)).isoformat() in alarm.reason
 
 
-def test_a_wait_comes_back_after_wake_after_and_not_again_after(tmp_path) -> None:
-    script = Script(waiting(TAKEN, 1), True)
+@pytest.mark.parametrize("late", [False, True], ids=["a wait", "a late piece with a wait"])
+def test_a_wait_comes_back_after_wake_after_and_not_again_after(tmp_path, late) -> None:
+    """A late piece found while the run waits on a lease reruns as the wait does."""
+    wait = waiting(TAKEN, 1)
+    script = Script(
+        Overdue((("o-1", "the cancel of o-1 is late"),), None, wait) if late else wait, True
+    )
     made, queue, alarms, *_ = made_loop(tmp_path, script, wake_after=0.05, again_after=30.0)
     thread, failures = in_thread(made)
     assert until(lambda: script.calls == 2, timeout=5.0)
