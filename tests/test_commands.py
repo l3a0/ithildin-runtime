@@ -257,6 +257,12 @@ CHILD = textwrap.dedent(
 )
 
 
+# How long a test waits for a child to end once it is signalled. A child that works
+# ends within a second of it, however loaded the runner. A child whose handler
+# deadlocked never ends, so this only turns that hang into a failure.
+HANG = 30
+
+
 def test_sigterm_ends_a_worker_waiting_for_its_plan_with_code_0(tmp_path: Path) -> None:
     script = tmp_path / "child.py"
     script.write_text(CHILD)
@@ -270,13 +276,53 @@ def test_sigterm_ends_a_worker_waiting_for_its_plan_with_code_0(tmp_path: Path) 
         assert child.stdout is not None
         assert child.stdout.readline().strip() == "waiting"
         child.send_signal(signal.SIGTERM)
-        out, err = child.communicate(timeout=30)
+        out, err = child.communicate(timeout=HANG)
     finally:
         if child.poll() is None:
             child.kill()
     assert child.returncode == 0, err
     # It beat more than once while it waited, and ran no loop.
     assert out.strip() == "ended 0 True"
+
+
+# SIGTERM's handler runs while the main thread holds the stop event's own lock, as
+# it does for a few bytecodes inside every `stop.wait()`. On a loaded runner a
+# signal lands in that window now and then, and #280's worker hung there.
+HELD_LOCK_CHILD = textwrap.dedent(
+    """
+    import os, signal
+    from ithildinruntime.runtime import entry
+
+    stop = entry._stop_on_sigterm()
+    print("armed", flush=True)
+    with stop._cond:
+        # os.kill runs the handler before it returns, inside this block.
+        os.kill(os.getpid(), signal.SIGTERM)
+    print("stopped", stop.wait(), flush=True)
+    """
+)
+
+
+def test_sigterm_stops_a_worker_whose_main_thread_holds_the_stop_events_lock(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "child.py"
+    script.write_text(HELD_LOCK_CHILD)
+    child = subprocess.Popen(
+        [sys.executable, str(script)],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline().strip() == "armed"
+        out, err = child.communicate(timeout=HANG)
+    finally:
+        if child.poll() is None:
+            child.kill()
+    assert child.returncode == 0, err
+    assert out.strip() == "stopped True"
 
 
 def _idle_worker(root: Path, mode: Mode) -> entry.Worker:
