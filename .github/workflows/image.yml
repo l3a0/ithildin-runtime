@@ -19,10 +19,10 @@
 # The artifacts are kept 7 days, so a failed publish.yml job can be re-run on its own,
 # which reuses the image it first built, for a week.
 #
-# Both run on GitHub's ubuntu-24.04-arm runner, because the VM is Graviton, and a build
-# on an x86 runner would test other bytes than the VM runs. 24.04 is the release
-# .ubuntu-version names, which tests/test_ubuntu_release.py holds every runner to. Every action is pinned to a
-# commit, because this output is what the publish job signs.
+# Both run on GitHub's ubuntu-26.04-arm runner, because the VM is Graviton, and a build
+# on an x86 runner would test other bytes than the VM runs. 26.04 is the release
+# .ubuntu-version names, which tests/test_ubuntu_release.py holds every runner to. Every
+# action is pinned to a commit, because this output is what the publish job signs.
 name: Image
 
 on:
@@ -33,7 +33,7 @@ permissions:
 
 jobs:
   wheels:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 10
     permissions:
       contents: read
@@ -64,7 +64,7 @@ jobs:
 
   image:
     needs: wheels
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 20
     permissions:
       contents: read

@@ -565,9 +565,10 @@ digest that fails.
 #### What else the build pins and keeps out
 
 - Every action is pinned to a full commit hash.
-- The image's base, `ubuntu:24.04`, and the uv image it installs with are each
+- The image's base, `ubuntu:26.04`, and the uv image it installs with are each
   pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
-  each new digest. `.github/workflows/rescan.yml` rescans the image `main`'s head
+  each new digest. That entry ignores a new Ubuntu release, such as 26.10,
+  because the base follows the VM's release. `.github/workflows/rescan.yml` rescans the image `main`'s head
   published with grype, every day, so a run GitHub drops is followed by another within a day, and
   fails on a hole rated high or critical that a fixed version exists for. It
   checks the image's attestation names `sign.yml` on `main` and scans by that
@@ -579,8 +580,10 @@ digest that fails.
   after a rollback the digest that runs can differ from the one scanned. Like
   `lake-pin.yml`, a failed or missed rescan is a red run, or no run, that pages
   nobody.
-- The base is Ubuntu 24.04, the VM's own release, so the image's `journalctl` is
-  the same systemd 255 that writes the host's journal. `.ubuntu-version` names
+- The base is Ubuntu 26.04, the VM's own release, so the image's `journalctl` is
+  the same systemd 259 that writes the host's journal. The image installs
+  `libzstd1` by name, because that `journalctl` loads zstd only when it reads a
+  journal written in zstd, and `--no-install-recommends` would drop it. `.ubuntu-version` names
   that release once. The image check fails an image whose `/etc/os-release` or
   whose systemd major differs from it, a newer major included, and prints both.
   `tests/test_ubuntu_release.py` fails when the `runtime` stage's base, or any

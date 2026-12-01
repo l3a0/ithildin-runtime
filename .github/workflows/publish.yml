@@ -45,7 +45,7 @@ jobs:
   # was built from.
   aws:
     needs: image
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     # Runs take turns, because they share the queues. GitHub keeps one run going and one
     # waiting, and a newer push replaces the waiting one, whose changes the newer
@@ -157,7 +157,7 @@ jobs:
   # checks the ruleset requires that ci.yml's jobs report, and the time limit against
   # their ceilings.
   checks:
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     # Above the slowest of ci.yml's jobs, replication's 35-minute ceiling, since they start
     # with this run.
     timeout-minutes: 50

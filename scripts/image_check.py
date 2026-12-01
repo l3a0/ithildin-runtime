@@ -19,7 +19,7 @@ prints every check that fails, and exits 1 when any does.
 8. `journalctl` runs and is the systemd major that release ships, the one that writes
    the VM's journal, which the forwarder reads from a read-only mount. A newer major
    fails as an older one does, because the systemd CI reads a real journal with is
-   the runner's, which is the VM's release too.
+   the runner's, which runs the VM's release too.
 
 Standard library only, so it needs nothing the image does not already hold.
 """
@@ -41,7 +41,7 @@ VENV = Path("/opt/venv")
 OS_RELEASE = Path("/etc/os-release")
 # The systemd major each Ubuntu release ships and keeps through its updates. A release
 # .ubuntu-version may name is listed here, so moving the platform changes that one file.
-# 26.04's is the 259.9 that PR #339's image printed.
+# 26.04's is the 259.9 that the image Dependabot built on it in PR #339 printed.
 SYSTEMD = {"24.04": 255, "26.04": 259}
 # What only the dev group or the build brings, which the runtime image must not hold.
 DEV_MODULES = ("pytest", "moto", "ruff", "ithildincore")

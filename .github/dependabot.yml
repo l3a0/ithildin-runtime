@@ -69,3 +69,14 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: chore(image)
+    # The Ubuntu base follows the VM's release, which .ubuntu-version names, so
+    # Dependabot proposes only new digests of that release, never a new release
+    # such as 26.10. It reads 26.04 as major 26 and minor 4, so both update types
+    # are listed. Its digest updates run apart from this filter. A move to another
+    # release is the owner's ruling, as the one to 26.04 was:
+    # https://github.com/l3a0/ithildin-runtime/issues/202#issuecomment-7324345906
+    ignore:
+      - dependency-name: ubuntu
+        update-types:
+          - version-update:semver-major
+          - version-update:semver-minor
