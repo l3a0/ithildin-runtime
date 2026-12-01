@@ -67,6 +67,8 @@ from .reconcile import *  # noqa: F403
 from .reconcile import __all__ as _reconcile
 from .records import *  # noqa: F403
 from .records import __all__ as _records
+from .release import *  # noqa: F403
+from .release import __all__ as _release
 from .runs import *  # noqa: F403
 from .runs import __all__ as _runs
 from .sessions import (
@@ -164,6 +166,7 @@ __all__ = [
     *_records,
     *_runs,
     *_storage,
+    *_release,
     *_stress,
     *_valuing,
 ]

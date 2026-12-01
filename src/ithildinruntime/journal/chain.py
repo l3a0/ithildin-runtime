@@ -41,8 +41,10 @@ from ithildinruntime.core import (
     JournalEntry,
     KeyExists,
     OrderRecord,
+    ReleaseTest,
     decode,
     encode,
+    find_in,
     journal_entry_key,
 )
 
@@ -151,6 +153,9 @@ class Journal:
     def view(self, through: int | None = None) -> View:
         """One consistent reading of the journal, through its newest entry.
 
+        Each unmatched entry a `clear` names carries the release test's answer,
+        read afresh, which the view's `book` reads.
+
         It reads forward from what this `Journal` has folded, to the end,
         before it returns, so nothing is acted on ahead of a later entry's
         check. An entry that halts stays unfolded and halts the next view too.
@@ -161,13 +166,26 @@ class Journal:
         halts past the end.
         """
         if through is not None:
-            return self._view_at(through)
+            return self._released(self._view_at(through))
         with self._reading:
             with self._lock:
                 found = self._view
             for entry, digest in self._read_on(found.through):
                 found = self._keep(after(found, entry), digest)
-            return found
+        return self._released(found)
+
+    def _released(self, view: View) -> View:
+        """`view` with the release test's answer for each unmatched entry a `clear` names.
+
+        The test reads the store only where such an entry stands, so a journal
+        with none costs nothing more. The answers are read afresh at each view,
+        because the owner's caps and release blobs can change with no entry.
+        """
+        cleared = [one.seq for one in view.unmatched if str(one.seq) in view.clears]
+        if not cleared:
+            return view
+        test = ReleaseTest(find_in(self._store.get), self._account, view.clears)
+        return view.releasing({seq: test.why_held(str(seq)) for seq in cleared})
 
     def replay(self) -> Book:
         """The book through the newest entry."""

@@ -1,0 +1,579 @@
+"""The release test every reader of a halt calls, the `clear` entry it reads, and each reader.
+
+`core.release` holds the test. docs/halts-and-drills.md's `## How a sort runs`,
+under "What releases a firing", gives the rule.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+from collections.abc import Callable, Mapping
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+
+import ithildinruntime
+from ithildinruntime.core import (
+    Halt,
+    ReleaseTest,
+    StoreUnavailable,
+    account_halts_prefix,
+    caps_key,
+    find_in,
+    firing_of,
+    is_firing,
+    journal_entry_key,
+    parse_caps,
+    parse_release_needs_blob,
+    release_key,
+    sha256_of,
+    strategy_halts_prefix,
+)
+from ithildinruntime.execution.controls import Controls, Where
+from ithildinruntime.journal import ClearEntry, Journal
+from ithildinruntime.journal.initial_risk import positions
+from ithildinruntime.runtime.supervisor import EXIT_HELD, EXIT_STOPPED
+from ithildinruntime.runtime.supervisor.hold import write_halts
+from tests.support.journals import (
+    ACCOUNT,
+    AT,
+    CHAN,
+    Memory,
+    add,
+    broker_record,
+    started,
+    unmatched_record,
+)
+from tests.test_limits import blob
+from tests.test_supervisor import TODAY, World
+
+HALT = "supervisor-unclean_stop-20261001T194000Z-1"
+OTHER_HALT = "risk-loss-20261001T194000Z-2"
+
+
+def caps(account: str = ACCOUNT, **top: object) -> bytes:
+    """A caps blob whose top level holds `top` beside `limits`, which this test never reads."""
+    return json.dumps({"format": 1, "account": account, "limits": {}, **top}).encode()
+
+
+def release(firing: str, account: str = ACCOUNT, **more: object) -> bytes:
+    return json.dumps({"account": account, "firing": firing, **more}).encode()
+
+
+def stored(blobs: Mapping[str, bytes]) -> Callable[[str], bytes | None]:
+    return find_in(Memory(blobs).get)
+
+
+def release_of(
+    blobs: Mapping[str, bytes], clears: Mapping[str, tuple[str | None, ...]] | None
+) -> ReleaseTest:
+    return ReleaseTest(stored(blobs), ACCOUNT, clears)
+
+
+# The caps' own setting.
+
+
+@pytest.mark.parametrize(
+    ("blob", "needs"),
+    [
+        (caps(release_needs_blob=False), False),
+        (caps(release_needs_blob=True), True),
+        (caps(), True),
+        (caps(release_needs_blob="false"), True),
+        (caps(release_needs_blob=0), True),
+        (caps(release_needs_blob=None), True),
+        (caps("paper-2", release_needs_blob=False), True),
+        (json.dumps({"format": 2, "account": ACCOUNT, "release_needs_blob": False}).encode(), True),
+        (json.dumps({"format": 1, "account": ACCOUNT, "release_needs_blob": False}).encode(), True),
+        (b"not json", True),
+        (b"", True),
+    ],
+)
+def test_the_caps_field_reads_as_set_unless_it_is_the_json_false(blob: bytes, needs: bool) -> None:
+    assert parse_release_needs_blob(blob, ACCOUNT) is needs
+
+
+def test_the_caps_field_sits_outside_limits_so_the_caps_parse_as_before() -> None:
+    marked = blob(release_needs_blob=False)
+    assert parse_caps(marked, "paper") == parse_caps(blob(), "paper")
+    assert parse_release_needs_blob(marked, "paper") is False
+
+
+# A firing's id.
+
+
+@pytest.mark.parametrize(
+    ("value", "firing"),
+    [
+        (HALT, True),
+        ("a.b-c_d-20261001T194000Z-12", True),
+        ("1", True),
+        ("4096", True),
+        ("0", False),
+        ("012", False),
+        ("-1", False),
+        ("a-b-1-1", False),
+        ("a-b-20261001T194000Z-0", False),
+        ("a..b-c-20261001T194000Z-1", False),
+        ("a-b-c-20261001T194000Z-1", False),
+        ("", False),
+        (17, False),
+    ],
+)
+def test_a_firings_id_is_a_halts_name_or_an_entry_number(value: object, firing: bool) -> None:
+    assert is_firing(value) is firing
+
+
+def test_a_blobs_firing_is_its_name_and_a_name_that_is_none_reads_as_no_firing() -> None:
+    prefix = account_halts_prefix(ACCOUNT)
+    assert firing_of(f"{prefix}{HALT}.json", prefix) == HALT
+    assert firing_of(f"{prefix}a.json", prefix) is None
+    assert firing_of(f"{prefix}{HALT}", prefix) is None
+    assert firing_of(f"elsewhere/{HALT}.json", prefix) is None
+    # An entry number is a firing of the journal's, never of a blob.
+    assert firing_of(f"{prefix}17.json", prefix) is None
+
+
+# The test itself.
+
+
+def test_a_clear_alone_releases_where_the_caps_say_false() -> None:
+    found = release_of({caps_key(ACCOUNT): caps(release_needs_blob=False)}, {HALT: (None,)})
+    assert found.released(HALT) and found.why_held(HALT) is None
+    assert not found.proves_held(HALT)
+
+
+@pytest.mark.parametrize("top", [{"release_needs_blob": True}, {}])
+def test_where_the_caps_need_a_blob_a_clear_naming_none_releases_nothing(top: dict) -> None:
+    found = release_of({caps_key(ACCOUNT): caps(**top)}, {HALT: (None,)})
+    assert not found.released(HALT) and found.proves_held(HALT)
+    assert found.why_held(HALT) == "a clear names it and no release blob, which the hard caps need"
+
+
+def test_the_owners_blob_naming_the_firing_releases_it() -> None:
+    body = release(HALT, reason="confirmed at the broker")
+    sha = sha256_of(body)
+    found = release_of({caps_key(ACCOUNT): caps(), release_key(ACCOUNT, sha): body}, {HALT: (sha,)})
+    assert found.released(HALT)
+
+
+@pytest.mark.parametrize(
+    ("body", "said"),
+    [
+        (release(OTHER_HALT), "names another firing"),
+        (release(HALT, "paper-2"), "does not name the account paper-1"),
+        (json.dumps({"account": ACCOUNT}).encode(), "names another firing"),
+        (b"[]", "is not a JSON object"),
+        (b"\xff", "is not JSON"),
+        (b"{", "is not JSON"),
+    ],
+)
+def test_a_release_blob_that_names_anything_else_releases_nothing(body: bytes, said: str) -> None:
+    sha = sha256_of(body)
+    found = release_of({caps_key(ACCOUNT): caps(), release_key(ACCOUNT, sha): body}, {HALT: (sha,)})
+    assert not found.released(HALT) and found.proves_held(HALT)
+    assert said in (found.why_held(HALT) or "")
+
+
+def test_a_later_clears_release_passes_where_an_earlier_ones_did_not() -> None:
+    body = release(HALT)
+    wrong, right = sha256_of(release(OTHER_HALT)), sha256_of(body)
+    blobs = {
+        caps_key(ACCOUNT): caps(),
+        release_key(ACCOUNT, wrong): release(OTHER_HALT),
+        release_key(ACCOUNT, right): body,
+    }
+    assert not release_of(blobs, {HALT: (None, wrong)}).released(HALT)
+    assert release_of(blobs, {HALT: (None, wrong, right)}).released(HALT)
+
+
+def test_a_release_that_cannot_be_read_is_the_one_said_and_proves_nothing() -> None:
+    body = release(OTHER_HALT)
+    wrong = sha256_of(body)
+
+    def find(key: str) -> bytes | None:
+        if key == caps_key(ACCOUNT):
+            return caps()
+        if key == release_key(ACCOUNT, wrong):
+            return body
+        return failing(key)
+
+    found = ReleaseTest(find, ACCOUNT, {HALT: (wrong, "b" * 64)})
+    assert not found.released(HALT) and not found.proves_held(HALT)
+    assert "could not be read" in (found.why_held(HALT) or "")
+
+
+def test_a_release_blob_whose_bytes_are_not_its_sha256_releases_nothing() -> None:
+    body = release(HALT)
+    sha = sha256_of(b"other bytes")
+    found = release_of({caps_key(ACCOUNT): caps(), release_key(ACCOUNT, sha): body}, {HALT: (sha,)})
+    assert not found.released(HALT)
+    assert "does not hold the bytes of its SHA-256" in (found.why_held(HALT) or "")
+
+
+def test_a_release_blob_not_yet_stored_releases_nothing_until_it_is() -> None:
+    body = release(HALT)
+    sha = sha256_of(body)
+    blobs = {caps_key(ACCOUNT): caps()}
+    assert "is not stored" in (release_of(blobs, {HALT: (sha,)}).why_held(HALT) or "")
+    blobs[release_key(ACCOUNT, sha)] = body
+    assert release_of(blobs, {HALT: (sha,)}).released(HALT)
+
+
+def test_no_clear_releases_nothing_and_proves_it_held() -> None:
+    found = release_of({caps_key(ACCOUNT): caps(release_needs_blob=False)}, {OTHER_HALT: (None,)})
+    assert not found.released(HALT) and found.proves_held(HALT)
+    assert found.why_held(HALT) == "no clear names it"
+
+
+def failing(key: str) -> bytes | None:
+    raise StoreUnavailable(key, "503 SlowDown: the store's own text")
+
+
+@pytest.mark.parametrize(
+    ("find", "clears", "said"),
+    [
+        (stored({}), None, "the journal could not be read"),
+        (stored({}), {HALT: (None,)}, "accounts/paper-1/caps.json is missing"),
+        (failing, {HALT: (None,)}, "could not be read (StoreUnavailable)"),
+        (
+            lambda key: caps() if key == caps_key(ACCOUNT) else failing(key),
+            {HALT: ("a" * 64,)},
+            "could not be read (StoreUnavailable)",
+        ),
+    ],
+)
+def test_an_answer_that_cannot_be_read_releases_nothing_and_proves_nothing(
+    find: Callable[[str], bytes | None],
+    clears: Mapping[str, tuple[str | None, ...]] | None,
+    said: str,
+) -> None:
+    found = ReleaseTest(find, ACCOUNT, clears)
+    assert not found.released(HALT) and not found.proves_held(HALT)
+    why = found.why_held(HALT) or ""
+    assert said in why and "SlowDown" not in why and "own text" not in why
+
+
+def test_the_caps_are_read_once_for_a_test_and_only_once_a_clear_names_a_firing() -> None:
+    store = Memory({caps_key(ACCOUNT): caps(release_needs_blob=False)})
+    found = ReleaseTest(find_in(store.get), ACCOUNT, {HALT: (None,), OTHER_HALT: (None,)})
+    assert not found.released("1")
+    assert store.gets == 0
+    assert found.released(HALT) and found.released(OTHER_HALT)
+    assert store.gets == 1
+
+
+# The `clear` entry, as the fold keeps it.
+
+
+def test_each_release_a_firings_clears_name_is_kept_once() -> None:
+    journal = started()
+    first = add(journal, ClearEntry(HALT, None, "confirmed"))
+    add(journal, ClearEntry(HALT, None, "confirmed by a second writer"))
+    add(journal, ClearEntry(HALT, "a" * 64, "confirmed again"))
+    add(journal, ClearEntry(HALT, "a" * 64, "and again"))
+    add(journal, ClearEntry("99", None, "a firing nothing raised"))
+    view = journal.view()
+    assert dict(view.clears) == {HALT: (None, "a" * 64), "99": (None,)}
+    assert dict(journal.view(through=first).clears) == {HALT: (None,)}
+    assert dict(journal.view(through=first - 1).clears) == {}
+    # It moves no order and leaves the book as it was.
+    before = journal.view(through=first - 1).book
+    assert (view.book.cash, view.book.positions_by_strategy) == (
+        before.cash,
+        before.positions_by_strategy,
+    )
+
+
+# An unmatched entry, which `Journal.view` tests.
+
+
+def held_journal(caps_blob: bytes | None) -> tuple[Journal, int]:
+    """A journal with an unmatched record kept at an entry, whose book halts on it."""
+    journal = started()
+    seq = add(journal, unmatched_record(broker_record("r::9", "100")))
+    if caps_blob is not None:
+        journal._store.blobs[caps_key(ACCOUNT)] = caps_blob  # type: ignore[attr-defined]
+    return journal, seq
+
+
+def test_an_unmatched_entry_holds_until_a_clear_releases_it() -> None:
+    journal, seq = held_journal(caps(release_needs_blob=False))
+    with pytest.raises(Halt, match=f"entry {seq} keeps an unmatched record"):
+        _ = journal.view().book
+    add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
+    view = journal.view()
+    assert view.releases == {seq: None}
+    assert view.book.cash == journal.view(through=seq - 1).book.cash
+    # Initial risk reads every view after it, and halts on none.
+    assert positions(journal) == ()
+
+
+def test_an_unmatched_entry_a_clear_does_not_release_says_why() -> None:
+    journal, seq = held_journal(caps())
+    add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
+    with pytest.raises(Halt) as halted:
+        _ = journal.view().book
+    assert (
+        f"entry {seq} keeps an unmatched record, which holds the account until a person releases "
+        "it: "
+    ) in halted.value.reason
+    assert (
+        "and its clear released nothing: a clear names it and no release blob, which the hard "
+        "caps need"
+    ) in halted.value.reason
+    with pytest.raises(Halt, match="released nothing"):
+        positions(journal)
+
+
+def test_an_unmatched_entry_is_released_by_the_owners_blob_where_the_caps_need_one() -> None:
+    journal, seq = held_journal(caps())
+    body = release(str(seq))
+    journal._store.blobs[release_key(ACCOUNT, sha256_of(body))] = body  # type: ignore[attr-defined]
+    add(journal, ClearEntry(str(seq), sha256_of(body), "the owner's own deposit"))
+    assert journal.view().releases == {seq: None}
+    _ = journal.view().book
+
+
+def test_a_journal_with_no_clear_of_an_unmatched_entry_reads_nothing_more() -> None:
+    journal, seq = held_journal(caps(release_needs_blob=False))
+    add(journal, ClearEntry(HALT, None, "a halt's firing, not this entry's"))
+    store, keys = journal._store, []
+    real = store.get
+    store.get = lambda key: keys.append(key) or real(key)  # type: ignore[method-assign]
+    view = journal.view()
+    assert caps_key(ACCOUNT) not in keys and view.releases == {}
+    with pytest.raises(Halt, match=f"entry {seq} keeps"):
+        _ = view.book
+
+
+def test_an_unmatched_entry_holds_where_the_caps_cannot_be_read() -> None:
+    journal, seq = held_journal(None)
+    add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
+    with pytest.raises(Halt, match="the hard caps could not be read"):
+        _ = journal.view().book
+
+
+# Execution's controls.
+
+
+WHERE = Where(CHAN, "paper", "2026-10-01", AT)
+
+
+def controls(blobs: Mapping[str, bytes]) -> tuple[Controls, Memory]:
+    store = Memory(blobs)
+    return Controls(store, ACCOUNT), store
+
+
+def tries(call: Callable[[], object]) -> object:
+    return call()
+
+
+@pytest.mark.parametrize(
+    ("prefix", "name", "halts"),
+    [
+        (account_halts_prefix(ACCOUNT), "account halt", True),
+        (strategy_halts_prefix(ACCOUNT, CHAN), "strategy halt", False),
+    ],
+)
+def test_a_released_halt_stops_no_order_and_an_unreleased_one_still_does(
+    prefix: str, name: str, halts: bool
+) -> None:
+    # The released firing sorts first, so the read has to pass it to find the other.
+    first, second = "a-x-20261001T194000Z-1", "z-x-20261001T194000Z-1"
+    released, held = f"{prefix}{first}.json", f"{prefix}{second}.json"
+    made, _ = controls({caps_key(ACCOUNT): caps(release_needs_blob=False), released: b"{}"})
+    assert made.stopping(WHERE, tries, with_stop=True, clears=lambda: {first: (None,)}) is None
+    stops = made.stopping(WHERE, tries, with_stop=True, clears=dict)
+    assert stops is not None and stops.halts is halts and f"{name} stands" in stops.reason
+    made, _ = controls(
+        {caps_key(ACCOUNT): caps(release_needs_blob=False), released: b"{}", held: b"{}"}
+    )
+    stops = made.stopping(WHERE, tries, with_stop=True, clears=lambda: {first: (None,)})
+    assert stops is not None and stops.reason.endswith(f"{name} stands: {second}.json")
+
+
+def test_a_halt_whose_clear_released_nothing_says_why() -> None:
+    prefix = account_halts_prefix(ACCOUNT)
+    made, _ = controls({caps_key(ACCOUNT): caps(), f"{prefix}{HALT}.json": b"{}"})
+    stops = made.stopping(WHERE, tries, with_stop=False, clears=lambda: {HALT: (None,)})
+    assert stops is not None and stops.halts
+    assert stops.reason == (
+        f"account halt stands: {HALT}.json, whose clear released nothing: a clear names it and "
+        "no release blob, which the hard caps need"
+    )
+
+
+def test_a_journal_that_cannot_be_read_releases_no_halt() -> None:
+    prefix = account_halts_prefix(ACCOUNT)
+    made, _ = controls(
+        {caps_key(ACCOUNT): caps(release_needs_blob=False), f"{prefix}{HALT}.json": b"{}"}
+    )
+
+    def unreadable() -> Mapping[str, tuple[str | None, ...]]:
+        raise StoreUnavailable("journal/", "503")
+
+    stops = made.stopping(WHERE, tries, with_stop=False, clears=unreadable)
+    assert stops is not None and stops.reason == f"account halt stands: {HALT}.json"
+
+
+def test_a_folder_that_holds_nothing_reads_no_journal_and_no_caps() -> None:
+    made, store = controls({})
+    read: list[int] = []
+    assert made.stopping(WHERE, tries, with_stop=False, clears=lambda: read.append(1) or {}) is None
+    assert read == [] and store.gets == 4
+
+
+def test_a_blob_whose_name_is_no_firing_stands_for_ever() -> None:
+    prefix = strategy_halts_prefix(ACCOUNT, CHAN)
+    made, _ = controls({caps_key(ACCOUNT): caps(release_needs_blob=False), f"{prefix}a.json": b""})
+    stops = made.strategy(CHAN, tries, lambda: {"a": (None,)})
+    assert stops is not None and stops.reason == "strategy off: strategy halt stands: a.json"
+
+
+# The supervisor: its hold's raiser and its alarm at each start.
+
+
+def halt_key(n: int) -> str:
+    return (
+        f"{strategy_halts_prefix(ACCOUNT, CHAN)}supervisor-unclean_stop-20261001T194000Z-{n}.json"
+    )
+
+
+def hold(
+    world: World, clears: Mapping[str, tuple[str | None, ...]] | None, written: int = 0
+) -> list[str]:
+    return write_halts(
+        world.storage,
+        ACCOUNT,
+        [CHAN],
+        "2026-10-01",
+        "the run's stop is missing",
+        AT,
+        AT + timedelta(seconds=written),
+        clears=clears,
+    )
+
+
+def test_a_raiser_writes_a_new_firing_past_one_a_person_released(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
+    assert hold(world, {}) == [CHAN]
+    first = world.blob(halt_key(1))
+    assert hold(world, {"supervisor-unclean_stop-20261001T194000Z-1": (None,)}, written=5) == [CHAN]
+    assert world.blob(halt_key(1)) == first and world.blob(halt_key(2)) is not None
+    # The new firing is then reused, while no clear names it.
+    assert hold(world, {"supervisor-unclean_stop-20261001T194000Z-1": (None,)}, written=9) == [CHAN]
+    assert world.held() == [halt_key(1).rsplit("/", 1)[1], halt_key(2).rsplit("/", 1)[1]]
+
+
+def test_a_raiser_reuses_a_firing_a_read_proves_unreleased(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    assert hold(world, {}) == [CHAN]
+    assert hold(world, {}, written=5) == [CHAN]
+    assert len(world.held()) == 1
+
+
+def test_a_raiser_that_cannot_read_the_journal_writes_a_new_firing(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    assert hold(world, {}) == [CHAN]
+    assert hold(world, None, written=5) == [CHAN]
+    assert len(world.held()) == 2
+    # A try of the same write, with its own bytes, is that firing, not another.
+    assert hold(world, None, written=5) == [CHAN]
+    assert len(world.held()) == 2
+
+
+def _held_at_a_start(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.results()
+    bad = journal_entry_key(ACCOUNT, 4)
+    world.put(bad, b"not an entry")
+    assert world.supervisor().run(TODAY).code == EXIT_HELD
+    (world.root / bad).unlink()
+    world.lines.truncate(0)
+    world.lines.seek(0)
+
+
+def test_a_start_names_no_halt_a_person_released(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    _held_at_a_start(world)
+    world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
+    for name in world.held():
+        add(world.journal, ClearEntry(name.removesuffix(".json"), None, "confirmed"))
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    assert not any("still held by a halt" in alarm for alarm in world.alarms())
+
+
+def test_a_start_names_a_halt_whose_clear_released_nothing(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    _held_at_a_start(world)
+    world.put(caps_key(ACCOUNT), caps())
+    for name in world.held():
+        add(world.journal, ClearEntry(name.removesuffix(".json"), None, "confirmed"))
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    assert any(f"{CHAN} is still held by a halt" in alarm for alarm in world.alarms())
+
+
+# Every reader of a halts folder goes through the test.
+
+# Each function in `src` that builds a halts folder's key, and whether it reads that folder
+# through the release test. The one that does not is the supervisor's lookup of a run halt it
+# still owes, which reads the halt's own record rather than whether it holds.
+READERS = {
+    ("execution/controls.py", "Controls.stopping"): True,
+    ("execution/controls.py", "Controls.strategy"): True,
+    ("runtime/supervisor/__init__.py", "Supervisor._name_standing_halts"): True,
+    ("runtime/supervisor/__init__.py", "Supervisor._owed_run_halt"): False,
+    ("runtime/supervisor/hold.py", "_hold_one"): True,
+}
+FOLDERS = {"account_halts_prefix", "strategy_halts_prefix"}
+
+
+def _called(node: ast.AST) -> set[str]:
+    """The last part of the name of each function `node` calls."""
+    return {
+        ast.unparse(n.func).rsplit(".", 1)[-1] for n in ast.walk(node) if isinstance(n, ast.Call)
+    }
+
+
+def _visit(node: ast.AST, where: str, name: str, tree: ast.AST, found: dict) -> None:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.ClassDef):
+            _visit(child, f"{where}{child.name}.", name, tree, found)
+        elif isinstance(child, ast.FunctionDef):
+            if _called(child) & FOLDERS:
+                found[(name, f"{where}{child.name}")] = tree
+        else:
+            _visit(child, where, name, tree, found)
+
+
+def _callers(root: Path) -> dict[tuple[str, str], ast.AST]:
+    found: dict[tuple[str, str], ast.AST] = {}
+    for path in sorted(root.rglob("*.py")):
+        name = path.relative_to(root).as_posix()
+        if name != "core/keys.py":
+            tree = ast.parse(path.read_text())
+            _visit(tree, "", name, tree, found)
+    return found
+
+
+def test_every_reader_of_a_halts_folder_is_one_this_test_knows() -> None:
+    root = Path(ithildinruntime.__file__).parent
+    assert set(_callers(root)) == set(READERS)
+
+
+def test_every_module_that_reads_a_halts_folder_through_the_test_builds_one() -> None:
+    root = Path(ithildinruntime.__file__).parent
+    for (name, _), tree in _callers(root).items():
+        if not any(through for (other, _), through in READERS.items() if other == name):
+            continue
+        built = {
+            ast.unparse(n.func).rsplit(".", 1)[-1]
+            for n in ast.walk(tree)
+            if isinstance(n, ast.Call)
+        }
+        assert {"ReleaseTest", "firing_of"} <= built, name

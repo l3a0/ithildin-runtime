@@ -133,10 +133,11 @@ The operator approves no apply to any environment.
 
 Reading commands change nothing.
 
-A halt's id takes one of two forms, because there are two kinds of halt and each id is where its halt is stored. So the tool goes straight to a halt without searching for it.
+A halt's id takes one of three forms, because there are three kinds of halt and each id is where its halt is stored. So the tool goes straight to a halt without searching for it.
 
 1. A halt in a result belongs to one decision, as a stage's result saying why that decision cannot go on. Its id is the key of that result, `<deployment>/<run>/<decision>/<stage>`.
 2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. Its id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing. It belongs to no single decision, so it has no result key to use.
+3. An unmatched record, fill or order the journal keeps holds the account through the book's own halt and has no blob. Its id is the number of the journal entry that keeps it, such as `51`.
 
 `ithildin halt clear` reduces a person's input to that id before it journals, so the tool finds the environment it lives in.
 
@@ -259,11 +260,11 @@ These run from the narrowest reach to the widest in the usual case: one halt, on
 
 This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual.
 
-A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. The next recover halts on the same entry, because nothing releases one until [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds the release on [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s release test, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
+A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. The next recover halts on the same entry until a `clear` names that entry's number and passes the release test, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
 A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) says what to read before the clear and after it, and what a clear made too early costs.
 
-On an account that sets `release_needs_blob`, it first writes the release blob, whose body names the halt's id, which only the owner's role can do, and the journal entry names its hash.
+On an account that sets `release_needs_blob`, it first writes the release blob, which only the owner's role can do, and the journal entry names its SHA-256. The blob is a JSON object naming the account and the halt's id, such as `{"account": "paper-1", "firing": "51"}`, and members beside those two are not read.
 
 This doc proposes it as the confirmation after a stop that [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks for, and as the release of a mismatched request's halt, for [#33](https://github.com/l3a0/ithildin-runtime/issues/33).
 
@@ -414,6 +415,14 @@ Every command below runs under the owner's credential, signed in to the account 
 To move the email to another address, subscribe and confirm the new address by steps 1 to 4 first. Then find the old subscription's ARN with `aws sns list-subscriptions-by-topic --region <region> --topic-arn <topic ARN>` and remove it with `aws sns unsubscribe`, so the topic always has at least one confirmed subscription. Last, run the drill row for an email subscription on that account. The same `aws sns unsubscribe` command ends a subscription on purpose.
 
 The drill rows for an email subscription under [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) read the subscription's `ConfirmationWasAuthenticated` attribute and expect `true`.
+
+#### Say who may clear a halt on the account
+
+A person's journaled `clear` ends a halt on its own only where the account's hard caps blob says so. Everywhere else the `clear` also has to name a release blob that only the owner's role can write. The caps blob's top-level `release_needs_blob`, beside `format`, `account` and `limits`, says which. Only the JSON boolean `false` lets a `clear` alone end a halt. An absent field, or any other value, reads as set, so the owner's release blob is needed. [What releases a firing](halts-and-drills.md#how-a-sort-runs) gives the whole rule.
+
+1. On shadow and paper, write `"release_needs_blob": false` into the caps blob, so the operator may clear as the charter allows. A merge to `main` deploys to shadow, so write it before the merge of the release that first reads it, or every clear there needs the owner's release blob.
+2. On live, leave the field out, so only the owner ends a live halt.
+3. Read the field back after each write of the caps, with `aws s3 cp s3://<bucket>/accounts/<account>/caps.json -`, because a typo such as `"false"` in quotes reads as set and fails closed with nothing said.
 
 ### Measure a stress move
 

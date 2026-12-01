@@ -45,6 +45,7 @@ from ithildinruntime.journal import (
     CancelEntry,
     CancelledEntry,
     CancelRefusedEntry,
+    ClearEntry,
     DecisionEntry,
     DisputedFillEntry,
     ExpiredEntry,
@@ -175,14 +176,16 @@ SAMPLES: tuple[Record, ...] = (
     ),
     TakeoverEntry('"e1"', 9, None, None, AT, BlobRef("t.json", "b" * 64), ()),
     SwitchDoneEntry('"switch-1"', AT, 2),
+    ClearEntry("51", None, "the deposit was the owner's own, read at the broker"),
+    ClearEntry("supervisor-unclean_stop-20261001T194000Z-1", "c" * 64, "positions confirmed"),
 )
 
-TAKEOVER = SAMPLES[-3]
+TAKEOVER = SAMPLES[-5]
 
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 28
+    assert len(KINDS) == 29
 
 
 # Acceptance 1: each kind there and back.
@@ -242,7 +245,7 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         TakeoverEntry('"tag-2"', 2, None, None, AT, BlobRef("t.json", "c" * 64), ()),
     ]
     given += [PauseEntry("paper", "2026-11-02", AT, (CHAN,), "no stop", (), True)]
-    given += [SwitchDoneEntry('"switch-1"', AT, 2)]
+    given += [SwitchDoneEntry('"switch-1"', AT, 2), ClearEntry("1", None, "confirmed")]
     view = journal.view()
     kept = []
     for record in given:
@@ -573,6 +576,16 @@ BIG = b"x" * RAW_LIMIT
         (SwitchDoneEntry('"t"', AT, 1), None),
         (SwitchDoneEntry("", AT, 1), "it names no tag"),
         (SwitchDoneEntry('"t"', AT, 0), "it names entry 0, which no journal holds"),
+        (ClearEntry("1", None, "r"), None),
+        (ClearEntry("a-b-20261001T194000Z-1", "a" * 64, "r"), None),
+        (ClearEntry("0", None, "r"), "it names no firing's id"),
+        (ClearEntry("01", None, "r"), "it names no firing's id"),
+        (ClearEntry("a-b-1-1", None, "r"), "it names no firing's id"),
+        (ClearEntry("a..b-c-20261001T194000Z-1", None, "r"), "it names no firing's id"),
+        (ClearEntry("a-b-20261001T194000Z-0", None, "r"), "it names no firing's id"),
+        (ClearEntry("1", "a" * 63, "r"), "its release blob's SHA-256 is none"),
+        (ClearEntry("1", "A" * 64, "r"), "its release blob's SHA-256 is none"),
+        (ClearEntry("1", None, ""), "it gives no reason"),
         *(
             (dataclasses.replace(answer, answers=number), past)
             for answer in (cancelled(NAME, 1), cancel_refused(NAME, 1), cancel_answer(NAME, 1))
@@ -906,6 +919,15 @@ def _committed() -> list[tuple[Record, datetime]]:
         # A kill switch's cancels journaled done, appended after entry 70 so no earlier entry
         # is written again. It names the read of entry 62.
         SwitchDoneEntry('"5f1c0e9a2b7d4c3e8a6f0b1d2c3e4f5a"', t(71) - timedelta(seconds=30), 62),
+        # Two clears, appended after entry 71 so no earlier entry is written again: one of the
+        # unmatched record at entry 51 naming no release blob, and one of a strategy halt's
+        # firing naming one. Neither moves the book.
+        ClearEntry("51", None, "the deposit was the owner's own, read at the broker"),
+        ClearEntry(
+            "supervisor-unclean_stop-20261001T194000Z-1",
+            "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "each position confirmed at the broker",
+        ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -990,11 +1012,14 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # crash leaves sending and the recover after it gives up as lost. A pause moves nothing,
     # and a take of the lease that crash left held finds no order late. Order 11's cancel comes
     # next: an answer that settles nothing, a refusal, and a second cancel the broker confirms.
-    # A kill switch's cancels journaled done come last, and move nothing.
+    # A kill switch's cancels journaled done come next, and move nothing. Two clears come last
+    # and move nothing either. The clear of the unmatched record at entry 51 releases nothing,
+    # because the fixture holds no hard caps, so the book still halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
     assert {
         "through": whole.through.seq,
         "switched": [[tag, at.isoformat(), seq] for (tag, at), seq in whole.switched.items()],
+        "clears": {firing: list(shas) for firing, shas in whole.clears.items()},
         "cash": format(whole._cash, "f"),
         "records": list(whole.records),
         "unmatched": [[one.seq, one.kind, one.name] for one in whole.unmatched],

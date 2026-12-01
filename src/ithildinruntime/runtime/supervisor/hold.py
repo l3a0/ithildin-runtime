@@ -27,7 +27,11 @@ timer ended stored none.
    strategy, "supervisor", "unclean_stop", at, n)`, created once, where `at` is
    the run's last journaled decision, or the plan's first decision where the
    journal names none, and `n` counts the run's pauses from 1, so each pause's
-   halts have keys of their own. Then for each stop, the oldest first, one
+   halts have keys of their own. A key already holding another write's halt
+   is reused only where the release test proves that firing unreleased, and
+   otherwise `n` moves on until a key is free or holds such a firing, so a
+   halt a person released never stands for a new hold. Then for each stop, the
+   oldest first, one
    `pause` journal entry and its alarm. A crash anywhere leaves halts a rerun
    finds, as #33 asks of every strategy halt, and a pause of a newer run never
    lands before the older run's.
@@ -45,15 +49,16 @@ timer ended stored none.
    next start runs it all again.
 
 Execution's `Controls.strategy` refuses every new order of a strategy whose
-halts folder holds a blob, at three points on the order path, so the halt is
-what stops the orders. Cancelling a held strategy's working orders that add to
-a position is #150's sort, so until it lands the alarm names each one for a
-person to cancel at the broker. Clearing the hold is #203's `halt clear`.
+halts folder holds a firing the release test does not release, at three points
+on the order path, so the halt is what stops the orders. Cancelling a held
+strategy's working orders that add to a position is #306's sort, so until it
+lands the alarm names each one for a person to cancel at the broker. Clearing
+the hold is a journaled `clear`, which #203's `halt clear` writes.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 
@@ -66,6 +71,7 @@ from ithildinruntime.core import (
     Mode,
     OrderState,
     Plan,
+    ReleaseTest,
     RunStop,
     SessionTable,
     Storage,
@@ -73,10 +79,13 @@ from ithildinruntime.core import (
     StrategyHalt,
     decode,
     encode,
+    firing_of,
     plan_key,
     run_part,
     run_stop_key,
+    sha256_of,
     strategy_halt_key,
+    strategy_halts_prefix,
 )
 from ithildinruntime.journal import DOUBTFUL, Journal, NumberTaken, PauseEntry, View
 
@@ -90,6 +99,7 @@ __all__ = [
     "Starts",
     "Unclean",
     "hold_after_unclean_stops",
+    "clears_of",
     "who",
     "write_halts",
 ]
@@ -98,6 +108,8 @@ COMPONENT = "supervisor"
 CAUSE = "unclean_stop"
 # How many times a pause is tried again after another writer took its number.
 _TRIES = 3
+# How many keys past its first a halt tries before it gives up, each holding a released firing.
+_FIRINGS = 100
 
 
 class HoldFailed(Exception):
@@ -189,6 +201,7 @@ def hold_after_unclean_stops(
             f"the hold check could not finish: {reason}",
             at,
             now(),
+            clears=clears_of(journal),
             quiet=True,
         )
         if starts.released:
@@ -264,6 +277,7 @@ def _hold(
             unclean.reason,
             unclean.at,
             now(),
+            clears=view.clears,
             count=unclean.count,
         )
     for unclean in reversed(found):
@@ -388,11 +402,20 @@ def write_halts(
     at: datetime,
     written_at: datetime,
     *,
+    clears: Mapping[str, tuple[str | None, ...]] | None,
     count: int = 1,
     quiet: bool = False,
     cause: str = CAUSE,
 ) -> list[str]:
-    """Create each strategy's halt once, and return the strategies whose halt stands."""
+    """Create each strategy's halt once, and return the strategies whose halt stands.
+
+    `clears` gives the journal's clears, or `None` where it could not be read. A
+    key that holds another write's halt is reused only where the release test
+    proves that firing unreleased. Otherwise the count moves on, so a released
+    firing never stands for this hold, and any answer the test cannot read
+    writes a new firing.
+    """
+    test = ReleaseTest(storage.find_blob, account, clears)
     held = []
     for strategy in strategies:
         record = StrategyHalt(
@@ -404,15 +427,49 @@ def write_halts(
             run=run,
             halted_at=written_at,
         )
-        key = strategy_halt_key(account, strategy, COMPONENT, cause, at, count)
         try:
-            storage.keep(key, encode(record))
+            _hold_one(storage, test, account, strategy, cause, at, count, encode(record))
         except (Halt, StoreError):
             if not quiet:
                 raise
             continue
         held.append(strategy)
     return held
+
+
+def _hold_one(
+    storage: Storage,
+    test: ReleaseTest,
+    account: str,
+    strategy: str,
+    cause: str,
+    at: datetime,
+    count: int,
+    data: bytes,
+) -> None:
+    """Store one strategy's halt at the first key that is free or holds an unreleased firing."""
+    sha = sha256_of(data)
+    prefix = strategy_halts_prefix(account, strategy)
+    for n in range(count, count + _FIRINGS):
+        key = strategy_halt_key(account, strategy, COMPONENT, cause, at, n)
+        # Bytes of this write's own stand where it created the key or an earlier try did.
+        if storage.keep(key, data).sha256 == sha:
+            return
+        firing = firing_of(key, prefix)
+        if firing is not None and test.proves_held(firing):
+            return
+    raise Halt(
+        f"the halt of {strategy} found {_FIRINGS} keys from count {count} each holding a "
+        "firing a person released or that could not be read"
+    )
+
+
+def clears_of(journal: Journal) -> Mapping[str, tuple[str | None, ...]] | None:
+    """The journal's clears, or `None` where it cannot be read, which releases nothing."""
+    try:
+        return journal.view().clears
+    except Exception:
+        return None
 
 
 def _pause(

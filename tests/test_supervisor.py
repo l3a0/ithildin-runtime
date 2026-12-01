@@ -673,7 +673,7 @@ def test_a_previous_run_with_no_stop_holds_every_strategy_and_journals_one_pause
     assert outcome.code == EXIT_STOPPED, outcome.line
     halt = decode(world.blob(_hold_key()), StrategyHalt)
     assert (halt.strategy, halt.cause, halt.run) == (CHAN, CAUSE, YESTERDAY.isoformat())
-    stops = Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call())
+    stops = Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict)
     assert stops is not None and "strategy off: strategy halt stands" in stops.reason
     (pause,) = world.pauses()
     assert (pause.deployment, pause.run, pause.since, pause.strategies) == (
@@ -728,7 +728,7 @@ def test_a_working_adding_order_is_named_and_nothing_new_is_sent(world: World) -
     (alarm,) = world.alarms()
     assert f"Working orders: {order.client_order_id} (the broker's bk-7)" in alarm
     assert "by 19:50 UTC today" in alarm
-    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
+    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
 
 
 def test_a_cancel_left_by_an_earlier_session_halts_at_once_and_dates_its_cutoff(
@@ -822,7 +822,7 @@ def test_a_restart_after_an_unclean_stop_leaves_each_strategy_off(world: World) 
         world.supervisor(boot="boot-a").run(TODAY)
     assert world.held() == [_hold_key().rpartition("/")[2]]
     assert len(world.pauses()) == 1
-    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
+    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
 
 
 def test_a_held_session_that_stops_cleanly_stays_held_at_its_next_start(world: World) -> None:
@@ -1660,7 +1660,7 @@ def test_a_runs_halt_that_cannot_be_stored_says_to_pull_the_kill_switch(world: W
     assert _stop_of(world) is None
     # A halt of each strategy stands in its place, which execution's controls refuse orders on.
     assert world.held() and "supervisor-run_halt-" in world.held()[0]
-    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call()) is not None
+    assert Controls(world.store, ACCOUNT).strategy(CHAN, lambda call: call(), dict) is not None
     _refusing(world, lambda call, key: False)
     assert world.supervisor().run(TODAY).code == EXIT_HALTED
     assert world.blob(halt) is not None

@@ -34,6 +34,7 @@ __all__ = [
     "check_constraints",
     "parse_caps",
     "parse_loss_stop",
+    "parse_release_needs_blob",
     "require_current",
     "require_valued",
     "smaller_stop",
@@ -122,6 +123,23 @@ def parse_loss_stop(data: bytes, account: str) -> Decimal:
     if "loss_stop" not in limits:
         raise Halt("the caps blob holds no loss_stop")
     return _stop("the hard caps'", _decimal("loss_stop", limits["loss_stop"]))
+
+
+def parse_release_needs_blob(data: bytes, account: str) -> bool:
+    """The caps' top-level `release_needs_blob`, which only the release test reads.
+
+    It sits beside `limits` rather than in it, because `parse_caps` halts on a
+    field of `limits` it does not know. It never halts: only a blob of format 1
+    naming `account` whose field is the JSON boolean `false` reads as not set,
+    and anything else, an absent field or a blob that cannot be read included,
+    reads as set, so a person's clear needs the owner's release blob.
+    """
+    try:
+        _limits(data, account)
+        written = _json(data).get("release_needs_blob")
+    except Halt:
+        return True
+    return written is not False
 
 
 def written_loss_stop(strategy: StrategyConfig) -> Decimal:
