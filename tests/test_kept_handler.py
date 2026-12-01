@@ -481,7 +481,7 @@ def test_a_queue_that_refuses_the_kept_slot_past_the_bound_ends_the_loop_while_t
     A refused receive there is a worker that cannot hear the kill switch's
     event, so after `deaf_after` of refusals the loop stops receiving, alarms
     and ends, without waiting for the stage handler to free. The count starts
-    at the first refusal after the pool filled, here reading 0, and ends the
+    at the first refusal since the queue last answered, here reading 0, and ends the
     loop only once the refusals last longer than the bound.
     """
     from ithildinruntime.core import QueueUnavailable
