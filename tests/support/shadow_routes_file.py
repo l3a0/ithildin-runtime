@@ -14,7 +14,8 @@ again while its worker still holds it.
 Rules only grow on shadow, as design.md's "Rules only grow, and a release checks
 them" says, so a rolled-back pin still finds every rule it needs. The 30 rules that
 match by wildcard, which shadow's bus held before routes matched by suffix, stay
-beside the suffix rules that hear the same events, so each of those events reaches
+beside the suffix rules that hear the same events, until the owner deletes them by
+hand under #362, so each of those events reaches
 its reader twice, which a reader already handles. So the file holds
 the table's routes and every rule the committed file already holds, and a route the
 table drops keeps its rule and its reader's queue. What holds a rule against a hand
@@ -49,9 +50,10 @@ COMMAND = "uv run python -m tests.support.shadow_routes_file"
 MAX_RECEIVES = 1000
 
 # EventBridge's default quota of rules on a bus, which Service Quotas lists as "Number of
-# rules". `tests/test_shadow_routes.py` holds the file under three quarters of it, since
-# rules only grow. EventBridge also refuses a bus more than 30 rules that match by
-# wildcard, which Service Quotas does not list, as #357 measured.
+# rules". `tests/test_shadow_routes.py` fails once the file passes three quarters of it,
+# the warning that the quota is near, since rules only grow. A raised quota moves this.
+# EventBridge also refuses a bus more than 30 rules that match by wildcard, which
+# Service Quotas does not list, as #357 measured.
 RULE_LIMIT = 300
 
 
