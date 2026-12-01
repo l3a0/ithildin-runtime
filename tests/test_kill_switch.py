@@ -184,15 +184,14 @@ def test_an_empty_list_still_cancels_every_order_the_journal_holds(monkeypatch) 
 
     def empty(self):
         listed = real(self)
-        handed = replace(listed, orders=())
-        emptied.append((len(listed.orders), len(handed.orders)))
-        return handed
+        emptied.append(len(listed.orders))
+        return replace(listed, orders=())
 
     monkeypatch.setattr(SimulatedBroker, "open_orders", empty)
     calls = journaled_first(made, monkeypatch)
     switch(made)(lambda: None)
     # The broker listed both orders, and the read the pass stored holds none.
-    assert emptied and emptied[0][0] == 2
+    assert emptied and emptied[0] == 2
     first = next(e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key)
     raw = made.store.get(first.ref.key)
     assert json.loads(raw[raw.index(b"{") :])["body"]["entries"][0]["orders"] == []
@@ -801,11 +800,8 @@ def test_a_second_instance_that_read_before_the_refusal_sends_none(monkeypatch) 
     assert f"the broker refused a cancel of {FIRST}" in halted.value.reason
 
 
-def test_passes_past_a_decisions_numbered_keys_each_store_their_read(monkeypatch) -> None:
+def test_passes_past_a_decisions_numbered_keys_each_store_their_read() -> None:
     """Each pass stores under its own time, so a pull owed for hours never runs out of keys."""
-    from ithildinruntime.core import stages
-
-    monkeypatch.setattr(stages, "_FRESH", 2)
     made = faulted(CancelFault.REFUSE)
     pull(made)
     stage = switch(made)
@@ -816,7 +812,7 @@ def test_passes_past_a_decisions_numbered_keys_each_store_their_read(monkeypatch
         made.clock.at += timedelta(seconds=10)
     reads = [e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key]
     assert len({e.ref.key for e in reads}) == len(reads) >= 5
-    # Each pass numbers its keys from 1, and the patch stops it at 2.
+    # Each pass numbers its keys from 1 and reads the open orders twice, so no key passes 2.
     assert {int(e.ref.key.rsplit("-", 1)[1].removesuffix(".json")) for e in reads} <= {1, 2}
 
 
@@ -939,7 +935,6 @@ def test_a_cancel_sent_after_a_failed_read_names_a_read_of_the_pull(monkeypatch)
     assert calls.count("sim-o-1") == 1
 
 
-
 def test_a_cancel_names_the_pass_own_read_or_else_the_pulls_newest(monkeypatch) -> None:
     """A cancel's cause is the read its pass made, and the pull's newest where that failed."""
     from ithildinruntime.execution.lease import AccountLease
@@ -972,7 +967,8 @@ def test_a_cancel_names_the_pass_own_read_or_else_the_pulls_newest(monkeypatch) 
         if cancelling == [FIRST] and not failed_take:
             failed_take.append(True)
             raise StoreUnavailable(self.key, "SlowDown: try again")
-        # Before SECOND's cancel, another instance stores a later read of the pull.
+        # Before SECOND's cancel, another instance stores a later read of the pull. It
+        # reuses this pass's capture, since the rule reads only the entry's number.
         if cancelling == [SECOND] and not others:
             read = made.view().reads[pull_reads()[-1]]
             recorded(made.account, made.account.view(lambda: None), lambda w: read, lambda: None)
@@ -997,13 +993,12 @@ def test_a_cancel_names_the_pass_own_read_or_else_the_pulls_newest(monkeypatch) 
     with pytest.raises(Halt) as halted:
         stage(lambda: None)
     assert "the broker's open orders could not be read" in halted.value.reason
-    causes = {
-        e.client_order_id: e.cause for e in entries(made) if isinstance(e, CancelEntry)
-    }
+    causes = {e.client_order_id: e.cause for e in entries(made) if isinstance(e, CancelEntry)}
     # SECOND's cancel names its pass's own read, not another instance's later one.
     assert causes[SECOND] == own
     # FIRST's cancel, sent after its pass's read failed, names the pull's newest read.
     assert causes[FIRST] == after
+
 
 # Round 3 of the review of PR #279
 
