@@ -182,7 +182,7 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
             {
                 "ActiveState": "failed",
                 "Result": "exit-code",
-                "NRestarts": "3",
+                "NRestarts": "4",
                 "StartLimitBurst": "4",
             },
             "reached its start limit",
@@ -191,7 +191,7 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
             {
                 "ActiveState": "failed",
                 "Result": "exit-code",
-                "NRestarts": "0",
+                "NRestarts": "3",
                 "StartLimitBurst": "4",
             },
             "failed",
