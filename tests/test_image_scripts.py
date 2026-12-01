@@ -423,3 +423,37 @@ def test_the_runtime_list_leaves_the_dev_group_out(tmp_path: Path, monkeypatch) 
     assert "pytest==9.0" in (tmp_path / "requirements-test.txt").read_text(encoding="utf-8")
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     assert len(list(tmp_path.glob("*.whl"))) == 1 + len(wheels.sources(lock)[1])
+
+
+def test_the_gate_reads_another_workflow_s_push_run_by_its_name(monkeypatch, capsys) -> None:
+    """The deploy waits for infra.yml's apply with the same rules, for #322."""
+    wait = _script("wait_for_checks")
+    asked = []
+    run = _run(path=".github/workflows/infra.yml")
+
+    def api(path: str):
+        asked.append(path)
+        if "/actions/workflows/" in path:
+            return [{"workflow_runs": [run]}]
+        return [{"jobs": [_job("tofu apply (shadow)")]}]
+
+    monkeypatch.setattr(wait, "_api", api)
+    assert wait.ci_jobs("o/r", "c" * 40, "infra.yml") == [_job("tofu apply (shadow)")]
+    assert asked[0].startswith("repos/o/r/actions/workflows/infra.yml/runs?")
+    # ci.yml's run under infra.yml's name is refused, as any other file's is.
+    run["path"] = ".github/workflows/ci.yml"
+    with pytest.raises(ValueError, match="for infra.yml's push"):
+        wait.ci_jobs("o/r", "c" * 40, "infra.yml")
+    code = wait.wait(
+        "o/r",
+        "c" * 40,
+        ["tofu apply (shadow)"],
+        lambda r, c: [_job("tofu apply (shadow)", conclusion="failure")],
+        lambda s: None,
+        workflow="infra.yml",
+        refused="Shadow keeps its earlier pin.",
+    )
+    assert code == 1
+    out = capsys.readouterr().out
+    assert "::error::infra.yml: tofu apply (shadow) concluded failure" in out
+    assert "Shadow keeps its earlier pin." in out

@@ -274,8 +274,8 @@ limit_environment_to_main github-pages
 limit_environment_to_main test
 
 # --- The shadow environment -------------------------------------------------
-# infra.yml applies infra/shadow in this environment, and #322's deploy job
-# deploys to shadow from it. The apply and deploy roles' trusts name it, so
+# infra.yml applies infra/shadow in this environment, and publish.yml's deploy
+# job deploys to shadow from it. The apply and deploy roles' trusts name it, so
 # only a job on `main` in it reaches either. It has no reviewer, because a
 # merge to `main` deploys to shadow with no second approval. Its secrets, the
 # two roles' ARNs, the state bucket and the session-ready route's destination,

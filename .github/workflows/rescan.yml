@@ -6,8 +6,9 @@
 # fails on any hole rated high or critical that a fixed version exists for. The fix is a
 # merge that rebuilds the image, such as Dependabot's next base digest.
 #
-# It scans main's head, which is what a deploy pins until #322 records the pin, so after a
-# rollback the digest that runs can differ from the one scanned. It checks the image's
+# It scans main's head, which publish.yml's deploy pins on shadow. It holds no AWS role and
+# does not read the pin, so after a rollback the digest that runs can differ from the one
+# scanned. It checks the image's
 # attestation names sign.yml on main before it scans, and then scans by that digest, since
 # a run on any branch that holds `packages: write` could move the tag.
 #
