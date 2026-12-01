@@ -437,7 +437,7 @@ Each deployment's check on healthchecks.io runs by cron expression in the `Ameri
 
 A person's journaled `clear` ends a halt on its own only where the account's hard caps blob says so. Everywhere else the `clear` also has to name a release blob that only the owner's role can write, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal. The caps blob's top-level `release_needs_blob`, beside `format`, `account` and `limits`, says which. Only the JSON boolean `false` lets a `clear` alone end a halt. An absent field, or any other value, reads as set, so the owner's release blob is needed. [What releases a firing](halts-and-drills.md#how-a-sort-runs) gives the whole rule.
 
-1. On shadow and paper, write `"release_needs_blob": false` into the caps blob, so the operator may clear as the charter allows. A merge to `main` deploys to shadow, so write it before the merge of the release that first reads it, or every clear there needs the owner's release blob.
+1. On shadow and paper, write `"release_needs_blob": false` into the caps blob, so the operator may clear as the charter allows. Write it with the caps blob's first write, which shadow's setup steps in [#321](https://github.com/l3a0/ithildin-runtime/issues/321) make, or every clear there needs the owner's release blob.
 2. On live, leave the field out, so only the owner ends a live halt, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal.
 3. Read the field back after each write of the caps, with `aws s3 cp s3://<bucket>/accounts/<account>/caps.json -`, because a typo such as `"false"` in quotes reads as set and fails closed with nothing said.
 
