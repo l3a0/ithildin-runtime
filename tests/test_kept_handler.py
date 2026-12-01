@@ -98,7 +98,7 @@ def made_loop(tmp_path, script, *, queue=None, alpha=None, pool_size=4, **limits
         bucket=folder.bucket,
         handlers={"alpha": by_stage["alpha"]},
         alerts=alarms,
-        timer=SystemTimer(),
+        timer=limits.pop("timer", None) or SystemTimer(),
         beat=beat,
         pool_size=pool_size,
         kept=kept,
@@ -468,3 +468,74 @@ def test_a_loop_that_keeps_no_handler_receives_again_as_soon_as_a_handler_frees(
         # Each is served well inside the 3-second tick.
         assert time.monotonic() - start < 2.0
     stopped(made, thread, failures)
+
+
+# #312 item 2: a queue that refuses the kept slot's receives ends the loop while the stages are busy
+
+
+def test_a_queue_that_refuses_the_kept_slot_past_the_bound_ends_the_loop_while_the_stages_are_busy(
+    tmp_path,
+) -> None:
+    """The kept slot asks the queue while the one stage handler is busy, so its refusals count.
+
+    A refused receive there is a worker that cannot hear the kill switch's
+    event, so after `deaf_after` of refusals the loop stops receiving, alarms
+    and ends, without waiting for the stage handler to free. The count starts
+    at the first refusal after the pool filled, here reading 0, and ends the
+    loop only once the refusals last longer than the bound.
+    """
+    from ithildinruntime.core import QueueUnavailable
+    from ithildinruntime.runtime.loop import LoopFailed
+    from tests.test_receive_loop import CountedQueue, HeldClock
+
+    release = threading.Event()
+    busy = threading.Event()
+
+    def alpha(item, report):
+        busy.set()
+        while not release.wait(0.02):
+            report()
+        raise Halt("the stand-in ends")
+
+    clock = HeldClock()
+    queue = CountedQueue(clock)
+    queue.error = QueueUnavailable("AccessDenied: the role may not receive")
+    made, queue, alarms, store, the_plan = made_loop(
+        tmp_path, Script(True), queue=queue, alpha=alpha, pool_size=2, deaf_after=0.3, timer=clock
+    )
+    feed = handlers(store, the_plan, Calls())["feed"]
+    store.put_result(
+        result_key(DEPLOYMENT, RUN, FIRST, "feed"), feed(Item(FIRST, "feed"), lambda: None)
+    )
+
+    def two_more_receives() -> None:
+        # The second receive starting shows the loop dealt with the first.
+        asked = queue.received
+        assert until(lambda: queue.received >= asked + 2 or not thread.is_alive())
+
+    def stopped_receiving() -> list[str]:
+        return [reason for reason in alarms.reasons if "stopped receiving" in reason]
+
+    thread, failures = in_thread(made)
+    try:
+        assert until(busy.is_set)
+        assert made._free() == 0
+        # Refused at reading 0, once the pool has filled.
+        two_more_receives()
+        # Refused for exactly the bound, so the loop goes on.
+        clock.at = 0.3
+        two_more_receives()
+        assert thread.is_alive() and stopped_receiving() == []
+        # Refused for longer than the bound, with the stage handler still busy.
+        clock.at = 0.31
+        assert until(lambda: bool(stopped_receiving()))
+        assert not release.is_set() and made._running
+        (reason,) = stopped_receiving()
+        assert "refused every receive" in reason and "AccessDenied" in reason
+    finally:
+        # The held clock never runs the stop timeout out, so the drain waits for it.
+        release.set()
+    thread.join(10)
+    assert not thread.is_alive()
+    assert len(failures) == 1 and isinstance(failures[0], LoopFailed)
+    assert not [reason for reason in alarms.reasons if "answered no receive" in reason]

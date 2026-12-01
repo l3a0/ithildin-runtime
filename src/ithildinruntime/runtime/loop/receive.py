@@ -63,8 +63,19 @@ How the loop runs, in order.
    receive asked before every handler was last busy, and refused after, starts
    no count, and the count starts at the next refusal instead. A
    queue that has answered nothing for longer than `deaf_after` while a
-   backlog keeps every handler busy alarms once. With no handler kept, the
-   loop ends once a handler frees and the refusals go on.
+   backlog keeps every handler busy alarms once, and an answer lets a later
+   silence alarm again. With no handler kept, the loop ends once a handler
+   frees and the refusals go on. A loop that keeps a handler, as item 13
+   says, goes on asking with the kept handler's slot while every stage
+   handler is busy, so those refusals count. A queue that refuses them for
+   longer than `deaf_after` stops it receiving while the stage handlers are
+   still busy, and item 8's drain follows, because a refused kept slot is a
+   worker that cannot hear the kill switch's event, and a restart runs the
+   kept handler at its start. Each
+   time every stage handler is busy again, the count starts afresh there
+   too, so a backlog that refills the stage handlers within `deaf_after`
+   holds that end back, and the alarm that the queue has answered nothing
+   is what reaches the owner.
 7. **A hung handler stops the heartbeat.** A handler reports progress through
    the function it is handed. The loop beats only while every busy handler
    has reported within the heartbeat limit, so the host's watchdog kills a

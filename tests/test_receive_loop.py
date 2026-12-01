@@ -2095,6 +2095,92 @@ def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path, silent_fro
     )
 
 
+def test_an_answer_lets_a_second_silence_page_again(tmp_path) -> None:
+    """The queue is silent past the bound and pages, answers once, and is silent past it again.
+
+    A pool of two keeps one handler busy, so the loop goes on asking with the
+    other. Each silence starts with refusals at one reading, and the pool then
+    fills and frees again, which starts the count that ends the loop afresh
+    and leaves the silence's own count running. The refusals 1.5 after the
+    silence began are 0.6 into the fresh count against a bound of 1.0, so the
+    loop goes on and the silence pages. The answer between the two silences
+    is what lets the second one page too.
+    """
+    from ithildinruntime.core import QueueUnavailable
+
+    clock = HeldClock()
+    queue = CountedQueue(clock)
+    down = QueueUnavailable("ServiceUnavailable: the queue is down")
+    queue.error = down
+    holder: list = []
+    gated = OneAtATime(holder, decisions=5)
+    folder, the_plan, store, made, _, alarms = _stub_loop(
+        tmp_path, gated, decisions=5, queue=queue, pool_size=2, deaf_after=1.0, timer=clock
+    )
+    holder.extend((store, the_plan))
+    feed = handlers(store, the_plan, Calls())["feed"]
+
+    def feed_one(n: int) -> None:
+        at = the_plan.decisions[n].at
+        store.put_result(_key("feed", n), feed(Item(at, "feed"), lambda: None))
+
+    def two_more_receives(started) -> None:
+        # The second receive starting shows the loop dealt with the first,
+        # which was asked after everything the case did before.
+        asked = queue.received
+        assert started.wait_for(lambda: queue.received >= asked + 2, 5)
+
+    def silences(started, began: float, busy: int, then: tuple[int, int]) -> None:
+        """Refusals from `began`, a fill and a free 0.9 in, and refusals 1.5 in."""
+        two_more_receives(started)
+        clock.at = began + 0.9
+        two_more_receives(started)
+        # Ending decision `busy` starts both decisions of `then`, which fills
+        # the pool. The second then ends, so the loop asks again at 0.9 in.
+        first, second = then
+        feed_one(first)
+        feed_one(second)
+        gated.go[busy].set()
+        assert started.wait_for(lambda: len(gated.started) == second + 1, 5)
+        gated.go[second].set()
+        assert started.wait_for(
+            lambda: (folder.root / _key("alpha", second)).exists() and len(made._running) == 1,
+            5,
+        )
+        two_more_receives(started)
+        clock.at = began + 1.5
+
+    def paged() -> int:
+        return sum("answered no receive" in reason for reason in alarms.reasons)
+
+    feed_one(0)
+    with running({"alpha": made}) as started:
+        try:
+            # Decision 0 holds one handler and the queue refuses from reading 0.
+            assert started.wait_for(lambda: len(gated.started) == 1, 5)
+            silences(started, 0.0, busy=0, then=(1, 2))
+            assert started.wait_for(lambda: paged() == 1, 5)
+            # The queue answers, and then refuses again from reading 1.5.
+            answered = len(queue.limits)
+            queue.error = None
+            assert started.wait_for(lambda: len(queue.limits) > answered, 5)
+            queue.error = down
+            silences(started, 1.5, busy=1, then=(3, 4))
+            assert started.wait_for(lambda: paged() == 2, 5), alarms.reasons
+            gated.go[3].set()
+            assert started.wait_for(lambda: not made._running, 5)
+            assert not started.errors and started.threads["alpha"].is_alive()
+        finally:
+            # The held clock never runs the stop timeout out, so a case that
+            # fails lets every handler through rather than hang the drain.
+            for gate in gated.go:
+                gate.set()
+    assert not [reason for reason in alarms.reasons if "stopped receiving" in reason]
+    assert [r for r in alarms.reasons if "answered no receive for 2 seconds" in r] == [
+        r for r in alarms.reasons if "answered no receive" in r
+    ]
+
+
 def test_an_error_from_a_release_other_than_an_unavailable_queue_ends_the_loop(
     tmp_path,
 ) -> None:
