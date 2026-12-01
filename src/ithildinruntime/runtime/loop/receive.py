@@ -1115,8 +1115,8 @@ class ReceiveLoop:
         running = _Running(item, last_report=now, extended=now)
         self._running[item] = running
         if self._free() <= 0:
-            # Every handler is busy, so the loop asks the queue nothing until
-            # one frees, apart from the kept handler's slot. Refusals before
+            # Every stage handler is busy, so the loop asks the queue nothing
+            # until one frees, apart from the kept handler's slot. Refusals before
             # this do not carry across it, nor does one from a receive asked
             # before it.
             self._refused_since = None
