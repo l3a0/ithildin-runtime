@@ -492,9 +492,9 @@ class Supervisor:
 
     def _watch(self, plan: Plan, *, held: bool = False) -> Outcome:
         """Watch the run to its stop, or to the reason it ends. `held` says this start's alarms
-        named a strategy held, by its own hold or by a halt nobody has cleared, so the stall
-        alarm says it stays held rather than promise a restart can keep the next session from
-        holding it."""
+        named a strategy held, by its own hold, by a halt nobody has cleared or by halts it could
+        not read, so the stall alarm says it stays held rather than promise a restart can keep the
+        next session from holding it."""
         stages = [stage.name for stage in self._table.stages]
         decisions = [d.at for d in plan.decisions]
         end = _end(plan, self._sessions)

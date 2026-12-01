@@ -1676,6 +1676,34 @@ def test_halts_that_cannot_be_listed_are_named_and_halt_the_run(world: World) ->
     assert "a halt still owed cannot be ruled out" in stored.reason
 
 
+def test_a_stall_after_halts_that_could_not_be_read_says_they_stay_only_where_there(
+    world: World,
+) -> None:
+    """The start's read of a strategy's halts fails once, and the watch's reads answer, so the
+    run stalls rather than halts, and the stall alarm makes no promise for that strategy."""
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    folder = strategy_halts_prefix(ACCOUNT, CHAN)
+    lists = 0
+
+    def refused(call: str, key: str) -> bool:
+        nonlocal lists
+        if call == "list" and key == folder:
+            lists += 1
+            return lists == 1
+        return False
+
+    _refusing(world, refused)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert world.held() == []
+    stall = world.alarms()[-1]
+    assert "one whose halts could not be read stays held only where a halt is there" in stall
+    assert "unless" not in stall
+
+
 def test_halts_that_cannot_be_listed_at_the_stop_store_no_stop(world: World) -> None:
     world.opened()
     world.ran()
