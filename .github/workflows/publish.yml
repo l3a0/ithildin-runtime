@@ -1,0 +1,185 @@
+# The publishing workflow: on each push to main, build the runtime's image, run the `aws`
+# suite in the test image built on it against the test environment, then push the runtime
+# image and attest its provenance.
+#
+# It runs only on a push to main, never on `pull_request_target`, `workflow_run` or a
+# manual dispatch, which docs/architecture/07-deployment.md's "Which jobs build and
+# publish the image" asks for.
+#
+# 1. `image` calls image.yml, which builds the image once and saves it as this run's
+#    artifact, with no token and no write scope.
+# 2. `aws` runs the suites marked `aws` inside the test image, with the test role.
+# 3. `checks` waits for the jobs of ci.yml's own run for this push, `test`,
+#    `replication`, `slow-data` and `docs`, which the ruleset requires, to pass, and fails
+#    as soon as one does not, because a workflow cannot wait on another workflow's jobs.
+# 4. `publish` calls sign.yml, the one job that holds `packages: write` and
+#    `attestations: write`, which pushes the runtime image and attests it, only once the
+#    other three have passed.
+#
+# The test role trusts any job of this file on main, and `aws` is the one job here that
+# holds `id-token: write`, which is what keeps the role to that job. sign.yml's job holds
+# it too, but GitHub names a called workflow's own file in its token, so the role refuses
+# it. Every action is pinned to a commit, because any step of a job holding
+# `id-token: write` can mint its token.
+name: Publish
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  image:
+    uses: ./.github/workflows/image.yml
+    permissions:
+      contents: read
+
+  # Runs the suites marked `aws` against the test environment, with the test role, inside
+  # the test image, which is the runtime image plus the dev group. The checkout is mounted
+  # at run time, because the suite reads which files git tracks, and its src/ goes ahead
+  # of the installed wheel on the path, because the suite reads the package's files from
+  # under the checkout. So the interpreter, the system libraries and every installed
+  # package are the image's, and the project's code is this commit's, which the wheel
+  # was built from.
+  aws:
+    needs: image
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    # Runs take turns, because they share the queues. GitHub keeps one run going and one
+    # waiting, and a newer push replaces the waiting one, whose changes the newer
+    # commit holds.
+    concurrency:
+      group: test-env
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Refuse an empty secret
+        env:
+          AWS_TEST_ROLE_ARN: ${{ secrets.AWS_TEST_ROLE_ARN }}
+        run: |
+          if [ -z "$AWS_TEST_ROLE_ARN" ]; then
+            echo "::error::AWS_TEST_ROLE_ARN is empty. docs/what-a-person-runs.md says where to set it."
+            exit 1
+          fi
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_TEST_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-image
+
+      - name: Load the test image
+        run: docker load --input test.tar
+
+      # A cancelled run leaves messages for keys under another run's id, so each run
+      # starts from empty queues. SQS allows one purge of a queue every 60 seconds, so no
+      # case purges. The queue suite's cases delete their own messages instead.
+      #
+      # A queue that does not exist yet means a merge added a route and infra.yml's apply
+      # has not finished, so the step says so rather than failing on AWS's own error. A
+      # purge refused as already in progress means the run before this one purged under
+      # a minute ago, so the step waits that out once.
+      - name: Purge the test queues
+        shell: bash
+        run: |
+          purge() {
+            local name="$1" url err
+            if ! url="$(aws sqs get-queue-url --queue-name "$name" --query QueueUrl --output text 2>&1)"; then
+              if grep -q NonExistentQueue <<<"$url"; then
+                echo "::error::Queue $name does not exist yet. infra.yml's apply may not have finished creating it. Re-run this job once that apply has ended."
+              else
+                echo "::error::Could not find queue $name."
+                echo "$url" >&2
+              fi
+              return 1
+            fi
+            if ! err="$(aws sqs purge-queue --queue-url "$url" 2>&1)"; then
+              if grep -q PurgeQueueInProgress <<<"$err"; then
+                echo "Queue $name was purged under a minute ago. Waiting 60 seconds to purge again."
+                sleep 60
+                aws sqs purge-queue --queue-url "$url"
+              else
+                echo "::error::Could not purge queue $name."
+                echo "$err" >&2
+                return 1
+              fi
+            fi
+          }
+          for reader in $(jq -r '.queues[].reader' infra/test/routes.json); do
+            purge "ithildin-test-$reader"
+            purge "ithildin-test-$reader-dlq"
+          done
+          # A purge can still delete messages sent during the minute after it starts, so
+          # the suites wait it out before writing anything.
+          sleep 60
+
+      # With nothing collected, pytest exits 5, so the job fails rather than passing
+      # empty. `-v` names each case with its outcome, so the log shows which ran on
+      # the test bucket, where `-ra` alone lists only the cases that did not pass.
+      #
+      # The container runs as the runner's own user, so git reads the mounted checkout as
+      # its owner's and pytest can write its cache there. Each `--env` with no value
+      # passes the runner's: the role's credentials, the region, and the run's number and
+      # attempt, which the cases build their keys from.
+      - name: Run the suites against the test environment
+        env:
+          ITHILDIN_TEST_RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          docker run --rm
+          --user "$(id -u):$(id -g)"
+          --volume "$PWD:/src"
+          --workdir /src
+          --env HOME=/tmp
+          --env PYTHONPATH=/src/src
+          --env AWS_ACCESS_KEY_ID
+          --env AWS_SECRET_ACCESS_KEY
+          --env AWS_SESSION_TOKEN
+          --env AWS_REGION
+          --env AWS_DEFAULT_REGION
+          --env ITHILDIN_TEST_RUN
+          --env GITHUB_RUN_NUMBER
+          --env GITHUB_RUN_ATTEMPT
+          ithildin-runtime:test pytest -m aws -v
+
+  # Reads workflow runs alone. tests/test_image_workflows.py holds the names against the
+  # checks the ruleset requires that ci.yml's jobs report, and the time limit against
+  # their ceilings.
+  checks:
+    runs-on: ubuntu-24.04-arm
+    # Above the slowest of ci.yml's jobs, replication's 35-minute ceiling, since they start
+    # with this run.
+    timeout-minutes: 50
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Wait for this push's ci.yml jobs to pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: python3 scripts/wait_for_checks.py "$REPO" "$SHA" test replication slow-data docs
+
+  publish:
+    needs: [image, aws, checks]
+    uses: ./.github/workflows/sign.yml
+    permissions:
+      packages: write
+      attestations: write
+      id-token: write

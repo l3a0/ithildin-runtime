@@ -24,6 +24,8 @@ from .codec import (
 from .exact import *  # noqa: F403
 from .exact import __all__ as _exact
 from .halt import Halt, Outage, Overdue, Stopped, Waiting
+from .holding import *  # noqa: F403
+from .holding import __all__ as _holding
 from .keys import *  # noqa: F403
 from .keys import __all__ as _keys
 from .limits import *  # noqa: F403
@@ -165,6 +167,7 @@ __all__ = [
     *_alarms,
     *_clock,
     *_exact,
+    *_holding,
     *_keys,
     *_limits,
     *_ports,

@@ -6,9 +6,9 @@ name: Board
 # changes are the ref on the `uses:` line, pinned to that commit, and the
 # `with:` block naming this repository's tab icon and setting two inputs,
 # whose own descriptions in the reusable workflow say exactly what each reads.
-# `settled-rollup` is on because ci.yml's `aws` job and infra.yml's `tofu apply
-# (test)` run only on main, so every pull request shows them as skipped, and
-# without it no pull request here ever read as green to the board.
+# `settled-rollup` is on because infra.yml's `tofu apply (test)` runs only on main,
+# so every pull request shows it as skipped, and without it no pull request here
+# ever read as green to the board.
 # `review-heading` is on so that a push after the last review round holds a
 # pull request out of the owner's column. In the comments below,
 # "here" and "the template itself" mean l3a0/repo-template. To take a later

@@ -104,6 +104,8 @@ class SimWorld:
     sim_store: BlobStore | None = None
     sim_writer: str = SIM_WRITER
     share_step: Decimal = Decimal(1)
+    # The caps blob's top-level fields beside `limits`, such as `order_world.SHADOW_TOP`.
+    caps_top: Mapping[str, object] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.clock = Clock(datetime.min)
@@ -221,7 +223,7 @@ class SimWorld:
         """Store a decision's files, recover at its time, and journal its plan."""
         quiet, self.store.quiet = self.store.quiet, True
         session = TABLE.opened_by(at).day
-        self.store.put(caps_key(ACCOUNT), caps_blob(self.caps, ACCOUNT))
+        self.store.put(caps_key(ACCOUNT), caps_blob(self.caps, ACCOUNT, self.caps_top))
         self.at, self.run, self.clock.at = at, session.isoformat(), max(at, self.clock.at)
         prior = TABLE.before(session).day
         held = gates.valuation(CASH, session=prior, replayed_through=1)

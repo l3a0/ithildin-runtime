@@ -94,10 +94,12 @@ def latched(made: SendWorld, result: DecisionResult, paged: int, upstream: str) 
     )
     assert entry.reason.startswith("the day's loss at the decision's own time read past its stop")
     assert f"read after the decision halted: {upstream}" in entry.reason
-    (page,) = made.alarms.sent[paged:]
+    # A sync that finds the book differs from the broker also holds the account, which pages
+    # under its own kind, apart from the firing.
+    (page,) = [a for a in made.alarms.sent[paged:] if ": the hold " not in a]
     assert FIRED in page
     # A reading past its stop pages under its own kind and row, not the firing with no reading.
-    (raised,) = made.alarms.alarms[paged:]
+    (raised,) = [a for a in made.alarms.alarms[paged:] if not a.cause.startswith("execution.held")]
     assert raised.cause == f"execution.loss-past:{ACCOUNT}"
     assert raised.row == "The day's loss read past its stop"
     assert stop_kinds(made) == ["stop_fired", "stop_stored"]
@@ -246,6 +248,8 @@ def test_a_sync_halt_fires_on_a_loss_past_its_stop(fault: str) -> None:
     assert result.halt is not None
     upstream = result.halt.reason.split(f". {FIRED}")[0]
     latched(made, result, paged, upstream)
+    held = [a for a in made.alarms.sent[paged:] if ": the hold execution-book_differs-" in a]
+    assert len(held) == (1 if fault == "the broker flat" else 0)
     if fault == "a broker that does not answer":
         # With the broker flat, the next recover halts on the difference first.
         holds(made)

@@ -172,6 +172,8 @@ class CloseStage:
         if view.opened_at is None:
             # A journal with no entry has no book, whose own halt says so.
             _ = view.book
+        if account.journal_holds(view, report):
+            view = account.view(report)
         if unsettled := [o for o in view.live.values() if o.state in UNSETTLED]:
             said = "; ".join(_unsettled(o, view.late) for o in unsettled)
             raise Halt(

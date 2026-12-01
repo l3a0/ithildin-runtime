@@ -243,6 +243,7 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     # A takeover names late orders and moves none, and tests/test_order_lease.py folds it.
     # The kill switch's done entry moves none, and tests/test_kill_switch.py folds it.
     # A clear moves none, and tests/test_release.py folds it.
+    # A hold moves none, and tests/test_holds.py folds it.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
@@ -251,6 +252,7 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
         "takeover",
         "switch_done",
         "clear",
+        "hold",
         *unowned,
         *stop,
     }

@@ -53,6 +53,7 @@ from ithildinruntime.journal import (
 )
 
 from .controls import Controls
+from .holds import holding_keys, journal_holds
 from .latch import Latch
 from .lease import AccountLease, Holder
 from .order_path import Named, OrderPath, Shared, Unread, Unstored, quietly, read_loss
@@ -121,7 +122,7 @@ class Account:
                 clock=clock,
                 alerts=named,
                 patience=patience,
-                controls=Controls(store, account),
+                controls=Controls(store, account, holding_keys(storage, account)),
                 unstored=Unstored(journal, named, patience, storage.owner_step),
                 latch=Latch(account, journal, store, storage, patience, clock, lock),
                 lease=lease,
@@ -179,6 +180,32 @@ class Account:
             what = f"a {kind_of(record)} was not stored in the journal"
             raise shared.outage(f"{what}: {code_of(error)}") from None
         return after
+
+    def hold(self, cause: str, at: datetime, reason: str, report: Callable[[], None]) -> str:
+        """Hold the account on a fault of `cause` at the decision `at`, as `holds.hold` says.
+
+        It returns the words the fault's halt adds, and never raises. An account
+        that cannot be used halts every call already, so it holds nothing.
+        """
+        if isinstance(self._shared, Halt):
+            return ""
+        return self._shared.hold(cause, at, reason, quietly(report))
+
+    def journal_holds(self, view: View, report: Callable[[], None]) -> bool:
+        """Journal a `hold` entry for each of the account's halts that `view` names none of.
+
+        It says whether it journaled any, so the caller views the journal again.
+        A store that does not answer halts and alarms, as a view does.
+        """
+        shared = self._held()
+        tries = shared.patience.tries(quietly(report))
+        try:
+            return journal_holds(
+                shared.store, shared.journal, shared.clock, shared.account, view, tries
+            )
+        except StoreError as error:
+            what = f"the account's halts could not be listed to journal them: {code_of(error)}"
+            raise shared.outage(what) from None
 
     def tries(self, report: Callable[[], None]) -> Tries:
         """The account's patience with a store, calling `report` between tries."""

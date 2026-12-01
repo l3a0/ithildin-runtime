@@ -422,7 +422,7 @@ EDITS = {
 def test_2_a_difference_halts_naming_both_sides(edit: str) -> None:
     event, said = EDITS[edit]
     world = faulted(Faults(events={1: event}))
-    reason = halts(world, said, ["account.json"], ["read", "fill"], CAPTURED)
+    reason = halts(world, said, ["account.json"], ["read", "fill", "hold"], CAPTURED)
     assert reason.startswith(
         f"the book and the broker differ, as {world.key(ACCOUNT_OUTPUT)} holds it: "
     )
@@ -434,7 +434,7 @@ def test_2_every_difference_is_in_the_reason() -> None:
     world = faulted(Faults(events=events))
     # The first read is then the third call, ahead of which all three happen.
     world.log.calls = 2
-    reason = halts(world, "GLD is 0", ["account.json"], ["read", "fill"], CAPTURED)
+    reason = halts(world, "GLD is 0", ["account.json"], ["read", "fill", "hold"], CAPTURED)
     assert [part.split(" ")[0] for part in reason.split("holds it: ")[1].split("; ")] == [
         "GLD",
         "the",
@@ -2290,7 +2290,8 @@ def calls_of(world: RecoverWorld) -> int:
 
 
 # A process that has just started, which reads its journal and its simulator's log whole.
-CALLS = 46  # 41, then the lookup: its find and put, a view, its `read` and a view
+CALLS = 47  # 42 with the list of the halts folder, then the lookup: its find and put, a view,
+# its `read` and a view
 
 
 def test_7_the_calls_of_one_recover_are_counted() -> None:
@@ -2856,9 +2857,9 @@ def unfound_calls(world: RecoverWorld) -> int:
     return len(world.store.calls)
 
 
-# A process that has just started: 36 calls, then the lookup's find and put, a view, its `read`,
-# a view, and the `cancel_answer`.
-UNFOUND_CALLS = 42
+# A process that has just started: 37 calls with the list of the halts folder, then the lookup's
+# find and put, a view, its `read`, a view, and the `cancel_answer`.
+UNFOUND_CALLS = 43
 
 
 def test_7_the_calls_of_a_cancels_lookup_that_halts_are_counted() -> None:

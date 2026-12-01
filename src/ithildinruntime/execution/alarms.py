@@ -15,6 +15,7 @@ __all__ = [
     "ANSWER_REFUSED",
     "CLAIM_TAKEN",
     "CLOSE_READ",
+    "HELD",
     "IN_DOUBT",
     "LEASE_ABSENT",
     "LEASE_HELD_LONG",
@@ -56,6 +57,13 @@ ANSWER_REFUSED = Kind(
     "execution.answer-refused",
     _ORDER,
     "An answer kept as in doubt that the journal shows settled, or an answer the journal refuses",
+    EXPLAIN,
+    Clears.BY_MODE,
+)
+HELD = Kind(
+    "execution.held",
+    _ORDER,
+    "An account held until a person clears it, which refuses each later decision",
     EXPLAIN,
     Clears.BY_MODE,
 )

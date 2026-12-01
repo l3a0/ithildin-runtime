@@ -40,7 +40,13 @@ from ithildinruntime.core import (
     result_key,
 )
 from ithildinruntime.execution.alarms import CLOSE_READ, LONE_LEG
-from ithildinruntime.execution.brokers.faults import Faults, ForeignOrder, OrderFault, ReadFault
+from ithildinruntime.execution.brokers.faults import (
+    EditCash,
+    Faults,
+    ForeignOrder,
+    OrderFault,
+    ReadFault,
+)
 from ithildinruntime.execution.close import READ_AFTER, CloseStage, lone_legs
 from ithildinruntime.execution.recover import fills_since
 from ithildinruntime.journal import TakeoverEntry
@@ -268,6 +274,41 @@ def test_a_difference_after_the_close_halts_and_pages_once_in_a_process() -> Non
     assert [a.reason for a in pages] == [f"account sim-1: {result.halt.reason}"]
     made(Item(world.at, CLOSE_STAGE), Waits())
     assert len([a for a in world.alarms.alarms if a.cause.startswith("execution.close-read")]) == 1
+
+
+def test_a_broker_passed_as_reported_silences_nothing() -> None:
+    world, _ = traded((5, GLD, MOC))
+    off = doctored(world, account=lambda: replace(world.broker().account(), cash=Decimal(1)))
+    # Only a Halt that recover already pages may go unpaged, never a broker.
+    result = closed(world, stage(world, brokers=off, reported=off))  # type: ignore[arg-type]
+    assert result.halt is not None
+    assert len([a for a in world.alarms.alarms if a.cause.startswith("execution.close-read")]) == 1
+
+
+def next_recover(world: RecoverWorld) -> DecisionResult:
+    """The next session's recover, which the owner's ruling of 2026-12-01 rests on."""
+    world.prepare(close_of(DAYS[2]) - timedelta(minutes=20))
+    return world.recover()
+
+
+def test_after_a_difference_at_the_close_the_next_recover_halts_on_it_before_any_order() -> None:
+    world, _ = traded((5, GLD, MOC))
+    world.faults = Faults(events={1: EditCash(gates.d("-1.25"))})
+    world.restart()
+    world.broker().positions()
+    assert closed(world).halt is not None
+    result = next_recover(world)
+    assert result.halt is not None and "the book and the broker differ" in result.halt.reason
+
+
+def test_after_an_order_the_platform_did_not_send_the_next_recover_halts_on_it() -> None:
+    world, _ = traded((5, GLD, MOC))
+    world.faults = Faults(events={1: ForeignOrder(GLD, gates.d(7))})
+    world.restart()
+    world.broker().positions()
+    assert closed(world).halt is not None
+    result = next_recover(world)
+    assert result.halt is not None and "keeps an unmatched order" in result.halt.reason
 
 
 def test_an_order_the_platform_did_not_send_is_kept_as_unmatched_and_halts() -> None:

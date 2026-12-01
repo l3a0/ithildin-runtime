@@ -37,6 +37,7 @@ from decimal import Decimal
 
 from ithildinruntime.core import (
     ACCOUNT_OUTPUT,
+    BOOK_DIFFERS,
     AccountRead,
     Ack,
     BlobRef,
@@ -210,7 +211,8 @@ def checked_read(
     number of its `read` entry. The first attempt's capture counts, and a later
     attempt whose read differs from it in a way that may be a move halts,
     naming `attempts`. A difference between the book and the broker halts,
-    with `when` ahead of the words, each late order a takeover named included.
+    with `when` ahead of the words, each late order a takeover named included,
+    and holds the account on `BOOK_DIFFERS` until a person clears it.
     """
     made = read_broker(path, since)
     capture = decision.capture(ACCOUNT_OUTPUT, AccountRead, made, differences)
@@ -237,7 +239,9 @@ def checked_read(
     view = account.view(report)
     if found := reconcile(view.book, view.live.values(), read, view.late):
         said = "; ".join(str(difference) for difference in found)
-        raise Halt(f"{when}the book and the broker differ, as {capture.ref.key} holds it: {said}")
+        reason = f"{when}the book and the broker differ, as {capture.ref.key} holds it: {said}"
+        # A difference holds the account until a person clears it, whichever stage found it.
+        raise Halt(f"{reason}{account.hold(BOOK_DIFFERS, at, reason, report)}")
     return read, capture.ref, view, seq
 
 
