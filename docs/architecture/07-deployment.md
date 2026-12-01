@@ -1105,7 +1105,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 #### Environment rule 9: every running environment has its own heartbeat check
 
-**Every running environment has its own heartbeat check, and the pipeline has a CloudWatch alarm.** Each deployment gets a check on healthchecks.io named after its environment and deployment, whose description carries its runbook row and the broker's console, and says to read the host's journal for a refused push, so the push on a phone says what to do. [What each reason of a withheld ping asks](../halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says what to read, since the forwarder writes no line of its own for a refusal. The promotion job reports each run to a CloudWatch alarm of its own, so a dropped schedule alarms.
+**Every running environment has its own heartbeat check, and the pipeline has a CloudWatch alarm.** Each deployment gets a check on healthchecks.io named after its environment and deployment, whose description carries the first command to run, its runbook row and the broker's console, and says to read the host's journal for a refused push, so the push on a phone says what to do. [What each reason of a withheld ping asks](../halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says what to read, since the forwarder writes no line of its own for a refusal. The promotion job reports each run to a CloudWatch alarm of its own, so a dropped schedule alarms.
 
 ##### How many heartbeat checks there are
 
