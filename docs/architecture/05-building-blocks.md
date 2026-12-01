@@ -144,7 +144,7 @@ worker reads the plan, which the diagram draws only into the two that start
 the day, and monitoring reads every component's results but the read after the close, which the diagram
 leaves out to stay legible. Each dotted arrow from an adapter is a port,
 labelled with its name, and each mode is one choice of adapter for each port. The diagram leaves out two kinds of port read to stay legible: each worker's heartbeat, and the `Clock` read that stamps a record's own time, such as a journal entry's `built_at`, which every writer makes.
-Execution and monitoring each appear twice because each has two stages in one
+Execution and monitoring each appear twice, for two of execution's three stages and monitoring's two, each in one
 process, and each stage writes its own decision result. Execution recovers first and then, once the target portfolio
 exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring reconciles again with nothing waiting on it and reports last. Execution has a third stage the diagram leaves out, the read after the close, `execution/close`. It reads the send stage's result, reads the broker only at a session's last decision once the close has passed, and no other stage reads its files, though the supervisor waits for its result before it stores the run's stop.
 

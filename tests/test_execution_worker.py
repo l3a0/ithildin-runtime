@@ -599,7 +599,8 @@ def test_9_a_table_whose_close_row_is_another_halts_the_read_alone_and_pages(cas
     assert result.halt.reason == (
         "the table's row of execution/close is not the one it declares, so set its row in the "
         "deployment's stage table to ithildinruntime.runtime.execution_worker.CLOSE_ROW, which "
-        "captures, reads execution/send and keeps the plan's order"
+        "captures, reads execution/send and keeps the plan's order. No lone leg was judged, since "
+        "the read halted"
     )
     # Recover reads the broker and pages nothing, so the read pages its own halt.
     pages = [a for a in case.alarms.alarms if a.cause.startswith("execution.close-read")]

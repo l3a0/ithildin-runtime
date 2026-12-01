@@ -153,10 +153,9 @@ class CloseStage:
         try:
             ref = self._read(decision, session.day, at, report)
         except Halt as halt:
-            if not isinstance(self._brokers, Halt):
+            if self._brokers is not self._reported or self._reported is None:
                 # A halted read judges no lone leg, so its page says so rather than stay quiet.
                 halt = Halt(f"{halt.reason}. No lone leg was judged, since the read halted")
-            if self._brokers is not self._reported or self._reported is None:
                 self._alarm(CLOSE_READ, halt.reason, at.isoformat(), report)
             return decision.halted(halt)
         return decision.done(ref)

@@ -1,4 +1,4 @@
-"""Each kind of alarm the order path, recover, send and the execution worker raise.
+"""Each kind of alarm the order path, recover, send, the read after the close and the worker raise.
 
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A

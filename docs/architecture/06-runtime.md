@@ -514,7 +514,7 @@ sequenceDiagram
 A run that starts on a book the broker disagrees with would trade the wrong difference. So this phase ends in a comparison, and a difference halts.
 
 1. **Data reads the bars and the quotes.** It reads what the decision's lookback needs from marketlake, 60 sessions of each ETF, then, for a decision inside its session, one capture's quote of each, and records which ones it read before any model sees them.
-2. **Execution waits for that snapshot,** and for its own send result of the decision before, a halt included, so it reads the broker at the decision's own time and after the last decision's orders went out.
+2. **Execution waits for that snapshot,** and for its own send result and its read after the close of the decision before, a halt included, so it reads the broker at the decision's own time and after the last decision's orders went out.
 3. **Execution recovers,** in the steps below. They end in a comparison of the book, replayed from the journal, with the broker's positions, open orders and cash. Ahead of the comparison, recover reads the broker's own records, such as fees and dividends, and journals each one. A fee, debit interest or a dividend inside its written range moves the book's cash, so a cash difference it explains in full passes, and any other difference halts. A record that halts enters no book's cash, a repeat with other content is kept beside the first, and a record posted late is still fetched, as design.md's `## Decisions` records for [2026-11-05](../design.md#2026-11-05), [2026-11-24](../design.md#2026-11-24) and [2026-11-26](../design.md#2026-11-26).
 4. **Execution stores what the risk model and portfolio construction read:** the book, the hard caps as it read them and the session's valuation.
 5. **Monitoring repeats the same check** for its report, and nothing waits on it.
@@ -759,7 +759,7 @@ No cutoff, kill switch, stored halt, loss stop or off switch stops a cancel, and
 
 ### After the close
 
-Once the send stage has a result for a session's last decision, the day ends in three steps, which this doc proposes for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) and execution's stage `execution/close` builds.
+Once the send stage has a result for a session's last decision, the day ends in three steps, which execution's stage `execution/close` takes.
 
 1. Execution waits for the session's close and five minutes more, `READ_AFTER` in `execution/close.py`, so the closing auction's fills have posted. Then it checks the day against the broker in three parts.
 
@@ -1527,11 +1527,11 @@ The run's stop waits for three things, as design.md's [Who stores the stop, and 
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close has a result at the session's last decision, a read that halted included, as the proposal in [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close has a result at the session's last decision, a read that halted included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 
-This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that the read after the close runs in five steps, which the stage `execution/close` builds. The same steps appear, grouped as three, under [After the close](#after-the-close).
+The read after the close runs in five steps, in the stage `execution/close`. The same steps appear, grouped as three, under [After the close](#after-the-close).
 
 1. Execution reads the day's fills and the broker's positions, open orders, cash and records.
 2. It sorts nothing until the sort of [#306](https://github.com/l3a0/ithildin-runtime/issues/306) is built, which is deferred until the Live step.
@@ -1545,7 +1545,7 @@ The host's timer stops every unit after that stop.
 
 ### When the read after the close goes wrong
 
-This doc also proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), what happens in three cases, which the stage `execution/close` builds.
+Three cases go wrong, and the stage `execution/close` handles each.
 
 **Table:** What happens when the read after the close goes wrong
 

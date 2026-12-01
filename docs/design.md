@@ -747,7 +747,7 @@ A supervisor instance stores the run's stop once three things hold.
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and the run has read the day's fills.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close has a result at the session's last decision, a read that halted included.
 
 Then the run ends in three steps.
 
@@ -759,7 +759,7 @@ That timing lets execution serve a pull until the last moment a cancel could lan
 
 #### What execution reads after the close
 
-This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that after the close execution takes five steps, which execution's stage `execution/close` builds at a session's last decision.
+After the close execution takes five steps, in its stage `execution/close` at a session's last decision.
 
 1. It reads the day's fills and the broker's positions, open orders, cash and records.
 2. It sorts what it finds, as `Sorting what the broker reports` under [Orders the platform did not send](#orders-the-platform-did-not-send) says, once [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds the sort, which is deferred until the Live step. Until then it sorts nothing.
@@ -767,11 +767,11 @@ This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10)
 4. It reconciles.
 5. It stores a result naming each order of the session's decisions as settled or still open.
 
-The same proposal has the supervisor wait for that result before it stores the stop. The stage is a row of the table, so the supervisor waits for it as for every stage. A read that fails or finds a difference halts and pages, and the stop is still stored, because the next recover reads the same fills before any order.
+The supervisor waits for that result before it stores the stop. The stage is a row of the table, so the supervisor waits for it as for every stage. A read that fails or finds a difference halts and pages, and the stop is still stored, because the next recover reads the same fills before any order.
 
 #### A clean stop in shadow, paper and live
 
-The figure below is a C4 dynamic diagram of a clean stop in shadow, paper and live. The steps marked "Proposed" are the proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) above. It leaves out the wait for each ping-only entry's record, which can end a run after the close or on a day with none, as [Who stores the stop, and when](#who-stores-the-stop-and-when) says. It also leaves out a read that fails or finds a difference, and a failed run, which the next three subsections cover.
+The figure below is a C4 dynamic diagram of a clean stop in shadow, paper and live. It leaves out the wait for each ping-only entry's record, which can end a run after the close or on a day with none, as [Who stores the stop, and when](#who-stores-the-stop-and-when) says. It also leaves out a read that fails or finds a difference, and a failed run, which the next three subsections cover.
 
 ```mermaid
 sequenceDiagram
@@ -785,12 +785,12 @@ sequenceDiagram
     participant T as The host's timer
     Note over W: every other worker finishes its decision loop<br/>once every decision has a result
     Note over E,B: The market's close passes
-    E->>B: Proposed: reads the day's fills and the broker's positions, open orders, cash and records
-    E->>J: Proposed: journals the fills and each record as an outside entry
-    E->>E: Proposed: reconciles
-    E->>F: Proposed: stores a result saying whether each order of the session is settled or still open
+    E->>B: reads the day's fills and the broker's positions, open orders, cash and records
+    E->>J: journals the fills and each record as an outside entry
+    E->>E: reconciles
+    E->>F: stores a result saying whether each order of the session is settled or still open
     Note over E: execution's last result is stored, so its decision loop finishes
-    S->>F: Proposed: finds that result stored
+    S->>F: finds that result stored
     S->>F: stores the run's stop
     F-->>W: the stop's event reaches every other worker
     F-->>E: the stop's event reaches execution
@@ -804,17 +804,13 @@ sequenceDiagram
 
 #### When the read fails, finds a difference, or finds an order open
 
-This doc also proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), what follows a read that fails or misses a written time.
+A read that fails or finds a difference takes three steps.
 
-1. The read pages the owner.
-2. The next recover stage reads the fills.
-3. The host's timer ends the run.
+1. Its stage halts and pages the owner with the reason.
+2. The supervisor still stores the run's stop, as after any halted stage.
+3. The next recover stage reads the same fills and reconciles before any order.
 
-For the same two issues it proposes three things about a difference the read finds.
-
-1. The difference halts and pages with its reason.
-2. Execution journals the open halt the holding-halt check reads.
-3. Neither that write nor the page waits on the result or the stop.
+A read that misses its written time leaves its stage with no result an hour after the close, so the supervisor's stall alarm pages, no stop is stored and the host's timer ends the run. Whether a difference the read finds holds the account on shadow and paper is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, as it is for recover's.
 
 In shadow the market-on-close order stays open past the read, as [What fills, and when](architecture/05-building-blocks.md#what-fills-and-when) says, so the read finds it open, which counts as read, and the fill lands at the next recover stage.
 
@@ -2077,8 +2073,9 @@ decision.
 Five rules keep a day of decisions safe.
 
 1. **Each decision starts from the broker's state at its own time.**
-   Execution's recover stage for a decision waits for two inputs: its own send
-   result for the decision before, and data's result for this one. So it reads
+   Execution's recover stage for a decision waits for three results: its own
+   send result and its read after the close for the decision before, and
+   data's result for this one. So it reads
    the broker after the last decision's orders went out and once the
    decision's time has come, rather than once at the start of the day, and
    reconcile, risk and portfolio construction size every decision on a
@@ -2087,7 +2084,7 @@ Five rules keep a day of decisions safe.
    has a result for the one before, so two decisions never share the order
    path. The order holds across instances because it rests on stored keys,
    not on which instance ran a stage. Send for decision N needs recover for
-   N, which needs the stored send result for N−1. An instance that wakes
+   N, which needs the stored send result and read after the close for N−1. An instance that wakes
    checks the keys of every decision its component has not finished, so
    whichever instance receives the event for the last missing input runs
    the stage, and one that finds an input missing drops the message. A lost
@@ -4581,6 +4578,7 @@ This section lists every decision made on the project, oldest first, one heading
 4. The owner ruled that the session-ready check pages on a missed morning report, not on any period with no data. The owner answered "k" to the recommendation in [round 1 of PR #291's review](https://github.com/l3a0/ithildin-runtime/pull/291#issuecomment-7266213836), whose price [round 2](https://github.com/l3a0/ithildin-runtime/pull/291#issuecomment-7295905941) moved from three days to four, which reads the ruling of 2026-11-05 on [#11](https://github.com/l3a0/ithildin-runtime/issues/11) that the check's alarm treats missing data as a failure. A schedule writes a 0 each weekday at the timer plus the margin, the supervisor writes a 1 once it is ready, and a due period that holds the 0 and no 1 fires. A second alarm fires once the schedule's own pulse has been missing for four days. The metric was how long a VM that never booted goes unpaged, which this makes the morning rather than the dead-man check's time. Turned down: reading every period with no data as a failure, which pages each night and each weekend, since CloudWatch knows no weekday. The price is that a schedule that stops writing leaves missed mornings unpaged for four days or more, while the dead-man check still pages a dead VM at its own time. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/259#issuecomment-7299538837) Governs: `##### What the session-ready check catches` and `#### Environment rule 9: how each check reaches the owner` in architecture/07-deployment.md, and the session-ready rows in halts-and-drills.md.
 5. The owner ruled that a receive loop that keeps a handler, as execution keeps one for the kill switch, starts no refusal count afresh when its stage handlers fill, so a queue that refuses for longer than `deaf_after` stops it receiving even while a backlog keeps refilling them. The owner answered "Yes, change it" to the recommendation in [round 2 of PR #318's review](https://github.com/l3a0/ithildin-runtime/pull/318#issuecomment-7302157981), relayed from the owner's chat of 2026-12-01. The metric was the longest a pulled switch's cancel of resting orders may wait while execution's queue refuses: without a bound while the backlog lasts, against about 60 seconds plus the stop timeout, the host's restart and up to 35 seconds of lease takeover. Turned down: keeping the reset a loop that keeps no handler uses, whose reason, that a loop asking nothing should not count that time, does not hold for a loop whose kept slot goes on asking. The price is that a kept worker in a backlog restarts at 60 seconds of refusals and redoes any decision still running after the stop timeout, and each such restart counts against its restart cap, past which execution keeps restarting halted, still serving cancels and the kill switch, after a growing delay, and pages. [The ruling](https://github.com/l3a0/ithildin-runtime/pull/318#issuecomment-7312821160) Governs: item 6 of `runtime/loop/receive.py`'s module docstring, `### How a component learns of a change` in design.md, and `### Alarms on operations` in halts-and-drills.md.
 6. The owner ruled that the 2-minute clock on a cancel left `CancelSent` counts from the first `cancel` entry since the order last left `CancelSent`, so a cancel the broker refused earlier lends a later cancel none of its age, and a resend of the cancel the order waits on still keeps the clock. The owner's words were "Yes, restart it", relayed from the owner's chat, in answer to the question [PR #314](https://github.com/l3a0/ithildin-runtime/pull/314) listed for the owner. The metric was whether the page could fire before a person can act: counted from the first cancel ever, a kill switch pull on an order whose pair-keeping cancel was refused 2 minutes or more earlier would halt the run at the switch's first cancel. The price is that a cancel refused and then sent again gets a fresh 2 minutes, at most one more cancel window before the cancel cutoff caps it. It refines entry 1 of [2026-11-29](#2026-11-29), which stands. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/304#issuecomment-7301168435) Governs: `#### Timeouts and breakers: when an unsettled cancel halts new orders` and `### Rule 10: the kill switch is a blob` here, `cancel_at` in `journal/book.py`'s fold, `core.cancel_deadline` in `core/runs.py`, and the rows on a cancel left `CancelSent` past its deadline and on a cancel the kill switch's pass waits on in halts-and-drills.md.
+7. The owner ruled that execution reads the broker after each session's close in a stage of its own, `execution/close`, at the session's last decision, which journals what it finds as recover does, reconciles and stores a file naming each order of the session as settled or still open. The supervisor waits for that read's result as for every stage's, and a read that fails or finds a difference halts its stage and pages, while the run's stop is still stored and the next session starts with no hold. The owner's words were "Accept as built", relayed from the owner's chat, in answer to the question in [round 1 of PR #335's review](https://github.com/l3a0/ithildin-runtime/pull/335#issuecomment-7320291275), as [the ruling on #151](https://github.com/l3a0/ithildin-runtime/issues/151#issuecomment-7320417026) records. The metric was whether an order can go out before the book is compared with the broker after a failed read, and none can, because the next recover reads the same fills and reconciles before any order. The price is that a failed read pages and the next session starts unheld. Turned down: ending the run with no stop after a failed read, so the next session's start holds every strategy, which needed a supervisor change and would have held shadow and paged every day until [#207](https://github.com/l3a0/ithildin-runtime/issues/207) gives it a broker. Governs: `#### Who stores the stop, and when` and `#### What execution reads after the close` here, and `### After the close`, `### When the run stops` and `### When the read after the close goes wrong` in architecture/06-runtime.md.
 
 ## Considered and rejected
 
@@ -4827,4 +4825,5 @@ once rather than re-argued.
 | A supervisor with a queue of its own and a receive loop, whose deadlines are timers started by events, and a worker that ends on the event of its run's stop alone | Turned down for slice 1. `ReceiveLoop` refuses a component with no stage, and a stop whose event is lost would leave a loop running. Slice 1 reads on a tick instead, at about 40,000 requests a day, near 3 US cents, as `## Decisions` records for 2026-11-27 |
 | Two supervisor instances before the plan's lease exists | Deferred rather than rejected. Two instances acting on one read of the run would need the lease that [#210](https://github.com/l3a0/ithildin-runtime/issues/210) builds. One runs until then, at the price that nothing watches the run while that one is down or hung, as `## Decisions` records for 2026-11-27 |
 | A plugin that kills a test past a time limit, such as pytest-timeout's `signal` method, because pytest's 10-minute stack printout can hang a slow test | It adds a dev dependency, and it fails a slow test rather than letting it finish. Its limit would sit above test 1's setup, about 18.7 minutes on a loaded laptop, just as the moved printout's does. The two fixtures that take minutes move the printout to 21 minutes instead, as `tests/support/printout.py` says and [#295](https://github.com/l3a0/ithildin-runtime/issues/295) records |
+| Ending the run with no stop after a read after the close that fails, so the next session's start holds every strategy | It needed a supervisor change and would have held shadow and paged every day until [#207](https://github.com/l3a0/ithildin-runtime/issues/207) gives it a broker, while the next recover already reads the same fills and reconciles before any order. The owner accepted the read as built on 2026-12-01, at the price that a failed read pages and the next session starts unheld |
 | Turning the stack printout off for ci.yml's `replication` job alone, with `-o faulthandler_timeout=0` | The flag covers CI only, and the printout's hang came from a local run. It would also give CI a setting a local run lacks, so the two would run with different settings. The fixtures move the printout instead, so every run that builds them does the same, as [#295](https://github.com/l3a0/ithildin-runtime/issues/295) records |
