@@ -2263,7 +2263,34 @@ def test_a_store_that_does_not_answer_the_entrys_read_leaves_it_for_the_next_tic
     entries = _ping_only(world)
     world.timer.at = FIRST
     assert entries.take(FIRST) == [] and world.channel.pings == 0
+    assert entries.take(FIRST) == []
+    (line,) = world.lines
+    assert line.startswith("MONITORING ") and '"record": "not read"' in line
     world.store.unread = None
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
+def test_a_record_the_store_will_not_take_writes_one_line_and_is_written_again(
+    world: World,
+) -> None:
+    from ithildinruntime.core import StoreUnavailable
+
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    created = world.store.create
+    refusing = True
+
+    def refused(key: str, data: bytes, sha256: str) -> str:
+        if refusing and "/monitoring/pings/" in key:
+            raise StoreUnavailable(key, "AccessDenied")
+        return created(key, data, sha256)
+
+    world.store.create = refused  # type: ignore[method-assign]
+    assert entries.take(FIRST) == [] and entries.take(FIRST) == []
+    said = [line for line in world.lines if '"record": "not record"' in line]
+    assert len(said) == 1 and '"why": "StoreUnavailable"' in said[0], world.lines
+    # It pinged once, and writes the record again on a later tick without a second ping.
+    refusing = False
     assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
 
 

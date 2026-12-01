@@ -8,7 +8,8 @@ has come, in four steps.
 
 1. **It reads the entry's record**, at `ping_entry_key`. One already stored
    means an earlier start or another instance took the entry, so it pings
-   nothing. A store that does not answer leaves the entry for the next tick.
+   nothing. A store that does not answer leaves the entry for the next tick,
+   and writes one `MONITORING` line naming the entry and the error.
 2. **It waits for each earlier decision of the plan.** While a decision at or
    before the entry has no result of monitoring's stored, or the store does not
    answer for one, it leaves the entry for the next tick, recording and caching
@@ -22,7 +23,9 @@ has come, in four steps.
    each tick and the ping is not sent again.
 4. **It records the entry**, create-only, as a `PingEntry` naming whether the
    ping went and why not where it did not. The supervisor's stop waits for this
-   record, as it waits for each decision's results.
+   record, as it waits for each decision's results. A store that refuses or does
+   not answer the record leaves it for the next tick, and writes one
+   `MONITORING` line naming the entry and the error, since nothing else pages it.
 
 An entry whose time came while monitoring was down is taken when it starts, so
 the ping is late and the check, already down, comes back up.
@@ -109,6 +112,9 @@ class PingOnly:
         self._record = record
         self._recorded: set[datetime] = set()
         self._pinged: dict[datetime, Pinged] = {}
+        # Each entry, step and error already written to the journal, so a fault that lasts
+        # writes one line rather than one a tick.
+        self._said: set[tuple[datetime, str, str]] = set()
 
     def take(self, now: datetime) -> list[datetime]:
         """Take each entry whose time has come and that is not yet recorded, and return those
@@ -123,8 +129,9 @@ class PingOnly:
                     self._store.get(key)
                 except BlobMissing:
                     pass
-                except StoreError:
+                except StoreError as error:
                     # A store that does not answer says nothing yet, and the next tick reads again.
+                    self._say(at, "read", error)
                     continue
                 else:
                     self._recorded.add(at)
@@ -153,11 +160,22 @@ class PingOnly:
             except KeyExists:
                 # Another instance recorded it first, which serves the stop as well.
                 pass
-            except StoreError:
+            except StoreError as error:
+                self._say(at, "record", error)
                 continue
             self._recorded.add(at)
             done.append(at)
         return done
+
+    def _say(self, at: datetime, step: str, error: StoreError) -> None:
+        """Write one `MONITORING` line naming an entry whose record the store would not read or
+        take, once for each step and error, since nothing else pages it."""
+        name = type(error).__name__
+        if (at, step, name) in self._said:
+            return
+        self._said.add((at, step, name))
+        said = {"ping_only": at.isoformat(), "record": f"not {step}", "why": name}
+        self._record("MONITORING " + json.dumps(said, sort_keys=True))
 
     def _decided_by(self, at: datetime) -> bool:
         """Whether every decision at or before `at` holds monitoring's result, reading only those

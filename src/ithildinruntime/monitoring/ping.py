@@ -1,4 +1,4 @@
-"""The dead-man ping, sent after each decision and at each ping-only entry unless a page is owed.
+"""The dead-man ping, sent after each decision and at each ping-only entry unless withheld.
 
 healthchecks.io's check for a deployment pages the owner when its pings stop,
 through its own route, outside AWS. healthchecks.io notifies only when a check
@@ -113,11 +113,11 @@ def unreadable(error: BaseException) -> str:
 
 @dataclass(frozen=True)
 class PingRecord:
-    """One decision's last step: who recorded it, when, and whether it withheld the ping.
+    """One ping's last step, a decision's or an entry's: who recorded it, when, and if withheld.
 
     It is written before the ping is tried. Only a withhold counts for anything, so
     a ping that went with its record refused, or a record of a ping that then
-    failed, changes nothing the next decision decides.
+    failed, changes nothing the next decision or entry decides.
     """
 
     format: int
@@ -162,7 +162,7 @@ class DeadMan:
         first that withheld, so it reads past only the pings that raced the
         forwarder's marker. A record it cannot read is skipped. A withhold dated in
         the future can only lengthen the withhold, which is the safe side, and the
-        first decision after a refusal records a withhold of its own before it, so
+        first ping after a refusal records a withhold of its own before it, so
         no time is checked against now. A list the store does not give raises
         `StoreError`.
         """
@@ -249,7 +249,7 @@ class DeadMan:
                 heartbeat_key(self._deployment, WRITER, now), record, sha256_of(record)
             )
         except StoreError as error:
-            # With no record of a withhold, each later decision withholds again until one is
+            # With no record of a withhold, each later ping withholds again until one is
             # written, which holds the check down, so the journal line says why.
             if why:
                 why += f", and its record could not be written: {type(error).__name__}"
