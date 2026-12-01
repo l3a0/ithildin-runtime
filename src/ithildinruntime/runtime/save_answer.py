@@ -52,8 +52,10 @@ so a rerun writes a deleted copy again. `S3Store` sends each call once, so a
 rerun is how a refused or unanswered call is tried again.
 
 The copy runs under the AWS login of the person running it, the owner's,
-because marketlake declares no role that may write under that prefix, and the
-command prints where botocore found its credential, such as `login`, and where
+because marketlake declares no role that may write under that prefix. It stays
+on that login until issue 11 gives the runtime its own prefix and a narrow role
+that may copy only under it, as design.md's `## Decisions` records for
+2026-12-01. The command prints where botocore found its credential, such as `login`, and where
 each copy went. On any
 refusal it writes one line to stderr and exits nonzero, having written
 nothing past the step that refused. docs/what-a-person-runs.md says when to
