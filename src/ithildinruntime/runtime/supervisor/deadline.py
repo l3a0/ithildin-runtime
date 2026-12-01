@@ -133,7 +133,7 @@ def past_deadline(
         if now > deadline:
             name = order.intent.client_order_id
             if order.state is OrderState.CANCEL_SENT:
-                start = order.cancel_at or decision_at
+                start = order.cancel_at or order.sent_at or decision_at
                 cutoff = cancel_cutoff(decision_at, sessions)
                 # Dated, since a cancel left by an earlier session has a cutoff already past. The
                 # cutoff is the platform's own, set early, so the step reads true at any time.

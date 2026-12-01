@@ -77,7 +77,8 @@ or the cancel cutoff where that comes first. So a cancel the broker answered as
 pending, or whose answer was lost while the broker still lists the order, pages
 once it is late, and never before. The loop pages each order under a scope of
 its own, so one late cancel is never hidden behind another, or behind a fault
-of the pass already paging.
+the pass collects that is already paging. A fault that ends the pass before
+it reaches its end, such as a switch it cannot read, pages alone.
 
 Three faults are left to other parts of #150, each needing an entry of a kind
 the fold does not hold yet.
@@ -491,7 +492,9 @@ def _late(view: View, now: datetime) -> tuple[tuple[str, str], ...]:
 
     The deadline is the one the supervisor's halt on an unsettled cancel reads,
     so the two pages fire at one time, and the step is the supervisor's under a
-    pulled switch.
+    pulled switch. The cancel may be the pass's own or one sent before the pull,
+    such as a pair-keeping cancel still pending, which the pass does not send
+    again.
     """
     late = []
     for name, order in _live_in_order(view):
@@ -506,8 +509,9 @@ def _late(view: View, now: datetime) -> tuple[tuple[str, str], ...]:
         late.append(
             (
                 name,
-                f"the kill switch's cancel of {name}, the broker's {order.broker_order_id}, has "
-                f"been pending since {order.cancel_at:%Y-%m-%d %H:%M:%S} UTC, past its deadline "
+                f"the cancel of {name}, the broker's {order.broker_order_id}, which the kill "
+                f"switch's pass waits on, has been pending since "
+                f"{order.cancel_at:%Y-%m-%d %H:%M:%S} UTC, past its deadline "
                 f"of {deadline:%Y-%m-%d %H:%M:%S} UTC. The account's kill switch is pulled, so "
                 f"{pulled_step(shown)}, and leave the kill switch pulled. The platform's cancel "
                 f"cutoff is {cutoff:%Y-%m-%d %H:%M} UTC",

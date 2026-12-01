@@ -361,7 +361,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
   latest scheduled run as that evidence, and a written number of resends.
   The kill switch alone needs no run. Until [#273](https://github.com/l3a0/ithildin-runtime/issues/273) builds the resend, a
   cancel with no answer is looked up once by the broker's id and never sent
-  again. A cancel unsettled 2 minutes after its first entry, or at the cancel
+  again. A cancel unsettled 2 minutes after its first entry since the order last left `CancelSent`, or at the cancel
   cutoff where that comes first, halts new orders and pages the owner, and a
   lookup finding the order cancelled, filled or expired settles it.
   Gives each dependency on the order path its timeout, its

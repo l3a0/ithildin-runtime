@@ -550,9 +550,10 @@ def test_a_cancel_after_a_refused_one_counts_its_deadline_from_its_own_entry(
     world.journal.record(
         world.journal.view(), cancel_refused(held, asked), CLOSE - timedelta(minutes=30)
     )
+    # Sent a minute after the decision, so the page's time is the cancel's and not the decision's.
     again = cancel(held, "b1", 2, asked)
-    world.journal.record(world.journal.view(), again, CLOSE - timedelta(minutes=20))
-    deadline = CLOSE - timedelta(minutes=18)
+    world.journal.record(world.journal.view(), again, CLOSE - timedelta(minutes=19))
+    deadline = CLOSE - timedelta(minutes=17)
     world.timer.at = deadline + timedelta(microseconds=step)
     world.most_ticks = 1
     outcome = world.supervisor().run(TODAY)
@@ -562,7 +563,7 @@ def test_a_cancel_after_a_refused_one_counts_its_deadline_from_its_own_entry(
         return
     assert outcome.code == EXIT_HALTED, outcome.line
     reason = decode(halt, RunHalt).reason
-    assert f"unsettled since {CLOSE - timedelta(minutes=20):%Y-%m-%d %H:%M:%S} UTC" in reason
+    assert f"unsettled since {CLOSE - timedelta(minutes=19):%Y-%m-%d %H:%M:%S} UTC" in reason
     assert f"{deadline:%Y-%m-%d %H:%M:%S}" in reason
 
 

@@ -1,4 +1,5 @@
-"""#150's items 1 and 2 with #237: the kill switch's pass, and its wait on a held lease.
+"""#150's items 1 and 2 with #237, and #304: the kill switch's pass, its wait on a held lease,
+its page on a cancel left pending past its deadline, and a journal it cannot replay.
 
 Every figure is made up. Each case runs the pass `execution/switch.py` builds
 over the simulated broker, with a pair the send stage left resting at the broker,
@@ -559,7 +560,9 @@ def test_a_cancel_left_pending_is_owed_again_and_pages_only_past_its_deadline(
             stage(lambda: None)
         ((name, reason),) = late.value.late
         assert name == FIRST and late.value.fault is None
-        assert reason.startswith(f"the kill switch's cancel of {FIRST}, the broker's sim-o-1,")
+        assert reason.startswith(
+            f"the cancel of {FIRST}, the broker's sim-o-1, which the kill switch's pass waits on,"
+        )
         assert f"pending since {sent:%Y-%m-%d %H:%M:%S} UTC" in reason
         assert f"deadline of {sent + CANCEL_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in reason
         # The supervisor's step under a pulled switch, from the one function both pages read.
@@ -786,6 +789,26 @@ def test_a_refused_cancel_is_named_and_never_sent_again_even_after_a_restart(mon
     assert calls.count("sim-o-1") == 1
     assert done_entries(made) == []
     assert halted.value.reason.endswith("leave the kill switch pulled")
+
+
+def test_a_refused_cancel_past_the_limit_halts_and_pages_no_late_cancel(monkeypatch) -> None:
+    """A refused cancel leaves the order working with its `cancel_at`, and no cancel pending.
+
+    So past the 2-minute limit the pass still halts on the refusal, and names no
+    cancel as pending.
+    """
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    order = made.view().orders[FIRST]
+    assert order.state is OrderState.ACKNOWLEDGED and order.cancel_at is not None
+    made.clock.at = order.cancel_at + CANCEL_LIMIT + timedelta(seconds=1)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert not isinstance(halted.value, Overdue)
+    assert f"the broker refused a cancel of {FIRST}" in halted.value.reason
+    assert "pending since" not in halted.value.reason
 
 
 def test_a_held_lease_with_an_owed_settle_still_ends_in_a_wait(monkeypatch) -> None:

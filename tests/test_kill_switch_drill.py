@@ -4,12 +4,15 @@ Each case runs the real pass, `execution/switch.py`'s `KillSwitch`, as the
 handler a real `ReceiveLoop` keeps, over the simulated broker, with a pair the
 send stage left resting. The loops share one `SharedQueue`, which hides a
 message it hands out, shows it again when a loop's drain returns it, and moves
-it to a dead-letter list after a set number of receives, as SQS does. Every
+it to a dead-letter list after a set number of receives, as SQS does. The
+queue is a model of SQS that this repository wrote, so these cases hold the
+loop and the pass, and the queue suite holds the SQS adapter itself. Every
 figure is made up.
 
 docs/design.md's `### Rule 10: the kill switch is a blob` states the bound
 these cases drill: how long a pull waits when the instance that heard it stops
-receiving, and what serves it then.
+receiving, and what serves it then. The last case pins the bound's figures to
+the code's defaults.
 """
 
 from __future__ import annotations
@@ -186,10 +189,9 @@ def test_a_pull_held_by_an_instance_that_stops_receiving_is_served_by_the_other(
     serves the pull inside the bound.
     """
     made = resting()
-    # A extends the message every 0.05 seconds while it holds it, so B never sees it then. A
-    # receive of A's under way as A drains can take it once more, and it shows again 2 seconds
-    # later, inside the bound, as a crashed instance's message does after 60 seconds on SQS.
-    queue = SharedQueue(visibility=2.0)
+    # A message the drain did not return shows again only after 30 seconds, far past the bound,
+    # so only the drain's return lets B serve the pull in time.
+    queue = SharedQueue(visibility=30.0)
     door_a, door_b = queue.consumer(), queue.consumer()
     door_b.open.clear()
     started, gate = threading.Event(), threading.Event()
@@ -215,7 +217,8 @@ def test_a_pull_held_by_an_instance_that_stops_receiving_is_served_by_the_other(
     queue.put(KEY)
     assert until(lambda: switch_a.calls >= 2)
     assert until(lambda: any("has no broker" in reason for reason in alarms_a.reasons))
-    # While A holds the pull and keeps extending it, B receives nothing of it.
+    # While A holds the pull, B receives nothing of it. The kept handler's own cases in
+    # tests/test_kept_handler.py hold that A extends the message while it holds it.
     door_b.open.set()
     time.sleep(0.3)
     assert switch_b.calls == 1
@@ -286,3 +289,22 @@ def test_a_pull_drained_past_the_receive_count_is_served_only_by_a_start(tmp_pat
     b.stop()
     thread_b.join(10)
     assert not thread_b.is_alive() and failures_b == []
+
+
+def test_the_bounds_figures_are_the_codes_defaults() -> None:
+    """Rule 10 quotes about 50 and about 80 seconds, which these defaults sum to."""
+    import dataclasses
+    import inspect
+    from pathlib import Path
+
+    from ithildinruntime.adapters.sqs import LONGEST_WAIT
+    from ithildinruntime.runtime.deployment import Environment
+
+    drain = inspect.signature(ReceiveLoop).parameters["stop_timeout"].default
+    visibility = {f.name: f.default for f in dataclasses.fields(Environment)}["visibility"]
+    rerun = {f.name: f.default for f in dataclasses.fields(Kept)}
+    assert (drain, LONGEST_WAIT, visibility) == (30.0, 20, 60)
+    assert (rerun["again_after"], rerun["wake_after"]) == (10.0, 2.0)
+    design = (Path(__file__).parents[1] / "docs" / "design.md").read_text()
+    assert f"at most about {drain + LONGEST_WAIT:.0f} seconds" in design
+    assert f"about {visibility + LONGEST_WAIT:.0f} where the instance died" in design
