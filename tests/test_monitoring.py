@@ -2254,7 +2254,7 @@ class _Unanswering(Refusing):
         return super().get(key)
 
 
-def test_a_store_that_does_not_answer_the_entrys_read_leaves_it_for_the_next_tick(
+def test_a_store_that_does_not_answer_the_entrys_read_writes_one_line_and_waits_a_tick(
     tmp_path,
 ) -> None:
     world = World(tmp_path)
@@ -2268,6 +2268,39 @@ def test_a_store_that_does_not_answer_the_entrys_read_leaves_it_for_the_next_tic
     assert line.startswith("MONITORING ") and '"record": "not read"' in line
     world.store.unread = None
     assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
+def _record_lines(world: World) -> list[dict]:
+    return [
+        json.loads(line.removeprefix("MONITORING "))
+        for line in world.lines
+        if '"ping_only"' in line and '"record"' in line
+    ]
+
+
+def test_a_read_then_a_record_the_store_refuses_each_write_their_own_line(tmp_path) -> None:
+    world = World(tmp_path)
+    world.store.__class__ = _Unanswering
+    world.store.unread = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    assert entries.take(FIRST) == []
+    world.store.unread = None
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    assert entries.take(FIRST) == []
+    said = _record_lines(world)
+    assert [line["record"] for line in said] == ["not read", "not record"], world.lines
+    assert {line["ping_only"] for line in said} == {FIRST.isoformat()}
+
+
+def test_two_entries_whose_records_the_store_refuses_are_each_named(tmp_path) -> None:
+    world = World(tmp_path)
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    entries = _ping_only(world, (FIRST, SECOND))
+    world.timer.at = SECOND
+    assert entries.take(SECOND) == []
+    said = [line["ping_only"] for line in _record_lines(world)]
+    assert said == [FIRST.isoformat(), SECOND.isoformat()], world.lines
 
 
 def test_a_record_the_store_will_not_take_writes_one_line_and_is_written_again(

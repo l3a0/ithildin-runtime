@@ -8,8 +8,9 @@ has come, in four steps.
 
 1. **It reads the entry's record**, at `ping_entry_key`. One already stored
    means an earlier start or another instance took the entry, so it pings
-   nothing. A store that does not answer leaves the entry for the next tick,
-   and writes one `MONITORING` line naming the entry and the error.
+   nothing. A store that refuses or does not answer the read leaves the entry
+   for the next tick, and writes one `MONITORING` line naming the entry and the
+   error's type.
 2. **It waits for each earlier decision of the plan.** While a decision at or
    before the entry has no result of monitoring's stored, or the store does not
    answer for one, it leaves the entry for the next tick, recording and caching
@@ -25,7 +26,8 @@ has come, in four steps.
    ping went and why not where it did not. The supervisor's stop waits for this
    record, as it waits for each decision's results. A store that refuses or does
    not answer the record leaves it for the next tick, and writes one
-   `MONITORING` line naming the entry and the error, since nothing else pages it.
+   `MONITORING` line naming the entry and the error's type, since the stall
+   alarm an hour later names the entry but not why.
 
 An entry whose time came while monitoring was down is taken when it starts, so
 the ping is late and the check, already down, comes back up.
@@ -130,7 +132,8 @@ class PingOnly:
                 except BlobMissing:
                     pass
                 except StoreError as error:
-                    # A store that does not answer says nothing yet, and the next tick reads again.
+                    # A store that refuses or does not answer says nothing yet, so the next tick
+                    # reads again.
                     self._say(at, "read", error)
                     continue
                 else:
@@ -169,7 +172,7 @@ class PingOnly:
 
     def _say(self, at: datetime, step: str, error: StoreError) -> None:
         """Write one `MONITORING` line naming an entry whose record the store would not read or
-        take, once for each step and error, since nothing else pages it."""
+        take, once for each step and error type, since the stall alarm does not say why."""
         name = type(error).__name__
         if (at, step, name) in self._said:
             return
