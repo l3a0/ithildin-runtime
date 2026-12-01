@@ -175,12 +175,15 @@ def at_start_limit(state: Mapping[str, str]) -> bool:
     systemd 259 leaves the last exit's result, such as `exit-code`, on a unit
     whose restart the limit refused, and keeps `start-limit-hit` for a start by
     hand, so the count of restarts against the burst tells the two apart. The
-    burst counts the first start, so a cap of N restarts is a burst of N + 1.
+    burst counts the first start, so a cap of N restarts is a burst of N + 1,
+    and systemd 259 counts the refused restart too, so the count then reads
+    N + 1. A unit that ended on an exit its unit does not restart, after N
+    restarts or fewer, reads N or fewer.
     """
     if state.get("Result") == "start-limit-hit":
         return True
     burst, restarts = state.get("StartLimitBurst", ""), state.get("NRestarts", "")
-    return burst.isdigit() and restarts.isdigit() and 0 < int(burst) <= int(restarts) + 1
+    return burst.isdigit() and restarts.isdigit() and 0 < int(burst) <= int(restarts)
 
 
 def alarm_text(unit: str, environment: str, state: Mapping[str, str]) -> tuple[str, str]:

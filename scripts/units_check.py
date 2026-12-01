@@ -496,7 +496,8 @@ def cap_fails_the_unit(push: PushServer) -> None:
             )
     got = state(unit)
     said = sh("journalctl", f"--unit={unit}", "--no-pager", "--output=cat").stdout
-    if got["NRestarts"] != str(cap) or "Start request repeated too quickly" not in said:
+    # systemd 259 counts the restart the limit refused, so the count reads cap + 1.
+    if got["NRestarts"] != str(cap + 1) or "Start request repeated too quickly" not in said:
         raise CheckFailed(f"alpha@1 after {cap + 1} crashes failed short of its limit: {got}")
     wait(
         "the OnFailure handler's page that alpha@1 reached its start limit",
