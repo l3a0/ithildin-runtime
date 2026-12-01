@@ -59,7 +59,7 @@ from ithildinruntime.runtime.deployment import (
     release_load,
 )
 from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
-from tests.test_monitoring import DEPLOYMENT, RUN, TABLE, World
+from tests.test_monitoring import DEPLOYMENT, FIRST, RUN, TABLE, World
 
 SHADOW = ENVIRONMENTS["shadow"]
 SESSIONS = load_sessions()
@@ -310,7 +310,9 @@ def test_memory_past_75_percent_pages_once_an_hour_and_records_a_load_line(world
     first, second = world.channel.alarms
     assert first.cause == f"monitoring.load-near:memory:{BOOT}"
     assert "past its limit of 75%" in first.reason and BOOT in first.reason
-    assert first.reason == second.reason
+    assert f"read at {FIRST:%Y-%m-%dT%H:%M}Z" in first.reason
+    assert first.reason.split(", read at")[0] == second.reason.split(", read at")[0]
+    assert first.reason != second.reason
 
 
 @pytest.mark.parametrize("available_kb", [3903448 // 4, 3903448 // 4 + 1])

@@ -442,7 +442,10 @@ class Watch:
         hour_part = now.strftime("%Y%m%dT%HZ")
         outcomes = []
         for measure, reason in found:
-            alarm = LOAD_NEAR(f"{reason}, on the VM of boot {boot}", scope=f"{measure}:{boot}")
+            alarm = LOAD_NEAR(
+                f"{reason}, read at {now:%Y-%m-%dT%H:%M}Z on the VM of boot {boot}",
+                scope=f"{measure}:{boot}",
+            )
             claim = page_claim_key(
                 self._deployment, self._run, f"load-{measure}-{boot}-{hour_part}"
             )
