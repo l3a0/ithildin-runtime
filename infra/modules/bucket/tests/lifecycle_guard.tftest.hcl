@@ -14,6 +14,7 @@ variables {
   switch_clearer_arns     = ["arn:aws:iam::000000000000:role/owner"]
   stop_clearer_arns       = ["arn:aws:iam::000000000000:role/owner"]
   off_switch_clearer_arns = ["arn:aws:iam::000000000000:role/owner"]
+  caps_writer_arns        = ["arn:aws:iam::000000000000:role/owner"]
 }
 
 run "a_runtime_buckets_own_rules_plan" {
@@ -322,4 +323,95 @@ run "a_one_day_cap_does_not_mark_a_bucket_regenerable" {
   }
 
   expect_failures = [aws_s3_bucket_lifecycle_configuration.this]
+}
+
+run "only_the_listed_writers_may_write_or_delete_the_caps_and_the_releases" {
+  command = plan
+
+  variables {
+    lifecycle_rules = []
+  }
+
+  # 07-deployment.md's Rule 4: the hard caps and the releases are the owner's alone, and
+  # copying an older version back is a write.
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseCapsAndReleaseWrites"] == [{
+      Sid       = "RefuseCapsAndReleaseWrites"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+      Resource = [
+        "arn:aws:s3:::example-runtime/accounts/*/caps.json",
+        "arn:aws:s3:::example-runtime/accounts/*/releases/*",
+      ]
+      Condition = { StringNotLike = { "aws:PrincipalArn" = ["arn:aws:iam::000000000000:role/owner"] } }
+    }]
+    error_message = "The policy does not refuse every principal but the listed writers a write or delete of the caps and the releases."
+  }
+}
+
+run "an_empty_list_of_caps_writers_refuses_everyone" {
+  command = plan
+
+  variables {
+    lifecycle_rules  = []
+    caps_writer_arns = []
+  }
+
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseCapsAndReleaseWrites"] == [{
+      Sid       = "RefuseCapsAndReleaseWrites"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+      Resource = [
+        "arn:aws:s3:::example-runtime/accounts/*/caps.json",
+        "arn:aws:s3:::example-runtime/accounts/*/releases/*",
+      ]
+    }]
+    error_message = "An empty list of caps writers does not refuse every principal."
+  }
+}
+
+run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_and_halts" {
+  command = plan
+
+  variables {
+    lifecycle_rules = []
+  }
+
+  # Every principal, the owner's included, is refused a rewrite and a delete there, so a
+  # deploy record or a halt, once written, stays as written.
+  assert {
+    condition = alltrue([for sid in ["RefuseCreateOnlyWritesWithoutIfNoneMatch", "RefuseCreateOnlyDeletes"] :
+      one([for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s.Resource if s.Sid == sid]) == [
+        "arn:aws:s3:::example-runtime/runs/*",
+        "arn:aws:s3:::example-runtime/journal/*",
+        "arn:aws:s3:::example-runtime/sim/*",
+        "arn:aws:s3:::example-runtime/release/deploys/*",
+        "arn:aws:s3:::example-runtime/accounts/*/halts/*",
+      ]
+    ])
+    error_message = "The create-only refusals do not cover exactly runs/, journal/, sim/, release/deploys/ and every halts folder."
+  }
+}
+
+run "no_principal_destroys_a_version_of_a_release_blob" {
+  command = plan
+
+  variables {
+    lifecycle_rules = []
+  }
+
+  # The owner's role, which may write a release, is refused a version delete there too.
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseReleaseVersionDeletes"] == [{
+      Sid       = "RefuseReleaseVersionDeletes"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:DeleteObjectVersion"
+      Resource  = ["arn:aws:s3:::example-runtime/accounts/*/releases/*"]
+    }]
+    error_message = "The policy does not refuse every principal a version delete of a release blob."
+  }
 }
