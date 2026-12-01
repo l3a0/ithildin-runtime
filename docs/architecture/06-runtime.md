@@ -1240,7 +1240,7 @@ sequenceDiagram
         X->>A: pages, naming the broker's own console
     end
     X->>F: releases the account's lease
-    Note over X: A pass that does neither, such as one whose cancel is<br/>still pending and not yet late, runs again 10 seconds later
+    Note over X: A pass that has not journaled the cancels done runs again<br/>10 seconds later, whether or not it paged, and 2 seconds<br/>later when it waited on the lease another holds
     M->>J: are the cancels done within the deadline of the pull?
     M->>A: raises a second alarm if not,<br/>naming the broker's own console
     K->>J: reads once at its own deadline<br/>for the cancels-done entry
