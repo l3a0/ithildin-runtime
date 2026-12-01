@@ -494,7 +494,7 @@ def test_the_bounded_jobs_are_every_job_that_selects_a_test_using_a_long_fixture
     assert not outside, f"set up outside the replication group in the test job: {outside}"
     # xdist keeps a group on one worker, and hands the largest unit out first, only
     # under a scope's distribution, which `--dist loadgroup` asks for.
-    (_, arguments) = split.jobs()["test"]
+    (_, arguments, _) = split.jobs()["test"]
     assert "-n" in arguments, arguments
     assert ("--dist", "loadgroup") in itertools.pairwise(arguments), arguments
 

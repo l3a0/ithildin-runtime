@@ -5,7 +5,7 @@ and that list stays the one statement of them. Each test here runs once per
 store through the `spec` fixture, so a rule one store breaks fails a test.
 
 The third store is the test environment's bucket, marked `aws`, so it runs
-only in ci.yml's `aws` job on a push to main, and every other run deselects
+only in publish.yml's `aws` job on a push to main, and every other run deselects
 it. Every key a case writes goes through `spec.key` or `spec.lease`, which put
 it under the run's own id on every store, because the bucket keeps each run's
 keys until its lifecycle expires them and the test role deletes nothing.
@@ -56,7 +56,7 @@ def spec(request: pytest.FixtureRequest, tmp_path) -> StoreSpec:
     if request.param == "bucket":
         run = os.environ.get("ITHILDIN_TEST_RUN", "")
         if not run:
-            pytest.fail("ITHILDIN_TEST_RUN is empty. ci.yml's aws job sets it.")
+            pytest.fail("ITHILDIN_TEST_RUN is empty. publish.yml's aws job sets it.")
         return StoreSpec("bucket", bucket=TEST_BUCKET, run=run, case=case)
     if request.param == "folder":
         return StoreSpec("folder", root=str(tmp_path / "store"), run="local", case=case)
@@ -176,7 +176,7 @@ def test_a_write_whose_bytes_differ_from_its_sha256_is_refused(
             pytest.mark.xfail(
                 strict=True,
                 reason="moto stores a blob whose SHA-256 differs; the run on the test bucket "
-                "in ci.yml's aws job covers S3",
+                "in publish.yml's aws job covers S3",
             )
         )
     store, key, lease = spec.open(), spec.key(CASE_KEY), spec.lease(1)

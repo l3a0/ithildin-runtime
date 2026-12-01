@@ -12,7 +12,7 @@ refusal. A probe of moto 5.2.5 on 2026-11-22, with 8 spawned processes
 rewriting one lease on one tag for 20 rounds, let two writers win in 4 of the
 20 rounds, so the suite skips its racing-rewrite case on moto.
 
-The bucket is the test environment's `ithildin-runtime-test`, which ci.yml's
+The bucket is the test environment's `ithildin-runtime-test`, which publish.yml's
 `aws` job reaches with the test role on a push to main. It checks the SHA-256
 and can answer 409, which closes both of moto's gaps. The test role may create
 and read only under `runs/ci/` and `leases/plans/ci/`, and may delete nothing,

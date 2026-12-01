@@ -1,0 +1,148 @@
+# Builds the runtime's image once, for linux/arm64, and saves it for the jobs after it.
+#
+# A reusable workflow with no inputs, called by ci.yml on each pull request and by
+# publish.yml on each push to main, so a pull request runs the same build that main
+# publishes. Neither job holds `id-token` or any write scope, which the caller's job
+# caps as well.
+#
+# 1. `wheels` builds the three packages PyPI has no wheel for, with
+#    scripts/image_wheels.py. Building from source runs each package's build backend,
+#    fetched from PyPI, so it runs in a job of its own, whose only output is its folder.
+# 2. `image` builds the Dockerfile's `runtime` and `test` targets from that folder, on
+#    the exact Python .python-version pins, installing every package from a wheel with
+#    `--no-build`. It checks the runtime image from inside it with scripts/image_check.py,
+#    checks that the test image's layers start with the runtime image's, collects the
+#    `aws` suite in the test image, and saves the images as artifacts. publish.yml's `aws`
+#    job runs that suite in the test image, and its publish job pushes the runtime image's
+#    own bytes, so the runtime layers published are the ones the suite ran on.
+#
+# The artifacts are kept 7 days, so a failed publish.yml job can be re-run on its own,
+# which reuses the image it first built, for a week.
+#
+# Both run on GitHub's ubuntu-24.04-arm runner, because the VM is Graviton, and a build
+# on an x86 runner would test other bytes than the VM runs. Every action is pinned to a
+# commit, because this output is what the publish job signs.
+name: Image
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  wheels:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # `latest-known` installs the newest uv the pinned commit holds a checksum for, and
+      # `require-checksums` fails the step rather than take a checksum from the list the
+      # action fetches at run time. No cache, which a job with unpinned actions could
+      # have saved under the same key.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+          enable-cache: false
+
+      - name: Build the wheels PyPI has none of
+        run: uv run --no-project python scripts/image_wheels.py dist/image
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-wheels
+          path: dist/image
+          if-no-files-found: error
+          retention-days: 7
+
+  image:
+    needs: wheels
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: image-wheels
+          path: dist/image
+
+      # The build context is dist/image alone, so the Python release comes in as an
+      # argument.
+      - name: Build the runtime and test images
+        run: |
+          python="$(cat .python-version)"
+          docker build --platform linux/arm64 --build-arg "PYTHON_VERSION=$python" --target runtime --tag ithildin-runtime:build .
+          docker build --platform linux/arm64 --build-arg "PYTHON_VERSION=$python" --target test --tag ithildin-runtime:test .
+
+      # With no network, so a check that passes cannot have fetched anything. The commit's
+      # own source is mounted, so the check compares the installed runtime with it.
+      - name: Check the runtime image from inside it
+        run: >-
+          docker run --rm --network none
+          --volume "$PWD/scripts/image_check.py:/check.py:ro"
+          --volume "$PWD/src/ithildinruntime:/expected:ro"
+          ithildin-runtime:build python /check.py "$(cat .python-version)" /expected
+
+      # The `aws` suite runs in the test image, and the runtime image is what is pushed.
+      # The second build reuses the first's layers from the cache, and this fails if it did
+      # not, because then the suite would run on runtime layers nobody publishes.
+      - name: Check the test image extends the runtime image
+        run: |
+          runtime="$(docker image inspect --format '{{json .RootFS.Layers}}' ithildin-runtime:build)"
+          test="$(docker image inspect --format '{{json .RootFS.Layers}}' ithildin-runtime:test)"
+          if [[ "$test" != "${runtime%]},"* ]]; then
+            echo "::error::The test image's layers do not start with the runtime image's."
+            exit 1
+          fi
+
+      # The same `docker run` form publish.yml's `aws` job uses, with no credential and no
+      # network, so a pull request shows the suite collects in the image before main runs it.
+      - name: Collect the aws suite in the test image
+        run: |
+          collected="$(docker run --rm --network none \
+            --user "$(id -u):$(id -g)" --volume "$PWD:/src" --workdir /src \
+            --env HOME=/tmp --env PYTHONPATH=/src/src \
+            ithildin-runtime:test pytest -m aws --collect-only -q -p no:cacheprovider | tail -n 1)"
+          echo "$collected"
+          if ! [[ "$collected" =~ ^[1-9][0-9]*/[0-9]+\ tests\ collected ]]; then
+            echo "::error::The aws suite collected nothing in the test image."
+            exit 1
+          fi
+
+      - name: Save the images
+        run: |
+          docker save --output runtime.tar ithildin-runtime:build
+          docker image inspect --format '{{.Id}} {{.Size}}' ithildin-runtime:build ithildin-runtime:test
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: runtime-image
+          path: runtime.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
+
+      # Only publish.yml's `aws` job reads the test image, which runs on a push to main.
+      - name: Save the test image
+        if: github.event_name == 'push'
+        run: docker save --output test.tar ithildin-runtime:test
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'push'
+        with:
+          name: test-image
+          path: test.tar
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 1
