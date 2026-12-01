@@ -77,11 +77,13 @@ starts the supervisor's unit again once the cause is fixed.
 from __future__ import annotations
 
 import json
+import os
 import signal
 import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from functools import partial
@@ -654,8 +656,36 @@ def _clients(settings: Settings, component: str = "ithildin") -> AwsClients:
 
 
 def _stop_on_sigterm() -> threading.Event:
+    """An event that SIGTERM sets, from a thread of its own rather than from the handler.
+
+    Python runs a signal's handler on the main thread, between two of its
+    bytecodes. `Event.set` takes the event's lock, which is not reentrant, and
+    the main thread holds that lock for a few bytecodes inside every
+    `stop.wait()`. A handler that set the event itself would then wait on a lock
+    its own thread holds, and the worker would hang until killed rather than end
+    with code 0. So the handler only writes a byte to a pipe, which takes no
+    lock, and a daemon thread that reads the pipe sets the event.
+
+    Each call keeps a pipe and a thread for the life of the process, so a command
+    calls it once. A child forked after it keeps the pipe but not the thread, so
+    nothing forks once it is armed.
+    """
     stop = threading.Event()
-    signal.signal(signal.SIGTERM, lambda *_: stop.set())
+    read, write = os.pipe()
+    # A burst of signals that fills the pipe drops the extra bytes rather than blocking the
+    # main thread, since one byte already stops the worker.
+    os.set_blocking(write, False)
+
+    def on_sigterm(*_: object) -> None:
+        with suppress(BlockingIOError):
+            os.write(write, b"\0")
+
+    def set_on_byte() -> None:
+        os.read(read, 1)
+        stop.set()
+
+    threading.Thread(target=set_on_byte, name="sigterm", daemon=True).start()
+    signal.signal(signal.SIGTERM, on_sigterm)
     return stop
 
 

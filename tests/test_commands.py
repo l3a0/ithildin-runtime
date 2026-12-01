@@ -5,18 +5,23 @@ runtime/entry.py. A setting that is missing or malformed ends a command with the
 exit code 2 and one line naming it, before anything reaches AWS, so each is run
 here as a subprocess. SIGTERM is sent to a worker's core waiting for its plan,
 in a subprocess of its own, and the test waits on the process rather than on a
-fixed sleep.
+fixed sleep. Three smaller children check how SIGTERM sets the stop event: once
+while the main thread holds the event's lock, once in a burst that fills the
+handler's pipe, and once not at all, where the process must still exit.
 """
 
 from __future__ import annotations
 
 import os
+import select
 import signal
 import subprocess
 import sys
 import textwrap
 import time
 import types
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib.metadata import entry_points
 from pathlib import Path
 
@@ -257,26 +262,161 @@ CHILD = textwrap.dedent(
 )
 
 
-def test_sigterm_ends_a_worker_waiting_for_its_plan_with_code_0(tmp_path: Path) -> None:
+# How long a test waits for a child's first line, and then for it to end. A working
+# child does each well within it. A child whose handler deadlocked, or whose thread
+# kept it alive, never ends, so this only turns that hang into a failure.
+HANG = 30
+
+
+def _first_line(child: subprocess.Popen[str], hang: str) -> str:
+    """The child's first line of stdout, or a failure that names `hang`.
+
+    It reads the pipe a byte at a time, because a buffered `readline` could take
+    the child's later lines too, and `communicate` would never see them. A child
+    that ends first fails with its exit code and stderr, so a crash reads as a
+    crash rather than as a hang.
+    """
+    assert child.stdout is not None
+    fd = child.stdout.fileno()
+    deadline = time.monotonic() + HANG
+    line = b""
+    while not line.endswith(b"\n"):
+        left = deadline - time.monotonic()
+        ready, _, _ = select.select([fd], [], [], max(0.0, left))
+        if not ready or left <= 0:
+            pytest.fail(f"the child printed no first line within {HANG} seconds: {hang}")
+        byte = os.read(fd, 1)
+        if not byte:
+            try:
+                _, err = child.communicate(timeout=HANG)
+            except subprocess.TimeoutExpired:
+                err = "it closed its stdout and went on running"
+            pytest.fail(
+                f"the child ended with code {child.returncode} before a first line: {hang}\n{err}"
+            )
+        line += byte
+    return line.decode().strip()
+
+
+def _ended(child: subprocess.Popen[str], hang: str) -> tuple[str, str]:
+    """The child's stdout and stderr once it ends, or a failure that names `hang`."""
+    try:
+        return child.communicate(timeout=HANG)
+    except subprocess.TimeoutExpired:
+        pytest.fail(f"the child did not end within {HANG} seconds: {hang}")
+
+
+@contextmanager
+def _child(tmp_path: Path, source: str, *args: str) -> Iterator[subprocess.Popen[str]]:
+    """A Python child running `source`, killed on the way out if it is still alive.
+
+    The kill covers a check that fails before the test waits for the child to
+    end, so a failed test never leaves a worker running.
+    """
     script = tmp_path / "child.py"
-    script.write_text(CHILD)
+    script.write_text(source)
     child = subprocess.Popen(
-        [sys.executable, str(script), str(tmp_path)],
+        [sys.executable, str(script), *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
     )
     try:
-        assert child.stdout is not None
-        assert child.stdout.readline().strip() == "waiting"
-        child.send_signal(signal.SIGTERM)
-        out, err = child.communicate(timeout=30)
+        yield child
     finally:
         if child.poll() is None:
             child.kill()
+        # Reaps a killed child and closes both pipes, whichever way it ended.
+        child.communicate()
+
+
+def test_sigterm_ends_a_worker_waiting_for_its_plan_with_code_0(tmp_path: Path) -> None:
+    with _child(tmp_path, CHILD, str(tmp_path)) as child:
+        assert _first_line(child, "the worker never reached its plan wait") == "waiting"
+        child.send_signal(signal.SIGTERM)
+        out, err = _ended(child, "the worker did not stop on SIGTERM")
     assert child.returncode == 0, err
     # It beat more than once while it waited, and ran no loop.
     assert out.strip() == "ended 0 True"
+
+
+# SIGTERM's handler runs while the main thread holds the stop event's own lock, as
+# it does for a few bytecodes inside every `stop.wait()`. On a loaded runner a
+# signal lands in that window now and then. A worker whose handler set the event
+# itself hung there, which is the likely cause of #280's failures.
+HELD_LOCK_CHILD = textwrap.dedent(
+    """
+    import os, signal
+    from ithildinruntime.runtime import entry
+
+    stop = entry._stop_on_sigterm()
+    # Nothing has signalled the process, so the stop is not set yet.
+    assert not stop.is_set()
+    print("armed", flush=True)
+    with stop._cond:
+        # os.kill runs the handler before it returns, inside this block.
+        os.kill(os.getpid(), signal.SIGTERM)
+    print("stopped", stop.wait(), flush=True)
+    """
+)
+
+
+def test_sigterm_sets_the_stop_event_while_the_main_thread_holds_its_lock(
+    tmp_path: Path,
+) -> None:
+    with _child(tmp_path, HELD_LOCK_CHILD) as child:
+        assert _first_line(child, "the child never armed the stop") == "armed"
+        out, err = _ended(child, "SIGTERM's handler deadlocked on the stop event's lock")
+    assert child.returncode == 0, err
+    assert out.strip() == "stopped True"
+
+
+# A process that armed the stop and ends with no SIGTERM, as a worker that halts
+# does, still exits with its own code. The thread that waits for SIGTERM must not
+# keep it alive.
+UNSIGNALLED_CHILD = textwrap.dedent(
+    """
+    import sys
+    from ithildinruntime.runtime import entry
+
+    entry._stop_on_sigterm()
+    sys.exit(3)
+    """
+)
+
+
+def test_a_process_that_armed_the_stop_exits_with_its_own_code_when_no_sigterm_comes(
+    tmp_path: Path,
+) -> None:
+    with _child(tmp_path, UNSIGNALLED_CHILD) as child:
+        _, err = _ended(child, "the thread waiting for SIGTERM kept the process alive")
+    assert child.returncode == 3, err
+
+
+# The handler writes one byte per signal, and the thread reads only the first. A
+# burst of signals past what the pipe holds must neither block the handler nor
+# raise from it. 200,000 calls overfill a 64 KiB pipe.
+BURST_CHILD = textwrap.dedent(
+    """
+    import signal
+    from ithildinruntime.runtime import entry
+
+    stop = entry._stop_on_sigterm()
+    handler = signal.getsignal(signal.SIGTERM)
+    for _ in range(200_000):
+        handler(signal.SIGTERM, None)
+    print("stopped", stop.wait(), flush=True)
+    """
+)
+
+
+def test_a_burst_of_sigterms_that_fills_the_pipe_neither_blocks_nor_raises(
+    tmp_path: Path,
+) -> None:
+    with _child(tmp_path, BURST_CHILD) as child:
+        out, err = _ended(child, "a burst of SIGTERMs blocked the handler")
+    assert child.returncode == 0, err
+    assert out.strip() == "stopped True"
 
 
 def _idle_worker(root: Path, mode: Mode) -> entry.Worker:
