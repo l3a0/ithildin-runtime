@@ -419,14 +419,14 @@ class SimulatedBroker:
                     if order.id == broker_order_id:
                         return SimEdit(count, None, None, None, replace(order, qty=qty))
                 raise Halt(f"the fault at call {count} edits {broker_order_id}, which is not open")
-            case ForeignOrder(instrument, qty):
+            case ForeignOrder(instrument, qty, client_order_id):
                 intent = OrderIntent(
                     "", "", instrument, qty, OrderType.MARKET_ON_CLOSE, TimeInForce.CLS
                 )
                 if why := refusal(intent, now, self._session.close):
                     raise Halt(f"the fault at call {count} places an order that is refused: {why}")
                 # No decision sent it, so no price says what one had read.
-                order = replace(self._order_of(intent, now, False), client_order_id=None)
+                order = replace(self._order_of(intent, now, False), client_order_id=client_order_id)
                 return SimEdit(count, None, None, None, replace(order, id=self._next_id(events)))
 
     def _arrivals(self, events: SimEvents, now: datetime, of_orders: bool) -> SimEvents:

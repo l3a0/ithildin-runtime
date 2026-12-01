@@ -214,30 +214,7 @@ def test_an_empty_list_still_cancels_every_order_the_journal_holds(monkeypatch) 
     assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
 
 
-def test_a_row_the_journal_does_not_hold_is_named_with_the_console_and_no_done(
-    monkeypatch,
-) -> None:
-    made = resting()
-    pull(made)
-    real = SimulatedBroker.open_orders
-
-    def foreign(self):
-        listed = real(self)
-        (one, *_) = listed.orders or [None]
-        if one is None:
-            # Once the pair is cancelled, the broker still lists an order nobody journaled.
-            row = self._last_row
-            return replace(listed, orders=(row,))
-        self._last_row = replace(one, broker_order_id="outside-1", client_order_id=None)
-        return replace(listed, orders=(*listed.orders, self._last_row))
-
-    monkeypatch.setattr(SimulatedBroker, "open_orders", foreign)
-    with pytest.raises(Halt) as halted:
-        switch(made)(lambda: None)
-    said = halted.value.reason
-    assert "outside-1 open, which the journal does not hold" in said
-    assert "at the broker's own site" in said
-    assert done_entries(made) == []
+# tests/test_row_cancel.py holds the cancel of a row the journal does not hold open, #305's.
 
 
 # #237: a pull that meets the account's lease held waits on it
@@ -999,22 +976,6 @@ def test_a_cancel_the_broker_settles_out_of_sight_is_looked_up_and_the_pass_is_d
     assert made.view().orders[FIRST].state is OrderState.CANCELLED
     looked = [e for e in entries(made) if isinstance(e, ReadEntry) and "lookup-" in e.ref.key]
     assert looked and all("/execution/switch/" in e.ref.key for e in looked)
-
-
-def test_a_row_of_an_order_the_journal_holds_ended_is_named(monkeypatch) -> None:
-    made = resting()
-    pull(made)
-    real = SimulatedBroker.open_orders
-    rows = real(made.broker()).orders
-    stage = switch(made)
-    assert stage(lambda: None) is True
-    monkeypatch.setattr(
-        SimulatedBroker, "open_orders", lambda self: replace(real(self), orders=rows)
-    )
-    with pytest.raises(Halt) as halted:
-        stage(lambda: None)
-    assert f"the broker lists the order {FIRST}, the broker's sim-o-1, open" in halted.value.reason
-    assert "which the journal holds Cancelled" in halted.value.reason
 
 
 def test_a_second_pull_of_the_same_bytes_is_its_own_pull(monkeypatch) -> None:

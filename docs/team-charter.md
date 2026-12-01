@@ -469,9 +469,10 @@ time is the scarce resource, so work reaches the owner already reviewed.
   and carrying on, apart from the two written exceptions in hard limit 3, or any of the four forms the design doc's rules for the
   code forbid (CC p. 194, p. 197), a cut to the order path, the gate or its
   limits, and any check on input
-  that can stop a cancel. That last item has two exceptions: the conditions the design doc's [Faults are
-  expected](design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) sets on repeating a cancel whose answer is lost, and
-  the stored halt that stops a plan's own cancel.
+  that can stop a cancel. That last item has three exceptions:
+  1. The conditions the design doc's [Faults are expected](design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) sets on repeating a cancel whose answer is lost.
+  2. The stored halt that stops a plan's own cancel.
+  3. A row the broker lists under an id the journal's bounds refuse. Hard limit 4 stops its cancel, because no entry can hold that id, so the kill switch's pass pages that the broker lists an order under an id the journal refuses, without the id, and sends a person to the broker's own site, as [Rule 10](design.md#rule-10-the-kill-switch-is-a-blob) says.
 
 ### Test engineer
 

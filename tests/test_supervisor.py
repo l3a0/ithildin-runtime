@@ -65,7 +65,13 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import pair_step
 from ithildinruntime.core.strategy import STRATEGIES
 from ithildinruntime.execution.controls import Controls
-from ithildinruntime.journal import Journal, PauseEntry, record_of
+from ithildinruntime.journal import (
+    Journal,
+    PauseEntry,
+    RowCancelAnswerEntry,
+    RowCancelEntry,
+    record_of,
+)
 from ithildinruntime.runtime.deployment import Deployment, deployment_table
 from ithildinruntime.runtime.supervisor import (
     EXIT_ASKED,
@@ -2958,3 +2964,102 @@ def test_a_start_after_two_overdue_entries_names_both(world: World) -> None:
     assert outcome.code == EXIT_STALLED, outcome.line
     (alarm,) = world.alarms()
     assert "2026-11-26T15:00Z" in alarm and "2026-11-26T20:40Z" in alarm
+
+
+# #305: a cancel by the broker's id the kill switch's pass left pending
+
+
+def _row_pending(world: World, cancel_at: datetime, client_order_id: str | None = None) -> str:
+    """A `row_cancel` of the broker's "x9", journaled at `cancel_at` on a read of today's decision.
+
+    Only the kill switch's pass sends one, so the switch is pulled.
+    """
+    add(world.journal, read(DECIDED[TODAY]))
+    listed = world.journal.head().seq
+    entry = RowCancelEntry("x9", client_order_id, listed, 1, listed)
+    world.journal.record(world.journal.view(), entry, cancel_at)
+    world.store.create(kill_switch_key(ACCOUNT), b"{}", sha256_of(b"{}"))
+    return "x9"
+
+
+@pytest.mark.parametrize(
+    ("cancel_at", "deadline"),
+    [
+        (CLOSE - timedelta(minutes=20), CLOSE - timedelta(minutes=18)),
+        (CLOSE - timedelta(minutes=11), CLOSE - timedelta(minutes=10)),
+    ],
+    ids=["two minutes come first", "the cancel cutoff comes first"],
+)
+@pytest.mark.parametrize("step", [-1, 0, 1])
+def test_a_pending_cancel_by_the_brokers_id_halts_the_run_only_past_its_deadline(
+    world: World, cancel_at: datetime, deadline: datetime, step: int
+) -> None:
+    """Counted from its own `row_cancel` entry, a minute or more after today's decision."""
+    world.opened()
+    world.ran()
+    broker = _row_pending(world, cancel_at)
+    world.timer.at = deadline + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    halt = world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat()))
+    if step <= 0:
+        assert halt is None and outcome.code == EXIT_ASKED, outcome.line
+        return
+    assert outcome.code == EXIT_HALTED, outcome.line
+    record = decode(halt, RunHalt)
+    assert f"the cancel by its id of the broker's {broker}" in record.reason
+    assert f"unsettled since {cancel_at:%Y-%m-%d %H:%M:%S} UTC" in record.reason
+    assert f"deadline of {deadline:%Y-%m-%d %H:%M:%S} UTC" in record.reason
+    # Alarmed as an unsettled cancel, whose page leads with the step at the broker.
+    (alarm,) = world.raised()
+    assert alarm.cause == "supervisor.cancel-unsettled:paper"
+    assert "The account's kill switch is pulled, so on the broker's site cancel x9" in alarm.reason
+    assert (
+        "makes on its own while the switch is pulled, so where it was released, pulling it again "
+        "looks it up" in alarm.reason
+    )
+    assert "While the switch cannot be read, no pass looks it up until it can" in alarm.reason
+    assert alarm.reason.endswith("so the owner rules on the account until then")
+
+
+def test_a_pending_cancel_by_the_brokers_id_of_an_order_in_doubt_says_so(world: World) -> None:
+    order = planned(1, 5, at=DECIDED[TODAY])
+    world.opened()
+    world.ran()
+    add(world.journal, decision(order, at=DECIDED[TODAY], read=2))
+    for record in route("InDoubt", order, decided=world.journal.head().seq):
+        add(world.journal, record)
+    _row_pending(world, CLOSE - timedelta(minutes=20), order.client_order_id)
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.most_ticks = 1
+    world.supervisor().run(TODAY)
+    record = decode(world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())), RunHalt)
+    assert f"the order {order.client_order_id}, which the journal holds in doubt" in record.reason
+
+
+def test_a_pending_cancel_by_the_brokers_id_is_named_with_the_cancels_not_settled(
+    world: World,
+) -> None:
+    world.opened()
+    world.ran(stopped=False)
+    world.results()
+    _row_pending(world, AT)
+    world.supervisor().run(TODAY)
+    (held,) = [alarm for alarm in world.alarms() if "stays held" in alarm]
+    assert "Orders with a cancel sent and not settled: the broker's x9, cancelled by its id" in held
+
+
+@pytest.mark.parametrize("outcome", ["settled", "refused"])
+def test_an_answered_cancel_by_the_brokers_id_halts_nothing_past_its_deadline(
+    world: World, outcome: str
+) -> None:
+    world.opened()
+    world.ran()
+    _row_pending(world, CLOSE - timedelta(minutes=20))
+    asked = world.journal.head().seq
+    answer = RowCancelAnswerEntry(asked, outcome, "answered", b"{}", False, CLOSE)
+    world.journal.record(world.journal.view(), answer, CLOSE - timedelta(minutes=19))
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.most_ticks = 1
+    outcome_ = world.supervisor().run(TODAY)
+    assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None, outcome_.line

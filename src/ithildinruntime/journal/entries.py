@@ -54,6 +54,7 @@ __all__ = [
     "EXPLAINING",
     "KINDS",
     "RAW_LIMIT",
+    "ROW_OUTCOMES",
     "AbandonedEntry",
     "AckEntry",
     "CancelAnswerEntry",
@@ -75,6 +76,8 @@ __all__ = [
     "ReadEntry",
     "Record",
     "RejectedEntry",
+    "RowCancelAnswerEntry",
+    "RowCancelEntry",
     "SendingEntry",
     "StopClearedEntry",
     "StopFiredEntry",
@@ -100,6 +103,8 @@ _WRITER = re.compile(r"[0-9a-f]{32}")
 _FIRING = re.compile(r"[0-9a-f]{32}")
 # How much of a value from outside a halt shows, since its reason is stored and sent.
 _SHOWN = 80
+# What an answer to a `row_cancel` comes to. Only `open` leaves the cancel pending.
+ROW_OUTCOMES = ("settled", "refused", "open")
 # The kinds of a broker's own record that move the book's cash with no halt: the closed list.
 # A kind may join it in a later release and never leave it, since every old entry still reads.
 EXPLAINING = frozenset({RecordKind.FEE, RecordKind.INTEREST, RecordKind.DIVIDEND})
@@ -338,6 +343,52 @@ class CancelAnswerEntry:
 
     client_order_id: str
     answers: int
+    reason: str
+    raw: bytes | None
+    cut: bool
+    received_at: datetime
+
+
+@dataclass(frozen=True)
+class RowCancelEntry:
+    """A cancel by the broker's id alone of a row the broker lists, journaled before it is sent.
+
+    Only the kill switch's pass writes one, for a row no cancel by client order
+    id can reach, as `execution/switch.py` says: a row the journal does not
+    hold, a row of an order the journal holds ended or `Lost`, and a row of an
+    order a lookup leaves in doubt.
+
+    - `broker_order_id` is the row's id, which the broker cancels by alone.
+    - `client_order_id` names the order the journal holds in doubt that the row
+      lists, and is `None` for any other row. The row does not count as that
+      order's acknowledgment, so the order stays in doubt.
+    - `read` is the number of the `read` entry whose list held the row.
+    - `attempt` counts the `row_cancel` entries of the broker's id, this one
+      with them.
+    - `cause` is the number of the entry that caused it, the pull's read.
+    """
+
+    broker_order_id: str
+    client_order_id: str | None
+    read: int
+    attempt: int
+    cause: int
+
+
+@dataclass(frozen=True)
+class RowCancelAnswerEntry:
+    """The broker's answer to a `row_cancel`, or a lookup of its id, in the platform's own words.
+
+    It moves no order. `outcome` is one of `ROW_OUTCOMES`: `settled` where the
+    broker's copy shows the order ended, `refused` where the broker refused the
+    cancel and its copy shows the order working, and `open` for any other
+    answer, such as one that is lost, pending, not sent or that contradicts the
+    record, after which the cancel stays pending. `raw` is `None` where no plain
+    bytes came.
+    """
+
+    answers: int
+    outcome: str
     reason: str
     raw: bytes | None
     cut: bool
@@ -586,6 +637,8 @@ Record = (
     | CancelledEntry
     | CancelRefusedEntry
     | CancelAnswerEntry
+    | RowCancelEntry
+    | RowCancelAnswerEntry
     | SwitchDoneEntry
     | ClearEntry
     | HoldEntry
@@ -620,6 +673,8 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "cancelled": CancelledEntry,
         "cancel_refused": CancelRefusedEntry,
         "cancel_answer": CancelAnswerEntry,
+        "row_cancel": RowCancelEntry,
+        "row_cancel_answer": RowCancelAnswerEntry,
         "switch_done": SwitchDoneEntry,
         "clear": ClearEntry,
         "hold": HoldEntry,
@@ -688,6 +743,19 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield f"it names the attempt {record.attempt}, which no cancel is"
             if record.cause < 1:
                 yield f"it names entry {record.cause} as its cause, which no journal holds"
+        case RowCancelEntry():
+            yield from _broker_ids(("the broker's order id", record.broker_order_id))
+            if record.attempt < 1:
+                yield f"it names the attempt {record.attempt}, which no cancel is"
+            if record.cause < 1:
+                yield f"it names entry {record.cause} as its cause, which no journal holds"
+            if record.read < 1:
+                yield f"it names entry {record.read}, which no journal holds"
+        case RowCancelAnswerEntry():
+            if record.answers < 1:
+                yield f"it answers entry {record.answers}, which no journal holds"
+            if record.outcome not in ROW_OUTCOMES:
+                yield "its outcome is none of settled, refused or open"
         case CancelledEntry() | CancelRefusedEntry() | CancelAnswerEntry():
             if record.answers < 1:
                 yield f"it answers entry {record.answers}, which no journal holds"

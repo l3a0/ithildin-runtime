@@ -556,6 +556,9 @@ def _alarm(
         f"{o.intent.client_order_id} (the broker's {o.broker_order_id})"
         for o in view.live.values()
         if o.state is OrderState.CANCEL_SENT
+    ] + [
+        f"the broker's {row.entry.broker_order_id}, cancelled by its id"
+        for row in view.pending_rows
     ]
     doubtful = [o.intent.client_order_id for o in view.live.values() if o.state in DOUBTFUL]
     if today in sessions.sessions:
