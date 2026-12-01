@@ -17,7 +17,14 @@ an alert channel and never the environment's name.
    every other row, with a `Hears` row of the run's stop
    for each worker. Every worker builds its table here, and #202 generates a
    deployment's routes file from the same one, so no second table drifts.
-3. **Schedules live here.** design.md's `### Strategies, schedules and
+3. **The load the release allows lives here.** `release_load` judges the day's
+   decisions, the portfolios in an environment and the deployments on a VM
+   group against the limits below, which move only by a merge, and monitoring's
+   watch pages what it finds. It reads the one environment the machine is in and
+   the plan, never all of `ENVIRONMENTS`, because each environment reads only its
+   own entry. It takes a sequence of deployments, so a test can feed it more than
+   the one `Environment` holds.
+4. **Schedules live here.** design.md's `### Strategies, schedules and
    decisions` leaves where schedules live to #11. A schedule here stays outside
    its strategy's hash, so changing one moves no hash, until #11 folds the
    schedule into the strategy's file.
@@ -25,8 +32,9 @@ an alert channel and never the environment's name.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from types import MappingProxyType
 
@@ -35,10 +43,15 @@ from ithildinruntime.core import (
     BeforeClose,
     EventKind,
     Mode,
+    Plan,
     ScheduleTime,
+    Session,
+    SessionTable,
     StrategyConfig,
+    load_sessions,
     load_strategies,
 )
+from ithildinruntime.monitoring import NEAR, LoadFinding
 
 from .alpha_worker import alpha_rows
 from .cost_worker import cost_rows
@@ -50,13 +63,17 @@ from .portfolio_worker import portfolio_row
 from .risk_worker import RISK_ROW
 
 __all__ = [
+    "DECISIONS_A_MINUTE",
     "ENVIRONMENTS",
+    "GROUP_LIMIT",
+    "PLANNING_LEVEL",
     "STOP_ROUTE",
     "WORKERS",
     "Deployment",
     "Environment",
     "deployment_table",
     "environment",
+    "release_load",
     "stage_table",
 ]
 
@@ -64,6 +81,18 @@ __all__ = [
 STOP_ROUTE = "runs/{deployment}/*/stop.json"
 # Every worker, by the component its rows name, in the order a person reads them.
 WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
+
+# The 1x limit of one deployment's decisions, from its own path of about a second on S3 and
+# its event delivery for each, as design.md's performance quality says. A session's limit is
+# its length in minutes, 390 on a full day and 210 on a half day.
+DECISIONS_A_MINUTE = 1
+# Portfolios in an environment at which the rewrite's planning starts, 75% of the 10 the
+# design promises, rounded up, as design.md's `## Design for 10x, plan the rewrite before
+# 100x, build at 1x` proposes.
+PLANNING_LEVEL = 8
+# Deployments a VM group holds. design.md proposes it for #11, to be measured on paper, and
+# at the estimate of 100 MB a process it is one, so a second listed for a group pages.
+GROUP_LIMIT = 1
 
 
 @dataclass(frozen=True)
@@ -147,3 +176,89 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
 def deployment_table(deployment: Deployment, folder: Path = STRATEGIES) -> Table:
     """The stage table of `deployment`, over the strategy files in `folder`."""
     return stage_table(load_strategies(folder, list(deployment.strategies)))
+
+
+def release_load(
+    place: Environment,
+    plan: Plan,
+    deployments: Sequence[Deployment] | None = None,
+    sessions: SessionTable | None = None,
+) -> tuple[LoadFinding, ...]:
+    """What of the load the release fixes for `place` and `plan` is past its limit.
+
+    `deployments` defaults to the one `place` holds. Every deployment of an
+    environment sits on its one VM group today, so the group's count is theirs.
+    The decisions are `plan`'s own, counted for each session, because the limit is
+    one deployment's, and a sum across deployments would hide one past it.
+    """
+    listed = tuple((place.deployment,) if deployments is None else deployments)
+    table = sessions or load_sessions()
+    found: list[LoadFinding] = []
+    by_session: dict[Session, list[datetime]] = {}
+    for decision in plan.decisions:
+        by_session.setdefault(table.opened_by(decision.at), []).append(decision.at)
+    for session, times in sorted(by_session.items(), key=lambda item: item[0].day):
+        day = f"{session.day:%Y%m%d}"
+        minutes = round((session.close - session.open).total_seconds() / 60)
+        limit = minutes * DECISIONS_A_MINUTE
+        if _near(len(times), limit):
+            found.append(
+                LoadFinding(
+                    False,
+                    "decisions",
+                    day,
+                    f"{plan.deployment}'s plan for {plan.run} holds {len(times)} decisions in "
+                    f"the session of {session.day.isoformat()}, past 75% of its limit of "
+                    f"{limit}, a decision a minute over its {minutes} minutes",
+                    False,
+                )
+            )
+        gaps = [(b - a).total_seconds() for a, b in zip(times, times[1:], strict=False)]
+        shortest = 60 / (DECISIONS_A_MINUTE * NEAR)
+        if gaps and min(gaps) < shortest:
+            found.append(
+                LoadFinding(
+                    False,
+                    "gap",
+                    day,
+                    f"{plan.deployment}'s plan for {plan.run} holds two decisions "
+                    f"{min(gaps):g} seconds apart in the session of "
+                    f"{session.day.isoformat()}, under the {shortest:.0f} seconds that keep "
+                    f"them within 75% of the limit of {DECISIONS_A_MINUTE} a minute",
+                    False,
+                )
+            )
+    names = ", ".join(d.name for d in listed)
+    if len(listed) >= PLANNING_LEVEL:
+        found.append(
+            LoadFinding(
+                True,
+                "portfolios",
+                str(PLANNING_LEVEL),
+                f"the release lists {len(listed)} portfolios in the {place.name} environment "
+                f"({names}), at or past the level of {PLANNING_LEVEL} where the rewrite's "
+                "planning starts. design.md's `## Design for 10x, plan the rewrite before "
+                "100x, build at 1x` says what the rewrite replaces, and the owner holds at "
+                "ten until it lands",
+                True,
+            )
+        )
+    if _near(len(listed), GROUP_LIMIT):
+        first = GROUP_LIMIT + 1 if GROUP_LIMIT <= 1 else int(GROUP_LIMIT * NEAR) + 1
+        found.append(
+            LoadFinding(
+                False,
+                "vm_group_deployments",
+                str(first),
+                f"the release lists {len(listed)} deployments on the {place.name} "
+                f"environment's VM group ({names}), past its limit of {GROUP_LIMIT}. A "
+                "second group, or a measured limit, comes before another deployment",
+                True,
+            )
+        )
+    return tuple(found)
+
+
+def _near(count: int, limit: int) -> bool:
+    """Whether `count` passes 75% of `limit`, or, where the limit is one, passes the limit."""
+    return count > limit if limit <= 1 else count > limit * NEAR

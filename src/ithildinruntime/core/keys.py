@@ -40,6 +40,7 @@ __all__ = [
     "journal_entry_key",
     "kill_switch_key",
     "load_claim_key",
+    "load_prefix",
     "lookup_key",
     "load_sent_key",
     "loss_stop_key",
@@ -396,12 +397,17 @@ def release_key(account: str, sha256: str) -> str:
     return f"accounts/{_name(account, 'account')}/releases/{_sha256(sha256)}.json"
 
 
+def load_prefix() -> str:
+    """Where a load page's claims live, which outlive every run and release."""
+    return "load/"
+
+
 def load_claim_key(parameter: str, level: str) -> str:
-    return f"load/{_word(parameter, 'parameter')}-{_word(level, 'level')}/claim.json"
+    return f"{load_prefix()}{_word(parameter, 'parameter')}-{_word(level, 'level')}/claim.json"
 
 
 def load_sent_key(parameter: str, level: str) -> str:
-    return f"load/{_word(parameter, 'parameter')}-{_word(level, 'level')}/sent.json"
+    return f"{load_prefix()}{_word(parameter, 'parameter')}-{_word(level, 'level')}/sent.json"
 
 
 def pages_prefix(deployment: str, run: str) -> str:

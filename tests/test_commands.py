@@ -497,6 +497,16 @@ def test_each_command_wires_its_environments_adapters(
         assert parts.servers._now == timer.now and parts.clock._timer is timer
     else:
         assert (parts.clock, parts.servers) == (None, None)
+    if component == "monitoring":
+        # Monitoring alone reads the VM's own load and the load the release fixes.
+        from ithildinruntime.adapters import ProcHost
+        from ithildinruntime.runtime.deployment import ENVIRONMENTS, release_load
+
+        assert isinstance(parts.host, ProcHost)
+        assert worker.load.func is release_load  # type: ignore[union-attr]
+        assert worker.load.args == (ENVIRONMENTS["shadow"],)  # type: ignore[union-attr]
+    else:
+        assert (parts.host, worker.load) == (None, None)
     if component == "data":
         assert isinstance(parts.lake.lake, S3Bucket) and isinstance(parts.lake.live, S3Bucket)
         assert (parts.lake.lake._bucket, parts.lake.lake._root) == ("lake-bucket", "lake/")
@@ -634,6 +644,7 @@ def test_each_command_hands_its_core_the_parts_it_built(
         assert handed["servers"] is not None and handed["clock"]._servers is handed["servers"]
         assert handed["refused_at"]() is None
         assert handed["own"] is None
+        assert handed["host"] is not None and handed["worker"].load is not None
         entry.serve(settings, component, threading.Event(), StandInClients(), timer, own=tmp_path)
         assert handed["own"] == tmp_path
     else:
@@ -1051,11 +1062,17 @@ def test_monitorings_command_hands_its_own_state_down_to_its_pages(
     )
     entry.run_monitoring(
         types.SimpleNamespace(
-            **dict.fromkeys(("mode", "storage", "store", "alerts", "timer", "deployment", "table"))
+            **dict.fromkeys(
+                ("mode", "storage", "store", "alerts", "timer", "deployment", "table", "boot")
+            ),
+            load="load",
         ),
         clock=None,
         servers=None,
         own=own,
+        host="host",  # type: ignore[arg-type]
     )  # type: ignore[arg-type]
     # The worker reads back the time kept in monitoring's own state directory.
     assert built["recall"]() == at  # type: ignore[operator]
+    # It is handed the release's load, the host's reader and the VM's boot.
+    assert (built["load"], built["host"], built["boot"]) == ("load", "host", None)
