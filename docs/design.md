@@ -2141,7 +2141,7 @@ Five rules keep a day of decisions safe.
    neither sent again nor left out of a limit.
 4. **The dead-man check follows the schedule.** Monitoring pings after each
    decision's report, and the heartbeat service's check runs on the
-   deployment's schedule, a check by cron expression on the exchange's clock, one of the rules stated on the exchange's clock, as architecture/08-crosscutting-concepts.md's `### File formats and keys` says, with a grace period of the longest chain of worker deadlines. On a
+   deployment's schedule, a check by cron expression on the exchange's clock, one of the rules stated on the exchange's clock, as architecture/08-crosscutting-concepts.md's `### File formats and keys` says, with a grace period, `HEARTBEAT_GRACE`, that exceeds the longest chain of worker deadlines and stays under monitoring's one-hour withhold after a refused push. On a
    market holiday the supervisor writes a plan with no decisions, and
    monitoring pings anyway, at or after the check's scheduled time, from a
    ping-only entry the plan carries at that time. Monitoring's watch takes
