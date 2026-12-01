@@ -187,8 +187,8 @@ against, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) the third
      its write and the folder adapter's delivery announces again when it
      restarts. The SQS adapter runs through moto's server, the same emulator
      the store suite starts inside the test run, which sends S3's events to
-     EventBridge and on to SQS. A probe of moto 5.2.5 found it matches a
-     `wildcard` pattern on the event's key, delivers only to the rule's own
+     EventBridge and on to SQS. Moto 5.2.5 matches a `suffix` pattern on
+     the event's key, which the queue suite's run on it shows, delivers only to the rule's own
      queue and honours a visibility of 0, so the suite needs no Docker, and
      `uv.lock` pins moto by its wheel's SHA-256. Events repeated, delayed,
      reordered and dropped at random come from the folder adapter's seeded

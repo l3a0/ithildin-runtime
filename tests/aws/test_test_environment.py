@@ -65,7 +65,8 @@ def sqs():
 
 
 def _key(run: str, case: str) -> str:
-    return f"runs/ci/{run}/{SMOKE}/{case}.json"
+    # The case comes before the file, so every key ends with the smoke route's suffix.
+    return f"runs/ci/{run}/{case}/{SMOKE}.json"
 
 
 def _code(error: ClientError) -> str:

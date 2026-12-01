@@ -120,8 +120,9 @@ def _routes(path: Path = ROUTES_FILE) -> tuple[Route, ...]:
     """Every route in infra/test/routes.json, read from each rule's EventBridge pattern.
 
     `routes_file` in `runtime.loop` writes each rule's `pattern` as `event_pattern`
-    builds it: its kinds under `detail-type` and its key patterns as `wildcard`
-    entries under `detail.object.key`. Anything else in a rule's pattern is one
+    builds it: its kinds under `detail-type` and each key's ending as a `suffix`
+    entry under `detail.object.key`, or as a `wildcard` entry for a rule of the
+    earlier form. Anything else in a rule's pattern is one
     the store suite cannot read, so it refuses the file rather than skip a route.
     """
     found: list[Route] = []
@@ -140,12 +141,19 @@ def _routes(path: Path = ROUTES_FILE) -> tuple[Route, ...]:
         if not isinstance(kinds, list) or not isinstance(keys, list) or not kinds or not keys:
             raise ValueError(f"routes.json holds a pattern the store suite cannot read: {pattern}")
         for entry in keys:
-            if not isinstance(entry, dict) or set(entry) != {"wildcard"}:
+            if not isinstance(entry, dict) or len(entry) != 1:
+                raise ValueError(
+                    f"routes.json holds a pattern the store suite cannot read: {entry}"
+                )
+            ((form, key),) = entry.items()
+            if form not in ("suffix", "wildcard"):
                 raise ValueError(
                     f"routes.json holds a pattern the store suite cannot read: {entry}"
                 )
             for kind in kinds:
-                found.append(Route("store-suite", EventKind(kind), entry["wildcard"]))
+                found.append(
+                    Route("store-suite", EventKind(kind), key, wildcard=form == "wildcard")
+                )
     if not found:
         raise ValueError(f"{path} holds no key pattern, so the store suite cannot check its keys")
     return tuple(found)

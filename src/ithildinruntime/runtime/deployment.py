@@ -111,10 +111,12 @@ __all__ = [
     "timer_calendar",
 ]
 
-# The route of the run's stop, which every worker hears.
-STOP_ROUTE = "runs/{deployment}/*/stop.json"
-# Every account's kill switch, `core.kill_switch_key`'s form.
-SWITCH_ROUTE = "accounts/*/switch.json"
+# The end of the run's stop's key, which every worker hears. An account's loss stop
+# ends the same way, so it wakes each worker too, which reads the exact stop key its
+# plan names and finds nothing to do.
+STOP_ROUTE = "/stop.json"
+# The end of every account's kill switch's key, `core.kill_switch_key`'s form.
+SWITCH_ROUTE = "/switch.json"
 # Every worker, by the component its rows name, in the order a person reads them.
 WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
 # When the host's timer starts each weekday's run, on the exchange's clock: half an hour before

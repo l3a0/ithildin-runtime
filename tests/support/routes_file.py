@@ -21,7 +21,8 @@ BUCKET = "ithildin-runtime-test"
 PATH = Path(__file__).parents[2] / "infra" / "test" / "routes.json"
 COMMAND = "uv run python -m tests.support.routes_file"
 
-SMOKE = Route("smoke", EventKind.CREATED, f"runs/{DEPLOYMENT}/*/smoke/*")
+# Every smoke write's key ends this way, `tests/aws/test_test_environment.py`'s `_key`.
+SMOKE = Route("smoke", EventKind.CREATED, "/smoke.json")
 
 # One entry per reader. `feed` reads nothing, so it has no queue. The rollback drill in
 # docs/what-a-person-runs.md changes the smoke entry's timeout.

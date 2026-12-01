@@ -38,6 +38,58 @@
   ],
   "rules": [
     {
+      "name": "alpha-389c6ec35c55",
+      "reader": "alpha",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/data/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "alpha-9ac0210e76a6",
+      "reader": "alpha",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/stop.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "alpha-b38be4a32e47",
       "reader": "alpha",
       "pattern": {
@@ -83,6 +135,58 @@
             "key": [
               {
                 "wildcard": "runs/shadow/*/stop.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "cost-ac44af048967",
+      "reader": "cost",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/data/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "cost-e21ca32bdab2",
+      "reader": "cost",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/stop.json"
               }
             ]
           }
@@ -142,6 +246,32 @@
       }
     },
     {
+      "name": "data-1b72478cd24f",
+      "reader": "data",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/stop.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "data-5fc8270b3d20",
       "reader": "data",
       "pattern": {
@@ -161,6 +291,214 @@
             "key": [
               {
                 "wildcard": "runs/shadow/*/stop.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "execution-f45d9d43b945",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/data/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "execution-aeb5ec72b72a",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/close/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "execution-f45feae642d5",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/recover/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "execution-9bd93923024a",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/send/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "execution-027c63dbeea9",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/portfolio/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "execution-c8fead9d5086",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/risk/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "execution-4ab4140d5cb9",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/stop.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "execution-6567d1b7cf85",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/switch.json"
               }
             ]
           }
@@ -213,32 +551,6 @@
             "key": [
               {
                 "wildcard": "runs/shadow/*/data/result.json"
-              }
-            ]
-          }
-        }
-      }
-    },
-    {
-      "name": "execution-3d30bf928d75",
-      "reader": "execution",
-      "pattern": {
-        "source": [
-          "aws.s3"
-        ],
-        "detail-type": [
-          "Object Created"
-        ],
-        "detail": {
-          "bucket": {
-            "name": [
-              "ithildin-runtime-shadow"
-            ]
-          },
-          "object": {
-            "key": [
-              {
-                "wildcard": "runs/shadow/*/execution/close/result.json"
               }
             ]
           }
@@ -369,6 +681,240 @@
             "key": [
               {
                 "wildcard": "runs/shadow/*/stop.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-cfec5e732f11",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/alpha/chan_bollinger/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-d639e8d93e0b",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/cost/chan_bollinger/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-f4422e68786c",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/data/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-06eebe18f900",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/recover/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-e8a704f7a24e",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/send/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-f5e851f549c3",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/monitoring/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-348b2bb8ea9f",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/portfolio/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-6f95bae53b25",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/risk/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "monitoring-43f14ced2397",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/stop.json"
               }
             ]
           }
@@ -610,6 +1156,162 @@
       }
     },
     {
+      "name": "portfolio-49033b9be44b",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/alpha/chan_bollinger/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-525909b9d43f",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/cost/chan_bollinger/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-d86564548e84",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/data/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-eeecc84a3ea7",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/recover/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-89ebecc86b9f",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/risk/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "portfolio-46e06bb1c889",
+      "reader": "portfolio",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/stop.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "portfolio-59f3bcc60e99",
       "reader": "portfolio",
       "pattern": {
@@ -759,6 +1461,84 @@
             "key": [
               {
                 "wildcard": "runs/shadow/*/stop.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "risk-51a192b0b6fb",
+      "reader": "risk",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/data/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "risk-b88b8865d524",
+      "reader": "risk",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/recover/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "risk-48d6435c04aa",
+      "reader": "risk",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/stop.json"
               }
             ]
           }

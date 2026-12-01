@@ -12,7 +12,11 @@ Each queue's visibility timeout is `Environment.visibility`, the value
 again while its worker still holds it.
 
 Rules only grow on shadow, as design.md's "Rules only grow, and a release checks
-them" says, so a rolled-back pin still finds every rule it needs. So the file holds
+them" says, so a rolled-back pin still finds every rule it needs. The 30 rules that
+match by wildcard, which shadow's bus held before routes matched by suffix, stay
+beside the suffix rules that hear the same events, until the owner deletes them by
+hand under #362, so each of those events reaches
+its reader twice, which a reader already handles. So the file holds
 the table's routes and every rule the committed file already holds, and a route the
 table drops keeps its rule and its reader's queue. What holds a rule against a hand
 edit or a revert that drops it from the file is the shadow apply job's guard,
@@ -45,17 +49,34 @@ COMMAND = "uv run python -m tests.support.shadow_routes_file"
 # SQS's largest receive count.
 MAX_RECEIVES = 1000
 
+# EventBridge's default quota of rules on a bus, which Service Quotas lists as "Number of
+# rules". `tests/test_shadow_routes.py` fails once the file passes three quarters of it,
+# the warning that the quota is near, since rules only grow. A raised quota moves this.
+# EventBridge also refuses a bus more than 30 rules that match by wildcard, which
+# Service Quotas does not list, as #357 measured.
+RULE_LIMIT = 300
+
 
 def kept(committed: str) -> tuple[Route, ...]:
-    """Every route whose rule a routes file holds, read back from its patterns."""
-    return tuple(
-        Route(
+    """Every route whose rule a routes file holds, read back from its patterns.
+
+    A rule matches its key by `suffix`, or by `wildcard` where it is one of the 30
+    rules shadow's bus held before routes matched by suffix. EventBridge refuses a
+    bus a 31st rule that matches by wildcard, so those stay and no route adds one.
+    """
+    found = []
+    for rule in json.loads(committed)["rules"]:
+        ((form, key),) = rule["pattern"]["detail"]["object"]["key"][0].items()
+        if form not in ("suffix", "wildcard"):
+            raise ValueError(f"rule {rule['name']} matches its key by {form}")
+        route = Route(
             rule["reader"],
             EventKind(rule["pattern"]["detail-type"][0]),
-            rule["pattern"]["detail"]["object"]["key"][0]["wildcard"],
+            key,
+            wildcard=form == "wildcard",
         )
-        for rule in json.loads(committed)["rules"]
-    )
+        found.append(route)
+    return tuple(found)
 
 
 def text(committed: str | None = None) -> str:
