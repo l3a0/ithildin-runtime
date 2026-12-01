@@ -642,10 +642,18 @@ def each_timer_starts_its_own_service() -> None:
 def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) -> None:
     before = len(push.pages)
     sh("systemctl", "start", "ithildin-stop.service")
-    wait("every unit to stop", lambda: not any(active(u) for u in UNITS), 120)
-    left = sh("docker", "ps", "--all", "--filter", "name=ithildin-", "--format", "{{.Names}}")
-    if left.stdout.split():
-        raise CheckFailed(f"the stop left containers: {left.stdout.split()}")
+    # The stop of the target returns at once, and each unit part of it goes on stopping.
+    stopped = ("inactive", "failed")
+    wait("every unit to stop", lambda: all(state(u)["ActiveState"] in stopped for u in UNITS), 300)
+
+    def containers() -> list[str]:
+        named = sh("docker", "ps", "--all", "--filter", "name=ithildin-", "--format", "{{.Names}}")
+        return named.stdout.split()
+
+    try:
+        wait("every container to go", lambda: not containers(), 60)
+    except CheckFailed:
+        raise CheckFailed(f"the stop left containers: {containers()}") from None
     if (RUN / "release" / "release").exists():
         raise CheckFailed("the stop left the run's release file")
     if state("ithildin-forwarder.service")["ActiveState"] == "failed":
