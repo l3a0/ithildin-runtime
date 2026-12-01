@@ -10,7 +10,7 @@
 # paper and live a rule is never removed, as design.md's "Rules only grow, and a release
 # checks them" says, so the generator keeps every rule routes.json already holds when a
 # release drops its route. infra.yml's shadow apply job refuses a plan that removes or
-# disables a routes queue, rule, target or queue policy, and the apply role is refused those deletes.
+# disables a queue, rule, target or queue policy at any address, and the apply role is refused those deletes.
 # docs/what-a-person-runs.md's "Set up the shadow environment" carries the owner's steps.
 
 terraform {

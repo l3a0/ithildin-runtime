@@ -308,7 +308,8 @@ def test_the_apply_role_refuses_removing_a_routes_queue_rule_or_target_whatever_
     # only through a grant left out.
     for resource in (queue("data"), rule("ithildin-shadow-data-x")):
         assert [s for s in _policy("apply") if _refuses(s, action, resource)]
-    # The session-ready check's own rule and dead-letter queue are no release's routes.
+    # The refusal leaves out the session-ready check's own rule and dead-letter queue, which
+    # are no release's routes. No Allow grants their removal, and the job's guard refuses it.
     for resource in (
         f"arn:aws:sqs:{REGION_ACCOUNT}:ithildin-shadow-session-ready-shadow-dead",
         rule("ithildin-shadow-session-ready-shadow"),

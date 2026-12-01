@@ -524,7 +524,9 @@ resource "aws_iam_role_policy" "apply" {
         # removes or disables one before it applies, and this refusal backs that step. A
         # disable through PutRule carries no condition key IAM can refuse, so only the
         # job's step stops that one. The session-ready check's own rules and dead-letter
-        # queue are no release's routes, so #323 may remove them.
+        # queue are no release's routes, so this refusal leaves their names out. No Allow
+        # grants their removal either, and the job's step refuses it, so #323 adds both
+        # where it needs to remove them.
         Sid    = "RefuseRemovingAQueueRuleOrTarget"
         Effect = "Deny"
         Action = ["sqs:DeleteQueue", "events:DeleteRule", "events:RemoveTargets", "events:DisableRule"]
