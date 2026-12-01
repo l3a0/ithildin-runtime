@@ -408,6 +408,8 @@ def test_the_supervisor_halts_on_a_cancel_by_the_brokers_id_past_its_deadline(
     assert said.startswith("the cancel ")
     assert words in said
     assert pulled_step(row.entry.broker_order_id) in said
+    # Past its deadline no sync runs, so the page promises none.
+    assert "sync" not in said
     assert "clearing the hold alone does not end this halt" in said
     assert read == [1]
 
@@ -667,7 +669,7 @@ def test_an_answer_the_journal_does_not_take_is_kept_and_lands_later(monkeypatch
     assert calls.count(foreign) == 1
     assert answers_of(made) == []
     kept = made.account._held().unstored.names()
-    assert any("the answer to the cancel by the broker's id" in one for one in kept), kept
+    assert any(f"the answer to the cancel of the broker's {foreign}" in one for one in kept), kept
     armed[0] = False
     lookups = watch_lookups(monkeypatch)
     assert stage(lambda: None) is True
@@ -1105,6 +1107,9 @@ def test_an_answer_the_store_refuses_once_lands_on_the_retry_and_pages_once(monk
     assert refused and [a.outcome for a in answers_of(made)] == ["settled"]
     scoped = [a for a in made.alarms.alarms if f":row-cancel-{seq}:" in a.cause]
     assert len(scoped) == 1 and "the journal did not take" in scoped[0].reason
+    # It names the broker's id and what the answer says, since the journal may not be readable.
+    assert f"the cancel of the broker's {foreign} by its id at entry {seq}" in scoped[0].reason
+    assert "found it cancelled" in scoped[0].reason
 
 
 def test_a_read_that_did_not_come_whole_looks_up_no_pending_row_it_leaves_out(

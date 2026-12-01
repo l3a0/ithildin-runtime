@@ -364,7 +364,7 @@ class Unstored:
         self._owner_step = owner_step
         self._kept: list[_Kept] = []
         # Each answer to a `row_cancel` the journal has not taken, which moves no order.
-        self._rows: list[RowCancelAnswerEntry] = []
+        self._rows: list[tuple[RowCancelAnswerEntry, str | None]] = []
         self._alarms: deque[Alarm] = deque()
         self._lock = threading.Lock()
 
@@ -372,17 +372,23 @@ class Unstored:
         with self._lock:
             return (
                 *(kept.what for kept in self._kept),
-                *(_row_what(row) for row in self._rows),
+                *(_row_what(row, broker) for row, broker in self._rows),
             )
 
-    def put_row(self, cancel: int, record: RowCancelAnswerEntry, report: Callable[[], None]) -> str:
+    def put_row(
+        self,
+        cancel: int,
+        record: RowCancelAnswerEntry,
+        report: Callable[[], None],
+        broker: str | None = None,
+    ) -> str:
         """Store an answer to the `row_cancel` at entry `cancel`, and return what a halt adds.
 
         It is kept before the first try, as `put` keeps an order's, so a journal
         that does not take it loses no answer, and each `settle` tries it again.
         """
         with self._lock:
-            self._rows.append(record)
+            self._rows.append((record, broker))
         added = ""
         try:
             self._store_row(record, report, once=True)
@@ -390,8 +396,8 @@ class Unstored:
         except Exception as error:
             failed = _said(error)
             alarm = UNJOURNALED(
-                f"the journal did not take {_row_what(record)}: {failed}. The owner's step: "
-                f"{self._owner_step}",
+                f"the journal did not take {_row_what(record, broker)}: {failed}. The owner's "
+                f"step: {self._owner_step}",
                 scope=f"row-cancel-{cancel}",
             )
             if not self._alarm(alarm, report):
@@ -403,8 +409,8 @@ class Unstored:
                 except Exception as again:
                     failed = _said(again)
         raise Halt(
-            f"the journal did not take {_row_what(record)}: {failed}. It is kept and tried again "
-            f"before the next send{added}"
+            f"the journal did not take {_row_what(record, broker)}: {failed}. It is kept and tried "
+            f"again before the next send{added}"
         )
 
     def _store_row(
@@ -442,7 +448,7 @@ class Unstored:
         else:
             raise Halt(f"other writers took {_NUMBERS} numbers in a row")
         with self._lock:
-            self._rows = [row for row in self._rows if row is not record]
+            self._rows = [kept for kept in self._rows if kept[0] is not record]
 
     def put(
         self,
@@ -531,11 +537,13 @@ class Unstored:
                 failing.append(f"the journal still does not take {kept.what}: {_said(error)}")
         with self._lock:
             rows = list(self._rows)
-        for row in rows:
+        for row, broker in rows:
             try:
                 self._store_row(row, report)
             except Exception as error:
-                failing.append(f"the journal still does not take {_row_what(row)}: {_said(error)}")
+                failing.append(
+                    f"the journal still does not take {_row_what(row, broker)}: {_said(error)}"
+                )
         if failing:
             raise Halt(". ".join(failing))
 
@@ -639,8 +647,13 @@ class Unstored:
         return state
 
 
-def _row_what(record: RowCancelAnswerEntry) -> str:
-    return f"the answer to the cancel by the broker's id at entry {record.answers}"
+def _row_what(record: RowCancelAnswerEntry, broker: str | None = None) -> str:
+    """An answer to a `row_cancel`, as a page names it: the broker's id, the entry and its words."""
+    whose = "" if broker is None else f" of the broker's {_shown(broker)}"
+    return (
+        f"the answer to the cancel{whose} by its id at entry {record.answers}, which says it "
+        f"{record.reason}"
+    )
 
 
 def _now(order: OrderRecord) -> str:
@@ -1806,7 +1819,7 @@ class OrderPath:
         except Halt as halt:
             reason = _text(f"it was not sent: {halt.reason}")
             unsent = RowCancelAnswerEntry(seq, "open", reason, None, False, went)
-            added = shared.unstored.put_row(seq, unsent, self._report)
+            added = shared.unstored.put_row(seq, unsent, self._report, broker)
             stopped = f"{what} was not sent: {halt.reason}{added}"
             if isinstance(halt, Outage):
                 raise Outage(stopped) from None
@@ -1818,7 +1831,7 @@ class OrderPath:
             came = went
         record, said, lost = row_answer(broker, seq, found, error, came)
         # Kept before the first try, so a journal that does not take it loses no answer.
-        said = f"{said}{shared.unstored.put_row(seq, record, self._report)}"
+        said = f"{said}{shared.unstored.put_row(seq, record, self._report, broker)}"
         if lost:
             row_cancel = self._view().row_cancels[seq]
             try:
@@ -1858,7 +1871,7 @@ class OrderPath:
         record, said, _ = row_answer(broker, row.seq, ack, None, asked, lookup=True)
         if record.outcome != "settled":
             return False, f"{said}, as {ref.key}, and it is not sent again"
-        added = self._shared.unstored.put_row(row.seq, record, self._report)
+        added = self._shared.unstored.put_row(row.seq, record, self._report, broker)
         return True, f"{said}, as {ref.key}{added}"
 
     def _asked_to_cancel(self, broker: str) -> tuple[object, str | None]:
