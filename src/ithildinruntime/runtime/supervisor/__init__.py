@@ -750,7 +750,8 @@ class Supervisor:
                 " A cancel by the broker's id settles once the broker no longer lists its order "
                 "and a lookup of its id finds the order ended, which a pulled kill switch's pass "
                 "makes on its own while the switch is pulled, so where it was released, pulling it "
-                "again looks it up. A lookup that never finds it "
+                "again looks it up. While the switch cannot be read, no pass looks it up until it "
+                "can. A lookup that never finds it "
                 "ended leaves it to the owner."
                 if rows
                 else ""

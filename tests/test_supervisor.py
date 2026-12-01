@@ -3014,7 +3014,11 @@ def test_a_pending_cancel_by_the_brokers_id_halts_the_run_only_past_its_deadline
     (alarm,) = world.raised()
     assert alarm.cause == "supervisor.cancel-unsettled:paper"
     assert "The account's kill switch is pulled, so on the broker's site cancel x9" in alarm.reason
-    assert "where it was released, pulling it again looks it up" in alarm.reason
+    assert (
+        "makes on its own while the switch is pulled, so where it was released, pulling it again "
+        "looks it up" in alarm.reason
+    )
+    assert "While the switch cannot be read, no pass looks it up until it can" in alarm.reason
     assert alarm.reason.endswith("so the owner rules on the account until then")
 
 

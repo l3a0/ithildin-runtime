@@ -396,7 +396,7 @@ class Unstored:
         except Exception as error:
             failed = _said(error)
             alarm = UNJOURNALED(
-                f"the journal did not take {_row_what(record, broker)}: {failed}. The owner's "
+                f"the journal did not take it ({failed}): {_row_what(record, broker)}. The owner's "
                 f"step: {self._owner_step}",
                 scope=f"row-cancel-{cancel}",
             )
@@ -409,8 +409,8 @@ class Unstored:
                 except Exception as again:
                     failed = _said(again)
         raise Halt(
-            f"the journal did not take {_row_what(record, broker)}: {failed}. It is kept and tried "
-            f"again before the next send{added}"
+            f"the journal did not take it ({failed}): {_row_what(record, broker)}. It is kept "
+            f"and tried again before the next send{added}"
         )
 
     def _store_row(
@@ -434,15 +434,11 @@ class Unstored:
             finally:
                 report()
 
-        for attempt in range(_NUMBERS):
+        for _ in range(_NUMBERS):
             view = tried(self._journal.view)
-            # The first try of a fresh answer can find nothing landed, so it reads no tail.
-            fresh = once and attempt == 0
-            held = (
-                []
-                if fresh
-                else tried(lambda: [record_of(e) for e in self._journal.read(after=record.answers)])
-            )
+            # Read on every try, the first too: another thread's `settle` may land a kept answer
+            # between its keeping and this try.
+            held = tried(lambda: [record_of(e) for e in self._journal.read(after=record.answers)])
             if record in held:
                 # An append whose reply was lost landed all the same.
                 break
@@ -548,7 +544,7 @@ class Unstored:
                 self._store_row(row, report)
             except Exception as error:
                 failing.append(
-                    f"the journal still does not take {_row_what(row, broker)}: {_said(error)}"
+                    f"the journal still does not take it ({_said(error)}): {_row_what(row, broker)}"
                 )
         if failing:
             raise Halt(". ".join(failing))

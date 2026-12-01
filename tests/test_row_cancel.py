@@ -1225,8 +1225,8 @@ def test_a_kept_reply_lands_beside_a_lookups_answer_that_settled_the_cancel_firs
     assert shared.unstored.names() == ()
 
 
-def test_a_kept_answer_the_journal_still_refuses_halts_the_next_send(monkeypatch) -> None:
-    """While the broker's answer is held only in memory, nothing new goes out."""
+def test_a_kept_answer_the_journal_still_refuses_halts_the_next_settle(monkeypatch) -> None:
+    """While the broker's answer is held only in memory, each settle halts, as every send's does."""
     made = resting()
     (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
     pull(made)
@@ -1240,7 +1240,25 @@ def test_a_kept_answer_the_journal_still_refuses_halts_the_next_send(monkeypatch
         switch(made)(lambda: None)
     with pytest.raises(Halt) as halted:
         made.account._held().settle(lambda: None)
-    assert (
-        f"the journal still does not take the answer to the cancel of the broker's {foreign}"
-        in (halted.value.reason)
-    )
+    said = halted.value.reason
+    assert said.startswith("the journal still does not take it (StoreUnavailable): the answer")
+    assert f"the cancel of the broker's {foreign} by its id" in said
+
+
+def test_a_kept_answer_another_thread_lands_first_is_journaled_once(monkeypatch) -> None:
+    """A decision thread's settle runs between the answer's keeping and its first try."""
+    from ithildinruntime.execution.order_path import Unstored
+
+    made = resting()
+    planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+    real = Unstored._store_row
+
+    def store_row(self, record, report, once=False):
+        if once:
+            self.settle(lambda: None)
+        return real(self, record, report, once)
+
+    monkeypatch.setattr(Unstored, "_store_row", store_row)
+    assert switch(made)(lambda: None) is True
+    assert len(answers_of(made)) == 1
