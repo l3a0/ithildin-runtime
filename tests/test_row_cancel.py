@@ -404,6 +404,7 @@ def test_the_supervisor_halts_on_a_cancel_by_the_brokers_id_past_its_deadline(
     )[:1]
     assert said.startswith("the cancel ")
     assert words in said
+    assert pulled_step(row.entry.broker_order_id) in said
     assert "clearing the hold alone does not end this halt" in said
     assert read == [1]
 
@@ -967,3 +968,21 @@ def test_the_fold_refuses_a_cancel_by_client_order_id_while_its_brokers_id_is_pe
     journal, name = _folded("Acknowledged")
     view = journal.view()
     assert view.pending_row("b1") is None
+
+
+def test_a_row_whose_cancel_never_reached_its_entry_is_named(monkeypatch) -> None:
+    from ithildinruntime.execution.order_path import OrderPath
+
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+
+    def broken(self, *args, **kwargs):
+        raise RuntimeError("before its entry")
+
+    monkeypatch.setattr(OrderPath, "cancel_row", broken)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    said = halted.value.reason
+    assert f"the cancel of the broker's {foreign} raised RuntimeError" in said
+    assert f"its order {foreign}, which the journal does not hold, and no cancel of it" in said

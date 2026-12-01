@@ -740,13 +740,24 @@ class Supervisor:
         # Alarmed first, so the orders are named even where the halt cannot be stored. A cancel
         # past its deadline has a row of its own, and its step leads its page.
         if cancels:
+            # A cancel by the broker's id settles once a lookup of its id finds the order ended,
+            # which the kill switch's pass and each decision's sync make.
+            rows = [one for one in cancels if one.startswith("the cancel by its id ")]
+            by_id = (
+                " A cancel by the broker's id settles once the broker no longer lists its order "
+                "and a lookup of its id finds the order ended, which a pulled kill switch's pass "
+                "makes, so pulling the switch again looks it up. A lookup that never finds it "
+                "ended leaves it to the owner."
+                if rows
+                else ""
+            )
             self._raise(
                 CANCEL_UNSETTLED,
                 f"{'; '.join(cancels)}. {self._deployment}: the supervisor halts {plan.run}, and "
                 "the run ends with no stop. Once the halt is stored, the next session's start "
-                "holds every strategy. Clearing this alarm settles nothing, and nothing a person "
-                "runs settles the cancel until a start that settles it is built, so the owner "
-                "rules on the account until then",
+                f"holds every strategy.{by_id} Clearing this alarm settles nothing, and nothing "
+                "a person runs settles a cancel by client order id until a start that settles it "
+                "is built, so the owner rules on the account until then",
             )
         if doubts:
             self._raise(
