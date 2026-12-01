@@ -70,6 +70,7 @@ from .entries import (
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
+    SwitchDoneEntry,
     TakeoverEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -205,6 +206,11 @@ class _Shared:
         # Each entry the loss stop's state is worked out from, by its number.
         self.stops: _Kept[int, Record] = _Kept()
         self.pauses: _Kept[int, PauseEntry] = _Kept()
+        # Each `cancel` entry's cause, by the cancel's number, which a caller's refusal rule reads.
+        self.causes: _Kept[int, int] = _Kept()
+        # Each kill switch's pull, its tag and stored time, whose cancels a `switch_done` entry
+        # says are done, by its number.
+        self.switched: _Kept[tuple[str, datetime], int] = _Kept()
         # Each order a takeover found late, by its client order id, with the takeover's number.
         self.late: _Kept[str, int] = _Kept()
 
@@ -263,6 +269,16 @@ class View:
     @property
     def reads(self) -> Mapping[int, ReadEntry]:
         return _Upto(self._shared.reads, self.through.seq)
+
+    @property
+    def causes(self) -> Mapping[int, int]:
+        """The cause each `cancel` entry names, by the cancel's own number."""
+        return _Upto(self._shared.causes, self.through.seq)
+
+    @property
+    def switched(self) -> Mapping[tuple[str, datetime], int]:
+        """The number of the first `switch_done` entry of each pull, by its tag and stored time."""
+        return _Upto(self._shared.switched, self.through.seq)
 
     @property
     def pauses(self) -> Mapping[int, PauseEntry]:
@@ -584,6 +600,13 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # pause of one run, such as two supervisors could write, is kept
             # beside the first and halts nothing.
             step.add(view._shared.pauses, seq, record)
+        case SwitchDoneEntry():
+            # It moves no order. A second one for one pull, such as two instances could write,
+            # is kept by its first number and halts nothing.
+            _require_read(step, record.read)
+            pull = (record.switch, record.pulled_at)
+            if pull not in view.switched:
+                step.add(view._shared.switched, pull, seq)
         case _:
             raise Halt(f"entry {seq} is of the kind {kind}, which the book does not read")
     return step
@@ -674,6 +697,7 @@ def _cancel(step: Step, record: CancelEntry) -> None:
         )
     first = step.at if order.cancel_at is None else order.cancel_at
     step.order("cancel", order, state, cancel_at=first)
+    step.add(step.view._shared.causes, seq, record.cause)
     _touched(step)
 
 

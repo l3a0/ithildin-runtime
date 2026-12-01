@@ -45,12 +45,14 @@ from ithildinruntime.core import (
     encode,
     heartbeats_prefix,
     journal_entry_key,
+    kill_switch_key,
     load_sessions,
     ping_entry_key,
     plan_key,
     result_key,
     run_halt_key,
     run_stop_key,
+    sha256_of,
     starts_prefix,
     strategy_halt_key,
     strategy_halts_prefix,
@@ -2185,6 +2187,90 @@ def test_a_stand_in_for_an_earlier_runs_halt_leaves_todays_stop_alone(world: Wor
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED and _stop_of(world) is not None
     assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None
     assert any("still held" in a for a in world.alarms())
+
+
+@pytest.mark.parametrize("pulled", ["set", "unreadable"])
+def test_an_unsettled_cancel_under_a_pulled_switch_says_to_cancel_every_open_order(
+    world: World, monkeypatch, pulled: str
+) -> None:
+    """The switch cancels legs of a whole pair on purpose, so the pair's rule is not the step.
+
+    A switch the supervisor cannot read reads as pulled, as rule 10 says.
+    """
+    at = DECIDED[TODAY]
+    order, partner = planned(1, 5, at=at), planned(2, 3, at=at)
+    world.opened()
+    world.ran()
+    add(world.journal, decision(order, partner, at=at, read=2))
+    decided = world.journal.head().seq
+    for one, broker in ((order, "b1"), (partner, "b2")):
+        for record in route("Acknowledged", one, decided=decided, broker=broker):
+            world.journal.record(world.journal.view(), placed(world.journal, record), at)
+    asked = cancel(order.client_order_id, "b1", 1, decided)
+    world.journal.record(world.journal.view(), asked, CLOSE - timedelta(minutes=20))
+    if pulled == "set":
+        data = b'{"pulled": "drill"}'
+        world.store.create(kill_switch_key(ACCOUNT), data, sha256_of(data))
+    else:
+        real = world.store.head
+
+        def head(key):
+            if key == kill_switch_key(ACCOUNT):
+                raise StoreUnavailable(key, "AccessDenied")
+            return real(key)
+
+        monkeypatch.setattr(world.store, "head", head)
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.most_ticks = 1
+    world.supervisor().run(TODAY)
+    (alarm,) = [one for one in world.alarms() if "the cancel of" in one]
+    if pulled == "set":
+        pulled_step = (
+            "The account's kill switch is pulled, so on the broker's site cancel b1 to buy 5"
+        )
+        assert pulled_step in alarm
+        assert "every other order still open in the account at once" in alarm
+        assert "leave the rest to fill" not in alarm
+    else:
+        # A switch it cannot read reads as pulled, and the page says it could not read it.
+        unread = "The account's kill switch could not be read (kill switch unreadable: Store"
+        assert unread in alarm
+        assert "which reads as pulled, so on the broker's site cancel b1 to buy 5" in alarm
+        assert "leave the rest to fill" not in alarm
+        assert "AccessDenied" not in alarm
+
+
+def test_an_unsettled_cancel_with_no_switch_keeps_the_pairs_rule(world: World) -> None:
+    at = DECIDED[TODAY]
+    order, partner = planned(1, 5, at=at), planned(2, 3, at=at)
+    world.opened()
+    world.ran()
+    add(world.journal, decision(order, partner, at=at, read=2))
+    decided = world.journal.head().seq
+    for one, broker in ((order, "b1"), (partner, "b2")):
+        for record in route("Acknowledged", one, decided=decided, broker=broker):
+            world.journal.record(world.journal.view(), placed(world.journal, record), at)
+    asked = cancel(order.client_order_id, "b1", 1, decided)
+    world.journal.record(world.journal.view(), asked, CLOSE - timedelta(minutes=20))
+    heads: list[str] = []
+    real = world.store.head
+
+    def counted(key):
+        heads.append(key)
+        return real(key)
+
+    world.store.head = counted  # type: ignore[method-assign]
+    # Before any cancel's deadline the supervisor reads no switch at all.
+    world.timer.at = CLOSE - timedelta(minutes=19)
+    world.most_ticks = 1
+    world.supervisor().run(TODAY)
+    assert kill_switch_key(ACCOUNT) not in heads
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.supervisor().run(TODAY)
+    (alarm,) = [one for one in world.alarms() if "the cancel of" in one]
+    assert "kill switch" not in alarm
+    assert "leave the rest to fill" in alarm
+    assert kill_switch_key(ACCOUNT) in heads
 
 
 def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> None:
