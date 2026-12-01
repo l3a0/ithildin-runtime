@@ -267,7 +267,7 @@ These run from the narrowest reach to the widest in the usual case: one halt, on
 
 This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual.
 
-A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number, journaled after it, that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds, and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
+A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number, journaled after it, that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds and defers, since none has been held on shadow or paper, and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
 A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) says what to read before the clear and after it, and what a clear made too early costs.
 
@@ -275,7 +275,7 @@ On an account that sets `release_needs_blob`, it first writes the release blob, 
 
 This doc proposes it as the confirmation after a stop that [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks for, and as the release of a mismatched request's halt, for [#33](https://github.com/l3a0/ithildin-runtime/issues/33).
 
-A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says, once [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds that part. Until then a `clear` journaled after the record that passes the release test ends its hold and brings nothing in.
+A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says, once [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds that part, which waits until a broker the platform uses books such a record. Until then a `clear` journaled after the record that passes the release test ends its hold and brings nothing in.
 
 ###### `ithildin strategy on --account <a> --strategy <s>`
 
@@ -674,7 +674,7 @@ Each component runs as its own process, from a command that `pyproject.toml` ins
 | `ithildin-supervisor` | Holds every strategy after a stop that left no clean-shutdown record, writes the day's plan and the local release file, halts the run past an order's deadline, reports to the session-ready check, and writes the run's stop after the run's end, the later of the close and the plan's last ping-only entry |
 | `ithildin-data` | Starts the time servers, waits for the day's plan and cuts each decision's snapshot |
 | `ithildin-alpha`, `ithildin-cost`, `ithildin-risk`, `ithildin-portfolio` | Wait for the day's plan and run their stages |
-| `ithildin-execution` | Starts the time servers, waits for the day's plan, recovers and sends, and runs the kill switch's pass at every start before the run's stop and on each pull |
+| `ithildin-execution` | Starts the time servers, waits for the day's plan, recovers, sends and reads the broker after the close, and runs the kill switch's pass at every start before the run's stop and on each pull |
 | `ithildin-monitoring` | Starts the time servers, waits for the day's plan, pages each decision's stored halts and flags once, pings the dead-man check after each decision and at each ping-only entry of the plan, watches the clock, the supervisor's heartbeat and the VM's memory and CPU between decisions, and pages the load the release fixes |
 | `ithildin-forwarder` | Reads the host's journal from where it left off and pages each alarm line a runtime unit writes to the environment's push topic, one page per cause. One runs per host, and a journal that ends stops it with an error, so its unit restarts it |
 

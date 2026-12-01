@@ -64,6 +64,7 @@ from ithildinruntime.runtime.alpha_worker import alpha_handlers, alpha_rows
 from ithildinruntime.runtime.cost_worker import cost_handlers, cost_rows
 from ithildinruntime.runtime.data_worker import DATA_ROW
 from ithildinruntime.runtime.execution_worker import (
+    CLOSE_ROW,
     RECOVER_ROW,
     SEND_ROW,
     ExecutionWorker,
@@ -165,6 +166,7 @@ TABLE = Table(
         RISK_ROW,
         portfolio_row([STRATEGY]),
         SEND_ROW,
+        CLOSE_ROW,
     ),
     strategies=(STRATEGY,),
 )

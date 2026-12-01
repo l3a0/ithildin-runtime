@@ -1734,7 +1734,7 @@ def test_3_a_second_read_that_lists_the_open_orders_in_another_order_goes_on() -
 
 
 def test_3_a_second_read_that_lists_an_order_twice_is_a_move() -> None:
-    from ithildinruntime.execution.recover import _moved
+    from ithildinruntime.execution.recover import account_moved
 
     read = AccountRead(
         positions=PositionsRead({}, page(), True),
@@ -1745,11 +1745,11 @@ def test_3_a_second_read_that_lists_an_order_twice_is_a_move() -> None:
         fills=FillsRead((), page(), True),
     )
     twice = replace(read.open_orders, orders=(foreign_order(), foreign_order()))
-    assert _moved(read, replace(read, open_orders=twice)) == ["open orders"]
+    assert account_moved(read, replace(read, open_orders=twice)) == ["open orders"]
 
 
 def recover_moved(world: RecoverWorld, orders: OrdersRead) -> list[str]:
-    from ithildinruntime.execution.recover import _moved
+    from ithildinruntime.execution.recover import account_moved
 
     read = AccountRead(
         positions=PositionsRead({}, page(), True),
@@ -1760,7 +1760,7 @@ def recover_moved(world: RecoverWorld, orders: OrdersRead) -> list[str]:
         fills=FillsRead((), page(), True),
     )
     flipped = replace(read, open_orders=replace(orders, orders=tuple(reversed(orders.orders))))
-    return _moved(read, flipped)
+    return account_moved(read, flipped)
 
 
 @pytest.mark.parametrize("what", ["positions", "open orders", "a new fill"])
@@ -2585,7 +2585,7 @@ def test_3_a_stored_valuation_other_than_its_books_halts() -> None:
 
 def test_3_a_second_read_that_did_not_come_whole_halts() -> None:
     """Its missing page could hold a fill the first read lacks."""
-    from ithildinruntime.execution.recover import _moved
+    from ithildinruntime.execution.recover import account_moved
 
     world = ready()
     read = world.broker().fills(close_of(DAYS[0]))
@@ -2597,14 +2597,14 @@ def test_3_a_second_read_that_did_not_come_whole_halts() -> None:
         records=RecordsRead((), page(), True),
         fills=read,
     )
-    assert _moved(first, replace(first, fills=replace(read, whole=False))) == [
+    assert account_moved(first, replace(first, fills=replace(read, whole=False))) == [
         "whether each came whole"
     ]
 
 
 def test_3_a_fill_gone_at_the_later_bound_itself_counts_as_a_move() -> None:
     """A read since a time holds a fill at that time, so its absence is the broker's doing."""
-    from ithildinruntime.execution.recover import _moved
+    from ithildinruntime.execution.recover import account_moved
 
     world = ready()
     read = world.broker().fills(close_of(DAYS[0]))
@@ -2618,8 +2618,8 @@ def test_3_a_fill_gone_at_the_later_bound_itself_counts_as_a_move() -> None:
     )
     at = read.fills[0].at
     gone = replace(first, fills=replace(read, fills=()))
-    assert _moved(first, replace(gone, since=at)) == ["fills"]
-    assert _moved(first, replace(gone, since=at + MICRO)) == []
+    assert account_moved(first, replace(gone, since=at)) == ["fills"]
+    assert account_moved(first, replace(gone, since=at + MICRO)) == []
 
 
 def two_ended() -> RecoverWorld:

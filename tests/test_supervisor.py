@@ -332,6 +332,28 @@ def test_a_result_missing_an_hour_after_the_close_ends_the_run_with_no_stop(
     assert "which stores the stop, or the run's halt where one is owed" in alarm
 
 
+def test_the_stop_waits_for_the_read_after_the_close(world: World) -> None:
+    """Execution's read after the close is a stage of the table, so its result is waited for."""
+    world.opened()
+    world.ran()
+    world.results(stages=[stage for stage in STAGES if stage != "execution/close"])
+    world.timer.at = CLOSE
+    added = []
+
+    def tick(w: World) -> None:
+        # The read lands ten minutes past the close, after the five the stop waits for anyway.
+        if w.timer.at >= CLOSE + timedelta(minutes=10) and not added:
+            assert _stop_of(w) is None
+            w.results()
+            added.append(w.timer.at)
+
+    world.on_tick = tick
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    stop = _stop_of(world)
+    assert stop is not None and stop.stopped_at >= added[0]
+
+
 def test_a_halted_run_stores_no_stop_and_a_restart_after_its_halt_stores_none(
     world: World,
 ) -> None:

@@ -8,8 +8,9 @@ backtest's opening of its account the simulated broker's own, through
    it is handed and none by default. Test 2 of #4 hands it the ones it replays.
 2. Every other mode, a backtest over any other store, and a stage table whose row of
    recover is not the one this file declares, build no broker. A row of send that is
-   not the one this file declares halts send alone. Each
-   decision of each of this worker's stages halts with the reason stored, and the
+   not the one this file declares halts send alone, and one of the read after the
+   close halts that read alone. Each decision of recover and send, and the read
+   after each session's close, halts with the reason stored, and the
    worker starts all the same, because a start that fails only restarts it. The
    reason names the parts of #10 that lift it.
 
@@ -34,6 +35,7 @@ from pathlib import Path
 
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
+    CLOSE_STAGE,
     DATA_STAGE,
     PORTFOLIO_STAGE,
     RECOVER_STAGE,
@@ -62,6 +64,7 @@ from ithildinruntime.execution.brokers.faults import Faults
 from ithildinruntime.execution.brokers.log import SimulatedAccount
 from ithildinruntime.execution.brokers.prices import StoredPrices
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.close import CloseStage
 from ithildinruntime.execution.lease import MARGIN, PERIOD
 from ithildinruntime.execution.opening import open_account
 from ithildinruntime.execution.recover import RecoverStage
@@ -71,14 +74,23 @@ from ithildinruntime.risk import Gate
 
 from .loop import Kept, ReceiveLoop, Stage, Table
 
-__all__ = ["HELD_AFTER", "RECOVER_ROW", "SEND_ROW", "ExecutionWorker", "open_backtest"]
+__all__ = [
+    "CLOSE_ROW",
+    "HELD_AFTER",
+    "RECOVER_ROW",
+    "SEND_ROW",
+    "ExecutionWorker",
+    "open_backtest",
+]
 
+# Recover follows the read after the close too, so a session's first read of the broker
+# comes after the last session's read after its close.
 RECOVER_ROW = Stage(
     RECOVER_STAGE,
     StageKind.CAPTURING,
     inputs=(DATA_STAGE,),
     keeps_order=True,
-    follows=(SEND_STAGE,),
+    follows=(SEND_STAGE, CLOSE_STAGE),
 )
 
 SEND_ROW = Stage(
@@ -88,13 +100,17 @@ SEND_ROW = Stage(
     keeps_order=True,
 )
 
+# The read after the close, which runs once the send stage has a result and keeps the plan's
+# order. Monitoring reads none of its results, so a decision's report never waits for the close.
+CLOSE_ROW = Stage(CLOSE_STAGE, StageKind.CAPTURING, inputs=(SEND_STAGE,), keeps_order=True)
+
 # How long the account's lease may be held while the kill switch's cancels wait on it, before
 # the wait alarms: twice the lease's period and its margin. That is one broker call for a live
 # send, and at most 35 seconds before a dead holder's lease can be taken over, twice over.
 HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
-# The parts of #10 that shadow waits for, and the one paper waits for beside them.
-_SHADOW = "#150 and #151"
+# The part of #10 that shadow waits for, and the one paper waits for beside it.
+_SHADOW = "#150"
 _PAPER = "#153"
 
 
@@ -146,12 +162,13 @@ class ExecutionWorker:
         self._brokers = _brokers(mode, *made)
         stage = table.stage(RECOVER_STAGE)
         if stage != RECOVER_ROW:
-            # Recover would read the broker before the last send went out.
+            # Recover would read the broker before the last send went out, or before the
+            # last session's read after its close.
             self._brokers = Halt(
                 f"the table's row of {RECOVER_STAGE} is not the one it declares, so set "
                 "recover's row in the deployment's stage table to "
                 "ithildinruntime.runtime.execution_worker.RECOVER_ROW, which captures, reads "
-                f"data, keeps the plan's order and follows {SEND_STAGE}"
+                f"data, keeps the plan's order and follows {SEND_STAGE} and {CLOSE_STAGE}"
             )
         # A row that reads nothing still builds the stage from a table that declares the
         # data row, and the stage then halts each decision before it reads data.
@@ -174,6 +191,33 @@ class ExecutionWorker:
         self.send: SendStage | None = None
         if SEND_STAGE in {row.name for row in table.stages}:
             self.send = self._send(table, storage, clock, writer, deployment, run, release)
+        self.close: CloseStage | None = None
+        if CLOSE_STAGE in {row.name for row in table.stages}:
+            close = table.stage(CLOSE_STAGE)
+            brokers = self._brokers
+            if close != CLOSE_ROW:
+                # The read could start before the last send went out.
+                brokers = Halt(
+                    f"the table's row of {CLOSE_STAGE} is not the one it declares, so set its "
+                    "row in the deployment's stage table to "
+                    "ithildinruntime.runtime.execution_worker.CLOSE_ROW, which captures, reads "
+                    f"{SEND_STAGE} and keeps the plan's order"
+                )
+            self.close = CloseStage(
+                self.account,
+                brokers,
+                storage,
+                clock,
+                stage=close.name,
+                kind=close.kind,
+                decisions=decisions,
+                deployment=deployment,
+                run=run,
+                release=release,
+                config_hashes=table.hashes_for(close.name),
+                # Recover pages the worker's own halt at every decision, so the read does not.
+                reported=self._brokers if isinstance(self._brokers, Halt) else None,
+            )
         # The kill switch's pass, which the loop's kept handler runs.
         hashes = (
             table.hashes_for(SEND_STAGE) if SEND_STAGE in {r.name for r in table.stages} else {}
@@ -232,11 +276,13 @@ class ExecutionWorker:
         )
 
     @property
-    def handlers(self) -> Mapping[str, RecoverStage | SendStage]:
+    def handlers(self) -> Mapping[str, RecoverStage | SendStage | CloseStage]:
         """Each of this worker's stages that is built, by its name."""
-        built: dict[str, RecoverStage | SendStage] = {RECOVER_STAGE: self.recover}
+        built: dict[str, RecoverStage | SendStage | CloseStage] = {RECOVER_STAGE: self.recover}
         if self.send is not None:
             built[SEND_STAGE] = self.send
+        if self.close is not None:
+            built[CLOSE_STAGE] = self.close
         return built
 
     @property
@@ -355,9 +401,9 @@ def _brokers(
         return Halt("no broker is built: the mode is none of backtest, shadow, paper and live")
     match known:
         case Mode.SHADOW:
-            return Halt(f"no broker is built on shadow until {_SHADOW} are closed")
+            return Halt(f"no broker is built on shadow until {_SHADOW} is closed")
         case Mode.PAPER:
-            return Halt(f"no broker is built on paper until {_PAPER} is, once {_SHADOW} are closed")
+            return Halt(f"no broker is built on paper until {_PAPER} is, once {_SHADOW} is closed")
         case Mode.LIVE:
             return Halt("no broker is built on live, which only the owner switches an account to")
         case Mode.BACKTEST:

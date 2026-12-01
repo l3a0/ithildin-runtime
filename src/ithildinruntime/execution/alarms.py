@@ -1,4 +1,4 @@
-"""Each kind of alarm the order path, recover, send and the execution worker raise.
+"""Each kind of alarm the order path, recover, send, the read after the close and the worker raise.
 
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
 row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A
@@ -14,6 +14,7 @@ from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
 __all__ = [
     "ANSWER_REFUSED",
     "CLAIM_TAKEN",
+    "CLOSE_READ",
     "HELD",
     "IN_DOUBT",
     "LEASE_ABSENT",
@@ -22,6 +23,7 @@ __all__ = [
     "LEASE_REWRITE",
     "LEASE_TAKEN",
     "LEGS_STAND",
+    "LONE_LEG",
     "LOSS_FIRED",
     "LOSS_PAST",
     "MOVED_BY_ANOTHER",
@@ -39,6 +41,7 @@ __all__ = [
 
 _ORDER = "Alarms on the order path"
 _LEASE = "Alarms on leases and takeover"
+_FILL = "Alarms on a fill and a quote"
 
 IN_DOUBT = Kind(
     "execution.in-doubt", _ORDER, "An order first journaled `InDoubt`", EXPLAIN, Clears.BY_MODE
@@ -117,6 +120,14 @@ OPEN_PAST_CLOSE = Kind(
     _ORDER,
     "An order that the book and the broker both hold open past its session's close",
 )
+CLOSE_READ = Kind(
+    "execution.close-read",
+    _ORDER,
+    "The read after the close halts",
+    EXPLAIN,
+    Clears.BY_MODE,
+)
+LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)
 # The page before the process's last tries, and the one after them, are two kinds, so a
 # pager never holds the outcome as a repeat of the attempt.
 PROCESS_ENDING = Kind(
