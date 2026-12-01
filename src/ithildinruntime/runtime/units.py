@@ -327,7 +327,7 @@ def _container_unit(place: Environment, box: _Container) -> str:
         f"TimeoutStopSec={timeout}s",
         *pre,
         f"ExecStart=/bin/sh -c '{_docker_run(place, box)}'",
-        f"ExecStop=-{_DOCKER} stop --time {timeout - _STOP_MARGIN} {box.container}",
+        f"ExecStop=-{_DOCKER} stop --timeout {timeout - _STOP_MARGIN} {box.container}",
         f"ExecStopPost=-{_COMMAND} stopped %n",
     ]
     return "\n".join(lines) + "\n"

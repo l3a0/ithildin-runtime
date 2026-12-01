@@ -147,7 +147,7 @@ def test_the_supervisors_stop_outlasts_a_halt_for_every_strategy_with_the_store_
         text = unit_file(component)
         (timeout,) = setting(text, "TimeoutStopSec")
         (stop,) = setting(text, "ExecStop")
-        waits = int(re.search(r"--time (\d+)", stop).group(1))  # type: ignore[union-attr]
+        waits = int(re.search(r"--timeout (\d+)", stop).group(1))  # type: ignore[union-attr]
         assert 0 < waits < int(timeout.removesuffix("s")), component
     assert STOP_TIMEOUTS["supervisor"] == 600
 
@@ -218,7 +218,7 @@ def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> Non
     instance = "ithildin-" + component + ("-%i" if component in WORKERS else "")
     assert f"--name {instance} " in start
     assert setting(text, "ExecStartPre")[0] == f"-/usr/bin/docker rm --force {instance}"
-    assert setting(text, "ExecStop")[0].startswith("-/usr/bin/docker stop --time ")
+    assert setting(text, "ExecStop")[0].startswith("-/usr/bin/docker stop --timeout ")
     assert setting(text, "ExecStop")[0].endswith(f" {instance}")
     assert setting(text, "ExecStopPost") == [
         "-/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stopped %n"
