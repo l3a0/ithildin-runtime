@@ -1114,6 +1114,62 @@ def test_a_restart_on_another_boot_stores_the_stop_and_holds_as_a_lost_machine(
     assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
 
 
+def test_another_boot_starts_the_supervisor_first_then_again_once_the_result_lands(
+    world: World,
+) -> None:
+    """The order the runbook gives after a reboot: the supervisor's first start on the new
+    boot holds every strategy, writes the release file that starts monitoring, and stalls at
+    once. A second start on that boot, once the result lands, stores the stop and holds
+    nothing more."""
+    from zoneinfo import ZoneInfo
+
+    from ithildinruntime.runtime.entry import trading_day
+
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    assert world.supervisor().run(TODAY).code == EXIT_STALLED
+    world.timer.at = datetime(2026, 10, 2, 23, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(
+        UTC
+    )
+    day = trading_day(world.timer.now())
+    first = world.supervisor(boot="boot-b").run(day)
+    assert first.code == EXIT_STALLED, first.line
+    assert (world.root / "local" / "release").read_text() == f"{RELEASE}\n{TODAY}\nboot-b\n"
+    held = world.held()
+    assert held != []
+    assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
+    assert _stop_of(world) is None
+    stall = world.alarms()[-1]
+    assert "This start already holds every strategy" in stall
+    # The result lands, as monitoring's does once the path unit has started it.
+    world.results()
+    second = world.supervisor(boot="boot-b").run(day)
+    assert second.code == EXIT_STOPPED, second.line
+    assert _stop_of(world) is not None
+    assert world.held() == held
+    assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
+
+
+def test_a_stall_alarm_after_a_hold_says_every_strategy_is_already_held(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    world.supervisor().run(TODAY)
+    world.supervisor(boot="boot-b").run(TODAY)
+    (stall,) = [a for a in world.alarms() if "ends with no stop" in a][1:]
+    assert stall.endswith(
+        "so the supervisor ends with no stop. This start already holds every strategy after an "
+        "unclean stop, and they stay held until a person clears them. Once every missing result "
+        "and record lands, a person who starts the supervisor's unit again on this boot before "
+        "midnight in New York on the run's day still stores the stop, or the run's halt where "
+        "one is owed, and otherwise the next session's start holds every strategy again"
+    )
+    assert "unless" not in stall
+
+
 def test_a_restart_after_midnight_on_a_weekend_starts_no_run_and_stores_no_stop(
     world: World,
 ) -> None:

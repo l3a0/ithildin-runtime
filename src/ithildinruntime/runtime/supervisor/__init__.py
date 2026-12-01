@@ -53,6 +53,9 @@ One start runs in this order.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, or a ping-only
    entry monitoring has not recorded that long past the entry's own time,
    alarms, naming each against its own time, and the start ends with no stop.
+   Where this start's hold found an unclean stop, every strategy is already
+   held, so the alarm says a later start still stores the stop and no longer
+   promises that it keeps the next session from holding them.
 
 It is safe as one instance, because each write it makes is create-only. A
 second instance acting on the same read of the run needs the plan's lease,
@@ -135,7 +138,7 @@ from .alarms import (
 )
 from .deadline import STALL_AFTER_CLOSE, STOP_AFTER_CLOSE, past_deadline
 from .hold import COMPONENT as HOLD_COMPONENT
-from .hold import HoldFailed, Starts, hold_after_unclean_stops, who, write_halts
+from .hold import HoldFailed, Starts, Unclean, hold_after_unclean_stops, who, write_halts
 
 __all__ = [
     "EXIT_ASKED",
@@ -289,6 +292,7 @@ class Supervisor:
                 STARTS_UNREAD,
                 f"{self._deployment}: the start records of {run} could not be read: {_said(error)}",
             )
+        found: tuple[Unclean, ...] = ()
         if self._trading:
             try:
                 found = hold_after_unclean_stops(
@@ -358,7 +362,7 @@ class Supervisor:
                 "directory is writable by the supervisor alone",
             )
             return Outcome(EXIT_PLAN, f"the local release file could not be written: {error}")
-        return self._watch(plan)
+        return self._watch(plan, held=bool(found))
 
     def _name_standing_halts(self, today: date) -> None:
         """Alarm on each strategy a halt still holds, which a later clean start never clears."""
@@ -481,7 +485,10 @@ class Supervisor:
 
     # Watching
 
-    def _watch(self, plan: Plan) -> Outcome:
+    def _watch(self, plan: Plan, *, held: bool = False) -> Outcome:
+        """Watch the run to its stop, or to the reason it ends. `held` says this start's hold
+        found an unclean stop, so every strategy is already held, and the stall alarm says so
+        rather than promise a restart can keep the next session from holding them."""
         stages = [stage.name for stage in self._table.stages]
         decisions = [d.at for d in plan.decisions]
         end = _end(plan, self._sessions)
@@ -533,16 +540,25 @@ class Supervisor:
                     for at in pings
                 ]
                 said = "; and ".join(parts)
+                if held:
+                    after = (
+                        "This start already holds every strategy after an unclean stop, and "
+                        "they stay held until a person clears them. Once every missing result "
+                        "and record lands, a person who starts the supervisor's unit again on "
+                        "this boot before midnight in New York on the run's day still stores "
+                        "the stop, or the run's halt where one is owed, and otherwise the next "
+                        "session's start holds every strategy again"
+                    )
+                else:
+                    after = (
+                        "The next session's start holds every strategy, unless every missing "
+                        "result and record lands and a person starts the supervisor's unit "
+                        "again on this boot before midnight in New York on the run's day, which "
+                        "stores the stop, or the run's halt where one is owed"
+                    )
                 self._raise(
                     STALL,
-                    f"{self._deployment}: {said}, so the supervisor ends with no stop. The next "
-                    "session's start "
-                    "holds every strategy, unless every missing result and record lands and a "
-                    "person "
-                    "starts the supervisor's unit again on this boot before midnight in New "
-                    "York on the run's day, which stores the stop, "
-                    "or the run's "
-                    "halt where one is owed",
+                    f"{self._deployment}: {said}, so the supervisor ends with no stop. {after}",
                 )
                 return Outcome(EXIT_STALLED, f"{plan.run} stalled: {said}")
             if self._wait(self._tick):
