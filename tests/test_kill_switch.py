@@ -7,6 +7,7 @@ since its orders are market-on-close orders that rest until the close.
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import timedelta
 
@@ -183,14 +184,18 @@ def test_an_empty_list_still_cancels_every_order_the_journal_holds(monkeypatch) 
 
     def empty(self):
         listed = real(self)
-        emptied.append(len(listed.orders))
-        return replace(listed, orders=())
+        handed = replace(listed, orders=())
+        emptied.append((len(listed.orders), len(handed.orders)))
+        return handed
 
     monkeypatch.setattr(SimulatedBroker, "open_orders", empty)
     calls = journaled_first(made, monkeypatch)
     switch(made)(lambda: None)
-    # The broker listed both orders, and the pass read the list as empty.
-    assert emptied and emptied[0] == 2
+    # The broker listed both orders, and the read the pass stored holds none.
+    assert emptied and emptied[0][0] == 2
+    first = next(e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key)
+    raw = made.store.get(first.ref.key)
+    assert json.loads(raw[raw.index(b"{") :])["body"]["entries"][0]["orders"] == []
     assert len(calls) == 2
     assert made.states() == {FIRST: "Cancelled", SECOND: "Cancelled"}
 
@@ -730,6 +735,8 @@ def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch, befor
     # earlier refusal names the pair's entry, so each leg gets the switch's one cancel.
     assert calls.count("sim-o-1") == 1
     assert calls.count("sim-o-2") == 1
+    # The broker refused both legs' cancels, so both still rest.
+    assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
 
 
 def test_an_earlier_pulls_refusal_stops_none_of_a_new_pulls_cancels(monkeypatch) -> None:
@@ -760,8 +767,8 @@ def test_an_earlier_pulls_refusal_stops_none_of_a_new_pulls_cancels(monkeypatch)
 def test_a_second_instance_that_read_before_the_refusal_sends_none(monkeypatch) -> None:
     """A second instance whose pass begins on a view read before the first one's refusal sends none.
 
-    Storing its own read of the broker reads the journal again, so the view that reaches
-    the cancel already holds the refusal. The rule's view under the lease is pinned by
+    The order path reads the journal again under the lease, so the stale start changes no
+    outcome. The rule's view under the lease is pinned by
     `test_instances_whose_view_predates_the_pulls_first_read_send_no_extra_cancel`.
     """
     made = faulted(CancelFault.REFUSE)
@@ -809,6 +816,8 @@ def test_passes_past_a_decisions_numbered_keys_each_store_their_read(monkeypatch
         made.clock.at += timedelta(seconds=10)
     reads = [e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key]
     assert len({e.ref.key for e in reads}) == len(reads) >= 5
+    # Each pass numbers its keys from 1, and the patch stops it at 2.
+    assert {int(e.ref.key.rsplit("-", 1)[1].removesuffix(".json")) for e in reads} <= {1, 2}
 
 
 def test_an_order_left_sending_keeps_the_pass_from_reading_done(monkeypatch) -> None:
@@ -873,9 +882,11 @@ def test_a_refused_cancel_goes_out_once_while_every_read_of_the_broker_fails(mon
         assert "the broker's open orders could not be read" in halted.value.reason
         made.clock.at += timedelta(seconds=10)
     assert calls.count("sim-o-1") == 1
+    # The broker refused that cancel, so FIRST still rests.
+    assert made.view().orders[FIRST].state is OrderState.ACKNOWLEDGED
 
 
-def test_a_cancel_sent_after_a_failed_read_names_the_pulls_newest_read(monkeypatch) -> None:
+def test_a_cancel_sent_after_a_failed_read_names_a_read_of_the_pull(monkeypatch) -> None:
     """Its refusal is then this pull's, so a later pass whose read fails sends it no more."""
     from ithildinruntime.execution.lease import AccountLease
 
@@ -906,7 +917,7 @@ def test_a_cancel_sent_after_a_failed_read_names_the_pulls_newest_read(monkeypat
 
     def first_read_only(self):
         # Only the first read of all comes back, so no later read of the pull stands, and
-        # FIRST's cancel in a later pass names the pull's one read, its newest.
+        # FIRST's cancel in a later pass names the pull's one read.
         if not reads:
             reads.append(True)
             return real_read(self)
@@ -927,6 +938,72 @@ def test_a_cancel_sent_after_a_failed_read_names_the_pulls_newest_read(monkeypat
             assert failed_take == [True] and calls == ["sim-o-2"]
     assert calls.count("sim-o-1") == 1
 
+
+
+def test_a_cancel_names_the_pass_own_read_or_else_the_pulls_newest(monkeypatch) -> None:
+    """A cancel's cause is the read its pass made, and the pull's newest where that failed."""
+    from ithildinruntime.execution.lease import AccountLease
+    from ithildinruntime.execution.sync import recorded
+    from ithildinruntime.journal import CancelEntry
+
+    made = resting()
+    pull(made)
+    real_take = AccountLease.take
+    real_cancel = OrderPath.cancel
+    real_read = SimulatedBroker.open_orders
+    cancelling: list[str] = []
+    failed_take: list[bool] = []
+    others: list[int] = []
+    reads: list[bool] = []
+
+    def cancel(path, name, *args, **kwargs):
+        cancelling.append(name)
+        try:
+            return real_cancel(path, name, *args, **kwargs)
+        finally:
+            cancelling.pop()
+
+    def pull_reads() -> list[int]:
+        view = made.view()
+        return sorted(n for n, read in view.reads.items() if "-orders-" in read.ref.key)
+
+    def take(self, holder, *args, **kwargs):
+        # FIRST's first take fails, so its cancel waits for a pass whose read fails.
+        if cancelling == [FIRST] and not failed_take:
+            failed_take.append(True)
+            raise StoreUnavailable(self.key, "SlowDown: try again")
+        # Before SECOND's cancel, another instance stores a later read of the pull.
+        if cancelling == [SECOND] and not others:
+            read = made.view().reads[pull_reads()[-1]]
+            recorded(made.account, made.account.view(lambda: None), lambda w: read, lambda: None)
+            others.append(pull_reads()[-1])
+        return real_take(self, holder, *args, **kwargs)
+
+    def first_two_reads(self):
+        reads.append(True)
+        if len(reads) <= 2:
+            return real_read(self)
+        raise BrokerUnavailable("open_orders", TimeoutError)
+
+    monkeypatch.setattr(OrderPath, "cancel", cancel)
+    monkeypatch.setattr(AccountLease, "take", take)
+    monkeypatch.setattr(SimulatedBroker, "open_orders", first_two_reads)
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    own, other, after = pull_reads()
+    assert failed_take == [True] and others == [other] and own < other < after
+    made.clock.at += timedelta(seconds=10)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert "the broker's open orders could not be read" in halted.value.reason
+    causes = {
+        e.client_order_id: e.cause for e in entries(made) if isinstance(e, CancelEntry)
+    }
+    # SECOND's cancel names its pass's own read, not another instance's later one.
+    assert causes[SECOND] == own
+    # FIRST's cancel, sent after its pass's read failed, names the pull's newest read.
+    assert causes[FIRST] == after
 
 # Round 3 of the review of PR #279
 
@@ -1036,10 +1113,12 @@ def test_instances_whose_view_predates_the_pulls_first_read_send_no_extra_cancel
     landed: list = []
     hooks.append(read_the_pull)
     stales = [switch(made) for _ in range(stale)]
+    inner_runs: list[int] = []
     for inner in reversed(stales[1:]):
-        hooks.append(lambda inner=inner: run(inner))
+        hooks.append(lambda inner=inner: inner_runs.append(1) or run(inner))
     run(stales[0])
-    # The stale instance has sent its cancel before the deferred one goes. The rule asked on
+    assert len(inner_runs) == stale - 1
+    # A stale instance has sent its cancel before the deferred one goes. The rule asked on
     # the view under the lease finds the pull's read there and lets it go, where the stale
     # view, which holds no read of the pull, would have held it back.
     assert calls.count("sim-o-1") == 2, calls
@@ -1077,6 +1156,8 @@ def test_a_lookup_of_another_order_is_no_read_of_the_pull(monkeypatch, pass_orde
         made.clock.at += timedelta(seconds=10)
     # While every open-orders read fails, the refused cancel goes out once.
     assert calls.count(sim) == 1
+    # The broker refused that cancel, so the refused leg still rests.
+    assert made.view().orders[refused].state is OrderState.ACKNOWLEDGED
     assert any(isinstance(e, ReadEntry) and "-lookup-" in e.ref.key for e in entries(made))
 
 
