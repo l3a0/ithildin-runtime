@@ -2019,10 +2019,11 @@ def test_an_error_from_a_delete_other_than_an_unavailable_queue_ends_the_loop(tm
 def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path, silent_from) -> None:
     """The queue refuses, the pool fills with no answer between, and the refusals go on after.
 
-    One receive is asked while the handler is free and refused only once the
-    pool is full, at reading 1.5, so it too is a refusal from before the busy
-    time. The refusals after the busy time read 5.0, so a count started at
-    reading 0 or 1.5 would end the loop there. It goes on receiving.
+    One receive is asked while the handler is free, and refused at reading 1.5
+    only once the pool has filled and the handler has ended, so the pool is
+    free again when it lands. It is still a refusal from before the busy time.
+    The refusals after it read 5.0, so a count started at reading 0 or 1.5
+    would end the loop there. It goes on receiving.
 
     The queue either refuses from reading 0, or answers until the held receive,
     whose refusal is then the first of the silence. Either way the alarm that
@@ -2068,11 +2069,14 @@ def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path, silent_fro
         # The ticker's recheck, not an answer from the queue, fills the pool.
         clock.at = 1.5
         assert started.wait_for(lambda: bool(waiting.started), 5)
-        # That receive is refused now, at 1.5 with the pool full, and the one
-        # after it, once the handler is done, at 5.0.
+        # The handler ends first, so that receive is refused at 1.5 with the
+        # pool free again, and the one after it at 5.0.
+        waiting.go.set()
+        assert started.wait_for(
+            lambda: (folder.root / _key("alpha")).exists() and not made._running, 5
+        )
         queue.then = 5.0
         queue.answer.set()
-        waiting.go.set()
         # The loop asks again after the refusal at 5.0, so it dealt with it and went on.
         assert started.wait_for(lambda: queue.after_held >= 2 or bool(started.errors), 5)
         assert not started.errors and started.threads["alpha"].is_alive()
@@ -2081,6 +2085,12 @@ def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path, silent_fro
     # reading 0 or 1.5, so the alarm that it is silent goes out once.
     assert not [reason for reason in alarms.reasons if "stopped receiving" in reason]
     assert sum("answered no receive" in reason for reason in alarms.reasons) == 1
+    # It counts from that first refusal: 1.5 of silence when it is reading 0,
+    # and 3.5 by 5.0 when it is the held refusal.
+    seconds = "2" if silent_from == "reading 0" else "4"
+    assert [r for r in alarms.reasons if f"answered no receive for {seconds} seconds" in r], (
+        alarms.reasons
+    )
 
 
 def test_an_error_from_a_release_other_than_an_unavailable_queue_ends_the_loop(

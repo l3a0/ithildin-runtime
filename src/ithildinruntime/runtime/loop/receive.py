@@ -63,8 +63,9 @@ How the loop runs, in order.
    receive asked before every handler was last busy, and refused after, starts
    no count, and the count starts at the next refusal instead. A
    queue that has answered nothing for longer than `deaf_after` while a
-   backlog keeps every handler busy alarms once, and the loop ends once a
-   handler frees and the refusals go on.
+   backlog keeps every handler busy alarms once. With no handler kept, the
+   loop ends once a handler frees and the refusals go on. With one kept, its
+   slot goes on asking while the others are busy, so those refusals count.
 7. **A hung handler stops the heartbeat.** A handler reports progress through
    the function it is handed. The loop beats only while every busy handler
    has reported within the heartbeat limit, so the host's watchdog kills a
