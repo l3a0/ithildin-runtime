@@ -419,29 +419,29 @@ def test_a_record_in_a_stored_capture_reads_back_as_it_was() -> None:
 
 
 def test_a_second_attempt_whose_read_holds_a_new_record_halts_as_a_move() -> None:
-    from ithildinruntime.execution.recover import _moved
+    from ithildinruntime.execution.recover import account_moved
 
     record = made()
     world, brokers = booked(record)
     attempt(world, brokers)
     first = world.entry(ACCOUNT_OUTPUT)
     without = replace(first, records=replace(first.records, records=()))
-    assert _moved(without, first) == ["records"]
+    assert account_moved(without, first) == ["records"]
     # One only the first holds, dated before the later read's bound, is no move.
     later = replace(without, since=record.at + timedelta(microseconds=1))
-    assert _moved(first, later) == []
-    assert _moved(first, replace(without, since=record.at)) == ["records"]
+    assert account_moved(first, later) == []
+    assert account_moved(first, replace(without, since=record.at)) == ["records"]
 
 
 def test_a_second_attempt_that_reads_a_record_again_later_is_no_move() -> None:
-    from ithildinruntime.execution.recover import _moved, differences
+    from ithildinruntime.execution.recover import account_moved, differences
 
     world, brokers = booked(made())
     attempt(world, brokers)
     first = world.entry(ACCOUNT_OUTPUT)
     stamped = tuple(replace(r, received_at=r.received_at + DAY) for r in first.records.records)
     later = replace(first, records=replace(first.records, records=stamped))
-    assert _moved(first, later) == []
+    assert account_moved(first, later) == []
     assert differences(first, later).startswith("Only the times the pages came differ")
 
 

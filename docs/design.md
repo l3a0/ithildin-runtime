@@ -420,8 +420,9 @@ Ten entries define the design's terms.
    one decision, such as a snapshot or a forecast, at a key fixed by the run,
    the component's stage, the decision and the output's name.
 2. A **stage** is one step a component takes in a decision. Most components
-   take one. Execution takes two, recover and send, and monitoring takes two,
-   reconcile and report, because each acts at two points in a decision.
+   take one. Execution takes three, recover, send and the read after the
+   close, and monitoring takes two, reconcile and report, because each acts at
+   more than one point in a decision.
 3. A **decision result** is the blob a stage writes last for a decision, at a
    key fixed by the run, the stage and the decision. It either lists the
    stage's output files for the decision, by key and SHA-256, or it is a
@@ -621,9 +622,10 @@ report naming the last journal entry it read as an input so a rerun reads
 the same journal. When S3 refuses one of their writes because the key
 exists, the contract compares the stored blob's SHA-256 with the stage's
 own. Equal means an earlier attempt already did this work. Different means
-the stage is not deterministic, which is a bug, so it halts. Two stages
-capture something that may not come again: data's snapshot, and
-execution's recover stage, which reads the broker. Execution's send stage
+the stage is not deterministic, which is a bug, so it halts. Three stages
+capture something that may not come again: data's snapshot,
+execution's recover stage, which reads the broker, and execution's read after
+the close, which reads it again once a session's close has passed. Execution's send stage
 reads the broker again, but as a fresh read on every attempt, which the design choice
 to fetch and sync before changing state asks for, and it stores each read as an output file beside the hash the journal holds,
 rather than as a capture the first one wins. For those the first
@@ -638,7 +640,7 @@ valuation, and builds only one that is missing
 ([What a second attempt goes on from](architecture/06-runtime.md#what-a-second-attempt-goes-on-from)).
 The table also names the stages a stage **follows**, whose result for the
 decision before must be stored before it starts, a halt included. Recover
-follows the send stage. It reads no such result, so a stage it follows is no
+follows the send stage and the read after the close. It reads no such result, so a stage it follows is no
 input of it.
 The price is that a decision resumed after marketlake restated its data
 trades on the first capture, wrong values included, and only the alarm on
@@ -861,7 +863,7 @@ cleanly, which its unit does not restart.
 ### Rule 7: monitoring tells the owner once
 
 **Monitoring tells the owner once.** Monitoring, the one worker that reads
-every component's results and holds the alert channel, journals every
+every component's results, apart from execution's read after the close, which pages its own halt so that no decision's report waits for the close, and holds the alert channel, journals every
 halt with its reason and raises an alarm on the halt that names no
 earlier one. Within one run, a run of halts with the same reason alarms
 once, and again only after a decision succeeds, so a fault that persists
@@ -1707,11 +1709,12 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
    queue for another, which may start the same decision again. The
    create-only result keeps the first result stored, and a stage that writes
    outside rests on its own claim and on [#10](https://github.com/l3a0/ithildin-runtime/issues/10)'s lease on the account.
-4. **Stages that read the journal keep the plan's order.** Execution's two
+4. **Stages that read the journal keep the plan's order.** Execution's
    stages and monitoring's reconcile read a book the decision before
    changed, so a handler starts decision N of one of them only once the same
    stage's result for decision N−1 is stored, a halt included. Recover also
-   follows the send stage, so it starts only once send's is stored. Every other
+   follows the send stage and the read after the close, so it starts only once
+   both of theirs are stored. Every other
    stage reads only blobs keyed by its own decision, so its handlers may run
    decisions side by side.
 5. **A handler's failure stays in its item.** A handler that raises an error
@@ -3943,7 +3946,7 @@ glossing it.
 | **worker** | One component, meaning one module of the charter's module table, run as its own process, which the host keeps running. It listens on its queue through its receive loop, which hands each item to a handler in its pool, reads its input blobs, writes its output blobs, and reaches the outside world only through the adapter at its edge. [Processes and files](#processes-and-files) gives its rules |
 | **blob** | One object in storage, written once and never replaced, except a lease, which its holder rewrites only by a condition on the tag it last got |
 | **output file** | A blob holding one thing a stage produced for one decision, at a key fixed by the run, the stage, the decision and the output's name |
-| **stage** | One step a component takes in a decision. Execution's are recover and send, and monitoring's are reconcile and report. Every other component has one |
+| **stage** | One step a component takes in a decision. Execution's are recover, send and the read after the close, and monitoring's are reconcile and report. Every other component has one |
 | **decision result** | The blob a stage writes last for a decision, at a key fixed by the run, the stage and the decision, listing its output files by key and SHA-256 or saying the decision halted. One key, so a stage ends each decision exactly once |
 | **receive loop** | The one event loop in each worker, and in the supervisor, that reads its queue and hands each item, a stage and a decision, to a free handler. [How a component learns of a change](#how-a-component-learns-of-a-change) gives its rules |
 | **handler** | One thread of a worker's pool, which works on one item at a time, independently of the worker's other handlers |

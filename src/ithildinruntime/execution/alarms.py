@@ -119,7 +119,7 @@ CLOSE_READ = Kind(
     EXPLAIN,
     Clears.BY_MODE,
 )
-LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg", STATUS, Clears.BY_MODE)
+LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg after the close", STATUS, Clears.BY_MODE)
 # The page before the process's last tries, and the one after them, are two kinds, so a
 # pager never holds the outcome as a repeat of the attempt.
 PROCESS_ENDING = Kind(

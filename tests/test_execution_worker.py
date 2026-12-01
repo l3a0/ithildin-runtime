@@ -256,7 +256,7 @@ def test_9_a_backtest_over_a_folder_recovers_through_the_loop(case: Case, monkey
     assert isinstance(clock, HistoryClock) and faults.events == faults.reads == faults.orders == {}
 
 
-SHADOW = "#150 and #151"
+SHADOW = "#150"
 
 
 def s3_store() -> S3Store:
@@ -273,10 +273,10 @@ def s3_store() -> S3Store:
 
 MODES = {
     # Each names the parts still open. A part that closes is taken out here and in the reason.
-    "shadow": (Mode.SHADOW, f"no broker is built on shadow until {SHADOW} are closed"),
+    "shadow": (Mode.SHADOW, f"no broker is built on shadow until {SHADOW} is closed"),
     "paper": (
         Mode.PAPER,
-        f"no broker is built on paper until #153 is, once {SHADOW} are closed",
+        f"no broker is built on paper until #153 is, once {SHADOW} is closed",
     ),
     "live": (
         Mode.LIVE,
@@ -586,6 +586,35 @@ def test_9_a_table_whose_send_row_is_another_halts_send_alone(case: Case) -> Non
     )
     # Recover still runs, since its row is the one the worker declares.
     assert worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet()).halt is None
+
+
+def test_9_a_table_whose_close_row_is_another_halts_the_read_alone_and_pages(case: Case) -> None:
+    case.opened()
+    rows = (DATA_ROW, RECOVER_ROW, SEND_ROW, replace(CLOSE_ROW, keeps_order=False))
+    worker = case.worker(table=Table(stages=rows, strategies=(CHAN,)))
+    case.data(0, case.silent)
+    assert worker.close is not None
+    result = worker.close(Item(AT[0], CLOSE_STAGE), _Quiet())
+    assert result.halt is not None
+    assert result.halt.reason == (
+        "the table's row of execution/close is not the one it declares, so set its row in the "
+        "deployment's stage table to ithildinruntime.runtime.execution_worker.CLOSE_ROW, which "
+        "captures, reads execution/send and keeps the plan's order"
+    )
+    # Recover reads the broker and pages nothing, so the read pages its own halt.
+    pages = [a for a in case.alarms.alarms if a.cause.startswith("execution.close-read")]
+    assert len(pages) == 1 and result.halt.reason in pages[0].reason
+    assert worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet()).halt is None
+
+
+def test_9_with_no_broker_the_read_after_the_close_halts_and_pages_nothing(case: Case) -> None:
+    case.opened()
+    worker = case.worker(mode=Mode.SHADOW)
+    assert worker.close is not None
+    result = worker.close(Item(AT[0], CLOSE_STAGE), _Quiet())
+    assert result.halt is not None
+    assert result.halt.reason == "no broker is built on shadow until #150 is closed"
+    assert not [a for a in case.alarms.alarms if a.cause.startswith("execution.close-read")]
 
 
 # Acceptance 5: the order of stages

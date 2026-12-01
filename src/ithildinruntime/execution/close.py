@@ -44,16 +44,13 @@ halted stage, and the next recover reads the same fills again before any order.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Protocol
 
 from ithildinruntime.core import (
-    ACCOUNT_OUTPUT,
     AFTER_CLOSE_OUTPUT,
-    AccountRead,
     AfterClose,
     BlobRef,
     Broker,
@@ -71,15 +68,14 @@ from ithildinruntime.core import (
     exact_product,
     exact_total,
     load_sessions,
-    reconcile,
 )
 from ithildinruntime.core.broker_step import leg_name
 from ithildinruntime.journal import ENDED, DecisionEntry, View
 
 from .account import Account
 from .alarms import CLOSE_READ, LONE_LEG
-from .recover import account_moved, differences, fills_since
-from .sync import UNSETTLED, journal_read, keeper, read_broker
+from .recover import fills_since
+from .sync import UNSETTLED, checked_read, same_cause
 
 __all__ = ["READ_AFTER", "CloseStage", "lone_legs"]
 
@@ -88,8 +84,6 @@ _FORMAT = 1
 # How long after a session's close the read waits, so a closing auction's fills have posted.
 READ_AFTER = timedelta(minutes=5)
 _ZERO = Decimal(0)
-# A stored lookup's key, which names its decision.
-_STORED = re.compile(r"runs/\S+?/lookup-[0-9]+\.json")
 
 
 class _Item(Protocol):
@@ -102,9 +96,11 @@ class CloseStage:
     """The handler the receive loop calls for the read after the close.
 
     `brokers` gives one decision's broker, or is the `Halt` that says why this
-    run has none. `decisions` is every decision time of the plan, which tells a
-    session's last decision from the others. An empty one makes every decision
-    its session's last.
+    run has none. `reported` is that halt where recover's halt at every decision
+    already pages it, as a run with no broker's does, so this stage pages it no
+    more. Any other halt pages. `decisions` is every decision time of the plan,
+    which tells a session's last decision from the others. An empty one makes
+    every decision its session's last.
     """
 
     def __init__(
@@ -121,11 +117,13 @@ class CloseStage:
         run: str,
         release: str,
         config_hashes: Mapping[str, str],
+        reported: Halt | None = None,
     ) -> None:
         if not release:
             raise ValueError("the read after the close names its release, which an attempt checks")
         self._account = account
         self._brokers = brokers
+        self._reported = reported
         self._clock = clock
         self._decisions = tuple(decisions)
         # Each alarm this process has sent, so a cause that stands pages once.
@@ -156,6 +154,9 @@ class CloseStage:
             ref = self._read(decision, session.day, at, report)
         except Halt as halt:
             if not isinstance(self._brokers, Halt):
+                # A halted read judges no lone leg, so its page says so rather than stay quiet.
+                halt = Halt(f"{halt.reason}. No lone leg was judged, since the read halted")
+            if self._brokers is not self._reported or self._reported is None:
                 self._alarm(CLOSE_READ, halt.reason, at.isoformat(), report)
             return decision.halted(halt)
         return decision.done(ref)
@@ -179,34 +180,21 @@ class CloseStage:
                 f"{said}"
             )
         path = account.path(brokers(at), report)
-        made = read_broker(path, fills_since(view))
-        capture = decision.capture(ACCOUNT_OUTPUT, AccountRead, made, differences)
-        read = capture.entry
-        if read != made and (moved := account_moved(read, made)):
-            raise Halt(
-                f"{capture.ref.key} and this attempt's read of the broker differ in "
-                f"{', '.join(moved)}, so the account may have moved between two attempts at "
-                "the read after the close"
-            )
-        view, seq = journal_read(
+        _, _, view, seq = checked_read(
             account,
             path,
             view,
-            capture.ref,
-            read,
+            decision,
+            fills_since(view),
+            deployment=self._run.deployment,
+            run=self._run.run,
             stage=self._run.stage,
             at=at,
             clock=self._clock,
-            keep=keeper(decision, self._run.deployment, self._run.run, self._run.stage, at),
             report=report,
+            attempts="the read after the close",
+            when=f"after the close of {day.isoformat()}, ",
         )
-        view = account.view(report)
-        if found := reconcile(view.book, view.live.values(), read, view.late):
-            said = "; ".join(str(difference) for difference in found)
-            raise Halt(
-                f"after the close of {day.isoformat()}, the book and the broker differ, as "
-                f"{capture.ref.key} holds it: {said}"
-            )
         planned = _planned(view, day)
         for scope, reason in lone_legs(view, planned, day):
             self._alarm(LONE_LEG, reason, scope, report)
@@ -222,7 +210,7 @@ class CloseStage:
 
     def _alarm(self, kind: Kind, reason: str, scope: str, report: Callable[[], None]) -> None:
         """Send an alarm once in this process for one cause, a stored lookup's key left out."""
-        said = f"{kind.cause}:{_STORED.sub('a stored lookup', reason)}"
+        said = f"{kind.cause}:{same_cause(reason)}"
         if said in self._said:
             return
         self._said.add(said)
@@ -255,10 +243,16 @@ def lone_legs(
     """Each lone leg the session of `day` left, as the alarm's scope and its reason.
 
     A strategy's orders in one decision are its legs, and a pair is two or more.
-    It is a lone leg where after the close one leg has shares filled and another
-    has fewer than it asked, so the fills leave a net exposure the decision did
-    not ask for. The reason names each leg, its filled and asked shares, and the
-    net exposure, the sum of its legs' fills at their prices, a buy above zero.
+    It is a lone leg where after the close the legs have not each filled the
+    same share of what they asked, so the fills leave a net exposure the
+    decision did not ask for. A pair filled at its own ratio, in part or whole,
+    or not at all, is none. The reason names each leg, its filled and asked
+    shares and its state, and the net exposure, the sum of its legs' fills at
+    their prices, a buy above zero.
+
+    It is one check, at the read after the close, which a read that halts never
+    reaches. The check a written time after a first fill, which alerts whether
+    or not a halt holds, is #11's, as #50 asks.
     """
     pairs: dict[tuple[datetime, str], list[OrderIntent]] = {}
     for entry, intent in planned:
@@ -269,12 +263,17 @@ def lone_legs(
             continue
         held = [(leg, view.orders.get(leg.client_order_id)) for leg in legs]
         filled = [order.filled if order is not None else _ZERO for _, order in held]
-        if all(f == _ZERO for f in filled) or all(
-            f.copy_abs() == leg.qty.copy_abs() for (leg, _), f in zip(held, filled, strict=True)
+        first, asked = filled[0], legs[0].qty
+        # Each leg's share filled, compared across by cross products, so no division rounds.
+        if all(
+            exact_product("a leg's share", f, asked)
+            == exact_product("a leg's share", first, leg.qty)
+            for leg, f in zip(legs, filled, strict=True)
         ):
             continue
         said = [
-            f"{leg_name(leg, _shown(leg, order))} filled {f} of {leg.qty}"
+            f"{leg_name(leg, _shown(leg, order))} filled {f} of {leg.qty}, "
+            f"{order.state if order is not None else 'with no entry'}"
             for (leg, order), f in zip(held, filled, strict=True)
         ]
         net = _exposure(view, [order for _, order in held if order is not None])

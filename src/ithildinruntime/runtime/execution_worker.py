@@ -109,8 +109,8 @@ CLOSE_ROW = Stage(CLOSE_STAGE, StageKind.CAPTURING, inputs=(SEND_STAGE,), keeps_
 # send, and at most 35 seconds before a dead holder's lease can be taken over, twice over.
 HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
-# The parts of #10 that shadow waits for, and the one paper waits for beside them.
-_SHADOW = "#150 and #151"
+# The part of #10 that shadow waits for, and the one paper waits for beside it.
+_SHADOW = "#150"
 _PAPER = "#153"
 
 
@@ -215,6 +215,8 @@ class ExecutionWorker:
                 run=run,
                 release=release,
                 config_hashes=table.hashes_for(close.name),
+                # Recover pages the worker's own halt at every decision, so the read does not.
+                reported=self._brokers if isinstance(self._brokers, Halt) else None,
             )
         # The kill switch's pass, which the loop's kept handler runs.
         hashes = (
@@ -399,9 +401,9 @@ def _brokers(
         return Halt("no broker is built: the mode is none of backtest, shadow, paper and live")
     match known:
         case Mode.SHADOW:
-            return Halt(f"no broker is built on shadow until {_SHADOW} are closed")
+            return Halt(f"no broker is built on shadow until {_SHADOW} is closed")
         case Mode.PAPER:
-            return Halt(f"no broker is built on paper until {_PAPER} is, once {_SHADOW} are closed")
+            return Halt(f"no broker is built on paper until {_PAPER} is, once {_SHADOW} is closed")
         case Mode.LIVE:
             return Halt("no broker is built on live, which only the owner switches an account to")
         case Mode.BACKTEST:

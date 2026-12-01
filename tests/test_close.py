@@ -31,12 +31,14 @@ from ithildinruntime.core import (
     OrderState,
     OrderType,
     StageKind,
+    Stopped,
     TimeInForce,
     decode_output,
     encode,
     output_key,
     result_key,
 )
+from ithildinruntime.execution.alarms import LONE_LEG
 from ithildinruntime.execution.brokers.faults import Faults, ForeignOrder, OrderFault
 from ithildinruntime.execution.close import READ_AFTER, CloseStage, lone_legs
 from ithildinruntime.journal import TakeoverEntry
@@ -57,6 +59,7 @@ def stage(
     world: RecoverWorld,
     brokers: Callable[[datetime], Broker] | Halt | None = None,
     decisions: tuple[datetime, ...] = (),
+    reported: Halt | None = None,
 ) -> CloseStage:
     return CloseStage(
         world.account,
@@ -70,6 +73,7 @@ def stage(
         run=world.run,
         release=world.release,
         config_hashes=HASHES,
+        reported=reported,
     )
 
 
@@ -198,9 +202,45 @@ def test_a_read_after_its_close_waits_for_nothing() -> None:
 def test_no_broker_halts_the_read_and_pages_nothing() -> None:
     world, _ = traded((5, GLD, MOC))
     sent = list(world.alarms.sent)
-    result = closed(world, stage(world, brokers=Halt("no broker is built on shadow")))
+    none = Halt("no broker is built on shadow")
+    result = closed(world, stage(world, brokers=none, reported=none))
     assert result.halt is not None and result.halt.reason == "no broker is built on shadow"
+    # Recover pages that halt at every decision, so the read does not page it again.
     assert world.alarms.sent == sent
+
+
+def test_a_halt_given_as_the_broker_that_recover_does_not_page_pages() -> None:
+    world, _ = traded((5, GLD, MOC))
+    result = closed(world, stage(world, brokers=Halt("the table's row is another")))
+    assert result.halt is not None
+    assert any(a.cause.startswith("execution.close-read") for a in world.alarms.alarms)
+
+
+def test_a_stop_during_the_wait_ends_it_before_anything_is_written() -> None:
+    world, _ = traded((5, GLD, MOC))
+    rows, calls, blobs = len(world.rows()), world.log.calls, dict(world.store.blobs)
+
+    def stopped(at: datetime, report: object) -> None:
+        raise Stopped()
+
+    world.clock.wait_until = stopped  # type: ignore[method-assign]
+    with pytest.raises(Stopped):
+        stage(world)(Item(world.at, CLOSE_STAGE), Waits())
+    assert (len(world.rows()), world.log.calls, dict(world.store.blobs)) == (rows, calls, blobs)
+
+
+def test_a_second_attempt_where_the_account_moved_halts_and_journals_nothing() -> None:
+    world, _ = traded((5, GLD, MOC))
+    # The first attempt stores its capture and journals its read, and no result is stored.
+    assert stage(world)(Item(world.at, CLOSE_STAGE), Waits()).halt is None
+    rows = len(world.rows())
+    off = doctored(world, account=lambda: replace(world.broker().account(), cash=Decimal(1)))
+    result = stage(world, brokers=off)(Item(world.at, CLOSE_STAGE), Waits())
+    assert result.halt is not None
+    assert "differ in cash, so the account may have moved between two attempts at the read " in (
+        result.halt.reason
+    )
+    assert len(world.rows()) == rows
 
 
 def test_a_difference_after_the_close_halts_and_pages_once_in_a_process() -> None:
@@ -289,8 +329,29 @@ def test_one_leg_filled_and_its_partner_open_is_a_lone_leg_that_halts_nothing() 
     assert alarm.cause.startswith(f"execution.lone-leg:{planned[0].client_order_id}")
     fill = next(iter(world.view().fills.values()))
     assert f"to buy 5 {GLD} filled 5 of 5" in alarm.reason
-    assert f"to sell 3 {USO} filled 0 of -3" in alarm.reason
+    assert f"to sell 3 {USO} filled 0 of -3, Acknowledged" in alarm.reason
     assert f"a net exposure of {5 * fill.price} at its fill prices" in alarm.reason
+
+
+def test_each_cause_pages_once_in_a_process_and_two_causes_page_apart() -> None:
+    world, _ = traded((5, GLD, MOC))
+    made = stage(world)
+    for reason in ("one pair is alone", "another pair is alone", "one pair is alone"):
+        made._alarm(LONE_LEG, reason, "scope", lambda: None)
+    pages = [a.reason for a in world.alarms.alarms if a.cause.startswith("execution.lone-leg")]
+    assert [p.removeprefix("account sim-1: ") for p in pages] == [
+        "one pair is alone",
+        "another pair is alone",
+    ]
+
+
+def test_a_halted_read_says_it_judged_no_lone_leg() -> None:
+    world, _ = traded((5, GLD, MARKET), (-3, USO, MOC))
+    off = doctored(world, account=lambda: replace(world.broker().account(), cash=Decimal(1)))
+    result = closed(world, stage(world, brokers=off))
+    assert result.halt is not None
+    assert result.halt.reason.endswith("No lone leg was judged, since the read halted")
+    assert not [a for a in world.alarms.alarms if a.cause.startswith("execution.lone-leg")]
 
 
 def test_a_pair_with_no_leg_filled_or_every_leg_filled_is_no_lone_leg() -> None:
@@ -310,16 +371,29 @@ def test_a_strategy_with_one_order_has_no_pair() -> None:
     assert lone_legs(view, [(entry, planned[0])], DAYS[1]) == []
 
 
-@pytest.mark.parametrize("filled", [Decimal(2), Decimal(0)])
-def test_a_leg_filled_in_part_beside_another_is_lone(filled: Decimal) -> None:
+@pytest.mark.parametrize(
+    ("first", "second", "lone"),
+    [
+        (Decimal(5), Decimal(2), True),
+        (Decimal(5), Decimal(0), True),
+        (Decimal(0), Decimal(-1), True),
+        # Each leg filled the same share of what it asked, so the pair holds its own ratio.
+        (Decimal("2.5"), Decimal("-1.5"), False),
+        (Decimal(5), Decimal(-3), False),
+        (Decimal(0), Decimal(0), False),
+    ],
+)
+def test_a_pair_is_lone_only_where_its_legs_filled_different_shares(
+    first: Decimal, second: Decimal, lone: bool
+) -> None:
     world, planned = traded((5, GLD, MARKET), (-3, USO, MOC))
     view = world.view()
     (entry,) = view.decisions.values()
     gld, uso = (view.orders[o.client_order_id] for o in planned)
     orders = {
-        gld.intent.client_order_id: replace(gld, filled=Decimal(5)),
-        uso.intent.client_order_id: replace(uso, filled=-filled),
+        gld.intent.client_order_id: replace(gld, filled=first),
+        uso.intent.client_order_id: replace(uso, filled=second),
     }
     held = SimpleNamespace(orders=orders, fills=view.fills)
     found = lone_legs(held, [(entry, o) for o in planned], DAYS[1])  # type: ignore[arg-type]
-    assert [scope for scope, _ in found] == [planned[0].client_order_id]
+    assert [scope for scope, _ in found] == ([planned[0].client_order_id] if lone else [])

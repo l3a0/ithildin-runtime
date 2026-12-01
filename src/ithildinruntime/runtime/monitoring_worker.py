@@ -1,7 +1,8 @@
 """Monitoring's row in the stage table and its handler and watch, which `runtime.entry` starts.
 
-Monitoring's stage reads every other stage's result, so its row is built from
-the rest of the table, and it keeps the plan's order. The worker builds one
+Monitoring's stage reads every other stage's result but the read after the
+close, which pages its own halt so no decision's report waits for the close,
+so its row is built from the rest of the table, and it keeps the plan's order. The worker builds one
 `Pages`, which its stage and its watch share, so a page the watch owes withholds
 the stage's ping too. The watch also takes the plan's ping-only entries, so a
 holiday's run pings with no decision. A backtest runs the stage alone, with no

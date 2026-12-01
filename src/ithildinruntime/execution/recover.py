@@ -44,24 +44,20 @@ stage's alarm is the only page about an order a crash left.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Protocol
 
 from ithildinruntime.core import (
-    ACCOUNT_OUTPUT,
     BOOK_OUTPUT,
     CAPS_OUTPUT,
     RECOVER_STAGE,
     VALUATION_OUTPUT,
-    AccountRead,
     Alarm,
     BlobRef,
     Book,
     Broker,
-    BrokerOrder,
     Clock,
     DecisionResult,
     Halt,
@@ -78,7 +74,6 @@ from ithildinruntime.core import (
     load_sessions,
     parse_caps,
     read_order_id,
-    reconcile,
     value_book,
 )
 from ithildinruntime.journal import (
@@ -90,7 +85,7 @@ from ithildinruntime.journal import (
 from .account import Account
 from .alarms import NOT_SETTLED, OPEN_PAST_CLOSE
 from .order_path import OrderPath, Outage
-from .sync import UNSETTLED, journal_read, keeper, read_broker
+from .sync import UNSETTLED, account_moved, checked_read, differences, keeper, same_cause
 
 __all__ = ["RecoverStage", "account_moved", "differences", "fills_since"]
 
@@ -102,9 +97,6 @@ _FORMAT = 2
 _LATE = timedelta(days=1)
 # The issue that copies the first decision's valuation to a later one of its session.
 _SECOND = "#183"
-_RECEIVED = datetime(2000, 1, 1, tzinfo=UTC)
-# A stored lookup's key, which names its decision.
-_STORED = re.compile(r"runs/\S+?/lookup-[0-9]+\.json")
 
 
 class _Item(Protocol):
@@ -185,35 +177,21 @@ class RecoverStage:
         path = account.path(brokers(at), report)
         view = self._settled(decision, path, view, at, report)
 
-        made = read_broker(path, fills_since(view))
-        capture = decision.capture(ACCOUNT_OUTPUT, AccountRead, made, differences)
-        # The capture that counts, which is an earlier attempt's where there was one.
-        read = capture.entry
-        if read != made and (moved := account_moved(read, made)):
-            # The two reads differ, so the account may have moved and its files would be stale.
-            raise Halt(
-                f"{capture.ref.key} and this attempt's read of the broker differ in "
-                f"{', '.join(moved)}, so the account may have moved between two attempts at "
-                "one decision"
-            )
-        journal_read(
+        _, _, view, _ = checked_read(
             account,
             path,
             view,
-            capture.ref,
-            read,
+            decision,
+            fills_since(view),
+            deployment=self._run.deployment,
+            run=self._run.run,
             stage=self._run.stage,
             at=at,
             clock=self._clock,
-            keep=keeper(decision, self._run.deployment, self._run.run, self._run.stage, at),
             report=report,
+            attempts="one decision",
         )
-
-        view = account.view(report)
         book = view.book
-        if found := reconcile(book, view.live.values(), read, view.late):
-            said = "; ".join(str(difference) for difference in found)
-            raise Halt(f"the book and the broker differ, as {capture.ref.key} holds it: {said}")
         self._past_their_session([o for o in view.live.values() if o.state in OPEN], at, report)
 
         caps = self._caps(decision)
@@ -288,7 +266,7 @@ class RecoverStage:
         A stored lookup's key is under each decision's own prefix, so it is left out of
         what makes two alarms the same cause.
         """
-        said = _STORED.sub("a stored lookup", alarm.reason)
+        said = same_cause(alarm.reason)
         if said in self._said:
             return ""
         self._said.add(said)
@@ -379,64 +357,6 @@ def fills_since(view: View) -> datetime:
     sent = [order.sent_at for order in view.live.values() if order.sent_at is not None]
     times = ([max(done)] if done else []) + ([min(sent)] if sent else [])
     return max(opened, min(times) - _LATE) if times else opened
-
-
-def differences(first: AccountRead, later: AccountRead) -> str:
-    """What differs between two captures of one decision's account, for the alarm."""
-    one, two = _undated(first), _undated(later)
-    named = [name for name, part in one.items() if part != two[name]]
-    if not named:
-        return "Only the times the pages came differ, as on a second attempt after a crash"
-    return f"These differ: {', '.join(named)}"
-
-
-def _undated(read: AccountRead) -> dict[str, object]:
-    """Each part of a capture without the times it came."""
-    fills = tuple(replace(fill, received_at=_RECEIVED) for fill in read.fills.fills)
-    records = tuple(replace(one, received_at=_RECEIVED) for one in read.records.records)
-    return {
-        "positions": dict(read.positions.positions),
-        "open orders": read.open_orders.orders,
-        "cash": read.cash.cash,
-        "records": records,
-        "fills": fills,
-        "the time the records and fills were asked from": read.since,
-        "whether each came whole": [part.whole for part in read.reads.values()],
-        "the pages' bytes": [[p.body for p in part.received] for part in read.reads.values()],
-    }
-
-
-# The parts of two reads that may differ while the account stands still: when the pages
-# came, and their bytes. A later read that did not come whole could hide a fill, so it
-# counts as a move.
-_UNMOVED = frozenset({"the time the records and fills were asked from", "the pages' bytes"})
-
-
-def account_moved(first: AccountRead, later: AccountRead) -> list[str]:
-    """What differs between two reads in a way that may be a move.
-
-    A fill or a record only the first holds counts as no move where the later read
-    asked from a later time than its own, as a bound moved by the first attempt's
-    own fills does. Open orders are compared by the broker's id, so a list in another order is
-    the same list, and one that holds an order twice is another. A fill listed twice
-    is no move, since each is applied once by its id.
-    """
-    one, two = _undated(first), _undated(later)
-    dated = ("records", "fills")
-    named = [p for p in one if p not in _UNMOVED and p not in dated and one[p] != two[p]]
-    if "open orders" in named and _by_id(first) == _by_id(later):
-        named.remove("open orders")
-    for part in dated:
-        gone = [f for f in one[part] if f not in two[part]]  # type: ignore[attr-defined]
-        new = [f for f in two[part] if f not in one[part]]  # type: ignore[attr-defined]
-        if new or any(f.at >= later.since for f in gone):
-            named.append(part)
-    return named
-
-
-def _by_id(read: AccountRead) -> list[BrokerOrder]:
-    """The open orders sorted by the broker's id, so one listed twice stays twice."""
-    return sorted(read.open_orders.orders, key=lambda order: order.broker_order_id)
 
 
 def _settled_plan(entry: DecisionEntry, view: View) -> bool:

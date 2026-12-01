@@ -41,9 +41,10 @@ One start runs in this order.
    run's end has passed by `STOP_AFTER_CLOSE`. The run's end is the later of its
    session's close and its last ping-only entry, so a holiday's run ends after
    its ping and an early close's after the full day's ping. The first holds
-   only once the run has read the day's fills, because execution's read after
-   the close, `execution/close`, is a stage of the table whose result at a
-   session's last decision comes after that read. Outside a
+   only once execution's read after the close, `execution/close`, a stage of
+   the table, has a result at the session's last decision, a read that halted
+   included, as docs/architecture/09-decisions.md's proposal row asks the
+   owner to accept. Outside a
    backtest it first reads the run's halt, and stores the stop only where the
    store answers that there is none. Where the run's halt could not be stored, a
    halt of each strategy stands in for it, and where none of those can be
