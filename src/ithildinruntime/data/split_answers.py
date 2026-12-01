@@ -17,17 +17,19 @@ recorded, and equal for one fetch timed to the second. Entries are only ever
 added, and tests/test_data_files.py pins every one.
 
 **What it never holds.** The listing is public, so `refuse_public` refuses an
-address carrying a key, a token, a password or a path on the machine. The save
+address carrying a key, a token, a password or a path on the machine, in the
+common forms its patterns name and no others, so the person reads the address
+before saving it. The save
 command asks it before it writes, and tests/test_data_files.py asks it of every
 tracked entry. The loader does not, so a later change to its patterns never
 halts a decision on an entry already listed.
 
-**Why it halts.** `data.splits.load_splits` refuses a row of the record that
-cites a SHA-256 this file does not list, so no answer a row cites by its
-SHA-256 is read before it is copied off the machine. An answer named by its
-file name or address alone is not checked. So a fault here halts every decision, as a fault
-in data/splits.csv does: a file that is missing, unreadable or empty, a wrong
-header, and an entry that fails a check, named by its line.
+**Why it halts.** `data.splits.load_splits` checks each answer a row cites as
+`sha256 <64 lowercase hex digits>` against this file, and refuses a row citing
+one it does not list. So a fault here halts every decision, as a fault in
+data/splits.csv does: a file that is missing, unreadable or empty, a wrong
+header, and an entry that fails a check, named by its line. data/splits.py
+names the other forms of a citation it halts on and those it does not catch.
 """
 
 from __future__ import annotations
@@ -66,30 +68,27 @@ _NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 ENTRY_SUFFIX = ".entry.csv"
 _INSTANT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-# What marks a key or a token in an address, read after decoding any %-escape. A field
-# named for one, with any prefix or suffix such as `vendorApiKey` or `APCA-API-KEY-ID`,
-# followed by `=` or `:`, or for these names a space and a value. A bare `key`, `key_id`
-# or `sig` field. A bearer token, a user or token before a host, curl's `-u` and
-# `--user`, and the shapes of an AWS key id and a GitHub token. It catches the forms it
-# names and no others, so the person still reads the address before saving it. It also
-# refuses some addresses that hold none, such as a page token, and the person then names
-# the call without that word.
+# A backstop for a key or a token in an address, never a guarantee: it catches common
+# forms only, so the person reads the address before saving it, and it refuses some
+# addresses that hold none, such as one with a page token. `_SECRET` reads the address
+# with one layer of %-escapes decoded, and `_SPACED` reads it as written, so an encoded
+# search phrase never reads as a field and its value.
 _FIELD = (
     r"api[_-]?key|access[_-]?key|secret|token|password|passwd|passphrase|pwd|"
     r"signature|credential|authorization"
 )
 _SECRET = re.compile(
-    rf"(?i:[\w-]*(?:{_FIELD})[\w-]*\s*[=:])"
-    rf"|(?i:(?<![a-z])(?:key(?:[_-]?id)?|sig)\s*[=:])"
-    rf"|(?i:(?<![a-z])(?:{_FIELD}|bearer)\s+[a-z0-9._~+/=-]{{3,}})"
+    rf"(?i:[\w-]*(?:{_FIELD})[\w-]*['\"]?\s*[=:])"
+    r"|(?i:(?<![a-z])(?:key(?:[_-]?id)?|sig)['\"]?\s*[=:])"
     r"|://[^/@\s]+@"
     r"|(?<![\w-])(?:-u\s*|--user[\s=]+)\S+:"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
-    r"|\bgh[pousr]_[A-Za-z0-9]{20,}"
+    r"|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
 )
+_SPACED = re.compile(rf"(?i:(?<![a-z])(?:{_FIELD}|bearer)\s+[a-z0-9._~+/=-]{{3,}})")
 # A path on the machine, which a public listing never holds, at the start or inside it.
 _LOCAL = re.compile(
-    r"(?i)^[~/]|(?<![\w.])~/|\$HOME\b|(?<![a-z])file:|/Users/|/home/|/private/|/tmp/|"
+    r"(?i)^[~/]|(?<![\w.])~/|\$\{?HOME\b|(?<![a-z])file:|/Users/|/home/|/private/|/tmp/|"
     r"/Volumes/|/var/folders/|/opt/|[A-Z]:\\"
 )
 
@@ -274,7 +273,7 @@ def refuse_public(address: str) -> str | None:
 
 def secret_in(address: str) -> str | None:
     """What in an address looks like a key or a token, named without its value, or `None`."""
-    found = _SECRET.search(unquote(address))
+    found = _SECRET.search(unquote(address)) or _SPACED.search(address)
     if found is None:
         return None
     text = found.group(0)
@@ -282,9 +281,9 @@ def secret_in(address: str) -> str | None:
         return "a user or token before the host"
     if text.startswith(("-u", "--user")):
         return "a user and password after -u"
-    if re.match(r"(?:AKIA|ASIA|gh)", text):
+    if re.match(r"(?:AKIA|ASIA|gh[pousr]_|github_pat_)", text):
         return "a value shaped like an access key or a token"
-    return f"a field named {re.split(r'[\s=:%]', text, maxsplit=1)[0]!r}"
+    return f"a field named {re.split(r'[\s=:\'\"]', text, maxsplit=1)[0]!r}"
 
 
 def _instant(text: str) -> datetime | None:

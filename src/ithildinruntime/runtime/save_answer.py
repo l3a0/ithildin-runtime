@@ -36,7 +36,8 @@ One run at a time holds a lock on the folder for all four writes, because
 each run reads the listing and writes it whole, and a second run between the
 two would drop the first one's entry. A run that finds the lock held refuses
 before it writes anything. Just before replacing the listing, a run reads it
-again and refuses if anything else, such as a pull, changed it meanwhile.
+again and refuses if anything else, such as a pull, changed it since the run
+read it, though not in the instant between that read and the replace.
 After writing the listing it reads it back and refuses unless the entry is
 there. It refuses an address carrying a key, a token, a password or a path on
 the machine in the forms `data.split_answers` names, because the listing is
@@ -66,6 +67,7 @@ import os
 import re
 import stat
 import sys
+import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date
@@ -233,16 +235,22 @@ def _write(listing: Path, read: str, text: str) -> None:
     The folder's lock keeps out a second save, but not a pull, a merge or an
     edit by hand in the checkout, nor a save run with another folder. So the
     listing is read again just before it is replaced, and a run that finds it
-    changed refuses, since replacing it would drop what changed. The bytes
-    reach the disk before the rename, so a reader sees the old file or the new
-    one whole.
+    changed refuses, since replacing it would drop what changed. A change in
+    the instant between that read and the replace is not seen, so the runbook
+    says to change nothing in the checkout while the command runs. The new
+    bytes are flushed with fsync before the rename and the folder after it, so
+    a reader sees the old file or the new one whole.
     """
-    temporary = listing.with_name(f".{listing.name}.{os.getpid()}")
-    try:
-        with open(temporary, "x", encoding="utf-8") as file:
+    temporary = listing.with_name(f".{listing.name}.{uuid.uuid4().hex}")
+    with open(temporary, "x", encoding="utf-8") as file:
+        try:
             file.write(text)
             file.flush()
             os.fsync(file.fileno())
+        except BaseException:
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
         if _listing_text(listing) != read:
             raise Halt(
                 f"{listing.name} changed while this run copied the answer, so it was not "
@@ -251,6 +259,11 @@ def _write(listing: Path, read: str, text: str) -> None:
         os.replace(temporary, listing)
     finally:
         temporary.unlink(missing_ok=True)
+    folder = os.open(listing.parent, os.O_RDONLY)
+    try:
+        os.fsync(folder)
+    finally:
+        os.close(folder)
 
 
 # The command

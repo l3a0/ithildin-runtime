@@ -434,7 +434,7 @@ def test_no_listed_address_carries_a_secret_or_a_path_of_the_machine() -> None:
     """The listing and the record are public, so this is the check before either merges.
 
     A row's `read_from` names the folder the answers are saved in by its path under the
-    home folder, which every machine shares, so it is checked for a key alone.
+    home folder, which every machine shares, so it is checked for a secret and not for a path.
     """
     assert {e.key: refuse_public(e.address) for e in load_answers().entries} == {
         e.key: None for e in load_answers().entries

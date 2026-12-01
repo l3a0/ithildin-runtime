@@ -19,7 +19,8 @@ check, naming the row by its line.
 cites must be listed in data/split_answers.csv, which `runtime.save_answer`
 writes only once the answer's copy off the machine matched. A `split` or
 `covered` row cites at least one, and a `withdrawn` row may cite none. Three
-other forms halt too: the word SHA-256 in any spelling not followed by a full
+other forms halt too: the word SHA-256, in any case and with a hyphen, an
+underscore, a space or nothing between, not followed by a full
 citation, a run of 20 or more hex digits that is not one, such as a commit
 hash, and a 44-character base64 SHA-256 as S3 shows one. A fault in the
 listing halts every decision as a fault here does. Other forms are not

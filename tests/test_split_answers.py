@@ -3,8 +3,9 @@
 #250 builds how two things hold for every answer a row of data/splits.csv is
 read from: a saved answer and its entry are never replaced or deleted, and a
 copy off the machine checked against its SHA-256 exists before any row cites
-it by that SHA-256. The command's tests run on Linux in CI, so the copy is a `FolderStore` and
-the lock is a seam, apart from one test of `chflags` that runs on a Mac alone.
+it as `sha256 <64 lowercase hex digits>`. The command's tests run on Linux in
+CI, so the copy is a `FolderStore` and the lock is a seam, apart from one test
+of `chflags` that runs on a Mac alone.
 """
 
 from __future__ import annotations
@@ -177,6 +178,17 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         ("curl -u me:pw https://x.test/q", "a user and password after -u"),
         ("AKIAIOSFODNN7EXAMPLE", "shaped like an access key"),
         ("ASIAIOSFODNN7EXAMPLE", "shaped like an access key"),
+        ("github_pat_11ABCDEFG0_" + "a" * 40, "shaped like an access key"),
+        ('{"apiKey": "K1K1K1"}', "'apiKey'"),
+        ("params={'token': 'K1K1K1'}", "'token'"),
+        ('GET /v1/x {"api_key":"K1K1K1"}', "'api_key'"),
+        ("https://x.test/q?passphrase=K1", "'passphrase'"),
+        ("curl --user=db-K1K1: https://x.test/q", "after -u"),
+        ("read from /opt/a.json", "a path on this machine"),
+        ("read from /users/a/x.json", "a path on this machine"),
+        ("FILE:a.json", "a path on this machine"),
+        ("read from ${HOME}/x.json", "a path on this machine"),
+        ("https://x.test/%2FUsers%2Fa%2Fx.json", "a path on this machine"),
         ("ghp_" + "a" * 36, "shaped like an access key"),
         ("gho_" + "a" * 36, "shaped like an access key"),
         ("https://x.test/q?apikey = K1", "'apikey'"),
@@ -222,6 +234,11 @@ def test_an_address_holding_a_secret_or_a_local_path_is_refused(address: str, sa
         "Massive company profile: GET /v3/reference/tickers/USO",
         "see the --user-agent x:y header",
         "a monkey 1234 field",
+        "a detoken abcd note",
+        "https://x.test/menu-ux:1",
+        "https://x.test/a~/b",
+        "https://efts.sec.gov/LATEST/search-index?q=%22authorization%20for%20a%20reverse"
+        "%20stock%20split%22&forms=DEF%2014A",
         "EDGAR's index page of the 8-K accession 0001171200-20-000271",
     ],
 )
@@ -594,6 +611,34 @@ def test_a_listing_changed_during_a_run_is_never_replaced(tmp_path: Path) -> Non
     assert world.run() == 0, world.err.getvalue()
     names = [e.name for e in load_answers(world.listing).entries]
     assert names == ["old.json", "landed.json", "answer.json"]
+
+
+def test_the_new_listing_is_flushed_before_it_replaces_the_old_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(tmp_path)
+    steps: list[tuple[str, int, str]] = []
+    fsync, replace = save_answer.os.fsync, save_answer.os.replace
+
+    def flushed(fd: int) -> None:
+        steps.append(("fsync", os.fstat(fd).st_ino, ""))
+        fsync(fd)
+
+    def replaced(source: Path, target: Path) -> None:
+        held = Path(source)
+        steps.append(("replace", held.stat().st_ino, held.read_text(encoding="utf-8")))
+        replace(source, target)
+
+    monkeypatch.setattr(save_answer.os, "fsync", flushed)
+    monkeypatch.setattr(save_answer.os, "replace", replaced)
+    assert world.run() == 0, world.err.getvalue()
+    (at,) = [n for n, step in enumerate(steps) if step[0] == "replace"]
+    renamed = steps[at][1]
+    # The temporary listing's own bytes are flushed, and nothing is renamed before them.
+    assert ("fsync", renamed, "") in steps[:at]
+    assert "answer.json" in steps[at][2]
+    # The folder that holds the listing is flushed after the rename.
+    assert steps[at + 1] == ("fsync", world.listing.parent.stat().st_ino, "")
 
 
 def test_a_listing_write_that_fails_leaves_the_old_listing_whole(
