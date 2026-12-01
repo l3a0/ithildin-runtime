@@ -10,7 +10,9 @@ the folders they mount and the registry they pull from.
 
 from __future__ import annotations
 
+import importlib.util
 import re
+import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -18,6 +20,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from ithildinruntime.core import check_times, load_sessions
+from ithildinruntime.runtime import units
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
     SESSION_STOP,
@@ -26,12 +29,16 @@ from ithildinruntime.runtime.deployment import (
     timer_calendar,
 )
 from ithildinruntime.runtime.forwarder import RUNTIME_UNIT
-from ithildinruntime.runtime.supervisor.deadline import STALL_AFTER_CLOSE
+from ithildinruntime.runtime.supervisor.deadline import PAGE_AGAIN_LATER, STALL_AFTER_CLOSE
 from ithildinruntime.runtime.units import (
+    BEATS,
+    CONTAINER_PATHS,
     INSTANCES,
     RESTARTS,
+    STALE_AFTER,
     STOP_TIMEOUTS,
     USERS,
+    _digest_check,
     host_files,
 )
 
@@ -166,6 +173,38 @@ def test_the_timers_read_the_release_tables_calendars() -> None:
         "--stop 17:30:00 --zone America/New_York"
     ]
     assert setting(boot, "WantedBy") == ["multi-user.target"]
+    # Each timer starts its own service, to the second, and the stop removes the release file.
+    for name in ("start", "stop"):
+        timer = SHADOW[f"systemd/ithildin-{name}.timer"]
+        assert setting(timer, "Unit") == [f"ithildin-{name}.service"]
+        assert setting(timer, "AccuracySec") == ["1s"]
+        assert setting(timer, "WantedBy") == ["timers.target"]
+    assert setting(SHADOW["systemd/ithildin-stop.service"], "ExecStart") == [
+        "/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stop"
+    ]
+    # The stop waits for every unit, so it outlasts the longest stop of any.
+    (waits,) = setting(SHADOW["systemd/ithildin-stop.service"], "TimeoutStartSec")
+    assert int(waits.removesuffix("s")) > max(STOP_TIMEOUTS.values())
+
+
+def test_systemd_kills_and_restarts_a_watchdog_that_froze() -> None:
+    watchdog = SHADOW["systemd/ithildin-watchdog.service"]
+    assert setting(watchdog, "Type") == ["notify"]
+    assert setting(watchdog, "NotifyAccess") == ["main"]
+    assert setting(watchdog, "WatchdogSec") == [f"{STALE_AFTER}s"]
+    assert setting(watchdog, "TimeoutAbortSec") == ["10s"]
+    assert setting(watchdog, "ExecStart") == [
+        f"/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py watchdog --beats {BEATS} "
+        f"--stale {STALE_AFTER}"
+    ]
+    assert STALE_AFTER == 30
+
+
+def test_the_forwarder_ends_cleanly_at_a_stop_and_no_other_unit_takes_a_signal_as_success() -> None:
+    """The forwarder takes no SIGTERM of its own, so `--init` reports a stop's signal as 143."""
+    for component in CONTAINERS:
+        wanted = ["143"] if component == "forwarder" else []
+        assert setting(unit_file(component), "SuccessExitStatus") == wanted, component
 
 
 def test_the_stop_timer_falls_after_every_runs_end_and_stall_in_the_session_table() -> None:
@@ -223,9 +262,13 @@ def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> Non
     assert setting(text, "ExecStopPost") == [
         "-/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stopped %n"
     ]
-    # Each worker runs the release file's first line, and the supervisor and forwarder the pin.
+    # Each worker runs the release file's digest, and the supervisor and forwarder the pin's,
+    # each read and checked before `docker run`.
     source = "release/release" if component in WORKERS else "pin/pin"
-    assert f'"ghcr.io/l3a0/ithildin-runtime@$$(/usr/bin/head -n1 /run/ithildin/{source})"' in start
+    assert start.startswith(f"/bin/sh -c '[ -f /run/ithildin/{source} ] && [ ! -L ")
+    assert f"/usr/bin/head -c 100 /run/ithildin/{source} |" in start
+    assert ' "ghcr.io/l3a0/ithildin-runtime@$$d" ' in start
+    assert "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m" in start
     assert start.endswith(f" ithildin-{component}'")
 
 
@@ -272,7 +315,14 @@ def test_every_heartbeat_and_stop_record_directory_is_its_users_alone() -> None:
         for n in INSTANCES:
             owner = f"ithildin-{component} ithildin-{component}"
             assert f"d /run/ithildin/beat/ithildin-{component}@{n} 0700 {owner} -" in tmpfiles
-            assert f"d /run/ithildin/stops/ithildin-{component}@{n} 0700 {owner} 7d" in tmpfiles
+            # Root writes a stop record, and only the component's group reads it.
+            group = f"ithildin-{component}"
+            assert (
+                f"d /run/ithildin/stops/ithildin-{component}@{n} 0750 root {group} 7d" in tmpfiles
+            )
+    for single in ("supervisor", "forwarder"):
+        stops = f"d /run/ithildin/stops/ithildin-{single} 0750 root ithildin-{single} 7d"
+        assert stops in tmpfiles
     assert len(set(USERS.values())) == len(USERS)
     assert all(60000 < uid < 61184 for uid in USERS.values())
 
@@ -310,7 +360,9 @@ def test_every_tmpfiles_line_names_a_path_a_mode_and_an_owner(name: str) -> None
         assert kind in ("d", "A+") and path.startswith("/") and " " not in path, line
         if kind == "d":
             assert re.fullmatch(r"0[0-7]{3}", mode) and not argument, line
-            assert user == group and (user == "root" or user in {f"ithildin-{c}" for c in USERS})
+            names = {"root", *(f"ithildin-{c}" for c in USERS)}
+            assert user in names and group in names, line
+            assert user == group or (user == "root" and path.startswith("/run/ithildin/stops/"))
             assert age in ("-", "7d"), line
         else:
             assert (mode, user, group, age) == ("-", "-", "-", "-") and len(argument) == 1, line
@@ -318,3 +370,95 @@ def test_every_tmpfiles_line_names_a_path_a_mode_and_an_owner(name: str) -> None
         "d /run/ithildin/host 0700 root root -"
         in host_files(ENVIRONMENTS[name])["tmpfiles.d/ithildin.conf"].splitlines()
     )
+
+
+def test_ci_lets_every_container_user_but_the_forwarders_into_the_folder_and_the_pipes() -> None:
+    lines = CI["tmpfiles.d/ithildin.conf"].splitlines()
+    users = [uid for name, uid in USERS.items() if name != "forwarder"]
+    entries = ",".join(f"u:{uid}:rwx" for uid in users)
+    defaults = ",".join(f"d:u:{uid}:rwx" for uid in users)
+    for folder in ("store", "pipes"):
+        assert f"A+ /srv/ithildin/{folder} - - - - {entries},{defaults}" in lines
+    assert str(USERS["forwarder"]) not in " ".join(line for line in lines if line.startswith("A+"))
+
+
+@pytest.mark.parametrize(
+    ("written", "runs"),
+    [
+        (f"sha256:{'a' * 64}\nrun\nboot\n", True),
+        (f"sha256:{'a' * 64}", True),
+        (f"sha256:{'A' * 64}\n", False),
+        (f"sha256:{'a' * 63}\n", False),
+        (f"sha256:{'a' * 65}\n", False),
+        (f"sha512:{'a' * 64}\n", False),
+        ('sha256:aaaa"; echo pwned; "\n', False),
+        ("", False),
+        (None, False),
+        ("link", False),
+    ],
+    ids=[
+        "three lines",
+        "no newline",
+        "upper",
+        "short",
+        "long",
+        "other",
+        "quote",
+        "empty",
+        "missing",
+        "a link",
+    ],
+)
+def test_a_unit_runs_only_a_digest_read_from_a_regular_file(
+    tmp_path: Path, written: str | None, runs: bool
+) -> None:
+    """The supervisor's container writes the release file, which root's shell then reads."""
+    path = tmp_path / "release"
+    if written == "link":
+        target = tmp_path / "target"
+        target.write_text(f"sha256:{'a' * 64}\n")
+        path.symlink_to(target)
+    elif written is not None:
+        path.write_text(written)
+    script = " ".join(_digest_check(str(path))) + ' echo "ran $d"'
+    done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True)
+    assert (done.returncode == 0) is runs, done.stderr
+    if runs:
+        assert done.stdout == f"ran sha256:{'a' * 64}\n"
+    else:
+        assert done.returncode == 2 and "holds no one sha256 digest" in done.stderr
+        assert "pwned" not in done.stdout
+
+
+def _load(path: Path):  # type: ignore[no-untyped-def]
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None and spec.loader is not None
+    made = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(made)
+    return made
+
+
+def test_the_host_script_reads_the_paths_and_names_the_units_write() -> None:
+    host = _load(HOST / "ithildin_host.py")
+    assert str(host.BEATS) == BEATS
+    assert str(host.STOPS) == units._STOPS
+    assert str(host.RELEASE_FILE) == CONTAINER_PATHS["release_file"]
+    assert str(host.HOST_SETTINGS.parent) == units._HOST
+    assert str(host.ALARMS) == f"{units._HOST}/alarms"
+    assert host.REPEAT == PAGE_AGAIN_LATER.total_seconds()
+    for box in units._containers(ENVIRONMENTS["shadow"]):
+        unit = box.unit.replace("@", "@1") if box.templated else box.unit
+        assert host.container_of(unit) == box.container.replace("%i", "1")
+
+
+def test_the_units_check_reads_the_release_tables_names() -> None:
+    check = _load(ROOT / "scripts" / "units_check.py")
+    place = ENVIRONMENTS["ci"]
+    assert place.machine is not None
+    assert check.WORKERS == WORKERS and check.INSTANCES == INSTANCES
+    assert check.USERS == dict(USERS)
+    assert check.TIME_SERVERS == tuple(server.name for server in place.machine.time_servers)
+    assert check.REPOSITORY == place.image
+    assert check.RUN == Path(units.RUN)
+    keys = ("mirror", "pin", "release_file", "store", "pipes", "lake")
+    assert check.worker_settings() == {"environment": "ci", **{k: CONTAINER_PATHS[k] for k in keys}}

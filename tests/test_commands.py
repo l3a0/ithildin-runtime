@@ -761,6 +761,65 @@ def test_a_command_on_one_machine_builds_a_folder_pipes_and_its_rows_time_server
     worker.queue.close()
 
 
+def test_a_write_on_one_machine_reaches_each_reader_its_routes_name(
+    tmp_path: Path, boot: Path
+) -> None:
+    """The folder announces a write down the pipe of each reader the stage table names."""
+    import hashlib
+    import threading
+    from datetime import UTC, datetime
+
+    pin = tmp_path / "pin"
+    pin.write_text("sha256:pinned\n")
+    values = ON_ONE_MACHINE | {
+        "pin": str(pin),
+        "store": str(tmp_path / "store"),
+        "pipes": str(tmp_path / "pipes"),
+        "lake": str(tmp_path / "lake"),
+    }
+    settings = read_settings(_write(tmp_path, values), boot)
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    data = entry.parts_for(settings, "data", threading.Event(), timer=timer).worker
+    alpha = entry.parts_for(settings, "alpha", threading.Event(), timer=timer).worker
+    try:
+        # Every worker hears the run's stop, which the supervisor's write announces.
+        key = "runs/ci/2026-12-01/stop.json"
+        body = b"{}"
+        alpha.store.create(key, body, hashlib.sha256(body).hexdigest())
+        heard = data.queue.receive(1)
+        assert [event.key for event in heard] == [key]
+        assert [event.key for event in alpha.queue.receive(1)] == [key]
+    finally:
+        data.queue.close()
+        alpha.queue.close()
+
+
+def test_monitoring_on_one_machine_reads_its_folders_beside_its_own_keys(
+    tmp_path: Path, boot: Path
+) -> None:
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    topic = tmp_path / "push_topic"
+    topic.write_text("https://ntfy.example/topic\n")
+    state, forwarder = tmp_path / "state", tmp_path / "forwarder"
+    state.mkdir()
+    forwarder.mkdir()
+    values = ON_ONE_MACHINE | {
+        "push_topic": str(topic),
+        "dead_man": str(topic),
+        "state": str(state),
+        "forwarder_state": str(forwarder),
+    }
+    read = read_monitoring_settings(_write(tmp_path, values), boot)
+    assert read.worker.environment is ENVIRONMENTS["ci"]
+    assert (read.worker.store, read.worker.pipes, read.worker.lake) == (
+        Path("/m/store"),
+        Path("/m/pipes"),
+        Path("/m/lake"),
+    )
+    assert read.worker.credentials is None
+
+
 def test_the_supervisor_on_one_machine_writes_to_the_folder_and_reports_no_ready(
     tmp_path: Path, boot: Path
 ) -> None:

@@ -35,7 +35,11 @@ START, STOP = SESSION_TIMER.local, SESSION_STOP.local
 
 
 class Runner:
-    """Records each command, and answers from `answers` by its first two words."""
+    """Records each command, and answers from `answers` by its first words.
+
+    A `systemctl show` answers by the unit it names, so a test can tell which unit a
+    handler read. Every other command answers by its first two words.
+    """
 
     def __init__(self, answers: dict[tuple[str, ...], tuple[int, str]] | None = None) -> None:
         self.calls: list[list[str]] = []
@@ -43,7 +47,8 @@ class Runner:
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         self.calls.append(argv)
-        code, out = self.answers.get(tuple(argv[:2]), (0, ""))
+        key = tuple(argv[:3]) if argv[:2] == ["systemctl", "show"] else tuple(argv[:2])
+        code, out = self.answers.get(key, (0, ""))
         return subprocess.CompletedProcess(argv, code, out, "")
 
 
@@ -63,10 +68,25 @@ def new_york(year: int, month: int, day: int, hour: int, minute: int = 0) -> dat
         (new_york(2026, 12, 1, 17, 29), True),
         (new_york(2026, 12, 1, 17, 30), False),
         (new_york(2026, 12, 1, 23, 0), False),
-        # A Saturday inside the hours starts nothing.
+        # A Saturday and a Sunday inside the hours start nothing.
         (new_york(2026, 12, 5, 13, 0), False),
+        (new_york(2026, 12, 6, 13, 0), False),
+        # The week's first and last minutes of the window.
+        (new_york(2026, 11, 30, 8, 59), False),
+        (new_york(2026, 12, 4, 17, 29), True),
     ],
-    ids=["before", "at start", "inside", "last minute", "at stop", "after", "weekend"],
+    ids=[
+        "before",
+        "at start",
+        "inside",
+        "last minute",
+        "at stop",
+        "after",
+        "saturday",
+        "sunday",
+        "monday before",
+        "friday last minute",
+    ],
 )
 def test_a_boot_starts_the_run_only_inside_a_weekdays_window(at: datetime, inside: bool) -> None:
     runner = Runner()
@@ -75,7 +95,7 @@ def test_a_boot_starts_the_run_only_inside_a_weekdays_window(at: datetime, insid
     assert runner.calls == (started if inside else [])
 
 
-# 5. The start timer's service
+# 5. The start timer's service, and 6. the stop timer's
 
 
 def test_the_morning_start_clears_failures_removes_the_last_release_file_and_starts(
@@ -83,39 +103,68 @@ def test_the_morning_start_clears_failures_removes_the_last_release_file_and_sta
 ) -> None:
     release = tmp_path / "release"
     release.write_text("sha256:yesterday\nrun\nboot\n")
+    alarms = tmp_path / "alarms"
+    alarms.mkdir()
+    (alarms / "ithildin-alpha@1.service.json").write_text('{"outcome": "limit", "at": 1}')
     runner = Runner({("systemctl", "is-active"): (3, "")})
-    host.start(runner=runner, release_file=release)
+    assert host.start(runner=runner, release_file=release, alarms=alarms) == 0
     assert runner.calls == [
         ["systemctl", "reset-failed", "ithildin-*"],
         ["systemctl", "is-active", "--quiet", "ithildin.target"],
         ["systemctl", "start", "--no-block", "ithildin.target"],
     ]
     assert not release.exists()
+    # A new run's first failure of each unit pages again.
+    assert list(alarms.iterdir()) == []
 
 
-def test_a_start_while_the_target_runs_keeps_its_release_file(tmp_path: Path) -> None:
+def test_a_start_while_the_target_runs_keeps_its_release_file_and_fails(tmp_path: Path) -> None:
     release = tmp_path / "release"
     release.write_text("sha256:today\nrun\nboot\n")
     runner = Runner({("systemctl", "is-active"): (0, "")})
-    host.start(runner=runner, release_file=release)
+    # Failing pages, since workers started early may run on the last run's release.
+    assert host.start(runner=runner, release_file=release, alarms=tmp_path / "none") == 1
     assert runner.calls[0] == ["systemctl", "reset-failed", "ithildin-*"]
     assert ["systemctl", "start", "--no-block", "ithildin.target"] not in runner.calls
     assert release.exists()
 
 
+@pytest.mark.parametrize("code", [0, 1], ids=["stopped", "did not stop"])
+def test_the_stop_removes_the_runs_release_file_after_stopping_the_target(
+    tmp_path: Path, code: int
+) -> None:
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    runner = Runner({("systemctl", "stop"): (code, "")})
+    assert host.stop(runner=runner, release_file=release) == code
+    assert runner.calls == [["systemctl", "stop", "ithildin.target"]]
+    # A worker started by hand before the next run finds no release to start on.
+    assert not release.exists()
+
+
 # 1. The stop handler
 
 
-def test_a_stop_records_why_with_the_restarts_and_the_errors_end(tmp_path: Path) -> None:
+def _stop_folders(tmp_path: Path) -> tuple[Path, Path]:
     stops, beats = tmp_path / "stops", tmp_path / "beat"
     (stops / "ithildin-data@1").mkdir(parents=True)
     (beats / "ithildin-data@1").mkdir(parents=True)
     (beats / "ithildin-data@1" / "heartbeat").touch()
+    return stops, beats
+
+
+def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stops, beats = _stop_folders(tmp_path)
     tail = "\n".join(f"line {n}" for n in range(60)) + "\n"
     runner = Runner(
         {
             ("journalctl", "_SYSTEMD_INVOCATION_ID=abcdef0123"): (0, tail),
-            ("systemctl", "show"): (0, "NRestarts=2\nActiveState=deactivating\n"),
+            ("systemctl", "show", "ithildin-data@1.service"): (
+                0,
+                "NRestarts=2\nActiveState=deactivating\n",
+            ),
         }
     )
     environ = {
@@ -124,6 +173,11 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(tmp_path: Path)
         "EXIT_CODE": "exited",
         "EXIT_STATUS": "137",
     }
+    owners: list[tuple[int, int]] = []
+    real = os.fchown
+    monkeypatch.setattr(
+        host.os, "fchown", lambda fd, uid, gid: (owners.append((uid, gid)), real(fd, uid, gid))
+    )
     at = datetime(2026, 12, 1, 15, 0, 1, 2, tzinfo=UTC)
     written = host.stopped(
         "ithildin-data@1.service",
@@ -146,11 +200,38 @@ def test_a_stop_records_why_with_the_restarts_and_the_errors_end(tmp_path: Path)
         "restarts": 2,
         "error_tail": [f"line {n}" for n in range(20, 60)],
     }
-    assert written.stat().st_mode & 0o777 == 0o600
-    assert written.stat().st_uid == (stops / "ithildin-data@1").stat().st_uid
+    # Root owns it, and the group that owns the folder, the component's, reads it.
+    assert written.stat().st_mode & 0o777 == 0o640
+    gid = (stops / "ithildin-data@1").stat().st_gid
+    assert owners == [(0 if os.geteuid() == 0 else -1, gid)]
+    assert written.stat().st_gid == gid
+    assert not list((stops / "ithildin-data@1").glob("*.part"))
     # The watchdog stops watching, and the container a killed client left is removed.
     assert not (beats / "ithildin-data@1" / "heartbeat").exists()
     assert runner.calls[-1] == ["docker", "rm", "--force", "ithildin-data-1"]
+
+
+def test_a_link_planted_where_the_record_is_written_is_refused_and_its_target_untouched(
+    tmp_path: Path,
+) -> None:
+    """The handler runs as root, so a link would turn its write, owner and mode on another file."""
+    stops, beats = _stop_folders(tmp_path)
+    victim = tmp_path / "victim"
+    victim.write_text("kept\n")
+    victim.chmod(0o644)
+    at = datetime(2026, 12, 1, 15, 0, 1, 2, tzinfo=UTC)
+    folder = stops / "ithildin-data@1"
+    (folder / "20261201T150001000002Z-abcdef01.part").symlink_to(victim)
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ={"INVOCATION_ID": "abcdef0123"},
+        runner=Runner(),
+        stops=stops,
+        beats=beats,
+        now=lambda: at,
+    )
+    assert written is None
+    assert victim.read_text() == "kept\n" and victim.stat().st_mode & 0o777 == 0o644
 
 
 def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_container(
@@ -172,13 +253,16 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
 
 
 @pytest.mark.parametrize(
-    ("state", "said"),
+    ("state", "title", "then", "restarts"),
     [
         (
             {"ActiveState": "failed", "Result": "start-limit-hit", "NRestarts": "3"},
             "reached its start limit",
+            "restarts it no more today",
+            "3",
         ),
         (
+            # systemd 259 counts the restart the limit refused, so 4 is a cap of 3 used.
             {
                 "ActiveState": "failed",
                 "Result": "exit-code",
@@ -186,6 +270,8 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
                 "StartLimitBurst": "4",
             },
             "reached its start limit",
+            "restarts it no more today",
+            "3",
         ),
         (
             {
@@ -194,21 +280,36 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
                 "NRestarts": "3",
                 "StartLimitBurst": "4",
             },
-            "failed",
+            "failed and stays down",
+            "does not restart it",
+            "3",
         ),
-        ({"ActiveState": "activating", "SubState": "auto-restart"}, "failed"),
+        (
+            {"ActiveState": "activating", "SubState": "auto-restart", "NRestarts": "1"},
+            "failed and restarts",
+            "and systemd restarts it",
+            "1",
+        ),
     ],
-    ids=["start limit by hand", "start limit on restart", "failed", "restarting"],
+    ids=["start limit by hand", "start limit on restart", "stays down", "restarting"],
 )
-def test_the_page_says_whether_the_unit_restarts(state: dict[str, str], said: str) -> None:
-    title, body = host.alarm_text("ithildin-alpha@1.service", "shadow", state)
-    assert title == f"ithildin shadow: ithildin-alpha@1.service {said}"
-    restarts = "restarts it no more" if "limit" in said else "does not restart it"
-    if state["ActiveState"] != "failed":
-        restarts = "and systemd restarts it"
-    assert restarts in body
+def test_the_page_says_whether_the_unit_restarts(
+    state: dict[str, str], title: str, then: str, restarts: str
+) -> None:
+    got, body = host.alarm_text("ithildin-alpha@1.service", "shadow", state)
+    assert got == f"ithildin shadow: ithildin-alpha@1.service {title}"
+    assert then in body
+    assert f"it has restarted {restarts} times" in body
     assert "journalctl -u ithildin-alpha@1.service" in body
     assert "systemctl reset-failed ithildin-alpha@1.service" in body
+
+
+def test_a_kill_names_the_watchdog_as_one_cause() -> None:
+    state = {"ActiveState": "activating", "ExecMainStatus": "137"}
+    _, body = host.alarm_text("ithildin-risk@1.service", "shadow", state)
+    assert "journalctl -u ithildin-watchdog" in body
+    _, body = host.alarm_text("ithildin-risk@1.service", "shadow", {"ExecMainStatus": "1"})
+    assert "watchdog" not in body
 
 
 def _host_settings(tmp_path: Path, address: str = "https://ntfy.example/topic") -> Path:
@@ -227,7 +328,14 @@ def test_the_handler_pages_the_topic_and_tries_again_on_a_refusal(tmp_path: Path
         sent.append((address, title, body))
         return next(answers)
 
-    runner = Runner({("systemctl", "show"): (0, "ActiveState=failed\nResult=start-limit-hit\n")})
+    runner = Runner(
+        {
+            ("systemctl", "show", "ithildin-alpha@1.service"): (
+                0,
+                "ActiveState=failed\nResult=start-limit-hit\n",
+            )
+        }
+    )
     paused: list[float] = []
     code = host.alarm(
         "ithildin-alpha@1.service",
@@ -235,10 +343,95 @@ def test_the_handler_pages_the_topic_and_tries_again_on_a_refusal(tmp_path: Path
         settings=_host_settings(tmp_path),
         send=send,
         pause=paused.append,
+        alarms=tmp_path / "alarms",
     )
     assert code == 0 and paused == [host.PAUSE]
     assert [address for address, _, _ in sent] == ["https://ntfy.example/topic"] * 2
     assert sent[0][1] == "ithildin shadow: ithildin-alpha@1.service reached its start limit"
+    # It read the unit it pages about, and no other.
+    shows = [call for call in runner.calls if call[:2] == ["systemctl", "show"]]
+    assert {call[2] for call in shows} == {"ithildin-alpha@1.service"}
+
+
+class Unit:
+    """A unit's state that a test moves, read through `systemctl show`."""
+
+    def __init__(self, name: str, state: str) -> None:
+        self.name, self.state = name, state
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        assert argv[:3] == ["systemctl", "show", self.name]
+        return subprocess.CompletedProcess(argv, 0, self.state, "")
+
+
+RESTARTING = "ActiveState=activating\nSubState=auto-restart\nNRestarts=1\nStartLimitBurst=4\n"
+AT_LIMIT = "ActiveState=failed\nResult=exit-code\nNRestarts=4\nStartLimitBurst=4\n"
+
+
+def test_one_cause_pages_once_again_when_its_outcome_changes_and_again_each_hour(
+    tmp_path: Path,
+) -> None:
+    titles: list[str] = []
+    now = [1000.0]
+    unit = Unit("ithildin-execution@1.service", RESTARTING)
+
+    def page() -> int:
+        return host.alarm(
+            unit.name,
+            runner=unit,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: titles.append(title) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda: now[0],
+        )
+
+    assert page() == 0 and len(titles) == 1
+    # Restarts in the same hour are one cause, held.
+    now[0] += host.REPEAT - 1
+    assert page() == 0 and len(titles) == 1
+    # An hour on, it pages again.
+    now[0] += 1
+    assert page() == 0 and len(titles) == 2
+    # A new outcome pages at once.
+    unit.state = AT_LIMIT
+    now[0] += 1
+    assert page() == 0
+    assert titles[-1] == f"ithildin shadow: {unit.name} reached its start limit"
+    assert len(titles) == 3
+
+
+def test_an_outcome_that_changes_while_the_handler_pages_pages_too(tmp_path: Path) -> None:
+    """systemd merges a failure that comes while the handler runs into the run already going."""
+    titles: list[str] = []
+    unit = Unit("ithildin-alpha@1.service", RESTARTING)
+
+    def send(address: str, title: str, body: str) -> int:
+        titles.append(title)
+        unit.state = AT_LIMIT
+        return 200
+
+    code = host.alarm(
+        unit.name,
+        runner=unit,
+        settings=_host_settings(tmp_path),
+        send=send,
+        alarms=tmp_path / "alarms",
+    )
+    assert code == 0
+    assert titles == [
+        f"ithildin shadow: {unit.name} failed and restarts",
+        f"ithildin shadow: {unit.name} reached its start limit",
+    ]
+
+
+def test_an_outcome_is_due_first_on_a_change_and_an_hour_on() -> None:
+    assert host.due(None, "restarts", 0)
+    assert not host.due({"outcome": "restarts", "at": 0}, "restarts", host.REPEAT - 1)
+    assert host.due({"outcome": "restarts", "at": 0}, "restarts", host.REPEAT)
+    assert host.due({"outcome": "restarts", "at": 0}, "limit", 1)
+    assert host.due({"outcome": "restarts", "at": "x"}, "restarts", 1)
 
 
 def test_the_handler_fails_once_every_try_is_refused(tmp_path: Path) -> None:
@@ -251,8 +444,11 @@ def test_the_handler_fails_once_every_try_is_refused(tmp_path: Path) -> None:
         settings=_host_settings(tmp_path),
         send=send,
         pause=lambda seconds: None,
+        alarms=tmp_path / "alarms",
     )
     assert code == 1
+    # A refused page is not remembered, so the next failure pages again.
+    assert not (tmp_path / "alarms").exists()
 
 
 @pytest.mark.parametrize("address", ["http://ntfy.example/topic", "", "https://a b"])
@@ -271,6 +467,22 @@ def test_the_handler_sends_nothing_without_one_https_address(
 
 
 # 3. The watchdog
+
+
+def test_a_beat_counts_from_its_event_and_a_removed_heartbeat_is_watched_no_more() -> None:
+    seen: dict[str, float] = {"ithildin-data@1": 0.0}
+    write = host._IN_CLOSE_WRITE
+    assert not host.note(seen, "beat", "ithildin-data@1", write, "heartbeat", 25.0)
+    assert host.stale_units(seen, 50.0, 30) == []
+    assert not host.note(seen, "beat", "ithildin-data@1", host._IN_ATTRIB, "heartbeat", 40.0)
+    assert host.stale_units(seen, 69.0, 30) == []
+    assert not host.note(seen, "beat", "ithildin-data@1", host._IN_DELETE, "heartbeat", 41.0)
+    assert seen == {}
+    # Another file in the folder is no beat.
+    assert not host.note(seen, "beat", "ithildin-data@1", write, "other", 42.0)
+    assert seen == {}
+    # A new unit's folder under the watched one asks for a look.
+    assert host.note(seen, "beat", "beat", host._IN_CREATE | host._IN_ISDIR, "ithildin-x@1", 43.0)
 
 
 def test_a_beat_older_than_the_bound_is_stale_and_a_younger_one_is_not() -> None:

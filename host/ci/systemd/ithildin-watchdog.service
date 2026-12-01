@@ -12,6 +12,7 @@ StartLimitBurst=4
 Type=notify
 NotifyAccess=main
 WatchdogSec=30s
+TimeoutAbortSec=10s
 Restart=on-failure
 RestartSec=15s
 ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py watchdog --beats /run/ithildin/beat --stale 30

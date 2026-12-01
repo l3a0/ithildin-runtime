@@ -13,10 +13,11 @@ sealed. Both come from one configured name, with `-live` after it for the second
 
 1. A backtest reads a folder that holds marketlake's lake and the folder beside
    it, with no credential. A folder that is not there lists no segment.
-2. Shadow, paper and live read two prefixes of marketlake's bucket in S3 through
+2. Shadow, paper and live read two prefixes of marketlake's bucket in S3, through
    the data worker's read-only role. Each environment's bucket name, its prefix
    and the mirror's directory are configuration, as docs/design.md's `##
-   Configuration` says.
+   Configuration` says. The `ci` row, which names `OnOneMachine`, reads two
+   folders as a backtest does, whatever its mode.
 """
 
 from __future__ import annotations

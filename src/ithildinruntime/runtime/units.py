@@ -248,10 +248,26 @@ def _kind(component: str) -> str:
     return component if component in ("supervisor", "forwarder") else "worker"
 
 
+def _digest_check(path: str) -> list[str]:
+    """Shell that reads one digest from `path` into `d`, or ends with 2, which no unit restarts.
+
+    The supervisor's container writes the release file, so root reads it only as a
+    regular file, at most 100 bytes, holding `sha256:` and 64 lowercase hex digits.
+    """
+    refuse = f'{{ echo "ithildin: {path} holds no one sha256 digest" >&2; exit 2; }}'
+    return [
+        f"[ -f {path} ] && [ ! -L {path} ] || {refuse};",
+        f"d=$(/usr/bin/head -c 100 {path} | /usr/bin/head -n1);",
+        f'case "${{d#sha256:}}" in *[!0-9a-f]*) {refuse};; esac;',
+        f'[ "sha256:${{d#sha256:}}" = "$d" ] && [ ${{#d}} -eq 71 ] || {refuse};',
+    ]
+
+
 def _docker_run(place: Environment, box: _Container) -> str:
     """The shell line that runs `box`'s container attached, by `exec`, as the unit's process."""
     uid = USERS[box.component]
     words = [
+        *_digest_check(box.image_file),
         "exec",
         _DOCKER,
         "run",
@@ -271,7 +287,7 @@ def _docker_run(place: Environment, box: _Container) -> str:
         "--env HOME=/tmp",
         f"--env ITHILDIN_SETTINGS={CONTAINER_PATHS['settings']}",
         *(mount.flag() for mount in box.mounts),
-        f'"{place.image}@$(/usr/bin/head -n1 {box.image_file})"',
+        f'"{place.image}@$d"',
         f"ithildin-{box.component}",
     ]
     # systemd reads `$$` as one `$`, so the shell sees its own substitutions.
@@ -302,6 +318,10 @@ def _restart(component: str) -> tuple[list[str], list[str]]:
 def _container_unit(place: Environment, box: _Container) -> str:
     what = "instance %i of the " if box.templated else "the "
     unit_lines, service_lines = _restart(box.component)
+    if box.component == "forwarder":
+        # The forwarder takes no SIGTERM of its own, so a stop ends it by the signal, which
+        # `--init` reports as 143. A failure there would page at every evening's stop.
+        service_lines.append("SuccessExitStatus=143")
     timeout = STOP_TIMEOUTS[_kind(box.component)]
     pre = [f"ExecStartPre=-{_DOCKER} rm --force {box.container}"]
     if box.beats:
@@ -350,6 +370,8 @@ def _watchdog_unit() -> str:
         "Type=notify",
         "NotifyAccess=main",
         f"WatchdogSec={STALE_AFTER}s",
+        # A watchdog that froze takes no abort signal, so systemd kills it after this.
+        "TimeoutAbortSec=10s",
         *service_lines,
         f"ExecStart={_COMMAND} watchdog --beats {BEATS} --stale {STALE_AFTER}",
     ]
@@ -411,7 +433,12 @@ def _targets() -> dict[str, str]:
     }
 
 
-def _oneshot(description: str, command: str, extra: tuple[str, ...] = ()) -> str:
+def _oneshot(
+    description: str,
+    command: str,
+    extra: tuple[str, ...] = (),
+    service: tuple[str, ...] = (),
+) -> str:
     lines = [
         "[Unit]",
         f"Description=ithildin: {description}",
@@ -421,6 +448,7 @@ def _oneshot(description: str, command: str, extra: tuple[str, ...] = ()) -> str
         "",
         "[Service]",
         "Type=oneshot",
+        *service,
         f"ExecStart={command}",
     ]
     return "\n".join(lines) + "\n"
@@ -462,7 +490,10 @@ def _schedule() -> dict[str, str]:
             "stop the run's units after the run's end", stop_calendar(), "ithildin-stop.service"
         ),
         "ithildin-stop.service": _oneshot(
-            "stop the run's units", "/usr/bin/systemctl stop ithildin.target"
+            "stop the run's units and remove the run's release file",
+            f"{_COMMAND} stop",
+            # It waits for every unit to stop, the supervisor's 10 minutes included.
+            service=(f"TimeoutStartSec={STOP_TIMEOUTS['supervisor'] + 300}s",),
         ),
         "ithildin-boot.service": boot,
     }
@@ -487,6 +518,7 @@ def _tmpfiles(place: Environment) -> str:
         "# empties them. A stop record older than a week is cleaned away.",
         f"d {RUN} 0755 root root -",
         f"d {_HOST} 0700 root root -",
+        f"d {_HOST}/alarms 0700 root root -",
         f"d {_OWN} 0755 root root -",
     ]
     lines += [f"d {_OWN}/{component} 0700 {user(component)} -" for component in USERS]
@@ -506,13 +538,14 @@ def _tmpfiles(place: Environment) -> str:
         # The forwarder's to write and its group's, which holds monitoring's user, to read.
         f"d {_FORWARDER} 0750 {user('forwarder')} -",
         f"d {_STOPS} 0755 root root -",
-        f"d {_STOPS}/ithildin-supervisor 0700 {user('supervisor')} 7d",
+        # Root writes each stop record, and only the component's group reads it.
+        f"d {_STOPS}/ithildin-supervisor 0750 root ithildin-supervisor 7d",
     ]
     for component in WORKERS:
         for n in INSTANCES:
-            lines.append(f"d {_STOPS}/ithildin-{component}@{n} 0700 {user(component)} 7d")
+            lines.append(f"d {_STOPS}/ithildin-{component}@{n} 0750 root ithildin-{component} 7d")
     lines += [
-        f"d {_STOPS}/ithildin-forwarder 0700 {user('forwarder')} 7d",
+        f"d {_STOPS}/ithildin-forwarder 0750 root ithildin-forwarder 7d",
         "d /var/lib/ithildin 0755 root root -",
         f"d {_MIRROR} 0700 {user('data')} -",
     ]

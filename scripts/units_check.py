@@ -450,10 +450,7 @@ def data_asks_the_time(servers: list[TimeServer]) -> None:
     said = sh("journalctl", "--unit=ithildin-data@*", "--no-pager", "--output=cat").stdout
     if "no time server" in said:
         raise CheckFailed("data says no time server was asked")
-    say(
-        "3. data started in shadow mode and asked both stand-in time servers: "
-        f"{[s.asked for s in servers]}"
-    )
+    say(f"3. data started and asked both stand-in time servers: {[s.asked for s in servers]}")
 
 
 def watchdog_kills_a_frozen_worker() -> None:
@@ -504,10 +501,22 @@ def cap_fails_the_unit(push: PushServer) -> None:
         lambda: any(unit in p["title"] and "start limit" in p["title"] for p in push.pages),
         60,
     )
+    # One page as it restarts, held while it goes on restarting, and one at the limit.
+    titles = [p["title"].removeprefix(f"ithildin ci: {unit} ") for p in push.pages]
+    titles = [t for t, p in zip(titles, push.pages, strict=True) if unit in p["title"]]
+    if titles != ["failed and restarts", "reached its start limit"]:
+        raise CheckFailed(
+            f"alpha@1's pages are not one as it restarts and one at its limit: {titles}"
+        )
     records = stop_records(unit)
     if len(records) < cap + 1 or any(r["exit_status"] != "137" for r in records[-cap - 1 :]):
         raise CheckFailed(f"alpha@1's stop records do not show {cap + 1} kills: {records}")
-    say(f"5. restart {cap} of alpha@1 ran, crash {cap + 1} failed it, and its handler paged")
+    folder = RUN / "stops" / "ithildin-alpha@1"
+    for path in folder.glob("*.json"):
+        got = path.stat()
+        if (got.st_uid, got.st_gid, got.st_mode & 0o777) != (0, USERS["alpha"], 0o640):
+            raise CheckFailed(f"{path} is not root's, readable by alpha's group alone: {got}")
+    say(f"5. restart {cap} of alpha@1 ran, crash {cap + 1} failed it, and its handler paged twice")
 
 
 def execution_keeps_on() -> None:
@@ -559,7 +568,7 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
         raise CheckFailed(f"cost@2 on a bad setting should end with 2 and not restart: {got}")
     wait(
         "the OnFailure handler's page that cost@2 failed",
-        lambda: any(unit in p["title"] for p in push.pages),
+        lambda: any(p["title"] == f"ithildin ci: {unit} failed and stays down" for p in push.pages),
         60,
     )
     marker = RUN / "forwarder" / "refused.json"
@@ -597,6 +606,61 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
     )
 
 
+UNITS = (
+    "ithildin-supervisor.service",
+    "ithildin-forwarder.service",
+    "ithildin-watchdog.service",
+    *(f"ithildin-{c}@{n}.service" for c in WORKERS for n in INSTANCES),
+)
+
+
+def systemd_restarts_a_frozen_watchdog() -> None:
+    unit = "ithildin-watchdog.service"
+    pid = state_of(unit, "MainPID")
+    sh("kill", "-STOP", pid)
+    wait(
+        "systemd to kill and restart the frozen watchdog",
+        lambda: state(unit)["NRestarts"] == "1",
+        120,
+    )
+    wait("the watchdog to run again", lambda: active(unit), 60)
+    say("9. systemd killed the frozen watchdog, and its unit restarted it")
+
+
+def state_of(unit: str, name: str) -> str:
+    return sh("systemctl", "show", unit, f"--property={name}", "--value").stdout.strip()
+
+
+def each_timer_starts_its_own_service() -> None:
+    for name in ("start", "stop"):
+        triggers = state_of(f"ithildin-{name}.timer", "Triggers")
+        if triggers != f"ithildin-{name}.service":
+            raise CheckFailed(f"ithildin-{name}.timer triggers {triggers!r}")
+    say("10. each timer starts its own service")
+
+
+def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) -> None:
+    before = len(push.pages)
+    sh("systemctl", "start", "ithildin-stop.service")
+    wait("every unit to stop", lambda: not any(active(u) for u in UNITS), 120)
+    left = sh("docker", "ps", "--all", "--filter", "name=ithildin-", "--format", "{{.Names}}")
+    if left.stdout.split():
+        raise CheckFailed(f"the stop left containers: {left.stdout.split()}")
+    if (RUN / "release" / "release").exists():
+        raise CheckFailed("the stop left the run's release file")
+    if state("ithildin-forwarder.service")["ActiveState"] == "failed":
+        raise CheckFailed("the forwarder's unit failed at the stop, which pages each evening")
+    # A supervisor stopped before its run's stop ends with 7 and pages, as it should.
+    others = [p["title"] for p in push.pages[before:] if "ithildin-supervisor" not in p["title"]]
+    if others:
+        raise CheckFailed(f"the stop paged: {others}")
+    sh("systemctl", "start", "ithildin-start.service")
+    wait("the supervisor's new release file", lambda: (RUN / "release" / "release").exists(), 120)
+    # alpha@1 reached its cap and cost@2 stayed down, and the morning clears both.
+    wait("every unit to run again", lambda: all(active(u) for u in UNITS), 180)
+    say("11. the stop left nothing running, and the next morning started every unit again")
+
+
 def main() -> int:
     if os.geteuid() != 0:
         raise SystemExit("run it as root, as ci.yml's units job does")
@@ -622,6 +686,9 @@ def main() -> int:
         execution_keeps_on,
         supervised_restart,
         lambda: a_setting_stops_a_worker_and_pages(push),
+        systemd_restarts_a_frozen_watchdog,
+        each_timer_starts_its_own_service,
+        lambda: the_stop_leaves_nothing_and_the_next_morning_starts_again(push),
     ]
     try:
         for check in checks:
