@@ -966,6 +966,7 @@ def test_a_page_whose_state_systemd_would_not_give_says_so_and_is_never_held(
     assert titles == [unread, unread]
     _, body = host.alarm_text("ithildin-stop.service", "shadow", {})
     assert "restarted an unknown number of times" in body
+    assert "Read `systemctl status ithildin-stop.service` and `systemctl is-system-running`" in body
 
 
 def test_a_listing_that_leaves_out_a_member_reads_as_unread(tmp_path: Path) -> None:

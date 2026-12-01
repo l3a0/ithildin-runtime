@@ -264,8 +264,14 @@ def alarm_text(unit: str, environment: str, state: Mapping[str, str]) -> tuple[s
         if status == "137"
         else ""
     )
+    first = (
+        f" Read `systemctl status {unit}` and `systemctl is-system-running` first, to learn "
+        "whether it runs and whether systemd answers."
+        if happened == "unread"
+        else ""
+    )
     body = (
-        f"{unit} {headline}, {then}. Its result is {result}, its main process last ended "
+        f"{unit} {headline}, {then}.{first} Its result is {result}, its main process last ended "
         f"with status {status}, and it has restarted {restarts} times since its last "
         f"start.{killed} Read `journalctl -u {unit}` and the stop records under {STOPS}, "
         f"fix the cause, then run `systemctl reset-failed {unit}` and start it again."
