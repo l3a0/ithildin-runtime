@@ -1623,7 +1623,7 @@ and the end of the key, because EventBridge refuses a custom event whose source
 starts with `aws.`, so nobody can put a forged S3 event on the bus that a
 rule would pass on.
 
-**A rule matches the end of a key, so no rule names a deployment.** A route's ending, such as `/data/result.json` or `/stop.json`, starts with a `/` and is matched as EventBridge's `suffix`. It covers every deployment's and every run's key of that ending, so the rules are the same whichever deployment a group runs. A reader acts only on the exact key it builds from its plan, and deletes from its queue every event it does not own: another deployment's, another account's switch, or another blob that shares an ending, such as an account's loss stop, `accounts/<account>/stop.json`, beside the run's stop. So a queue that two deployments or two accounts shared would lose events to the other's reader, as the paragraph on VM groups under `## Design for 10x, plan the rewrite before 100x, build at 1x` says, and each environment runs one of each today. A rule that matched by EventBridge's `wildcard` would name the deployment, but EventBridge refuses a bus more than 30 of them, a limit Service Quotas does not list, and shadow's bus reached it with 30 rules. So no route matches by wildcard. The 30 wildcard rules shadow's bus already holds stay beside the suffix rules that hear the same events, because the apply never deletes a rule, until the owner deletes them by hand as [#362](https://github.com/l3a0/ithildin-runtime/issues/362) says. They add no event their suffix twins miss. A release from before [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361) names them, so the check this section proposes at a session's start compares the endings a release hears rather than rule names, as [#347](https://github.com/l3a0/ithildin-runtime/issues/347) item 11 says.
+**A rule matches the end of a key, so no rule names a deployment.** A route's ending, such as `/data/result.json` or `/stop.json`, starts with a `/` and is matched as EventBridge's `suffix`. It covers every deployment's and every run's key of that ending, so the rules are the same whichever deployment a group runs. A reader acts only on the exact key it builds from its plan, and deletes from its queue every event it does not own: another deployment's, another account's switch, or another blob that shares an ending, such as an account's loss stop, `accounts/<account>/stop.json`, beside the run's stop. So a queue that two deployments or two accounts shared would lose events to the other's reader, as the paragraph on VM groups under `## Design for 10x, plan the rewrite before 100x, build at 1x` says, and each environment runs one of each today. A rule that matched by EventBridge's `wildcard` would name the deployment, but EventBridge refuses a bus more than 30 of them, a limit Service Quotas does not list, and shadow's bus reached it with 30 rules. So no route matches by wildcard. The 30 wildcard rules shadow's bus held stayed beside the suffix rules that hear the same events, because the apply never deletes a rule, until the owner deleted them by hand with `scripts/delete_shadow_wildcard_rules.py`, which deletes a wildcard rule only once a suffix rule of the same reader hears its events, as [#362](https://github.com/l3a0/ithildin-runtime/issues/362) says. A release from before [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361) names rules shadow's bus no longer holds, so the check this section proposes at a session's start compares the endings a release hears rather than rule names, as [#347](https://github.com/l3a0/ithildin-runtime/issues/347) item 11 says.
 
 **Waiting is long polling the queue, never storage.** SQS cannot push to a
 process, so a worker waits in a receive call that SQS answers as soon as a
@@ -1885,7 +1885,7 @@ announced it.
 **Rules only grow, and a release checks them.** A release's rules are added
 and never removed by a later one, so rolling a pin back to an earlier
 release leaves every rule it needs in place, and an extra rule only sends
-events a reader drops or has already handled. The one exception is the owner's
+events a reader drops or has already handled. The one exception was the owner's
 hand deletion of shadow's 30 wildcard rules, whose suffix twins
 carry the same events, as [#362](https://github.com/l3a0/ithildin-runtime/issues/362) says. When a session starts, the VM checks that every key ending its release's routes hear reaches the reader's queue through a rule on the bus with that ending and that target, as [#347](https://github.com/l3a0/ithildin-runtime/issues/347) item 11 says, and halts with "event rules do not match release", naming the ending no rule carries. A rule keeps its name only while its pattern and target stay the same, so a later release adds a new rule rather than narrowing an old one.
 
@@ -1918,11 +1918,7 @@ The price is seven things.
    environment's bucket writes, the deploy role and the supervisor included.
    Only an exact key a reader builds from its plan does anything, so only a
    principal that can create that key makes it act, as before: each stage's
-   worker in its own folder, and the supervisor at any result key for a halt. Until
-   [#362](https://github.com/l3a0/ithildin-runtime/issues/362) deletes them,
-   each event of the 30 routes whose wildcard rules shadow's bus keeps reaches
-   its reader twice, and a doubled switch event runs one more pass of the kill
-   switch, which its journal keeps from cancelling twice.
+   worker in its own folder, and the supervisor at any result key for a halt.
 
 What no route gives is a reader that sees a change the instant it is
 written, which is why nothing that changes money rests on an event.

@@ -60,19 +60,6 @@ def test_a_route_matches_only_its_own_kind_and_keys_of_its_ending() -> None:
     assert not route.matches(EventKind.CREATED, "runs/ci/x/y/newfeed/result.json")
 
 
-def test_a_wildcard_route_matches_as_the_rules_a_bus_already_holds() -> None:
-    route = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json", wildcard=True)
-    assert route.matches(EventKind.CREATED, result_key("ci", RUN, FIRST, "feed"))
-    assert not route.matches(EventKind.CREATED, result_key("cd", RUN, FIRST, "feed"))
-    # The pattern matches the whole key, so a key that runs on past it is not heard.
-    assert not route.matches(EventKind.CREATED, result_key("ci", RUN, FIRST, "feed") + ".x")
-    # A literal dot or bracket in a pattern matches only itself.
-    dotted = Route("alpha", EventKind.CREATED, "a.b", wildcard=True)
-    assert not dotted.matches(EventKind.CREATED, "axb")
-    # The two forms never share a key, so a rule a bus holds keeps its name.
-    assert route.name != Route("alpha", EventKind.CREATED, "/feed/result.json").name
-
-
 def test_a_rules_name_changes_with_its_pattern_or_its_target() -> None:
     one = Route("alpha", EventKind.CREATED, "/feed/result.json")
     assert one.name == Route("alpha", EventKind.CREATED, one.key).name
@@ -100,17 +87,6 @@ def test_a_route_refuses_what_no_rule_could_hold(reader, kind, key) -> None:
         Route(reader, kind, key)
 
 
-@pytest.mark.parametrize("key", ["a**b", "/runs/*/x", "a\\*b", ""])
-def test_a_wildcard_route_refuses_what_no_rule_a_bus_holds_could(key) -> None:
-    with pytest.raises(ValueError):
-        Route("alpha", EventKind.CREATED, key, wildcard=True)
-
-
-def test_a_route_refuses_a_wildcard_flag_that_is_not_a_bool() -> None:
-    with pytest.raises(ValueError, match="not true or false"):
-        Route("alpha", EventKind.CREATED, "/k", wildcard=1)
-
-
 def test_the_rule_pattern_matches_s3_as_the_source_and_the_environments_bucket() -> None:
     route = Route("alpha", EventKind.CREATED, "/feed/result.json")
     assert event_pattern(route, "ithildin-test") == {
@@ -121,10 +97,6 @@ def test_the_rule_pattern_matches_s3_as_the_source_and_the_environments_bucket()
             "object": {"key": [{"suffix": "/feed/result.json"}]},
         },
     }
-    kept = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json", wildcard=True)
-    assert event_pattern(kept, "b")["detail"]["object"]["key"] == [
-        {"wildcard": "runs/ci/*/feed/result.json"}
-    ]
 
 
 def test_the_committed_routes_file_is_what_the_generator_writes() -> None:
@@ -382,7 +354,7 @@ def test_an_sqs_call_botocore_refuses_before_sending_leaves_as_pythons_own_error
 
 def test_no_generator_writes_a_wildcard_rule() -> None:
     """EventBridge refuses a bus a 31st wildcard rule, as #357 measured, so none is new."""
-    assert not any(r.wildcard for r in routes(TABLE, DEPLOYMENT))
+    assert all(r.key.startswith("/") for r in routes(TABLE, DEPLOYMENT))
     document = json.loads(test_environment.text())
     keys = [r["pattern"]["detail"]["object"]["key"] for r in document["rules"]]
     assert keys and not any("wildcard" in k[0] for k in keys)

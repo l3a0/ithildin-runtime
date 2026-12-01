@@ -61,7 +61,6 @@ run "each_rule_carries_its_entry_s_pattern_on_shadow_s_bucket" {
   }
 
   # Execution hears every account's kill switch in shadow's bucket, by the end of its key.
-  # The wildcard rule shadow's bus held before routes matched by suffix stays beside it.
   assert {
     condition = anytrue([for r in local.routes_file.rules :
       r.reader == "execution" && jsonencode(r.pattern.detail.object.key) == jsonencode([{ suffix = "/switch.json" }])
@@ -69,10 +68,10 @@ run "each_rule_carries_its_entry_s_pattern_on_shadow_s_bucket" {
     error_message = "No shadow rule carries the kill switch's event to execution."
   }
 
-  # EventBridge refuses a bus a 31st rule that matches by wildcard, so the routes file
-  # holds the 30 the bus held before routes matched by suffix, and no more.
+  # EventBridge refuses a bus a 31st rule that matches by wildcard, and the 30 shadow's
+  # bus held were deleted by hand under #362, so every rule matches by suffix.
   assert {
-    condition     = length([for r in local.routes_file.rules : r if can(r.pattern.detail.object.key[0].wildcard)]) == 30
-    error_message = "Shadow's routes file holds other than the 30 wildcard rules its bus already holds."
+    condition     = alltrue([for r in local.routes_file.rules : can(r.pattern.detail.object.key[0].suffix)])
+    error_message = "A shadow rule matches its key other than by suffix."
   }
 }
