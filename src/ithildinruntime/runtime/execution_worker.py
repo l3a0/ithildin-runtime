@@ -123,6 +123,7 @@ class ExecutionWorker:
         stress_moves: Path,
         faults: Faults | None = None,
         decisions: tuple[datetime, ...] = (),
+        closed: bool = False,
     ) -> None:
         self._owner_step = storage.owner_step
         self.storage = storage
@@ -187,6 +188,7 @@ class ExecutionWorker:
             run=run,
             release=release,
             config_hashes=dict(hashes),
+            closed=closed,
         )
 
     def _send(

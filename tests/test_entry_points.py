@@ -351,13 +351,14 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
 
     run = Run(tmp_path, tmp_path / "lake")
     at = datetime(2027, 1, 29, 20, 40, tzinfo=UTC)
+    first = datetime(2027, 1, 28, 20, 40, tzinfo=UTC)
     plan = Plan(
         format=1,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.BACKTEST,
         release=RELEASE,
-        decisions=(PlanDecision(at, (NAME,)),),
+        decisions=(PlanDecision(first, (NAME,)), PlanDecision(at, (NAME,))),
         pings=(),
     )
     monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
@@ -376,8 +377,64 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     kept = seen["kept"]
     assert isinstance(kept.handler, KillSwitch)
     # The pass builds its broker for the plan's decisions, and none would read as a holiday.
-    assert kept.handler._decisions == (at,)
+    assert kept.handler._decisions == (first, at)
+    assert kept.handler._closed is False
     assert kept.key == kill_switch_key(ACCOUNT)
     assert (kept.failed, kept.held) == (SWITCH_NOT_DONE, LEASE_HELD_LONG)
     assert HELD_AFTER == 70.0 and kept.held_after == 70.0
     assert kept.wake_after == 2.0
+
+
+def test_execution_tells_its_kill_switch_a_holidays_run_holds_no_session(
+    tmp_path, monkeypatch
+) -> None:
+    from ithildinruntime.core import Plan
+
+    run = Run(tmp_path, tmp_path / "lake")
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run="2026-11-26",
+        mode=Mode.SHADOW,
+        release=RELEASE,
+        decisions=(),
+        pings=(),
+    )
+    monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
+    seen: dict = {}
+
+    class Recorder:
+        def __init__(self, **kwargs) -> None:
+            seen.update(kwargs)
+            self.storage = kwargs["storage"]
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
+    entry.run_execution(run.worker("execution"), clock=HistoryClock(readings=None), servers=None)
+    assert seen["kept"].handler._closed is True
+
+
+@pytest.mark.parametrize(
+    ("mode", "run", "closed"),
+    [
+        (Mode.SHADOW, "2026-11-26", True),  # Thanksgiving, a weekday market holiday
+        (Mode.SHADOW, "2026-11-27", False),  # the early close after it, an open day
+        (Mode.SHADOW, "2026-11-30", False),
+        (Mode.BACKTEST, "2026-11-26_2026-11-26", False),
+    ],
+)
+def test_a_runs_day_is_closed_only_where_it_holds_no_session(mode, run, closed) -> None:
+    from ithildinruntime.core import Plan
+
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=run,
+        mode=mode,
+        release=RELEASE,
+        decisions=(),
+        pings=(),
+    )
+    assert entry.closed_day(plan) is closed

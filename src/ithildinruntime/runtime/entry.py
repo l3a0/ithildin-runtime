@@ -128,6 +128,7 @@ from ithildinruntime.core import (
     Storage,
     Timer,
     decode,
+    load_sessions,
     plan_key,
     run_part,
     run_stop_key,
@@ -418,6 +419,13 @@ def run_portfolio(worker: Worker) -> int:
     )
 
 
+def closed_day(plan: Plan) -> bool:
+    """Whether a run's day holds no session, as a weekday market holiday's does."""
+    if Mode(plan.mode) is Mode.BACKTEST:
+        return False
+    return date.fromisoformat(plan.run) not in load_sessions().sessions
+
+
 def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) -> int:
     """Execution's worker, which settles its account once the loop has ended."""
     made: list[ExecutionWorker] = []
@@ -439,6 +447,7 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
                 table=worker.table,
                 stress_moves=worker.stress_moves,
                 decisions=tuple(decision.at for decision in plan.decisions),
+                closed=closed_day(plan),
             )
         )
         return made[0].handlers
