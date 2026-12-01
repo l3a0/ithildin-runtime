@@ -58,7 +58,7 @@ UNMATCHED_ORDER = "unmatched_order"
 SNAPSHOT_UNSTORED = "snapshot_unstored"
 # A price of unstated kind.
 PRICE_KIND_UNSTATED = "price_kind_unstated"
-# A fault `core.quote_faults` gives at the gate.
+# A fault `core.quote_faults` gives at the gate's check of the plan, or in data's own check.
 QUOTE_FAULT = "quote_fault"
 # A book that disagrees with the broker.
 BOOK_DIFFERS = "book_differs"

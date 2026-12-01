@@ -164,13 +164,13 @@ def finds(data: bytes | None | Exception):
 @pytest.mark.parametrize(
     ("data", "cause", "holding", "owner_only", "why"),
     [
-        (None, BOOK_DIFFERS, True, True, "caps.json is missing"),
+        (None, BOOK_DIFFERS, True, True, "caps.json is missing, and no clear releases it until"),
         (
             StoreUnavailable("k", "the store's own text"),
             BOOK_DIFFERS,
             True,
             True,
-            "StoreUnavailable",
+            "StoreUnavailable), and no clear releases it until it can",
         ),
         (blob(), QUOTE_AGED, True, True, "do not set release_needs_blob to false"),
         (blob(release_needs_blob=True), QUOTE_AGED, True, True, "release_needs_blob"),
@@ -432,8 +432,13 @@ def test_on_live_a_deadline_the_quotes_age_set_holds_the_account(aged: bool) -> 
         assert "held at" not in result.halt.reason and listed(made) == []
 
 
-def test_on_live_a_last_moment_no_quote_set_holds_nothing() -> None:
-    """A quote that outlasts the session leaves the session's close as the last moment."""
+@pytest.mark.parametrize("call", [2, 3], ids=["before-sending", "last-checks"])
+def test_on_live_a_last_moment_no_quote_set_holds_nothing(call: int) -> None:
+    """A quote that outlasts the session leaves the session's close as the last moment.
+
+    The first check of the moment comes before the gate, the second before the `sending`
+    entry, and the third at the last checks before the broker call.
+    """
     made = world(LIVE)
     for instrument in (GLD, USO):
         changed(made, instrument, max_age=10**6)
@@ -445,7 +450,7 @@ def test_on_live_a_last_moment_no_quote_set_holds_nothing() -> None:
 
     def before(name, last):
         seen.append(last)
-        if len(seen) == 2:
+        if len(seen) == call:
             assert not last.aged
             made.clock.at = last.at + TICK
         return real(name, last)
@@ -463,6 +468,16 @@ def crossed_quote() -> str:
     snapshot = gates.quoted({GLD: (3, "2.99")})
     (reason,) = source._quote_halts(snapshot, (GLD,), source.load_sessions())
     return reason
+
+
+def unstated_quote() -> str:
+    """Data's own reason for a quote of unstated price kind, built by its own check."""
+    snapshot = gates.quoted({GLD: (3, "3.01")})
+    quote = replace(snapshot.quotes[GLD], price_kind="unstated")
+    reasons = source._quote_halts(
+        replace(snapshot, quotes={GLD: quote}), (GLD,), source.load_sessions()
+    )
+    return "; ".join(reasons)
 
 
 def stored_data_halt(made: SendWorld, at: datetime, record: HaltRecord) -> None:
@@ -489,9 +504,11 @@ def stored_data_halt(made: SendWorld, at: datetime, record: HaltRecord) -> None:
             [SNAPSHOT_UNSTORED, PRICE_KIND_UNSTATED],
         ),
         (HaltRecord(crossed_quote(), None, (), (), ()), [QUOTE_FAULT]),
+        # One quote of unstated kind writes both, so it pages twice and takes two clears.
+        (HaltRecord(unstated_quote(), None, (), (), ()), [PRICE_KIND_UNSTATED, QUOTE_FAULT]),
         (HaltRecord("GLD is stale", None, (), (), ()), []),
     ],
-    ids=["unstated", "unstored", "unconfirmed", "both", "crossed", "neither"],
+    ids=["unstated", "unstored", "unconfirmed", "both", "crossed", "unstated-quote", "neither"],
 )
 def test_recover_holds_on_datas_halt_where_its_cause_holds(
     record: HaltRecord, causes: list[str]
@@ -554,6 +571,11 @@ def test_a_hold_s3_does_not_store_is_held_by_the_process_and_halts_its_next_deci
     step = "A process that ends before S3 stores it loses the hold, so pull the account's kill"
     assert step in result.halt.reason
     assert any(step in a for a in made.alarms.sent if f"the hold {firing_of(key)}" in a)
+    # A second fault of the cause in the decision finds the hold held, and says so again.
+    pages = len(made.alarms.sent)
+    again = made.account.hold(QUOTE_FAULT, at, "a second fault", lambda: None)
+    assert f"held at {key}, which this process holds until S3 stores it" in again
+    assert step in again and len(made.alarms.sent) == pages
     assert listed(made) == []
     assert key in [ref.key for ref in made.account._shared.storage.unstored()]  # type: ignore[union-attr]
     made.store.refuse()

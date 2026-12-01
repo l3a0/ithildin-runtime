@@ -2160,7 +2160,9 @@ class OrderPath:
         after the gate and before the broker call wherever every cause holds,
         so it takes the cause `quote_aged`, which no draft for shadow or paper
         lists. A moment a quote did not set holds nothing, and neither does a
-        deadline that ran out on the store's patience before the quote aged.
+        deadline that ran out on the store's patience before the quote aged. A
+        store that does not answer up to the quote's last moment pages as an
+        outage and holds nothing, and its order is not sent.
         """
         if last.aged and self._shared.clock.now() > last.at:
             reason += self._shared.hold(QUOTE_AGED, planned.entry.decision_at, reason, self._report)

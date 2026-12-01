@@ -79,8 +79,9 @@ class QuoteFault(Halt):
     """A halt on a quote the snapshot holds and `quote_faults` refuses.
 
     The order path holds the account on one raised at the gate's check, so it is
-    told apart by its type rather than by its words. A snapshot with no quote of
-    the instrument raises a plain `Halt`.
+    told apart by its type. Data stores only its words, which recover reads
+    through `core.names_quote_fault`. A snapshot with no quote of the instrument
+    raises a plain `Halt`.
     """
 
 
