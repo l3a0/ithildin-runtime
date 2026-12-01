@@ -1847,8 +1847,7 @@ and a pull sends no message straight to execution, the supervisor
 or monitoring. The supervisor
 cannot cancel anything, because only execution talks to the broker, and the
 switch blob's own S3 event already reaches the queues of execution, the
-supervisor and monitoring, whoever pulled it. `ithildin switch pull`, the
-one supported way to pull it, writes the switch blob, then journals the pull, except an operator's pull on live, whose journal entry is open on [#11](https://github.com/l3a0/ithildin-runtime/issues/11),
+supervisor and monitoring, whoever pulled it. `ithildin switch pull`, the one supported way to pull it once the tool is built, writes the switch blob, then journals the pull, except an operator's pull on live, whose journal entry is open on [#11](https://github.com/l3a0/ithildin-runtime/issues/11),
 and raises the alarm. It then reads the journal once at a deadline set
 before the cancel cutoff, and if execution's "cancels done" entry is not
 there, it tells the person to cancel at the broker's own console while the
@@ -3111,7 +3110,7 @@ The operator acts through a principal of its own in each paper and shadow accoun
 3. Pull the kill switch.
 4. Run the report-only check.
 
-It sits under the same denies, with one exception. On a paper or shadow account it may also release a halt, a loss stop or a kill switch and write an override. So a release this group gives the owner is the operator's too there, and so is clearing a lease. A pull journals itself on paper and shadow, while what journals an operator's pull on live is open on [#11](https://github.com/l3a0/ithildin-runtime/issues/11).
+It sits under the same denies, with one exception. On a paper or shadow account it may also release a halt, a loss stop or a kill switch and write an override. So a release this group gives the owner is the operator's too there, and so is clearing a lease. A pull through `ithildin switch pull` journals itself on paper and shadow, while what journals an operator's pull on live is open on [#11](https://github.com/l3a0/ithildin-runtime/issues/11).
 
 A release's rollback by its pin on a paper or shadow account is the operator's too, beside the owner's own hand on a pin. That is an exception to rule 2 above, under which a credential that deploys the platform is reachable only through a GitHub environment, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how. An infrastructure rollback stays the owner's.
 
