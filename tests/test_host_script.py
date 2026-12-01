@@ -584,7 +584,10 @@ def test_only_a_restart_or_an_unread_state_is_held_and_only_within_the_hour() ->
     # A unit whose state could not be read may be restarting, so it is held the same way.
     assert not host.due({"outcome": "unread", "at": 0}, "unread", host.REPEAT - 1)
     assert host.due({"outcome": "unread", "at": 0}, "unread", host.REPEAT)
-    assert host.due({"outcome": "restarts", "at": 0}, "unread", 1)
+    # A switch between the two is held too, as when systemd answers one read and not the next.
+    assert not host.due({"outcome": "restarts", "at": 0}, "unread", 1)
+    assert not host.due({"outcome": "unread", "at": 0}, "restarts", 1)
+    assert host.due({"outcome": "unread", "at": 0}, "limit", 1)
     # A unit down or at its limit fails again only after a person or the timer starts it.
     assert host.due({"outcome": "down", "at": 0}, "down", 1)
     assert host.due({"outcome": "limit", "at": 0}, "limit", 1)
@@ -890,8 +893,10 @@ class Unreadable(Stopping):
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         if (_members if self.failing == "members" else _states)(argv):
             self.calls.append(argv)
-            # The members on stdout, so only the return code can mark the read as failed.
-            out = self.members + "\n" if self.failing == "members" else ""
+            # A full answer on stdout, so only the return code can mark the read as failed.
+            asked = [a for a in argv[2:] if not a.startswith("--")]
+            blocks = "\n".join(f"Id={unit}\nActiveState=inactive\n" for unit in asked)
+            out = self.members + "\n" if self.failing == "members" else blocks
             return subprocess.CompletedProcess(argv, 1, out, "Connection timed out")
         if argv[1] == "is-active":
             self.calls.append(argv)
@@ -1076,3 +1081,48 @@ def test_a_stop_record_whose_count_systemd_did_not_give_writes_none(tmp_path: Pa
     )
     assert written is not None
     assert json.loads(written.read_text())["restarts"] is None
+
+
+@pytest.mark.parametrize(
+    "block",
+    ["Id=ithildin-data@1.service\n", "Id=ithildin-data@1.service\nActiveState=\n"],
+    ids=["no active state line", "an empty active state"],
+)
+def test_a_block_with_no_active_state_counts_as_running(block: str) -> None:
+    def show(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if _members(argv):
+            return subprocess.CompletedProcess(argv, 0, "ithildin-data@1.service\n", "")
+        return subprocess.CompletedProcess(argv, 0, block, "")
+
+    assert host.running_units(show) == ["ithildin-data@1.service"]
+
+
+def test_a_block_with_no_id_reads_as_unread() -> None:
+    def show(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if _members(argv):
+            return subprocess.CompletedProcess(argv, 0, "ithildin-data@1.service\n", "")
+        return subprocess.CompletedProcess(argv, 0, "ActiveState=inactive\n", "")
+
+    with pytest.raises(host.UnitsUnread):
+        host.running_units(show)
+
+
+def test_a_held_page_names_its_outcome_in_the_journal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fails(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, "", "Failed to connect to bus")
+
+    for now in (100.0, 101.0):
+        host.alarm(
+            "ithildin-data@1.service",
+            runner=fails,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda now=now: now,
+        )
+    captured = capsys.readouterr()
+    assert "held the page for ithildin-data@1.service, whose outcome is unread" in (
+        captured.out + captured.err
+    )

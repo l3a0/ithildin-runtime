@@ -16,10 +16,10 @@ pages none of it.
    It pages the environment's push topic with the unit, whether it restarts,
    stays down, reached its start limit or could not be read, its result and its
    count of restarts.
-   A restarting unit pages once, and again each `REPEAT` while it goes on, so a
-   crash loop cannot spend the push server's daily limit, and every other
-   outcome pages each time. It reads the topic's address from the file the host's settings
-   name.
+   A unit that restarts, or whose state could not be read, pages once and again
+   each `REPEAT` while it goes on, so a crash loop cannot spend the push server's
+   daily limit. A unit that stays down or reached its limit pages each time. It
+   reads the topic's address from the file the host's settings name.
 3. `watchdog` watches each heartbeat file with the kernel's file change events,
    and kills the container of an active unit whose file is `--stale` seconds old.
    It tells systemd it is alive on each tick, so a frozen watchdog is killed too.
@@ -68,10 +68,10 @@ BEATS = RUN / "beat"
 STOPS = RUN / "stops"
 RELEASE_FILE = RUN / "release" / "release"
 HOST_SETTINGS = RUN / "host" / "settings.toml"
-# What the alarm handler last paged for each unit, so a restarting unit pages again only
-# after `REPEAT`.
+# What the alarm handler last paged for each unit, so a restarting or unread unit pages
+# again only after `REPEAT`.
 ALARMS = RUN / "host" / "alarms"
-# How long a restarting unit goes on before it pages again, as the forwarder's later repeat.
+# How long a restarting or unread unit goes on before it pages again, as the forwarder's.
 REPEAT = 3600.0
 # The seconds between the stop's looks at its units.
 STOP_PAUSE = 2.0
@@ -305,8 +305,9 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     """Whether an outcome pages: the first of a restart or an unread state, or one `REPEAT` on.
 
     A unit that restarts can fail again on its own, and so can one whose state could not
-    be read, since nothing shows it does not restart. So those two outcomes are held,
-    which bounds a crash loop while systemd answers and while it does not. A unit that
+    be read, since nothing shows it does not restart. So those two outcomes are held as
+    one, a switch between them included, which bounds a crash loop whether systemd
+    answers each read, none or only some. A unit that
     stays down or reached its limit fails again only after a person or the timer starts
     it, and each such failure is news. This
     is the host's own rule, beside `adapters/ntfy.Pager`, because the handler must page
@@ -315,7 +316,7 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     of the wall clock holds no page.
     """
     held = ("restarts", "unread")
-    if happened not in held or record is None or record.get("outcome") != happened:
+    if happened not in held or record is None or record.get("outcome") not in held:
         return True
     at = record.get("at")
     return not isinstance(at, (int, float)) or now - at >= REPEAT
