@@ -68,7 +68,7 @@ markdownlint has no Python package, so it runs in CI rather than locally. The
 prose checks it cannot do run in the test suite.
 
 The cases marked `aws` run against the test environment in AWS, so the default
-run leaves them out and only `ci.yml`'s `aws` job runs them, on a push to `main`.
+run leaves them out and only `publish.yml`'s `aws` job runs them, on a push to `main`.
 The default run leaves test 1 out too, which takes minutes. `uv run pytest -m replication`
 runs it, as `ci.yml`'s `replication` job does on every pull request.
 It leaves out the slowest data tests too, marked `slow_data`.

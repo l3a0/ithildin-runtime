@@ -2,7 +2,7 @@
 
 moto checks no SHA-256 and never answers 409, so these show what the S3
 adapter does with each answer S3 itself gives. The store suite's run against
-the test environment's bucket, in ci.yml's `aws` job on a push to main, shows
+the test environment's bucket, in publish.yml's `aws` job on a push to main, shows
 S3 giving its checksum refusal, and its racing-rewrite case names the rounds
 when S3 gives no 409.
 """

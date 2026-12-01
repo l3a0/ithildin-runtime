@@ -1,0 +1,52 @@
+# Rescans the image published from main's head every week, for holes found since it was
+# built.
+#
+# Dependabot proposes a new base image digest, and raises an alert for a package uv.lock
+# pins from PyPI. Neither reads the packages the image adds from Ubuntu's archive, Python
+# and systemd among them, so this scans the whole image with grype and fails on any hole
+# rated high or critical that a fixed version exists for. The fix is a merge that
+# rebuilds the image, such as Dependabot's next base digest. A failure also means main's
+# head published no image, which it says.
+#
+# It reads the registry with `packages: read`, so it works before and after the owner
+# makes the package public. It holds no other scope.
+name: Rescan
+
+on:
+  schedule:
+    # Mondays at 06:17 UTC, off the hour, because the top of the hour is when GitHub is
+    # busiest and delays a scheduled run most.
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rescan:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    permissions:
+      packages: read
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+    steps:
+      - name: Pull the image main's head published
+        env:
+          TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+          if ! docker pull --platform linux/arm64 "$IMAGE"; then
+            echo "::error::$IMAGE is not in the registry, so main's head published no image. Read that commit's Publish run."
+            exit 1
+          fi
+          docker logout ghcr.io
+
+      - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: ${{ env.IMAGE }}
+          fail-build: true
+          severity-cutoff: high
+          only-fixed: true
+          output-format: table

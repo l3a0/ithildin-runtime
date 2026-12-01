@@ -1,6 +1,6 @@
 # What CI needs in the test account before it can run: the OpenTofu state bucket,
 # GitHub's OIDC provider, the apply role .github/workflows/infra.yml uses, the test role
-# ci.yml's `aws` job uses, and a budget alarm with the account's alarm topic. The owner applies this from the laptop,
+# publish.yml's `aws` job uses, and a budget alarm with the account's alarm topic. The owner applies this from the laptop,
 # through OrganizationAccountAccessRole, because the CI it creates cannot apply it.
 # docs/what-a-person-runs.md carries the steps.
 

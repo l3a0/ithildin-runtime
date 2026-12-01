@@ -32,11 +32,11 @@ run "each_trust_names_one_workflow_file_on_main" {
       Condition = {
         StringEquals = {
           "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
-          "token.actions.githubusercontent.com:sub" = "repo:l3a0@5200900/ithildin-runtime@1437672674:ref:refs/heads/main:job_workflow_ref:l3a0/ithildin-runtime/.github/workflows/ci.yml@refs/heads/main"
+          "token.actions.githubusercontent.com:sub" = "repo:l3a0@5200900/ithildin-runtime@1437672674:ref:refs/heads/main:job_workflow_ref:l3a0/ithildin-runtime/.github/workflows/publish.yml@refs/heads/main"
         }
       }
     }]
-    error_message = "The test role's trust is not exactly ci.yml on main."
+    error_message = "The test role's trust is not exactly publish.yml on main."
   }
 
   assert {

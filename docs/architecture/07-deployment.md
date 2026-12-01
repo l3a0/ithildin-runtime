@@ -522,8 +522,7 @@ Five things follow.
 
 #### What CI runs on a pull request
 
-CI builds the image on every pull request and runs the tests inside it,
-in the required `test` check and the image check that [How CI runs them](10-quality.md#how-ci-runs-them) describes.
+CI builds the image on every pull request, in `ci.yml`'s `image` job, through the same reusable workflow, `.github/workflows/image.yml`, that publishing calls, and checks the runtime image from inside it with no network. The check, `scripts/image_check.py`, confirms the interpreter is the version `.python-version` pins, the default user is not root, every command the wheel declares loads from the image's venv, and `journalctl` is systemd 255 or later. The required `test` check runs the tests on the runner, and the image check that [How CI runs them](10-quality.md#how-ci-runs-them) describes runs the units in the image.
 
 #### Why the guard on publishing is provenance
 
@@ -534,19 +533,12 @@ it never publishes. The control is provenance.
 
 #### Which jobs build and publish the image
 
-Two jobs run only on a
-push to `main`, never on `pull_request_target`, `workflow_run` or a
-manual dispatch.
+`.github/workflows/publish.yml` runs only on a push to `main`, never on `pull_request_target`, `workflow_run` or a manual dispatch. Its jobs build the image once, so the image published is the image tested. A rebuild could not give the tested digest back, because `apt-get update` reads Ubuntu's archive as it stands that minute and each layer carries its build time.
 
-1. A test job rebuilds the image and runs the tests on it.
-2. A publish job, which needs
-   the test job, rebuilds the image, publishes it to GitHub's container
-   registry tagged with its commit and attests its build provenance. It
-   runs no project code beyond the image build. Signing runs where no test code can reach the token, and the VM and the deploy job require that signer. Its image build installs every dependency from
-   wheels only, with `uv`'s `--no-build`, so the job that signs runs no
-   dependency's build code either.
-
-Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the image and this publishing workflow, the run against the test bucket and queues sits in `.github/workflows/ci.yml`'s `aws` job, on the runner rather than in the image, and only on a push to `main`. When the publishing workflow arrives, that job moves into it as its test job, and the test role's trust moves with it. It moves rather than gaining a second copy, because two jobs purging the same queues would break each other.
+1. **A wheels job builds the three packages PyPI has no wheel for.** They are the project itself and its two git dependencies, `marketlake` and `ithildincore`. `scripts/image_wheels.py` builds them and writes the hashed lists the image installs from. Building from source runs each package's build backend, so this job holds no `id-token` and no write scope, and its only output is that folder.
+2. **An image job builds the image from those wheels.** It installs every package from a wheel, with `uv`'s `--no-build` and `--require-hashes`, so it runs no package's build code. It builds two targets, the runtime image and a test image that adds the dev group, checks the runtime image from inside it, and saves both as the run's artifacts. It too holds no `id-token` and no write scope. Both jobs are `.github/workflows/image.yml`, which a pull request runs as well.
+3. **A test job runs the `aws` suite in the test image**, against the test bucket and queues with the test role. It mounts the commit's checkout, because the suite reads which files git tracks, and puts the checkout's `src/` ahead of the installed wheel, because the suite reads the package's files from under the checkout. So the interpreter, the system libraries and every installed package are the image's, and the project's code is the commit's, which the wheel was built from. It moved here from `ci.yml`, and the test role's trust moved with it, rather than gaining a second copy, because two jobs purging the same queues would break each other.
+4. **A publish job, which needs the test job, pushes the runtime image's own bytes** to GitHub's container registry, tagged with its commit, and attests its build provenance. It runs in `.github/workflows/sign.yml`, a reusable workflow with no inputs, so each certificate names that file and no caller can steer what it signs. It builds nothing and runs no project code, so no test code or build code reaches its token, and the VM and the deploy job require that signer.
 
 #### Which job holds which permission
 
@@ -554,27 +546,37 @@ Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the image
 
 | Job | `packages: write` | `attestations: write` | `id-token: write` |
 | --- | --- | --- | --- |
-| The test job, which is `ci.yml`'s `aws` job until the publishing workflow arrives | No | No | Yes, for the test role alone |
-| The publish job | Yes, and it alone | Yes, and it alone | Yes |
+| The test job, `publish.yml`'s `aws` job | No | No | Yes, for the test role alone |
+| The publish job, `sign.yml`'s `publish` job | Yes, and it alone | Yes, and it alone | Yes. The test role refuses it, because GitHub names a called workflow's own file in its token |
+| The wheels and image jobs, `image.yml`'s | No | No | No |
 | Each deploy, promotion, plan, apply, VM change and approved drill job | No | No | Yes, each in its own GitHub environment |
 | Every other job | No | No | No. It reads only |
 
 #### How a digest is checked before it becomes a pin
 
-Before a digest becomes a pin, the deploy job, and the owner for live, runs `gh attestation verify` on it, requiring the publish workflow on
-`refs/heads/main`, and the deploy runbook on
+Before a digest becomes a pin, the deploy job, and the owner for live, runs `gh attestation verify` on it, requiring the signer `.github/workflows/sign.yml` on
+`refs/heads/main`, as in `gh attestation verify oci://ghcr.io/l3a0/ithildin-runtime@<digest> --repo l3a0/ithildin-runtime --signer-workflow l3a0/ithildin-runtime/.github/workflows/sign.yml --source-ref refs/heads/main`, and the deploy runbook on
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11) refuses a
 digest that fails.
 
 #### What else the build pins and keeps out
 
 - Every action is pinned to a full commit hash.
-- The
-  base image is pinned by digest, a bot proposes its updates, and a
-  scheduled job rescans the digest the owner pinned.
-- A `.dockerignore`
-  keeps `.git`, `.venv`, `.env*` and `.claude/` out, and no secret enters
-  the build through an argument or an environment variable.
+- The image's base, `ubuntu:24.04`, and the uv image it installs with are each
+  pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
+  each new digest. `.github/workflows/rescan.yml` rescans the image `main`'s head
+  published every Monday with grype, and fails on a hole rated high or critical
+  that a fixed version exists for. It scans the whole image rather than the base
+  alone, because the packages the image adds from Ubuntu's archive, Python and
+  systemd among them, sit outside both the base's digest and Dependabot.
+- The base is Ubuntu 24.04, the VM's own release, so the image's `journalctl` is
+  the same systemd 255 that writes the host's journal. Its Python is Ubuntu's
+  3.12, the version `.python-version` pins.
+- `.dockerignore` lets in `dist/image` alone, the wheels and lists the wheels job
+  writes, so `.git`, `.venv`, every `.env` file and `.claude/` stay out. The
+  Dockerfile copies nothing and mounts that folder only for the install, so no
+  wheel lands in a layer, and no secret enters the build through an argument or
+  an environment variable.
 - marketlake's package is pinned to one commit by a direct URL in
   `pyproject.toml`, since it has no tags or releases, and `uv.lock` pins the
   rest. Its dependencies enter the image with it, schwab-py among them, which
@@ -992,7 +994,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 1. **A merge deploys to shadow, and a healthy shadow promotes to paper.** CI runs the tests on every pull request, with no AWS credential.
 
-   When the owner merges a pull request to `main`, the publishing job of [The release is one container image](#rule-10-the-release-is-one-container-image) rebuilds the image, runs the tests again with the store and queue suites' runs against the test bucket and queues, publishes the image and attests its provenance. Until that job exists, the runs against the test bucket and queues sit in `ci.yml`'s `aws` job, on the runner, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
+   When the owner merges a pull request to `main`, the publishing workflow of [The release is one container image](#rule-10-the-release-is-one-container-image) builds the image, runs the store and queue suites in it against the test bucket and queues, publishes that same image and attests its provenance, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
 
    A deploy job then takes these steps.
 
@@ -1040,7 +1042,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Before every container start, whatever named the digest, a pin, a run's plan or a restart, the VM makes two checks on it.
 
-   1. Its attestation names the publishing workflow on `refs/heads/main`, verified from the bundle stored beside the image so the VM needs no GitHub credential, against a trusted root, an expected signer and a pinned verifier that ship in the VM's image rather than in the registry the image came from.
+   1. Its attestation names the publishing workflow's signer, `.github/workflows/sign.yml`, on `refs/heads/main`, verified from the bundle stored beside the image so the VM needs no GitHub credential, against a trusted root, an expected signer and a pinned verifier that ship in the VM's image rather than in the registry the image came from.
    2. The environment holds a deploy record, a promotion record or an earlier run for it.
 
    A digest that fails either check halts the session with "release pin not trusted" and alarms. The checks run here because a pin is a plain S3 write, so a check inside a tool can be skipped by writing the pin directly.

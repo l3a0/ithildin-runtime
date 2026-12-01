@@ -786,7 +786,7 @@ The drill passes when the email arrived, the limit reads 5 and the state read `O
 
 The bucket module carries OpenTofu's `prevent_destroy`, and other environments will call it, so retiring test removes the bucket from test's state rather than editing the module. In this order:
 
-1. Merge a pull request that removes the `aws` job from `ci.yml` and the `apply` job from `infra.yml`, so nothing writes to the bucket or applies to it again.
+1. Merge a pull request that removes the `aws` job from `publish.yml` and the `apply` job from `infra.yml`, so nothing writes to the bucket or applies to it again.
 2. Wait until the lifecycle has emptied the bucket of its current versions, noncurrent versions and delete markers, which takes at least three days. `aws s3api list-object-versions --bucket ithildin-runtime-test --max-items 1` shows no `Versions` and no `DeleteMarkers` once it has. Until then, wait a day and check again.
 3. Remove the bucket's resources from test's state, with `tofu -chdir=infra/test state list` and then `tofu -chdir=infra/test state rm` on each address under `module.bucket`. Then delete the empty bucket with `aws s3api delete-bucket --bucket ithildin-runtime-test`.
 4. Destroy the rest of test, the queues and rules, with `tofu -chdir=infra/test destroy`.

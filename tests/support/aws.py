@@ -1,4 +1,4 @@
-"""The test environment in AWS, as the suites that run in ci.yml's `aws` job reach it.
+"""The test environment in AWS, as the suites that run in publish.yml's `aws` job reach it.
 
 One client guard and the names and bounds those suites share live here, so the
 store suite's bucket, the queue suite's queues and the smoke check in
