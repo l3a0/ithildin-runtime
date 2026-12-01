@@ -5,10 +5,10 @@ a release checks them" says, so a rolled-back pin still finds every rule it need
 apply role is refused each delete too, but that refusal comes too late: OpenTofu deletes a
 queue's policy before it removes the rule's target, so an apply refused at the target has
 already left the rule with no queue that admits it. A rule disabled through `PutRule`
-carries no condition IAM can refuse, so this step is the only check on that. The
-session-ready check's own rules and dead-letter queue, under `module.session_ready`, are
-no release's routes, so they are left out, and every other address is guarded, a resource
-added outside the routes module included. So the shadow apply job pipes
+carries no condition IAM can refuse, so this step is the only check on that. It guards
+every address, a resource outside the routes module included, because AWS acts on a
+queue's or a rule's name and a plan's address says nothing of which name it reaches. So
+the shadow apply job pipes
 ``tofu show -json <plan>`` into this script between plan and apply, and the apply runs
 only when it exits 0.
 
@@ -44,10 +44,6 @@ GUARDED = frozenset(
 )
 
 
-# The session-ready check's instance, which #323 adds to infra/shadow.
-EXEMPT = ("module.session_ready.", "module.session_ready[")
-
-
 def _disabled(change: Mapping[str, Any]) -> bool:
     # A plan holds `state` as the rule's stored value on an update and null on a create, and
     # `is_enabled` null unless set, so only an explicit DISABLED or false disables it. A
@@ -64,18 +60,12 @@ def _disabled(change: Mapping[str, Any]) -> bool:
     )
 
 
-def _exempt(change: Mapping[str, Any]) -> bool:
-    # A resource moved into the session-ready module from anywhere else is still guarded.
-    addresses = [change.get("address", ""), change.get("previous_address") or ""]
-    return all(a.startswith(EXEMPT) for a in addresses if a)
-
-
 def refused(plan: Mapping[str, Any]) -> list[str]:
     """One line per guarded resource the plan deletes, replaces or disables, sorted."""
     found = []
     for change in plan.get("resource_changes") or []:
         address = change.get("address", "")
-        if change.get("type") not in GUARDED or _exempt(change):
+        if change.get("type") not in GUARDED:
             continue
         actions = change.get("change", {}).get("actions") or []
         if "delete" in actions:

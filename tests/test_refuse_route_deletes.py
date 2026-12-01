@@ -92,21 +92,6 @@ def test_a_rule_left_enabled_or_unset_passes(after) -> None:
     assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 0
 
 
-def test_the_session_ready_checks_own_route_may_go_and_every_other_address_is_guarded() -> None:
-    gone = ["delete"]
-    exempt = _plan(
-        (
-            "module.session_ready.aws_cloudwatch_event_rule.page[0]",
-            "aws_cloudwatch_event_rule",
-            gone,
-        ),
-        ("module.session_ready.aws_sqs_queue.dead_letter", "aws_sqs_queue", gone),
-    )
-    assert guard.main(io.StringIO(json.dumps(exempt)), io.StringIO()) == 0
-    outside = _plan(("aws_cloudwatch_event_rule.x", "aws_cloudwatch_event_rule", gone))
-    assert guard.main(io.StringIO(json.dumps(outside)), io.StringIO()) == 1
-
-
 @pytest.mark.parametrize("unknown", [{"state": True}, {"is_enabled": True}])
 def test_a_rule_whose_state_the_plan_does_not_know_yet_is_refused(unknown) -> None:
     change = _change(
@@ -117,23 +102,31 @@ def test_a_rule_whose_state_the_plan_does_not_know_yet_is_refused(unknown) -> No
     )
     change["change"]["after_unknown"] = unknown
     plan = {"resource_changes": [change]}
+    out = io.StringIO()
+    assert guard.main(io.StringIO(json.dumps(plan)), out) == 1
+    assert "module.routes.aws_cloudwatch_event_rule.this[…]: disable" in out.getvalue()
+    assert "data-x" not in out.getvalue()
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "module.session_ready.aws_cloudwatch_event_rule.page[0]",
+        "module.session_ready.aws_sqs_queue.dead_letter",
+        "aws_cloudwatch_event_rule.x",
+    ],
+)
+def test_every_address_is_guarded_whatever_module_holds_it(address) -> None:
+    kind = address.split(".")[-2]
+    plan = _plan((address, kind, ["delete"]))
     assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 1
 
 
-def test_a_route_moved_into_the_session_ready_module_is_still_guarded() -> None:
-    change = _change(
-        'module.session_ready.aws_sqs_queue_policy.this["alpha"]',
-        "aws_sqs_queue_policy",
-        ["delete"],
-        None,
-    )
-    change["previous_address"] = 'module.routes.aws_sqs_queue_policy.this["alpha"]'
+def test_a_rule_created_disabled_is_refused_wherever_it_sits() -> None:
+    # PutRule acts on the rule's name, so a new resource can disable a route's rule.
+    rule = 'module.session_ready.aws_cloudwatch_event_rule.page["x"]'
+    change = _change(rule, "aws_cloudwatch_event_rule", ["create"], {"state": "DISABLED"})
     plan = {"resource_changes": [change]}
-    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 1
-
-
-def test_a_module_whose_name_only_starts_like_the_session_ready_check_is_guarded() -> None:
-    plan = _plan(("module.session_ready_x.aws_sqs_queue.q", "aws_sqs_queue", ["delete"]))
     assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 1
 
 
