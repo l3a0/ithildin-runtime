@@ -595,16 +595,19 @@ def test_a_cancel_sent_near_the_cutoff_pages_at_the_cutoff(step) -> None:
     assert f"deadline of {cutoff:%Y-%m-%d %H:%M:%S} UTC" in reason
 
 
+@pytest.mark.parametrize("unread", [False, True], ids=["read", "unread"])
 @pytest.mark.parametrize("step", [0, 1])
 def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
-    monkeypatch, pass_order, step
+    monkeypatch, pass_order, step, unread
 ) -> None:
     """A lease another holder keeps does not hold a late cancel's page back.
 
     The cancel of the leg the pass meets first is lost, and another holder then
     takes the account's lease, so the next pass waits on it before it reaches
     the other leg. At the deadline the wait is all the pass raises, and past it
-    the late cancel pages, carrying the wait so the loop wakes it as a wait.
+    the late cancel pages, carrying the wait so the loop wakes it as a wait,
+    beside a fault the pass met before the wait, such as a broker that could
+    not list its open orders.
     """
     first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
     made = SendWorld(CLOSES, faults=Faults(cancels={first: CancelFault.LOSE_REQUEST}))
@@ -634,6 +637,12 @@ def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
     # The other holder is live, and holds the lease again as the clock reaches the deadline.
     made.clock.at = sent + CANCEL_LIMIT + timedelta(microseconds=step)
     hold("again")
+    if unread:
+
+        def failed(self):
+            raise BrokerUnavailable("open_orders", TimeoutError)
+
+        monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
     if not step:
         with pytest.raises(Waiting):
             stage(lambda: None)
@@ -642,7 +651,15 @@ def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
         stage(lambda: None)
     ((name, reason),) = late.value.late
     assert name == first and reason.startswith(f"the cancel of {first},")
-    assert late.value.fault is None
+    fault = late.value.fault
+    if unread:
+        assert fault is not None
+        assert fault.startswith(
+            "the kill switch's cancels are not done: the broker's open orders could not be read"
+        )
+        assert fault.endswith("leave the kill switch pulled")
+    else:
+        assert fault is None
     waited = late.value.waiting
     assert waited is not None and waited.key == account_lease_key(ACCOUNT)
     assert waited.reason.startswith(f"the kill switch's cancel of {second} waits on the account's")

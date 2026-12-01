@@ -110,8 +110,9 @@ class Overdue(Exception):
     """End a kept handler's run that is not done, naming each piece of its work past its deadline.
 
     The receive loop runs the handler again as it runs one that is not done,
-    and pages each piece apart, so one late piece is never hidden behind
-    another or behind a fault already paging.
+    or as it wakes a wait where it carries one, and pages each piece apart,
+    so one late piece is never hidden behind another or behind a fault
+    already paging.
 
     - `late` holds one pair for each late piece: a scope of its own, such as an
       order's client order id, and the words its page gives.

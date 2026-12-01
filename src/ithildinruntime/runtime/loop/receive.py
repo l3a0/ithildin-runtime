@@ -146,12 +146,14 @@ How the loop runs, in order.
     is stored, before the first check, and on each event of the key, holding
     the event until a run is done with nothing owed. An event that comes while it runs runs it again
     once it ends. A run that returns `False`, or raises anything but
-    `core.Waiting`, is run again `again_after` later from the ticker, and one
+    `core.Waiting` or a `core.Overdue` carrying one, is run again
+    `again_after` later from the ticker, and one
     that raises alarms with its reason. One that raises `core.Overdue` is run
     again the same way, and alarms each late piece it names under a scope of
     its own, the key and the piece's, beside its fault where it names one, so
-    a late piece is never hidden behind a fault already paging, except that
-    one carrying a wait is run again as a wait is. One that
+    a late piece is never hidden behind a fault already paging. One carrying a
+    wait is run again, and counted toward the alarm on a lease held too long,
+    as a wait is. One that
     raises `core.Waiting` is run again `wake_after` later, and alarms once
     for each lease `taken` it has waited past `held_after`, counted from the
     lease's own `taken` to the handler's clock at the take, so no wall clock

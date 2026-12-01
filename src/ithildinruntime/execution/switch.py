@@ -53,7 +53,8 @@ ends the pass early.
    again on its ticker. The take comes before the cancel's entry, so no answer
    of the broker's is left unjournaled. The pass after the wait reads the
    journal again, and an order whose cancel is pending is not sent again, while
-   step 3's rule decides one the broker refused.
+   step 3's rule decides one the broker refused. Where a cancel is already
+   late, the pass ends instead with `core.Overdue` carrying the wait, as below.
 5. **It reads the broker again where it tried any cancel**, and looks up by
    the broker's id each order left `CancelSent` that the read no longer lists,
    storing each answer before it is judged. A lookup that settles nothing is
@@ -77,7 +78,9 @@ or the cancel cutoff where that comes first. So a cancel the broker answered as
 pending, or whose answer was lost while the broker still lists the order, pages
 once it is late, and never before. The loop pages each order under a scope of
 its own, so one late cancel is never hidden behind another, or behind a fault
-the pass collects that is already paging. A fault that ends the pass before
+the pass collects that is already paging, or behind a wait on the lease
+another holds, which the `core.Overdue` then carries so the loop wakes the pass
+as it wakes a wait. A fault that ends the pass before
 it reaches its end, such as a switch it cannot read, pages alone.
 
 Three faults are left to other parts of #150, each needing an entry of a kind
