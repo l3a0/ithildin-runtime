@@ -534,6 +534,8 @@ def test_a_new_pull_sends_no_cancel_while_one_by_the_brokers_id_is_pending(monke
     assert f"the kill switch's cancel of it by its id at entry {row.seq} is pending" in (
         halted.value.reason
     )
+    # The order path rules it out under the lease, before the journal's fold would refuse it.
+    assert "the journal refused" not in halted.value.reason
 
 
 def test_a_cancel_by_client_order_id_waits_while_one_by_its_brokers_id_is_pending(
@@ -556,6 +558,7 @@ def test_a_cancel_by_client_order_id_waits_while_one_by_its_brokers_id_is_pendin
     assert f"at entry {row.seq} is pending, so no other cancel of it goes out" in (
         halted.value.reason
     )
+    assert "the journal refused" not in halted.value.reason
 
 
 def test_a_cancel_by_client_order_id_after_a_refused_one_by_its_id_waits_for_the_next_pull(
