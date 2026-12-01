@@ -109,6 +109,8 @@ def named(found: tuple[LoadFinding, ...]) -> list[tuple[bool, str, str, bool]]:
 def test_todays_shadow_release_and_plan_page_nothing() -> None:
     times = [SESSIONS.session(FULL).close - timedelta(minutes=20)]
     assert SHADOW.deployments == (SHADOW.deployment,)
+    # Shadow's one strategy decides at close-20, 20:40 UTC on a full day in November.
+    assert times == [datetime(2026, 11, 30, 20, 40, tzinfo=UTC)]
     assert release_load(SHADOW, plan_of(times), sessions=SESSIONS) == ()
 
 
@@ -180,13 +182,13 @@ def test_portfolios_page_at_the_level_and_a_second_deployment_pages_the_group() 
         (False, "vm_group_deployments", "2", True)
     ]
     assert named(release_load(SHADOW, plan, deployments(PLANNING_LEVEL - 1), SESSIONS)) == [
-        (False, "vm_group_deployments", "7", True)
+        (False, "vm_group_deployments", "2", True)
     ]
     for count in (PLANNING_LEVEL, PLANNING_LEVEL + 1):
         found = release_load(SHADOW, plan, deployments(count), SESSIONS)
         assert named(found) == [
             (True, "portfolios", "8", True),
-            (False, "vm_group_deployments", str(count), True),
+            (False, "vm_group_deployments", "2", True),
         ]
         assert f"lists {count} portfolios in the shadow environment" in found[0].reason
 
@@ -231,7 +233,7 @@ def test_the_release_load_pages_once_at_the_first_tick(world: World) -> None:
     ]
     assert has(world, page_claim_key(DEPLOYMENT, RUN, "load-gap-20261130"))
     assert has(world, load_claim_key("portfolios", "8"))
-    assert has(world, load_sent_key("vm_group_deployments", "8"))
+    assert has(world, load_sent_key("vm_group_deployments", "2"))
 
 
 def test_a_lasting_page_is_not_paged_again_by_a_later_run(world: World) -> None:

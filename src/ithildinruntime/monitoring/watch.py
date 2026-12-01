@@ -22,9 +22,9 @@ seconds from its start through the session, and each tick does five things.
 3. **It pages the load the release fixes**, once, at its first tick: the
    findings `runtime/deployment.py`'s `release_load` computes from the plan and
    the release's table, as `monitoring/load.py` says. A finding at the rewrite's
-   planning level is claimed under `load/`, so it pages once in an environment
-   whatever run or release meets it. A computation that raises pages that the
-   figures could not be read.
+   planning level, or past a VM group's deployments, is claimed under `load/`,
+   so it pages once in an environment whatever run or release meets it. A
+   computation that raises pages that the figures could not be read.
 4. **It reads the VM's memory and CPU** through its `Host`, records each reading
    as one `LOAD` line of the host's journal, and pages a use past its limit, or a
    reading that fails, once per measure, VM and hour through a claim under the

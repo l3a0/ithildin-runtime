@@ -1,4 +1,4 @@
-"""The adapters behind `core`'s ports: stores, buckets, queues, clocks, time servers and the host.
+"""The adapters behind `core`'s ports: stores, buckets, queues, clocks, time servers, alerts, host.
 
 Only `runtime` imports this package, and it imports nothing from
 `ithildinruntime` but `core`, so no module builds an adapter and picks its own

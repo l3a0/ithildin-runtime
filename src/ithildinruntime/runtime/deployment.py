@@ -254,13 +254,12 @@ def release_load(
         )
     # At a limit of one deployment, a second pages. #11 writes the 75% rule for a group when
     # it measures a larger limit on paper.
-    # Each further deployment pages once, under a claim that names its count.
     if len(listed) > GROUP_LIMIT:
         found.append(
             LoadFinding(
                 False,
                 "vm_group_deployments",
-                str(len(listed)),
+                str(GROUP_LIMIT + 1),
                 f"the release lists {len(listed)} deployments on the {place.name} "
                 f"environment's VM group ({names}), past its limit of {GROUP_LIMIT}. A "
                 "second group, or a measured limit, comes before another deployment",

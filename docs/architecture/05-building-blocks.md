@@ -1172,6 +1172,11 @@ classDiagram
         +str or None version
         +str or None sha256
     }
+    class Host {
+        <<Protocol>>
+        +meminfo() str
+        +stat() str
+    }
     class Timer {
         <<Protocol>>
         +now() datetime

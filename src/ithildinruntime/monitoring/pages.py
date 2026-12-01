@@ -31,7 +31,7 @@ push still pages. It skips a page this instance saw go. It can repeat a page,
 rarely, across a restart or another instance, or where a claim's push stalls
 past `CLAIM_LIMIT`, and within a run never drops one, a repeat being the
 cheaper failure. A run's own page still owed when the run ends is pushed again
-by no later run, which #277 builds, while a flag's page or a load page is.
+by no later run, which #277 builds, while a flag's page or a page under `load/` is.
 While a page is owed, `owed` says so, `unlisted` names a prefix the store
 would not list as monitoring started, and `refused_unclaimed` says when a
 push with no claim behind it was last refused, which a file in monitoring's

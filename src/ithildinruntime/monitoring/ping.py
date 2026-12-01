@@ -13,7 +13,8 @@ channel refused. The answer is this withhold, in three cases.
    holds owed every claim of its run, every flag claim and every claim under
    `load/`, with no sent record, and a listing of them the store will not give
    withholds too, so a restart forgets no refused page within a run, and a flag
-   or load claim is held in every run. #277 covers a run's own pages in the next run.
+   claim or a claim under `load/` is held in every run. #277 covers a run's own
+   pages in the next run.
 2. **A push the forwarder had refused.** The forwarder on the host writes the
    latest refusal to a marker and never removes it. Each ping and each withhold
    is a `PingRecord` at `heartbeat_key(deployment, "monitoring", at)`, which

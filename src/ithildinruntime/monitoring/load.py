@@ -47,7 +47,7 @@ MEMORY_LIMIT = NEAR
 # (https://aws.amazon.com/ec2/instance-types/t4/, read 2026-11-30). A change of machine type
 # changes it in the same pull request.
 CPU_BASELINE = 0.20
-# Rounded so an hour of exactly 15% reads as at the limit, not a float's width past it.
+# Rounded to state the limit as the 0.15 the runbook quotes, rather than 0.15000000000000002.
 CPU_LIMIT = round(NEAR * CPU_BASELINE, 9)
 CPU_WINDOW = timedelta(hours=1)
 
