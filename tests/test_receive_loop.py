@@ -1830,7 +1830,7 @@ def test_one_refusal_after_a_busy_pool_leaves_the_loop_running(tmp_path) -> None
     """The refusals count from the first one, not from the queue's last answer."""
     import time
 
-    queue = StubQueue()
+    queue = CountedQueue()
     holder: list = []
     waiting = Waiting(holder)
     folder, the_plan, store, made, _, alarms = _stub_loop(
@@ -1844,25 +1844,38 @@ def test_one_refusal_after_a_busy_pool_leaves_the_loop_running(tmp_path) -> None
         # The only handler is busy past the bound, so the loop asks nothing.
         time.sleep(1.0)
         queue.refusals = 1
+        asked = queue.received
         waiting.go.set()
         assert started.wait_for(lambda: (folder.root / _key("alpha")).exists(), 5)
-        assert started.wait_for(lambda: queue.refusals == 0, 5)
-        time.sleep(0.3)
+        # The refused receive and one after it start, so the loop dealt with the refusal.
+        assert started.wait_for(lambda: queue.refusals == 0 and queue.received >= asked + 2, 5)
         assert not started.errors and started.threads["alpha"].is_alive()
     assert alarms.reasons == []
 
 
 def test_refusals_broken_by_an_answer_never_add_up_to_the_bound(tmp_path) -> None:
-    import time
+    """Two refusals and then an answer, over and over, each receive 0.2 later on the held clock.
 
-    queue = StubQueue()
-    _, _, _, made, _, alarms = _stub_loop(tmp_path, queue=queue, deaf_after=0.3)
+    Each pair of refusals spans 0.2 against a bound of 0.3, while the refusals
+    together span far more, so the loop goes on only if each answer starts the
+    count again. The clock moves inside the receive, so the loop reads each
+    step only once it has dealt with the one before.
+    """
+
+    class Cycling(CountedQueue):
+        def receive(self, limit: int):
+            assert self.clock is not None
+            self.clock.at += 0.2
+            if self.received % 3 == 0:
+                self.refusals = 2
+            return super().receive(limit)
+
+    clock = HeldClock()
+    queue = Cycling(clock)
+    _, _, _, made, _, alarms = _stub_loop(tmp_path, queue=queue, deaf_after=0.3, timer=clock)
     with running({"alpha": made}) as started:
-        end = time.monotonic() + 1.2
-        while time.monotonic() < end:
-            # Two refusals take about a tenth of a second, and then it answers.
-            queue.refusals = 2
-            time.sleep(0.15)
+        # Six rounds of two refusals and an answer, 3.6 on the held clock.
+        assert started.wait_for(lambda: queue.received >= 19, 5)
         assert not started.errors and started.threads["alpha"].is_alive()
     assert alarms.reasons == []
 
@@ -1883,25 +1896,108 @@ class HeldClock:
         raise NotImplementedError
 
 
+class CountedQueue(StubQueue):
+    """A stub queue that counts its receives and can hold one open until the case answers it.
+
+    Once `hold` is set, the next receive waits for `answer` and is then refused,
+    so a case can have a receive asked while a handler is free and refused only
+    after the pool has filled, whether or not it has freed again. `then` sets
+    the held clock as the receive after that one starts, which the loop reaches
+    only once it has dealt with the refusal.
+    """
+
+    def __init__(self, clock: HeldClock | None = None) -> None:
+        super().__init__()
+        self.clock = clock
+        self.received = 0
+        self.hold = False
+        self.held = threading.Event()
+        self.answer = threading.Event()
+        self.then: float | None = None
+        self.after_held = 0
+        # Set when the held receive gave up waiting, so a case can tell its
+        # refusal never came after the pool filled.
+        self.ran_out = False
+
+    def receive(self, limit: int):
+        from ithildinruntime.core import QueueUnavailable
+
+        self.received += 1
+        if self.hold:
+            self.hold = False
+            self.held.set()
+            self.ran_out = not self.answer.wait(10)
+            raise QueueUnavailable("ServiceUnavailable: asked before the pool filled")
+        if self.held.is_set():
+            if self.then is not None and self.clock is not None:
+                self.clock.at, self.then = self.then, None
+            self.after_held += 1
+        return super().receive(limit)
+
+
+class HeldReads:
+    """A store whose read of a key a case names waits until the case lets it go."""
+
+    def __init__(self, store) -> None:
+        self._store = store
+        self.key: str | None = None
+        self.go = threading.Event()
+        # Set when a held read gave up waiting.
+        self.ran_out = False
+
+    def held_at(self, key: str) -> None:
+        self.go.clear()
+        self.key = key
+
+    def get(self, key):
+        if self.key is not None and key.endswith(self.key) and not self.go.wait(5):
+            self.ran_out = True
+        return self._store.get(key)
+
+    def __getattr__(self, name):
+        return getattr(self._store, name)
+
+
+class OneAtATime:
+    """An alpha handler that waits for its own decision to be let through."""
+
+    def __init__(self, store_and_plan, decisions: int) -> None:
+        self.go = [threading.Event() for _ in range(decisions)]
+        self.started: list[Item] = []
+        self.holder = store_and_plan
+
+    def __call__(self, item: Item, report):
+        self.started.append(item)
+        gate = self.go[int((item.decision_at - FIRST) / timedelta(minutes=1))]
+        while not gate.wait(0.02):
+            report()
+        store, the_plan = self.holder
+        return handlers(store, the_plan, Calls())["alpha"](item, report)
+
+
 @pytest.mark.parametrize(("past", "ends"), [(-0.001, False), (0.0, False), (0.001, True)])
 def test_the_loop_gives_up_only_once_the_refusals_last_longer_than_the_bound(
     tmp_path, past, ends
 ) -> None:
-    import time
-
     from ithildinruntime.core import QueueUnavailable
 
     clock = HeldClock()
-    queue = StubQueue()
+    queue = CountedQueue()
     queue.error = QueueUnavailable("AccessDenied: the role may not receive")
     _, _, _, made, _, alarms = _stub_loop(tmp_path, queue=queue, deaf_after=1.0, timer=clock)
     with running({"alpha": made}) as started:
-        # The first refusal is at reading 0, and every later one at 1.0 + past.
-        assert queue.entered.wait(5)
-        time.sleep(0.1)
+        # The first refusal reads 0. The loop asks again only once it has dealt
+        # with it, so the second receive starting shows that.
+        assert started.wait_for(lambda: queue.received >= 2, 5)
         clock.at = 1.0 + past
-        time.sleep(0.4)
-        assert started.threads["alpha"].is_alive() is not ends
+        asked = queue.received
+        if ends:
+            started.threads["alpha"].join(5)
+            assert not started.threads["alpha"].is_alive()
+        else:
+            # Two more receives start, so a refusal at 1.0 + past was dealt with.
+            assert started.wait_for(lambda: queue.received >= asked + 2, 5)
+            assert started.threads["alpha"].is_alive()
     assert bool(alarms.reasons) is ends
 
 
@@ -1920,10 +2016,20 @@ def test_an_error_from_a_delete_other_than_an_unavailable_queue_ends_the_loop(tm
     assert alarms.reasons and "could not answer its queue" in alarms.reasons[0]
 
 
-def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path) -> None:
-    """The queue refuses, the pool fills with no answer between, then one more refusal."""
-    import time
+@pytest.mark.parametrize("silent_from", ["reading 0", "the held refusal"])
+def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path, silent_from) -> None:
+    """The queue refuses, the pool fills with no answer between, and the refusals go on after.
 
+    One receive is asked while the handler is free, and refused at reading 1.5
+    only once the pool has filled and the handler has ended, so the pool is
+    free again when it lands. It is still a refusal from before the busy time.
+    The refusals after it read 5.0, so a count started at reading 0 or 1.5
+    would end the loop there. It goes on receiving.
+
+    The queue either refuses from reading 0, or answers until the held receive,
+    whose refusal is then the first of the silence. Either way the alarm that
+    it is silent counts from that first refusal, and goes out once by 5.0.
+    """
     from ithildinruntime.core import QueueUnavailable
 
     refusing: list = []
@@ -1933,8 +2039,9 @@ def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path) -> None:
         return refusing[0]
 
     clock = HeldClock()
-    queue = StubQueue()
-    queue.error = QueueUnavailable("ServiceUnavailable: the queue is down")
+    queue = CountedQueue(clock)
+    down = QueueUnavailable("ServiceUnavailable: the queue is down")
+    queue.error = down if silent_from == "reading 0" else None
     holder: list = []
     waiting = Waiting(holder)
     folder, the_plan, store, made, _, alarms = _stub_loop(
@@ -1952,21 +2059,40 @@ def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path) -> None:
     _feed(store, the_plan)
     with running({"alpha": made}) as started:
         # The start check meets a store that does not answer, and the queue
-        # refuses every receive from reading 0.
+        # refuses every receive from reading 0, or answers.
         assert started.wait_for(lambda: refusing[0].refused > 0 and queue.entered.is_set(), 5)
+        # The next receive is asked while the handler is still free, and every
+        # receive after it is refused.
+        queue.hold = True
+        assert queue.held.wait(5)
+        queue.error = down
         refusing[0].down = False
         # The ticker's recheck, not an answer from the queue, fills the pool.
-        clock.at = 0.5
+        clock.at = 1.5
         assert started.wait_for(lambda: bool(waiting.started), 5)
-        clock.at = 5.0
-        queue.error = None
-        queue.refusals = 1
+        # The handler ends first, so that receive is refused at 1.5 with the
+        # pool free again, and the one after it at 5.0.
         waiting.go.set()
-        assert started.wait_for(lambda: queue.refusals == 0, 5)
-        time.sleep(0.3)
+        assert started.wait_for(
+            lambda: (folder.root / _key("alpha")).exists() and not made._running, 5
+        )
+        queue.then = 5.0
+        queue.answer.set()
+        # The loop asks again after the refusal at 5.0, so it dealt with it and went on.
+        assert started.wait_for(lambda: queue.after_held >= 2 or bool(started.errors), 5)
+        # A held receive that gave up waiting was refused too early to test anything.
+        assert not queue.ran_out
         assert not started.errors and started.threads["alpha"].is_alive()
-    # The store's own outage alarms, and nothing says the queue stopped answering.
+    # The loop never stopped receiving. The queue has answered nothing since
+    # reading 0 or 1.5, so the alarm that it is silent goes out once.
     assert not [reason for reason in alarms.reasons if "stopped receiving" in reason]
+    assert sum("answered no receive" in reason for reason in alarms.reasons) == 1
+    # It counts from that first refusal: 1.5 of silence when it is reading 0,
+    # and 3.5 by 5.0 when it is the held refusal.
+    seconds = "2" if silent_from == "reading 0" else "4"
+    assert [r for r in alarms.reasons if f"answered no receive for {seconds} seconds" in r], (
+        alarms.reasons
+    )
 
 
 def test_an_error_from_a_release_other_than_an_unavailable_queue_ends_the_loop(
@@ -2002,33 +2128,98 @@ def test_an_error_from_a_release_other_than_an_unavailable_queue_ends_the_loop(
 
 
 def test_a_deaf_queue_alarms_on_time_while_a_backlog_keeps_the_pool_full(tmp_path) -> None:
-    """A full pool clears the count that ends the loop, never the alarm."""
+    """A full pool clears the count that ends the loop, never the alarm.
+
+    Until the work runs out, the clock moves only while the one handler is
+    busy, and the next decision starts only once the queue has refused with the
+    handler free and been asked again, so no step waits on how fast the
+    machine runs. Once the work runs out, the refusals go on past the bound and
+    the loop ends.
+    """
     import time
 
     from ithildinruntime.core import QueueUnavailable
 
-    queue = StubQueue()
+    clock = HeldClock()
+    queue = CountedQueue()
     queue.error = QueueUnavailable("ServiceUnavailable: the queue is down")
-    holder: dict = {}
+    reads: list[HeldReads] = []
 
-    def slow_alpha(item: Item, report):
-        time.sleep(0.2)
-        report()
-        return handlers(holder["store"], holder["plan"], Calls())["alpha"](item, report)
+    def wrap(base):
+        reads.append(HeldReads(base))
+        return reads[0]
 
+    holder: list = []
+    alpha = OneAtATime(holder, 4)
     folder, the_plan, store, made, _, alarms = _stub_loop(
-        tmp_path, slow_alpha, decisions=30, queue=queue, pool_size=1, deaf_after=0.5
+        tmp_path,
+        alpha,
+        wrap=wrap,
+        decisions=4,
+        queue=queue,
+        pool_size=1,
+        deaf_after=0.5,
+        timer=clock,
     )
-    holder.update(store=store, plan=the_plan)
+    holder.extend((store, the_plan))
     _feed(store, the_plan)
-    with running({"alpha": made}) as started:
-        assert started.wait_for(lambda: any("answered no receive" in r for r in alarms.reasons), 3)
-        # Half a second more of refusals, a dozen of them, pages no second time.
-        time.sleep(0.5)
-        # The backlog is still running, so the loop has not ended yet.
-        assert started.threads["alpha"].is_alive()
-        assert not (folder.root / _key("alpha", 29)).exists()
-    assert sum("answered no receive" in r for r in alarms.reasons) == 1
+
+    def until(condition) -> bool:
+        end = time.monotonic() + 5
+        while time.monotonic() < end:
+            if condition():
+                return True
+            time.sleep(0.01)
+        return False
+
+    def silent() -> int:
+        return sum("answered no receive" in r for r in alarms.reasons)
+
+    def next_one(done: int, at: float) -> None:
+        # Decision `done` ends at reading `at`. The next one waits on its read
+        # until the queue has refused with the pool free and been asked again.
+        clock.at = at
+        reads[0].held_at(_key("alpha", done + 1))
+        before = queue.received
+        alpha.go[done].set()
+        assert until(lambda: queue.received >= before + 2)
+        reads[0].go.set()
+        assert until(lambda: len(alpha.started) == done + 2)
+
+    def drive() -> None:
+        assert until(lambda: len(alpha.started) == 1)
+        # The first refusals read 0.
+        next_one(0, 0.0)
+        assert silent() == 0
+        # The pool was full from 0 to 1.0, and the refusals after it page once.
+        next_one(1, 1.0)
+        assert silent() == 1
+        # Another busy second, and refusals after it, page no second time.
+        next_one(2, 2.0)
+        assert silent() == 1
+        assert not (folder.root / _key("alpha", 3)).exists()
+        # The work runs out at 2.0, and the queue refuses with the pool free and is asked again.
+        alpha.go[3].set()
+        assert until(lambda: (folder.root / _key("alpha", 3)).exists())
+        after = queue.received
+        assert until(lambda: queue.received >= after + 2)
+        assert not [r for r in alarms.reasons if "stopped receiving" in r]
+        # Past the bound since the pool was last full, the loop ends.
+        clock.at = 3.0
+
+    try:
+        failures = _run_until_it_fails(made, drive)
+    finally:
+        # A step that failed leaves the loop running on a held clock, so stop it.
+        made.stop()
+        for gate in alpha.go:
+            gate.set()
+        if reads:
+            reads[0].go.set()
+    assert len(failures) == 1 and isinstance(failures[0], LoopFailed)
+    assert [r for r in alarms.reasons if "stopped receiving" in r]
+    assert silent() == 1
+    assert not reads[0].ran_out
 
 
 # A stop reaches a handler that waits.
