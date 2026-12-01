@@ -53,6 +53,11 @@ One start runs in this order.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, or a ping-only
    entry monitoring has not recorded that long past the entry's own time,
    alarms, naming each against its own time, and the start ends with no stop.
+   Where this start's alarms named a strategy held, by its own hold, by a halt
+   no clear has released or by a read that failed, the alarm says it stays held
+   while a halt no clear has released is there, and that a later start still
+   stores the stop, rather than promise that the start keeps the next session
+   from holding it.
 
 It is safe as one instance, because each write it makes is create-only. A
 second instance acting on the same read of the run needs the plan's lease,
@@ -136,7 +141,15 @@ from .alarms import (
 )
 from .deadline import STALL_AFTER_CLOSE, STOP_AFTER_CLOSE, past_deadline
 from .hold import COMPONENT as HOLD_COMPONENT
-from .hold import HoldFailed, Starts, clears_of, hold_after_unclean_stops, who, write_halts
+from .hold import (
+    HoldFailed,
+    Starts,
+    Unclean,
+    clears_of,
+    hold_after_unclean_stops,
+    who,
+    write_halts,
+)
 
 __all__ = [
     "EXIT_ASKED",
@@ -290,6 +303,8 @@ class Supervisor:
                 STARTS_UNREAD,
                 f"{self._deployment}: the start records of {run} could not be read: {_said(error)}",
             )
+        found: tuple[Unclean, ...] = ()
+        standing: list[str] = []
         if self._trading:
             try:
                 found = hold_after_unclean_stops(
@@ -310,7 +325,7 @@ class Supervisor:
                 return Outcome(EXIT_HELD, f"the hold check could not finish: {failed}")
             if not found:
                 # The hold's own alarm already names what it held on this start.
-                self._name_standing_halts(today)
+                standing = self._name_standing_halts(today)
         # Recorded only once the hold has finished, so a start that died mid-hold, or whose
         # hold failed, never makes its restart read as supervised. A machine with no record
         # of today could be lost unseen, so a start that cannot record itself, and whose boot
@@ -359,10 +374,11 @@ class Supervisor:
                 "directory is writable by the supervisor alone",
             )
             return Outcome(EXIT_PLAN, f"the local release file could not be written: {error}")
-        return self._watch(plan)
+        return self._watch(plan, held=bool(found) or bool(standing))
 
-    def _name_standing_halts(self, today: date) -> None:
-        """Alarm on each strategy a halt still holds, which a later clean start never clears.
+    def _name_standing_halts(self, today: date) -> list[str]:
+        """Alarm on each strategy a halt still holds, which a later clean start never clears,
+        and return those it named.
 
         A halt stands while its folder holds a firing the release test does not
         release. The journal is read only once a folder lists a blob. The alarm
@@ -401,6 +417,7 @@ class Supervisor:
                 f"by a halt no clear has released, so it sends no new order. "
                 f"{who(self._mode)}, with #203's `ithildin halt clear` once it is built",
             )
+        return held
 
     # Starting
 
@@ -505,7 +522,11 @@ class Supervisor:
 
     # Watching
 
-    def _watch(self, plan: Plan) -> Outcome:
+    def _watch(self, plan: Plan, *, held: bool = False) -> Outcome:
+        """Watch the run to its stop, or to the reason it ends. `held` says this start's alarms
+        named a strategy held, by its own hold, by a halt no clear has released or by a read that
+        failed, so the stall alarm says it stays held while a halt no clear has released is there,
+        rather than promise a restart can keep the next session from holding it."""
         stages = [stage.name for stage in self._table.stages]
         decisions = [d.at for d in plan.decisions]
         end = _end(plan, self._sessions)
@@ -557,16 +578,26 @@ class Supervisor:
                     for at in pings
                 ]
                 said = "; and ".join(parts)
+                if held:
+                    after = (
+                        "Each strategy this start's alarms name as held stays held while a halt "
+                        "no clear has released is there. Once every missing result and record "
+                        "lands, a person who starts the supervisor's unit again on this boot "
+                        "before midnight in New York on the run's day still stores the stop, or "
+                        "the run's halt "
+                        "where one is owed, and otherwise the next session's start holds every "
+                        "strategy"
+                    )
+                else:
+                    after = (
+                        "The next session's start holds every strategy, unless every missing "
+                        "result and record lands and a person starts the supervisor's unit "
+                        "again on this boot before midnight in New York on the run's day, which "
+                        "stores the stop, or the run's halt where one is owed"
+                    )
                 self._raise(
                     STALL,
-                    f"{self._deployment}: {said}, so the supervisor ends with no stop. The next "
-                    "session's start "
-                    "holds every strategy, unless every missing result and record lands and a "
-                    "person "
-                    "starts the supervisor's unit again on this boot before midnight in New "
-                    "York on the run's day, which stores the stop, "
-                    "or the run's "
-                    "halt where one is owed",
+                    f"{self._deployment}: {said}, so the supervisor ends with no stop. {after}",
                 )
                 return Outcome(EXIT_STALLED, f"{plan.run} stalled: {said}")
             if self._wait(self._tick):
