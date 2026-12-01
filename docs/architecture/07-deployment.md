@@ -304,7 +304,7 @@ The release writes every blob with one single-part upload, never a multipart one
 
 ### Rule 6: a rollback is a pin to an earlier digest
 
-**A rollback is a pin to an earlier digest.** Every blob carries a format version, and each release writes only formats the release before it can read, so the old release reads what the new one left. The header's map from each strategy to its hash is one of four exceptions: no release from before it runs a worker, and one that read a map would halt, as [Rule 5](../design.md#rule-5-each-blob-names-what-made-it) says. Data's snapshot file is the second, at every format before the first release that runs a worker in an environment, for the same reason: no such release has run, so no environment holds a snapshot of an earlier format. It is at format 5. Execution's recover files and its send stage's files at format 2, whose broker reads hold the broker's records, and the journal's four kinds for a broker's record and what the platform did not send, with its kind for an order given up as lost, its kind for a takeover of the account's lease with the takeover's stored order list and an absent lease's halt, each at format 1, the loss stop's three kinds, the four kinds of a cancel and its answer, `cancel`, `cancelled`, `cancel_refused` and `cancel_answer`, the kill switch's `switch_done` with the switch's stored order list, and the account's `hold` with the hold's halt blob at format 1, are the third: no release runs a worker in an environment, and none builds a broker there outside a backtest over a folder, so none holds a recover or send file of format 1 or a journal entry of those kinds. That holds until shadow builds a broker, once [#150](https://github.com/l3a0/ithildin-runtime/issues/150) closes. A pin back past the release that brought them halts on a broker read of format 2 and on any entry of those kinds. The journal's `pause` kind is the fourth, for the same reason: the release that first writes it is the first that runs a worker in an environment, and a pin back past it halts on a `pause` entry. The VM keeps the session's digest until the session ends and takes the pin at the next one, so nobody needs to reach the VM. A rollback during a session therefore first stops sending, by pulling the kill switch of every account in the environment or by waiting past the cancel cutoff, so nothing is left half sent. Then `ithildin pin set` writes the earlier digest, as `### Four environments` says, and the earlier release takes the next session. A switch pulled for the rollback stays set, so no session trades until it is cleared, and it stays set until the next session runs the earlier digest. [Roll a release back during a session](../what-a-person-runs.md#roll-a-release-back-during-a-session) gives the steps a person runs.
+**A rollback is a pin to an earlier digest.** Every blob carries a format version, and each release writes only formats the release before it can read, so the old release reads what the new one left. The header's map from each strategy to its hash is one of four exceptions: no release from before it runs a worker, and one that read a map would halt, as [Rule 5](../design.md#rule-5-each-blob-names-what-made-it) says. Data's snapshot file is the second, at every format before the first release that runs a worker in an environment, for the same reason: no such release has run, so no environment holds a snapshot of an earlier format. It is at format 5. Execution's recover files and its send stage's files at format 2, whose broker reads hold the broker's records, and the journal's four kinds for a broker's record and what the platform did not send, with its kind for an order given up as lost, its kind for a takeover of the account's lease with the takeover's stored order list and an absent lease's halt, each at format 1, the loss stop's three kinds, the four kinds of a cancel and its answer, `cancel`, `cancelled`, `cancel_refused` and `cancel_answer`, the two of a cancel by the broker's id, `row_cancel` and `row_cancel_answer`, the kill switch's `switch_done` with the switch's stored order list, and the account's `hold` with the hold's halt blob at format 1, are the third: no release runs a worker in an environment, and none builds a broker there outside a backtest over a folder, so none holds a recover or send file of format 1 or a journal entry of those kinds. That holds until shadow builds a broker, once [#150](https://github.com/l3a0/ithildin-runtime/issues/150) closes. A pin back past the release that brought them halts on a broker read of format 2 and on any entry of those kinds. The journal's `pause` kind is the fourth, for the same reason: the release that first writes it is the first that runs a worker in an environment, and a pin back past it halts on a `pause` entry. The VM keeps the session's digest until the session ends and takes the pin at the next one, so nobody needs to reach the VM. A rollback during a session therefore first stops sending, by pulling the kill switch of every account in the environment or by waiting past the cancel cutoff, so nothing is left half sent. Then `ithildin pin set` writes the earlier digest, as `### Four environments` says, and the earlier release takes the next session. A switch pulled for the rollback stays set, so no session trades until it is cleared, and it stays set until the next session runs the earlier digest. [Roll a release back during a session](../what-a-person-runs.md#roll-a-release-back-during-a-session) gives the steps a person runs.
 
 ### Rule 7: systemd keeps every process running, up to a limit
 
@@ -636,22 +636,36 @@ digest that fails.
 #### What else the build pins and keeps out
 
 - Every action is pinned to a full commit hash.
-- The image's base, `ubuntu:24.04`, and the uv image it installs with are each
+- The image's base, `ubuntu:26.04`, and the uv image it installs with are each
   pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
-  each new digest. `.github/workflows/rescan.yml` rescans the image `main`'s head
+  each new digest. That entry ignores a new Ubuntu release, such as 26.10,
+  because the base follows the VM's release. `.github/workflows/rescan.yml` rescans the image `main`'s head
   published with grype, every day, so a run GitHub drops is followed by another within a day, and
   fails on a hole rated high or critical that a fixed version exists for. It
   checks the image's attestation names `sign.yml` on `main` and scans by that
   digest, since a tag can be moved. It scans the whole image rather than the base
   alone, because the packages the image adds from Ubuntu's archive, systemd among
   them, and the interpreter uv installs sit outside both the base's digest and
-  Dependabot. It scans `main`'s head, which a deploy pins until
-  [#322](https://github.com/l3a0/ithildin-runtime/issues/322) records the pin, so
-  after a rollback the digest that runs can differ from the one scanned. Like
+  Dependabot. It scans `main`'s head, which the deploy pins on shadow. It holds
+  no AWS role and does not read the pin, so after a rollback the digest that runs
+  can differ from the one scanned. Like
   `lake-pin.yml`, a failed or missed rescan is a red run, or no run, that pages
   nobody.
-- The base is Ubuntu 24.04, the VM's own release, so the image's `journalctl` is
-  the same systemd 255 that writes the host's journal. Its Python is the exact
+- The base is Ubuntu 26.04, the VM's own release, so the image's `journalctl` is
+  the same systemd 259 that writes the host's journal. The image names
+  `libzstd1` among its packages, because that `journalctl` loads zstd only when
+  it reads a journal written in zstd. The Ubuntu 26.04 base holds it already, and
+  naming it keeps it if a later base digest drops it. `.ubuntu-version` names
+  that release once. The image check fails an image whose `/etc/os-release` or
+  whose systemd major differs from it, a newer major included, and prints both.
+  `tests/test_ubuntu_release.py` fails when the `runtime` stage's base, the
+  runner of any job this repository's workflows define, or the text that names
+  the release here, in the `Dockerfile` and in `image.yml` names another, so
+  neither the base's digest update nor GitHub's move of `ubuntu-latest` can
+  change the release unseen. The build board's workflow, called from another
+  repository, picks its own runner, and reads no image and no journal. A move to
+  another release starts with that file, and [#323](https://github.com/l3a0/ithildin-runtime/issues/323), which builds the VM,
+  must hold the VM's machine image to it too. Its Python is the exact
   release `.python-version` pins, the release the runner jobs in `ci.yml` run the
   suite on. uv installs it and checks it against the SHA-256 its own release
   carries. The build is the one the Dockerfile's uv picks for arm64, while the
@@ -1083,14 +1097,19 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    When the owner merges a pull request to `main`, the publishing workflow of [The release is one container image](#rule-10-the-release-is-one-container-image) builds the image, runs the store and queue suites in it against the test bucket and queues, waits for the commit's own `ci.yml` checks to pass, publishes the runtime image the suite's image was built on and attests its provenance, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
 
-   A deploy job then takes these steps.
+   A deploy job, `publish.yml`'s `deploy`, then takes these steps through `scripts/deploy_shadow.py`.
 
-   1. It confirms through GitHub's API that its commit belongs to a merged pull request.
-   2. It compares its commit with `main`'s head at run time and refuses otherwise.
-   3. It refuses a blocked digest.
-   4. It verifies the attestation.
-   5. It writes a deploy record for the digest, which only the deploy role can write.
-   6. It writes the digest as shadow's pin.
+   1. It confirms through GitHub's API that its commit is the merge commit of a pull request merged into `main`.
+   2. It compares its commit with `main`'s head at run time and refuses otherwise, so a re-run of an older commit refuses too.
+   3. Where the commit changes a file that starts `infra.yml`'s apply, it waits for that push's `tofu apply (shadow)` job to pass and refuses if it does not, so a merge that adds a route deploys only once the route exists.
+   4. It refuses a blocked digest, and a block record it cannot read.
+   5. It verifies the attestation, requiring `sign.yml` on `refs/heads/main` and the commit itself as the source.
+   6. It compares its commit with `main`'s head again, because step 3 can wait half an hour.
+   7. It refuses a blocked digest again, because a rollback's block can land while it runs.
+   8. It creates a deploy record for the digest, which only the deploy role can write and nobody can overwrite. A re-run of the same commit finds its own record, reads it back, and goes on where it names the same digest. So a record names a digest that passed every check before its pin write, which can still fail after it.
+   9. It writes the digest as shadow's pin.
+
+   Deploy jobs run one at a time, in one concurrency group that cancels none halfway, so a run that passed its first head check before a newer merge cannot write its older pin over the newer one. The job prints only a pass or a fail for each step and a count. A deploy that fails leaves shadow on its earlier pin, so the next session runs the earlier digest, unless its pin write itself failed, after which the pin may name either digest. Nothing pages that, and the failed `Publish` run on `main` is how the owner learns of it, through GitHub's email to the person who merged, where their notification settings send one. [#32](https://github.com/l3a0/ithildin-runtime/issues/32)'s alarm on a deployment state that cannot be read covers only a deploy that could not read its block record, and no alarm yet pages shadow's pin falling behind `main`'s newest attested digest, which [#347](https://github.com/l3a0/ithildin-runtime/issues/347) holds.
 
    A promotion job runs on a schedule after each session, with no manual trigger and no input naming a digest. It takes these steps.
 
@@ -1142,7 +1161,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 5. **Each role reaches only its own environment's resources, by ARN and path, never by tag.** Each bucket's policy refuses every principal but that environment's own runtime, deploy, promotion, plan, apply and VM change roles, the owner's and the operator's, and on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn`, as [The runtime's credential does only what the rules need](#rule-5-the-runtimes-credential-does-only-what-the-rules-need) says.
 
-   A deploy role may only put its own environment's pin, create its deploy record under `release/deploys/` and read `release/blocked/`.
+   A deploy role may only put its own environment's pin, create its deploy record under `release/deploys/`, read its own deploy records back, which a re-run does, and read `release/blocked/`.
 
    The operator may put shadow's and paper's pin, and create-only block records and pin changes, and none of live's. Those are plain S3 writes, so the operator could write a pin without `ithildin pin set`, which is why the VM and the promotion job check every pin themselves. On the live bucket the operator may pull the switch, create a strategy's off switch, and read the log and state stores, as hard limit 1's one exception allows, and nothing else.
 
@@ -1168,6 +1187,8 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 6. **GitHub's tokens reach a role only from one workflow file on `main`.** The repository's OIDC subject template includes `context`, which carries `environment:<name>` for a job that runs in a GitHub environment, and the `job_workflow_ref` of the workflow file the job is written in, which for a job of a reusable workflow is the called file, such as `sign.yml`, rather than its caller. Each deploy, promotion, publish, plan, apply, VM change and approved drill role's trust matches both exactly: its own GitHub environment, and its one workflow file on `refs/heads/main`. The approved drill role's environment is live's deploy environment, the one that names live's reviewer, and its workflow starts only by `workflow_dispatch`. The test job runs in no deploy environment, so its token matches none of those roles.
 
    The deploy, promotion and infrastructure workflows have no `pull_request_target`, `workflow_run`, `issues` or `issue_comment` trigger, check out only the commit that started them, and read no event payload. Each GitHub environment's branch rule names `main` alone, with no tag rule.
+
+   A workflow lint, `tests/test_workflow_rules.py`, runs in the required `test` check and fails a workflow that breaks these rules: one that sets no `permissions` at its top or grants a write there, a job that holds a write or a token, or runs in a GitHub environment, which its list does not name with exactly those scopes and that environment, such a job that can run on more than a push or a dispatch on `main`, a workflow holding such a job that runs on anything but a push to `main`, a dispatch, a call or a pull request, a trigger of the four above in any workflow, a job that calls a workflow from another repository, such a job that runs in a container or service image, an action not pinned to a commit, or a checkout that keeps its token. It lists the triggers and the job conditions it allows rather than those it refuses, because many events run `main`'s code on a stranger's act, and it matches each condition as whole text, so a reworded condition is a change to the lint too. A scheduled job that holds a token, such as [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s promotion job, joins those lists when it is built. It names two older workflows it cannot fail, each with its reason: `ci.yml`, whose actions are pinned by version, whose checkouts keep their token, and which holds no token, no write and no environment, and `board.yml`, the build board's caller, whose triggers are the four above, whose one job calls the template's workflow by commit, and whose token reaches Pages alone.
 
    The test role trusts one workflow on `refs/heads/main`, each scheduled read-only role trusts one workflow and one event on `main`, and such a job never runs on `pull_request_target` or `workflow_run`.
 

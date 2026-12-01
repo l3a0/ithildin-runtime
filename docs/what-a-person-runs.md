@@ -17,6 +17,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Set up the test environment](#set-up-the-test-environment)
   - [Set up the shadow environment](#set-up-the-shadow-environment)
   - [Publish the runtime's image](#publish-the-runtimes-image)
+  - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
 
 ## What a person runs
 
@@ -194,7 +195,7 @@ This is one command with a default reason, because stopping should never be slow
 
 1. The tool writes the kill switch blob, as a new version even where the switch is already set, journals the pull and raises the alarm. This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that on live the operator's credential creates no journal entry, so what journals an operator's pull there is open on that issue.
 2. The blob's own event wakes execution.
-3. Execution reads the switch itself and cancels every resting order in the account, stamped or not, as [The kill switch is a blob](design.md#rule-10-the-kill-switch-is-a-blob) says.
+3. Execution reads the switch itself and cancels every resting order in the account, stamped or not, as [The kill switch is a blob](design.md#rule-10-the-kill-switch-is-a-blob) says. The platform cannot cancel an order the broker lists under an id the journal refuses, and the page says so without the id. Cancel each order still open at the broker's own site, as the page says.
 4. The tool reads the journal once, at a deadline set before the [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff), for execution's entry saying the cancels are done, which names the switch version the pull wrote, so an entry left by an earlier pull never counts.
 5. If that entry is not there or cannot be read, the tool tells the person to cancel at the broker's own console.
 
@@ -720,7 +721,7 @@ sudo systemctl start ithildin-start.service
 
 #### After a stop with no clean-shutdown record
 
-A run that ended without its stop, such as one the host's timer ended or a machine that was lost, holds every strategy at the next start. The supervisor writes a halt into each strategy's halts folder, journals one `pause` naming the run, and alarms with each open position, each working order with its broker id, each order with a cancel sent and not settled with its broker id, each order in doubt with its client order id and today's cancel cutoff. Until [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s sort cancels a held strategy's working orders that add to a position, cancel any such order at the broker's own site before the cutoff. A held strategy sends no new order. Clearing the hold is `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds, and until then a shadow strategy stays held. A hold that stands past its own start alarms again at each later start, naming each strategy still held. A pause covers only what it names, so a machine lost later in the same run, or the run's own end after a pause written in its session, holds again. Every alarm is a line starting `ALARM` in the host's journal, and reaches no person until [#202](https://github.com/l3a0/ithildin-runtime/issues/202) runs the forwarder's unit, which pages each line to the environment's push topic.
+A run that ended without its stop, such as one the host's timer ended or a machine that was lost, holds every strategy at the next start. The supervisor writes a halt into each strategy's halts folder, journals one `pause` naming the run, and alarms with each open position, each working order with its broker id, each order with a cancel sent and not settled with its broker id, including each cancel by the broker's id still pending, each order in doubt with its client order id and today's cancel cutoff. Until [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s sort cancels a held strategy's working orders that add to a position, cancel any such order at the broker's own site before the cutoff. A held strategy sends no new order. Clearing the hold is `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds, and until then a shadow strategy stays held. A hold that stands past its own start alarms again at each later start, naming each strategy still held. A pause covers only what it names, so a machine lost later in the same run, or the run's own end after a pause written in its session, holds again. Every alarm is a line starting `ALARM` in the host's journal, and reaches no person until [#202](https://github.com/l3a0/ithildin-runtime/issues/202) runs the forwarder's unit, which pages each line to the environment's push topic.
 
 ### Set up the test environment
 
@@ -896,7 +897,7 @@ The order matters. Each step needs the one before it.
    | --- | --- | --- |
    | `AWS_SHADOW_APPLY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn` | `infra.yml`'s `tofu apply (shadow)` job |
    | `TF_STATE_BUCKET_SHADOW` | The state bucket's name from step 2 | the same job |
-   | `AWS_SHADOW_DEPLOY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw deploy_role_arn` | the deploy job [#322](https://github.com/l3a0/ithildin-runtime/issues/322) adds |
+   | `AWS_SHADOW_DEPLOY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw deploy_role_arn` | `publish.yml`'s `deploy` job |
    | `SHADOW_PUSH_DESTINATION_ARN` | The destination's ARN from step 6 | the session-ready check [#323](https://github.com/l3a0/ithildin-runtime/issues/323) adds to `infra/shadow` |
 
 9. **Apply the routes**, from the same branch, with `tofu -chdir=infra/shadow init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow apply`.
@@ -976,5 +977,61 @@ A failed run pages nobody, and shadow stays on the image it last deployed. GitHu
 7. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
 8. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
 9. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
+10. **`deploy` failed.** The image is published and attested, and shadow stays on its earlier pin, unless the pin write itself failed. [When a deploy to shadow fails](#when-a-deploy-to-shadow-fails) says what each of its lines asks.
 
-A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest.
+A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest, which the deploy writes as shadow's pin, so never use it on a commit whose digest a rollback has blocked while that commit is still `main`'s head, as [Roll shadow back](#roll-shadow-back) says.
+
+### Deploy each merge to shadow
+
+Each push to `main` that publishes an image also writes it as shadow's pin, through `publish.yml`'s `deploy` job and `scripts/deploy_shadow.py`, whose docstring lists the steps. [Environment rule 1](architecture/07-deployment.md#the-rules-that-keep-the-environments-apart) says why each step is there. The VM reads the pin once a session, so a merge during a session reaches the next one.
+
+The job prints `pass` or `fail` for each step, why a step failed, and how many of its steps passed, and while it waits for the apply, which job it waits for. It prints nothing the AWS CLI or `gh` printed, so a failure names the step and never the account.
+
+#### When a deploy to shadow fails
+
+A failed deploy pages nobody, and shadow keeps its earlier pin, so the next session runs the earlier digest. The one exception is a pin write that failed, after which the pin may name either digest, as the table's last step says. Read the `deploy` job of [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml). "Re-run failed jobs" on the run's page re-runs `deploy` alone, on the digest `publish` returned.
+
+**Table:** What each failed step of the deploy asks
+
+| The failed step, or the start of the job's `fail` line | What it means | What to do |
+| --- | --- | --- |
+| `Refuse an empty secret` | The `shadow` environment has no `AWS_SHADOW_DEPLOY_ROLE_ARN` | Set it as step 8 of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) says, then re-run |
+| `configure-aws-credentials` | The deploy role's trust does not name `publish.yml` on `main` in `shadow` | Apply `infra/shadow/bootstrap` from `main`, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says, then re-run |
+| the commit is a merged pull request's | The commit reached `main` other than as a pull request's squash merge | Nothing. The next merge deploys |
+| the commit is main's head, or is still main's head | A newer merge reached `main` | Nothing. The newer merge's own run deploys |
+| the merge's apply to shadow, where it has one, passed | The `tofu apply (shadow)` job of this push's `Infra` run failed or was cancelled | Where it was cancelled and a newer merge has reached `main`, nothing, because the newer merge's own run deploys. Otherwise fix the apply, by [Clear a lock a failed apply leaves on shadow](#clear-a-lock-a-failed-apply-leaves-on-shadow) where it holds a lock, then re-run the failed `tofu apply (shadow)` job of this push's own `Infra` run with "Re-run failed jobs", and once it passes, the deploy. A dispatched `Infra` run does not count, because the deploy reads only the push's own run |
+| the digest is not blocked, or is still not blocked, with "blocked by a rollback's block record" | A rollback blocked this digest | Nothing, unless the block was a mistake, which `ithildin pin unblock` frees once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it |
+| the digest is not blocked, or is still not blocked, with "could not be read" | S3 refused or failed the read | Re-run once. A second failure means the role's grant or the bucket changed |
+| the digest is attested | `gh attestation verify` refused the digest | Re-run once. A second failure means the digest was not signed by `sign.yml` on `main` for this commit, so tell the owner and do not pin it by hand |
+| the deploy record exists | S3 refused the record, or a record already there names another digest | Re-run once. A record naming another digest cannot come from this job, so tell the owner |
+| shadow's pin names the digest | The pin write did not succeed, so the pin may still name the earlier digest, or may name this one where S3 took the write and its answer was lost | Re-run, which writes the same digest |
+| No `fail` line, and the job hit its 45-minute limit or was cancelled | The job waited for the push's `tofu apply (shadow)` past its limit, or a newer merge's deploy replaced it while it waited for its turn | Where a newer merge has reached `main`, nothing. Otherwise re-run once that apply has ended |
+
+#### Drill the release's rollback on shadow
+
+Run this once, after the pull request that adds `publish.yml`'s `deploy` job has merged and before [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s pull request merges, which starts shadow's sessions, and record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323). It drills both routes of [Roll shadow back](#roll-shadow-back) and the one signal of a failed deploy. Read the pin each time with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says.
+
+1. Merge a pull request that changes nothing under `src/`, such as a line of a document. Wait for its `Publish` run to end, and expect the pin to name the digest its `deploy` job printed.
+2. Merge the revert of that pull request, which is route 1. Wait for its `Publish` run to end, and expect the pin to name the revert's digest.
+3. Roll back by route 2 to step 1's digest, which blocks the revert's. No session has run yet, so step 1's digest qualifies on its deploy record alone. Route 2's last dated line goes on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
+4. With no other merge in between, re-run the revert run's `deploy` job alone, from its own re-run button or with `gh run rerun <run> --job <the deploy job's id>`, never "Re-run all jobs", which would build a new digest. Expect `fail: the digest is not blocked`, and GitHub's email on the failed run at the address of the person who re-ran it, where their notification settings send one. A missing email means those settings, which [GitHub's notification settings](https://github.com/settings/notifications) show, before it means a fault, so fix them and re-run the same `deploy` job alone until the email arrives. The drill does not pass without it.
+5. Read the pin and expect step 1's digest.
+6. Record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323) before merging anything else, naming who saw step 4's email and when. The next merge then moves the pin back to `main`'s head.
+
+#### Roll shadow back
+
+Two routes roll shadow back. During a session, take [Roll a release back during a session](#roll-a-release-back-during-a-session)'s first step before either, because the VM keeps the session's digest until the session ends.
+
+1. **A revert, merged.** Revert the bad pull request in a pull request of its own. Its merge builds and deploys a new image, and the bad digest is never `main`'s head again, so no deploy writes it again. This is the route to take where it is fast enough, because it leaves `main` and shadow naming the same code.
+2. **A pin to a recorded digest, by hand.** This puts an earlier digest back at once, before a revert can merge. `ithildin pin set` will take these steps once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it. Until then the owner writes the block record and the pin by hand, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says.
+   1. Check that no `deploy` job of [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml) is running, and wait for any that is to end, because this route takes no turn in the deploys' own queue.
+   2. Read the pin, with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`. Its `digest` is the digest being replaced, `<bad>`.
+   3. List the digests shadow has deploy records for, with `aws s3 ls s3://ithildin-runtime-shadow/release/deploys/`, and read the one to roll back to with `aws s3 cp s3://ithildin-runtime-shadow/release/deploys/<earlier>.json -`. Its `commit` names the merge that built it, and its `at` when its deploy wrote the record. A record means that deploy passed every check before its pin write, and the pin write can still have failed after it, so prefer a digest a session has run, which `aws s3 ls s3://ithildin-runtime-shadow/runs/shadow/` and each run's plan show. Pick a digest with a record, because the VM refuses one with none.
+   4. Check its attestation, with `gh attestation verify oci://ghcr.io/l3a0/ithildin-runtime@<earlier> --repo l3a0/ithildin-runtime --signer-workflow l3a0/ithildin-runtime/.github/workflows/sign.yml --source-ref refs/heads/main --source-digest <its commit>`, and stop if it fails.
+   5. Check that `<earlier>` is not blocked, with `aws s3api head-object --bucket ithildin-runtime-shadow --key release/blocked/<earlier>.json`, and stop unless the answer is `Not Found`.
+   6. Write the block record for `<bad>` before the pin, so a re-run of `<bad>`'s deploy is refused. Write a file outside the repository holding `{"format": 1, "digest": "<bad>", "replaced_by": "<earlier>", "at": "<UTC time>", "by": "owner", "why": "<reason>"}`, with the time as `2026-12-01T20:30:00Z`, and run `aws s3api put-object --bucket ithildin-runtime-shadow --key release/blocked/<bad>.json --body <file> --if-none-match '*'`. An answer of `PreconditionFailed` means `<bad>` is blocked already, which is fine. The deploy reads only whether the record exists. [#203](https://github.com/l3a0/ithildin-runtime/issues/203) defines its fields, and the change record under `release/changes/` that `ithildin pin set` writes beside it, so a record written by hand before then is checked against that format when it lands.
+   7. Write the pin. Write a file holding `{"digest": "<earlier>"}` and nothing else, and run `aws s3api put-object --bucket ithildin-runtime-shadow --key release/pin.json --body <file>`.
+   8. Read the pin back, as in sub-step 2, and expect `<earlier>`.
+   9. Record the rollback as a dated line on the issue of the fault, naming both digests and no account.
+
+A block covers `<bad>` alone, and never its commit. Until the revert merges, the bad commit is still `main`'s head, so re-run no job of its `Publish` run but `deploy`, and never "Re-run all jobs", because a rebuild gets a new digest no block covers and the deploy writes it over the rollback. The next merge to `main` also builds a new digest and the deploy writes it as the pin, whatever it carries, so revert or fix the fault before the next merge.

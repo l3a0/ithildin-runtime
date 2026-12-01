@@ -53,7 +53,7 @@ env:
 jobs:
   fmt:
     name: tofu fmt
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,7 +71,7 @@ jobs:
 
   validate:
     name: tofu validate and test (${{ matrix.config }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -111,7 +111,7 @@ jobs:
     name: infra
     if: always()
     needs: [fmt, validate]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions: {}
     steps:
@@ -132,7 +132,7 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && github.ref == 'refs/heads/main'
     needs: [fmt, validate]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     # The apply role trusts any job of this file on main in the `test` environment. This
     # is the only job here that runs in `test`, and a job added there later reaches the
@@ -165,7 +165,7 @@ jobs:
           done
           exit "$missing"
 
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ secrets.AWS_TEST_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -205,7 +205,7 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && github.ref == 'refs/heads/main'
     needs: [fmt, validate]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     # The apply role trusts any job of this file on main in the `shadow` environment. This
     # is the only job here that runs in `shadow`, and a job added there later reaches the
@@ -238,7 +238,7 @@ jobs:
           done
           exit "$missing"
 
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}

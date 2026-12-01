@@ -39,6 +39,7 @@ RECORDED = frozenset(
         "InDoubtEntry",
         "AbandonedEntry",
         "CancelEntry",
+        "RowCancelEntry",
         "journal_entry_key",
     }
 )
@@ -82,6 +83,9 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("tests/test_kill_switch.py", "call"): frozenset(
         {"OrderPath.cancel", "path.cancel", "sim.cancel"}
     ),
+    # The simulated broker's cancel, which a test calls by hand as a person at the broker's site
+    # would, so the pass's next read no longer lists a row whose cancel by its id is unsettled.
+    ("tests/test_row_cancel.py", "call"): frozenset({"sim.cancel"}),
     ("tests/support/broken_paths.py", "call"): frozenset({"_broker", "submit", "_submit"}),
     ("tests/support/relay_broker.py", "call"): frozenset({"submit", "cancel"}),
     ("tests/test_broker_cases.py", "call"): frozenset({"cancel", "find_order"}),

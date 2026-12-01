@@ -141,7 +141,7 @@ from .alarms import (
     STOP_ASKED_BEFORE_HALT,
     raised,
 )
-from .deadline import STALL_AFTER_CLOSE, STOP_AFTER_CLOSE, past_deadline
+from .deadline import STALL_AFTER_CLOSE, STOP_AFTER_CLOSE, past_deadline, rows_past_deadline
 from .hold import COMPONENT as HOLD_COMPONENT
 from .hold import (
     HoldFailed,
@@ -711,7 +711,8 @@ class Supervisor:
                 for order, _ in doubtful
                 if order.state is OrderState.CANCEL_SENT
             }
-            return past_deadline(doubtful, now, self._sessions, partners, self._switched)
+            late = past_deadline(doubtful, now, self._sessions, partners, self._switched)
+            return late + rows_past_deadline(view.pending_rows, now, self._sessions, self._switched)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [
@@ -736,18 +737,32 @@ class Supervisor:
     ) -> Outcome:
         """Halt the whole run: its halt first, then a halt as every result still missing."""
         reason = "; ".join(late)
-        cancels = [one for one in late if one.startswith("the cancel of ")]
+        cancels = [one for one in late if one.startswith("the cancel ")]
         doubts = [one for one in late if one not in cancels]
         # Alarmed first, so the orders are named even where the halt cannot be stored. A cancel
         # past its deadline has a row of its own, and its step leads its page.
         if cancels:
+            # A cancel by the broker's id settles once a lookup of its id finds the order ended.
+            # Past its deadline the supervisor halts each run before its sync, so only a pulled
+            # kill switch's pass makes that lookup then.
+            rows = [one for one in cancels if one.startswith("the cancel by its id ")]
+            by_id = (
+                " A cancel by the broker's id settles once the broker no longer lists its order "
+                "and a lookup of its id finds the order ended, which a pulled kill switch's pass "
+                "makes on its own while the switch is pulled, so where it was released, pulling it "
+                "again looks it up. While the switch cannot be read, no pass looks it up until it "
+                "can. A lookup that never finds it "
+                "ended leaves it to the owner."
+                if rows
+                else ""
+            )
             self._raise(
                 CANCEL_UNSETTLED,
                 f"{'; '.join(cancels)}. {self._deployment}: the supervisor halts {plan.run}, and "
                 "the run ends with no stop. Once the halt is stored, the next session's start "
-                "holds every strategy. Clearing this alarm settles nothing, and nothing a person "
-                "runs settles the cancel until a start that settles it is built, so the owner "
-                "rules on the account until then",
+                f"holds every strategy.{by_id} Clearing this alarm settles nothing, and nothing "
+                "a person runs settles a cancel by client order id until a start that settles it "
+                "is built, so the owner rules on the account until then",
             )
         if doubts:
             self._raise(
