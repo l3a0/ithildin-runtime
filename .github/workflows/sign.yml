@@ -37,7 +37,7 @@ jobs:
         with:
           name: runtime-image
 
-      - name: Load the tested image
+      - name: Load the runtime image
         run: docker load --input runtime.tar
 
       - name: Push it tagged with its commit

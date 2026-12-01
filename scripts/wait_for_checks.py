@@ -15,7 +15,10 @@ latest attempt's jobs, so a re-run of a failed job replaces it.
 1. With no ci.yml run for the push yet, or a named job not yet finished, it waits.
 2. Once every named job has concluded `success`, it exits 0.
 3. Once any named job has concluded anything else, it exits 1, naming it.
-4. With two ci.yml runs for one push, it exits 1, since it cannot tell which counts.
+4. With two ci.yml runs for one push, or a run GitHub returned for another commit, event
+   or workflow file, it exits 1, since it cannot tell which counts. It checks the run
+   itself rather than trusting the query's filters, because GitHub ignores a filter it
+   does not know.
 5. A read that fails is printed as a warning and tried again, and five in a row exit 1.
 
 The job's own time limit ends a wait for a job that never finishes. Its last "Waiting for"
@@ -43,9 +46,10 @@ class Unreadable(Exception):
 
 def verdict(jobs: Iterable[Mapping], required: Iterable[str]) -> tuple[str, list[str]]:
     """`("pass", [])`, `("wait", names)` or `("fail", lines)` for one run's jobs."""
+    required = list(required)
     named: dict[str, Mapping] = {}
     for job in jobs:
-        if job["name"] in named:
+        if job["name"] in named and job["name"] in required:
             return "fail", [f"ci.yml's run lists two jobs named {job['name']}"]
         named[job["name"]] = job
     failed, waiting = [], []
@@ -71,7 +75,10 @@ def _api(path: str) -> list[Mapping]:
         raise Unreadable(done.stderr.strip() or f"gh api exited {done.returncode}")
     decoder, at, pages = json.JSONDecoder(), 0, []
     while at < len(done.stdout):
-        page, at = decoder.raw_decode(done.stdout, at)
+        try:
+            page, at = decoder.raw_decode(done.stdout, at)
+        except json.JSONDecodeError as error:
+            raise Unreadable(f"gh printed what is not JSON: {error}") from error
         pages.append(page)
         while at < len(done.stdout) and done.stdout[at].isspace():
             at += 1
@@ -86,7 +93,11 @@ def ci_jobs(repo: str, commit: str) -> list[Mapping] | None:
         return None
     if len(runs) > 1:
         raise ValueError(f"{len(runs)} ci.yml runs for one push of {commit}")
-    path = f"repos/{repo}/actions/runs/{runs[0]['id']}/jobs?per_page=100"
+    (run,) = runs
+    found = (run["head_sha"], run["event"], run["path"])
+    if found != (commit, "push", f".github/workflows/{WORKFLOW}"):
+        raise ValueError(f"GitHub returned a run of {found} for ci.yml's push of {commit}")
+    path = f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100"
     return [job for page in _api(path) for job in page["jobs"]]
 
 

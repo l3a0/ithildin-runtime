@@ -1,5 +1,6 @@
 # The publishing workflow: on each push to main, build the runtime's image, run the `aws`
-# suite in it against the test environment, then push it and attest its provenance.
+# suite in the test image built on it against the test environment, then push the runtime
+# image and attest its provenance.
 #
 # It runs only on a push to main, never on `pull_request_target`, `workflow_run` or a
 # manual dispatch, which docs/architecture/07-deployment.md's "Which jobs build and
@@ -7,12 +8,12 @@
 #
 # 1. `image` calls image.yml, which builds the image once and saves it as this run's
 #    artifact, with no token and no write scope.
-# 2. `aws` runs the suites marked `aws` inside that image, with the test role.
+# 2. `aws` runs the suites marked `aws` inside the test image, with the test role.
 # 3. `checks` waits for the jobs of ci.yml's own run for this push, `test`,
 #    `replication`, `slow-data` and `docs`, which the ruleset requires, to pass, and fails
 #    as soon as one does not, because a workflow cannot wait on another workflow's jobs.
 # 4. `publish` calls sign.yml, the one job that holds `packages: write` and
-#    `attestations: write`, which pushes the same image and attests it, only once the
+#    `attestations: write`, which pushes the runtime image and attests it, only once the
 #    other three have passed.
 #
 # The test role trusts any job of this file on main, and `aws` is the one job here that

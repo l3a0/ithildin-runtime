@@ -175,16 +175,20 @@ def test_the_jobs_pass_only_once_every_named_job_succeeded() -> None:
     # A failure decides at once, while another job still runs.
     assert wait.verdict([_job("test", conclusion="failure")], named)[0] == "fail"
     assert wait.verdict([_job("test"), _job("test"), _job("docs")], named)[0] == "fail"
+    # Two jobs the gate does not wait on may share a name.
+    lint = [_job("lint"), _job("lint", conclusion="failure")]
+    assert wait.verdict([_job("test"), _job("docs"), *lint], named) == ("pass", [])
 
 
-def _drive(answers):
-    """main against a stand-in read that gives each answer in turn, and no real sleep.
+def _drive(answers, sleeps: list | None = None):
+    """main against a stand-in read that gives each answer in turn, recording each sleep.
 
     `answers` is a list, or a function from the loaded module to one, so a case can raise
     that module's own `Unreadable`.
     """
     wait = _script("wait_for_checks")
     left = iter(answers(wait) if callable(answers) else answers)
+    slept = [] if sleeps is None else sleeps
 
     def read(repo: str, commit: str):
         answer = next(left)
@@ -192,12 +196,15 @@ def _drive(answers):
             raise answer
         return answer
 
-    return wait, wait.main(["l3a0/ithildin-runtime", "0" * 40, "test"], read, lambda s: None)
+    return wait, wait.main(["l3a0/ithildin-runtime", "0" * 40, "test"], read, slept.append)
 
 
 def test_the_gate_waits_for_ci_yml_s_run_and_its_jobs() -> None:
-    wait, code = _drive([None, [_job("test", "queued", None)], [_job("test")]])
+    sleeps: list = []
+    wait, code = _drive([None, [_job("test", "queued", None)], [_job("test")]], sleeps)
     assert code == 0
+    # It pauses between reads, so it spends GitHub's request budget slowly.
+    assert sleeps == [wait.POLL_SECONDS] * 2 and wait.POLL_SECONDS >= 30
     _, code = _drive([None, [_job("test", conclusion="failure")]])
     assert code == 1
 
@@ -206,24 +213,83 @@ def test_a_failed_read_is_tried_again_and_five_in_a_row_fail() -> None:
     def flaky(times: int, then: list):
         return lambda wait: [wait.Unreadable("HTTP 502: Bad Gateway")] * times + then
 
-    assert _drive(flaky(1, [[_job("test")]]))[1] == 0
+    sleeps: list = []
+    wait, code = _drive(flaky(1, [[_job("test")]]), sleeps)
+    assert code == 0 and sleeps == [wait.POLL_SECONDS]
     assert _drive(flaky(4, [[_job("test")]]))[1] == 0
     assert _drive(flaky(5, []))[1] == 1
+
+    # Five in a row, not five in all: a good read starts the count again.
+    def scattered(wait):
+        failed = [wait.Unreadable("HTTP 502: Bad Gateway")] * 4
+        return [*failed, [_job("test", "in_progress", None)], *failed, [_job("test")]]
+
+    assert _drive(scattered)[1] == 0
     assert _drive([ValueError("2 ci.yml runs for one push")])[1] == 1
 
 
 def test_every_page_of_a_list_is_read(monkeypatch) -> None:
     wait = _script("wait_for_checks")
+    asked = []
 
     class Done:
         returncode, stderr = 0, ""
         stdout = '{"jobs": [{"name": "test"}]}\n{"jobs": [{"name": "docs"}]}\n'
 
-    monkeypatch.setattr(wait.subprocess, "run", lambda *a, **k: Done())
+    def run(command, **_):
+        asked.append(command)
+        return Done()
+
+    monkeypatch.setattr(wait.subprocess, "run", run)
     assert [page["jobs"][0]["name"] for page in wait._api("repos/x")] == ["test", "docs"]
+    assert asked == [["gh", "api", "--paginate", "repos/x"]]
+    Done.stdout = '{"jobs": []}\n<html>'
+    with pytest.raises(wait.Unreadable, match="not JSON"):
+        wait._api("repos/x")
     Done.returncode, Done.stderr = 1, "HTTP 502: Bad Gateway"
     with pytest.raises(wait.Unreadable, match="502"):
         wait._api("repos/x")
+
+
+def _run(**changes):
+    run = {"id": 7, "head_sha": "c" * 40, "event": "push", "path": ".github/workflows/ci.yml"}
+    return {**run, **changes}
+
+
+@pytest.mark.parametrize(
+    ("runs", "outcome"),
+    [
+        ([], None),
+        ([_run()], "jobs"),
+        ([_run(), _run(id=8)], "2 ci.yml runs for one push"),
+        ([_run(head_sha="d" * 40)], "returned a run"),
+        ([_run(event="pull_request")], "returned a run"),
+        ([_run(path=".github/workflows/board.yml")], "returned a run"),
+    ],
+)
+def test_the_gate_reads_only_ci_yml_s_push_run_of_this_commit(monkeypatch, runs, outcome) -> None:
+    wait = _script("wait_for_checks")
+    asked = []
+    jobs = [_job("test")]
+
+    def api(path: str):
+        asked.append(path)
+        if "/actions/workflows/" in path:
+            # Split over two pages, as gh --paginate prints them.
+            return [{"workflow_runs": runs[:1]}, {"workflow_runs": runs[1:]}]
+        return [{"jobs": jobs[:1]}, {"jobs": jobs[1:]}]
+
+    monkeypatch.setattr(wait, "_api", api)
+    runs_path = "repos/o/r/actions/workflows/ci.yml/runs?head_sha=" + "c" * 40 + "&event=push"
+    if outcome is None:
+        assert wait.ci_jobs("o/r", "c" * 40) is None
+    elif outcome == "jobs":
+        assert wait.ci_jobs("o/r", "c" * 40) == jobs
+        assert asked == [runs_path, "repos/o/r/actions/runs/7/jobs?per_page=100"]
+    else:
+        with pytest.raises(ValueError, match=outcome):
+            wait.ci_jobs("o/r", "c" * 40)
+    assert asked[0] == runs_path
 
 
 def test_naming_no_job_fails() -> None:

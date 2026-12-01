@@ -817,7 +817,7 @@ The VM pulls the image by digest with no GitHub credential, which works only onc
 
 1. Wait for the first `Publish` run whose `publish` job passed. Its summary names the digest it pushed.
 2. Open the package's settings, at `https://github.com/users/l3a0/packages/container/ithildin-runtime/settings`, and under "Danger Zone" change its visibility to public.
-3. Check it with no login and no Docker. Ask for an anonymous token with `t=$(curl -s "https://ghcr.io/token?scope=repository:l3a0/ithildin-runtime:pull" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')`, then fetch the manifest with `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $t" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' https://ghcr.io/v2/l3a0/ithildin-runtime/manifests/<digest>`, and expect `200`. A private package gives no token.
+3. Check it with no login and no Docker. Ask for an anonymous token with `t=$(curl -s "https://ghcr.io/token?scope=repository:l3a0/ithildin-runtime:pull" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')`, then fetch the manifest with `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $t" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' https://ghcr.io/v2/l3a0/ithildin-runtime/manifests/<digest>`. A `200` means the package is public. A private package gives no token, so the first command fails and the second prints `401` or `403`. A `404` means the digest is wrong.
 4. Record it as a dated line on [#319](https://github.com/l3a0/ithildin-runtime/issues/319).
 
 #### When a Publish run fails
@@ -825,11 +825,13 @@ The VM pulls the image by digest with no GitHub credential, which works only onc
 A failed run pages nobody, and shadow stays on the image it last deployed. GitHub emails the person who pushed the commit, where their notification settings send one. Read [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml) to see which job failed.
 
 1. **`checks` failed with an error line naming a job.** That job of the commit's `ci.yml` run did not pass. Re-run its failed jobs. If they pass, re-run the `Publish` run's failed jobs within 7 days, which re-runs `checks` and `publish` on the image it built. If they fail again, fix the cause in a pull request, whose merge publishes a new image.
-2. **`checks` hit its 50-minute limit, with no error line.** A `ci.yml` job never finished, and the last "Waiting for" line names it. Re-run it, then re-run the `Publish` run's failed jobs.
-3. **`checks` failed after five failed reads of GitHub.** Its error line quotes what `gh` printed. Re-run the `Publish` run's failed jobs.
-4. **`aws` failed on the role.** The test role's trust does not name `publish.yml`, so apply the bootstrap from `main` as the first subsection above says.
-5. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
-6. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
-7. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
+2. **`checks` hit its 50-minute limit, and the last "Waiting for" line names a job.** That job of the `ci.yml` run never finished. Cancel the `ci.yml` run if it is still going, re-run its failed jobs, then re-run the `Publish` run's failed jobs.
+3. **`checks` hit its 50-minute limit waiting for "ci.yml's run".** GitHub made no `ci.yml` run for the push, and a manual dispatch of `ci.yml` does not count, because the gate reads push runs only. That commit cannot publish, and the next merge to `main` publishes its own.
+4. **`checks` failed after five failed reads of GitHub.** Its error line quotes what `gh` printed. Re-run the `Publish` run's failed jobs.
+5. **`checks` failed with any other error line**, such as two `ci.yml` runs for one push. Re-run the `Publish` run's failed jobs once, and if it fails the same way, read the docstring of `scripts/wait_for_checks.py`.
+6. **`aws` failed on the role.** The test role's trust does not name `publish.yml`, so apply the bootstrap from `main` as the first subsection above says.
+7. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
+8. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
+9. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
 
 A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest.

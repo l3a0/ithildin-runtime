@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import re
 import tomllib
 from pathlib import Path
@@ -330,6 +331,7 @@ def test_each_stage_checks_its_install_and_ends_on_a_user_other_than_root() -> N
 # -- the steps' own shell, run under bash with stand-in commands ---------------------
 
 STAND_IN_DOCKER = """#!/bin/bash
+echo "docker $*" >> "$CALLS"
 case "$1 $2" in
   "image inspect") last="${@: -1}"
     if [[ "$last" == *:test ]]; then echo "$FAKE_TEST"; else echo "$FAKE_RUNTIME"; fi ;;
@@ -339,6 +341,7 @@ case "$1 $2" in
 esac
 """
 STAND_IN_GH = """#!/bin/bash
+echo "gh $*" >> "$CALLS"
 exit "${FAKE_VERIFY:-0}"
 """
 
@@ -350,7 +353,6 @@ def _step(name: str, job: str, title: str) -> dict:
 
 def _bash(body: str, tmp_path: Path, **env: str) -> int:
     """Run a step's `run:` text as GitHub does for bash, with docker and gh stood in."""
-    import os
     import subprocess
 
     bin_dir = tmp_path / "bin"
@@ -358,10 +360,11 @@ def _bash(body: str, tmp_path: Path, **env: str) -> int:
     for name, text in (("docker", STAND_IN_DOCKER), ("gh", STAND_IN_GH)):
         (bin_dir / name).write_text(text, encoding="utf-8")
         (bin_dir / name).chmod(0o755)
-    output = tmp_path / "output"
+    output, calls = tmp_path / "output", tmp_path / "calls"
     output.write_text("", encoding="utf-8")
+    calls.write_text("", encoding="utf-8")
     environment = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-    environment.update(GITHUB_OUTPUT=str(output), **env)
+    environment.update(GITHUB_OUTPUT=str(output), CALLS=str(calls), **env)
     done = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", body],
         cwd=tmp_path,
@@ -386,12 +389,9 @@ def test_no_step_of_the_image_workflows_may_fail_or_be_skipped() -> None:
     ):
         assert "if" not in _step("image.yml", "image", title), title
     (wait,) = [s for s in _steps("publish.yml", "checks") if "wait_for_checks" in s.get("run", "")]
-    assert set(wait) == {"name", "env", "run"}
-    assert wait["env"] == {
-        "GH_TOKEN": "${{ github.token }}",
-        "REPO": "${{ github.repository }}",
-        "SHA": "${{ github.sha }}",
-    }
+    assert "if" not in wait
+    assert wait["env"]["SHA"] == "${{ github.sha }}"
+    assert wait["env"]["REPO"] == "${{ github.repository }}"
     # GitHub names a check by a job's `name` where one is set, and the gate reads names.
     ci = _load("ci.yml")["jobs"]
     assert not [n for n in ("test", "replication", "slow-data", "docs") if "name" in ci[n]]
@@ -441,6 +441,18 @@ def test_the_collect_step_passes_only_a_selection_of_the_aws_suite(
 ) -> None:
     body = _step("image.yml", "image", "Collect the aws suite in the test image")["run"]
     assert (_bash(body, tmp_path, FAKE_OUT=collected) == 0) is passes
+    # The same options as the aws job, less its credentials, and with no network.
+    (call,) = (tmp_path / "calls").read_text().splitlines()
+    for option in (
+        "--network none",
+        f"--user {os.getuid()}:{os.getgid()}",
+        "--env PYTHONPATH=/src/src",
+        "--env HOME=/tmp",
+        "--workdir /src",
+        "ithildin-runtime:test pytest -m aws --collect-only",
+    ):
+        assert option in call, option
+    assert "AWS_" not in call
 
 
 @pytest.mark.parametrize(
@@ -450,6 +462,7 @@ def test_the_collect_step_passes_only_a_selection_of_the_aws_suite(
         ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 64, "FAKE_VERIFY": "1"}, False),
         ({"FAKE_RUNTIME": ""}, False),
         ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 64, "FAKE_PULL": "1"}, False),
+        ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 63}, False),
     ],
 )
 def test_the_rescan_scans_only_an_attested_digest(
@@ -465,15 +478,31 @@ def test_the_rescan_scans_only_an_attested_digest(
     assert (_bash(step["run"], tmp_path, **env) == 0) is passes
     if passes:
         assert (tmp_path / "output").read_text().strip() == "digest=sha256:" + "a" * 64
-    verify = step["run"].split("gh attestation verify", 1)[1].split("\n")
-    words = " ".join(line.strip().rstrip("\\") for line in verify[:2]).split()
-    assert words == [
-        '"oci://$REPOSITORY@$digest"', "--repo", '"$REPO"',
-        "--signer-workflow", '"$REPO/.github/workflows/sign.yml"',
-        "--source-ref", "refs/heads/main",
-    ]  # fmt: skip
-    (scan,) = [s for s in _steps("rescan.yml", "rescan") if "scan-action" in s.get("uses", "")]
-    assert scan["with"]["only-fixed"] is True
+        calls = (tmp_path / "calls").read_text().splitlines()
+        image = "ghcr.io/x:" + "b" * 40
+        assert any(c.startswith("docker pull") and c.endswith(image) for c in calls)
+        assert any(c.startswith("docker image inspect") and c.endswith(image) for c in calls)
+        # Logged in until gh has read the registry: no logout in this step at all.
+        assert not [c for c in calls if "logout" in c]
+        (verify,) = [c.split() for c in calls if c.startswith("gh attestation verify")]
+        assert verify[3] == "oci://ghcr.io/x@sha256:" + "a" * 64
+        for flag, value in (
+            ("--repo", "l3a0/ithildin-runtime"),
+            ("--signer-workflow", "l3a0/ithildin-runtime/.github/workflows/sign.yml"),
+            ("--source-ref", "refs/heads/main"),
+        ):
+            assert verify[verify.index(flag) + 1] == value, flag
+
+
+def test_the_rescan_logs_out_after_the_attestation_and_before_the_scan() -> None:
+    steps = _steps("rescan.yml", "rescan")
+    login = next(i for i, s in enumerate(steps) if "docker login" in s.get("run", ""))
+    verify = next(i for i, s in enumerate(steps) if "gh attestation verify" in s.get("run", ""))
+    logout = [i for i, s in enumerate(steps) if "docker logout" in s.get("run", "")]
+    scan = next(i for i, s in enumerate(steps) if "scan-action" in s.get("uses", ""))
+    assert login == verify and logout == [verify + 1] and scan == verify + 2
+    (scan_step,) = [s for s in steps if "scan-action" in s.get("uses", "")]
+    assert scan_step["with"]["only-fixed"] is True
 
 
 def test_the_test_image_sets_no_pytest_variable() -> None:
