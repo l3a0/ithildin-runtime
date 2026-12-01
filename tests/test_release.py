@@ -824,20 +824,27 @@ def test_a_released_halt_lets_an_order_through_every_check_on_the_order_path(
 # Every reader of a halts folder, and every raiser of a halt, goes through the test.
 
 # Each function in `src` that builds a halts folder's key, and whether it reads the folder
-# through `ReleaseTest.standing`. The one that does not is the supervisor's lookup of a run halt
-# it still owes, which reads the halt's own record rather than whether it holds.
+# through `ReleaseTest.standing`. Three do not. The supervisor's lookup of a run halt it still
+# owes reads the halt's own record rather than whether it holds. Recover's `journal_holds`
+# journals a `hold` entry for every blob, released or not, and decides nothing. `holding_keys`
+# reads no store: it gives `Controls.stopping` the holds S3 has not stored, which that reader
+# tests with the folder's listing.
 READERS = {
     ("execution/controls.py", "Controls.stopping"): True,
     ("execution/controls.py", "Controls.strategy"): True,
+    ("execution/holds.py", "holding_keys"): False,
+    ("execution/holds.py", "journal_holds"): False,
     ("runtime/supervisor/__init__.py", "Supervisor._name_standing_halts"): True,
     ("runtime/supervisor/__init__.py", "Supervisor._owed_run_halt"): False,
 }
 # Each function that builds a halt's own key to write it, and whether it reuses a firing only
 # where `ReleaseTest.proves_held` says so. The absent lease's halt counts by the journal's entry
-# number, which a clear moves on, so it keeps its own key.
+# number, which a clear moves on, so it keeps its own key. The account's hold names its decision,
+# which halts whatever the blob says, so a clear of it releases nothing later.
 RAISERS = {
     ("runtime/supervisor/hold.py", "_hold_one"): True,
     ("execution/order_path.py", "OrderPath._absent"): False,
+    ("execution/holds.py", "hold"): False,
 }
 FOLDERS = {"account_halts_prefix", "strategy_halts_prefix"}
 KEYS = {"account_halt_key", "strategy_halt_key"}
