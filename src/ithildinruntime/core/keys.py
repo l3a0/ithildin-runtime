@@ -21,6 +21,8 @@ from .records import Mode
 __all__ = [
     "account_halt_key",
     "account_halts_prefix",
+    "halt_firing_of",
+    "is_halt_firing",
     "account_lease_key",
     "attempt_key",
     "blocked_record_key",
@@ -382,6 +384,48 @@ def _halt_name(component: str, cause: str, at: datetime, count: int) -> str:
         f"{_word(component, 'component')}-{_word(cause, 'cause')}-"
         f"{timestamp_part(at)}-{_count(count, 'count')}.json"
     )
+
+
+# A halt blob's name as `_halt_name` builds it, without `.json`: the component, the cause,
+# the firing's UTC second and its count.
+_HALT_NAME = re.compile(
+    rf"(?:{_WORD.pattern})-(?:{_WORD.pattern})-[0-9]{{8}}T[0-9]{{6}}Z-[1-9][0-9]*"
+)
+
+
+def _is_halt_name(value: str) -> bool:
+    return _HALT_NAME.fullmatch(value) is not None and ".." not in value
+
+
+def is_halt_firing(value: object) -> bool:
+    """Whether `value` is a stored halt's firing id: `<name>`, or `<strategy>/<name>`.
+
+    An account halt's id is its name. A strategy halt's id names its strategy
+    too, because the same name can stand in several strategies' folders.
+    """
+    if not isinstance(value, str):
+        return False
+    strategy, slash, name = value.rpartition("/")
+    return _is_halt_name(name) and (not slash or is_name(strategy))
+
+
+def halt_firing_of(key: str, account: str) -> str | None:
+    """The firing id of the halt stored at `key` on `account`, or `None` where it is no halt.
+
+    It reads the two folders `account_halts_prefix` and `strategy_halts_prefix`
+    build. A blob in either whose name `_halt_name` did not build gives `None`.
+    """
+    base = f"accounts/{_name(account, 'account')}/"
+    if not key.startswith(base) or not key.endswith(".json"):
+        return None
+    rest = key[len(base) : -len(".json")]
+    if rest.startswith("halts/"):
+        name = rest.removeprefix("halts/")
+        return name if _is_halt_name(name) else None
+    strategy, slash, name = rest.removeprefix("strategies/").partition("/halts/")
+    if not rest.startswith("strategies/") or not slash or not is_name(strategy):
+        return None
+    return f"{strategy}/{name}" if _is_halt_name(name) else None
 
 
 def account_halts_prefix(account: str) -> str:

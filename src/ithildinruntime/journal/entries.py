@@ -521,10 +521,11 @@ class ClearEntry:
       `releases/` prefix, or `None` where the clear names none.
     - `reason` is the person's account of why the halt may be left behind.
 
-    The fold keeps each firing and release blob once, so a second `clear` that
-    names both again changes nothing, and one naming another release blob is
-    kept beside the first. It keeps one for a firing it knows nothing of, which
-    releases nothing that does not stand. No writer outside the tests writes one in this
+    The fold keeps every `clear`, so a second one that names the same firing
+    and release blob changes nothing the test reads, and one naming another
+    release blob stands beside the first. It keeps one for a firing it knows
+    nothing of, which releases nothing that does not stand, and an unmatched
+    entry counts only the clears journaled after it. No writer outside the tests writes one in this
     release, because the kind must be read one release before any is written.
     """
 

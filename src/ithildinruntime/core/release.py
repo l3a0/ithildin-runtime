@@ -4,23 +4,33 @@ docs/halts-and-drills.md's `## How a sort runs`, under "What releases a firing",
 gives the rule. A firing is released when the journal holds a `clear` naming
 its id and, where the account's hard caps blob sets `release_needs_blob`, that
 `clear` names the SHA-256 of a blob at `accounts/<account>/releases/<sha256>.json`
-whose body names the same account and the same id. Only the owner's role may
-write that prefix, so on an account that sets the field nothing but the owner
-ends a halt. A field that is absent or not a JSON boolean reads as set.
+whose body names the same account and the same id. A field that is absent or
+not the JSON boolean `false` reads as set. Nothing but the owner ends a halt on
+an account that sets it once the bucket refuses every other principal's write
+to the caps blob and to `releases/`, which #11's bucket policy builds. Until
+then any role that may write those keys can satisfy the test.
 
 Every reader of a halt calls this one test, and every answer it cannot read
 releases nothing.
 
 1. A journal that could not be read gives no clears, so nothing is released.
-2. Hard caps that could not be read release nothing, whatever the clear says.
+2. Hard caps that are missing, or that the store cannot return, release
+   nothing, whatever the clear says. Caps that are stored and cannot be parsed
+   read as set, so the owner's release blob is still needed.
 3. A release blob that is missing, unreadable, not of the SHA-256 its key names,
    or whose body names another account or another firing releases nothing.
 
-A firing's id takes one of two forms.
+Whatever the test answers, a halt over a capture not yet stored or journaled as
+lost stays held. No reader here reads a halt's body, so each reader's hold of
+such a halt is #11's, and the writer's refusal of an early clear is #203's.
 
-1. A halt stored as a blob is named `<component>-<cause>-<timestamp>-<count>`,
-   which `firing_of` reads from the blob's key.
-2. An entry the journal keeps as unmatched has no blob, and its id is its entry
+A firing's id takes one of three forms, which `is_firing` reads.
+
+1. An account halt is named `<component>-<cause>-<timestamp>-<count>`.
+2. A strategy halt's id is `<strategy>/<name>`, because one stop writes the same
+   name in each strategy it holds, and a clear of one must not release another.
+   `firing_of` reads either id from the blob's key.
+3. An entry the journal keeps as unmatched has no blob, and its id is its entry
    number, written in decimal.
 
 The release blob's body is a JSON object holding at least `account` and
@@ -31,20 +41,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 
 from .broker import error_name
-from .keys import caps_key, release_key
+from .keys import caps_key, halt_firing_of, is_halt_firing, release_key
 from .limits import parse_release_needs_blob
 from .names import is_sha256
 from .storage import BlobMissing, sha256_of
 
 __all__ = ["ReleaseTest", "find_in", "firing_of", "is_firing"]
 
-# A blob halt's name: the component, the cause, the firing's UTC second and its count.
-_HALT_NAME = re.compile(
-    r"[A-Za-z0-9][A-Za-z0-9._]*-[A-Za-z0-9][A-Za-z0-9._]*-[0-9]{8}T[0-9]{6}Z-[1-9][0-9]*"
-)
 # An unmatched entry's number.
 _ENTRY = re.compile(r"[1-9][0-9]*")
 # A release blob is written by hand, so one far past any a person would write is not read.
@@ -52,23 +58,19 @@ _MAX_BYTES = 4_096
 
 
 def is_firing(value: object) -> bool:
-    """Whether `value` is a firing's id: a blob halt's name, or an unmatched entry's number."""
-    if not isinstance(value, str) or ".." in value:
+    """Whether `value` is a firing's id: a stored halt's, or an unmatched entry's number."""
+    if not isinstance(value, str):
         return False
-    return _HALT_NAME.fullmatch(value) is not None or _ENTRY.fullmatch(value) is not None
+    return is_halt_firing(value) or _ENTRY.fullmatch(value) is not None
 
 
-def firing_of(key: str, prefix: str) -> str | None:
-    """The id of the halt stored at `key` under the folder `prefix`, or `None` where it names none.
+def firing_of(key: str, account: str) -> str | None:
+    """The id of the halt stored at `key` on `account`, or `None` where it names none.
 
     A blob whose name is no firing's id stands for ever, because no `clear` can
     name it.
     """
-    name = key.removeprefix(prefix) if key.startswith(prefix) else None
-    if name is None or not name.endswith(".json"):
-        return None
-    firing = name.removesuffix(".json")
-    return firing if _HALT_NAME.fullmatch(firing) and ".." not in firing else None
+    return halt_firing_of(key, account)
 
 
 class ReleaseTest:
@@ -98,6 +100,26 @@ class ReleaseTest:
         self._account = account
         self._clears = clears
         self._needs: tuple[bool | None, str] | None = None
+
+    def standing(self, keys: Iterable[str], prefix: str) -> tuple[str, str | None] | None:
+        """The first halt of a folder's listing this test does not release, or `None`.
+
+        It gives the halt's name under `prefix`, with why its clear released
+        nothing where a clear names it, and `None` in that place where none
+        does. A blob whose name is no firing's id stands. Every reader of a
+        halts folder asks this, so they cannot disagree on what stands.
+        """
+        for key in keys:
+            name = str(key).removeprefix(prefix)
+            firing = firing_of(str(key), self._account)
+            if firing is None:
+                return name, None
+            released, why = self._answer(firing)
+            if released is True:
+                continue
+            named = self._clears is not None and firing in self._clears
+            return name, why if named else None
+        return None
 
     def released(self, firing: str) -> bool:
         """Whether the firing `firing` is released."""

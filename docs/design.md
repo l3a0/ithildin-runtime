@@ -1166,7 +1166,7 @@ is stored, execution checks eight things. Each is read again there, after a firs
    `accounts/<account>/halts/` that is not released, by the release test in
    [Halts and drills](halts-and-drills.md#how-a-sort-runs),
    reading as a stored halt, and the plan's lease holds the run's status as running, so a halt or stop the supervisor has
-   recorded but not yet announced also stops the send. Until [#150](https://github.com/l3a0/ithildin-runtime/issues/150) reads a release, any file in that folder stops an order, and the plan's lease is read once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it.
+   recorded but not yet announced also stops the send. A file in that folder whose name is no halt's stops an order for good, and the plan's lease is read once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it.
 4. Its own send-stage result key is still empty.
 5. The account's lease still carries the tag that the holder's own
    last take or renewal of it returned, which the renewal proves by rewriting the lease on that tag.
@@ -1197,7 +1197,7 @@ lease's tag. The
 cancel that keeps a pair whole and a sort's adding cancel check only the lease's tag, and a sort's cancel also ends on a proved release, by this doc's proposal in [How a sort runs](halts-and-drills.md#how-a-sort-runs). No clock or cutoff reading stops either, and [#10](https://github.com/l3a0/ithildin-runtime/issues/10) holds how. A broker's refusal of a late cancel is journaled. A sort's reducing cancel checks the lease's tag and the cancel cutoff, as [How a sort runs](halts-and-drills.md#how-a-sort-runs) says, by this doc's proposal. A plan's own cancel, the cancel ahead of a replacement
 included, checks four things: no halt of the run or of the account
 is stored or held on the plan's lease, its own send result is still empty, the lease's tag, and the cancel cutoff.
-A stored halt stops it, the one cancel a halt stops.
+A stored halt that is not released stops it, the one cancel a halt stops.
 This doc's reason is that a halt stops the
 plan, while the order stays counted at its worst case and the kill
 switch can still cancel it. A check that fails journals the cancel as
@@ -4548,7 +4548,7 @@ This section lists every decision made on the project, oldest first, one heading
 ### 2026-11-30
 
 1. The owner ruled that the hard caps blob says whether a person's `clear` alone ends a halt in a top-level field, `release_needs_blob`, a JSON boolean beside `format`, `account` and `limits`. Only `false` lets a `clear` alone end a halt, and an absent field or any other value reads as set, so the owner's release blob is needed. The owner's drafts of shadow's and paper's caps carry `false`, and live's leave the field out. The owner answered "Pin and add" in chat. The field sits outside `limits` because `parse_caps` halts on a field of `limits` it does not know, which would have stopped every decision on an account that set it. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/303#issuecomment-7300557440) Governs: `## How a sort runs` in halts-and-drills.md, and `#### Say who may clear a halt on the account` in what-a-person-runs.md.
-2. Settled in the build of [#303](https://github.com/l3a0/ithildin-runtime/issues/303): the journal keeps each firing a `clear` names with each release blob it names, once, and the release test passes where any one of them passes. Turned down: keeping only a firing's first `clear`, as the plan had it, because one mistyped hash would then hold the firing for good, since no role deletes a halt's blob. The price is that the test reads a list of release blobs for a firing rather than one. [The correction](https://github.com/l3a0/ithildin-runtime/issues/303#issuecomment-7301047431) Governs: `## How a sort runs` in halts-and-drills.md.
+2. Settled in the build of [#303](https://github.com/l3a0/ithildin-runtime/issues/303): the journal keeps every `clear` under its own number, and the release test passes where any release blob a firing's clears name passes. An unmatched entry counts only the clears journaled after it. Turned down: keeping only a firing's first `clear`, as the plan had it, because one mistyped hash would then hold the firing for good, since no role deletes a halt's blob. The price is that the test reads a list of release blobs for a firing rather than one. [The correction](https://github.com/l3a0/ithildin-runtime/issues/303#issuecomment-7301047431) Governs: `## How a sort runs` in halts-and-drills.md.
 
 ### 2026-12-01
 

@@ -959,7 +959,7 @@ def test_a_hold_a_failed_check_left_is_named_at_a_later_clean_start(world: World
     world.lines.seek(0)
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     (alarm,) = world.alarms()
-    assert f"{CHAN} is still held by a halt nobody has cleared" in alarm
+    assert f"{CHAN} is still held by a halt no clear has released" in alarm
 
 
 def test_a_hold_check_that_fails_mid_session_says_the_workers_run_on(world: World) -> None:

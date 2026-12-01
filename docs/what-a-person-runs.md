@@ -136,7 +136,7 @@ Reading commands change nothing.
 A halt's id takes one of three forms, because there are three kinds of halt and each id is where its halt is stored. So the tool goes straight to a halt without searching for it.
 
 1. A halt in a result belongs to one decision, as a stage's result saying why that decision cannot go on. Its id is the key of that result, `<deployment>/<run>/<decision>/<stage>`.
-2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. Its id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing. It belongs to no single decision, so it has no result key to use.
+2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. An account halt's id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing, and a strategy halt's id is `<strategy>/<name>`, because one stop writes the same name in each strategy it holds. It belongs to no single decision, so it has no result key to use.
 3. An unmatched record, fill or order the journal keeps holds the account through the book's own halt and has no blob. Its id is the number of the journal entry that keeps it, such as `51`.
 
 `ithildin halt clear` reduces a person's input to that id before it journals, so the tool finds the environment it lives in.
@@ -260,15 +260,15 @@ These run from the narrowest reach to the widest in the usual case: one halt, on
 
 This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual.
 
-A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. The next recover halts on the same entry until a `clear` names that entry's number and passes the release test, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
+A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds, and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
 A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) says what to read before the clear and after it, and what a clear made too early costs.
 
-On an account that sets `release_needs_blob`, it first writes the release blob, which only the owner's role can do, and the journal entry names its SHA-256. The blob is a JSON object naming the account and the halt's id, such as `{"account": "paper-1", "firing": "51"}`, and members beside those two are not read.
+On an account that sets `release_needs_blob`, it first writes the release blob, which only the owner's role can do, and the journal entry names its SHA-256. The blob is a JSON object naming the account and the halt's id, such as `{"account": "paper-1", "firing": "51"}`, and members beside those two are not read. A strategy halt's id names its strategy, as in `chan_bollinger/supervisor-unclean_stop-20261005T193000Z-1`.
 
 This doc proposes it as the confirmation after a stop that [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks for, and as the release of a mismatched request's halt, for [#33](https://github.com/l3a0/ithildin-runtime/issues/33).
 
-A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says.
+A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says, once [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds that part. Until then a clear ends the record's hold and brings nothing in.
 
 ###### `ithildin strategy on --account <a> --strategy <s>`
 

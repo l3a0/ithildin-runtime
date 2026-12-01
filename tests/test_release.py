@@ -29,13 +29,14 @@ from ithildinruntime.core import (
     parse_release_needs_blob,
     release_key,
     sha256_of,
+    strategy_halt_key,
     strategy_halts_prefix,
 )
-from ithildinruntime.execution.controls import Controls, Where
+from ithildinruntime.execution.controls import Controls, Stopping, Where
 from ithildinruntime.journal import ClearEntry, Journal
 from ithildinruntime.journal.initial_risk import positions
 from ithildinruntime.runtime.supervisor import EXIT_HELD, EXIT_STOPPED
-from ithildinruntime.runtime.supervisor.hold import write_halts
+from ithildinruntime.runtime.supervisor.hold import clears_of, write_halts
 from tests.support.journals import (
     ACCOUNT,
     AT,
@@ -118,6 +119,10 @@ def test_the_caps_field_sits_outside_limits_so_the_caps_parse_as_before() -> Non
         ("a-b-20261001T194000Z-0", False),
         ("a..b-c-20261001T194000Z-1", False),
         ("a-b-c-20261001T194000Z-1", False),
+        (f"{CHAN}/{HALT}", True),
+        (f"{CHAN}/17", False),
+        (f"a/{CHAN}/{HALT}", False),
+        (f"/{HALT}", False),
         ("", False),
         (17, False),
     ],
@@ -126,14 +131,28 @@ def test_a_firings_id_is_a_halts_name_or_an_entry_number(value: object, firing: 
     assert is_firing(value) is firing
 
 
-def test_a_blobs_firing_is_its_name_and_a_name_that_is_none_reads_as_no_firing() -> None:
-    prefix = account_halts_prefix(ACCOUNT)
-    assert firing_of(f"{prefix}{HALT}.json", prefix) == HALT
-    assert firing_of(f"{prefix}a.json", prefix) is None
-    assert firing_of(f"{prefix}{HALT}", prefix) is None
-    assert firing_of(f"elsewhere/{HALT}.json", prefix) is None
+def test_a_blobs_firing_names_its_strategy_and_a_name_that_is_none_reads_as_no_firing() -> None:
+    prefix, folder = account_halts_prefix(ACCOUNT), strategy_halts_prefix(ACCOUNT, CHAN)
+    assert firing_of(f"{prefix}{HALT}.json", ACCOUNT) == HALT
+    assert firing_of(f"{folder}{HALT}.json", ACCOUNT) == f"{CHAN}/{HALT}"
+    assert firing_of(f"{prefix}a.json", ACCOUNT) is None
+    assert firing_of(f"{prefix}{HALT}", ACCOUNT) is None
+    assert firing_of(f"elsewhere/{HALT}.json", ACCOUNT) is None
+    assert firing_of(f"{prefix}{HALT}.json", "paper-2") is None
     # An entry number is a firing of the journal's, never of a blob.
-    assert firing_of(f"{prefix}17.json", prefix) is None
+    assert firing_of(f"{prefix}17.json", ACCOUNT) is None
+
+
+def test_every_halt_key_the_keys_build_reads_back_as_its_firing() -> None:
+    from ithildinruntime.core import account_halt_key, strategy_halt_key
+
+    for component, cause in (("supervisor", "unclean_stop"), ("a.b", "c_d"), ("x9", "Y")):
+        for count in (1, 12):
+            name = f"{component}-{cause}-20261001T194000Z-{count}"
+            built = account_halt_key(ACCOUNT, component, cause, AT, count)
+            assert firing_of(built, ACCOUNT) == name and is_firing(name)
+            built = strategy_halt_key(ACCOUNT, CHAN, component, cause, AT, count)
+            assert firing_of(built, ACCOUNT) == f"{CHAN}/{name}" and is_firing(f"{CHAN}/{name}")
 
 
 # The test itself.
@@ -203,6 +222,42 @@ def test_a_release_that_cannot_be_read_is_the_one_said_and_proves_nothing() -> N
     found = ReleaseTest(find, ACCOUNT, {HALT: (wrong, "b" * 64)})
     assert not found.released(HALT) and not found.proves_held(HALT)
     assert "could not be read" in (found.why_held(HALT) or "")
+
+
+def test_one_release_that_passes_is_enough_whatever_its_place() -> None:
+    body = release(HALT)
+    wrong, right = sha256_of(release(OTHER_HALT)), sha256_of(body)
+    blobs = {
+        caps_key(ACCOUNT): caps(),
+        release_key(ACCOUNT, wrong): release(OTHER_HALT),
+        release_key(ACCOUNT, right): body,
+    }
+    assert release_of(blobs, {HALT: (right, wrong)}).released(HALT)
+
+
+def test_a_release_that_cannot_be_read_proves_nothing_whatever_its_place() -> None:
+    body = release(OTHER_HALT)
+    wrong = sha256_of(body)
+
+    def find(key: str) -> bytes | None:
+        if key == caps_key(ACCOUNT):
+            return caps()
+        if key == release_key(ACCOUNT, wrong):
+            return body
+        return failing(key)
+
+    found = ReleaseTest(find, ACCOUNT, {HALT: ("b" * 64, wrong)})
+    assert not found.released(HALT) and not found.proves_held(HALT)
+
+
+@pytest.mark.parametrize(("size", "passes"), [(4_096, True), (4_097, False)])
+def test_a_release_blob_past_4096_bytes_releases_nothing(size: int, passes: bool) -> None:
+    body = release(HALT, pad="")
+    body = release(HALT, pad="x" * (size - len(body)))
+    assert len(body) == size
+    sha = sha256_of(body)
+    found = release_of({caps_key(ACCOUNT): caps(), release_key(ACCOUNT, sha): body}, {HALT: (sha,)})
+    assert found.released(HALT) is passes
 
 
 def test_a_release_blob_whose_bytes_are_not_its_sha256_releases_nothing() -> None:
@@ -349,6 +404,18 @@ def test_a_journal_with_no_clear_of_an_unmatched_entry_reads_nothing_more() -> N
         _ = view.book
 
 
+def test_a_clear_journaled_before_its_entry_releases_nothing() -> None:
+    journal = started()
+    journal._store.blobs[caps_key(ACCOUNT)] = caps(release_needs_blob=False)  # type: ignore[attr-defined]
+    ahead = journal.view().through.seq + 2
+    add(journal, ClearEntry(str(ahead), None, "a mistyped number"))
+    assert add(journal, unmatched_record(broker_record("r::9", "100"))) == ahead
+    with pytest.raises(Halt, match=f"entry {ahead} keeps an unmatched record"):
+        _ = journal.view().book
+    add(journal, ClearEntry(str(ahead), None, "the owner's own deposit"))
+    assert journal.view().releases == {ahead: None}
+
+
 def test_an_unmatched_entry_holds_where_the_caps_cannot_be_read() -> None:
     journal, seq = held_journal(None)
     add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
@@ -372,26 +439,27 @@ def tries(call: Callable[[], object]) -> object:
 
 
 @pytest.mark.parametrize(
-    ("prefix", "name", "halts"),
+    ("prefix", "name", "halts", "owner"),
     [
-        (account_halts_prefix(ACCOUNT), "account halt", True),
-        (strategy_halts_prefix(ACCOUNT, CHAN), "strategy halt", False),
+        (account_halts_prefix(ACCOUNT), "account halt", True, ""),
+        (strategy_halts_prefix(ACCOUNT, CHAN), "strategy halt", False, f"{CHAN}/"),
     ],
 )
 def test_a_released_halt_stops_no_order_and_an_unreleased_one_still_does(
-    prefix: str, name: str, halts: bool
+    prefix: str, name: str, halts: bool, owner: str
 ) -> None:
     # The released firing sorts first, so the read has to pass it to find the other.
     first, second = "a-x-20261001T194000Z-1", "z-x-20261001T194000Z-1"
     released, held = f"{prefix}{first}.json", f"{prefix}{second}.json"
+    cleared = {f"{owner}{first}": (None,)}
     made, _ = controls({caps_key(ACCOUNT): caps(release_needs_blob=False), released: b"{}"})
-    assert made.stopping(WHERE, tries, with_stop=True, clears=lambda: {first: (None,)}) is None
+    assert made.stopping(WHERE, tries, with_stop=True, clears=lambda: cleared) is None
     stops = made.stopping(WHERE, tries, with_stop=True, clears=dict)
     assert stops is not None and stops.halts is halts and f"{name} stands" in stops.reason
     made, _ = controls(
         {caps_key(ACCOUNT): caps(release_needs_blob=False), released: b"{}", held: b"{}"}
     )
-    stops = made.stopping(WHERE, tries, with_stop=True, clears=lambda: {first: (None,)})
+    stops = made.stopping(WHERE, tries, with_stop=True, clears=lambda: cleared)
     assert stops is not None and stops.reason.endswith(f"{name} stands: {second}.json")
 
 
@@ -406,7 +474,7 @@ def test_a_halt_whose_clear_released_nothing_says_why() -> None:
     )
 
 
-def test_a_journal_that_cannot_be_read_releases_no_halt() -> None:
+def test_a_journal_that_cannot_be_read_halts_the_decision_where_a_halt_is_listed() -> None:
     prefix = account_halts_prefix(ACCOUNT)
     made, _ = controls(
         {caps_key(ACCOUNT): caps(release_needs_blob=False), f"{prefix}{HALT}.json": b"{}"}
@@ -416,7 +484,14 @@ def test_a_journal_that_cannot_be_read_releases_no_halt() -> None:
         raise StoreUnavailable("journal/", "503")
 
     stops = made.stopping(WHERE, tries, with_stop=False, clears=unreadable)
-    assert stops is not None and stops.reason == f"account halt stands: {HALT}.json"
+    said = "unreadable: its journal: StoreUnavailable 503"
+    assert stops == Stopping(f"account halt {said}", True, True)
+    prefix = strategy_halts_prefix(ACCOUNT, CHAN)
+    made, _ = controls(
+        {caps_key(ACCOUNT): caps(release_needs_blob=False), f"{prefix}{HALT}.json": b"{}"}
+    )
+    stops = made.strategy(CHAN, tries, unreadable)
+    assert stops == Stopping(f"strategy halt {said}", True, True)
 
 
 def test_a_folder_that_holds_nothing_reads_no_journal_and_no_caps() -> None:
@@ -429,7 +504,7 @@ def test_a_folder_that_holds_nothing_reads_no_journal_and_no_caps() -> None:
 def test_a_blob_whose_name_is_no_firing_stands_for_ever() -> None:
     prefix = strategy_halts_prefix(ACCOUNT, CHAN)
     made, _ = controls({caps_key(ACCOUNT): caps(release_needs_blob=False), f"{prefix}a.json": b""})
-    stops = made.strategy(CHAN, tries, lambda: {"a": (None,)})
+    stops = made.strategy(CHAN, tries, lambda: {f"{CHAN}/a": (None,), "a": (None,)})
     assert stops is not None and stops.reason == "strategy off: strategy halt stands: a.json"
 
 
@@ -453,8 +528,11 @@ def hold(
         "the run's stop is missing",
         AT,
         AT + timedelta(seconds=written),
-        clears=clears,
+        journal_clears=clears,
     )
+
+
+FIRST = f"{CHAN}/supervisor-unclean_stop-20261001T194000Z-1"
 
 
 def test_a_raiser_writes_a_new_firing_past_one_a_person_released(tmp_path: Path) -> None:
@@ -462,11 +540,63 @@ def test_a_raiser_writes_a_new_firing_past_one_a_person_released(tmp_path: Path)
     world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
     assert hold(world, {}) == [CHAN]
     first = world.blob(halt_key(1))
-    assert hold(world, {"supervisor-unclean_stop-20261001T194000Z-1": (None,)}, written=5) == [CHAN]
+    assert hold(world, {FIRST: (None,)}, written=5) == [CHAN]
     assert world.blob(halt_key(1)) == first and world.blob(halt_key(2)) is not None
     # The new firing is then reused, while no clear names it.
-    assert hold(world, {"supervisor-unclean_stop-20261001T194000Z-1": (None,)}, written=9) == [CHAN]
+    assert hold(world, {FIRST: (None,)}, written=9) == [CHAN]
     assert world.held() == [halt_key(1).rsplit("/", 1)[1], halt_key(2).rsplit("/", 1)[1]]
+
+
+def test_a_raiser_passes_over_a_fresh_key_a_clear_written_in_advance_releases(
+    tmp_path: Path,
+) -> None:
+    world = World(tmp_path)
+    world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
+    assert hold(world, {FIRST: (None,)}) == [CHAN]
+    assert world.blob(halt_key(1)) is not None and world.blob(halt_key(2)) is not None
+
+
+def test_a_clear_of_one_strategys_halt_leaves_the_others_held(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.put(caps_key(ACCOUNT), caps())
+    held = write_halts(
+        world.storage, ACCOUNT, [CHAN, "other"], "r", "why", AT, AT, journal_clears={}
+    )
+    assert held == [CHAN, "other"]
+    body = release(FIRST)
+    world.put(release_key(ACCOUNT, sha256_of(body)), body)
+    clears = {FIRST: (sha256_of(body),)}
+    made = Controls(world.store, ACCOUNT)
+    assert made.strategy(CHAN, tries, lambda: clears) is None
+    stops = made.strategy("other", tries, lambda: clears)
+    assert stops is not None and "strategy halt stands" in stops.reason
+
+
+def test_a_raiser_gives_up_past_its_written_number_of_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.runtime.supervisor import hold as module
+
+    monkeypatch.setattr(module, "_FIRINGS", 3)
+    world = World(tmp_path)
+    world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
+    released = {f"{CHAN}/supervisor-unclean_stop-20261001T194000Z-{n}": (None,) for n in (1, 2)}
+    for n in (1, 2):
+        world.put(halt_key(n), f"firing {n}".encode())
+    assert hold(world, released) == [CHAN]
+    assert world.blob(halt_key(3)) is not None
+    released[f"{CHAN}/supervisor-unclean_stop-20261001T194000Z-3"] = (None,)
+    with pytest.raises(Halt, match="found 3 keys from count 1"):
+        hold(world, released, written=5)
+
+
+def test_the_hold_reads_a_journal_it_cannot_read_as_no_clears_known(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.opened()
+    world.put(journal_entry_key(ACCOUNT, 4), b"not an entry")
+    assert clears_of(Journal(world.store, ACCOUNT)) is None
+    (world.root / journal_entry_key(ACCOUNT, 4)).unlink()
+    assert clears_of(Journal(world.store, ACCOUNT)) == {}
 
 
 def test_a_raiser_reuses_a_firing_a_read_proves_unreleased(tmp_path: Path) -> None:
@@ -498,12 +628,41 @@ def _held_at_a_start(world: World) -> None:
     world.lines.seek(0)
 
 
+def test_a_hold_that_cannot_finish_writes_a_new_firing_past_one_it_cannot_prove_held(
+    tmp_path: Path,
+) -> None:
+    from tests.test_supervisor import SESSIONS
+
+    world = World(tmp_path)
+    world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
+    opened = SESSIONS.session(TODAY).open
+    first = strategy_halt_key(ACCOUNT, CHAN, "supervisor", "unclean_stop", opened, 1)
+    world.put(first, b"an earlier firing, which a person released")
+    _held_at_a_start(world)
+    assert world.blob(first) == b"an earlier firing, which a person released"
+    second = strategy_halt_key(ACCOUNT, CHAN, "supervisor", "unclean_stop", opened, 2)
+    assert world.blob(second) is not None
+
+
+def test_a_start_names_a_blob_whose_name_is_no_firing(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.opened()
+    world.ran()
+    world.results()
+    world.put(f"{strategy_halts_prefix(ACCOUNT, CHAN)}a.json", b"")
+    add(world.journal, ClearEntry(f"{CHAN}/{HALT}", None, "another halt's firing"))
+    world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    (alarm,) = world.alarms()
+    assert f"{CHAN} is still held by a halt no clear has released" in alarm
+
+
 def test_a_start_names_no_halt_a_person_released(tmp_path: Path) -> None:
     world = World(tmp_path)
     _held_at_a_start(world)
     world.put(caps_key(ACCOUNT), caps(release_needs_blob=False))
     for name in world.held():
-        add(world.journal, ClearEntry(name.removesuffix(".json"), None, "confirmed"))
+        add(world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed"))
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
     assert not any("still held by a halt" in alarm for alarm in world.alarms())
 
@@ -513,24 +672,66 @@ def test_a_start_names_a_halt_whose_clear_released_nothing(tmp_path: Path) -> No
     _held_at_a_start(world)
     world.put(caps_key(ACCOUNT), caps())
     for name in world.held():
-        add(world.journal, ClearEntry(name.removesuffix(".json"), None, "confirmed"))
+        add(world.journal, ClearEntry(f"{CHAN}/{name.removesuffix('.json')}", None, "confirmed"))
     assert world.supervisor().run(TODAY).code == EXIT_STOPPED
-    assert any(f"{CHAN} is still held by a halt" in alarm for alarm in world.alarms())
+    (alarm,) = world.alarms()
+    assert (
+        f"{CHAN} (whose clear released nothing: a clear names it and no release blob, which the "
+        "hard caps need) is still held by a halt no clear has released"
+    ) in alarm
 
 
-# Every reader of a halts folder goes through the test.
+# The order path's three checks, each reading the journal's clears.
 
-# Each function in `src` that builds a halts folder's key, and whether it reads that folder
-# through the release test. The one that does not is the supervisor's lookup of a run halt it
-# still owes, which reads the halt's own record rather than whether it holds.
+
+@pytest.mark.parametrize("released", [False, True])
+def test_a_released_halt_lets_an_order_through_every_check_on_the_order_path(
+    released: bool,
+) -> None:
+    from ithildinruntime.core import OrderState
+    from tests.support import gates
+    from tests.support.order_world import World as Orders
+
+    world = Orders()
+    blob = json.loads(world.store.blobs[caps_key(ACCOUNT)])
+    world.store.put(caps_key(ACCOUNT), json.dumps({**blob, "release_needs_blob": False}).encode())
+    world.store.put(f"{account_halts_prefix(ACCOUNT)}{HALT}.json", b"{}")
+    world.store.put(f"{strategy_halts_prefix(ACCOUNT, gates.CHAN)}{HALT}.json", b"{}")
+    if released:
+        world.record(ClearEntry(HALT, None, "the account's halt, confirmed"))
+        world.record(ClearEntry(f"{gates.CHAN}/{HALT}", None, "the strategy's, confirmed"))
+    # The send stage asks each strategy's controls before it sends.
+    if released:
+        assert world.path().off(gates.CHAN) is None
+        # The check after the intent and the check right before the broker call.
+        assert world.send() is OrderState.ACKNOWLEDGED and world.submits == 1
+    else:
+        assert world.path().off(gates.CHAN) == f"strategy off: strategy halt stands: {HALT}.json"
+        with pytest.raises(Halt, match="account halt stands"):
+            world.send()
+        assert world.submits == 0
+
+
+# Every reader of a halts folder, and every raiser of a halt, goes through the test.
+
+# Each function in `src` that builds a halts folder's key, and whether it reads the folder
+# through `ReleaseTest.standing`. The one that does not is the supervisor's lookup of a run halt
+# it still owes, which reads the halt's own record rather than whether it holds.
 READERS = {
     ("execution/controls.py", "Controls.stopping"): True,
     ("execution/controls.py", "Controls.strategy"): True,
     ("runtime/supervisor/__init__.py", "Supervisor._name_standing_halts"): True,
     ("runtime/supervisor/__init__.py", "Supervisor._owed_run_halt"): False,
+}
+# Each function that builds a halt's own key to write it, and whether it reuses a firing only
+# where `ReleaseTest.proves_held` says so. The absent lease's halt counts by the journal's entry
+# number, which a clear moves on, so it keeps its own key.
+RAISERS = {
     ("runtime/supervisor/hold.py", "_hold_one"): True,
+    ("execution/order_path.py", "OrderPath._absent"): False,
 }
 FOLDERS = {"account_halts_prefix", "strategy_halts_prefix"}
+KEYS = {"account_halt_key", "strategy_halt_key"}
 
 
 def _called(node: ast.AST) -> set[str]:
@@ -540,40 +741,54 @@ def _called(node: ast.AST) -> set[str]:
     }
 
 
-def _visit(node: ast.AST, where: str, name: str, tree: ast.AST, found: dict) -> None:
+def _functions(node: ast.AST, where: str = "") -> dict[str, ast.FunctionDef]:
+    found: dict[str, ast.FunctionDef] = {}
     for child in ast.iter_child_nodes(node):
         if isinstance(child, ast.ClassDef):
-            _visit(child, f"{where}{child.name}.", name, tree, found)
+            found |= _functions(child, f"{where}{child.name}.")
         elif isinstance(child, ast.FunctionDef):
-            if _called(child) & FOLDERS:
-                found[(name, f"{where}{child.name}")] = tree
+            found[f"{where}{child.name}"] = child
         else:
-            _visit(child, where, name, tree, found)
-
-
-def _callers(root: Path) -> dict[tuple[str, str], ast.AST]:
-    found: dict[tuple[str, str], ast.AST] = {}
-    for path in sorted(root.rglob("*.py")):
-        name = path.relative_to(root).as_posix()
-        if name != "core/keys.py":
-            tree = ast.parse(path.read_text())
-            _visit(tree, "", name, tree, found)
+            found |= _functions(child, where)
     return found
 
 
-def test_every_reader_of_a_halts_folder_is_one_this_test_knows() -> None:
-    root = Path(ithildinruntime.__file__).parent
-    assert set(_callers(root)) == set(READERS)
+def _reaches(functions: dict[str, ast.FunctionDef], start: str) -> set[str]:
+    """Every name `start` calls, and every name the module's functions it calls call in turn."""
+    seen, todo, called = {start}, [start], set()
+    while todo:
+        names = _called(functions[todo.pop()])
+        called |= names
+        for name, _ in [(q, f) for q, f in functions.items() if q.rsplit(".", 1)[-1] in names]:
+            if name not in seen:
+                seen.add(name)
+                todo.append(name)
+    return called
 
 
-def test_every_module_that_reads_a_halts_folder_through_the_test_builds_one() -> None:
+def _builders(names: set[str]) -> dict[tuple[str, str], set[str]]:
     root = Path(ithildinruntime.__file__).parent
-    for (name, _), tree in _callers(root).items():
-        if not any(through for (other, _), through in READERS.items() if other == name):
+    found: dict[tuple[str, str], set[str]] = {}
+    for path in sorted(root.rglob("*.py")):
+        module = path.relative_to(root).as_posix()
+        if module == "core/keys.py":
             continue
-        built = {
-            ast.unparse(n.func).rsplit(".", 1)[-1]
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call)
-        }
-        assert {"ReleaseTest", "firing_of"} <= built, name
+        functions = _functions(ast.parse(path.read_text()))
+        for name, function in functions.items():
+            if _called(function) & names:
+                found[(module, name)] = _reaches(functions, name)
+    return found
+
+
+@pytest.mark.parametrize(
+    ("names", "known", "through"),
+    [(FOLDERS, READERS, "standing"), (KEYS, RAISERS, "proves_held")],
+    ids=["readers", "raisers"],
+)
+def test_every_reader_and_raiser_of_a_halt_goes_through_the_test(
+    names: set[str], known: dict[tuple[str, str], bool], through: str
+) -> None:
+    found = _builders(names)
+    assert set(found) == set(known)
+    for where, reaches in found.items():
+        assert (through in reaches) is known[where], where

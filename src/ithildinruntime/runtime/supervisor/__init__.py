@@ -88,7 +88,6 @@ from ithildinruntime.core import (
     build_plan,
     decode,
     encode,
-    firing_of,
     heartbeat_key,
     load_sessions,
     plan_key,
@@ -331,11 +330,13 @@ class Supervisor:
         """Alarm on each strategy a halt still holds, which a later clean start never clears.
 
         A halt stands while its folder holds a firing the release test does not
-        release. The journal is read only once a folder lists a blob, and one
-        that cannot be read releases nothing.
+        release. The journal is read only once a folder lists a blob. The alarm
+        says, for each strategy, why a clear naming its halt released nothing,
+        or that the journal could not be read, so no clear of it is known.
         """
         held = []
         test: ReleaseTest | None = None
+        unknown = False
         for strategy in sorted(s.name for s in self._table.strategies):
             prefix = strategy_halts_prefix(self._account, strategy)
             try:
@@ -343,21 +344,27 @@ class Supervisor:
             except StoreError as error:
                 held.append(f"{strategy} (whose halts could not be read: {_said(error)})")
                 continue
-            if keys and test is None:
+            if not keys:
+                continue
+            if test is None:
                 clears = clears_of(Journal(self._store, self._account))
                 test = ReleaseTest(self._storage.find_blob, self._account, clears)
-            for key in keys:
-                firing = firing_of(key, prefix)
-                if firing is None or test is None or not test.released(firing):
-                    held.append(strategy)
-                    break
+                unknown = clears is None
+            found = test.standing(keys, prefix)
+            if found is None:
+                continue
+            if unknown:
+                held.append(f"{strategy} (whose journal could not be read, so no clear is known)")
+            elif found[1] is not None:
+                held.append(f"{strategy} (whose clear released nothing: {found[1]})")
+            else:
+                held.append(strategy)
         if held:
             self._raise(
                 HALT_STANDS,
                 f"{self._deployment}: on {today.isoformat()} {', '.join(held)} is still held "
-                f"by a halt nobody has cleared, so it sends no new order. {who(self._mode)}, "
-                "with "
-                "#203's `ithildin halt clear` once it is built",
+                f"by a halt no clear has released, so it sends no new order. "
+                f"{who(self._mode)}, with #203's `ithildin halt clear` once it is built",
             )
 
     # Starting
@@ -657,7 +664,7 @@ class Supervisor:
         strategies = sorted(s.name for s in self._table.strategies)
         # One time for every try, so a halt whose create landed unanswered is not written twice.
         at = self._timer.now()
-        clears = clears_of(Journal(self._store, self._account))
+        known = clears_of(Journal(self._store, self._account))
         alarmed = False
         asked = False
         while True:
@@ -670,7 +677,7 @@ class Supervisor:
                 at,
                 at,
                 cause=RUN_HALT_CAUSE,
-                clears=clears,
+                journal_clears=known,
                 quiet=True,
             )
             if held:

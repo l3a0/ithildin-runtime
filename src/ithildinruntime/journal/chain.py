@@ -175,17 +175,21 @@ class Journal:
         return self._released(found)
 
     def _released(self, view: View) -> View:
-        """`view` with the release test's answer for each unmatched entry a `clear` names.
+        """`view` with the release test's answer for each unmatched entry a later `clear` names.
 
         The test reads the store only where such an entry stands, so a journal
         with none costs nothing more. The answers are read afresh at each view,
         because the owner's caps and release blobs can change with no entry.
         """
-        cleared = [one.seq for one in view.unmatched if str(one.seq) in view.clears]
-        if not cleared:
-            return view
-        test = ReleaseTest(find_in(self._store.get), self._account, view.clears)
-        return view.releasing({seq: test.why_held(str(seq)) for seq in cleared})
+        find = find_in(self._store.get)
+        answers: dict[int, str | None] = {}
+        for one in view.unmatched:
+            # Only a clear journaled after the entry counts, so one written before it, such
+            # as with a mistyped number, releases nothing.
+            later = view.clears_after(one.seq)
+            if str(one.seq) in later:
+                answers[one.seq] = ReleaseTest(find, self._account, later).why_held(str(one.seq))
+        return view.releasing(answers) if answers else view
 
     def replay(self) -> Book:
         """The book through the newest entry."""

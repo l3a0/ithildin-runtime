@@ -9,8 +9,9 @@ the store's text.
 A halts folder stands while it holds one firing the release test in
 `core.release` does not release. The test reads the journal's clears only once
 the folder lists a blob, so a folder that holds none costs one list as before.
-A journal that cannot be read, and any answer the test cannot read, release
-nothing, so the halt stands.
+A journal whose clears cannot be read makes the folder unreadable, which halts
+the decision, and any other answer the test cannot read releases nothing, so the
+halt stands.
 
 A control that halts the decision is read before the strategy's, so a strategy
 that is off never hides the run's halt. The plan's lease is read here too once
@@ -31,7 +32,6 @@ from ithildinruntime.core import (
     ReleaseTest,
     StoreError,
     account_halts_prefix,
-    firing_of,
     kill_switch_key,
     loss_stop_key,
     off_switch_key,
@@ -150,22 +150,25 @@ class Controls:
             return _Read(None, code_of(error))
 
     def _unreleased(self, prefix: str, keys: list | tuple, tries: Tries, clears: Clears) -> _Read:
-        """The first halt in a folder's listing that the release test does not release."""
+        """The first halt in a folder's listing that the release test does not release.
+
+        A journal whose clears cannot be read makes the folder unreadable, which
+        halts the decision, and a store that did not answer pages as an outage,
+        as a folder that cannot be listed does.
+        """
         try:
-            known: Mapping[str, tuple[str | None, ...]] | None = clears()
-        except Exception:
-            known = None
-        test = ReleaseTest(lambda k: self._find(k, tries), self._account, known)
-        for key in keys:
-            name = str(key).removeprefix(prefix)
-            firing = firing_of(str(key), prefix)
-            why = "no clear names it" if firing is None else test.why_held(firing)
-            if why is None:
-                continue
-            if firing is None or known is None or firing not in known:
-                return _Read(f": {name}", None)
-            return _Read(f": {name}, whose clear released nothing: {why}", None)
-        return _Read(None, None)
+            known = clears()
+        except Exception as error:
+            return _Read(None, f"its journal: {code_of(error)}", isinstance(error, StoreError))
+        found = ReleaseTest(lambda k: self._find(k, tries), self._account, known).standing(
+            keys, prefix
+        )
+        if found is None:
+            return _Read(None, None)
+        name, why = found
+        if why is None:
+            return _Read(f": {name}", None)
+        return _Read(f": {name}, whose clear released nothing: {why}", None)
 
     def _find(self, key: str, tries: Tries) -> bytes | None:
         try:

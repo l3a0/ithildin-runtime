@@ -85,7 +85,6 @@ from ithildinruntime.core import (
     run_stop_key,
     sha256_of,
     strategy_halt_key,
-    strategy_halts_prefix,
 )
 from ithildinruntime.journal import DOUBTFUL, Journal, NumberTaken, PauseEntry, View
 
@@ -201,7 +200,7 @@ def hold_after_unclean_stops(
             f"the hold check could not finish: {reason}",
             at,
             now(),
-            clears=clears_of(journal),
+            journal_clears=clears_of(journal),
             quiet=True,
         )
         if starts.released:
@@ -277,7 +276,7 @@ def _hold(
             unclean.reason,
             unclean.at,
             now(),
-            clears=view.clears,
+            journal_clears=view.clears,
             count=unclean.count,
         )
     for unclean in reversed(found):
@@ -402,20 +401,21 @@ def write_halts(
     at: datetime,
     written_at: datetime,
     *,
-    clears: Mapping[str, tuple[str | None, ...]] | None,
+    journal_clears: Mapping[str, tuple[str | None, ...]] | None,
     count: int = 1,
     quiet: bool = False,
     cause: str = CAUSE,
 ) -> list[str]:
     """Create each strategy's halt once, and return the strategies whose halt stands.
 
-    `clears` gives the journal's clears, or `None` where it could not be read. A
-    key that holds another write's halt is reused only where the release test
-    proves that firing unreleased. Otherwise the count moves on, so a released
-    firing never stands for this hold, and any answer the test cannot read
-    writes a new firing.
+    `journal_clears` gives the journal's clears, or `None` where it could not be
+    read. A key that holds another write's halt is reused only where the release
+    test proves that firing unreleased. Otherwise the count moves on, so a
+    released firing never stands for this hold, and any answer the test cannot
+    read writes a new firing. A key this write creates is passed over too where
+    a clear written in advance already releases it.
     """
-    test = ReleaseTest(storage.find_blob, account, clears)
+    test = ReleaseTest(storage.find_blob, account, journal_clears)
     held = []
     for strategy in strategies:
         record = StrategyHalt(
@@ -449,14 +449,16 @@ def _hold_one(
 ) -> None:
     """Store one strategy's halt at the first key that is free or holds an unreleased firing."""
     sha = sha256_of(data)
-    prefix = strategy_halts_prefix(account, strategy)
     for n in range(count, count + _FIRINGS):
         key = strategy_halt_key(account, strategy, COMPONENT, cause, at, n)
+        firing = firing_of(key, account)
         # Bytes of this write's own stand where it created the key or an earlier try did.
-        if storage.keep(key, data).sha256 == sha:
-            return
-        firing = firing_of(key, prefix)
+        ours = storage.keep(key, data).sha256 == sha
         if firing is not None and test.proves_held(firing):
+            return
+        if ours and firing is not None and not test.released(firing):
+            # Not proved held only because an answer could not be read: this write's own
+            # firing stands, since a reader that cannot read releases nothing either.
             return
     raise Halt(
         f"the halt of {strategy} found {_FIRINGS} keys from count {count} each holding a "

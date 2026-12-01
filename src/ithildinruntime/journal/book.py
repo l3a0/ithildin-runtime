@@ -214,9 +214,8 @@ class _Shared:
         self.switched: _Kept[tuple[str, datetime], int] = _Kept()
         # Each order a takeover found late, by its client order id, with the takeover's number.
         self.late: _Kept[str, int] = _Kept()
-        # Each firing a `clear` names with the release blob's SHA-256 it names, by the number of
-        # the first `clear` that names the two.
-        self.clears: _Kept[tuple[str, str | None], int] = _Kept()
+        # Each `clear`'s firing and release blob SHA-256, with its own number, by that number.
+        self.clears: _Kept[tuple[str, str | None, int], int] = _Kept()
 
 
 @dataclass(frozen=True, eq=False)
@@ -236,7 +235,9 @@ class View:
     - `releases` holds the release test's answer for each unmatched entry a
       `clear` names, by its number: `None` where it is released, and otherwise
       why it still holds. The fold leaves it empty, because the test reads the
-      store, and `Journal.view` fills it from `clears` with `releasing`.
+      store, and `Journal.view` fills it with `releasing`. A view `Journal.record`
+      returns carries the answers of the view it was built on, read before the
+      entry it adds.
     - `opened_at` is the `opening` entry's `built_at`, and `sent_at` the newest
       `sending` entry's, or `None` where there is none. Recover reads `sent_at` to
       tell a session's first decision from a second, so a cancel never moves it.
@@ -297,9 +298,19 @@ class View:
         `None` stands for a clear that names no release blob. Each SHA-256 is
         named once, in the order the clears were journaled.
         """
+        return self.clears_after(0)
+
+    def clears_after(self, seq: int) -> Mapping[str, tuple[str | None, ...]]:
+        """`clears`, counting only the clears journaled after entry `seq`.
+
+        An unmatched entry is tested on the clears after its own number, so a
+        clear written before the entry existed, such as one with a mistyped
+        number, never releases it.
+        """
         found: dict[str, tuple[str | None, ...]] = {}
-        for firing, sha in _Upto(self._shared.clears, self.through.seq):
-            found[firing] = (*found.get(firing, ()), sha)
+        for firing, sha, number in _Upto(self._shared.clears, self.through.seq):
+            if number > seq and sha not in found.get(firing, ()):
+                found[firing] = (*found.get(firing, ()), sha)
         return MappingProxyType(found)
 
     def releasing(self, releases: Mapping[int, str | None]) -> View:
@@ -642,13 +653,11 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             if pull not in view.switched:
                 step.add(view._shared.switched, pull, seq)
         case ClearEntry():
-            # It moves no order. A second one naming the same firing and release blob is kept by
-            # its first number and changes nothing. One naming another release blob is kept
-            # beside it, so a clear whose release did not pass can be followed by one that does.
+            # It moves no order. Every one is kept under its own number, so a repeat changes
+            # nothing the test reads, and one naming another release blob stands beside the
+            # first, so a clear whose release did not pass can be followed by one that does.
             # One for a firing nothing raised is kept too, and releases nothing.
-            named = (record.firing, record.release)
-            if named not in _Upto(view._shared.clears, view.through.seq):
-                step.add(view._shared.clears, named, seq)
+            step.add(view._shared.clears, (record.firing, record.release, seq), seq)
         case _:
             raise Halt(f"entry {seq} is of the kind {kind}, which the book does not read")
     return step
