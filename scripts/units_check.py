@@ -584,6 +584,19 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
         say(f"the image's {version.stdout.splitlines()[:1]} read, ending {read.returncode}:")
         say(read.stdout + read.stderr)
         say(sh("ls", "-laR", "/var/log/journal", check=False).stdout[:2000])
+        # The forwarder reads with --follow, which a one-shot read above does not test.
+        follow = sh(
+            "docker", "exec", "ithildin-forwarder", "timeout", "5", "journalctl",
+            "--directory=/run/ithildin/journal", "--boot", "--unit=ithildin-*", "--follow",
+            "--no-tail", "--no-pager", "--output=cat",
+            check=False,
+        )  # fmt: skip
+        say(f"a follow read for 5 seconds gave {len(follow.stdout.splitlines())} lines, ending:")
+        say("\n".join(follow.stdout.splitlines()[-3:]) + follow.stderr)
+        say(sh("docker", "top", "ithildin-forwarder", check=False).stdout)
+        say(sh("ls", "-la", str(RUN / "forwarder"), check=False).stdout)
+        cursor = RUN / "forwarder" / "cursor"
+        say(cursor.read_text()[:300] if cursor.exists() else "no cursor file")
         raise
     forwarder = ip_of("ithildin-forwarder")
     if not push.refused.get(forwarder):
