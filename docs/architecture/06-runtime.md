@@ -1240,7 +1240,7 @@ sequenceDiagram
     M->>A: raises a second alarm if not,<br/>naming the broker's own console
     K->>J: reads once at its own deadline<br/>for the cancels-done entry
     K->>P: if it is missing or cannot be read,<br/>names the broker's own console
-    Note over M,K: Monitoring's check of the deadline and the tool's read<br/>are issue 11's, and neither is built yet
+    Note over M,K: The pull tool and monitoring's check of the deadline<br/>are issue 11's, and neither is built yet
     Note over F,X: Every worker checks the switch when it starts and whenever an event wakes it,<br/>and execution right before every broker call
 
     Note over H,A: A decision that never finishes
@@ -1430,7 +1430,7 @@ The order path's cancel, its lookup and the sync all judge an answer by this one
 3. When a later decision's plan no longer wants an unfilled order or replaces it, as design.md's `### Strategies, schedules and decisions` says.
 4. Through a sort, under a strategy's off switch or a halt that cancels this way, as [How a sort runs](../halts-and-drills.md#how-a-sort-runs) says.
 
-A replacement is a new order with a stamp of its own, sent only once the old order's cancel is confirmed. Each way the cancel is journaled first, and the sync then counts it as the platform's own. The second way is built, and so is the first for every order the journal holds acknowledged, by [#237](https://github.com/l3a0/ithildin-runtime/issues/237). A row the journal does not hold or holds in doubt is [#305](https://github.com/l3a0/ithildin-runtime/issues/305)'s, a repeat of a refused or lost cancel [#310](https://github.com/l3a0/ithildin-runtime/issues/310)'s, and a sort [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s, and a plan's own cancel is [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s. The sync halts on a `cancelled` copy of an order the journal holds no `cancel` entry for, as the broker's own cancel.
+A replacement is a new order with a stamp of its own, sent only once the old order's cancel is confirmed. Each way the cancel is journaled first, and the sync then counts it as the platform's own. The second way is built, and so is the first for every order the journal holds acknowledged, by [#237](https://github.com/l3a0/ithildin-runtime/issues/237). The kill switch's cancel of a row the journal does not hold or holds in doubt is [#305](https://github.com/l3a0/ithildin-runtime/issues/305)'s, its repeat of a refused or lost cancel [#310](https://github.com/l3a0/ithildin-runtime/issues/310)'s, and a sort [#306](https://github.com/l3a0/ithildin-runtime/issues/306)'s, and a plan's own cancel is [#272](https://github.com/l3a0/ithildin-runtime/issues/272)'s. The sync halts on a `cancelled` copy of an order the journal holds no `cancel` entry for, as the broker's own cancel.
 
 ## The life of a run
 
