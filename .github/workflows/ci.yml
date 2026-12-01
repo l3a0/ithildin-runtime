@@ -20,7 +20,7 @@ jobs:
   # check goes missing and a pull request reports a short rollup rather than a
   # failure. Count what ran rather than scanning for red.
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # A ceiling far above the real runtime, so it fires on a hang rather than
     # on a slow day. It replaces GitHub's six-hour default. On four workers the
     # suite took 10.2 minutes with the replication's run built and 8.7 with it
@@ -86,7 +86,7 @@ jobs:
   # inside it, so neither job nears its ceiling. The ruleset requires it by name too, which
   # .github/rulesets/default.json lists and scripts/setup-repo.sh applies.
   replication:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # Test 1 took 5.5 minutes in this job with the replication's run restored, and 10.1 with
     # it built, on #290's first two runs. The folder store lists a folder whole on each read,
     # so the run's time grows with the journal. tests/support/printout.py moves pyproject.toml's
@@ -134,7 +134,7 @@ jobs:
   # which .github/rulesets/default.json lists and scripts/setup-repo.sh applies.
   # tests/test_suite_split.py fails when a combination of markers runs in no job.
   slow-data:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # The nine files took 4.9 and 4.8 minutes in this job on #290's first two runs, on four
     # workers. pyproject.toml's faulthandler_timeout prints a hung test's stack 10 minutes
     # after that test starts, and a test can start nearly 5 minutes into the step. 25 lets
@@ -169,7 +169,7 @@ jobs:
   # that rule is advice, which is how it sat in the repos this template came
   # from. The ruleset requires this check by name too.
   docs:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7

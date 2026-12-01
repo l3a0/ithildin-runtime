@@ -13,10 +13,17 @@
 # with its commit, and attests the digest the registry returned. The package is private
 # until the owner makes it public once, after this first runs, so the VM pulls by digest
 # with no GitHub credential.
+#
+# Its one output is the digest it pushed and attested, which publish.yml's `deploy` job
+# writes as shadow's pin once it has verified the attestation itself.
 name: Sign
 
 on:
   workflow_call:
+    outputs:
+      digest:
+        description: The digest of the runtime image this run pushed and attested.
+        value: ${{ jobs.publish.outputs.digest }}
 
 permissions: {}
 
@@ -24,12 +31,14 @@ jobs:
   publish:
     # The trigger is publish.yml's, and this refuses any other as well.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     permissions:
       packages: write
       attestations: write
       id-token: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
     env:
       IMAGE: ghcr.io/${{ github.repository }}
     steps:
