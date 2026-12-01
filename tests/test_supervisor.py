@@ -81,6 +81,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     IN_DOUBT_LIMIT,
     STALL_AFTER_CLOSE,
     STOP_AFTER_CLOSE,
+    past_deadline,
 )
 from ithildinruntime.runtime.supervisor.hold import CAUSE, COMPONENT
 from tests.support.journals import (
@@ -565,6 +566,24 @@ def test_a_cancel_after_a_refused_one_counts_its_deadline_from_its_own_entry(
     reason = decode(halt, RunHalt).reason
     assert f"unsettled since {CLOSE - timedelta(minutes=19):%Y-%m-%d %H:%M:%S} UTC" in reason
     assert f"{deadline:%Y-%m-%d %H:%M:%S}" in reason
+
+
+def test_an_unsettled_cancel_with_no_cancel_time_dates_its_page_from_the_send(
+    world: World,
+) -> None:
+    """A `CancelSent` record with no `cancel_at`, which no fold gives, dates from its sending.
+
+    That is where its deadline counts from, the in-doubt limit's start, so the
+    page's time and its deadline agree.
+    """
+    world.opened()
+    sent = CLOSE - timedelta(minutes=40)
+    held = _cancel_pending(world, sent, CLOSE - timedelta(minutes=20))
+    view = world.journal.view()
+    order = dataclasses.replace(view.orders[held], cancel_at=None)
+    decision_at = view.decisions[order.decision].decision_at
+    (late,) = past_deadline([(order, decision_at)], CLOSE, SESSIONS, {})
+    assert f"unsettled since {sent:%Y-%m-%d %H:%M:%S} UTC" in late
 
 
 def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:

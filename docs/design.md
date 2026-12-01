@@ -1375,7 +1375,7 @@ switch is set.
 
 **How long a pull waits when the instance that heard it stops serving it.** The instance that received the pull's event holds its message while the pass is owed, and extends it, so no other instance receives it meanwhile. Four numbers set the wait.
 
-1. A drain gives a running pass up to 30 seconds to finish, then returns the message at once. The host's grace before it kills a stopping container, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202) sets, can cut that short, and then the message comes back as a dead instance's does.
+1. A drain gives a running pass up to 30 seconds to finish, then returns the message at once. The host's grace before it kills a stopping container, which execution's unit sets, can cut that short, and then the message comes back as a dead instance's does.
 2. Another instance's receive takes a returned message as soon as it shows, within its long poll of up to 20 seconds.
 3. A message whose instance died, or that a receive under way at the drain took once more, shows again after the queue's visibility timeout of 60 seconds.
 4. Once an instance holds it, the pass runs again every 10 seconds while it is not done, and every 2 seconds while it waits on a held lease.
@@ -1387,7 +1387,7 @@ So while another instance is running and receiving, a pull held by an instance t
 3. A pull after the run's stop waits for the next start, whose own pass serves it.
 4. A queue that keeps the test environment's `max_receive_count` of 3 sends the pull's message to its dead-letter queue after three receives, after which only a start serves it.
 
-Two checks are meant to tell a person in each case, and neither is built: monitoring's alarm on a late `switch_done`, and `ithildin switch pull`'s own read of the journal, both [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s. Until they land, nothing pages in these cases outside a running supervisor, so whoever pulls the switch checks the journal for the pull's `switch_done` entry and cancels at the broker's own site where it is missing. `tests/test_kill_switch_drill.py` runs the pass inside two receive loops that share one queue: one instance fails a plan's item while it holds the pull, and the other serves it, and a pull drained past three receives is served by the next start.
+Two checks are meant to tell a person in each case, monitoring's alarm on a late `switch_done` and `ithildin switch pull`'s own read of the journal, both [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, and neither is built. Until they land, no page says that a pull went unserved, so after a pull a person checks the broker's own site and cancels any order still open there, as [what a person runs after a pull](what-a-person-runs.md#ithildin-switch-pull---account-a) says. `tests/test_kill_switch_drill.py` runs the pass inside two receive loops that share one queue: one instance fails a plan's item while it holds the pull, and the other serves it, and a pull drained past three receives is served by the next start.
 
 The runtime's credential can create the switch but never delete it.
 Clearing the switch deletes its blob, and every clearing is journaled.

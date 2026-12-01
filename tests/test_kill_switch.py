@@ -595,6 +595,30 @@ def test_a_cancel_sent_near_the_cutoff_pages_at_the_cutoff(step) -> None:
     assert f"deadline of {cutoff:%Y-%m-%d %H:%M:%S} UTC" in reason
 
 
+def test_a_fault_that_ends_the_pass_early_pages_alone_without_the_late_cancel(
+    monkeypatch,
+) -> None:
+    """A switch the pass cannot read ends it before the late check, so only its halt pages."""
+    made = faulted(CancelFault.LOSE_REQUEST)
+    pull(made)
+    stage = switch(made)
+    assert stage(lambda: None) is False
+    made.clock.at += CANCEL_LIMIT + timedelta(seconds=1)
+    real = made.store.head
+
+    def refused(key: str):
+        if key == kill_switch_key(ACCOUNT):
+            raise StoreUnavailable(key, "503 SlowDown: the endpoint is blocked")
+        return real(key)
+
+    monkeypatch.setattr(made.store, "head", refused)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert not isinstance(halted.value, Overdue)
+    assert halted.value.reason.startswith("kill switch unreadable")
+    assert halted.value.reason.endswith("leave the kill switch pulled")
+
+
 def test_a_cancel_refused_before_the_pull_lends_the_pulls_cancel_none_of_its_age(
     monkeypatch,
 ) -> None:

@@ -22,7 +22,7 @@ execution's kill switch, at a take of a lease another handler holds. It is no
 
 `Overdue` ends a run of that kept handler that is not done and holds work past
 its own deadline, such as a cancel left pending. It is no `Halt` either, so
-each late piece pages under a scope of its own, beside any fault of the run.
+each late piece pages under a scope of its own, beside any fault the run collects.
 """
 
 from __future__ import annotations
