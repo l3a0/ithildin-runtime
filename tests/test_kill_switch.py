@@ -381,6 +381,17 @@ def test_a_holidays_pass_halts_on_a_second_pull_after_the_first_was_done() -> No
     assert "the run's plan holds no decision" in halted.value.reason
 
 
+def test_a_closed_days_pass_with_a_decision_reads_the_broker_and_takes_no_shortcut() -> None:
+    """The shortcut needs both a day with no session and a plan with no decision."""
+    made = resting()
+    pull(made)
+    assert switch(made)(lambda: None) is True
+    before = len(entries(made))
+    assert switch(made, closed=True)(lambda: None) is True
+    # The pass read the broker again, which journals one more read.
+    assert len(entries(made)) == before + 1
+
+
 def test_an_open_days_pass_with_no_decision_halts_on_a_pull_already_done() -> None:
     """An open day whose plan holds no decision trades, so a pull already done still halts."""
     made = resting()
