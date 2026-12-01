@@ -19,6 +19,7 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError
 from moto import mock_aws
 
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
@@ -45,12 +46,23 @@ def _queue(reader: str) -> str:
     return f"arn:aws:sqs:us-east-1:{ACCOUNT}:ithildin-shadow-{reader}"
 
 
-def _pattern(form: str, key: str, bucket: str = script.BUCKET) -> str:
+def _pattern(
+    form: str,
+    key: str,
+    bucket: str = script.BUCKET,
+    kind: str = "Object Created",
+    more: list[dict[str, str]] | None = None,
+    **detail: Any,
+) -> str:
     return json.dumps(
         {
             "source": ["aws.s3"],
-            "detail-type": ["Object Created"],
-            "detail": {"bucket": {"name": [bucket]}, "object": {"key": [{form: key}]}},
+            "detail-type": [kind],
+            "detail": {
+                "bucket": {"name": [bucket]},
+                "object": {"key": [{form: key}, *(more or [])]},
+                **detail,
+            },
         }
     )
 
@@ -64,9 +76,11 @@ def events(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
         yield boto3.client("events", region_name="us-east-1")
 
 
-def _rule(events: Any, name: str, pattern: str, reader: str, enabled: bool = True) -> None:
+def _rule(
+    events: Any, name: str, pattern: str, reader: str, enabled: bool = True, **target: str
+) -> None:
     events.put_rule(Name=name, EventPattern=pattern, State="ENABLED" if enabled else "DISABLED")
-    events.put_targets(Rule=name, Targets=[{"Id": "reader", "Arn": _queue(reader)}])
+    events.put_targets(Rule=name, Targets=[{"Id": "reader", "Arn": _queue(reader), **target}])
 
 
 def _pair(events: Any, reader: str, wildcard: str, ending: str, n: int) -> None:
@@ -188,8 +202,67 @@ def test_delete_removes_the_targets_before_the_rule(events: Any) -> None:
             lambda e: _rule(e, "ithildin-shadow-risk-x", _pattern("wildcard", "a/b.json"), "risk"),
             "no ending after its last *",
         ),
+        (
+            lambda e: _rule(
+                e,
+                "ithildin-shadow-data-s02",
+                _pattern("suffix", "/stop.json", kind="Object Deleted"),
+                "data",
+            ),
+            "no enabled twin",
+        ),
+        (
+            lambda e: _rule(
+                e,
+                "ithildin-shadow-execution-s03",
+                _pattern("suffix", "/switch.json", object={"size": [{"numeric": [">", 1e9]}]}),
+                "execution",
+            ),
+            "no enabled twin",
+        ),
+        (
+            lambda e: _rule(
+                e,
+                "ithildin-shadow-execution-s03",
+                _pattern("suffix", "/switch.json", reason=["PutObject"]),
+                "execution",
+            ),
+            "no enabled twin",
+        ),
+        (
+            lambda e: _rule(
+                e,
+                "ithildin-shadow-execution-w03",
+                _pattern(
+                    "wildcard", "accounts/*/switch.json", more=[{"wildcard": "runs/*/x.json"}]
+                ),
+                "execution",
+            ),
+            "other than one key entry",
+        ),
+        (
+            lambda e: _rule(
+                e,
+                "ithildin-shadow-execution-s03",
+                _pattern("suffix", "/switch.json"),
+                "execution",
+                Input="{}",
+            ),
+            "no enabled twin",
+        ),
     ],
-    ids=["no-twin", "twin-to-another-queue", "twin-disabled", "another-bucket", "no-star"],
+    ids=[
+        "no-twin",
+        "twin-to-another-queue",
+        "twin-disabled",
+        "another-bucket",
+        "no-star",
+        "twin-of-another-event-type",
+        "twin-filtering-the-key-further",
+        "twin-filtering-another-field",
+        "two-key-entries",
+        "twin-sending-another-body",
+    ],
 )
 def test_it_refuses_and_deletes_nothing(events: Any, change: Any, why: str) -> None:
     _shadow(events)
@@ -211,3 +284,90 @@ def test_it_refuses_more_wildcard_rules_than_shadows_bus_held(events: Any) -> No
         "refused, nothing deleted: the bus holds 31 wildcard rules, more than 30\n",
     )
     assert len(_names(events)) == 2 * (script.MOST + 1)
+
+
+def test_it_pairs_as_many_wildcard_rules_as_shadows_bus_held(events: Any) -> None:
+    for n in range(script.MOST):
+        _pair(events, "alpha", f"runs/shadow/*/k{n}.json", f"/k{n}.json", n)
+    code, out = _run(events)
+    assert code == 0
+    assert "30 wildcard rules, each with a twin" in out
+
+
+def test_a_run_stopped_after_removing_a_target_is_run_again(events: Any) -> None:
+    _shadow(events)
+    events.remove_targets(Rule="ithildin-shadow-alpha-w01", Ids=["reader"])
+    code, out = _run(events, "--delete")
+    assert code == 0, out
+    assert "ithildin-shadow-alpha-w01 -> ithildin-shadow-alpha-s01 (to no target)" in out
+    assert "deleted 3 rules" in out
+
+
+def test_a_target_less_rule_still_needs_a_twin_of_its_own_reader(events: Any) -> None:
+    _shadow(events)
+    events.remove_targets(Rule="ithildin-shadow-alpha-w01", Ids=["reader"])
+    _drop(events, "ithildin-shadow-alpha-s01")
+    code, out = _run(events, "--delete")
+    assert code == 1
+    assert "ithildin-shadow-alpha-w01 has no enabled twin" in out
+
+
+def test_a_rule_that_matches_no_key_is_left_alone(events: Any) -> None:
+    _shadow(events)
+    alarm = {"source": ["aws.cloudwatch"], "detail-type": ["CloudWatch Alarm State Change"]}
+    events.put_rule(Name="ithildin-shadow-session-ready-shadow", EventPattern=json.dumps(alarm))
+    code, out = _run(events, "--delete")
+    assert code == 0, out
+    assert "ithildin-shadow-session-ready-shadow" in _names(events)
+
+
+def test_a_refused_call_prints_its_code_and_no_account(events: Any) -> None:
+    _shadow(events)
+
+    class Refusing:
+        def __getattr__(self, name: str) -> Any:
+            if name == "remove_targets":
+
+                def call(**kwargs: Any) -> Any:
+                    error = {
+                        "Code": "AccessDeniedException",
+                        "Message": f"arn:aws:sts::{ACCOUNT}:assumed-role/x is not allowed",
+                    }
+                    raise ClientError({"Error": error}, "RemoveTargets")
+
+                return call
+            return getattr(events, name)
+
+    out = io.StringIO()
+    assert script.main(["--delete"], client=Refusing(), out=out) == 1
+    assert "stopped: AWS answered RemoveTargets with AccessDeniedException" in out.getvalue()
+    assert ACCOUNT not in out.getvalue()
+
+
+@pytest.mark.parametrize("fault", ["skip-a-delete", "retarget-a-twin"])
+def test_the_check_after_deleting_fails_when_the_bus_is_not_as_it_should_be(
+    events: Any, fault: str
+) -> None:
+    _shadow(events)
+
+    class Faulty:
+        def __getattr__(self, name: str) -> Any:
+            real = getattr(events, name)
+            if name != "delete_rule":
+                return real
+
+            def call(**kwargs: Any) -> Any:
+                if fault == "skip-a-delete" and kwargs["Name"].endswith("w02"):
+                    return {}
+                if fault == "retarget-a-twin":
+                    events.put_targets(
+                        Rule="ithildin-shadow-data-s02",
+                        Targets=[{"Id": "reader", "Arn": _queue("risk")}],
+                    )
+                return real(**kwargs)
+
+            return call
+
+    out = io.StringIO()
+    assert script.main(["--delete"], client=Faulty(), out=out) == 1
+    assert "check failed" in out.getvalue()

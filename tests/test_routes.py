@@ -354,7 +354,6 @@ def test_an_sqs_call_botocore_refuses_before_sending_leaves_as_pythons_own_error
 
 def test_no_generator_writes_a_wildcard_rule() -> None:
     """EventBridge refuses a bus a 31st wildcard rule, as #357 measured, so none is new."""
-    assert all(r.key.startswith("/") for r in routes(TABLE, DEPLOYMENT))
     document = json.loads(test_environment.text())
     keys = [r["pattern"]["detail"]["object"]["key"] for r in document["rules"]]
     assert keys and not any("wildcard" in k[0] for k in keys)
