@@ -665,6 +665,10 @@ def _stop_on_sigterm() -> threading.Event:
     its own thread holds, and the worker would hang until killed rather than end
     with code 0. So the handler only writes a byte to a pipe, which takes no
     lock, and a daemon thread that reads the pipe sets the event.
+
+    Each call keeps a pipe and a thread for the life of the process, so a command
+    calls it once. A child forked after it keeps the pipe but not the thread, so
+    nothing forks once it is armed.
     """
     stop = threading.Event()
     read, write = os.pipe()
