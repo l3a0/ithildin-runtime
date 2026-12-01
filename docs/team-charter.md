@@ -472,7 +472,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
   that can stop a cancel. That last item has three exceptions:
   1. The conditions the design doc's [Faults are expected](design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) sets on repeating a cancel whose answer is lost.
   2. The stored halt that stops a plan's own cancel.
-  3. A row the broker lists under an id the journal's bounds refuse. Hard limit 4 stops its cancel, because no entry can hold that id, so the kill switch's pass names the row and sends a person to the broker's own site, as [Rule 10](design.md#rule-10-the-kill-switch-is-a-blob) says.
+  3. A row the broker lists under an id the journal's bounds refuse. Hard limit 4 stops its cancel, because no entry can hold that id, so the kill switch's pass pages that the broker lists an order under an id the journal refuses, without the id, and sends a person to the broker's own site, as [Rule 10](design.md#rule-10-the-kill-switch-is-a-blob) says.
 
 ### Test engineer
 
