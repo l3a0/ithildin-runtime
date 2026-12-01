@@ -12,10 +12,10 @@ from __future__ import annotations
 
 import base64
 import fcntl
-import fnmatch
 import io
 import os
 import stat
+import subprocess
 import sys
 from datetime import date
 from pathlib import Path
@@ -185,6 +185,10 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         ("https://x.test/q?Key=K1", "'Key'"),
         ('{"key-id": "K1K1K1"}', "'key-id'"),
         ('{"sig" : "K1K1K1"}', "'sig'"),
+        ('{"sig"\t: "K1K1K1"}', "'sig'"),
+        ("https://x.test/q?private_key=K1", "'key'"),
+        ("https://x.test/q?subscription-key=K1", "'key'"),
+        ("curl -H 'Ocp-Apim-Subscription-Key: K1' https://x.test/q", "'Key'"),
         ("{'sig': 'K1K1K1'}", "'sig'"),
         ("params={'token': 'K1K1K1'}", "'token'"),
         ('GET /v1/x {"api_key":"K1K1K1"}', "'api_key'"),
@@ -612,6 +616,7 @@ def test_a_listing_changed_during_a_run_is_never_replaced(tmp_path: Path) -> Non
     )
     assert world.run(copy=Meddling(world.copy_root, world.listing, landed)) == 1
     assert "changed while this run copied the answer" in world.err.getvalue()
+    assert sorted(p.name for p in tmp_path.iterdir()) == HELD
     names = [e.name for e in load_answers(world.listing).entries]
     assert names == ["old.json", "landed.json"]
     assert world.run() == 0, world.err.getvalue()
@@ -657,25 +662,29 @@ def test_a_temporary_listing_that_fails_partway_is_removed(
     assert sorted(p.name for p in tmp_path.iterdir()) == HELD
 
 
-def test_the_temporary_listing_is_one_gitignore_hides(
+def test_the_temporary_listing_is_one_git_ignores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """A killed run leaves its temporary listing beside the listing, and git hides it."""
     world = World(tmp_path)
-    named: list[str] = []
+    named: list[Path] = []
     replace = save_answer.os.replace
 
     def recorded(source: Path, target: Path) -> None:
-        named.append(Path(source).name)
+        if Path(target) == world.listing:
+            named.append(Path(source))
         replace(source, target)
 
     monkeypatch.setattr(save_answer.os, "replace", recorded)
     assert world.run() == 0, world.err.getvalue()
-    ignored = Path(__file__).parents[1].joinpath(".gitignore").read_text(encoding="utf-8")
-    pattern = "src/ithildinruntime/data/.split_answers.csv.*"
-    assert pattern in ignored.splitlines()
-    assert [fnmatch.fnmatch(f"src/ithildinruntime/data/{name}", pattern) for name in named] == [
-        True
-    ]
+    (source,) = named
+    assert source.parent == world.listing.parent
+    root = Path(__file__).parents[1]
+    where = ANSWERS.parent.relative_to(root) / source.name
+    ignored = subprocess.run(
+        ["git", "-C", str(root), "check-ignore", "--no-index", "-q", str(where)], check=False
+    )
+    assert ignored.returncode == 0, f"git does not ignore {where}"
 
 
 @pytest.mark.parametrize("written", ["nothing", "other values"])
