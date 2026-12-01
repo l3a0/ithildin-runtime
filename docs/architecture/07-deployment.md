@@ -1067,7 +1067,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Each environment's worker roles trust only that environment's VM role, by its exact ARN. Every role but the owner's refuses two actions.
 
-   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2.
+   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone for EC2 and on the session-ready schedule's role alone for Scheduler, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202)'s apply provides.
    2. `sts:AssumeRole` on another environment's roles.
 
    Every VM and volume carries a tag naming its environment, and every principal but the owner's refuses to add, change or remove it.
@@ -1133,7 +1133,7 @@ A schedule that stops writing would leave every period empty and the check silen
 
 Each alarm has an EventBridge rule of its own that carries its change to ALARM to the environment's push topic, through an API destination the owner creates by hand once per environment, which the module names by its ARN. OpenTofu reads every attribute of a resource it manages into its state, so the module manages neither the destination, which holds the topic's address, nor its connection. [Write the session-ready route's address](../what-a-person-runs.md#write-the-session-ready-routes-address) gives the owner's steps.
 
-The price is four pieces besides the first alarm: the schedule, its role, which the apply passes to Scheduler, the schedule's own alarm, and the destination's connection, whose key EventBridge keeps in a secret billed at about $0.40 a month. The owner's hand step creates two resources, once per environment.
+The price is five pieces besides the first alarm: the schedule, its group, which costs nothing, its role, which the apply passes to Scheduler, the schedule's own alarm, and the destination's connection, whose key EventBridge keeps in a secret billed at about $0.40 a month. The owner's hand step creates two resources, once per environment.
 
 #### Environment rule 9: how each check reaches the owner
 
@@ -1276,7 +1276,7 @@ Drills that end in a clear only the owner can make or approve run once a month, 
 
 After the owner switches live on, a live drill, whether a job the owner approved or the read-only checks, starts only inside the same window between sessions as a refresh, which [When a refresh may run](#when-a-refresh-may-run) defines, and refuses while live's account lease is held. Before the switch, live's drills run in a live session started with the kill switch already set, as the table of when each environment's drills run says. A drill checks the window again before each step that changes live's state. The window's bound covers the longest drill as well as the longest refresh, each drill job's `timeout-minutes` is below the bound, and a refresh or drill that runs past the bound pages the owner. A session's supervisor halts the run until whatever the last drill left behind checks clean.
 
-A session is open here when a run's plan exists, its stop does not and its close has not passed by design.md's margin. So a drill never starts while a session is open or about to start, and what a drill left behind stops the next session until it checks clean.
+A session is open here when a run's plan exists, its stop does not and the run's end has not passed by design.md's margin, as [When a session counts as open](#when-a-session-counts-as-open) says. So a drill never starts while a session is open or about to start, and what a drill left behind stops the next session until it checks clean.
 
 ##### How an overdue drill reaches the owner
 

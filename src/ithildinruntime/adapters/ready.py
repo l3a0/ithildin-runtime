@@ -9,9 +9,10 @@ minutes. So a period with the 0 and no report from this adapter is a missed
 report, and a period with neither is nothing due.
 
 The metric sits in a namespace of its own, `NAMESPACE`, because a grant to
-write metrics can be narrowed to a namespace and no further, so the
-supervisor's grant reaches this metric alone. Its one dimension names the
-deployment, so each deployment in an environment has a check of its own.
+write metrics can be narrowed to a namespace and no further. So the
+supervisor's grant reaches this namespace alone, and within it the schedule's
+`Pulse` and every deployment's `Ready` in the account. Its one dimension names
+the deployment, so each deployment in an environment has a check of its own.
 """
 
 from __future__ import annotations

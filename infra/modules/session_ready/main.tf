@@ -35,9 +35,9 @@
 # file and no OpenTofu state. A push the topic refuses lands on the route's dead-letter
 # queue.
 #
-# The price is four pieces besides the first alarm: the schedule, its role, which the apply
-# must be allowed to pass to Scheduler, the schedule's own alarm, and the destination's
-# connection, whose key EventBridge keeps in a Secrets Manager secret billed at about $0.40
+# The price is five pieces besides the first alarm: the schedule, its group, which costs
+# nothing, its role, which the apply must be allowed to pass to Scheduler, the schedule's own
+# alarm, and the destination's connection, whose key EventBridge keeps in a Secrets Manager secret billed at about $0.40
 # a month and which the owner creates once per environment.
 
 terraform {
@@ -381,7 +381,7 @@ output "scheduler_role_arn" {
 }
 
 output "dead_letter_queue_arn" {
-  description = "The route's dead-letter queue, which the alarm on dead-letter depth names."
+  description = "The route's dead-letter queue, which the alarm on dead-letter depth that #11 builds will read."
   value       = aws_sqs_queue.dead_letter.arn
 }
 

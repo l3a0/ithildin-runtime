@@ -769,7 +769,7 @@ The same proposal has the supervisor read that result before it stores the stop.
 
 #### A clean stop in shadow, paper and live
 
-The figure below is a C4 dynamic diagram of a clean stop in shadow, paper and live. The steps marked "Proposed" are the proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) above. It leaves out a read that fails or finds a difference, and a failed run, which the next three subsections cover.
+The figure below is a C4 dynamic diagram of a clean stop in shadow, paper and live. The steps marked "Proposed" are the proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) above. It leaves out the wait for each ping-only entry's record, which can end a run after the close or on a day with none, as [Who stores the stop, and when](#who-stores-the-stop-and-when) says. It also leaves out a read that fails or finds a difference, and a failed run, which the next three subsections cover.
 
 ```mermaid
 sequenceDiagram

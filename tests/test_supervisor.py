@@ -2364,6 +2364,18 @@ def test_a_fridays_unclean_run_is_held_on_monday_across_the_weekend(world: World
     assert [p.run for p in world.pauses()] == [friday.isoformat()]
 
 
+def test_an_account_opened_before_mondays_open_judges_fridays_run(world: World) -> None:
+    # Opened at 13:00 UTC on Monday, before the open, the account's opening session is Friday's,
+    # so the walk reaches Friday rather than stopping at Monday's calendar day.
+    friday, monday = date(2026, 11, 20), date(2026, 11, 23)
+    _opened_on(world, datetime(2026, 11, 23, 13, 0, tzinfo=UTC))
+    world.ran(day=friday, stopped=False)
+    world.timer.at = SESSIONS.session(monday).open - timedelta(hours=1)
+    world.most_ticks = 3
+    world.supervisor().run(monday)
+    assert [p.run for p in world.pauses()] == [friday.isoformat()]
+
+
 def test_an_early_closes_unclean_run_is_held_at_its_decision_not_its_ping(world: World) -> None:
     world.opened(decided=False)
     run = HALF.isoformat()
@@ -2432,6 +2444,17 @@ def test_a_store_that_does_not_answer_for_a_ping_only_record_stores_no_stop(
     assert world.timer.at >= answered["after"]
 
 
+def test_a_market_holiday_reports_ready_on_its_first_tick(world: World) -> None:
+    # A weekday holiday's plan holds a ping-only entry and no decision, and the session-ready
+    # check still expects its report that morning.
+    world.timer.at = datetime(2026, 11, 26, 14, 0, tzinfo=UTC)
+    _records_pings(world, HOLIDAY.isoformat())
+    reports: list[float] = []
+    outcome = world.supervisor(ready=lambda: reports.append(world.timer.mono)).run(HOLIDAY)
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert reports[:1] == [0.0]
+
+
 def test_a_failing_report_names_each_fault_again_after_one_goes(world: World, capsys) -> None:
     world.opened()
     world.ran()
@@ -2492,3 +2515,18 @@ def test_each_unrecorded_ping_only_entry_stalls_an_hour_after_its_own_time(world
     assert hour <= world.timer.at - early < hour + timedelta(seconds=TICK)
     (alarm,) = world.alarms()
     assert "ping-only entry at 2026-11-26T15:00Z an hour after it" in alarm
+
+
+def test_a_start_after_two_overdue_entries_names_both(world: World) -> None:
+    from datetime import time
+
+    from ithildinruntime.core import ExchangeTime
+
+    # The holiday's entries are 15:00 and 20:40 UTC, and the supervisor starts at 21:45 with
+    # neither recorded, so both are past their hour on the first tick.
+    two = {CHAN: (ExchangeTime(time(10, 0)), BeforeClose(20))}
+    world.timer.at = datetime(2026, 11, 26, 21, 45, tzinfo=UTC)
+    outcome = world.supervisor(schedules=two).run(HOLIDAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    (alarm,) = world.alarms()
+    assert "2026-11-26T15:00Z" in alarm and "2026-11-26T20:40Z" in alarm

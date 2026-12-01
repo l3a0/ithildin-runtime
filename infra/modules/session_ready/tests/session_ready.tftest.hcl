@@ -97,7 +97,7 @@ run "the_alarm_fires_on_a_due_period_with_no_report_and_rests_on_no_data" {
   }
 }
 
-run "a_schedule_that_stops_writing_pages_within_four_days" {
+run "a_schedule_that_stops_writing_pages_after_about_four_days" {
   command = apply
 
   assert {
@@ -117,7 +117,7 @@ run "a_schedule_that_stops_writing_pages_within_four_days" {
 
   assert {
     condition     = output.check.schedule_alarm.missing == "breaching"
-    error_message = "A day with no pulse counts as a failure."
+    error_message = "A span with no pulse counts as a failure."
   }
 }
 
@@ -159,6 +159,11 @@ run "each_grant_writes_this_namespace_alone_and_each_role_trusts_its_own_source"
   }
 
   assert {
+    condition     = alltrue([for role, service in { scheduler = "scheduler.amazonaws.com", route = "events.amazonaws.com" } : length(output.check.trusts[role].Statement) == 1 && output.check.trusts[role].Statement[0].Principal == { Service = service } && output.check.trusts[role].Statement[0].Condition.StringEquals["aws:SourceAccount"] == "000000000000"])
+    error_message = "Each role has one trust, for its own AWS service, from this account alone."
+  }
+
+  assert {
     condition     = output.check.trusts.scheduler.Statement[0].Condition.ArnEquals["aws:SourceArn"] == "arn:aws:scheduler:us-east-1:000000000000:schedule-group/example-session-ready-shadow" && aws_scheduler_schedule.due.group_name == "example-session-ready-shadow"
     error_message = "The schedule sits in a group of its own, and its role trusts only that group, which is what Scheduler names."
   }
@@ -169,7 +174,7 @@ run "each_grant_writes_this_namespace_alone_and_each_role_trusts_its_own_source"
   }
 
   assert {
-    condition     = output.check.invoke.Statement[0].Action == "events:InvokeApiDestination" && output.check.invoke.Statement[0].Resource == var.push_destination_arn
+    condition     = length(output.check.invoke.Statement) == 1 && output.check.invoke.Statement[0].Action == "events:InvokeApiDestination" && output.check.invoke.Statement[0].Resource == var.push_destination_arn
     error_message = "The route's role invokes the owner's destination alone."
   }
 }
@@ -208,8 +213,18 @@ run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destinatio
   }
 
   assert {
-    condition     = strcontains(output.check.templates["schedule"], "Runbook: docs/halts-and-drills.md, The session-ready check's schedule stopped writing")
-    error_message = "The schedule's page carries its own runbook row."
+    condition     = strcontains(output.check.templates["schedule"], "Run first: aws scheduler get-schedule --group-name example-session-ready-shadow --name example-session-ready-shadow-due") && strcontains(output.check.templates["schedule"], "Runbook: docs/halts-and-drills.md, The session-ready check's schedule stopped writing")
+    error_message = "The schedule's page names the schedule in its own group, and carries its own runbook row."
+  }
+
+  assert {
+    condition     = startswith(jsondecode(output.check.templates["ready"]), "shadow shadow1: the supervisor of shadow did not report ready by the session-ready check's due time.") && startswith(jsondecode(output.check.templates["schedule"]), "shadow shadow1: the session-ready check's schedule for shadow has written nothing for four days")
+    error_message = "Each page opens on what happened."
+  }
+
+  assert {
+    condition     = alltrue([for t in values(output.check.templates) : endswith(jsondecode(t), "\nAt <time>: <reason>")])
+    error_message = "Each page ends with the alarm's time and CloudWatch's reason."
   }
 }
 
@@ -251,4 +266,23 @@ run "a_prefix_that_would_make_a_name_too_long_is_refused" {
   }
 
   expect_failures = [var.name_prefix]
+}
+
+run "a_deployment_that_would_make_a_name_too_long_is_refused" {
+  command = plan
+
+  variables {
+    deployment = "a-deployment-21-chars"
+  }
+
+  expect_failures = [var.deployment]
+}
+
+run "a_prefix_and_a_deployment_of_20_characters_each_are_accepted" {
+  command = plan
+
+  variables {
+    name_prefix = "a-prefix-of-20-chars"
+    deployment  = "a-deployment-20-char"
+  }
 }
