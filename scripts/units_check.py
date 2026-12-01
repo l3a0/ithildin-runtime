@@ -570,7 +570,21 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
         except (OSError, ValueError, KeyError):
             return False
 
-    wait("the forwarder's marker of a refused page of cost@2's alarm line", forwarded, 90)
+    try:
+        wait("the forwarder's marker of a refused page of cost@2's alarm line", forwarded, 90)
+    except CheckFailed:
+        # What the forwarder's own journalctl, the image's, reads of the mounted journal.
+        read = sh(
+            "docker", "exec", "ithildin-forwarder", "journalctl",
+            "--directory=/run/ithildin/journal", "--boot", "--unit=ithildin-cost@2.service",
+            "--lines=5", "--no-pager", "--output=cat",
+            check=False,
+        )  # fmt: skip
+        version = sh("docker", "exec", "ithildin-forwarder", "journalctl", "--version", check=False)
+        say(f"the image's {version.stdout.splitlines()[:1]} read, ending {read.returncode}:")
+        say(read.stdout + read.stderr)
+        say(sh("ls", "-laR", "/var/log/journal", check=False).stdout[:2000])
+        raise
     forwarder = ip_of("ithildin-forwarder")
     if not push.refused.get(forwarder):
         raise CheckFailed(
