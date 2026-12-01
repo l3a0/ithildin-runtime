@@ -1,6 +1,6 @@
 """The command that saves one fetched split answer once, locks it, copies it and lists it.
 
-    uv run --extra save-answer python -m ithildinruntime.runtime.save_answer \
+    uv run --locked --extra save-answer python -m ithildinruntime.runtime.save_answer \
         --file PATH --address TEXT --fetched-from INSTANT [--fetched-to INSTANT] \
         [--name NAME] --bucket NAME
 
@@ -35,9 +35,12 @@ stop between any two.
 One run at a time holds a lock on the folder for all four writes, because
 each run reads the listing and writes it whole, and a second run between the
 two would drop the first one's entry. A run that finds the lock held refuses
-before it writes anything. After writing the listing it reads it back and
-refuses unless the entry is there. It refuses an address carrying a key, a
-token, a password or a path on the machine, because the listing is public.
+before it writes anything. Just before replacing the listing, a run reads it
+again and refuses if anything else, such as a pull, changed it meanwhile.
+After writing the listing it reads it back and refuses unless the entry is
+there. It refuses an address carrying a key, a token, a password or a path on
+the machine in the forms `data.split_answers` names, because the listing is
+public.
 
 A second run with the same file and values finishes what the first left. A
 saved file, a copy or an entry that exists with the same bytes counts as done,
@@ -48,7 +51,8 @@ rerun is how a refused or unanswered call is tried again.
 
 The copy runs under the AWS login of the person running it, the owner's,
 because marketlake declares no role that may write under that prefix, and the
-command prints which credential botocore found and where each copy went. On any
+command prints where botocore found its credential, such as `login`, and where
+each copy went. On any
 refusal it writes one line to stderr and exits nonzero, having written
 nothing past the step that refused. docs/what-a-person-runs.md says when to
 run it.
@@ -161,7 +165,7 @@ def save(
             return said
         if not text.endswith("\n"):
             raise Halt(f"{listing.name} does not end in a new line, so no entry can follow it")
-        _write(listing, text + answer_lines(answer))
+        _write(listing, text, text + answer_lines(answer))
         if parse_answers(_listing_text(listing), listing.name).entry(answer.date, answer.name) != (
             answer
         ):
@@ -223,11 +227,27 @@ def _listing_text(listing: Path) -> str:
         raise Halt(f"{listing.name} cannot be read ({type(error).__name__})") from None
 
 
-def _write(listing: Path, text: str) -> None:
-    """Write the listing whole, so a reader sees the old file or the new one."""
+def _write(listing: Path, read: str, text: str) -> None:
+    """Write the listing whole, unless it changed since the run read it.
+
+    The folder's lock keeps out a second save, but not a pull, a merge or an
+    edit by hand in the checkout, nor a save run with another folder. So the
+    listing is read again just before it is replaced, and a run that finds it
+    changed refuses, since replacing it would drop what changed. The bytes
+    reach the disk before the rename, so a reader sees the old file or the new
+    one whole.
+    """
     temporary = listing.with_name(f".{listing.name}.{os.getpid()}")
     try:
-        temporary.write_text(text, encoding="utf-8")
+        with open(temporary, "x", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        if _listing_text(listing) != read:
+            raise Halt(
+                f"{listing.name} changed while this run copied the answer, so it was not "
+                "replaced. Run the command again, which goes on from the copies"
+            )
         os.replace(temporary, listing)
     finally:
         temporary.unlink(missing_ok=True)

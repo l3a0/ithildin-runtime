@@ -3,7 +3,7 @@
 #250 builds how two things hold for every answer a row of data/splits.csv is
 read from: a saved answer and its entry are never replaced or deleted, and a
 copy off the machine checked against its SHA-256 exists before any row cites
-it. The command's tests run on Linux in CI, so the copy is a `FolderStore` and
+it by that SHA-256. The command's tests run on Linux in CI, so the copy is a `FolderStore` and
 the lock is a seam, apart from one test of `chflags` that runs on a Mac alone.
 """
 
@@ -139,6 +139,8 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         load_answers(listing(tmp_path))
     with pytest.raises(Halt, match="has the header"):
         load_answers(listing(tmp_path, GOOD, head=HEAD.replace("fetched_to,", "")))
+    with pytest.raises(Halt, match="line 2 cannot be read as one row"):
+        load_answers(listing(tmp_path, GOOD, head='"' + "a" * 200_000 + '"'))
     path.write_bytes(b"\xff\xfe" + HEAD.encode())
     with pytest.raises(Halt, match="is not UTF-8"):
         load_answers(path)
@@ -165,19 +167,42 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         ("https://x.test/q?passwd=abc", "'passwd'"),
         ("https://x.test/q?credential=abc", "'credential'"),
         ("https://b.s3.amazonaws.com/k?X-Amz-Signature=abc", "'X-Amz-Signature'"),
-        ("https://b.s3.amazonaws.com/k?AWSAccessKeyId=A&Signature=abc", "'Signature'"),
+        ("https://b.s3.amazonaws.com/k?AWSAccessKeyId=A&Signature=abc", "'AWSAccessKeyId'"),
         ("https://a.blob.core.windows.net/k?sig=abc&se=1", "'sig'"),
         ("curl -H 'Authorization: Bearer abc' https://x.test/q", "'Authorization'"),
-        ("curl -H 'X-Auth-Token: abc' https://x.test/q", "'Auth-Token'"),
+        ("curl -H 'X-Auth-Token: abc' https://x.test/q", "'X-Auth-Token'"),
         ("Bearer abcdef", "'Bearer'"),
         ("https://me:pw@x.test/q", "a user or token before the host"),
         ("https://abcdef@x.test/q", "a user or token before the host"),
         ("curl -u me:pw https://x.test/q", "a user and password after -u"),
         ("AKIAIOSFODNN7EXAMPLE", "shaped like an access key"),
+        ("ASIAIOSFODNN7EXAMPLE", "shaped like an access key"),
         ("ghp_" + "a" * 36, "shaped like an access key"),
+        ("gho_" + "a" * 36, "shaped like an access key"),
+        ("https://x.test/q?apikey = K1", "'apikey'"),
+        ("read from /Users/a/x.json", "a path on this machine"),
+        ("see /home/a/x.json", "a path on this machine"),
+        ("at /private/var/x.json", "a path on this machine"),
+        ("at /tmp/x.json", "a path on this machine"),
+        ("file:x.json", "a path on this machine"),
+        ("C:\\x\\a.json", "a path on this machine"),
+        ("curl -u db-K1K1: https://hist.databento.com/v0/timeseries.get_range", "after -u"),
+        ("curl --user db-K1K1: https://hist.databento.com/v0/x", "after -u"),
+        ("curl -uU:K1K1 https://x.test/q", "after -u"),
+        ("https://x.test/q?vendorApiKey=K1", "'vendorApiKey'"),
+        ("https://x.test/q?apikeyid=K1", "'apikeyid'"),
+        ("https://x.test/q?api%5Fkey=K1", "'api_key'"),
+        ("https://x.test/q?pwd=K1", "'pwd'"),
+        ("https://x.test/q?key_id=K1", "'key_id'"),
+        ("curl -H 'APCA-API-KEY-ID: K1' https://data.alpaca.markets/x", "'APCA-API-KEY-ID'"),
         ("/Users/someone/Downloads/a.json", "a path on this machine"),
         ("~/Downloads/a.json", "a path on this machine"),
         ("file:///tmp/a.json", "a path on this machine"),
+        ("saved by hand from ~/Downloads/a.json", "a path on this machine"),
+        ("copied from /Volumes/Backup/a.json", "a path on this machine"),
+        ("read from $HOME/a.json", "a path on this machine"),
+        ("read from /var/folders/xy/T/a.csv", "a path on this machine"),
+        ("/stocks/v1/splits via the Massive connector", "a path on this machine"),
     ],
 )
 def test_an_address_holding_a_secret_or_a_local_path_is_refused(address: str, said: str) -> None:
@@ -194,6 +219,9 @@ def test_an_address_holding_a_secret_or_a_local_path_is_refused(address: str, sa
         "https://www.sec.gov/Archives/edgar/data/1327068/000117120020000271/i20263_ex99-1.htm",
         "Alpha Vantage's SPLITS function for symbol GLD, read through the Alpha Vantage connector",
         "https://x.test/q?monkey=1&sort=execution_date",
+        "Massive company profile: GET /v3/reference/tickers/USO",
+        "see the --user-agent x:y header",
+        "a monkey 1234 field",
         "EDGAR's index page of the 8-K accession 0001171200-20-000271",
     ],
 )
@@ -241,8 +269,12 @@ def test_rows_citing_listed_answers_load(tmp_path: Path) -> None:
     # A withdrawn row may cite nothing, and may cite a listed answer.
     load(record_file(tmp_path, SPLIT.format(cite), WITHDRAWN.format("")), answers)
     load(record_file(tmp_path, SPLIT.format(cite), WITHDRAWN.format(f" {cite}")), answers)
-    # An accession number is shorter than any digest the check reads.
+    # An accession number is shorter than any digest the check reads, and so is 19 hex digits.
     load(record_file(tmp_path, SPLIT.format(f"{cite} of accession 000117120020000271")), answers)
+    load(record_file(tmp_path, SPLIT.format(f"{cite} near {OTHER[:19]}")), answers)
+    # Base64 with no padding, or longer than a digest, is left alone.
+    load(record_file(tmp_path, SPLIT.format(f"{cite} near {OTHER_BASE64[:43]}")), answers)
+    load(record_file(tmp_path, SPLIT.format(f"{cite} near {OTHER_BASE64[:43]}A=")), answers)
 
 
 @pytest.mark.parametrize(
@@ -257,6 +289,11 @@ def test_rows_citing_listed_answers_load(tmp_path: Path) -> None:
             f"cites sha256 {OTHER}",
         ),
         ((SPLIT.format(f"at SHA-256 {SHA}"),), "holds 'SHA-256'"),
+        ((SPLIT.format(f"at sha_256 {SHA}"),), "holds 'sha_256'"),
+        ((SPLIT.format(f"at sha 256 {SHA}"),), "holds 'sha 256'"),
+        ((SPLIT.format(f"at sha256 {SHA} and {OTHER[:20]}"),), "a run of 20 hex digits"),
+        ((SPLIT.format(f"at sha256 {SHA} and {OTHER[:20].upper()}"),), "a run of 20 hex digits"),
+        ((SPLIT.format(f"at sha256 {SHA} and again {SHA}"),), "a run of 64 hex digits"),
         ((SPLIT.format(f"at sha256 {SHA} and SHA256 {OTHER}"),), "holds 'SHA256'"),
         ((SPLIT.format(f"at sha256 {SHA} and sha256 of the index unread"),), "holds 'sha256'"),
         ((SPLIT.format(f"at xsha256 {SHA}"),), "holds 'sha256'"),
@@ -275,6 +312,11 @@ def test_rows_citing_listed_answers_load(tmp_path: Path) -> None:
         "second-citation-unlisted",
         "withdrawn-citing-unlisted",
         "another-spelling",
+        "an-underscore",
+        "a-space",
+        "twenty-digits",
+        "twenty-upper-case-digits",
+        "a-cited-digest-again-bare",
         "a-second-in-another-case",
         "the-word-with-no-digest",
         "a-letter-before",
@@ -429,6 +471,7 @@ def test_one_run_saves_locks_copies_and_lists_the_answer(tmp_path: Path) -> None
     assert load_answers(world.listing).entries[-1] == entry
     assert world.err.getvalue() == ""
     assert f"saved {world.key} at sha256 {entry.sha256}" in world.out.getvalue()
+    assert f"at s3://made-up-bucket/{COPY_PREFIX}{world.key}," in world.out.getvalue()
 
 
 def test_a_second_run_with_the_same_file_finds_every_step_done(tmp_path: Path) -> None:
@@ -495,6 +538,25 @@ def test_a_second_save_while_one_runs_writes_nothing(tmp_path: Path) -> None:
     assert world.run() == 0
 
 
+def test_the_listing_is_read_under_the_folders_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(tmp_path)
+    read = save_answer._listing_text
+    checked = []
+
+    def held(listing: Path) -> str:
+        with open(world.folder / ".save.lock", "a") as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        checked.append(listing)
+        return read(listing)
+
+    monkeypatch.setattr(save_answer, "_listing_text", held)
+    assert world.run() == 0, world.err.getvalue()
+    assert checked
+
+
 def test_two_saves_one_after_another_both_stay_listed(tmp_path: Path) -> None:
     world = World(tmp_path)
     assert world.run() == 0
@@ -503,6 +565,35 @@ def test_two_saves_one_after_another_both_stay_listed(tmp_path: Path) -> None:
     assert world.run(**{"--file": str(other)}) == 0
     names = [e.name for e in load_answers(world.listing).entries]
     assert names == ["old.json", "answer.json", "other.json"]
+
+
+class Meddling(FolderStore):
+    """A copy whose first create also adds a line to the listing, as a pull meanwhile would."""
+
+    def __init__(self, root: Path, listing: Path, line: str) -> None:
+        super().__init__(root)
+        self.listing, self.line = listing, line
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        if self.line:
+            with open(self.listing, "a", encoding="utf-8") as file:
+                file.write(self.line)
+            self.line = ""
+        return super().create(key, data, sha256)
+
+
+def test_a_listing_changed_during_a_run_is_never_replaced(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    landed = answer_lines(
+        Answer(date(2026, 11, 28), "landed.json", "y", *["2026-11-28T04:26Z"] * 2, SHA)
+    )
+    assert world.run(copy=Meddling(world.copy_root, world.listing, landed)) == 1
+    assert "changed while this run copied the answer" in world.err.getvalue()
+    names = [e.name for e in load_answers(world.listing).entries]
+    assert names == ["old.json", "landed.json"]
+    assert world.run() == 0, world.err.getvalue()
+    names = [e.name for e in load_answers(world.listing).entries]
+    assert names == ["old.json", "landed.json", "answer.json"]
 
 
 def test_a_listing_write_that_fails_leaves_the_old_listing_whole(
@@ -520,13 +611,60 @@ def test_a_listing_write_that_fails_leaves_the_old_listing_whole(
     assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".split_answers")] == []
 
 
+@pytest.mark.parametrize("written", ["nothing", "other values"])
 def test_a_listing_that_does_not_hold_the_entry_after_its_write_refuses(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, written: str
 ) -> None:
     world = World(tmp_path)
-    monkeypatch.setattr(save_answer, "_write", lambda listing, text: None)
+
+    def write(listing: Path, read: str, text: str) -> None:
+        if written == "other values":
+            head, _, tail = text.rpartition("15:02:07Z,")
+            listing.write_text(f"{head}15:02:08Z,{tail}", encoding="utf-8")
+
+    monkeypatch.setattr(save_answer, "_write", write)
     assert world.run() == 1
     assert "does not hold the entry after it was written" in world.err.getvalue()
+
+
+class Clients:
+    """A stand-in for `AwsClients` that names how it found a credential, or found none."""
+
+    def __init__(self, method: str | None) -> None:
+        self.found = method
+
+    def __call__(self, region: str) -> Clients:
+        return self
+
+    def method(self) -> str | None:
+        return self.found
+
+    def s3(self) -> object:
+        return object()
+
+
+@pytest.mark.parametrize("method", [None, "login"])
+def test_the_command_names_where_botocore_found_its_credential_or_refuses_without_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, method: str | None
+) -> None:
+    world = World(tmp_path)
+    monkeypatch.setattr(save_answer, "AwsClients", Clients(method))
+    monkeypatch.setattr(save_answer, "S3Store", lambda client, bucket: FolderStore(world.copy_root))
+    out, err = io.StringIO(), io.StringIO()
+    code = main(
+        world.args(),
+        folder=world.folder,
+        listing=world.listing,
+        lock=world.locks,
+        out=out,
+        err=err,
+    )
+    if method is None:
+        assert code == 1 and "no AWS login was found" in err.getvalue()
+        assert not world.saved().exists()
+    else:
+        assert code == 0, err.getvalue()
+        assert "the copy runs under botocore's login credential" in out.getvalue()
 
 
 def test_a_saved_file_found_unlocked_is_locked(tmp_path: Path) -> None:

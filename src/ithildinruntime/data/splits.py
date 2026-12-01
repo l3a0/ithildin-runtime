@@ -18,14 +18,14 @@ check, naming the row by its line.
 `sha256 <64 lowercase hex digits>` in its `read_from`, and every SHA-256 it
 cites must be listed in data/split_answers.csv, which `runtime.save_answer`
 writes only once the answer's copy off the machine matched. A `split` or
-`covered` row cites at least one, and a `withdrawn` row may cite none. A digest
-written any other way halts too: the word SHA-256 in another spelling or
-followed by no full digest, a run of 20 or more hex digits that is not such a
-citation, and a 44-character base64 SHA-256 as S3 shows one. So a citation
-cannot pass unread, and a fault in the listing halts every decision as a fault
-here does. A row that names an answer by its file name or address alone, with
-no digest, is not caught, so a person cites the digest the save command
-printed.
+`covered` row cites at least one, and a `withdrawn` row may cite none. Three
+other forms halt too: the word SHA-256 in any spelling not followed by a full
+citation, a run of 20 or more hex digits that is not one, such as a commit
+hash, and a 44-character base64 SHA-256 as S3 shows one. A fault in the
+listing halts every decision as a fault here does. Other forms are not
+caught: an answer named by its file name or address alone, and a digest split
+into groups, cut under 20 digits or written in URL-safe base64. So a person
+cites each answer by the digest the save command printed.
 
 **What a decision checks.** `LakeSource.read` gathers what covers each pair of
 consecutive sessions into `Snapshot.splits`, and `check_splits` judges it from

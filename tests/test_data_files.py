@@ -36,7 +36,7 @@ from ithildinruntime.data.reference import (
     load_price_kinds,
     load_quote_kinds,
 )
-from ithildinruntime.data.split_answers import ANSWERS, load_answers, refuse_public
+from ithildinruntime.data.split_answers import ANSWERS, load_answers, refuse_public, secret_in
 from ithildinruntime.data.splits import SPLITS, load_splits
 
 MASTER_ROWS = [
@@ -431,10 +431,16 @@ def test_every_file_loads() -> None:
 
 
 def test_no_listed_address_carries_a_secret_or_a_path_of_the_machine() -> None:
-    """The listing is public, so this is the check before an entry merges."""
+    """The listing and the record are public, so this is the check before either merges.
+
+    A row's `read_from` names the folder the answers are saved in by its path under the
+    home folder, which every machine shares, so it is checked for a key alone.
+    """
     assert {e.key: refuse_public(e.address) for e in load_answers().entries} == {
         e.key: None for e in load_answers().entries
     }
+    rows = load_splits(master=load_master(), sessions=load_sessions()).rows
+    assert {r.line: secret_in(r.read_from) for r in rows} == {r.line: None for r in rows}
 
 
 CHAN = "quantitative-trading:data/inputdata_etf/{}.csv"

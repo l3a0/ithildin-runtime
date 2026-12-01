@@ -23,8 +23,9 @@ tracked entry. The loader does not, so a later change to its patterns never
 halts a decision on an entry already listed.
 
 **Why it halts.** `data.splits.load_splits` refuses a row of the record that
-cites a SHA-256 this file does not list, so no row is read before its answer
-is copied off the machine. So a fault here halts every decision, as a fault
+cites a SHA-256 this file does not list, so no answer a row cites by its
+SHA-256 is read before it is copied off the machine. An answer named by its
+file name or address alone is not checked. So a fault here halts every decision, as a fault
 in data/splits.csv does: a file that is missing, unreadable or empty, a wrong
 header, and an entry that fails a check, named by its line.
 """
@@ -37,6 +38,7 @@ import re
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from urllib.parse import unquote
 
 from ithildinruntime.core import Halt
 
@@ -64,25 +66,32 @@ _NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 ENTRY_SUFFIX = ".entry.csv"
 _INSTANT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-# What marks a key or a token in an address. A field named for one, followed by `=`, `:`,
-# an encoded `=` or, for the names that only ever mean a secret, a space and a value. A
-# bearer token, a user or token before a host, curl's `-u`, a signed URL's `sig=`, and the
-# shapes of an AWS key id and a GitHub token. It refuses some addresses that hold none,
-# such as a page token, and the person then names the call without that word.
+# What marks a key or a token in an address, read after decoding any %-escape. A field
+# named for one, with any prefix or suffix such as `vendorApiKey` or `APCA-API-KEY-ID`,
+# followed by `=` or `:`, or for these names a space and a value. A bare `key`, `key_id`
+# or `sig` field. A bearer token, a user or token before a host, curl's `-u` and
+# `--user`, and the shapes of an AWS key id and a GitHub token. It catches the forms it
+# names and no others, so the person still reads the address before saving it. It also
+# refuses some addresses that hold none, such as a page token, and the person then names
+# the call without that word.
 _FIELD = (
-    r"api[_-]?key|access[_-]?key|client[_-]?secret|secret|[a-z_]*token|password|passwd|"
-    r"signature|credential|authorization|auth[_-]?token|x-amz-[a-z-]+"
+    r"api[_-]?key|access[_-]?key|secret|token|password|passwd|passphrase|pwd|"
+    r"signature|credential|authorization"
 )
 _SECRET = re.compile(
-    rf"(?i:(?<![a-z])(?:{_FIELD}|key|sig)\s*(?:[=:]|%3d))"
+    rf"(?i:[\w-]*(?:{_FIELD})[\w-]*\s*[=:])"
+    rf"|(?i:(?<![a-z])(?:key(?:[_-]?id)?|sig)\s*[=:])"
     rf"|(?i:(?<![a-z])(?:{_FIELD}|bearer)\s+[a-z0-9._~+/=-]{{3,}})"
     r"|://[^/@\s]+@"
-    r"|(?<![\w-])-u\s+\S+:\S"
+    r"|(?<![\w-])(?:-u\s*|--user[\s=]+)\S+:"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
     r"|\bgh[pousr]_[A-Za-z0-9]{20,}"
 )
-# A path on the machine, which a public listing never holds.
-_LOCAL = re.compile(r"(?i)^[~/]|file:|/Users/|/home/|/private/|/tmp/|[A-Z]:\\")
+# A path on the machine, which a public listing never holds, at the start or inside it.
+_LOCAL = re.compile(
+    r"(?i)^[~/]|(?<![\w.])~/|\$HOME\b|(?<![a-z])file:|/Users/|/home/|/private/|/tmp/|"
+    r"/Volumes/|/var/folders/|/opt/|[A-Z]:\\"
+)
 
 
 @dataclass(frozen=True)
@@ -255,7 +264,7 @@ def refuse_public(address: str) -> str | None:
             f"has an address that carries {found}, and the listing is public, so name the "
             "call without it"
         )
-    if _LOCAL.search(address):
+    if _LOCAL.search(unquote(address)):
         return (
             "has an address that names a path on this machine, and the listing is public, so "
             "name where the file was fetched from"
@@ -265,13 +274,13 @@ def refuse_public(address: str) -> str | None:
 
 def secret_in(address: str) -> str | None:
     """What in an address looks like a key or a token, named without its value, or `None`."""
-    found = _SECRET.search(address)
+    found = _SECRET.search(unquote(address))
     if found is None:
         return None
     text = found.group(0)
     if text.startswith("://"):
         return "a user or token before the host"
-    if text.startswith("-u"):
+    if text.startswith(("-u", "--user")):
         return "a user and password after -u"
     if re.match(r"(?:AKIA|ASIA|gh)", text):
         return "a value shaped like an access key or a token"
