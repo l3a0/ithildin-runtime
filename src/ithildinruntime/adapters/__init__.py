@@ -1,4 +1,4 @@
-"""The adapters behind `core`'s ports: stores, buckets, queues, clocks, time servers and alerts.
+"""The adapters behind `core`'s ports: stores, buckets, queues, clocks, time servers, alerts, host.
 
 Only `runtime` imports this package, and it imports nothing from
 `ithildinruntime` but `core`, so no module builds an adapter and picks its own
@@ -11,6 +11,7 @@ from .bucket import FolderBucket, S3Bucket
 from .clients import AwsClients, CredentialFileError
 from .clocks import HistoryClock, SystemTimer, WallClock
 from .folder import Faults, FolderStore
+from .host import ProcHost
 from .pipe import PipeQueue
 from .s3 import S3Store
 from .sqs import SqsQueue
@@ -35,6 +36,7 @@ __all__ = [
     "HistoryClock",
     "LogAlerts",
     "PipeQueue",
+    "ProcHost",
     "S3Bucket",
     "S3Store",
     "SqsQueue",

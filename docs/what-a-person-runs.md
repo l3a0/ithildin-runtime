@@ -122,7 +122,7 @@ Two credentials keep duties apart only if a different principal holds each. So a
 | Confirm a trade as the broker's own | The owner | The owner |
 | Read the log and state stores | The owner or the operator | The owner or the operator |
 | Write a page's sent record by hand, to free a claim monitoring cannot read, as [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) says | The owner | The owner |
-| Restart monitoring's unit, such as on the page saying monitoring's watch has gone silent, except while a withheld ping's line says `its time could not be kept across a restart`, which the next row covers. Both of monitoring's state files outlive the restart, and monitoring holds owed at start every claim of its run, and every flag claim, with no sent record, so the restart hides no page whose claim the store took | The owner or the operator | The owner |
+| Restart monitoring's unit, such as on the page saying monitoring's watch has gone silent, except while a withheld ping's line says `its time could not be kept across a restart`, which the next row covers. Both of monitoring's state files outlive the restart, and monitoring holds owed at start every claim of its run, every flag claim and every claim under `load/`, with no sent record, so the restart hides no page whose claim the store took | The owner or the operator | The owner |
 | Delete a `refused.json`, or restart monitoring's unit while a withheld ping's line says `its time could not be kept across a restart`, under the rule in [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks). That rule's third step, rebooting or replacing the VM, waits on who ends a VM, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) has still to say | The owner | The owner |
 
 The operator approves no apply to any environment.
@@ -600,7 +600,7 @@ Each component runs as its own process, from a command that `pyproject.toml` ins
 | `ithildin-data` | Starts the time servers, waits for the day's plan and cuts each decision's snapshot |
 | `ithildin-alpha`, `ithildin-cost`, `ithildin-risk`, `ithildin-portfolio` | Wait for the day's plan and run their stages |
 | `ithildin-execution` | Starts the time servers, waits for the day's plan, recovers and sends, and runs the kill switch's pass at every start before the run's stop and on each pull |
-| `ithildin-monitoring` | Starts the time servers, waits for the day's plan, pages each decision's stored halts and flags once, pings the dead-man check after each decision, and watches the clock and the supervisor's heartbeat between decisions |
+| `ithildin-monitoring` | Starts the time servers, waits for the day's plan, pages each decision's stored halts and flags once, pings the dead-man check after each decision, watches the clock, the supervisor's heartbeat and the VM's memory and CPU between decisions, and pages the load the release fixes |
 | `ithildin-forwarder` | Reads the host's journal from where it left off and pages each alarm line a runtime unit writes to the environment's push topic, one page per cause. One runs per host, and a journal that ends stops it with an error, so its unit restarts it |
 
 #### What a command reads

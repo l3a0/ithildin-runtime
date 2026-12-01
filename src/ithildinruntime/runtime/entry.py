@@ -79,9 +79,10 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from typing import NoReturn
 from zoneinfo import ZoneInfo
@@ -91,6 +92,7 @@ from ithildinruntime.adapters import (
     AwsClients,
     CredentialFileError,
     LogAlerts,
+    ProcHost,
     S3Store,
     SqsQueue,
     SystemTimer,
@@ -119,6 +121,7 @@ from ithildinruntime.core import (
     Clock,
     CodecError,
     Halt,
+    Host,
     Mode,
     Plan,
     Queue,
@@ -132,12 +135,13 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.splits import SplitRecord
+from ithildinruntime.monitoring import LoadFinding
 
 from .alarms import PLAN_UNRUN, SETTING
 from .alpha_worker import alpha_handlers
 from .cost_worker import cost_handlers
 from .data_worker import DataBuckets, data_buckets, data_handler
-from .deployment import deployment_table
+from .deployment import deployment_table, release_load
 from .execution_worker import ExecutionWorker
 from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
 from .loop import Handler, Kept, ReceiveLoop, Table
@@ -244,6 +248,8 @@ class Worker:
     release_file: Path | None = None
     # This machine's boot, which the local release file must name.
     boot: str | None = None
+    # The load the release fixes for a plan, which monitoring's watch pages, or `None`.
+    load: Callable[[Plan], Sequence[LoadFinding]] | None = None
     # How many of the worker's decisions its loop runs side by side. A test sets 1 for
     # data until #215 fixes the mirror's race between decisions read side by side.
     pool_size: int = 4
@@ -486,8 +492,13 @@ def run_monitoring(
     refused_at: Callable[[], datetime | None] = lambda: None,
     record: Callable[[str], None] | None = None,
     own: Path | None = None,
+    host: Host | None = None,
 ) -> int:
-    """Monitoring's worker, whose watch runs beside its loop from its start to its end."""
+    """Monitoring's worker, whose watch runs beside its loop from its start to its end.
+
+    `host` reads the VM's own load. Only `serve` hands it one, on a VM, so a test that
+    runs monitoring reads no runner's `/proc`.
+    """
     made: list[MonitoringWorker] = []
     said = record or _record
 
@@ -506,6 +517,9 @@ def run_monitoring(
                 record=said,
                 counts=servers.counts if servers is not None else dict,
                 refused_at=refused_at,
+                load=worker.load,
+                host=host,
+                boot=worker.boot,
                 **_own_refusals(own),
             )
         )
@@ -632,6 +646,8 @@ class Parts:
     lake: DataBuckets | None
     mirror: Path
     measured: bool
+    # The reader of the VM's own load, for monitoring alone.
+    host: Host | None = None
 
 
 # The workers whose clock is the machine's, judged against the time servers.
@@ -683,6 +699,7 @@ def parts_for(
         stop=stop,
         release_file=settings.release_file,
         boot=settings.boot,
+        load=partial(release_load, place) if component == "monitoring" else None,
     )
     servers = TimeServers(TIME_SERVERS, now=timer.now) if component in _TIMED else None
     clock = WallClock(timer, servers=servers) if servers is not None else None
@@ -694,7 +711,8 @@ def parts_for(
             bucket=settings.lake_bucket,
             prefix=settings.lake_prefix,
         )
-    return Parts(worker, clock, servers, lake, settings.mirror, measures(place.mode))
+    host = ProcHost() if component == "monitoring" else None
+    return Parts(worker, clock, servers, lake, settings.mirror, measures(place.mode), host)
 
 
 def supervisor_for(
@@ -744,7 +762,12 @@ def serve(
     worker = parts.worker
     if component == "monitoring":
         return run_monitoring(
-            worker, clock=parts.clock, servers=parts.servers, refused_at=refused_at, own=own
+            worker,
+            clock=parts.clock,
+            servers=parts.servers,
+            refused_at=refused_at,
+            own=own,
+            host=parts.host,
         )
     if component == "data":
         if parts.lake is None or parts.clock is None:

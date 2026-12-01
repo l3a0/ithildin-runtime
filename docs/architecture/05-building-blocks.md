@@ -1172,6 +1172,11 @@ classDiagram
         +str or None version
         +str or None sha256
     }
+    class Host {
+        <<Protocol>>
+        +meminfo() str
+        +stat() str
+    }
     class Timer {
         <<Protocol>>
         +now() datetime
@@ -2190,7 +2195,7 @@ The figure below is a C4 component diagram.
 flowchart TB
     core["ithildinruntime.core<br/>the code every module shares"]
     journal["ithildinruntime.journal<br/>the journal's writer and reader,<br/>and the book its entries replay to"]
-    adapters["adapters<br/>S3 and folder stores and buckets,<br/>SQS and named-pipe queues, two clocks,<br/>and the time servers' sampler"]
+    adapters["adapters<br/>S3 and folder stores and buckets,<br/>SQS and named-pipe queues, two clocks,<br/>the time servers' sampler, the alerts<br/>and the reader of the VM's load"]
     data["data"]
     alpha["alpha"]
     risk["risk"]
@@ -2294,7 +2299,7 @@ An arrow means "may import". The diagram draws four rules.
      The one exception is its report to the session-ready check in CloudWatch, which goes through `adapters`.
    - Only the entry points read the plan's mode, and a module is handed only the decisions.
 3. **Only `runtime` imports `execution.brokers`**, and only the execution worker's entry point builds a broker, which it hands to `OrderPath` alone.
-4. **Only `runtime` imports `adapters`**, which holds the S3 and memory-backed folder stores, the S3 and folder read-only buckets, the SQS and named-pipe queues, the history and wall clocks, and the sampler that asks the time servers. So each of the outside libraries in the table below is imported in one module.
+4. **Only `runtime` imports `adapters`**, which holds the S3 and memory-backed folder stores, the S3 and folder read-only buckets, the SQS and named-pipe queues, the history and wall clocks, the sampler that asks the time servers, the alerts, which write an alarm line to the host's journal or post a page to the push topic, and the reader of the VM's own memory and CPU, which monitoring's watch judges. So each of the outside libraries in the table below is imported in one module.
 
    **Table:** The one module that imports each of five outside libraries
 

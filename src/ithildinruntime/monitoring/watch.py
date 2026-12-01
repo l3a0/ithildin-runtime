@@ -1,8 +1,8 @@
-"""Monitoring's watch, on its own timer: the clock, the supervisor's heartbeat and owed pages.
+"""Monitoring's watch, on its own timer: the clock, the supervisor, load and owed pages.
 
 A decision runs a few times a day, and a fault between two of them must still
 page. So monitoring runs a watch beside its receive loop, every `WATCH_EVERY`
-seconds from its start through the session, and each tick does three things.
+seconds from its start through the session, and each tick does five things.
 
 1. **It reads the clock** through `Clock.reading`, from the time servers'
    answers in memory, and records each reading as one line of the host's
@@ -19,9 +19,21 @@ seconds from its start through the session, and each tick does three things.
    stays gone pages once. The watch stops judging once the run's stop or halt is
    stored, so a run that ended raises no second alarm for the supervisors that
    exited after it.
-3. **It pushes again each claim left unsent** past `pages.CLAIM_LIMIT`, at its
-   start and every `SWEEP_EVERY` seconds, under the run's pages and the
-   deployment's flags.
+3. **It pages the load the release fixes**, once, at its first tick: the
+   findings `runtime/deployment.py`'s `release_load` computes from the plan and
+   the release's table, as `monitoring/load.py` says. A finding at the rewrite's
+   planning level, or past a VM group's deployments, is claimed under `load/`,
+   so it pages once in an environment whatever run or release meets it. A
+   computation that raises pages that the figures could not be read.
+4. **It reads the VM's memory and CPU** through its `Host`, records each reading
+   as one `LOAD` line of the host's journal, and pages a use past its limit, or a
+   reading that fails, once per measure, VM and hour through a claim under the
+   run's pages. The claim names the VM by its boot id, so each VM of a cluster
+   pages its own. CPU is averaged over the last `CPU_WINDOW`, which lives in
+   memory, so it pages nothing until the watch has read a whole hour.
+5. **It pushes again each claim left unsent** past `pages.CLAIM_LIMIT`, at its
+   start and every `SWEEP_EVERY` seconds, under the run's pages, the
+   deployment's flags and the load pages.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
@@ -33,7 +45,8 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
-from collections.abc import Callable, Mapping
+from collections import deque
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timedelta
 
 from ithildinruntime.core import (
@@ -44,6 +57,7 @@ from ithildinruntime.core import (
     ClockReading,
     CodecError,
     Heartbeat,
+    Host,
     StoreError,
     Timer,
     answer_fault,
@@ -51,6 +65,8 @@ from ithildinruntime.core import (
     flags_prefix,
     heartbeat_key,
     heartbeats_prefix,
+    load_claim_key,
+    load_prefix,
     page_claim_key,
     pages_prefix,
     run_halt_key,
@@ -58,7 +74,16 @@ from ithildinruntime.core import (
     utc_time_part,
 )
 
-from .alarms import CLOCK_FAULT, CLOCK_NEAR, SUPERVISOR_STALE
+from .alarms import CLOCK_FAULT, CLOCK_NEAR, LOAD_NEAR, LOAD_PLANNING, SUPERVISOR_STALE
+from .load import (
+    CPU_BASELINE,
+    CPU_LIMIT,
+    CPU_WINDOW,
+    MEMORY_LIMIT,
+    LoadFinding,
+    cpu_times,
+    memory_of,
+)
 from .pages import Paged, Pages
 
 __all__ = [
@@ -134,7 +159,7 @@ def clock_alarms(reading: ClockReading) -> list[tuple[str, str, bool]]:
 
 
 class Watch:
-    """Monitoring's timer: the clock, the supervisor's heartbeat and owed pages, each tick."""
+    """Monitoring's timer: the clock, the supervisor's heartbeat, load and owed pages, each tick."""
 
     def __init__(
         self,
@@ -147,6 +172,9 @@ class Watch:
         clock: Clock | None,
         record: Callable[[str], None],
         counts: Callable[[], Mapping[str, tuple[int, int]]] = dict,
+        load: Callable[[], Sequence[LoadFinding]] | None = None,
+        host: Host | None = None,
+        boot: str | None = None,
         every: float = WATCH_EVERY,
         sweep_every: float = SWEEP_EVERY,
         supervisor_limit: timedelta = SUPERVISOR_LIMIT,
@@ -162,6 +190,14 @@ class Watch:
         self._every = every
         self._sweep_every = sweep_every
         self._supervisor_limit = supervisor_limit
+        if host is not None and boot is None:
+            raise ValueError("a watch that reads the VM's load is handed the VM's boot id")
+        self._load = load
+        self._load_paged = False
+        self._host = host
+        self._boot = boot
+        # Each CPU reading as (moment, busy, total), back to the newest at least a window old.
+        self._cpu: deque[tuple[float, int, int]] = deque()
         self._started: datetime | None = None
         self._started_moment: float | None = None
         self._last_tick: float | None = None
@@ -214,7 +250,14 @@ class Watch:
         if self._started is None:
             self._started = now
         outcomes: list[Paged] = []
-        for part in (self._watch_clock, self._watch_supervisor, self._sweep):
+        parts = (
+            self._watch_clock,
+            self._watch_supervisor,
+            self._watch_release_load,
+            self._watch_host,
+            self._sweep,
+        )
+        for part in parts:
             try:
                 outcomes += part(now)
             except Exception as error:
@@ -314,13 +357,129 @@ class Watch:
         claim = page_claim_key(self._deployment, self._run, f"supervisor-stale-{part}")
         return [self._pages.page(alarm, claim)]
 
+    def _watch_release_load(self, now: datetime) -> list[Paged]:
+        if self._load is None or self._load_paged:
+            return []
+        try:
+            findings = list(self._load())
+        except Exception as error:
+            findings = [
+                LoadFinding(
+                    False,
+                    "release",
+                    "unread",
+                    f"the load the release fixes for {self._run} could not be computed from "
+                    f"the plan and the release's table: {type(error).__name__}. Nothing reads "
+                    "it as no load, so the decisions, portfolios and deployments on a VM group "
+                    "are unjudged until monitoring's unit restarts on a release that computes "
+                    "them",
+                    False,
+                )
+            ]
+        outcomes = []
+        for found in findings:
+            kind = LOAD_PLANNING if found.planning else LOAD_NEAR
+            claim = (
+                load_claim_key(found.parameter, found.level)
+                if found.lasting
+                else page_claim_key(
+                    self._deployment, self._run, f"load-{found.parameter}-{found.level}"
+                )
+            )
+            outcomes.append(self._pages.page(kind(found.reason, scope=found.parameter), claim))
+        self._load_paged = True
+        return outcomes
+
+    def _watch_host(self, now: datetime) -> list[Paged]:
+        if self._host is None:
+            return []
+        boot = self._boot
+        assert boot is not None
+        line: dict[str, object] = {"read_at": now.isoformat(), "boot": boot}
+        found: list[tuple[str, str]] = []
+        try:
+            total, available = memory_of(self._host.meminfo())
+            used = 1 - available / total
+        except Exception as error:
+            line["memory"] = {"failed": type(error).__name__}
+            found.append(("memory-unread", _unread("memory", "/proc/meminfo", error)))
+        else:
+            line["memory"] = {"total_kb": total, "available_kb": available, "used": round(used, 4)}
+            if used > MEMORY_LIMIT:
+                found.append(
+                    (
+                        "memory",
+                        f"the VM's memory use is {used:.1%}, past its limit of "
+                        f"{MEMORY_LIMIT:.0%}: {(total - available) / 2**20:.2f} GiB of "
+                        f"{total / 2**20:.2f} GiB is in use and not available",
+                    )
+                )
+        moment = self._timer.monotonic()
+        try:
+            busy, ticks = cpu_times(self._host.stat())
+            hour = self._cpu_over_window(moment, busy, ticks)
+        except Exception as error:
+            line["cpu"] = {"failed": type(error).__name__}
+            found.append(("cpu-unread", _unread("CPU", "/proc/stat", error)))
+        else:
+            line["cpu"] = {
+                "busy": busy,
+                "total": ticks,
+                "hour": None if hour is None else round(hour, 4),
+            }
+            if hour is not None and hour > CPU_LIMIT:
+                found.append(
+                    (
+                        "cpu",
+                        f"the VM's CPU use averaged {hour:.1%} over the last "
+                        f"{CPU_WINDOW.total_seconds() / 3600:.0f} hour, past its limit of "
+                        f"{CPU_LIMIT:.0%}, which is 75% of the machine's baseline of "
+                        f"{CPU_BASELINE:.0%}. Above the baseline it spends its CPU credits "
+                        "and then bills for more",
+                    )
+                )
+        self._record("LOAD " + json.dumps(line, sort_keys=True))
+        hour_part = now.strftime("%Y%m%dT%HZ")
+        outcomes = []
+        for measure, reason in found:
+            alarm = LOAD_NEAR(
+                f"{reason}, read at {now:%Y-%m-%dT%H:%M}Z on the VM of boot {boot}",
+                scope=f"{measure}:{boot}",
+            )
+            claim = page_claim_key(
+                self._deployment, self._run, f"load-{measure}-{boot}-{hour_part}"
+            )
+            outcomes.append(self._pages.page(alarm, claim))
+        return outcomes
+
+    def _cpu_over_window(self, moment: float, busy: int, ticks: int) -> float | None:
+        """The share of CPU time busy over the last window, or `None` before a whole window."""
+        window = CPU_WINDOW.total_seconds()
+        if self._cpu and (busy < self._cpu[-1][1] or ticks < self._cpu[-1][2]):
+            # Counters since boot only grow, so a reading that goes back is not one to trust.
+            raise ValueError(f"/proc/stat's cpu times went back to {busy} of {ticks}")
+        self._cpu.append((moment, busy, ticks))
+        while len(self._cpu) > 1 and moment - self._cpu[1][0] >= window:
+            self._cpu.popleft()
+        first_at, first_busy, first_ticks = self._cpu[0]
+        if moment - first_at < window:
+            return None
+        if ticks == first_ticks:
+            raise ValueError(f"/proc/stat's cpu times stood still at {ticks} for a window")
+        return (busy - first_busy) / (ticks - first_ticks)
+
     def hold_unsent(self) -> None:
         """Hold owed each page the sweep covers with no sent record, before the first decision."""
         for prefix in self._prefixes():
             self._pages.hold_unsent(prefix)
 
-    def _prefixes(self) -> tuple[str, str]:
-        return pages_prefix(self._deployment, self._run), flags_prefix(self._deployment)
+    def _prefixes(self) -> tuple[str, str, str]:
+        """Every prefix the watch and the stage claim a page under, which the sweep reads."""
+        return (
+            pages_prefix(self._deployment, self._run),
+            flags_prefix(self._deployment),
+            load_prefix(),
+        )
 
     def _sweep(self, now: datetime) -> list[Paged]:
         moment = self._timer.monotonic()
@@ -331,3 +490,10 @@ class Watch:
         for prefix in self._prefixes():
             outcomes += [paged for _, paged in self._pages.resend(prefix)]
         return outcomes
+
+
+def _unread(measure: str, source: str, error: Exception) -> str:
+    return (
+        f"the VM's {measure} could not be read from {source}: {type(error).__name__}. Nothing "
+        "reads it as no load, so it is unjudged while it stays unread"
+    )
