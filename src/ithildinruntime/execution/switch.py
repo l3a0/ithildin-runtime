@@ -139,8 +139,9 @@ class KillSwitch:
 
     `brokers` builds the broker for a decision's time, or is the `Halt` that
     says why this run has none. `decisions` are the plan's decision times in
-    order, and none on a weekday market holiday, where step 1 of the module's
-    docstring says what the pass does. `closed` says the run's day holds no
+    order, and none on a weekday market holiday or on an open day whose plan
+    holds no decision, where step 1 of the module's docstring says what the
+    pass does. `closed` says the run's day holds no
     session in the session table. The broker is built for the newest one
     at or before the clock's time, or the first one where the clock reads
     earlier, because a simulated broker prices its account by a decision.
@@ -234,7 +235,7 @@ class KillSwitch:
             # A weekday market holiday's run builds no broker, and no order fills before the next
             # session's start reads the broker again. A pull a pass already journaled done, with
             # no order open since, needs none. An open day whose plan holds no decision, such as
-            # an early close that dropped a clock-time decision, halts in `_at` instead.
+            # an early close that dropped every decision, halts in `_at` instead.
             held = account.view(report)
             if pull in held.switched and not held.live:
                 return True

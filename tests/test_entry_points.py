@@ -376,7 +376,7 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     entry.run_execution(run.worker("execution"), clock=HistoryClock(readings=None), servers=None)
     kept = seen["kept"]
     assert isinstance(kept.handler, KillSwitch)
-    # The pass builds its broker for the plan's decisions, and none would read as a holiday.
+    # The pass builds its broker for the plan's decisions, and with none it would halt.
     assert kept.handler._decisions == (first, at)
     assert kept.handler._closed is False
     assert kept.key == kill_switch_key(ACCOUNT)
@@ -438,3 +438,21 @@ def test_a_runs_day_is_closed_only_where_it_holds_no_session(mode, run, closed) 
         pings=(),
     )
     assert entry.closed_day(plan) is closed
+
+
+@pytest.mark.parametrize("run", ["2026-11-28", "2099-01-05"])
+def test_a_runs_day_the_session_table_cannot_place_halts_rather_than_reading_closed(run) -> None:
+    """A Saturday, and a Monday past the table's last date."""
+    from ithildinruntime.core import Halt, Plan
+
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=run,
+        mode=Mode.SHADOW,
+        release=RELEASE,
+        decisions=(),
+        pings=(),
+    )
+    with pytest.raises(Halt):
+        entry.closed_day(plan)

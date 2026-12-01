@@ -426,10 +426,18 @@ def run_portfolio(worker: Worker) -> int:
 
 
 def closed_day(plan: Plan) -> bool:
-    """Whether a run's day holds no session, as a weekday market holiday's does."""
+    """Whether a run's day holds no session, as a weekday market holiday's does.
+
+    A day the session table cannot place, past its range or on a weekend, halts
+    rather than reading as closed, since closed lets the kill switch's pass skip
+    the broker.
+    """
     if Mode(plan.mode) is Mode.BACKTEST:
         return False
-    return date.fromisoformat(plan.run) not in load_sessions().sessions
+    day = date.fromisoformat(plan.run)
+    table = load_sessions()
+    table.offset_on(day)
+    return day not in table.sessions
 
 
 def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) -> int:

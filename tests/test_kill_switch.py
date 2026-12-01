@@ -324,7 +324,7 @@ def test_no_broker_halts_the_pass_naming_the_console() -> None:
 
 
 def no_broker(at):
-    raise AssertionError("a holiday's pass builds no broker")
+    raise AssertionError("a pass on a plan with no decision builds no broker")
 
 
 def test_a_holidays_pass_reads_a_pull_already_done_as_done_and_journals_nothing() -> None:
@@ -382,7 +382,7 @@ def test_a_holidays_pass_halts_on_a_second_pull_after_the_first_was_done() -> No
 
 
 def test_an_open_days_pass_with_no_decision_halts_on_a_pull_already_done() -> None:
-    """An early close that dropped a clock-time decision trades, so the pass reads the broker."""
+    """An open day whose plan holds no decision trades, so a pull already done still halts."""
     made = resting()
     pull(made)
     assert switch(made)(lambda: None) is True
