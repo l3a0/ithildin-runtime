@@ -28,8 +28,8 @@ an alert channel and never the environment's name.
    caught before its session. The host's timer starts each weekday's run at
    `SESSION_TIMER`, and the session-ready check is due `SESSION_READY_MARGIN`
    after it. Each environment's timer unit and its apply of the session-ready
-   module read these, through `timer_calendar` and `ready_schedule`, which
-   #202 provides on shadow.
+   module, which #202 provides on shadow, read these through `timer_calendar`
+   and `ready_schedule`.
 """
 
 from __future__ import annotations

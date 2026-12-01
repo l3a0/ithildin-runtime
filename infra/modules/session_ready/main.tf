@@ -148,11 +148,12 @@ locals {
   ]
   pulse_lines = [
     "${var.environment} ${var.account}: the session-ready check's schedule for ${var.deployment} has written nothing for four days, so the check cannot page a missed morning.",
-    "Run first: aws scheduler get-schedule --group-name ${local.name} --name ${local.name}-due",
+    "Run first: aws scheduler get-schedule --region ${local.region} --group-name ${local.name} --name ${local.name}-due",
     "Runbook: docs/halts-and-drills.md, The session-ready check's schedule stopped writing",
   ]
   # The one grant both writers of the namespace take: the schedule's role here, and the
-  # supervisor's role, which #202 gives it from the reporter_policy_json output.
+  # supervisor's role, which each environment's apply gives it from the
+  # reporter_policy_json output, #202 on shadow.
   write_metric = jsonencode({
     Version = "2012-10-17"
     Statement = [{

@@ -3,9 +3,9 @@
 # healthy. The second fires on four 24-hour spans in a row with no pulse from the schedule,
 # and counts a span with no data as a failure. Each alarm's route carries only its own change to
 # ALARM, to the destination the owner made, with a dead-letter queue only those rules may
-# write. Every grant and trust the module writes is read from the configured policy, so a
-# widened one fails here. A grant attached to a role from outside the module is #202's to
-# refuse. Each run that expects a refusal breaks one check alone.
+# write. Each role's one inline policy and its trust are read from the configured policy, so
+# widening either fails here. A policy resource or attachment added to the module, or one
+# attached from outside it, is not read here, and #202 refuses it. Each run that expects a refusal breaks one check alone.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -232,7 +232,7 @@ run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destinatio
   }
 
   assert {
-    condition     = toset(output.check.dead.Statement[0].Condition.ArnEquals["aws:SourceArn"]) == toset([for r in aws_cloudwatch_event_rule.page : r.arn])
+    condition     = length(output.check.dead.Statement) == 1 && output.check.dead.Statement[0].Principal == { Service = "events.amazonaws.com" } && toset(output.check.dead.Statement[0].Condition.ArnEquals["aws:SourceArn"]) == toset([for r in aws_cloudwatch_event_rule.page : r.arn])
     error_message = "Only the two rules may write the dead-letter queue."
   }
 
@@ -247,7 +247,7 @@ run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destinatio
   }
 
   assert {
-    condition     = strcontains(output.check.templates["schedule"], "Run first: aws scheduler get-schedule --group-name example-session-ready-shadow --name example-session-ready-shadow-due") && strcontains(output.check.templates["schedule"], "Runbook: docs/halts-and-drills.md, The session-ready check's schedule stopped writing")
+    condition     = strcontains(output.check.templates["schedule"], "Run first: aws scheduler get-schedule --region us-east-1 --group-name example-session-ready-shadow --name example-session-ready-shadow-due") && strcontains(output.check.templates["schedule"], "Runbook: docs/halts-and-drills.md, The session-ready check's schedule stopped writing")
     error_message = "The schedule's page names the schedule in its own group, and carries its own runbook row."
   }
 

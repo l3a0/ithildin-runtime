@@ -1509,7 +1509,7 @@ The run's stop waits for three things, as design.md's [Who stores the stop, and 
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries.
-3. The run's end has passed, the later of the market's close and the plan's last ping-only entry, and the run has read the day's fills.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and the run has read the day's fills, which [#151](https://github.com/l3a0/ithildin-runtime/issues/151) adds.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 

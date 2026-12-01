@@ -1063,7 +1063,8 @@ def test_a_stall_alarm_says_a_later_restart_can_still_store_the_stop(world: Worl
     (alarm,) = world.alarms()
     assert (
         "unless every missing result and record lands and a person starts the supervisor's unit "
-        "again before midnight in New York on the run's day, which stores the stop" in alarm
+        "again on this boot before midnight in New York on the run's day, which stores the stop"
+        in alarm
     )
     assert world.raised()[0].clears is Clears.OPERATOR
 
@@ -1087,9 +1088,26 @@ def test_a_restart_on_the_runs_own_new_york_day_stores_its_stop(world: World) ->
     world.timer.at = datetime(2026, 10, 2, 23, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(
         UTC
     )
-    outcome = world.supervisor(boot="boot-b").run(trading_day(world.timer.now()))
+    outcome = world.supervisor().run(trading_day(world.timer.now()))
     assert outcome.code == EXIT_STOPPED, outcome.line
     assert _stop_of(world) is not None
+    assert world.held() == []
+
+
+def test_a_restart_on_another_boot_stores_the_stop_and_holds_as_a_lost_machine(
+    world: World,
+) -> None:
+    from zoneinfo import ZoneInfo
+
+    from ithildinruntime.runtime.entry import trading_day
+
+    _stalled_then_landed(world)
+    world.timer.at = datetime(2026, 10, 2, 23, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(
+        UTC
+    )
+    world.supervisor(boot="boot-b").run(trading_day(world.timer.now()))
+    assert _stop_of(world) is not None
+    assert world.held() != []
 
 
 def test_a_restart_after_midnight_in_new_york_stores_no_stop_for_the_stalled_run(
@@ -1104,7 +1122,8 @@ def test_a_restart_after_midnight_in_new_york_stores_no_stop_for_the_stalled_run
     world.timer.at = datetime(2026, 10, 3, 0, 30, tzinfo=ZoneInfo("America/New_York")).astimezone(
         UTC
     )
-    world.supervisor(boot="boot-b").run(trading_day(world.timer.now()))
+    outcome = world.supervisor().run(trading_day(world.timer.now()))
+    assert outcome.code == EXIT_STOPPED and "no run starts" in outcome.line, outcome.line
     assert _stop_of(world) is None
 
 

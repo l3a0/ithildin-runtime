@@ -30,7 +30,9 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    still missing alarms, naming each stage and decision without one, and so
    does a ping-only entry monitoring has not recorded that long past its own
    time. The supervisor then exits with no stop. The host's timer, which #202 sets later than
-   this, ends the run, and the next start holds its strategies.
+   this, ends the run, and the next session's start holds its strategies,
+   unless a start on the same boot before midnight in New York on the run's
+   day finds every result and record landed and stores the stop.
 4. **A page repeats while its cause lasts.** The forwarder and monitoring page
    a cause at once, again every `PAGE_AGAIN_FIRST` for its first
    `PAGE_AGAIN_FIRST_FOR`, then every `PAGE_AGAIN_LATER`, and take a cause with

@@ -41,7 +41,7 @@ One start runs in this order.
    run's end has passed by `STOP_AFTER_CLOSE`. The run's end is the later of its
    session's close and its last ping-only entry, so a holiday's run ends after
    its ping and an early close's after the full day's ping. #151
-   adds a third condition, that the run has read the day's fills. Outside a
+   adds a fourth condition, that the run has read the day's fills. Outside a
    backtest it first reads the run's halt, and stores the stop only where the
    store answers that there is none. Where the run's halt could not be stored, a
    halt of each strategy stands in for it, and where none of those can be
@@ -537,8 +537,8 @@ class Supervisor:
                     "session's start "
                     "holds every strategy, unless every missing result and record lands and a "
                     "person "
-                    "starts the supervisor's unit again before midnight in New York on the run's "
-                    "day, which stores the stop, "
+                    "starts the supervisor's unit again on this boot before midnight in New "
+                    "York on the run's day, which stores the stop, "
                     "or the run's "
                     "halt where one is owed",
                 )
