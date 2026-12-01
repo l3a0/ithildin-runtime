@@ -43,6 +43,7 @@ from ithildinruntime.core import (
     Alarm,
     BlobHeader,
     DecisionResult,
+    Event,
     EventKind,
     Mode,
     OutputFile,
@@ -900,3 +901,125 @@ class Refusing:
 
     def __getattr__(self, name):
         return getattr(self._store, name)
+
+
+@dataclass(eq=False)
+class _Held:
+    """One message of a `SharedQueue`: its event, when it shows again, and its receives."""
+
+    body: str
+    event: Event
+    visible_at: float = 0.0
+    receives: int = 0
+
+
+class SharedQueue:
+    """One queue several receive loops take from, which hides and hands out again as SQS does.
+
+    - A receive hides each message it hands out for `visibility` seconds, under
+      a new handle, and counts the receive.
+    - `extend` hides the message again for `visibility` seconds from now, and
+      `release` shows it at once, as a loop's drain does.
+    - `done` deletes it. A handle an earlier receive gave no longer names it.
+    - Where `max_receives` is set, a message taken that many times goes to
+      `dead` on the next receive instead, as SQS's redrive policy moves it to a
+      dead-letter queue.
+
+    `consumer` gives each loop its own door to the queue, whose `open` a case
+    clears to keep that loop from receiving.
+    """
+
+    def __init__(
+        self, visibility: float = 30.0, max_receives: int | None = None, wait: float = 0.05
+    ) -> None:
+        self.visibility = visibility
+        self.max_receives = max_receives
+        self.wait = wait
+        self.lock = threading.Condition()
+        self.held: list[_Held] = []
+        self.dead: list[str] = []
+        self.done_keys: list[str] = []
+        self._handles = iter(range(1, 1_000_000))
+
+    def put(self, key: str, bucket: str = "folder", kind: EventKind = EventKind.CREATED) -> None:
+        from ithildinruntime.core import parse_event
+
+        body = event_body(bucket, key, kind, "tag", "0")
+        with self.lock:
+            self.held.append(_Held(body, parse_event(body, self._handle())))
+            self.lock.notify_all()
+
+    def _handle(self) -> str:
+        return f"shared-{next(self._handles)}"
+
+    def _visible(self, now: float) -> list[_Held]:
+        return [held for held in self.held if held.visible_at <= now]
+
+    def receive(self, limit: int, door: SharedDoor) -> tuple[Event, ...]:
+        from ithildinruntime.core import parse_event
+
+        with self.lock:
+            if not door.open.is_set() or not self._visible(time.monotonic()):
+                self.lock.wait(self.wait)
+            if not door.open.is_set():
+                return ()
+            now, taken = time.monotonic(), []
+            for held in self._visible(now):
+                if len(taken) >= limit:
+                    break
+                if self.max_receives is not None and held.receives >= self.max_receives:
+                    self.held.remove(held)
+                    self.dead.append(held.event.key)
+                    continue
+                held.receives += 1
+                held.visible_at = now + self.visibility
+                held.event = parse_event(held.body, self._handle())
+                taken.append(held.event)
+            return tuple(taken)
+
+    def _find(self, event: Event) -> _Held | None:
+        return next((held for held in self.held if held.event.handle == event.handle), None)
+
+    def done(self, event: Event) -> None:
+        with self.lock:
+            held = self._find(event)
+            if held is not None:
+                self.held.remove(held)
+                self.done_keys.append(event.key)
+
+    def extend(self, event: Event) -> None:
+        with self.lock:
+            held = self._find(event)
+            if held is not None:
+                held.visible_at = time.monotonic() + self.visibility
+
+    def release(self, event: Event) -> None:
+        with self.lock:
+            held = self._find(event)
+            if held is not None:
+                held.visible_at = time.monotonic()
+                self.lock.notify_all()
+
+    def consumer(self) -> SharedDoor:
+        return SharedDoor(self)
+
+
+class SharedDoor:
+    """One loop's door to a `SharedQueue`, open unless a case clears `open`."""
+
+    def __init__(self, queue: SharedQueue) -> None:
+        self.queue = queue
+        self.open = threading.Event()
+        self.open.set()
+
+    def receive(self, limit: int) -> tuple[Event, ...]:
+        return self.queue.receive(limit, self)
+
+    def done(self, event: Event) -> None:
+        self.queue.done(event)
+
+    def extend(self, event: Event) -> None:
+        self.queue.extend(event)
+
+    def release(self, event: Event) -> None:
+        self.queue.release(event)

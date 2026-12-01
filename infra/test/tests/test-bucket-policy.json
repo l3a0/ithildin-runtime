@@ -31,7 +31,9 @@
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-test/runs/*",
         "arn:aws:s3:::ithildin-runtime-test/journal/*",
-        "arn:aws:s3:::ithildin-runtime-test/sim/*"
+        "arn:aws:s3:::ithildin-runtime-test/sim/*",
+        "arn:aws:s3:::ithildin-runtime-test/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/halts/*"
       ],
       "Sid": "RefuseCreateOnlyWritesWithoutIfNoneMatch"
     },
@@ -45,7 +47,9 @@
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-test/runs/*",
         "arn:aws:s3:::ithildin-runtime-test/journal/*",
-        "arn:aws:s3:::ithildin-runtime-test/sim/*"
+        "arn:aws:s3:::ithildin-runtime-test/sim/*",
+        "arn:aws:s3:::ithildin-runtime-test/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/halts/*"
       ],
       "Sid": "RefuseCreateOnlyDeletes"
     },
@@ -194,6 +198,36 @@
         "arn:aws:s3:::ithildin-runtime-test/accounts/*/strategies/*/off.json"
       ],
       "Sid": "RefuseOffSwitchDeletes"
+    },
+    {
+      "Action": "s3:DeleteObjectVersion",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/releases/*"
+      ],
+      "Sid": "RefuseReleaseVersionDeletes"
+    },
+    {
+      "Action": [
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/caps.json",
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/releases/*"
+      ],
+      "Sid": "RefuseCapsAndReleaseWrites"
     },
     {
       "Action": [

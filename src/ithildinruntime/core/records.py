@@ -850,8 +850,10 @@ class OrderRecord(_Record):
     - `entries` names each entry that moved it, oldest first. A `disputed_fill`
       and a repeated `fill` move no order, so neither is named.
     - `sent_at` is its `sending` entry's `built_at`, or `None` before one.
-    - `cancel_at` is its first `cancel` entry's `built_at`, or `None` before one,
-      which the unsettled cancel's deadline counts from.
+    - `cancel_at` is the `built_at` of its first `cancel` entry since it last
+      left `CancelSent`, or `None` before one, which the unsettled cancel's
+      deadline counts from. A cancel the broker refused lends a later cancel
+      none of its age.
     """
 
     intent: OrderIntent

@@ -9,8 +9,8 @@ has come, in four steps.
 1. **It reads the entry's record**, at `ping_entry_key`. One already stored
    means an earlier start or another instance took the entry, so it pings
    nothing. A store that refuses or does not answer the read leaves the entry
-   for the next tick, and writes one `MONITORING` line naming the entry and the
-   error's type.
+   for the next tick, and writes a `MONITORING` line naming the entry and the
+   error's type, once for each type of error it meets.
 2. **It waits for each earlier decision of the plan.** While a decision at or
    before the entry has no result of monitoring's stored, or the store does not
    answer for one, it leaves the entry for the next tick, recording and caching
@@ -25,9 +25,10 @@ has come, in four steps.
 4. **It records the entry**, create-only, as a `PingEntry` naming whether the
    ping went and why not where it did not. The supervisor's stop waits for this
    record, as it waits for each decision's results. A store that refuses or does
-   not answer the record leaves it for the next tick, and writes one
-   `MONITORING` line naming the entry and the error's type, since the stall
-   alarm an hour later names the entry but not why.
+   not answer the record leaves it for the next tick, and writes a
+   `MONITORING` line naming the entry and the error's type, once for each type
+   of error it meets, since the stall alarm an hour later names the entry but
+   not why.
 
 An entry whose time came while monitoring was down is taken when it starts, so
 the ping is late and the check, already down, comes back up.

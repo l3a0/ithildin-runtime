@@ -83,6 +83,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     IN_DOUBT_LIMIT,
     STALL_AFTER_CLOSE,
     STOP_AFTER_CLOSE,
+    past_deadline,
 )
 from ithildinruntime.runtime.supervisor.hold import CAUSE, COMPONENT
 from tests.support.journals import (
@@ -94,6 +95,7 @@ from tests.support.journals import (
     WRITER,
     add,
     cancel,
+    cancel_refused,
     decision,
     opening,
     placed,
@@ -537,6 +539,55 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
     assert "Clearing this alarm settles nothing" in alarm
     assert alarm.endswith("so the owner rules on the account until then")
+
+
+@pytest.mark.parametrize("step", [-1, 0, 1])
+def test_a_cancel_after_a_refused_one_counts_its_deadline_from_its_own_entry(
+    world: World, step: int
+) -> None:
+    """#304: a cancel the broker refused lends the next cancel of the order none of its age."""
+    world.opened()
+    world.ran()
+    held = _cancel_pending(world, CLOSE - timedelta(minutes=40), CLOSE - timedelta(minutes=30))
+    asked = world.journal.head().seq
+    world.journal.record(
+        world.journal.view(), cancel_refused(held, asked), CLOSE - timedelta(minutes=30)
+    )
+    # Sent a minute after the decision, so the page's time is the cancel's and not the decision's.
+    again = cancel(held, "b1", 2, asked)
+    world.journal.record(world.journal.view(), again, CLOSE - timedelta(minutes=19))
+    deadline = CLOSE - timedelta(minutes=17)
+    world.timer.at = deadline + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    halt = world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat()))
+    if step <= 0:
+        assert halt is None and outcome.code == EXIT_ASKED, outcome.line
+        return
+    assert outcome.code == EXIT_HALTED, outcome.line
+    reason = decode(halt, RunHalt).reason
+    assert f"unsettled since {CLOSE - timedelta(minutes=19):%Y-%m-%d %H:%M:%S} UTC" in reason
+    assert f"{deadline:%Y-%m-%d %H:%M:%S}" in reason
+
+
+def test_an_unsettled_cancel_with_no_cancel_time_dates_its_page_from_the_send(
+    world: World,
+) -> None:
+    """A `CancelSent` record with no `cancel_at`, which no fold gives, dates from its sending.
+
+    That is where its deadline counts from, the in-doubt limit's start. The send
+    is early enough that 30 minutes from it comes before the cancel cutoff, so
+    the deadline tells the send apart from the decision and from the 2-minute limit.
+    """
+    world.opened()
+    sent = CLOSE - timedelta(minutes=60)
+    held = _cancel_pending(world, sent, CLOSE - timedelta(minutes=20))
+    view = world.journal.view()
+    order = dataclasses.replace(view.orders[held], cancel_at=None)
+    decision_at = view.decisions[order.decision].decision_at
+    (late,) = past_deadline([(order, decision_at)], CLOSE, SESSIONS, {})
+    assert f"unsettled since {sent:%Y-%m-%d %H:%M:%S} UTC" in late
+    assert f"past its deadline of {sent + IN_DOUBT_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in late
 
 
 def test_an_order_left_in_doubt_by_an_earlier_session_halts_at_once(world: World) -> None:
@@ -1116,6 +1167,85 @@ def test_a_restart_on_another_boot_stores_the_stop_and_holds_as_a_lost_machine(
     assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
 
 
+def test_another_boot_starts_the_supervisor_first_then_again_once_the_result_lands(
+    world: World,
+) -> None:
+    """The order the runbook gives after a reboot: the supervisor's first start on the new
+    boot holds every strategy, writes the release file that starts monitoring, and stalls at
+    once. A second start on that boot, once the result lands, stores the stop and holds
+    nothing more."""
+    from zoneinfo import ZoneInfo
+
+    from ithildinruntime.runtime.entry import trading_day
+
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    assert world.supervisor().run(TODAY).code == EXIT_STALLED
+    world.timer.at = datetime(2026, 10, 2, 23, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(
+        UTC
+    )
+    day = trading_day(world.timer.now())
+    first = world.supervisor(boot="boot-b").run(day)
+    assert first.code == EXIT_STALLED, first.line
+    assert (world.root / "local" / "release").read_text() == f"{RELEASE}\n{TODAY}\nboot-b\n"
+    held = world.held()
+    assert held != []
+    assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
+    assert _stop_of(world) is None
+    stall = world.alarms()[-1]
+    assert "Each strategy this start's alarms name as held stays held" in stall
+    # The result lands, as monitoring's does once the path unit has started it.
+    world.results()
+    second = world.supervisor(boot="boot-b").run(day)
+    assert second.code == EXIT_STOPPED, second.line
+    assert _stop_of(world) is not None
+    assert world.held() == held
+    assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
+
+
+def test_a_stall_alarm_after_a_hold_says_every_strategy_is_already_held(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    world.supervisor().run(TODAY)
+    world.supervisor(boot="boot-b").run(TODAY)
+    (stall,) = [a for a in world.alarms() if "ends with no stop" in a][1:]
+    assert stall.endswith(
+        "so the supervisor ends with no stop. Each strategy this start's alarms name as held "
+        "stays held while a halt no clear has released is there. Once every missing result and "
+        "record lands, a person who starts the supervisor's unit again on this boot before "
+        "midnight in New York on the run's day still stores the stop, or the run's halt where "
+        "one is owed, and "
+        "otherwise the next session's start holds every strategy"
+    )
+    assert "unless" not in stall
+
+
+def test_a_second_stall_on_the_new_boot_says_the_standing_halts_stay(world: World) -> None:
+    """A start on the new boot before the result lands finds no new unclean stop, yet the
+    first start's halts still stand, so its stall alarm makes no promise either."""
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    world.supervisor().run(TODAY)
+    world.supervisor(boot="boot-b").run(TODAY)
+    held, pauses = world.held(), world.pauses()
+    assert world.supervisor(boot="boot-b").run(TODAY).code == EXIT_STALLED
+    alarms = world.alarms()
+    assert "chan_bollinger is still held by a halt no clear has released" in alarms[-2]
+    assert "Each strategy this start's alarms name as held stays held" in alarms[-1]
+    assert "unless" not in alarms[-1]
+    # The repeated start is safe: it adds no halt and no pause, and stores no stop.
+    assert (world.held(), world.pauses(), _stop_of(world)) == (held, pauses, None)
+    world.results()
+    assert world.supervisor(boot="boot-b").run(TODAY).code == EXIT_STOPPED
+    assert _stop_of(world) is not None and world.held() == held
+
+
 def test_a_restart_after_midnight_on_a_weekend_starts_no_run_and_stores_no_stop(
     world: World,
 ) -> None:
@@ -1597,6 +1727,34 @@ def test_halts_that_cannot_be_listed_are_named_and_halt_the_run(world: World) ->
     assert f"{CHAN} (whose halts could not be read:" in alarm
     stored = decode(world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())), RunHalt)
     assert "a halt still owed cannot be ruled out" in stored.reason
+
+
+def test_a_stall_after_halts_that_could_not_be_read_says_they_stay_while_a_halt_is_there(
+    world: World,
+) -> None:
+    """The start's read of a strategy's halts fails once, and the watch's reads answer, so the
+    run stalls rather than halts, and the stall alarm makes no promise for that strategy."""
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    folder = strategy_halts_prefix(ACCOUNT, CHAN)
+    lists = 0
+
+    def refused(call: str, key: str) -> bool:
+        nonlocal lists
+        if call == "list" and key == folder:
+            lists += 1
+            return lists == 1
+        return False
+
+    _refusing(world, refused)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert world.held() == []
+    stall = world.alarms()[-1]
+    assert "stays held while a halt no clear has released is there" in stall
+    assert "unless" not in stall
 
 
 def test_halts_that_cannot_be_listed_at_the_stop_store_no_stop(world: World) -> None:

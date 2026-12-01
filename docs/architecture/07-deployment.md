@@ -211,7 +211,7 @@ Pulling the switch needs no deploy.
 
 #### Who may write the hard caps and the releases
 
-The hard caps blob can be written or deleted only by the owner's credential. An explicit refusal in the bucket's policy for every other principal enforces that, because raising a cap raises a capital limit, which hard limit 1 keeps for the owner. Copying an older version back counts as a write, so the same refusal covers it. Only the owner's credential may write `accounts/<account>/releases/`, under the same refusal.
+The hard caps blob can be written or deleted only by the owner's credential. An explicit refusal in the bucket's policy for every other principal enforces that, because raising a cap raises a capital limit, which hard limit 1 keeps for the owner. Copying an older version back counts as a write, so the same refusal covers it. Only the owner's credential may write `accounts/<account>/releases/`, under the same refusal, and no principal deletes a release's version, so the owner revokes one with a plain delete.
 
 ### Rule 5: the runtime's credential does only what the rules need
 
@@ -271,20 +271,22 @@ On the test bucket the test environment's apply credential may change them too, 
 
 #### What the bucket's policy refuses, and to whom
 
-The bucket's policy makes the nine refusals in this table.
+The bucket's policy makes the eleven refusals in this table.
 
 **Table:** What the bucket's policy refuses, by the principal it refuses
 
 | Refused to | What the policy refuses |
 | --- | --- |
 | The runtime's principals | Any write on the prefixes the table of what each role may do lists that lacks the refuse-if-it-exists condition, and any delete, while a lease may be rewritten with `If-Match` on its current tag, which takes, renews or releases it, or takes it over once expired |
-| Every principal, the owner's and the operator's included | Any write on `runs/`, `journal/` and `sim/` that lacks the refuse-if-it-exists condition, and any delete there |
+| Every principal, the owner's and the operator's included | Any write on `runs/`, `journal/`, `sim/`, `release/deploys/` and each halts folder, an account's and a strategy's, that lacks the refuse-if-it-exists condition, and any delete there |
 | Every principal | Any delete under `leases/` |
 | The owner's and the operator's principals | Any write under `leases/accounts/` that lacks `If-Match` |
 | Any principal that is not one of that environment's own runtime, deploy, promotion, plan, apply or VM change roles, the owner's or the operator's, or on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn` | Every S3 action on the bucket |
 | The operator | Any version delete |
 | Every principal but those who may clear the switch | Any delete of an account's switch, `accounts/<account>/switch.json`. On the shadow and paper buckets that leaves the owner and the operator. On the live bucket it leaves the owner, and the approved drill role for a delete that carries `If-Match` and names no version. The policy cannot test which tag the header names, so the drill job's code holds it to the role's own create's tag |
 | Every principal but those who may delete a fired loss stop or a strategy's off switch | Any delete of an account's fired loss stop, `accounts/<account>/stop.json`, and of a strategy's off switch, `accounts/<account>/strategies/<strategy>/off.json`. On the live bucket that leaves the owner alone, never the approved drill role. On the shadow and paper buckets it leaves the owner and the operator for a fired loss stop, and the owner alone for an off switch until the owner rules on the proposal that the operator may delete one too, listed in [Proposals awaiting a ruling](09-decisions.md#proposals-awaiting-a-ruling) |
+| All but the owner | Any write or delete of an account's hard caps, `accounts/<account>/caps.json`, and of its releases under `accounts/<account>/releases/`, a copy of an older version back included, as [Rule 4](#rule-4-the-kill-switch-and-the-hard-caps-are-blobs) says |
+| Every principal, the owner's included | Any version delete of a release blob under `accounts/<account>/releases/`, because a journaled clear reads it again at every view. The owner revokes a release with a plain delete, and copies the old version back to undo that |
 | All but the owner | Changes to the policy itself |
 
 An explicit refusal in a bucket policy overrides any role's own grant, so a role added later is refused without anyone remembering it.
@@ -292,13 +294,13 @@ An explicit refusal in a bucket policy overrides any role's own grant, so a role
 The table's refusals are written once, in the OpenTofu module `infra/modules/bucket/`, which every environment's bucket is meant to come from, and who each statement names is an input. So the suites that run against the test bucket meet the statements production will use. On the test bucket the test role is the runtime's principal, and the test environment's apply credential may change the policy beside the owner. Four details differ from the text above.
 
 1. The module also refuses changes to the bucket's encryption, replication, ownership and public access block to all but those who may change its settings, because it sets those itself.
-2. It refuses a multipart upload on `runs/`, `journal/` and `sim/` at its start rather than at its completion, because a multipart upload's first requests cannot carry `If-None-Match`.
-3. It does not yet carry Rule 4's refusal on the hard caps and the releases, or live's limit on the approved drill role's delete of the switch. The module gains both, with who they name as inputs, before a later environment's bucket stores anything, so the test bucket runs them too. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds those grants.
+2. It refuses a multipart upload on those create-only prefixes at its start rather than at its completion, because a multipart upload's first requests cannot carry `If-None-Match`.
+3. It names who may write the hard caps and the releases as an input, the owner's role on test and shadow, so the test bucket runs that refusal too. It does not yet carry live's limit on the approved drill role's delete of the switch, which the module gains, with whom it names as an input, before live's bucket stores anything. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds that grant.
 4. It accepts only the lifecycle rules a runtime bucket may carry: an expiry under `heartbeats/`, an expiry of noncurrent versions under `leases/`, and the abort of an unfinished upload. A bucket policy cannot stop a lifecycle rule, so the module refuses every other rule. Only a bucket whose every blob is regenerable, such as test's, lifts that check, and it must also cap retention at a day so its lifecycle can empty it.
 
 #### How the release uploads each blob
 
-The release writes every blob with one single-part upload, never a multipart one, so each blob is one request checked against one SHA-256, and the policy refuses a multipart start on `runs/`, `journal/` and `sim/`, so a stray one never begins there.
+The release writes every blob with one single-part upload, never a multipart one, so each blob is one request checked against one SHA-256, and the policy refuses a multipart start on every create-only prefix, so a stray one never begins there.
 
 ### Rule 6: a rollback is a pin to an earlier digest
 
@@ -1083,7 +1085,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Each environment's worker roles trust only that environment's VM role, by its exact ARN. Every role but the owner's refuses two actions.
 
-   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply credential of each environment where it instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge. The schedule's role can hold no identity grant beyond the namespace write, and the route's role none beyond the destination's invocation, whatever the apply writes. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) provides both on shadow, and no issue yet owns them on paper and live.
+   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply credential of each environment where it instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge. The schedule's role can hold no identity grant beyond the namespace write, and the route's role none beyond the destination's invocation, whatever the apply writes. On shadow, `infra/shadow/bootstrap` holds both: a permissions boundary for each role, which the apply may create the role only with and may never write or remove, and an apply role whose IAM writes reach those two roles alone and attach no managed policy. No issue yet owns them on paper and live.
    2. `sts:AssumeRole` on another environment's roles.
 
    Every VM and volume carries a tag naming its environment, and every principal but the owner's refuses to add, change or remove it.
@@ -1200,7 +1202,7 @@ The promotion check and the live drill check each have a second alarm action, an
 
 ##### Which accounts send the email
 
-As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm and needs no topic. Test's account holds one topic, `ithildin-test-alarms`, which carries only its budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) says.
+As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm. Test's account holds one topic, `ithildin-test-alarms`, and shadow's holds one, `ithildin-shadow-alarms`, and each carries only its account's budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) and [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) say.
 
 ##### How the email route is set up
 
@@ -1280,7 +1282,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 | Environment | When its drills run |
 | --- | --- |
 | Test | Drills that depend only on code run once, in test, and the drills whose Gate is before [#78](https://github.com/l3a0/ithildin-runtime/issues/78) or [#98](https://github.com/l3a0/ithildin-runtime/issues/98) closes run once before that issue closes |
-| Shadow | Before paper's gate |
+| Shadow | Before paper's gate, and the rollback drill runs once before [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s pull request merges, which starts shadow's sessions, and the budget alarm's drill once before [#332](https://github.com/l3a0/ithildin-runtime/issues/332) closes |
 | Paper | Before paper's gate |
 | Live | Before the owner switches, in a live session started with the kill switch already set. After the switch only while no live session is open: on a fixed schedule, and after any apply in the environment's account or any host patch |
 
@@ -1329,6 +1331,8 @@ With detail this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime
    Reach to the VM counts as reach to that environment's broker key. That is why it stays behind that approval, and why it is the one exception to the refusals that bind every principal ([A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault)). Among those refusals, no role that applies the code may change who can act as the principal that may read a broker credential.
 
    On shadow, which holds no broker key, the apply credential does this.
+
+The shadow account departs from this list too. It holds an apply credential and a deploy credential, and no plan or VM change credential. Its apply job, `.github/workflows/infra.yml`'s `tofu apply (shadow)`, plans and applies `infra/shadow` with the apply credential, which carries the plan credential's limits, as test's does. Shadow holds no broker key, so its apply credential also passes the VM's role, as item 3 says, and every other shadow role lives in `infra/shadow/bootstrap`, which the owner applies, so no merge can widen one.
 
 The test account departs from this list. It holds an apply credential and a test credential, and no plan or VM change credential. Its apply job, `.github/workflows/infra.yml`'s, plans and applies with the apply credential, which carries the plan credential's limits: no `ReadOnlyAccess`, no `ssm:Get*`, and reads listed one by one. Test has no approval between plan and apply, and no job there needs to read without being able to write, so its separate plan credential arrives with the drift check of [#32](https://github.com/l3a0/ithildin-runtime/issues/32). The test credential is the `aws` job's, with the grants [#78](https://github.com/l3a0/ithildin-runtime/issues/78) lists.
 

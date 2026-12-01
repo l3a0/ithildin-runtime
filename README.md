@@ -88,4 +88,8 @@ tofu -chdir=infra/test/bootstrap init -backend=false && tofu -chdir=infra/test/b
 tofu -chdir=infra/test init -backend=false && tofu -chdir=infra/test test
 tofu -chdir=infra/modules/bucket init -backend=false && tofu -chdir=infra/modules/bucket test
 tofu -chdir=infra/modules/routes init -backend=false && tofu -chdir=infra/modules/routes test
+tofu -chdir=infra/modules/session_ready init -backend=false && tofu -chdir=infra/modules/session_ready test
+tofu -chdir=infra/shadow/bootstrap init -backend=false && tofu -chdir=infra/shadow/bootstrap test
+tofu -chdir=infra/shadow/bucket init -backend=false && tofu -chdir=infra/shadow/bucket test
+tofu -chdir=infra/shadow init -backend=false && tofu -chdir=infra/shadow test
 ```

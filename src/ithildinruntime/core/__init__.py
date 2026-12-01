@@ -23,7 +23,7 @@ from .codec import (
 )
 from .exact import *  # noqa: F403
 from .exact import __all__ as _exact
-from .halt import Halt, Outage, Stopped, Waiting
+from .halt import Halt, Outage, Overdue, Stopped, Waiting
 from .keys import *  # noqa: F403
 from .keys import __all__ as _keys
 from .limits import *  # noqa: F403
@@ -120,6 +120,7 @@ __all__ = [
     "ExchangeTime",
     "Halt",
     "Outage",
+    "Overdue",
     "Places",
     "ScheduleTime",
     "Session",

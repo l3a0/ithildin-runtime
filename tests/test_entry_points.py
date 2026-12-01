@@ -345,7 +345,11 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     from datetime import UTC, datetime
 
     from ithildinruntime.core import Plan, PlanDecision, kill_switch_key
-    from ithildinruntime.execution.alarms import LEASE_HELD_LONG, SWITCH_NOT_DONE
+    from ithildinruntime.execution.alarms import (
+        LEASE_HELD_LONG,
+        SWITCH_CANCEL_LATE,
+        SWITCH_NOT_DONE,
+    )
     from ithildinruntime.execution.switch import KillSwitch
     from ithildinruntime.runtime.execution_worker import HELD_AFTER
 
@@ -381,6 +385,8 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     assert kept.handler._closed is False
     assert kept.key == kill_switch_key(ACCOUNT)
     assert (kept.failed, kept.held) == (SWITCH_NOT_DONE, LEASE_HELD_LONG)
+    # A late cancel pages under its own kind, whose row the runbook holds.
+    assert kept.overdue is SWITCH_CANCEL_LATE
     assert HELD_AFTER == 70.0 and kept.held_after == 70.0
     assert kept.wake_after == 2.0
 

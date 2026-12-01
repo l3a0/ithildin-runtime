@@ -6,7 +6,8 @@ past its deadline. Both state one rule from here, so a person who reads both
 about one pair is never told two things, apart from one case. Where the
 supervisor finds the account's kill switch pulled, or cannot read it, its page
 says to cancel every order still open, since the switch cancels legs of a whole
-pair on purpose, and that step wins.
+pair on purpose, and that step wins. The kill switch's own page on a cancel
+left pending past its deadline gives that same step, from `pulled_step`.
 
 The rule states what to check on the broker's site rather than what the
 platform last read, since the site is what a person checks and the journal may
@@ -39,7 +40,7 @@ from __future__ import annotations
 
 from .records import OrderIntent
 
-__all__ = ["leg_name", "pair_step"]
+__all__ = ["leg_name", "pair_step", "pulled_step"]
 
 
 def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) -> str:
@@ -77,3 +78,16 @@ def leg_name(order: OrderIntent, shown: str) -> str:
     """A leg as the step names it: `shown`, its id on the site, then side, shares and instrument."""
     side = "buy" if order.qty > 0 else "sell"
     return f"{shown} to {side} {abs(order.qty)} {order.instrument}"
+
+
+def pulled_step(shown: str) -> str:
+    """The step under a pulled kill switch for a cancel of the leg `shown` that has no answer.
+
+    The switch cancels legs of a whole pair on purpose, so the step is to
+    cancel that leg and every other order still open, with no test for a
+    whole pair.
+    """
+    return (
+        f"on the broker's site cancel {shown} and every other order still open in the account at "
+        "once, a leg of a pair with a filled partner included, since the platform does not resend"
+    )
