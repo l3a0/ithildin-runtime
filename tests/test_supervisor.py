@@ -1764,6 +1764,75 @@ def test_a_runs_halt_in_place_passes_over_a_key_a_clear_already_releases(world: 
     assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 2))
 
 
+def test_a_runs_halt_in_place_reads_a_clear_journaled_between_two_tries(world: World) -> None:
+    from ithildinruntime.journal import ClearEntry
+    from ithildinruntime.runtime.supervisor import RUN_HALT_CAUSE
+
+    world.opened()
+    world.ran()
+    _doubtful(world, DECIDED[TODAY])
+    world.timer.at = at = _deadline(DECIDED[TODAY]) + timedelta(seconds=1)
+    world.put(
+        caps_key(ACCOUNT),
+        json.dumps(
+            {"format": 1, "account": ACCOUNT, "limits": {}, "release_needs_blob": False}
+        ).encode(),
+    )
+    first = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 1)
+    name = first.removeprefix(strategy_halts_prefix(ACCOUNT, CHAN)).removesuffix(".json")
+    halt = run_halt_key(DEPLOYMENT, TODAY.isoformat())
+    cleared: list[bool] = []
+    # The first try stores no stand-in, and a person's clear of its key lands before the next.
+    _refusing(
+        world, lambda call, key: call == "create" and (key == halt or not cleared and key == first)
+    )
+
+    def clear(world: World) -> None:
+        if not cleared:
+            add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "journaled between two tries"))
+            cleared.append(True)
+
+    world.on_tick = clear
+    world.supervisor().run(TODAY)
+    assert cleared
+    assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 2))
+
+
+def test_a_runs_halt_in_place_keeps_its_last_read_of_the_clears_when_a_later_one_fails(
+    world: World,
+) -> None:
+    from ithildinruntime.journal import ClearEntry
+    from ithildinruntime.runtime.supervisor import RUN_HALT_CAUSE
+
+    world.opened()
+    world.ran()
+    _doubtful(world, DECIDED[TODAY])
+    world.timer.at = at = _deadline(DECIDED[TODAY]) + timedelta(seconds=1)
+    world.put(
+        caps_key(ACCOUNT),
+        json.dumps(
+            {"format": 1, "account": ACCOUNT, "limits": {}, "release_needs_blob": False}
+        ).encode(),
+    )
+    first = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 1)
+    second = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 2)
+    name = first.removeprefix(strategy_halts_prefix(ACCOUNT, CHAN)).removesuffix(".json")
+    add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "written in advance"))
+    halt = run_halt_key(DEPLOYMENT, TODAY.isoformat())
+    # The first try finds count 1 released and cannot store count 2, and from the next try on
+    # the journal cannot be read.
+    _refusing(
+        world,
+        lambda call, key: (
+            (call == "create" and key == halt)
+            or (call == "create" and key == second and world.ticks == 0)
+            or (call == "list" and key.startswith("journal/") and world.ticks >= 1)
+        ),
+    )
+    world.supervisor().run(TODAY)
+    assert world.blob(first) is not None and world.blob(second) is not None
+
+
 def test_a_runs_halt_that_cannot_be_stored_halts_each_strategy_of_the_table(world: World) -> None:
     world.opened()
     world.ran()

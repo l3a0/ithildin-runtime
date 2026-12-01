@@ -1991,7 +1991,7 @@ Here a strategy is flat when the book holds no share of it and it has no order `
 Two things bear on that last halt.
 
 1. A report that reads it still completes, shows the figures this read gives as missing and alerts the owner, as [A result is measured against the risk it took](../design.md#a-result-is-measured-against-the-risk-it-took-and-size-answers-to-what-the-owner-can-bear) says of a figure that cannot be computed. [#48](https://github.com/l3a0/ithildin-runtime/issues/48) asks the same of the daily report in its item 6.
-2. No entry ends a dispute yet, and before [#203](https://github.com/l3a0/ithildin-runtime/issues/203) ships one, this read must be taught to read it. An unmatched entry a `clear` released stops halting the read, because it folds from a view that carries the newest view's release test answers.
+2. No entry ends a dispute yet, and before [#203](https://github.com/l3a0/ithildin-runtime/issues/203) ships one, this read must be taught to read it. An unmatched entry that a `clear` journaled after it released stops halting the read, because it folds from a view that carries the newest view's release test answers.
 
 While a strategy with a position open holds no share, the read looks at its orders that have not ended, and one in a state outside the two unsent and four sent ones above halts it. The sent states are the order table's open states less its unsent ones, so a state a release adds to either set is read as that set is. What catches a new state is a test that writes out the unsent, sent and ended states and checks that together they are every state, so a state a release adds anywhere fails it until this read is told what the state is.
 

@@ -763,9 +763,15 @@ class Supervisor:
         at = self._timer.now()
         alarmed = False
         asked = False
+        # One journal for every try, whose view reads only the entries since the last.
+        journal = Journal(self._store, self._account)
+        known: Mapping[str, tuple[str | None, ...]] | None = None
         while True:
-            # Read on each try, so a clear journaled between two tries is seen.
-            known = clears_of(Journal(self._store, self._account))
+            # Read on each try, so a clear journaled between two tries is seen. A read that
+            # fails keeps the last one that did, since the journal only grows, so a key an
+            # earlier try found released is never taken for this halt.
+            fresh = clears_of(journal)
+            known = fresh if fresh is not None else known
             held = write_halts(
                 self._storage,
                 self._account,
