@@ -541,6 +541,29 @@ def supervised_restart() -> None:
     say(f"7. the supervisor restarted under its cap, and its start records name one boot: {counts}")
 
 
+FOLLOWS = Path("/tmp/ithildin-units-check")
+
+
+def start_follows() -> list[subprocess.Popen[bytes]]:
+    """Two follow reads of the journal from before any unit starts, to compare with the forwarder's.
+
+    One is the runner's own journalctl, of the systemd that writes the journal, and one is the
+    image's, the same the forwarder runs, so a read that stalls is placed on the version or on
+    the forwarder.
+    """
+    args = ["--boot", "--unit=ithildin-*", "--follow", "--no-tail", "--output=cat"]
+    image = [
+        "docker", "run", "--rm", "--name", "follow-image", "--user", "0",
+        "--mount", "type=bind,source=/var/log/journal,target=/j,readonly",
+        BUILT, "journalctl", "--directory=/j", *args,
+    ]  # fmt: skip
+    host = ["journalctl", "--directory=/var/log/journal", *args]
+    return [
+        subprocess.Popen(argv, stdout=(FOLLOWS / f"{name}.txt").open("wb"))
+        for name, argv in (("host-follow", host), ("image-follow", image))
+    ]
+
+
 def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
     unit = "ithildin-cost@2.service"
     settings = RUN / "own" / "cost" / "settings.toml"
@@ -597,6 +620,11 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
         say(sh("ls", "-la", str(RUN / "forwarder"), check=False).stdout)
         cursor = RUN / "forwarder" / "cursor"
         say(cursor.read_text()[:300] if cursor.exists() else "no cursor file")
+        for name in ("host-follow", "image-follow"):
+            text = (FOLLOWS / f"{name}.txt").read_text(errors="replace")
+            lines = text.splitlines()
+            said = "holds" if "command.setting:cost" in text else "lacks"
+            say(f"{name}: {len(lines)} lines, {said} cost@2's alarm, ending {lines[-1:]}")
         raise
     forwarder = ip_of("ithildin-forwarder")
     if not push.refused.get(forwarder):
@@ -625,6 +653,7 @@ def main() -> int:
     push.start()
     install()
     provision(release)
+    follows = start_follows()
     checks = [
         every_unit_starts,
         fenced,
@@ -646,6 +675,9 @@ def main() -> int:
         print(f"pages: {push.pages}\nrefused handshakes: {push.refused}")
         return 1
     finally:
+        for follow in follows:
+            follow.terminate()
+        sh("docker", "rm", "--force", "follow-image", check=False)
         sh("timedatectl", "set-ntp", "true", check=False)
     say(f"every check passed. Pages the handler sent: {[p['title'] for p in push.pages]}")
     return 0
