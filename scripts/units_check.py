@@ -35,15 +35,22 @@ Then it checks, in order, and stops at the first that fails.
 3. Data started in shadow mode and asked both stand-in time servers.
 4. The watchdog kills a frozen worker, and its unit restarts it.
 5. A worker with a cap of N is crashed N + 1 times. Restart N runs, the crash
-   after it fails the unit, and the `OnFailure` handler pages that it reached
-   its start limit. A stop record is written for each stop.
+   after it fails the unit, and the `OnFailure` handler pages once as it
+   restarts and once at its limit. A stop record is written for each stop, root's
+   and readable by the worker's group alone.
 6. Execution, which has no start limit, is crashed as many times and still runs.
 7. A supervised restart: the supervisor is crashed, its unit restarts it under
    its cap, and the store holds two start records of one boot.
 8. A worker whose settings are broken ends with 2, is not restarted, and its
-   handler pages. The forwarder reads that unit's alarm line from the journal
-   through its mount and pages it, which the stand-in refuses, so its marker
-   names the line's cause.
+   handler pages that it stays down. The forwarder reads that unit's alarm line
+   from the journal through its mount and pages it, which the stand-in refuses,
+   so its marker names the line's cause.
+9. systemd kills the host watchdog when it freezes, and its unit restarts it.
+10. Each timer starts its own service.
+11. The stop timer's service stops every unit, leaves no container and no
+    release file, and pages nothing but the supervisor stopped before its run's
+    stop. The next morning's start then runs every unit again, those at their
+    cap or down included.
 
 Usage: sudo python3 scripts/units_check.py
 """

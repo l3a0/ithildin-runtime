@@ -15,9 +15,9 @@ pages none of it.
 2. `alarm <unit>` is every unit's `OnFailure` handler, and `docker.service`'s.
    It pages the environment's push topic with the unit, whether it restarts,
    stays down or reached its start limit, its result and its count of restarts.
-   One cause pages once, again when the unit's outcome changes, and again each
-   `REPEAT` while it goes on, so a crash loop cannot spend the push server's
-   daily limit. It reads the topic's address from the file the host's settings
+   A restarting unit pages once, and again each `REPEAT` while it goes on, so a
+   crash loop cannot spend the push server's daily limit, and every other
+   outcome pages each time. It reads the topic's address from the file the host's settings
    name.
 3. `watchdog` watches each heartbeat file with the kernel's file change events,
    and kills the container of an active unit whose file is `--stale` seconds old.
@@ -29,9 +29,12 @@ pages none of it.
    morning, removes the last run's local release file, and starts
    `ithildin.target`. A target already running fails it, which pages, because
    its workers may run on the last run's release.
-6. `stop` is the stop timer's service. It stops `ithildin.target` and removes
-   the run's local release file, so no worker started by hand before the next
-   run starts on the last run's release.
+6. `stop` is the stop timer's service. It stops `ithildin.target`, waits until
+   each of its units has stopped, and removes the run's local release file, so no
+   worker started by hand before the next run starts on the last run's release.
+7. `digest <path>` prints the one release digest a pin or release file holds,
+   read in one open that refuses a link, a pipe or anything but a regular file,
+   or ends with 2. Each container's unit reads its image's digest through it.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ import json
 import os
 import select
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -62,8 +66,10 @@ RELEASE_FILE = RUN / "release" / "release"
 HOST_SETTINGS = RUN / "host" / "settings.toml"
 # What the alarm handler last paged for each unit, so one cause pages once.
 ALARMS = RUN / "host" / "alarms"
-# How long one outcome of a unit goes on before it pages again, as the forwarder's later repeat.
+# How long a restarting unit goes on before it pages again, as the forwarder's later repeat.
 REPEAT = 3600.0
+# How many two-second looks the stop takes for its units, past the supervisor's 10 minutes.
+STOP_TICKS = 360
 # How many lines of a start's journal a stop record keeps.
 TAIL = 40
 # How many times the alarm handler tries its push, and how long it waits between.
@@ -276,8 +282,17 @@ def post(address: str, title: str, body: str, timeout: float = 10.0) -> int:
 
 
 def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
-    """Whether an outcome pages: the first, one unlike the last page, or one `REPEAT` on."""
-    if record is None or record.get("outcome") != happened:
+    """Whether an outcome pages: any but a restart, the first restart, or one `REPEAT` on.
+
+    Only a unit that restarts can fail again on its own, so only that outcome is held,
+    which bounds a crash loop. A unit that stays down or reached its limit fails again
+    only after a person or the timer starts it, and each such failure is news. This
+    is the host's own rule, beside `adapters/ntfy.Pager`, because the handler must page
+    when the image or the forwarder is what failed, so it runs without the package. It
+    times on the monotonic clock, which a reboot restarts along with `/run`, so a step
+    of the wall clock holds no page.
+    """
+    if happened != "restarts" or record is None or record.get("outcome") != happened:
         return True
     at = record.get("at")
     return not isinstance(at, (int, float)) or now - at >= REPEAT
@@ -323,7 +338,7 @@ def alarm(
     send: Callable[[str, str, str], int] = post,
     pause: Callable[[float], None] = time.sleep,
     alarms: Path = ALARMS,
-    clock: Callable[[], float] = time.time,
+    clock: Callable[[], float] = time.monotonic,
 ) -> int:
     """Page that `unit` failed, where its outcome is due, and return 0, or 1 on a refused page.
 
@@ -343,13 +358,17 @@ def alarm(
         if happened == paged:
             break
         if not due(_last(alarms, unit), happened, clock()):
-            say(f"held the page for {unit}: it {happened} as when it last paged")
+            say(f"held the page for {unit}, which still restarts as when it last paged")
             break
         title, body = alarm_text(unit, environment, state)
         if not _push(unit, address, title, body, send, pause):
             return 1
-        alarms.mkdir(mode=0o700, parents=True, exist_ok=True)
-        (alarms / f"{unit}.json").write_text(json.dumps({"outcome": happened, "at": clock()}))
+        try:
+            alarms.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (alarms / f"{unit}.json").write_text(json.dumps({"outcome": happened, "at": clock()}))
+        except OSError as error:
+            # The record only holds back a repeat, so a missing one means a later page.
+            say(f"no record of the page for {unit}: {type(error).__name__}")
         paged = happened
     return 0
 
@@ -501,10 +520,17 @@ def boot(
     runner: Run = run,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> bool:
-    """Start the run's units where the boot falls in the window, and say whether it did."""
+    """Start the run's units where the boot falls in the window, and say whether it did.
+
+    A target the start timer already started on this boot is left alone, since a
+    second start would find it running and fail.
+    """
     at = now()
     if not in_window(at, start, stop, zone):
         say(f"a boot at {at:%Y-%m-%dT%H:%M:%SZ} is outside the weekday window, so nothing starts")
+        return False
+    if runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode == 0:
+        say("ithildin.target already runs on this boot, so the boot starts nothing")
         return False
     runner(["systemctl", "start", "--no-block", "ithildin-start.service"])
     say(f"a boot at {at:%Y-%m-%dT%H:%M:%SZ} is inside the weekday window, so the run starts")
@@ -519,9 +545,13 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
     the last run's release.
     """
     runner(["systemctl", "reset-failed", "ithildin-*"])
-    # A new run's first failure of each unit pages again.
-    for record in alarms.glob("*.json") if alarms.is_dir() else ():
-        record.unlink(missing_ok=True)
+    # A new run's first failure of each unit pages again. A record left only holds back
+    # one repeat, so a failure to remove it never stops the run.
+    try:
+        for record in alarms.glob("*.json") if alarms.is_dir() else ():
+            record.unlink(missing_ok=True)
+    except OSError as error:
+        say(f"the last run's page records were not all cleared: {type(error).__name__}")
     if runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode == 0:
         say(
             "ithildin.target was already running at the morning start, so it is left alone. "
@@ -538,15 +568,80 @@ def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path 
     return 0
 
 
-def stop(*, runner: Run = run, release_file: Path = RELEASE_FILE) -> int:
-    """Stop the run's units, then remove the run's release file, so nothing starts on it later."""
+# The ithildin services that are not part of `ithildin.target`, so a stop waits on none.
+_OUTSIDE = ("ithildin-stop.service", "ithildin-start.service", "ithildin-boot.service")
+
+
+def running_units(runner: Run = run) -> list[str]:
+    """Every service part of `ithildin.target` still running, starting or stopping.
+
+    The timers stay active all day, and the handlers and the timers' services are
+    not part of the target, so none of them is counted.
+    """
+    listed = runner(
+        [
+            "systemctl",
+            "list-units",
+            "ithildin-*.service",
+            "--state=active,activating,deactivating,reloading",
+            "--plain",
+            "--no-legend",
+        ]
+    )
+    names = [line.split()[0] for line in listed.stdout.splitlines() if line.strip()]
+    return [n for n in names if n not in _OUTSIDE and not n.startswith("ithildin-alarm@")]
+
+
+def stop(
+    *,
+    runner: Run = run,
+    release_file: Path = RELEASE_FILE,
+    pause: Callable[[float], None] = time.sleep,
+    ticks: int = STOP_TICKS,
+) -> int:
+    """Stop the run's units, wait until each has stopped, then remove the run's release file.
+
+    The target's stop returns once its own job ends, while each unit part of it goes
+    on stopping, so this waits on the units, which the service's own timeout bounds.
+    """
     stopped_ = runner(["systemctl", "stop", "ithildin.target"])
+    left: list[str] = []
+    for _ in range(ticks):
+        left = running_units(runner)
+        if not left:
+            break
+        pause(2.0)
     release_file.unlink(missing_ok=True)
-    if stopped_.returncode != 0:
-        say(f"ithildin.target did not stop: {stopped_.stderr.strip()}")
+    if stopped_.returncode != 0 or left:
+        said = stopped_.stderr.strip() or f"still running: {', '.join(left)}"
+        say(f"ithildin.target did not stop: {said}")
         return 1
-    say("stopped ithildin.target and removed the run's release file")
+    say("stopped every ithildin unit and removed the run's release file")
     return 0
+
+
+def digest(path: Path) -> str:
+    """The one release digest in `path`, read in one open, or a `ValueError`.
+
+    The supervisor's container writes the release file, and root reads it, so the open
+    refuses a link and never waits on a pipe, and the opened file must be a regular one,
+    which leaves no moment to swap another in between a check and the read.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError as error:
+        raise ValueError(f"{path} cannot be opened: {type(error).__name__}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        head = os.read(fd, 100)
+    finally:
+        os.close(fd)
+    found = head.split(b"\n", 1)[0].decode("ascii", errors="replace")
+    hexes = found.removeprefix("sha256:")
+    if found == hexes or len(hexes) != 64 or any(c not in "0123456789abcdef" for c in hexes):
+        raise ValueError(f"{path} holds no one sha256 digest")
+    return found
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -563,6 +658,7 @@ def main(argv: list[str] | None = None) -> int:
     window.add_argument("--zone", type=ZoneInfo, required=True)
     commands.add_parser("start")
     commands.add_parser("stop")
+    commands.add_parser("digest").add_argument("path", type=Path)
     args = parser.parse_args(argv)
     if args.command == "stopped":
         stopped(args.unit)
@@ -574,6 +670,12 @@ def main(argv: list[str] | None = None) -> int:
         boot(args.start, args.stop, args.zone)
     elif args.command == "start":
         return start()
+    elif args.command == "digest":
+        try:
+            print(digest(args.path))
+        except ValueError as error:
+            print(f"ithildin: {error}", file=sys.stderr)
+            return 2
     else:
         return stop()
     return 0

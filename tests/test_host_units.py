@@ -11,8 +11,10 @@ the folders they mount and the registry they pull from.
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import subprocess
+import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -119,7 +121,9 @@ def test_each_unit_restarts_up_to_its_cap_and_pages_each_failure(component: str)
     # The burst counts the first start, so a cap of N restarts is a burst of N + 1.
     assert setting(text, "StartLimitBurst") == [str(RESTARTS[component] + 1)]
     assert setting(text, "StartLimitIntervalSec") == ["1d"]
-    assert setting(text, "Restart") == ["on-failure"]
+    # The forwarder restarts a SIGTERM systemd did not send, which its 143 makes a clean end.
+    restart = "always" if component == "forwarder" else "on-failure"
+    assert setting(text, "Restart") == [restart]
     assert setting(text, "RestartSec") == ["15s"]
     prevent = {"supervisor": ["2 3 4 5 6"], "forwarder": ["2"], "watchdog": []}
     assert setting(text, "RestartPreventExitStatus") == prevent.get(component, ["2 6"])
@@ -204,6 +208,9 @@ def test_the_forwarder_ends_cleanly_at_a_stop_and_no_other_unit_takes_a_signal_a
     """The forwarder takes no SIGTERM of its own, so `--init` reports a stop's signal as 143."""
     for component in CONTAINERS:
         wanted = ["143"] if component == "forwarder" else []
+        assert ("Restart=always" in unit_file(component)) is (
+            component in ("forwarder", "execution")
+        ), component
         assert setting(unit_file(component), "SuccessExitStatus") == wanted, component
 
 
@@ -265,8 +272,10 @@ def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> Non
     # Each worker runs the release file's digest, and the supervisor and forwarder the pin's,
     # each read and checked before `docker run`.
     source = "release/release" if component in WORKERS else "pin/pin"
-    assert start.startswith(f"/bin/sh -c '[ -f /run/ithildin/{source} ] && [ ! -L ")
-    assert f"/usr/bin/head -c 100 /run/ithildin/{source} |" in start
+    assert start.startswith(
+        "/bin/sh -c 'd=$$(/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py digest "
+        f"/run/ithildin/{source}) || exit 2; exec /usr/bin/docker run "
+    )
     assert ' "ghcr.io/l3a0/ithildin-runtime@$$d" ' in start
     assert "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m" in start
     assert start.endswith(f" ithildin-{component}'")
@@ -395,6 +404,8 @@ def test_ci_lets_every_container_user_but_the_forwarders_into_the_folder_and_the
         ("", False),
         (None, False),
         ("link", False),
+        ("pipe", False),
+        ("folder", False),
     ],
     ids=[
         "three lines",
@@ -407,27 +418,38 @@ def test_ci_lets_every_container_user_but_the_forwarders_into_the_folder_and_the
         "empty",
         "missing",
         "a link",
+        "a pipe",
+        "a folder",
     ],
 )
 def test_a_unit_runs_only_a_digest_read_from_a_regular_file(
     tmp_path: Path, written: str | None, runs: bool
 ) -> None:
-    """The supervisor's container writes the release file, which root's shell then reads."""
+    """The supervisor's container writes the release file, which root's shell then reads.
+
+    The shell runs the repository's own host script, as the unit runs the installed one.
+    A pipe with no writer would hang a read that waits on it, so the run has a bound.
+    """
     path = tmp_path / "release"
     if written == "link":
         target = tmp_path / "target"
         target.write_text(f"sha256:{'a' * 64}\n")
         path.symlink_to(target)
+    elif written == "pipe":
+        os.mkfifo(path)
+    elif written == "folder":
+        path.mkdir()
     elif written is not None:
         path.write_text(written)
-    script = " ".join(_digest_check(str(path))) + ' echo "ran $d"'
-    done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True)
+    command = f"{sys.executable} {HOST / 'ithildin_host.py'}"
+    script = " ".join(_digest_check(str(path), command)) + ' echo "ran $d"'
+    done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True, timeout=30)
     assert (done.returncode == 0) is runs, done.stderr
     if runs:
         assert done.stdout == f"ran sha256:{'a' * 64}\n"
     else:
-        assert done.returncode == 2 and "holds no one sha256 digest" in done.stderr
-        assert "pwned" not in done.stdout
+        assert done.returncode == 2 and done.stderr.startswith("ithildin: ")
+        assert "pwned" not in done.stdout and "ran" not in done.stdout
 
 
 def _load(path: Path):  # type: ignore[no-untyped-def]

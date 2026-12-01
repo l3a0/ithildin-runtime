@@ -89,10 +89,21 @@ def new_york(year: int, month: int, day: int, hour: int, minute: int = 0) -> dat
     ],
 )
 def test_a_boot_starts_the_run_only_inside_a_weekdays_window(at: datetime, inside: bool) -> None:
-    runner = Runner()
+    runner = Runner({("systemctl", "is-active"): (3, "")})
     assert host.boot(START, STOP, NEW_YORK, runner=runner, now=lambda: at) is inside
-    started = [["systemctl", "start", "--no-block", "ithildin-start.service"]]
+    started = [
+        ["systemctl", "is-active", "--quiet", "ithildin.target"],
+        ["systemctl", "start", "--no-block", "ithildin-start.service"],
+    ]
     assert runner.calls == (started if inside else [])
+
+
+def test_a_boot_inside_the_window_leaves_a_target_the_timer_already_started() -> None:
+    """A second start would find the target running and fail, which pages."""
+    runner = Runner({("systemctl", "is-active"): (0, "")})
+    at = new_york(2026, 12, 1, 9, 1)
+    assert host.boot(START, STOP, NEW_YORK, runner=runner, now=lambda: at) is False
+    assert runner.calls == [["systemctl", "is-active", "--quiet", "ithildin.target"]]
 
 
 # 5. The start timer's service, and 6. the stop timer's
@@ -129,17 +140,67 @@ def test_a_start_while_the_target_runs_keeps_its_release_file_and_fails(tmp_path
     assert release.exists()
 
 
-@pytest.mark.parametrize("code", [0, 1], ids=["stopped", "did not stop"])
-def test_the_stop_removes_the_runs_release_file_after_stopping_the_target(
-    tmp_path: Path, code: int
+class Stopping:
+    """`systemctl` that stops the target at once and lists its units stopping for a while."""
+
+    def __init__(self, listings: list[str], code: int = 0) -> None:
+        self.listings, self.code = listings, code
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        if argv[1] == "list-units":
+            out = self.listings.pop(0) if self.listings else ""
+            return subprocess.CompletedProcess(argv, 0, out, "")
+        return subprocess.CompletedProcess(argv, self.code, "", "")
+
+
+def test_the_stop_waits_for_each_unit_then_removes_the_runs_release_file(tmp_path: Path) -> None:
+    """The target's stop returns at once, while each unit part of it goes on stopping."""
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    still = "ithildin-supervisor.service loaded deactivating stop-sigterm the supervisor\n"
+    # The timers stay active, and the stop service runs while it waits, so neither counts.
+    others = (
+        "ithildin-stop.service loaded activating start stop\n"
+        "ithildin-alarm@ithildin-supervisor.service.service loaded activating start page\n"
+    )
+    runner = Stopping([still + others, still + others, others])
+    pauses: list[float] = []
+
+    def pause(seconds: float) -> None:
+        # The release file stays while any unit still runs, since the supervisor writes it.
+        assert release.exists()
+        pauses.append(seconds)
+
+    assert host.stop(runner=runner, release_file=release, pause=pause) == 0
+    assert runner.calls[0] == ["systemctl", "stop", "ithildin.target"]
+    assert runner.calls[1][:3] == ["systemctl", "list-units", "ithildin-*.service"]
+    assert len(pauses) == 2 and not release.exists()
+
+
+@pytest.mark.parametrize(("code", "listings"), [(1, []), (0, ["ithildin-data@1.service x\n"] * 9)])
+def test_a_stop_that_does_not_finish_fails_and_still_removes_the_release_file(
+    tmp_path: Path, code: int, listings: list[str]
 ) -> None:
     release = tmp_path / "release"
     release.write_text("sha256:today\nrun\nboot\n")
-    runner = Runner({("systemctl", "stop"): (code, "")})
-    assert host.stop(runner=runner, release_file=release) == code
-    assert runner.calls == [["systemctl", "stop", "ithildin.target"]]
+    runner = Stopping(listings, code)
+    assert host.stop(runner=runner, release_file=release, pause=lambda s: None, ticks=3) == 1
     # A worker started by hand before the next run finds no release to start on.
     assert not release.exists()
+
+
+def test_a_page_record_that_cannot_be_cleared_never_stops_the_morning_start(
+    tmp_path: Path,
+) -> None:
+    alarms = tmp_path / "alarms"
+    alarms.mkdir()
+    # A folder where a record would be cannot be unlinked as a file.
+    (alarms / "ithildin-x.service.json").mkdir()
+    runner = Runner({("systemctl", "is-active"): (3, "")})
+    assert host.start(runner=runner, release_file=tmp_path / "release", alarms=alarms) == 0
+    assert ["systemctl", "start", "--no-block", "ithildin.target"] in runner.calls
 
 
 # 1. The stop handler
@@ -426,12 +487,55 @@ def test_an_outcome_that_changes_while_the_handler_pages_pages_too(tmp_path: Pat
     ]
 
 
-def test_an_outcome_is_due_first_on_a_change_and_an_hour_on() -> None:
+def test_only_a_restart_is_held_and_only_within_the_hour() -> None:
     assert host.due(None, "restarts", 0)
     assert not host.due({"outcome": "restarts", "at": 0}, "restarts", host.REPEAT - 1)
     assert host.due({"outcome": "restarts", "at": 0}, "restarts", host.REPEAT)
     assert host.due({"outcome": "restarts", "at": 0}, "limit", 1)
     assert host.due({"outcome": "restarts", "at": "x"}, "restarts", 1)
+    # A unit down or at its limit fails again only after a person or the timer starts it.
+    assert host.due({"outcome": "down", "at": 0}, "down", 1)
+    assert host.due({"outcome": "limit", "at": 0}, "limit", 1)
+
+
+def test_a_unit_that_stays_down_again_after_a_persons_start_pages_again(tmp_path: Path) -> None:
+    titles: list[str] = []
+    unit = Unit("ithildin-cost@2.service", "ActiveState=failed\nResult=exit-code\nNRestarts=0\n")
+
+    def page() -> int:
+        return host.alarm(
+            unit.name,
+            runner=unit,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: titles.append(title) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda: 100.0,
+        )
+
+    assert page() == 0 and page() == 0
+    assert titles == [f"ithildin shadow: {unit.name} failed and stays down"] * 2
+
+
+def test_a_page_record_that_cannot_be_written_still_pages_the_limit(tmp_path: Path) -> None:
+    """The record only holds back a repeat, so its failure drops no page."""
+    titles: list[str] = []
+    unit = Unit("ithildin-alpha@1.service", RESTARTING)
+    blocked = tmp_path / "alarms"
+    blocked.write_text("a file where the folder would be")
+
+    def send(address: str, title: str, body: str) -> int:
+        titles.append(title)
+        unit.state = AT_LIMIT
+        return 200
+
+    code = host.alarm(
+        unit.name, runner=unit, settings=_host_settings(tmp_path), send=send, alarms=blocked
+    )
+    assert code == 0
+    assert titles == [
+        f"ithildin shadow: {unit.name} failed and restarts",
+        f"ithildin shadow: {unit.name} reached its start limit",
+    ]
 
 
 def test_the_handler_fails_once_every_try_is_refused(tmp_path: Path) -> None:
@@ -543,3 +647,33 @@ def test_a_touch_of_the_heartbeat_file_is_an_event_the_watchdog_reads(tmp_path: 
     assert ("ithildin-data@1", "heartbeat") in [(f, name) for f, _, name in events.read()]
     beat.unlink()
     assert any(mask & host._IN_DELETE for _, mask, _ in events.read())
+
+
+# 7. The digest a unit reads
+
+
+def test_a_digest_is_read_once_from_a_regular_file(tmp_path: Path) -> None:
+    path = tmp_path / "release"
+    path.write_text(f"sha256:{'b' * 64}\nrun\nboot\n")
+    assert host.digest(path) == f"sha256:{'b' * 64}"
+
+
+@pytest.mark.parametrize("kind", ["link", "pipe", "folder", "missing", "form"])
+def test_a_digest_refuses_anything_but_one_digest_in_a_regular_file(
+    tmp_path: Path, kind: str
+) -> None:
+    """The supervisor's container writes the file, and root reads it, so nothing else will do."""
+    path = tmp_path / "release"
+    if kind == "link":
+        target = tmp_path / "target"
+        target.write_text(f"sha256:{'b' * 64}\n")
+        path.symlink_to(target)
+    elif kind == "pipe":
+        # With no writer, a read that waits would hang the unit's start for good.
+        os.mkfifo(path)
+    elif kind == "folder":
+        path.mkdir()
+    elif kind == "form":
+        path.write_text(f"sha256:{'B' * 64}\n")
+    with pytest.raises(ValueError):
+        host.digest(path)

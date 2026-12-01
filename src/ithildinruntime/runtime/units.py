@@ -24,15 +24,16 @@ writes, so the timers, the restart caps and the mounts have one source.
    host network, process ids or IPC. It mounts its own directories and no
    other's, and `--pull never` runs only an image the pin check already pulled.
 4. **Which image.** The supervisor's and the forwarder's units run the digest
-   in the pin file. Each worker's runs the first line of the local release
-   file, read with `head -n1`, which the supervisor writes once its hold check
-   is done.
+   in the pin file. Each worker's runs the digest on the first line of the local
+   release file, which the supervisor writes once its hold check is done. Root
+   reads each through the host script's `digest`, which ends the unit with 2 on
+   anything but one `sha256:` digest in a regular file.
 5. **Restarts.** Every unit with a cap restarts on failure, which includes an
    exit by a signal, since `docker run` then ends with 128 and the signal's
    number. `RESTARTS` holds each cap N, and `StartLimitBurst` is N + 1, because
    the burst counts the first start. Execution's units have no start limit,
    restart on any exit, and back off from 5 seconds to 5 minutes, so a crash
-   loop pages about 12 times an hour at most.
+   loop restarts about 12 times an hour, which the handler pages once an hour.
 6. **The handlers.** Every unit and `docker.service` start
    `ithildin-alarm@<unit>.service` on each failure, a restarted one included,
    and each container's unit records why it stopped through its
@@ -248,19 +249,16 @@ def _kind(component: str) -> str:
     return component if component in ("supervisor", "forwarder") else "worker"
 
 
-def _digest_check(path: str) -> list[str]:
+def _digest_check(path: str, command: str = "") -> list[str]:
     """Shell that reads one digest from `path` into `d`, or ends with 2, which no unit restarts.
 
-    The supervisor's container writes the release file, so root reads it only as a
-    regular file, at most 100 bytes, holding `sha256:` and 64 lowercase hex digits.
+    The supervisor's container writes the release file, and root reads it, so the read
+    is the host script's `digest`, one open that refuses a link, never waits on a pipe
+    and reads only a regular file, of at most 100 bytes, holding `sha256:` and 64
+    lowercase hex digits. A check by name before a read by name would leave a moment to
+    swap another file in. `command` names the host script, the installed one by default.
     """
-    refuse = f'{{ echo "ithildin: {path} holds no one sha256 digest" >&2; exit 2; }}'
-    return [
-        f"[ -f {path} ] && [ ! -L {path} ] || {refuse};",
-        f"d=$(/usr/bin/head -c 100 {path} | /usr/bin/head -n1);",
-        f'case "${{d#sha256:}}" in *[!0-9a-f]*) {refuse};; esac;',
-        f'[ "sha256:${{d#sha256:}}" = "$d" ] && [ ${{#d}} -eq 71 ] || {refuse};',
-    ]
+    return [f"d=$({command or _COMMAND} digest {path}) || exit 2;"]
 
 
 def _docker_run(place: Environment, box: _Container) -> str:
@@ -320,7 +318,12 @@ def _container_unit(place: Environment, box: _Container) -> str:
     unit_lines, service_lines = _restart(box.component)
     if box.component == "forwarder":
         # The forwarder takes no SIGTERM of its own, so a stop ends it by the signal, which
-        # `--init` reports as 143. A failure there would page at every evening's stop.
+        # `--init` reports as 143. A failure there would page at every evening's stop. A
+        # SIGTERM systemd did not send, such as `docker stop`, still restarts it, since
+        # `Restart=always` restarts a clean end too, and systemd restarts no unit it stopped.
+        service_lines = [
+            "Restart=always" if line == "Restart=on-failure" else line for line in service_lines
+        ]
         service_lines.append("SuccessExitStatus=143")
     timeout = STOP_TIMEOUTS[_kind(box.component)]
     pre = [f"ExecStartPre=-{_DOCKER} rm --force {box.container}"]
