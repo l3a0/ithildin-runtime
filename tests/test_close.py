@@ -220,6 +220,15 @@ def test_a_halt_given_as_the_broker_that_recover_does_not_page_pages() -> None:
     assert any(a.cause.startswith("execution.close-read") for a in world.alarms.alarms)
 
 
+def test_a_wrong_row_on_a_run_with_no_broker_still_pages() -> None:
+    world, _ = traded((5, GLD, MOC))
+    none = Halt("no broker is built on shadow")
+    result = closed(world, stage(world, brokers=Halt("the table's row is another"), reported=none))
+    assert result.halt is not None and result.halt.reason.startswith("the table's row is another")
+    pages = [a for a in world.alarms.alarms if a.cause.startswith("execution.close-read")]
+    assert len(pages) == 1
+
+
 def test_a_stop_during_the_wait_ends_it_before_anything_is_written() -> None:
     world, _ = traded((5, GLD, MOC))
     rows, calls, blobs = len(world.rows()), world.log.calls, dict(world.store.blobs)
@@ -341,7 +350,8 @@ def test_a_read_that_fails_or_comes_short_halts_and_pages(read: str, fault: Read
 def test_a_page_that_differs_only_in_a_stored_lookups_key_is_sent_once() -> None:
     world, _ = traded((5, GLD, MOC))
     made = stage(world)
-    for n in (1, 2):
+    # One step either side of a second digit.
+    for n in (2, 10):
         made._alarm(CLOSE_READ, f"looked up, as runs/d-7/x/lookup-{n}.json", "s", lambda: None)
     assert len([a for a in world.alarms.alarms if a.cause.startswith("execution.close-read")]) == 1
 
@@ -426,6 +436,19 @@ def test_a_strategy_with_one_order_has_no_pair() -> None:
         orders={leg.intent.client_order_id: replace(leg, filled=Decimal(2))}, fills={}
     )
     assert lone_legs(held, [(entry, planned[0])], DAYS[1]) == []  # type: ignore[arg-type]
+
+
+def test_a_leg_the_journal_holds_no_entry_of_is_named_so() -> None:
+    world, planned = traded((5, GLD, MARKET), (-3, USO, MOC))
+    view = world.view()
+    (entry,) = view.decisions.values()
+    gld = view.orders[planned[0].client_order_id]
+    held = SimpleNamespace(
+        orders={gld.intent.client_order_id: replace(gld, filled=Decimal(5))}, fills={}
+    )
+    ((scope, reason),) = lone_legs(held, [(entry, o) for o in planned], DAYS[1])  # type: ignore[arg-type]
+    assert scope == planned[0].client_order_id
+    assert f"{planned[1].client_order_id} to sell 3 {USO} filled 0 of -3, with no entry" in reason
 
 
 def test_two_decisions_of_one_strategy_are_no_pair() -> None:

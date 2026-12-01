@@ -153,7 +153,8 @@ class CloseStage:
         try:
             ref = self._read(decision, session.day, at, report)
         except Halt as halt:
-            if self._brokers is not self._reported or self._reported is None:
+            # Only the worker's own no-broker halt, which recover pages, goes unpaged here.
+            if not (isinstance(self._brokers, Halt) and self._brokers is self._reported):
                 # A halted read judges no lone leg, so its page says so rather than stay quiet.
                 halt = Halt(f"{halt.reason}. No lone leg was judged, since the read halted")
                 self._alarm(CLOSE_READ, halt.reason, at.isoformat(), report)
