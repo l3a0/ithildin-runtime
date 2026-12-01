@@ -586,10 +586,14 @@ digest that fails.
   journal written in zstd, and `--no-install-recommends` would drop it. `.ubuntu-version` names
   that release once. The image check fails an image whose `/etc/os-release` or
   whose systemd major differs from it, a newer major included, and prints both.
-  `tests/test_ubuntu_release.py` fails when the `runtime` stage's base, or any
-  workflow job's runner, names another release, so neither the base's digest
-  update nor GitHub's move of `ubuntu-latest` can change the release unseen. A
-  move to another release starts with that file. Its Python is the exact
+  `tests/test_ubuntu_release.py` fails when the `runtime` stage's base, the
+  runner of any job this repository's workflows define, or the text that names
+  the release here, in the `Dockerfile` and in `image.yml` names another, so
+  neither the base's digest update nor GitHub's move of `ubuntu-latest` can
+  change the release unseen. The build board's workflow, called from another
+  repository, picks its own runner, and reads no image and no journal. A move to
+  another release starts with that file, and the VM's machine image is held to
+  it by [#323](https://github.com/l3a0/ithildin-runtime/issues/323). Its Python is the exact
   release `.python-version` pins, the release the runner jobs in `ci.yml` run the
   suite on. uv installs it and checks it against the SHA-256 its own release
   carries. The build is the one the Dockerfile's uv picks for arm64, while the

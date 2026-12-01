@@ -1,4 +1,4 @@
-"""One Ubuntu release for the VM, the image and every runner, named in .ubuntu-version, for #348.
+"""One Ubuntu release for the VM, the image and the runners, named in .ubuntu-version, for #348.
 
 The forwarder reads the VM's journal with the image's own `journalctl`, so the image is
 built on the VM's release, and CI tests it on a runner of that release. Before this file,
@@ -11,11 +11,16 @@ So .ubuntu-version names the release once, and these cases hold the rest to it.
 1. The file names one release that `scripts/image_check.py` knows the systemd major of.
    The image check itself reads the file in `.github/workflows/image.yml`.
 2. The `runtime` stage's base in `Dockerfile` is that release, pinned by digest.
-3. Every job of every workflow runs on that release's runner, x86 or arm64, so a move
-   of a runner is a change a pull request shows, never GitHub's choice.
+3. Every job this repository's workflow files define runs on that release's runner, x86
+   or arm64, and in no container, so a move of a runner is a change a pull request
+   shows, never GitHub's choice. A workflow called from another repository picks its own
+   runner, so `OUTSIDE_CALLS` names each such call, and a new one fails until it is read.
+4. The prose that names the release, in `Dockerfile`'s header, `image.yml`'s header and
+   07-deployment.md, names no other.
 
 Moving the platform to another release starts with .ubuntu-version, and these cases fail
-on each place that still names the old one.
+on each place that still names the old one. The VM's machine image is not held here yet:
+#323, which builds the VM, holds its image id to the file.
 """
 
 from __future__ import annotations
@@ -29,6 +34,13 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
+# Each job that calls a workflow of another repository, which picks its own runner. The
+# build board's runs on `ubuntu-latest`, builds a page from GitHub's API and reads no
+# image and no journal.
+OUTSIDE_CALLS = {("board.yml", "board")}
+# The prose that names the release or its runner, which a move changes by hand.
+PROSE = ("Dockerfile", ".github/workflows/image.yml", "docs/architecture/07-deployment.md")
+NAMED = re.compile(r"(?:ubuntu[-:]|Ubuntu )(\d{2}\.\d{2})")
 
 
 def _release() -> str:
@@ -60,14 +72,29 @@ def runner_problems(workflows: dict[str, dict], release: str) -> list[str]:
     found = []
     for name, loaded in workflows.items():
         for job_name, job in loaded["jobs"].items():
-            # A job that calls a reusable workflow has no runner of its own. Its jobs are
-            # read in their own file, or, for another repository's, pinned by commit.
-            if "uses" in job:
+            where = f"{name}:{job_name}"
+            # A job that calls a workflow of this repository has no runner of its own,
+            # and its jobs are read in their own file.
+            called = job.get("uses")
+            if called is not None:
+                if not called.startswith("./") and (name, job_name) not in OUTSIDE_CALLS:
+                    found.append(f"{where} calls {called}, which picks its own runner")
                 continue
             runner = job.get("runs-on")
-            if runner not in allowed:
-                found.append(f"{name}:{job_name} runs on {runner!r}, not {sorted(allowed)}")
+            if not isinstance(runner, str) or runner not in allowed:
+                found.append(f"{where} runs on {runner!r}, not {sorted(allowed)}")
+            if "container" in job:
+                found.append(f"{where} runs in a container, {job['container']!r}")
     return found
+
+
+def prose_problems(texts: dict[str, str], release: str) -> list[str]:
+    """Each release a file names other than `release`."""
+    return [
+        f"{name} names Ubuntu {named}, not {release}"
+        for name, text in texts.items()
+        for named in sorted(set(NAMED.findall(text)) - {release})
+    ]
 
 
 def _workflows() -> dict[str, dict]:
@@ -92,6 +119,17 @@ def test_every_job_runs_on_the_named_release() -> None:
     assert runner_problems(workflows, _release()) == []
 
 
+def test_the_prose_names_the_release_and_no_other() -> None:
+    texts = {name: (ROOT / name).read_text(encoding="utf-8") for name in PROSE}
+    assert all(NAMED.search(text) for text in texts.values())
+    assert prose_problems(texts, _release()) == []
+
+
+def test_prose_naming_another_release_fails() -> None:
+    texts = {"a": "Its base is Ubuntu 26.04, on ubuntu-26.04-arm.", "b": "`ubuntu:24.04`"}
+    assert prose_problems(texts, "26.04") == ["b names Ubuntu 24.04, not 26.04"]
+
+
 @pytest.mark.parametrize(
     ("line", "said"),
     [
@@ -101,6 +139,13 @@ def test_every_job_runs_on_the_named_release() -> None:
         ("FROM ubuntu:24.04@sha256:" + "a" * 63 + " AS runtime", "by digest"),
         ("FROM ubuntu:24.04.1@sha256:" + "a" * 64 + " AS runtime", "not ubuntu:24.04"),
         ("FROM ubuntu:24.04@sha256:" + "a" * 64 + " AS base", "0 `runtime` stages"),
+        (
+            "FROM ubuntu:24.04@sha256:" + "a" * 64 + " AS runtime\n"
+            "FROM ubuntu:26.04@sha256:" + "a" * 64 + " AS runtime",
+            "2 `runtime` stages",
+        ),
+        ("FROM ubuntu:24x04@sha256:" + "a" * 64 + " AS runtime", "not ubuntu:24.04"),
+        ("FROM ubuntu:24.04@sha256:" + "a" * 65 + " AS runtime", "by digest"),
     ],
 )
 def test_a_base_of_another_release_or_without_a_digest_fails(line, said) -> None:
@@ -115,13 +160,38 @@ def test_a_base_of_the_release_by_digest_passes() -> None:
 
 @pytest.mark.parametrize(
     "runner",
-    ["ubuntu-latest", "ubuntu-26.04", "ubuntu-26.04-arm", "ubuntu-24.04-arm64", None],
+    [
+        "ubuntu-latest",
+        "ubuntu-26.04",
+        "ubuntu-26.04-arm",
+        "ubuntu-24.04-arm64",
+        None,
+        ["ubuntu-24.04"],
+        {"group": "large", "labels": ["ubuntu-24.04"]},
+    ],
 )
 def test_a_runner_of_another_or_no_release_fails(runner) -> None:
     job = {"steps": []} if runner is None else {"runs-on": runner, "steps": []}
     workflows = {"a.yml": {"jobs": {"good": {"runs-on": "ubuntu-24.04"}, "bad": job}}}
     assert runner_problems(workflows, "24.04") == [
         f"a.yml:bad runs on {runner!r}, not ['ubuntu-24.04', 'ubuntu-24.04-arm']"
+    ]
+
+
+def test_a_container_or_a_new_outside_call_fails() -> None:
+    workflows = {
+        "a.yml": {
+            "jobs": {
+                "boxed": {"runs-on": "ubuntu-24.04", "container": "ubuntu:22.04"},
+                "outside": {"uses": "someone/else/.github/workflows/x.yml@" + "0" * 40},
+            }
+        }
+    }
+    assert runner_problems(workflows, "24.04") == [
+        "a.yml:boxed runs in a container, 'ubuntu:22.04'",
+        "a.yml:outside calls someone/else/.github/workflows/x.yml@"
+        + "0" * 40
+        + ", which picks its own runner",
     ]
 
 

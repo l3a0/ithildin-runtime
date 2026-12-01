@@ -197,6 +197,20 @@ def test_the_release_names_the_systemd_the_image_must_hold(image, monkeypatch, c
     assert "The image is Ubuntu 24.04, with systemd 255" in capsys.readouterr().out
 
 
+def test_an_unquoted_version_id_names_its_release(image, monkeypatch) -> None:
+    check, _, expected, _ = image
+    monkeypatch.setattr(check, "_os_release", lambda: "ID=ubuntu\nVERSION_ID=26.04\n")
+    assert check.problems("3.12.16", "26.04", expected) == []
+
+
+def test_a_missing_os_release_reads_as_naming_no_release(tmp_path, monkeypatch) -> None:
+    check = _script("image_check")
+    monkeypatch.setattr(check, "OS_RELEASE", tmp_path / "missing")
+    assert check._os_release() == ""
+    (tmp_path / "missing").write_text(_os_release("26.04"), encoding="utf-8")
+    assert check._release_id(check._os_release()) == "26.04"
+
+
 def test_a_wheel_with_no_command_fails_the_image(image, monkeypatch) -> None:
     check, site, expected, _ = image
     monkeypatch.setattr(check, "_runtime", lambda: _Runtime(site, []))

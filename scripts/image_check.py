@@ -18,8 +18,8 @@ prints every check that fails, and exits 1 when any does.
 7. The image's /etc/os-release names the VM's release.
 8. `journalctl` runs and is the systemd major that release ships, the one that writes
    the VM's journal, which the forwarder reads from a read-only mount. A newer major
-   fails as an older one does, because the systemd CI reads a real journal with is
-   the runner's, which runs the VM's release too.
+   fails as an older one does, because only the VM's own major is tested against a
+   real journal, by #320's units check on a runner of the VM's release.
 
 Standard library only, so it needs nothing the image does not already hold.
 """
@@ -41,7 +41,8 @@ VENV = Path("/opt/venv")
 OS_RELEASE = Path("/etc/os-release")
 # The systemd major each Ubuntu release ships and keeps through its updates. A release
 # .ubuntu-version may name is listed here, so moving the platform changes that one file.
-# 26.04's is the 259.9 that the image Dependabot built on it in PR #339 printed.
+# 26.04's is the 259.9 that the image Dependabot built on it in PR #339 printed, and
+# 24.04's the 255.4 the image check printed on PR #349's first run, on 24.04.
 SYSTEMD = {"24.04": 255, "26.04": 259}
 # What only the dev group or the build brings, which the runtime image must not hold.
 DEV_MODULES = ("pytest", "moto", "ruff", "ithildincore")
@@ -69,7 +70,12 @@ def _importable(name: str) -> bool:
 
 
 def _os_release() -> str:
-    return OS_RELEASE.read_text(encoding="utf-8")
+    # A missing file reads as one that names no release, so the check reports it beside
+    # every other problem rather than ending in a traceback.
+    try:
+        return OS_RELEASE.read_text(encoding="utf-8")
+    except OSError:
+        return ""
 
 
 def _journalctl() -> str:
