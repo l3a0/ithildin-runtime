@@ -1287,6 +1287,7 @@ def test_the_loop_stores_one_strategys_forecast_and_another_files_halt(tmp_path)
         mode=Mode.PAPER,
         release=RELEASE,
         decisions=(PlanDecision(CLOSE, ("chan", "other")),),
+        pings=(),
     )
     loop = ReceiveLoop(
         worker="alpha-1",

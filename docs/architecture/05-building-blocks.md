@@ -2299,7 +2299,7 @@ An arrow means "may import". The diagram draws four rules.
      The one exception is its report to the session-ready check in CloudWatch, which goes through `adapters`.
    - Only the entry points read the plan's mode, and a module is handed only the decisions.
 3. **Only `runtime` imports `execution.brokers`**, and only the execution worker's entry point builds a broker, which it hands to `OrderPath` alone.
-4. **Only `runtime` imports `adapters`**, which holds the S3 and memory-backed folder stores, the S3 and folder read-only buckets, the SQS and named-pipe queues, the history and wall clocks, the sampler that asks the time servers, the alerts, which write an alarm line to the host's journal or post a page to the push topic, and the reader of the VM's own memory and CPU, which monitoring's watch judges. So each of the outside libraries in the table below is imported in one module.
+4. **Only `runtime` imports `adapters`**, which holds the S3 and memory-backed folder stores, the S3 and folder read-only buckets, the SQS and named-pipe queues, the history and wall clocks, the sampler that asks the time servers, the alerts, which write an alarm line to the host's journal or post a page to the push topic, the reader of the VM's own memory and CPU, which monitoring's watch judges, and the supervisor's report to the session-ready check in CloudWatch. So each of the outside libraries in the table below is imported in one module.
 
    **Table:** The one module that imports each of five outside libraries
 

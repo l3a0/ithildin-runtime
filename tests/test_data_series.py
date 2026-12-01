@@ -420,7 +420,7 @@ def test_4_the_loop_stores_the_snapshot_then_the_halt_and_alpha_passes_it_on(
     folder = Folder(tmp_path / "store", tmp_path / "queues")
     alarms = Alarms()
     storage = folder_storage(folder.store(announce=False), alarms)
-    plan = Plan(1, DEPLOYMENT, RUN, Mode.PAPER, RELEASE, (PlanDecision(at, (CHAN.name,)),))
+    plan = Plan(1, DEPLOYMENT, RUN, Mode.PAPER, RELEASE, (PlanDecision(at, (CHAN.name,)),), ())
     data = DataStage(
         source(two_lake, tmp_path, 40),
         storage,

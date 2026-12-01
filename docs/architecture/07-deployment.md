@@ -52,7 +52,7 @@ flowchart TB
         mirror[("Local lake mirror<br/>the partitions the strategies need")]
         timer -->|"starts the supervisor before the session"| sup
         pathu -->|"starts the workers once the supervisor<br/>has finished its hold and stored the plan"| ctrs
-        timer -->|"stops every container after the close"| ctrs
+        timer -->|"stops every container after the run's end"| ctrs
         docker --> ctrs
         wd -.->|"kills a container whose heartbeat stops"| ctrs
         wd -. "kernel file change events" .-> creds
@@ -356,9 +356,9 @@ flowchart TB
 
 An `OnFailure` handler on the host sends its alarm, with the reason, to the environment's push topic when any unit, or the Docker daemon itself, reaches its limit or fails, so a failure no container can see still reaches the owner, and each one arrives. A restarted supervisor alarms that it restarted, and the dead-man check covers systemd stopping too.
 
-#### What stops the units after the close
+#### What stops the units after the run's end
 
-A timer stops `ithildin.target` after the close, behind the supervisor's own stop, and a unit stopped that way stays down until the next day's timer starts the target.
+A timer stops `ithildin.target` after the run's end, behind the supervisor's own stop, and a unit stopped that way stays down until the next day's timer starts the target. The run's end is the later of the close and the plan's last ping-only entry, so on an early close the units run until after the full day's ping, and on a weekday market holiday until after its ping. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) builds the timer on shadow.
 
 ### Rule 8: the runtime has a VM of its own
 
@@ -465,7 +465,7 @@ backtest, CI and the VM run the same bytes.
 The supervisor only sends messages, as [How a run starts](../design.md#rule-7-how-a-run-starts) says, so it
 needs no power over containers. A systemd unit per container, under [Systemd
 keeps every process running, up to a limit](#rule-7-systemd-keeps-every-process-running-up-to-a-limit), starts the supervisor before the session and each worker once the supervisor has finished its hold check and stored the run's plan, restarts it when it exits or
-its heartbeat stops, and stops it after the close. No container holds the
+its heartbeat stops, and stops it after the run's end. No container holds the
 Docker socket or the system D-Bus, because either one is root on the
 host.
 
@@ -778,7 +778,7 @@ The host's timer starts a session's supervisor at a time known in advance, as th
 
 ###### When a session counts as open
 
-A session is open while its run's plan exists, its stop does not and its close has not passed by design.md's margin. That margin runs past the host's timer, so a run still reading the day's fills counts as open, as [What a lease is and when it is held](../design.md#rule-9-what-a-lease-is-and-when-it-is-held) says.
+A session is open while its run's plan exists, its stop does not and the run's end has not passed by design.md's margin. The run's end is the later of its close and its plan's last ping-only entry, so a weekday market holiday's run, which has no close, counts as open until its ping has passed by that margin. That margin runs past the host's timer, and past the hour the supervisor waits beyond each item before it ends with exit code 4, so a run still reading the day's fills or still waiting counts as open, as [What a lease is and when it is held](../design.md#rule-9-what-a-lease-is-and-when-it-is-held) says.
 
 ###### What a session checks before it starts
 
@@ -1067,7 +1067,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Each environment's worker roles trust only that environment's VM role, by its exact ARN. Every role but the owner's refuses two actions.
 
-   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2.
+   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply credential of each environment where it instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge. The schedule's role can hold no identity grant beyond the namespace write, and the route's role none beyond the destination's invocation, whatever the apply writes. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) provides both on shadow, and no issue yet owns them on paper and live.
    2. `sts:AssumeRole` on another environment's roles.
 
    Every VM and volume carries a tag naming its environment, and every principal but the owner's refuses to add, change or remove it.
@@ -1119,11 +1119,25 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 
 ##### What the session-ready check catches
 
-Each environment also gets a session-ready check in CloudWatch, due at the session timer plus a margin. The supervisor reports to it once it has written or read the plan and has heard the plan's own event. So a VM that never booted, or an event path dead since the open, alarms in the morning rather than after the cutoff.
+Each environment also gets a session-ready check in CloudWatch, due at the session timer plus a margin. The supervisor reports to it once it has written or read the plan and has heard the plan's own event. So a VM that never booted, or an event path dead since the open, alarms in the morning rather than after the cutoff. The report waits for the plan's event once the supervisor hears it, which [#288](https://github.com/l3a0/ithildin-runtime/issues/288) builds, and until then it goes once the plan is stored or read.
+
+A CloudWatch alarm follows UTC and knows no weekday, so an alarm that treated every period with no data as a failure would page each night and each weekend, when no supervisor runs. So `infra/modules/session_ready` makes the check due in three steps, and treats a missed report, rather than a period with no data, as the failure.
+
+1. An EventBridge Scheduler schedule writes a 0 to the deployment's `Ready` metric on every weekday at the timer plus the margin, in New York time, and a 1 to its `Pulse` metric. `runtime/deployment.py` gives that time as 09:30, half an hour after a 09:00 timer.
+2. The supervisor writes a 1 to the `Ready` metric each minute, from the moment its plan is stored or read until it ends.
+3. The alarm reads each five minutes' largest value and fires below 1. A period with no data counts as healthy.
+
+So the due period holds the 0 and no 1 only when no supervisor is ready. The next period holds no data and the alarm returns to OK, so a second missed day changes its state again and pages again. A weekday market holiday runs a supervisor too, whose plan holds its ping-only entry, so it reports and nothing pages.
+
+A schedule that stops writing would leave every period empty and the check silent. So a second alarm counts the `Pulse` values in each of its four latest 24-hour spans, which CloudWatch slides to end on the hour, treats a span with none as a failure, and fires once all four hold none. Friday's pulse to Monday's is 72 hours, and 73 across November's clock change, which three spans would not cover, so four do. A schedule that stops pages four days or more after its last pulse. Until then a missed morning goes unpaged, and the dead-man check still pages a dead VM at its own time. The schedule sits in a group of its own, because Scheduler names the group when it assumes the schedule's role, so the role's trust names that group.
+
+Each alarm has an EventBridge rule of its own that carries its change to ALARM to the environment's push topic, through an API destination the owner creates by hand once per environment, which the module names by its ARN. OpenTofu reads every attribute of a resource it manages into its state, so the module manages neither the destination, which holds the topic's address, nor its connection. [Write the session-ready route's address](../what-a-person-runs.md#write-the-session-ready-routes-address) gives the owner's steps.
+
+Besides the first alarm, five pieces carry a cost or a step for the owner: the schedule, its role, which the apply passes to Scheduler, the route's role, which the apply passes to EventBridge, the schedule's own alarm, and the destination's connection, whose key EventBridge keeps in a secret billed at about $0.40 a month. The owner's hand step creates two resources, once per environment.
 
 #### Environment rule 9: how each check reaches the owner
 
-The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that treat missing data as a failure and reach their environment's push topic by the EventBridge route. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
+The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that reach their environment's push topic by the EventBridge route. The promotion check and the live drill check treat missing data as a failure. A session-ready check pages on a missed morning report, and on a schedule of its own that has stopped writing, as [What the session-ready check catches](#what-the-session-ready-check-catches) says. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
 
 **Table:** How each check reaches the owner
 
@@ -1206,7 +1220,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
    A schedule it cannot read, or one that is empty or has run out, pages. On the promotion check and the live drill check, each of those pages also sends the email.
 
    CloudWatch [runs an alarm's actions](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) and [sends its state-change event](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/cloudwatch-and-eventbridge.html) only when the alarm changes state. So an alarm still in alarm on a second missed day sends neither, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how a repeat reaches both routes.
-2. Its reporter holds only the grant for its own metric.
+2. Its reporter's grant names the check's namespace and no other, the narrowest a CloudWatch metric write allows, so it reaches every metric in that namespace.
 3. An EventBridge rule carries the alarm's change to that environment's push topic, and the page carries the three lines [From an alarm to a command](../what-a-person-runs.md#from-an-alarm-to-a-command) requires. The email carries the same three lines.
 
    1. The first line names the environment, the account, the decision and the reason.
@@ -1262,7 +1276,7 @@ Drills that end in a clear only the owner can make or approve run once a month, 
 
 After the owner switches live on, a live drill, whether a job the owner approved or the read-only checks, starts only inside the same window between sessions as a refresh, which [When a refresh may run](#when-a-refresh-may-run) defines, and refuses while live's account lease is held. Before the switch, live's drills run in a live session started with the kill switch already set, as the table of when each environment's drills run says. A drill checks the window again before each step that changes live's state. The window's bound covers the longest drill as well as the longest refresh, each drill job's `timeout-minutes` is below the bound, and a refresh or drill that runs past the bound pages the owner. A session's supervisor halts the run until whatever the last drill left behind checks clean.
 
-A session is open here when a run's plan exists, its stop does not and its close has not passed by design.md's margin. So a drill never starts while a session is open or about to start, and what a drill left behind stops the next session until it checks clean.
+A session is open here when a run's plan exists, its stop does not and the run's end has not passed by design.md's margin, as [When a session counts as open](#when-a-session-counts-as-open) says. So a drill never starts while a session is open or about to start, and what a drill left behind stops the next session until it checks clean.
 
 ##### How an overdue drill reaches the owner
 

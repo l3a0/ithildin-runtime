@@ -485,6 +485,7 @@ def test_9_a_backtest_halts_on_a_recorded_fault_through_the_loop(
         mode=Mode.BACKTEST,
         release="r1",
         decisions=tuple(PlanDecision(at, (strategy.name,)) for at in (ok, bad, lacking)),
+        pings=(),
     )
     made = ReceiveLoop(
         worker="data-1",

@@ -54,6 +54,7 @@ __all__ = [
     "page_sent_key",
     "pages_prefix",
     "pin_change_key",
+    "ping_entry_key",
     "plan_key",
     "plan_lease_key",
     "promotion_record_key",
@@ -485,6 +486,11 @@ def pages_prefix(deployment: str, run: str) -> str:
 
 def page_claim_key(deployment: str, run: str, page: str) -> str:
     return f"{pages_prefix(deployment, run)}{_name(page, 'page')}/claim.json"
+
+
+def ping_entry_key(deployment: str, run: str, at: datetime) -> str:
+    """Monitoring's record of the plan's ping-only entry at `at`, which the run's stop waits for."""
+    return f"{_run_prefix(deployment, run)}/monitoring/pings/{decision_part(at)}.json"
 
 
 def page_sent_key(deployment: str, run: str, page: str) -> str:

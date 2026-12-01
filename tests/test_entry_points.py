@@ -351,13 +351,15 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
 
     run = Run(tmp_path, tmp_path / "lake")
     at = datetime(2027, 1, 29, 20, 40, tzinfo=UTC)
+    first = datetime(2027, 1, 28, 20, 40, tzinfo=UTC)
     plan = Plan(
         format=1,
         deployment=DEPLOYMENT,
         run=RUN,
         mode=Mode.BACKTEST,
         release=RELEASE,
-        decisions=(PlanDecision(at, (NAME,)),),
+        decisions=(PlanDecision(first, (NAME,)), PlanDecision(at, (NAME,))),
+        pings=(),
     )
     monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
     seen: dict = {}
@@ -374,7 +376,113 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
     entry.run_execution(run.worker("execution"), clock=HistoryClock(readings=None), servers=None)
     kept = seen["kept"]
     assert isinstance(kept.handler, KillSwitch)
+    # The pass builds its broker for the plan's decisions, and with none it would halt.
+    assert kept.handler._decisions == (first, at)
+    assert kept.handler._closed is False
     assert kept.key == kill_switch_key(ACCOUNT)
     assert (kept.failed, kept.held) == (SWITCH_NOT_DONE, LEASE_HELD_LONG)
     assert HELD_AFTER == 70.0 and kept.held_after == 70.0
     assert kept.wake_after == 2.0
+
+
+def test_execution_tells_its_kill_switch_a_holidays_run_holds_no_session(
+    tmp_path, monkeypatch
+) -> None:
+    from ithildinruntime.core import Plan
+
+    run = Run(tmp_path, tmp_path / "lake")
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run="2026-11-26",
+        mode=Mode.SHADOW,
+        release=RELEASE,
+        decisions=(),
+        pings=(),
+    )
+    monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
+    seen: dict = {}
+
+    class Recorder:
+        def __init__(self, **kwargs) -> None:
+            seen.update(kwargs)
+            self.storage = kwargs["storage"]
+
+        def run(self) -> None:
+            pass
+
+    monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
+    entry.run_execution(run.worker("execution"), clock=HistoryClock(readings=None), servers=None)
+    assert seen["kept"].handler._closed is True
+
+
+@pytest.mark.parametrize(
+    ("mode", "run", "closed"),
+    [
+        (Mode.SHADOW, "2026-11-26", True),  # Thanksgiving, a weekday market holiday
+        (Mode.SHADOW, "2026-11-27", False),  # the early close after it, an open day
+        (Mode.SHADOW, "2026-11-30", False),
+        (Mode.BACKTEST, "2026-11-26_2026-11-26", False),
+    ],
+)
+def test_a_runs_day_is_closed_only_where_it_holds_no_session(mode, run, closed) -> None:
+    from ithildinruntime.core import Plan
+
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=run,
+        mode=mode,
+        release=RELEASE,
+        decisions=(),
+        pings=(),
+    )
+    assert entry.closed_day(plan) is closed
+
+
+def test_execution_on_a_day_the_session_table_cannot_place_pages_and_builds_nothing(
+    tmp_path, monkeypatch
+) -> None:
+    """The halt pages with the step and the cancel it no longer serves, rather than a crash."""
+    from ithildinruntime.core import Plan
+
+    run = Run(tmp_path, tmp_path / "lake")
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run="2026-11-28",
+        mode=Mode.SHADOW,
+        release=RELEASE,
+        decisions=(),
+        pings=(),
+    )
+    monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
+
+    def no_loop(**kwargs):
+        raise AssertionError("no loop is built for a plan the worker cannot run")
+
+    monkeypatch.setattr(entry, "ReceiveLoop", no_loop)
+    worker = run.worker("execution")
+    code = entry.run_execution(worker, clock=HistoryClock(readings=None), servers=None)
+    assert code == entry.EXIT_PLAN
+    (alarm,) = worker.alerts.reasons  # type: ignore[attr-defined]
+    assert "2026-11-28 is a weekend" in alarm
+    assert "Execution serves no cancel and no kill switch on this machine" in alarm
+
+
+@pytest.mark.parametrize("run", ["2026-11-28", "2099-01-05", "bogus"])
+def test_a_runs_day_the_session_table_cannot_place_halts_rather_than_reading_closed(run) -> None:
+    """A Saturday, a Monday past the table's last date, and a run that names no date."""
+    from ithildinruntime.core import Halt, Plan
+
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run=run,
+        mode=Mode.SHADOW,
+        release=RELEASE,
+        decisions=(),
+        pings=(),
+    )
+    with pytest.raises(Halt):
+        entry.closed_day(plan)

@@ -353,7 +353,7 @@ def test_a_clock_time_after_the_regular_close_halts_even_on_an_early_close() -> 
 
 
 def test_a_plan_records_its_format() -> None:
-    assert _plan([CLOSE_20]).plan.format == core.PLAN_FORMAT == 1
+    assert _plan([CLOSE_20]).plan.format == core.PLAN_FORMAT == 2
 
 
 def test_the_regular_close_on_an_early_close_is_dropped() -> None:
