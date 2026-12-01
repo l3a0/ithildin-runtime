@@ -298,3 +298,23 @@ def test_ci_differs_from_shadow_only_in_its_folders_and_registry() -> None:
     assert all(
         folders[c] == ["store", "pipes"] for c in CONTAINERS if c not in ("data", "forwarder")
     )
+
+
+@pytest.mark.parametrize("name", sorted(ENVIRONMENTS))
+def test_every_tmpfiles_line_names_a_path_a_mode_and_an_owner(name: str) -> None:
+    """systemd-tmpfiles refuses a whole file for one line out of its six fields' order."""
+    for line in host_files(ENVIRONMENTS[name])["tmpfiles.d/ithildin.conf"].splitlines():
+        if line.startswith("#"):
+            continue
+        kind, path, mode, user, group, age, *argument = line.split(" ")
+        assert kind in ("d", "A+") and path.startswith("/") and " " not in path, line
+        if kind == "d":
+            assert re.fullmatch(r"0[0-7]{3}", mode) and not argument, line
+            assert user == group and (user == "root" or user in {f"ithildin-{c}" for c in USERS})
+            assert age in ("-", "7d"), line
+        else:
+            assert (mode, user, group, age) == ("-", "-", "-", "-") and len(argument) == 1, line
+    assert (
+        "d /run/ithildin/host 0700 root root -"
+        in host_files(ENVIRONMENTS[name])["tmpfiles.d/ithildin.conf"].splitlines()
+    )

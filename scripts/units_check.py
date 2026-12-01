@@ -436,9 +436,8 @@ def fenced() -> None:
 
 
 def ip_of(container: str) -> str:
-    return sh(
-        "docker", "inspect", "--format", "{{.NetworkSettings.IPAddress}}", container
-    ).stdout.strip()
+    each = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
+    return sh("docker", "inspect", "--format", each, container).stdout.strip()
 
 
 def data_asks_the_time(servers: list[TimeServer]) -> None:

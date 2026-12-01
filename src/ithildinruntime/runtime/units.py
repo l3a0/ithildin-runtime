@@ -152,7 +152,7 @@ CONTAINER_PATHS: Mapping[str, str] = {
 HOST_SCRIPT = "/usr/lib/ithildin/ithildin_host.py"
 _PYTHON = "/usr/bin/python3"
 _DOCKER = "/usr/bin/docker"
-_HOST = f"{_PYTHON} {HOST_SCRIPT}"
+_COMMAND = f"{_PYTHON} {HOST_SCRIPT}"
 _DOCS = "https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md"
 _ALARM = "OnFailure=ithildin-alarm@%n.service"
 
@@ -328,7 +328,7 @@ def _container_unit(place: Environment, box: _Container) -> str:
         *pre,
         f"ExecStart=/bin/sh -c '{_docker_run(place, box)}'",
         f"ExecStop=-{_DOCKER} stop --time {timeout - _STOP_MARGIN} {box.container}",
-        f"ExecStopPost=-{_HOST} stopped %n",
+        f"ExecStopPost=-{_COMMAND} stopped %n",
     ]
     return "\n".join(lines) + "\n"
 
@@ -351,7 +351,7 @@ def _watchdog_unit() -> str:
         "NotifyAccess=main",
         f"WatchdogSec={STALE_AFTER}s",
         *service_lines,
-        f"ExecStart={_HOST} watchdog --beats {BEATS} --stale {STALE_AFTER}",
+        f"ExecStart={_COMMAND} watchdog --beats {BEATS} --stale {STALE_AFTER}",
     ]
     return "\n".join(lines) + "\n"
 
@@ -365,7 +365,7 @@ def _alarm_unit() -> str:
         "[Service]",
         "Type=oneshot",
         "TimeoutStartSec=90s",
-        f"ExecStart={_HOST} alarm %i",
+        f"ExecStart={_COMMAND} alarm %i",
     ]
     return "\n".join(lines) + "\n"
 
@@ -447,7 +447,7 @@ def _schedule() -> dict[str, str]:
     start, stop = SESSION_TIMER.local, SESSION_STOP.local
     boot = _oneshot(
         "start the run's units at a boot inside a weekday's window",
-        f"{_HOST} boot --start {start:%H:%M:%S} --stop {stop:%H:%M:%S} --zone America/New_York",
+        f"{_COMMAND} boot --start {start:%H:%M:%S} --stop {stop:%H:%M:%S} --zone America/New_York",
         ("Wants=network-online.target", "After=network-online.target docker.service"),
     )
     boot += "\n[Install]\nWantedBy=multi-user.target\n"
@@ -456,7 +456,7 @@ def _schedule() -> dict[str, str]:
             "start each weekday's run", timer_calendar(), "ithildin-start.service"
         ),
         "ithildin-start.service": _oneshot(
-            "clear the last run's failures and start the run's units", f"{_HOST} start"
+            "clear the last run's failures and start the run's units", f"{_COMMAND} start"
         ),
         "ithildin-stop.timer": _timer(
             "stop the run's units after the run's end", stop_calendar(), "ithildin-stop.service"
