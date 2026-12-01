@@ -204,6 +204,7 @@ def checked_read(
     report: Callable[[], None],
     attempts: str,
     when: str = "",
+    holds: bool = True,
 ) -> tuple[AccountRead, BlobRef, View, int]:
     """Read the broker, store the capture, journal it and reconcile, or halt.
 
@@ -211,8 +212,11 @@ def checked_read(
     number of its `read` entry. The first attempt's capture counts, and a later
     attempt whose read differs from it in a way that may be a move halts,
     naming `attempts`. A difference between the book and the broker halts,
-    with `when` ahead of the words, each late order a takeover named included,
-    and holds the account on `BOOK_DIFFERS` until a person clears it.
+    with `when` ahead of the words, each late order a takeover named included.
+    Where `holds`, as for recover, the difference also holds the account on
+    `BOOK_DIFFERS` until a person clears it. The read after the close passes
+    false, since the next recover reads the same fills and holds where it still
+    stands.
     """
     made = read_broker(path, since)
     capture = decision.capture(ACCOUNT_OUTPUT, AccountRead, made, differences)
@@ -240,8 +244,8 @@ def checked_read(
     if found := reconcile(view.book, view.live.values(), read, view.late):
         said = "; ".join(str(difference) for difference in found)
         reason = f"{when}the book and the broker differ, as {capture.ref.key} holds it: {said}"
-        # A difference holds the account until a person clears it, whichever stage found it.
-        raise Halt(f"{reason}{account.hold(BOOK_DIFFERS, at, reason, report)}")
+        held = account.hold(BOOK_DIFFERS, at, reason, report) if holds else ""
+        raise Halt(f"{reason}{held}")
     return read, capture.ref, view, seq
 
 

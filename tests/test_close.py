@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     StageKind,
     Stopped,
     TimeInForce,
+    account_halts_prefix,
     decode_output,
     encode,
     output_key,
@@ -56,7 +57,7 @@ from ithildinruntime.runtime.loop import Item
 from tests.support import gates
 from tests.support.order_world import order
 from tests.support.recover_world import HASHES, RecoverWorld, Waits
-from tests.support.sim_world import DEPLOYMENT, GLD, USO, close_of
+from tests.support.sim_world import ACCOUNT, DEPLOYMENT, GLD, USO, close_of
 from tests.test_recover import DAYS, READS, doctored, flat_prices
 from tests.test_risk import CHAN
 
@@ -299,6 +300,21 @@ def test_after_a_difference_at_the_close_the_next_recover_halts_on_it_before_any
     assert closed(world).halt is not None
     result = next_recover(world)
     assert result.halt is not None and "the book and the broker differ" in result.halt.reason
+
+
+def test_a_difference_at_the_close_holds_nothing_and_the_next_recover_holds_it() -> None:
+    world, _ = traded((5, GLD, MOC))
+    world.faults = Faults(events={1: EditCash(gates.d("-1.25"))})
+    world.restart()
+    world.broker().positions()
+    halts = account_halts_prefix(ACCOUNT)
+    assert closed(world).halt is not None
+    # The owner's ruling of 2026-12-01: the read after the close holds nothing.
+    assert not [k for k in world.store.blobs if k.startswith(halts)]
+    assert "hold" not in world.kinds()
+    result = next_recover(world)
+    assert result.halt is not None and "the book and the broker differ" in result.halt.reason
+    assert [k for k in world.store.blobs if k.startswith(halts)]
 
 
 def test_after_an_order_the_platform_did_not_send_the_next_recover_halts_on_it() -> None:

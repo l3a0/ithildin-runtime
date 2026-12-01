@@ -4,7 +4,10 @@ docs/architecture/06-runtime.md's `### After the close` gives the rules. The
 supervisor stores the run's stop only once every stage of the table has a
 result for every decision, so this stage's result for a session's last
 decision is what makes the stop wait for the read. Recover's row follows this
-stage, so a later session's first read of the broker comes after it.
+stage within a plan, so in a backtest a later session's first read of the
+broker comes after it. In shadow, paper and live a run is one session, and the
+next one starts the next morning, after this run's stop or its stall an hour
+after the close.
 
 The stage runs at every decision of the plan, once the send stage has a result
 for it, and keeps the plan's order. Its handler works in this order.
@@ -25,7 +28,10 @@ for it, and keeps the plan's order. Its handler works in this order.
 6. `sync.journal_read`, as recover journals a read. An order or fill the
    platform did not send is kept as unmatched and holds the account, and a fill
    in dispute halts, so both halt here too.
-7. `core.reconcile`, with each late order a takeover of the lease named.
+7. `core.reconcile`, with each late order a takeover of the lease named. A
+   difference halts and pages and holds nothing, as the owner ruled on
+   2026-12-01, because the next recover reads the same fills before any order
+   and holds the account where the difference still stands.
 8. An alarm for each lone leg, which halts nothing.
 9. `after_close.json`, naming each order of the session's decisions as settled
    or still open, and the result.
@@ -172,8 +178,6 @@ class CloseStage:
         if view.opened_at is None:
             # A journal with no entry has no book, whose own halt says so.
             _ = view.book
-        if account.journal_holds(view, report):
-            view = account.view(report)
         if unsettled := [o for o in view.live.values() if o.state in UNSETTLED]:
             said = "; ".join(_unsettled(o, view.late) for o in unsettled)
             raise Halt(
@@ -196,6 +200,9 @@ class CloseStage:
             report=report,
             attempts="the read after the close",
             when=f"after the close of {day.isoformat()}, ",
+            # The owner's ruling of 2026-12-01: a difference here holds nothing, and the next
+            # recover, which reads the same fills before any order, holds it where it stands.
+            holds=False,
         )
         planned = _planned(view, day)
         for scope, reason in lone_legs(view, planned, day):
