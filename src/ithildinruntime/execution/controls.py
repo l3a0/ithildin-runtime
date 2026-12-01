@@ -13,6 +13,10 @@ A journal whose clears cannot be read makes the folder unreadable, which halts
 the decision, and any other answer the test cannot read releases nothing, so the
 halt stands.
 
+A hold this process wrote and S3 has not stored stands in the account's halts
+folder as if listed, since `core.Storage.hold_create` holds it until S3 takes
+it, and nothing else would stop the next decision in this process.
+
 A control that halts the decision is read before the strategy's, so a strategy
 that is off never hides the run's halt. The plan's lease is read here too once
 #11 builds it. The account's lease is not read here: the order path renews it
@@ -21,7 +25,7 @@ right after these, which proves its tag.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime
 from typing import NamedTuple
 
@@ -79,11 +83,18 @@ class _Read(NamedTuple):
 
 
 class Controls:
-    """The controls of one account, read afresh at each call."""
+    """The controls of one account, read afresh at each call.
 
-    def __init__(self, store: BlobStore, account: str) -> None:
+    `held` gives the key of each hold this process holds that S3 has not
+    stored, which the account's halts folder reads as listed.
+    """
+
+    def __init__(
+        self, store: BlobStore, account: str, held: Callable[[], Iterable[str]] = tuple
+    ) -> None:
         self._store = store
         self._account = account
+        self._held = held
 
     def stopping(
         self, where: Where, tries: Tries, *, with_stop: bool, clears: Clears
@@ -104,7 +115,7 @@ class Controls:
         if with_stop:
             halting.append(("loss stop", loss_stop_key(account), False))
         for name, key, folder in halting:
-            read = self._read(key, folder, tries, clears)
+            read = self._read(key, folder, tries, clears, held=name == "account halt")
             if read.error is not None:
                 return Stopping(f"{name} unreadable: {read.error}", True, read.down)
             if read.found is not None:
@@ -129,7 +140,9 @@ class Controls:
                 return Stopping(f"strategy off: {name} stands{read.found}", False)
         return None
 
-    def _read(self, key: str, folder: bool, tries: Tries, clears: Clears) -> _Read:
+    def _read(
+        self, key: str, folder: bool, tries: Tries, clears: Clears, held: bool = False
+    ) -> _Read:
         try:
             if not folder:
                 tries(lambda: self._store.get(key))
@@ -137,6 +150,8 @@ class Controls:
             keys = tries(lambda: self._store.list(key, None))
             if not isinstance(keys, list | tuple):
                 return _Read(None, type(keys).__name__)
+            if held:
+                keys = [*keys, *(k for k in self._held() if k not in keys)]
             if not keys:
                 return _Read(None, None)
             return self._unreleased(key, keys, tries, clears)

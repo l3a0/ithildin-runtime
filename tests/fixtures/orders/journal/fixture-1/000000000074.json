@@ -1,0 +1,1 @@
+{"body":{"firing":"execution-book_differs-20261001T194000Z-1","kind":"hold","reason":"the book and the broker differ, as the broker's read holds it: GLD is 0 at the broker","writer":"0123456789abcdef0123456789abcdef"},"built_at":"2026-10-01T19:41:14.000000Z","format":1,"prev_hash":"21f54e38da286a507d308c159e96b89b28602d0225d246829d8787e20bd18fcc","seq":74}

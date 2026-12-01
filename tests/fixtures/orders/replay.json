@@ -97,11 +97,12 @@
   "newest_sent_at": "2026-10-01T19:40:42+00:00",
   "stop_alone": [45],
   "afterwards": {
-    "through": 73,
+    "through": 74,
     "clears": {
       "51": [null],
       "chan_bollinger/supervisor-unclean_stop-20261001T194000Z-1": ["9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"]
     },
+    "holds": {"execution-book_differs-20261001T194000Z-1": 74},
     "switched": [["\"5f1c0e9a2b7d4c3e8a6f0b1d2c3e4f5a\"", "2026-10-01T19:40:41+00:00", 71]],
     "stop": {"standing": null, "alone": [], "covered": ["\"5d41402abc4b2a76b9719d911017c592\""]},
     "cash": "97440.859552",

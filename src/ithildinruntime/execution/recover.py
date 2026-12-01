@@ -9,11 +9,16 @@ Its handler waits for the decision's time, having written nothing, and then work
 in this order. docs/architecture/06-runtime.md's `#### What recover does, step by
 step` says why each comes where it does.
 
-1. Data's result and its snapshot.
-2. The answers this process still owes the journal, a view of the journal, and
-   each plan a send stage left unfinished, settled by `OrderPath.settle`, which
-   sends none of its orders. An order that stays unsettled halts here with an
-   alarm.
+1. Data's result and its snapshot. Where data halted on a snapshot it could
+   not store or read back as stored, a price of unstated kind or a quote its
+   own check refused, the
+   account is held as `execution/holds.py` says, since data does not know the
+   account.
+2. The answers this process still owes the journal, a view of the journal, a
+   `hold` entry for each halt in the account's halts folder that no entry
+   names, and each plan a send stage left unfinished, settled by
+   `OrderPath.settle`, which sends none of its orders. An order that stays
+   unsettled halts here with an alarm.
 3. Five reads of the broker, the records after the cash and the fills last.
 4. The capture, `account.json`, stored before anything in it is compared.
 5. A `read` entry that names the capture, and then whether each read is whole.
@@ -24,7 +29,7 @@ step` says why each comes where it does.
    account. A dispute or an unmatched entry halts here, ahead of any lookup.
 7. A lookup of each order the broker no longer lists, its answer stored before it
    is judged, and the entry of its end.
-8. A second view, and `core.reconcile`.
+8. A second view, and `core.reconcile`. A difference holds the account.
 9. The hard caps.
 10. `caps.json`, `book.json`, `valuation.json` and the result.
 
@@ -52,9 +57,13 @@ from typing import Protocol
 
 from ithildinruntime.core import (
     ACCOUNT_OUTPUT,
+    BOOK_DIFFERS,
     BOOK_OUTPUT,
     CAPS_OUTPUT,
+    PRICE_KIND_UNSTATED,
+    QUOTE_FAULT,
     RECOVER_STAGE,
+    SNAPSHOT_UNSTORED,
     VALUATION_OUTPUT,
     AccountRead,
     Alarm,
@@ -76,9 +85,13 @@ from ithildinruntime.core import (
     Valuation,
     caps_key,
     load_sessions,
+    names_quote_fault,
+    names_unconfirmed_snapshot,
+    names_unstated_kind,
     parse_caps,
     read_order_id,
     reconcile,
+    result_key,
     value_book,
 )
 from ithildinruntime.journal import (
@@ -174,7 +187,11 @@ class RecoverStage:
         if isinstance(brokers, Halt):
             # Decisions follow each other, and a raised exception gains its own traceback.
             raise Halt(brokers.reason)
-        decision.result(self._data_stage, self._data_hashes)
+        try:
+            decision.result(self._data_stage, self._data_hashes)
+        except Halt as halt:
+            held = self._data_held(at, report)
+            raise decision.joined(halt, f"{halt.reason}{held}") from None
         snapshot = decision.snapshot(self._data_stage)
 
         account.settle(report)
@@ -182,6 +199,8 @@ class RecoverStage:
         if view.opened_at is None:
             # A journal with no entry has no book, whose own halt says so.
             _ = view.book
+        if account.journal_holds(view, report):
+            view = account.view(report)
         path = account.path(brokers(at), report)
         view = self._settled(decision, path, view, at, report)
 
@@ -213,11 +232,44 @@ class RecoverStage:
         book = view.book
         if found := reconcile(book, view.live.values(), read, view.late):
             said = "; ".join(str(difference) for difference in found)
-            raise Halt(f"the book and the broker differ, as {capture.ref.key} holds it: {said}")
+            reason = f"the book and the broker differ, as {capture.ref.key} holds it: {said}"
+            raise Halt(f"{reason}{account.hold(BOOK_DIFFERS, at, reason, report)}")
         self._past_their_session([o for o in view.live.values() if o.state in OPEN], at, report)
 
         caps = self._caps(decision)
         return (caps, *self._files(decision, book, view, snapshot, at))
+
+    def _data_held(self, at: datetime, report: Callable[[], None]) -> str:
+        """Hold the account on data's halt where its cause holds, and say what the halt adds.
+
+        Data does not know the account and imports no journal, so recover holds
+        for it. A capture data's halt lists as not stored, or a stored snapshot
+        data could not read back as stored, is a snapshot that cannot be stored
+        or confirmed. A reason naming a field of unstated kind is a price of
+        unstated kind. Any capture data's process still holds counts, an
+        earlier decision's included, which holds the account once more and
+        costs one more clear. A quote data's own check refused at the decision's time
+        is the gate's quote fault, which the gate then never meets, and #206's
+        two cases arise only at send time, so none of them is here. A result
+        that cannot be read adds nothing, since its own halt already stops the
+        decision.
+        """
+        run = self._run
+        key = result_key(run.deployment, run.run, at, self._data_stage)
+        try:
+            found = run.storage.read_result(key, at)
+        except Halt:
+            return ""
+        if found is None or found.halt is None:
+            return ""
+        halt, said = found.halt, ""
+        if halt.unstored or names_unconfirmed_snapshot(halt.reason):
+            said += self._account.hold(SNAPSHOT_UNSTORED, at, halt.reason, report)
+        if names_unstated_kind(halt.reason):
+            said += self._account.hold(PRICE_KIND_UNSTATED, at, halt.reason, report)
+        if names_quote_fault(halt.reason):
+            said += self._account.hold(QUOTE_FAULT, at, halt.reason, report)
+        return said
 
     # Step 2
 

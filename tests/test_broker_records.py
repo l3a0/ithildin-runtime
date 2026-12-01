@@ -135,7 +135,12 @@ def test_1_a_listed_record_inside_its_range_explains_the_cash(
 def test_1_with_no_record_the_same_move_of_cash_halts_as_unexplained() -> None:
     world, brokers = booked(moved="-1.25")
     reason = halts(
-        world, "cash is", ["account.json"], ["read", "fill"], CAPTURED, attempt(world, brokers)
+        world,
+        "cash is",
+        ["account.json"],
+        ["read", "fill", "hold"],
+        CAPTURED,
+        attempt(world, brokers),
     )
     assert reason.startswith("the book and the broker differ")
 
@@ -145,7 +150,7 @@ def test_1_a_record_that_explains_part_of_a_move_halts_on_the_rest() -> None:
     brokers = doctored(world, activities=listing([made(amount="-1.25")]))
     result = attempt(world, brokers)
     assert result.halt is not None and "cash is" in result.halt.reason
-    assert world.kinds(world.before) == ["read", "outside_record", "fill"]
+    assert world.kinds(world.before) == ["read", "outside_record", "fill", "hold"]
 
 
 UNMATCHED = {

@@ -399,9 +399,12 @@ loses none of another's rows.
 
 Data's stage ends its own decision on each of these. [A fill is measured from the
 decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)
-says which halts hold an account until a person clears them, and
-[#150](https://github.com/l3a0/ithildin-runtime/issues/150) is asked to build
-that hold.
+says which halts hold an account until a person clears them. Recover holds the
+account on data's halt for a snapshot that cannot be stored or confirmed, a price of
+unstated kind or a quote that cannot be read, and the gate's check of the plan holds it
+on a quote fault. At an order's own check, after the plan's, a fault only the quote's age
+explains holds under `quote_aged`, only where every cause holds, as
+[Rule 7: a halt is final for its decision](../design.md#rule-7-a-halt-is-final-for-its-decision) says.
 
 A reason says what the bucket held, and not why it held no more. marketlake's own
 capture host says why.
@@ -507,8 +510,8 @@ says.
 On shadow and paper that halt holds no account, and neither does a quote that reaches
 its maximum after the gate and before the broker call, because each quote was a price
 when the gate judged it. Once recover has settled any plan left unfinished, the next
-decision trades on its own quotes. On live, as with
-every cause, the account is held until the owner clears it.
+decision trades on its own quotes. On live, where every cause holds, each holds the account
+under the cause `quote_aged` until the owner clears it.
 
 The check narrows the case of one leg sent without its partner, and does not close
 it. A send slower than the margin still meets its partner's quote past its maximum at
