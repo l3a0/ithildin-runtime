@@ -9,6 +9,8 @@ the lock is a seam, apart from one test of `chflags` that runs on a Mac alone.
 
 from __future__ import annotations
 
+import base64
+import fcntl
 import io
 import os
 import stat
@@ -19,7 +21,14 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.adapters import FolderStore
-from ithildinruntime.core import Halt, StoreUnavailable, load_sessions, sha256_of
+from ithildinruntime.core import (
+    BlobRef,
+    Halt,
+    StoredBlob,
+    StoreUnavailable,
+    load_sessions,
+    sha256_of,
+)
 from ithildinruntime.data import load_master
 from ithildinruntime.data.split_answers import (
     ANSWERS,
@@ -28,7 +37,7 @@ from ithildinruntime.data.split_answers import (
     answer_lines,
     load_answers,
     parse_answers,
-    secret_in,
+    refuse_public,
 )
 from ithildinruntime.data.splits import HEADER, SPLITS, load_splits
 from ithildinruntime.runtime import save_answer
@@ -88,10 +97,7 @@ def test_a_fetch_time_to_the_minute_is_kept_as_written() -> None:
         (GOOD.replace("a.json", ".a.json"), "not one part of a key"),
         (GOOD.replace("a.json", "a.json.entry.csv"), "not one part of a key"),
         (GOOD.replace("a made-up call", ""), "address that is empty"),
-        (GOOD.replace("a made-up call", "https://x.test/q?apikey=abc"), "'apikey'"),
-        (GOOD.replace("a made-up call", "https://x.test/q?symbol=GLD&token=abc"), "'token'"),
-        (GOOD.replace("a made-up call", "https://x.test/q?key=abc"), "'key'"),
-        (GOOD.replace("a made-up call", "https://me:pw@x.test/q"), "a user and password"),
+        (GOOD.replace("a made-up call", '"a\tcall"'), "does not print"),
         (GOOD.replace("04:26Z", "04:26"), "no UTC instant"),
         (GOOD.replace("04:26Z", "04:26:00+00:00"), "no UTC instant"),
         (GOOD.replace("04:26Z", "04:26:00.5Z"), "no UTC instant"),
@@ -100,6 +106,7 @@ def test_a_fetch_time_to_the_minute_is_kept_as_written() -> None:
         (GOOD.replace(SHA, SHA.upper()), "not 64 lowercase hex digits"),
         (GOOD.replace(SHA, SHA[:63]), "not 64 lowercase hex digits"),
         (GOOD + ",more", "holds 7 fields, not 6"),
+        (GOOD.replace("a made-up call", '"' + "a" * 200_000 + '"'), "cannot be read as one row"),
     ],
 )
 def test_each_check_refuses_an_entry_that_breaks_it_naming_the_line(
@@ -126,9 +133,9 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         load_answers(tmp_path / "gone.csv")
     path = tmp_path / "split_answers.csv"
     path.write_text("# only a comment\n")
-    with pytest.raises(Halt, match="is empty"):
+    with pytest.raises(Halt, match="is empty.*every decision halts"):
         load_answers(path)
-    with pytest.raises(Halt, match="holds no entry"):
+    with pytest.raises(Halt, match="holds no entry.*every decision halts"):
         load_answers(listing(tmp_path))
     with pytest.raises(Halt, match="has the header"):
         load_answers(listing(tmp_path, GOOD, head=HEAD.replace("fetched_to,", "")))
@@ -137,16 +144,68 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         load_answers(path)
 
 
+# What a public listing never holds, which the command and a test of the tracked file check
+
+
+@pytest.mark.parametrize(
+    ("address", "said"),
+    [
+        ("https://www.alphavantage.co/query?function=SPLITS&apikey=K1", "'apikey'"),
+        ("https://www.alphavantage.co/query?function=SPLITS&APIKEY=K1", "'APIKEY'"),
+        ("https://api.massive.com/stocks/v1/splits?apiKey=K1", "'apiKey'"),
+        ("Massive's GET /stocks/v1/splits with apiKey K1K1", "'apiKey'"),
+        ("https://x.test/q?apikey%3DK1", "'apikey'"),
+        ("https://x.test/q?symbol=GLD&token=abc", "'token'"),
+        ("https://x.test/q?access_token=abc", "'access_token'"),
+        ("https://x.test/q?key=abc", "'key'"),
+        ("https://x.test/q?access_key=abc", "'access_key'"),
+        ("https://x.test/q?client_secret=abc", "'client_secret'"),
+        ("https://x.test/q?secret=abc", "'secret'"),
+        ("https://x.test/q?password=abc", "'password'"),
+        ("https://x.test/q?passwd=abc", "'passwd'"),
+        ("https://x.test/q?credential=abc", "'credential'"),
+        ("https://b.s3.amazonaws.com/k?X-Amz-Signature=abc", "'X-Amz-Signature'"),
+        ("https://b.s3.amazonaws.com/k?AWSAccessKeyId=A&Signature=abc", "'Signature'"),
+        ("https://a.blob.core.windows.net/k?sig=abc&se=1", "'sig'"),
+        ("curl -H 'Authorization: Bearer abc' https://x.test/q", "'Authorization'"),
+        ("curl -H 'X-Auth-Token: abc' https://x.test/q", "'Auth-Token'"),
+        ("Bearer abcdef", "'Bearer'"),
+        ("https://me:pw@x.test/q", "a user or token before the host"),
+        ("https://abcdef@x.test/q", "a user or token before the host"),
+        ("curl -u me:pw https://x.test/q", "a user and password after -u"),
+        ("AKIAIOSFODNN7EXAMPLE", "shaped like an access key"),
+        ("ghp_" + "a" * 36, "shaped like an access key"),
+        ("/Users/someone/Downloads/a.json", "a path on this machine"),
+        ("~/Downloads/a.json", "a path on this machine"),
+        ("file:///tmp/a.json", "a path on this machine"),
+    ],
+)
+def test_an_address_holding_a_secret_or_a_local_path_is_refused(address: str, said: str) -> None:
+    refused = refuse_public(address)
+    assert refused is not None and said in refused
+    # The refusal names the field, never its value.
+    assert "K1" not in refused and "abc" not in refused
+
+
 @pytest.mark.parametrize(
     "address",
     [
-        "Massive's GET /stocks/v1/splits with ticker.any_of=GLD,USO,SPY,QQQ",
+        "Massive's GET /stocks/v1/splits with ticker.any_of=GLD,USO,SPY,QQQ, limit 5000",
         "https://www.sec.gov/Archives/edgar/data/1327068/000117120020000271/i20263_ex99-1.htm",
         "Alpha Vantage's SPLITS function for symbol GLD, read through the Alpha Vantage connector",
+        "https://x.test/q?monkey=1&sort=execution_date",
+        "EDGAR's index page of the 8-K accession 0001171200-20-000271",
     ],
 )
 def test_an_address_with_no_secret_passes(address: str) -> None:
-    assert secret_in(address) is None
+    assert refuse_public(address) is None
+
+
+def test_the_loader_does_not_judge_secrets_so_a_wider_check_never_halts_a_decision(
+    tmp_path: Path,
+) -> None:
+    held = GOOD.replace("a made-up call", "https://x.test/q?next_page_token=abc")
+    assert len(load_answers(listing(tmp_path, held)).entries) == 1
 
 
 def test_the_listing_is_beside_the_record_of_splits() -> None:
@@ -166,6 +225,7 @@ COVERED = "2026-11-27,covered,GLD,2026-10-30,2026-11-19,,,,two lists {}"
 SPLIT = "2026-11-27,split,USO,2020-04-29,,1,8,2020-04-22T13:30:00Z,a filing {}"
 WITHDRAWN = "2026-11-28,withdrawn,USO,2020-04-29,,,,,the filing named another fund{}"
 OTHER = sha256_of(b"an answer nobody copied")
+OTHER_BASE64 = base64.b64encode(bytes.fromhex(OTHER)).decode()
 
 
 def load(path: Path, answers: Path) -> None:
@@ -173,12 +233,16 @@ def load(path: Path, answers: Path) -> None:
 
 
 def test_rows_citing_listed_answers_load(tmp_path: Path) -> None:
-    answers = listing(tmp_path, GOOD)
+    answers = listing(tmp_path, GOOD, GOOD.replace("a.json", "b.json").replace(SHA, OTHER))
     cite = f"at sha256 {SHA}"
     load(record_file(tmp_path, COVERED.format(cite), SPLIT.format(cite)), answers)
+    # A row may cite several listed answers.
+    load(record_file(tmp_path, SPLIT.format(f"{cite} and sha256 {OTHER}")), answers)
     # A withdrawn row may cite nothing, and may cite a listed answer.
     load(record_file(tmp_path, SPLIT.format(cite), WITHDRAWN.format("")), answers)
     load(record_file(tmp_path, SPLIT.format(cite), WITHDRAWN.format(f" {cite}")), answers)
+    # An accession number is shorter than any digest the check reads.
+    load(record_file(tmp_path, SPLIT.format(f"{cite} of accession 000117120020000271")), answers)
 
 
 @pytest.mark.parametrize(
@@ -187,24 +251,40 @@ def test_rows_citing_listed_answers_load(tmp_path: Path) -> None:
         ((COVERED.format("seen"),), "is a covered row that cites no SHA-256"),
         ((SPLIT.format("filed"),), "is a split row that cites no SHA-256"),
         ((SPLIT.format(f"at sha256 {OTHER}"),), f"cites sha256 {OTHER}, which split_answers"),
+        ((SPLIT.format(f"at sha256 {SHA} and sha256 {OTHER}"),), f"cites sha256 {OTHER}"),
         (
             (SPLIT.format(f"at sha256 {SHA}"), WITHDRAWN.format(f" at sha256 {OTHER}")),
             f"cites sha256 {OTHER}",
         ),
-        ((SPLIT.format(f"at SHA-256 {SHA}"),), "not written `sha256 <64 lowercase hex digits>`"),
-        ((SPLIT.format(f"at sha256 {SHA.upper()}"),), "not written `sha256"),
-        ((SPLIT.format(f"at sha256 {SHA}0"),), "a run of 65 hex digits"),
-        ((SPLIT.format(f"at sha256 {SHA} and {OTHER}"),), "not written `sha256"),
+        ((SPLIT.format(f"at SHA-256 {SHA}"),), "holds 'SHA-256'"),
+        ((SPLIT.format(f"at sha256 {SHA} and SHA256 {OTHER}"),), "holds 'SHA256'"),
+        ((SPLIT.format(f"at sha256 {SHA} and sha256 of the index unread"),), "holds 'sha256'"),
+        ((SPLIT.format(f"at xsha256 {SHA}"),), "holds 'sha256'"),
+        ((SPLIT.format(f"at sha256 {SHA}g"),), "holds 'sha256'"),
+        ((SPLIT.format(f"at sha256 {SHA.upper()}"),), "holds 'sha256'"),
+        ((SPLIT.format(f"at sha256 {SHA}0"),), "holds 'sha256'"),
+        ((SPLIT.format(f"at sha256 {SHA} and {OTHER}"),), "a run of 64 hex digits"),
+        ((SPLIT.format(f"at sha256 {SHA} and {OTHER[:63]}"),), "a run of 63 hex digits"),
+        ((SPLIT.format(f"at sha256 {SHA} and {OTHER[:32]} {OTHER[32:]}"),), "a run of 32"),
+        ((SPLIT.format(f"at sha256 {SHA} and {OTHER_BASE64}"),), "a SHA-256 in base64"),
     ],
     ids=[
         "covered-citing-none",
         "split-citing-none",
         "split-citing-unlisted",
+        "second-citation-unlisted",
         "withdrawn-citing-unlisted",
         "another-spelling",
-        "upper-case",
+        "a-second-in-another-case",
+        "the-word-with-no-digest",
+        "a-letter-before",
+        "a-letter-after",
+        "upper-case-digest",
         "too-long",
         "a-second-hash-uncited",
+        "a-hash-cut-short",
+        "a-hash-split-by-a-space",
+        "base64-as-s3-shows-it",
     ],
 )
 def test_a_row_whose_citations_the_listing_cannot_hold_halts_naming_it(
@@ -215,6 +295,11 @@ def test_a_row_whose_citations_the_listing_cannot_hold_halts_naming_it(
     assert f"splits.csv line {len(rows) + 1} " in raised.value.reason
     assert said in raised.value.reason
     assert "every decision halts" in raised.value.reason
+
+
+def test_an_unlisted_citation_names_the_command_that_releases_it(tmp_path: Path) -> None:
+    with pytest.raises(Halt, match="until a release lists it, which runtime.save_answer does"):
+        load(record_file(tmp_path, SPLIT.format(f"at sha256 {OTHER}")), listing(tmp_path, GOOD))
 
 
 def test_a_fault_in_the_listing_halts_the_record(tmp_path: Path) -> None:
@@ -242,17 +327,30 @@ class Locks(Lock):
 
 
 class Flaky(FolderStore):
-    """A copy that refuses its first `fails` creates as no answer, as a lost call would."""
+    """A copy that refuses as no answer each create whose key ends in one of `fails`."""
 
-    def __init__(self, root: Path, fails: int) -> None:
+    def __init__(self, root: Path, *fails: str) -> None:
         super().__init__(root)
         self.fails = fails
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
-        if self.fails:
-            self.fails -= 1
+        if key.endswith(self.fails):
             raise StoreUnavailable(key, "no answer")
         return super().create(key, data, sha256)
+
+
+class Lying(FolderStore):
+    """A copy whose read-back names other bytes for each key ending in `lies`, after a create."""
+
+    def __init__(self, root: Path, lies: str) -> None:
+        super().__init__(root)
+        self.lies = lies
+
+    def head(self, key: str) -> StoredBlob:
+        held = super().head(key)
+        if not key.endswith(self.lies):
+            return held
+        return StoredBlob(BlobRef(key, sha256_of(b"other bytes")), held.etag, held.stored_at)
 
 
 class World:
@@ -344,29 +442,91 @@ def test_a_second_run_with_the_same_file_finds_every_step_done(tmp_path: Path) -
     assert "already listed" in said and world.locks.calls == 1
 
 
-@pytest.mark.parametrize("fails", [1, 2], ids=["the-copy", "the-entrys-copy"])
-def test_a_run_stopped_at_the_copy_is_finished_by_the_next(tmp_path: Path, fails: int) -> None:
+@pytest.mark.parametrize(
+    ("fails", "landed"),
+    [("answer.json", False), ("answer.json", True), (".entry.csv", False)],
+    ids=["the-copy", "the-copy-landed-answer-lost", "the-entrys-copy"],
+)
+def test_a_run_stopped_at_a_copy_is_finished_by_the_next(
+    tmp_path: Path, fails: str, landed: bool
+) -> None:
     world = World(tmp_path)
     before = world.listing.read_bytes()
-    flaky = Flaky(world.copy_root, fails)
-    if fails == 2:
+    if landed:
         # The copy lands and its answer is lost, so a rerun meets it as existing.
-        flaky.fails = 0
         FolderStore(world.copy_root).create(
             COPY_PREFIX + world.key, world.data, sha256_of(world.data)
         )
-        flaky.fails = 1
-    assert world.run(copy=flaky) == 1
-    assert (
-        "StoreUnavailable" in world.err.getvalue()
-        and "Run the command again" in world.err.getvalue()
-    )
+    assert world.run(copy=Flaky(world.copy_root, fails)) == 1
+    said = world.err.getvalue()
+    assert "StoreUnavailable" in said and "Run the command again" in said
+    assert said.count("\n") == 1
     # Nothing is listed before the copy and the entry's copy are read back.
     assert world.listing.read_bytes() == before
+    assert not world.copied(".entry.csv").exists()
     assert world.saved().read_bytes() == world.data and world.locks.held == {world.saved()}
     assert world.run() == 0, world.err.getvalue()
     assert world.copied(".entry.csv").exists()
     assert load_answers(world.listing).entries[-1].name == "answer.json"
+
+
+@pytest.mark.parametrize("lies", ["answer.json", ".entry.csv"], ids=["copy", "entrys-copy"])
+def test_a_copy_whose_read_back_differs_after_a_fresh_write_is_never_listed(
+    tmp_path: Path, lies: str
+) -> None:
+    world = World(tmp_path)
+    before = world.listing.read_bytes()
+    assert world.run(copy=Lying(world.copy_root, lies)) == 1
+    assert "is never written over" in world.err.getvalue()
+    assert world.listing.read_bytes() == before
+
+
+def test_a_second_save_while_one_runs_writes_nothing(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    world.folder.mkdir(parents=True)
+    before = world.listing.read_bytes()
+    with open(world.folder / ".save.lock", "a") as held:
+        # A shared hold, so a save that took a shared lock too would wrongly run beside it.
+        fcntl.flock(held.fileno(), fcntl.LOCK_SH)
+        assert world.run() == 1
+    assert "another save is running" in world.err.getvalue()
+    assert not world.saved().exists() and not world.copied().exists()
+    assert world.listing.read_bytes() == before
+    assert world.run() == 0
+
+
+def test_two_saves_one_after_another_both_stay_listed(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    assert world.run() == 0
+    other = world.file.with_name("other.json")
+    other.write_bytes(b"another answer")
+    assert world.run(**{"--file": str(other)}) == 0
+    names = [e.name for e in load_answers(world.listing).entries]
+    assert names == ["old.json", "answer.json", "other.json"]
+
+
+def test_a_listing_write_that_fails_leaves_the_old_listing_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(tmp_path)
+    before = world.listing.read_bytes()
+
+    def refuse(*_: object) -> None:
+        raise OSError("the disk is full")
+
+    monkeypatch.setattr(save_answer.os, "replace", refuse)
+    assert world.run() == 1
+    assert world.listing.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".split_answers")] == []
+
+
+def test_a_listing_that_does_not_hold_the_entry_after_its_write_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = World(tmp_path)
+    monkeypatch.setattr(save_answer, "_write", lambda listing, text: None)
+    assert world.run() == 1
+    assert "does not hold the entry after it was written" in world.err.getvalue()
 
 
 def test_a_saved_file_found_unlocked_is_locked(tmp_path: Path) -> None:
@@ -412,7 +572,6 @@ def test_a_key_holding_other_bytes_refuses_and_is_never_written_over(
         "copy": world.copied(),
         "entry": world.copied(".entry.csv"),
     }[where]
-    FolderStore(world.copy_root)
     _write_over(target, other)
     assert world.run() == 1
     said = world.err.getvalue()
@@ -444,6 +603,8 @@ def test_a_name_differing_only_in_case_from_a_listed_one_refuses(tmp_path: Path)
     ("changes", "said"),
     [
         ({"--address": "https://www.alphavantage.co/query?function=SPLITS&apikey=K"}, "'apikey'"),
+        ({"--address": "/Users/someone/Downloads/answer.json"}, "a path on this machine"),
+        ({"--address": "a\tcall"}, "does not print"),
         ({"--name": "../escape.json"}, "not one part of a key"),
         ({"--fetched-from": "2026-11-29 15:02"}, "no UTC instant"),
         ({"--fetched-to": "2026-11-29T15:00:00Z"}, "before it starts"),
@@ -464,10 +625,17 @@ def test_a_refused_entry_writes_nothing_anywhere(
 
 def test_a_refusal_names_no_folder_of_the_machine(tmp_path: Path) -> None:
     world = World(tmp_path)
-    _write_over(world.saved(), b"another answer")
-    assert world.run() == 1
-    assert str(tmp_path) not in world.err.getvalue()
-    assert world.err.getvalue().startswith("save_answer: ")
+    assert world.run(**{"--file": str(tmp_path / "fetched" / "gone.json")}) == 1
+    said = world.err.getvalue()
+    assert str(tmp_path) not in said and "<file's folder>" in said
+    assert said.startswith("save_answer: ") and said.count("\n") == 1
+
+
+def test_a_reason_holding_a_new_line_is_printed_on_one(tmp_path: Path) -> None:
+    world = World(tmp_path)
+    assert world.run(**{"--address": "a\ncall"}) == 1
+    assert world.err.getvalue().count("\n") == 1
+    assert "does not print" in world.err.getvalue()
 
 
 def test_a_listing_with_no_last_new_line_refuses_the_entry(tmp_path: Path) -> None:

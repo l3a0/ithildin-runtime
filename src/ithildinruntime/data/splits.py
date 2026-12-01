@@ -18,10 +18,14 @@ check, naming the row by its line.
 `sha256 <64 lowercase hex digits>` in its `read_from`, and every SHA-256 it
 cites must be listed in data/split_answers.csv, which `runtime.save_answer`
 writes only once the answer's copy off the machine matched. A `split` or
-`covered` row cites at least one, and a `withdrawn` row may cite none. A run of
-64 hex digits written any other way halts too, so a citation cannot pass
-unread. So no row is read before its answer is copied, and a fault in the
-listing halts every decision as a fault here does.
+`covered` row cites at least one, and a `withdrawn` row may cite none. A digest
+written any other way halts too: the word SHA-256 in another spelling or
+followed by no full digest, a run of 20 or more hex digits that is not such a
+citation, and a 44-character base64 SHA-256 as S3 shows one. So a citation
+cannot pass unread, and a fault in the listing halts every decision as a fault
+here does. A row that names an answer by its file name or address alone, with
+no digest, is not caught, so a person cites the digest the save command
+printed.
 
 **What a decision checks.** `LakeSource.read` gathers what covers each pair of
 consecutive sessions into `Snapshot.splits`, and `check_splits` judges it from
@@ -133,9 +137,13 @@ _RAW = "raw"
 _LATE = 5
 _FILE = "data/splits.csv"
 _LISTING = "data/split_answers.csv"
-# How a row cites a saved answer, and any run of hex digits as long as a SHA-256.
+# How a row cites a saved answer, and what else looks like a digest: the word in any
+# spelling, a long run of hex digits, and a SHA-256 in base64 as S3 shows one. An EDGAR
+# accession number holds 18 digits at most, so 20 leaves it alone.
 _CITED = re.compile(r"(?<![0-9A-Za-z])sha256 ([0-9a-f]{64})(?![0-9A-Za-z])")
-_HEX_RUN = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{64,}(?![0-9A-Fa-f])")
+_SHA_WORD = re.compile(r"(?i)sha[-_ ]?256")
+_HEX_RUN = re.compile(r"(?<![0-9A-Fa-f])[0-9A-Fa-f]{20,}(?![0-9A-Fa-f])")
+_BASE64 = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])")
 # What follows a halt on the decision's own pair, which no covered row known by a live
 # decision can reach, since a row ends 5 sessions before the day it was added.
 _NEXT_SESSION = (
@@ -317,22 +325,39 @@ def _row(n: int, line: str, name: str, master: SecurityMaster, sessions: Session
 def _refuse_citations(row: SplitRow, name: str, listed: frozenset[str], listing: str) -> None:
     """Refuse a row whose citations of saved answers are missing, unlisted or unreadable."""
     where = f"{name} line {row.line}"
-    cited = _CITED.findall(row.read_from)
-    for run in _HEX_RUN.findall(row.read_from):
-        if run not in cited:
+    text = row.read_from
+    found = list(_CITED.finditer(text))
+    cited = [m.group(1) for m in found]
+    starts = {m.start() for m in found}
+    digests = {m.start(1) for m in found}
+    for word in _SHA_WORD.finditer(text):
+        if word.start() not in starts:
             raise _bad(
                 where,
-                f"holds {run[:12]}..., a run of {len(run)} hex digits not written "
-                "`sha256 <64 lowercase hex digits>`, so its citation cannot be checked",
+                f"holds {word.group(0)!r} at character {word.start() + 1} not followed by a "
+                "citation written `sha256 <64 lowercase hex digits>`, so it cannot be checked",
             )
+    for run in _HEX_RUN.finditer(text):
+        if run.start() not in digests:
+            raise _bad(
+                where,
+                f"holds {run.group(0)[:12]}..., a run of {len(run.group(0))} hex digits not "
+                "written `sha256 <64 lowercase hex digits>`, so its citation cannot be checked",
+            )
+    if digest := _BASE64.search(text):
+        raise _bad(
+            where,
+            f"holds {digest.group(0)[:12]}..., which reads as a SHA-256 in base64, so cite it as "
+            "`sha256 <64 lowercase hex digits>`",
+        )
     if not cited and row.kind != WITHDRAWN:
         raise _bad(where, f"is a {row.kind} row that cites no SHA-256 of a saved answer")
     for sha in cited:
         if sha not in listed:
-            raise _bad(
-                where,
-                f"cites sha256 {sha}, which {listing} does not list, so its answer may not "
-                "be copied off the machine",
+            raise Halt(
+                f"{where} cites sha256 {sha}, which {listing} does not list, so its answer may "
+                "not be copied off the machine, and every decision halts until a release lists "
+                "it, which runtime.save_answer does"
             )
 
 

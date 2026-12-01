@@ -16,6 +16,12 @@ latest UTC instant of the fetch, to the second or to the minute as it was
 recorded, and equal for one fetch timed to the second. Entries are only ever
 added, and tests/test_data_files.py pins every one.
 
+**What it never holds.** The listing is public, so `refuse_public` refuses an
+address carrying a key, a token, a password or a path on the machine. The save
+command asks it before it writes, and tests/test_data_files.py asks it of every
+tracked entry. The loader does not, so a later change to its patterns never
+halts a decision on an entry already listed.
+
 **Why it halts.** `data.splits.load_splits` refuses a row of the record that
 cites a SHA-256 this file does not list, so no row is read before its answer
 is copied off the machine. So a fault here halts every decision, as a fault
@@ -44,6 +50,7 @@ __all__ = [
     "load_answers",
     "parse_answers",
     "refuse_answer",
+    "refuse_public",
     "secret_in",
 ]
 
@@ -57,13 +64,25 @@ _NAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*")
 ENTRY_SUFFIX = ".entry.csv"
 _INSTANT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?Z")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
-# What marks a key or a token in an address: a query parameter or header named for one,
-# or a user and password before a host.
-_SECRET = re.compile(
-    r"(?i)(?:api[_-]?key|apikey|access[_-]?key|secret|token|password|passwd|signature|"
-    r"credential|auth\w*|x-amz-[a-z-]+|(?<![a-z])key)\s*[=:]"
-    r"|://[^/@\s]*:[^/@\s]*@"
+# What marks a key or a token in an address. A field named for one, followed by `=`, `:`,
+# an encoded `=` or, for the names that only ever mean a secret, a space and a value. A
+# bearer token, a user or token before a host, curl's `-u`, a signed URL's `sig=`, and the
+# shapes of an AWS key id and a GitHub token. It refuses some addresses that hold none,
+# such as a page token, and the person then names the call without that word.
+_FIELD = (
+    r"api[_-]?key|access[_-]?key|client[_-]?secret|secret|[a-z_]*token|password|passwd|"
+    r"signature|credential|authorization|auth[_-]?token|x-amz-[a-z-]+"
 )
+_SECRET = re.compile(
+    rf"(?i:(?<![a-z])(?:{_FIELD}|key|sig)\s*(?:[=:]|%3d))"
+    rf"|(?i:(?<![a-z])(?:{_FIELD}|bearer)\s+[a-z0-9._~+/=-]{{3,}})"
+    r"|://[^/@\s]+@"
+    r"|(?<![\w-])-u\s+\S+:\S"
+    r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
+    r"|\bgh[pousr]_[A-Za-z0-9]{20,}"
+)
+# A path on the machine, which a public listing never holds.
+_LOCAL = re.compile(r"(?i)^[~/]|file:|/Users/|/home/|/private/|/tmp/|[A-Z]:\\")
 
 
 @dataclass(frozen=True)
@@ -135,9 +154,12 @@ def parse_answers(text: str, name: str = _FILE) -> AnswerListing:
         (n, line) for n, line in enumerate(text.splitlines(), 1) if not line.startswith("#")
     ]
     if not numbered:
-        raise Halt(f"{name} is empty, and an empty listing of saved answers is a missing one")
+        raise Halt(
+            f"{name} is empty, and an empty listing of saved answers is a missing one, so every "
+            "decision halts until a release ships it"
+        )
     (header_line, header), *body = numbered
-    if _fields(header) != list(ANSWERS_HEADER):
+    if _fields(header, f"{name} line {header_line}") != list(ANSWERS_HEADER):
         raise Halt(
             f"{name} line {header_line} has the header {header!r}, not "
             f"{','.join(ANSWERS_HEADER)}, so every decision halts until a release corrects it"
@@ -153,17 +175,23 @@ def parse_answers(text: str, name: str = _FILE) -> AnswerListing:
             )
         entries.append(entry)
     if not entries:
-        raise Halt(f"{name} holds no entry, and an empty listing of saved answers is a missing one")
+        raise Halt(
+            f"{name} holds no entry, and an empty listing of saved answers is a missing one, so "
+            "every decision halts until a release ships it"
+        )
     return AnswerListing(tuple(entries))
 
 
-def _fields(line: str) -> list[str]:
-    return next(csv.reader([line]), [])
+def _fields(line: str, where: str = "") -> list[str]:
+    try:
+        return next(csv.reader([line]), [])
+    except csv.Error as error:
+        raise _bad(where, f"cannot be read as one row ({error})") from None
 
 
 def _entry(n: int, line: str, name: str) -> Answer:
     where = f"{name} line {n}"
-    fields = _fields(line)
+    fields = _fields(line, where)
     if len(fields) != len(ANSWERS_HEADER):
         raise _bad(where, f"holds {len(fields)} fields, not {len(ANSWERS_HEADER)}")
     raw = dict(zip(ANSWERS_HEADER, fields, strict=True))
@@ -193,11 +221,6 @@ def refuse_answer(entry: Answer) -> str | None:
         )
     if not entry.address or not entry.address.isprintable():
         return "has an address that is empty or holds a character that does not print"
-    if found := secret_in(entry.address):
-        return (
-            f"has an address that carries {found}, and the listing is public, so name the "
-            "call without it"
-        )
     start = _instant(entry.fetched_from)
     end = _instant(entry.fetched_to)
     if start is None or end is None:
@@ -220,14 +243,39 @@ def refuse_answer(entry: Answer) -> str | None:
     return None
 
 
+def refuse_public(address: str) -> str | None:
+    """Why an address cannot enter the public listing, or `None`.
+
+    The save command asks this before it writes, and a test asks it of every
+    tracked entry. The loader does not, so a later change to these patterns
+    never halts a decision on an entry already listed.
+    """
+    if found := secret_in(address):
+        return (
+            f"has an address that carries {found}, and the listing is public, so name the "
+            "call without it"
+        )
+    if _LOCAL.search(address):
+        return (
+            "has an address that names a path on this machine, and the listing is public, so "
+            "name where the file was fetched from"
+        )
+    return None
+
+
 def secret_in(address: str) -> str | None:
-    """What in an address looks like a key or a token, or `None`."""
+    """What in an address looks like a key or a token, named without its value, or `None`."""
     found = _SECRET.search(address)
     if found is None:
         return None
-    if found.group(0).startswith("://"):
-        return "a user and password"
-    return f"a field named {found.group(0).rstrip('=: ')!r}"
+    text = found.group(0)
+    if text.startswith("://"):
+        return "a user or token before the host"
+    if text.startswith("-u"):
+        return "a user and password after -u"
+    if re.match(r"(?:AKIA|ASIA|gh)", text):
+        return "a value shaped like an access key or a token"
+    return f"a field named {re.split(r'[\s=:%]', text, maxsplit=1)[0]!r}"
 
 
 def _instant(text: str) -> datetime | None:

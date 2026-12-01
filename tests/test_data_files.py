@@ -36,7 +36,7 @@ from ithildinruntime.data.reference import (
     load_price_kinds,
     load_quote_kinds,
 )
-from ithildinruntime.data.split_answers import ANSWERS, load_answers
+from ithildinruntime.data.split_answers import ANSWERS, load_answers, refuse_public
 from ithildinruntime.data.splits import SPLITS, load_splits
 
 MASTER_ROWS = [
@@ -381,9 +381,9 @@ ANSWER_ROWS = [
     ),
     (
         "2026-11-27,README.md,\"No fetch: the listing of this date's other nine files, wri"
-        "tten by hand before this file replaced it. Its time is the modification time the"
-        ' folder records",2026-11-27T04:26:30Z,2026-11-27T04:26:30Z,98b464fba2042c1622977'
-        "60cb50bb9df1fcad57221340cbc05ed105564dd080b"
+        "tten in the same batch that saved them, before this file replaced it. Its time i"
+        's the modification time the folder records",2026-11-27T04:26:30Z,2026-11-27T04:2'
+        "6:30Z,98b464fba2042c162297760cb50bb9df1fcad57221340cbc05ed105564dd080b"
     ),
 ]
 
@@ -428,6 +428,13 @@ def test_every_file_loads() -> None:
     assert len(load_quote_kinds().rows) == len(QUOTE_ROWS)
     assert len(load_splits(master=load_master(), sessions=load_sessions()).rows) == len(SPLIT_ROWS)
     assert len(load_answers().entries) == len(ANSWER_ROWS)
+
+
+def test_no_listed_address_carries_a_secret_or_a_path_of_the_machine() -> None:
+    """The listing is public, so this is the check before an entry merges."""
+    assert {e.key: refuse_public(e.address) for e in load_answers().entries} == {
+        e.key: None for e in load_answers().entries
+    }
 
 
 CHAN = "quantitative-trading:data/inputdata_etf/{}.csv"

@@ -1,7 +1,8 @@
 """The command that saves one fetched split answer once, locks it, copies it and lists it.
 
-    python -m ithildinruntime.runtime.save_answer --file PATH --address TEXT \
-        --fetched-from INSTANT [--fetched-to INSTANT] [--name NAME] --bucket NAME
+    uv run --extra save-answer python -m ithildinruntime.runtime.save_answer \
+        --file PATH --address TEXT --fetched-from INSTANT [--fetched-to INSTANT] \
+        [--name NAME] --bucket NAME
 
 An answer a row of data/splits.csv is read from is recorded data: an issuer's
 filing can be fetched again, and a vendor's answer of that day cannot. So the
@@ -31,6 +32,13 @@ stop between any two.
    the address and fetch time leave the machine with the answer, then added to
    data/split_answers.csv in the checkout, which a pull request merges.
 
+One run at a time holds a lock on the folder for all four writes, because
+each run reads the listing and writes it whole, and a second run between the
+two would drop the first one's entry. A run that finds the lock held refuses
+before it writes anything. After writing the listing it reads it back and
+refuses unless the entry is there. It refuses an address carrying a key, a
+token, a password or a path on the machine, because the listing is public.
+
 A second run with the same file and values finishes what the first left. A
 saved file, a copy or an entry that exists with the same bytes counts as done,
 and one that differs refuses, naming the key, and is never written over. A
@@ -39,7 +47,8 @@ so a rerun writes a deleted copy again. `S3Store` sends each call once, so a
 rerun is how a refused or unanswered call is tried again.
 
 The copy runs under the AWS login of the person running it, the owner's,
-because marketlake declares no role that may write under that prefix. On any
+because marketlake declares no role that may write under that prefix, and the
+command prints which credential botocore found and where each copy went. On any
 refusal it writes one line to stderr and exits nonzero, having written
 nothing past the step that refused. docs/what-a-person-runs.md says when to
 run it.
@@ -48,11 +57,13 @@ run it.
 from __future__ import annotations
 
 import argparse
+import fcntl
 import os
 import re
 import stat
 import sys
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
 from typing import NoReturn, TextIO
@@ -66,14 +77,18 @@ from ithildinruntime.data.split_answers import (
     answer_lines,
     parse_answers,
     refuse_answer,
+    refuse_public,
 )
 
 __all__ = ["COPY_PREFIX", "FOLDER", "Lock", "chflags_lock", "main", "save"]
 
 FOLDER = Path.home() / ".config" / "ithildin-runtime" / "splits"
 COPY_PREFIX = "ithildin-runtime/splits/"
-# The region of marketlake's backup bucket and of every environment's row.
+# The region of marketlake's backup bucket, which every environment's row in
+# runtime.deployment.ENVIRONMENTS names too, so the two move together.
 _REGION = "us-east-1"
+# The lock one run holds on the folder, which the folder store's listing skips as a dot file.
+_SAVE_LOCK = ".save.lock"
 
 
 class Lock:
@@ -86,7 +101,9 @@ class Lock:
 
 def _chflags_locked(path: Path) -> bool:
     # Linux's stat carries no flags, so a file there reads as unlocked and its lock refuses.
-    return bool(getattr(os.stat(path), "st_flags", 0) & stat.UF_IMMUTABLE)
+    if sys.platform != "darwin":
+        return False
+    return bool(os.stat(path).st_flags & stat.UF_IMMUTABLE)
 
 
 def _chflags_lock(path: Path) -> None:
@@ -105,50 +122,83 @@ def save(
     data: bytes,
     answer: Answer,
     *,
-    saved: BlobStore,
     folder: Path,
     copy: BlobStore,
     listing: Path,
     lock: Lock,
+    where: str = "",
 ) -> list[str]:
-    """Carry out each step not done yet, and say what each one found."""
-    if answer.sha256 != sha256_of(data):
-        raise Halt("the file's bytes do not hash to the SHA-256 the entry names")
-    if refused := refuse_answer(answer):
+    """Carry out each step not done yet, and say what each one found.
+
+    `where` names the copy's bucket in what it says, such as `s3://<bucket>/`.
+    """
+    if refused := refuse_answer(answer) or refuse_public(answer.address):
         raise Halt(f"the entry {refused}")
-    text = _listing_text(listing)
-    held = parse_answers(text, listing.name).entry(answer.date, answer.name)
-    if held is not None and held != answer:
-        raise Halt(
-            f"{listing.name} already lists {held.key} with other values, and an entry is "
-            "never changed. Save the file under another name"
-        )
-    said = [_create(saved, answer.key, data, "the saved file")]
-    path = folder.joinpath(*answer.key.split("/"))
-    if lock.locked(path):
-        said.append("the saved file was already locked")
-    else:
-        lock.lock(path)
-        if not lock.locked(path):
-            raise Halt(f"the saved file {answer.key} reads as unlocked after its lock")
-        said.append("the saved file is locked")
-    said.append(_create(copy, COPY_PREFIX + answer.key, data, "the copy"))
-    entry = answer_lines(answer, header=True).encode("utf-8")
-    said.append(_create(copy, COPY_PREFIX + answer.key + ENTRY_SUFFIX, entry, "the entry's copy"))
-    if held is None:
+    saved = FolderStore(folder)
+    with _one_save(folder):
+        text = _listing_text(listing)
+        held = parse_answers(text, listing.name).entry(answer.date, answer.name)
+        if held is not None and held != answer:
+            raise Halt(
+                f"{listing.name} already lists {held.key} with other values, and an entry is "
+                "never changed. Save the file under another --name"
+            )
+        said = [_create(saved, answer.key, data, "the saved file", "")]
+        path = folder.joinpath(*answer.key.split("/"))
+        if lock.locked(path):
+            said.append("the saved file was already locked")
+        else:
+            lock.lock(path)
+            if not lock.locked(path):
+                raise Halt(f"the saved file {answer.key} reads as unlocked after its lock")
+            said.append("the saved file is locked")
+        said.append(_create(copy, COPY_PREFIX + answer.key, data, "the copy", where))
+        entry = answer_lines(answer, header=True).encode("utf-8")
+        key = COPY_PREFIX + answer.key + ENTRY_SUFFIX
+        said.append(_create(copy, key, entry, "the entry's copy", where))
+        if held is not None:
+            said.append(f"{listing.name} already listed it")
+            return said
         if not text.endswith("\n"):
             raise Halt(f"{listing.name} does not end in a new line, so no entry can follow it")
-        added = text + answer_lines(answer)
-        parse_answers(added, listing.name)
-        _write(listing, added)
+        _write(listing, text + answer_lines(answer))
+        if parse_answers(_listing_text(listing), listing.name).entry(answer.date, answer.name) != (
+            answer
+        ):
+            raise Halt(f"{listing.name} does not hold the entry after it was written")
         said.append(f"{listing.name} lists it")
-    else:
-        said.append(f"{listing.name} already listed it")
-    return said
+        return said
 
 
-def _create(store: BlobStore, key: str, data: bytes, what: str) -> str:
-    """Create a blob, or find it there with the same SHA-256, and read its SHA-256 back."""
+@contextmanager
+def _one_save(folder: Path) -> Iterator[None]:
+    """Hold the folder's lock for a whole run, so two runs never add to the listing at once.
+
+    Each run reads the listing and writes it whole, so a second run between the
+    two would drop the first run's entry. A run that finds the lock held refuses
+    before it writes anything.
+    """
+    with open(folder / _SAVE_LOCK, "a") as file:
+        try:
+            fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Halt(
+                "another save is running, so this one wrote nothing. Run it again once that "
+                "one ends"
+            ) from None
+        try:
+            yield
+        finally:
+            fcntl.flock(file.fileno(), fcntl.LOCK_UN)
+
+
+def _create(store: BlobStore, key: str, data: bytes, what: str, where: str) -> str:
+    """Create a blob, or find it there with the same SHA-256, and read its SHA-256 back.
+
+    `core.Storage._create` keeps the same rule for the workers. The command calls
+    the port directly because `Storage` wants a run's timer, alerts and owner,
+    and a person's rerun is its retry.
+    """
     sha = sha256_of(data)
     try:
         store.create(key, data, sha)
@@ -158,10 +208,12 @@ def _create(store: BlobStore, key: str, data: bytes, what: str) -> str:
     stored = store.head(key).ref.sha256
     if stored != sha:
         raise Halt(
-            f"{what} at {key} holds bytes that hash to {stored}, not {sha}, so it is never "
-            "written over. A person decides which is right"
+            f"{what} at {where}{key} holds bytes that hash to {stored}, not {sha}, so it is "
+            "never written over. Where a run stopped before listing the entry, read "
+            f"{ENTRY_SUFFIX} beside the copy and run again with its values, or save this file "
+            "under another --name"
         )
-    return f"{what} {found} at {key}, its SHA-256 read back"
+    return f"{what} {found} at {where}{key}, its SHA-256 read back"
 
 
 def _listing_text(listing: Path) -> str:
@@ -225,18 +277,21 @@ def main(
             fetched_to=given.fetched_to or given.fetched_from,
             sha256=sha256_of(data),
         )
-        if refused := refuse_answer(answer):
-            raise Halt(f"the entry {refused}")
         if copy is None:
-            copy = S3Store(AwsClients(_REGION).s3(), given.bucket)
+            clients = AwsClients(_REGION)
+            method = clients.method()
+            if method is None:
+                raise Halt("no AWS login was found. Sign in with aws login and run it again")
+            print(f"the copy runs under botocore's {method} credential", file=out or sys.stdout)
+            copy = S3Store(clients.s3(), given.bucket)
         said = save(
             data,
             answer,
-            saved=FolderStore(folder),
             folder=folder,
             copy=copy,
             listing=listing,
             lock=lock,
+            where=f"s3://{given.bucket}/",
         )
         print(f"saved {answer.key} at sha256 {answer.sha256}", file=out or sys.stdout)
         for line in said:
@@ -262,7 +317,8 @@ def _started(text: str) -> date:
         raise Halt(f"the fetch time {text!r} is no UTC instant") from None
 
 
-_ABSOLUTE = re.compile(r"(?<![\w.>/~])/[^\s'\":,]+")
+# A path after a word, a dot, a slash, a tilde or a scheme's colon is no path of the machine.
+_ABSOLUTE = re.compile(r"(?<![\w.>/~:])/[^\s'\":,]+")
 
 
 def _one_line(said: str, hidden: Mapping[Path, str]) -> str:
