@@ -140,6 +140,8 @@ locals {
       "${local.runs}/*/execution/recover/account.json",
       "${local.runs}/*/execution/recover/account.attempt-*.json",
       "${local.runs}/*/execution/send/broker-read-*.json",
+      "${local.runs}/*/execution/close/account.json",
+      "${local.runs}/*/execution/close/account.attempt-*.json",
     ]
   }
   refuse_monitoring_pages = {

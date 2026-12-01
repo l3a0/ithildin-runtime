@@ -220,6 +220,32 @@
       }
     },
     {
+      "name": "execution-3d30bf928d75",
+      "reader": "execution",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "wildcard": "runs/shadow/*/execution/close/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "execution-617ded1f8e2f",
       "reader": "execution",
       "pattern": {

@@ -21,8 +21,14 @@ SOURCE = Path(__file__).resolve().parent.parent / "src" / "ithildinruntime"
 
 # Each name, and the modules under `src/ithildinruntime` that may use it.
 MAY_USE = {
-    # Data, recover and send each wait for the decision time before they read or write anything.
-    "wait_until": {"data/stage.py", "execution/recover.py", "execution/send.py"},
+    # Data, recover and send each wait for the decision time before they read or write anything,
+    # and the read after the close waits for the session's close the same way.
+    "wait_until": {
+        "data/stage.py",
+        "execution/close.py",
+        "execution/recover.py",
+        "execution/send.py",
+    },
     # The wall clock waits on it. The loop's `_Progress` defines it.
     "wait_for_stop": {"adapters/clocks.py"},
     # `core` exports it, the wall clock raises it, and the loop catches it.
