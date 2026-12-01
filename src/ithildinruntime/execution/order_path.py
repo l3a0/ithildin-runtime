@@ -74,6 +74,8 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    QUOTE_AGED,
+    QUOTE_FAULT,
     STORE_OUTAGE,
     Ack,
     Alarm,
@@ -110,6 +112,7 @@ from ithildinruntime.core import (
     Outage,
     Outcome,
     PositionsRead,
+    QuoteFault,
     RecordsRead,
     RiskGate,
     Snapshot,
@@ -184,6 +187,7 @@ from .alarms import (
     UNJOURNALED,
 )
 from .controls import Controls, Stopping, Where
+from .holds import hold
 from .inputs import Inputs, read_inputs, read_measured
 from .latch import Latch
 from .lease import (
@@ -619,6 +623,25 @@ class Shared:
         """Send one alarm, and say what a halt adds where it could not be sent."""
         return _alarm(self.alerts, alarm)
 
+    def hold(self, cause: str, at: datetime, reason: str, report: Callable[[], None]) -> str:
+        """Hold the account on a fault of `cause` at the decision `at`: `holds.hold`.
+
+        It returns the words the fault's halt adds, and never raises.
+        """
+        tries = self.patience.tries(report)
+        return hold(
+            self.store,
+            self.storage,
+            self.journal,
+            self.clock,
+            self.alarm,
+            self.account,
+            cause,
+            at,
+            reason,
+            tries,
+        )
+
     def outage(self, reason: str) -> Outage:
         """A store that did not answer, alarmed here, since no halt blob could be stored either."""
         reason = f"{reason}. The owner's step: {self.storage.owner_step}"
@@ -646,10 +669,15 @@ class Shared:
 
 
 class _Last(NamedTuple):
-    """The last moment an order may go out, and what sets it."""
+    """The last moment an order may go out, and what sets it.
+
+    `aged` says a quote's maximum age sets it, which the 2026-11-26 ruling on
+    #206 holds the account on only where every cause holds.
+    """
 
     at: datetime
     what: str
+    aged: bool = False
 
 
 class _Cleared(NamedTuple):
@@ -680,6 +708,7 @@ class _Approved(NamedTuple):
     last: _Last
     order: OrderIntent
     caps: HardCaps
+    decision_at: datetime
 
 
 class _Answer(NamedTuple):
@@ -949,7 +978,11 @@ class OrderPath:
                 # It paged, and is no refusal, so the stage asks and journals nothing more.
                 raise
             except Halt as halt:
-                answers.append(Asked(name, None, halt.reason))
+                reason = halt.reason
+                if isinstance(halt, QuoteFault):
+                    at = planned.entry.decision_at
+                    reason += shared.hold(QUOTE_FAULT, at, reason, self._report)
+                answers.append(Asked(name, None, reason))
                 break
             if verdict.loss.past:
                 # `loss` halts the decision on this before a plan is made. The gate read it
@@ -1889,7 +1922,11 @@ class OrderPath:
             # recover journals it abandoned.
             raise
         except Halt as halt:
-            raise self._ended(name, halt.reason) from None
+            reason = halt.reason
+            if isinstance(halt, QuoteFault):
+                at = planned.entry.decision_at
+                reason += shared.hold(QUOTE_FAULT, at, reason, self._report)
+            raise self._ended(name, reason) from None
         except Exception as error:
             self._ended(name, f"the check of {name} raised {type(error).__name__}")
             raise
@@ -1916,7 +1953,9 @@ class OrderPath:
             raise self._ended(name, halt.reason) if verdict.approved else halt
         if verdict.limit is Limit.STOP:
             raise Halt(f"the gate refused {name}: {stop}")
-        return _Approved(view, ends, order, caps) if verdict.approved else OrderState.REFUSED
+        if not verdict.approved:
+            return OrderState.REFUSED
+        return _Approved(view, ends, order, caps, planned.entry.decision_at)
 
     def _planned(self, view: View, name: str) -> _Planned:
         """The order as the journal's `decision` entry holds it, which halts on one in no plan."""
@@ -1992,6 +2031,12 @@ class OrderPath:
         try:
             # The verdict may have waited past it, and a `sending` on its own reads as in doubt.
             self._before(name, approved.last)
+        except Halt as halt:
+            reason = halt.reason
+            if approved.last.aged:
+                reason += self._shared.hold(QUOTE_AGED, approved.decision_at, reason, self._report)
+            raise self._ended(name, reason) from None
+        try:
             ack, _ = self._record(approved.view, SendingEntry(name), approved.last.at)
         except NumberTaken:
             raise self._ended(name, _taken(name, "sending")) from None
@@ -2514,7 +2559,7 @@ def _last(planned: _Planned, minutes: int) -> _Last:
 def _aged(snapshot: Snapshot, marked: set[InstrumentId]) -> list[_Last]:
     """When each quote the gate marked an instrument at is past its written maximum age."""
     return [
-        _Last(readable_until(quote), f"when the quote of {name} reaches its maximum age")
+        _Last(readable_until(quote), f"when the quote of {name} reaches its maximum age", True)
         for name, quote in snapshot.quotes.items()
         if name in marked
     ]

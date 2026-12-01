@@ -125,7 +125,7 @@ class RecoverWorld(SimWorld):
     def prepare(self, at: datetime, snapshot: Snapshot | None = None) -> None:
         """What stands before recover: the caps blob, and data's result and snapshot."""
         quiet, self.store.quiet = self.store.quiet, True
-        self.store.put(caps_key(ACCOUNT), caps_blob(self.caps, ACCOUNT))
+        self.store.put(caps_key(ACCOUNT), caps_blob(self.caps, ACCOUNT, self.caps_top))
         session = TABLE.opened_by(at).day
         self.at, self.run, self.clock.at = at, session.isoformat(), max(at, self.clock.at)
         self._file(at, DATA_STAGE, SNAPSHOT_OUTPUT, Snapshot, snapshot or self.snapshot(at))
@@ -223,7 +223,8 @@ class RecoverWorld(SimWorld):
         return decode(self.store.blobs[key], DecisionResult)
 
     def rewrite_caps(self, **changes: object) -> None:
-        self.store.put(caps_key(ACCOUNT), caps_blob(replace(self.caps, **changes), ACCOUNT))
+        caps = replace(self.caps, **changes)
+        self.store.put(caps_key(ACCOUNT), caps_blob(caps, ACCOUNT, self.caps_top))
 
 
 __all__ = ["FILES", "HASHES", "RELEASE", "RecoverWorld", "Waits"]

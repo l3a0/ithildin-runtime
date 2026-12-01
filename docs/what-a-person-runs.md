@@ -441,6 +441,20 @@ A person's journaled `clear` ends a halt on its own only where the account's har
 2. On live, leave the field out, so only the owner ends a live halt, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal.
 3. Read the field back after each write of the caps, with `aws s3 cp s3://<bucket>/accounts/<account>/caps.json -`, because a typo such as `"false"` in quotes reads as set and fails closed with nothing said.
 
+#### Say which faults hold the account
+
+A fault of a holding cause writes a halt in the account's halts folder, and every later decision halts on it until a person clears it. The caps blob's top-level `holding_causes`, beside `release_needs_blob`, lists the causes that hold. A set that is absent or cannot be read, or caps whose `release_needs_blob` reads as set, hold every cause. [Rule 7: a halt is final for its decision](design.md#rule-7-a-halt-is-final-for-its-decision) gives the rule.
+
+1. On shadow and paper, write the six words in the same write as `release_needs_blob`, at the caps blob's first write:
+
+   ```json
+   "holding_causes": ["unmatched_order", "snapshot_unstored", "price_kind_unstated", "quote_fault", "book_differs", "loss_unread"]
+   ```
+
+2. On live, leave it out, so every cause holds.
+3. Read it back with the same `aws s3 cp` as above. A list that holds anything but such words, such as a word with a `-` in it, reads as every cause holding, which fails closed and holds on more than the drafts mean to.
+4. Narrowing the set later frees no halt already written. Clear each one with `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds.
+
 ### Measure a stress move
 
 The risk gate's net cap follows the stress move, m, and every order halts until the hard caps name a record of it. [How the stress move is measured](architecture/05-building-blocks.md#how-the-stress-move-is-measured) says what the command reads and why, and [The stress move's record](architecture/08-crosscutting-concepts.md#the-stress-moves-record) what each key holds.

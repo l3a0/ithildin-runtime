@@ -1036,7 +1036,7 @@ The send stage runs the stop's test on every decision that reaches it, before an
 
 Two kinds of decision leave the day's loss untested.
 
-1. One whose loss cannot be read at all, such as one whose data or recover halted, or whose caps blob holds no usable `loss_stop`. On shadow and paper such a decision is to hold the account until a person clears it, as [#264](https://github.com/l3a0/ithildin-runtime/issues/264) says and [#150](https://github.com/l3a0/ithildin-runtime/issues/150) builds, and until [#150](https://github.com/l3a0/ithildin-runtime/issues/150) lands it does what it did before.
+1. One whose loss cannot be read at all, such as one whose data or recover halted, or whose caps blob holds no usable `loss_stop`. On shadow and paper such a decision is to hold the account until a person clears it under the cause `loss_unread`, as [#264](https://github.com/l3a0/ithildin-runtime/issues/264) says, on the hold [#309](https://github.com/l3a0/ithildin-runtime/issues/309) built, and until [#264](https://github.com/l3a0/ithildin-runtime/issues/264) lands it does what it did before.
 2. One where a store does not answer, at the halt or at the reading, other than the reading at the claim's halt of a decision with no plan. The outage pages, and the decision fires nothing more. A journal that does not answer at the claim is one of these, because the claim cannot tell then whether a plan exists.
 
 The stop has a stated limit: no decision tests the price move from close−20 to the close.

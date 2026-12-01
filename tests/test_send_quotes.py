@@ -10,17 +10,27 @@ simulated broker and the alarms hold afterwards.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
 
-from ithildinruntime.core import FillBasis, Halt, Snapshot, StoreUnavailable, readable_until
+from ithildinruntime.core import (
+    FillBasis,
+    Halt,
+    Snapshot,
+    StoreUnavailable,
+    account_halt_key,
+    account_halts_prefix,
+    readable_until,
+)
 from ithildinruntime.execution import order_path
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.send import MARGIN, SendStage
+from tests.support.order_world import SHADOW_TOP
 from tests.support.send_world import CHAN, SendWorld, strategy
-from tests.support.sim_world import FULL, GLD, USO, after, close_of
+from tests.support.sim_world import ACCOUNT, FULL, GLD, USO, after, close_of
 
 DAYS = [FULL, after(FULL), after(FULL, 2)]
 CLOSES = {GLD: {day: 100 + n for n, day in enumerate(DAYS)}, USO: {day: 20 for day in DAYS}}
@@ -32,9 +42,13 @@ def early(day) -> datetime:
     return close_of(day) - timedelta(minutes=20)
 
 
-def world(targets=None) -> SendWorld:
-    """A world whose first decision, at the close of the first session, has sent `targets`."""
-    made = SendWorld(CLOSES)
+def world(targets=None, top: Mapping[str, object] = SHADOW_TOP) -> SendWorld:
+    """A world whose first decision, at the close of the first session, has sent `targets`.
+
+    Its caps are the owner's draft for shadow and paper unless `top` says otherwise, so a
+    quote that would not last halts its decision alone.
+    """
+    made = SendWorld(CLOSES, caps_top=top)
     made.ready(close_of(FULL), targets if targets is not None else {CHAN: {GLD: 0, USO: 0}})
     result = made.send_stage()
     assert result.halt is None, result.halt.reason
@@ -108,15 +122,36 @@ def test_a_pair_halts_before_its_first_order_where_a_quote_would_not_last_ten_se
     assert "verdict" not in made.kinds(made.before)
     (alarm,) = [a for a in made.alarms.sent if "would not last" in a]
     assert "the margin of 10 seconds" in alarm
-    for said in (
-        "On shadow and paper this halts the decision alone, and the next decision trades on its "
-        "own quotes",
-        "On live the account is held until the owner clears it",
-    ):
-        assert said in reason and said in alarm
+    said = "the hard caps' holding_causes leaves quote_aged out, so this halts its decision alone"
+    assert said in reason and said in alarm
+    assert not made.store.list(account_halts_prefix(ACCOUNT), None)
     reasons = abandoned(made)
     assert len(reasons) == 2
     assert all(r.startswith("a quote would not last its plan: ") for r in reasons)
+
+
+def test_on_live_a_quote_that_would_not_last_holds_the_account_until_a_clear() -> None:
+    """Caps that leave `release_needs_blob` unset, as live's do, hold the account on it.
+
+    The 2026-11-26 ruling on #206 holds the account on live alone, so the next decision
+    halts on the hold rather than trading on its own quotes.
+    """
+    made = world(top={})
+    at = early(DAYS[1])
+    result = decide(made, at, PAIR, timedelta(seconds=20) + TICK)
+    key = account_halt_key(ACCOUNT, "execution", "quote_aged", at, 1)
+    assert result.halt is not None
+    assert f"The account is held at {key} until the owner alone clears it" in result.halt.reason
+    assert made.store.list(account_halts_prefix(ACCOUNT), None) == [key]
+    firing = key.rsplit("/", 1)[1].removesuffix(".json")
+    assert made.view().holds.keys() == {firing}
+    (page,) = [a for a in made.alarms.sent if f"the hold {firing}" in a]
+    assert "of the cause quote_aged" in page
+    later = early(DAYS[2])
+    made.ready(later, PAIR)
+    nxt = made.send_attempt()
+    assert nxt.halt is not None and f"account halt stands: {firing}.json" in nxt.halt.reason
+    assert made.submits() == []
 
 
 def test_a_held_leg_the_plan_does_not_order_halts_it_too() -> None:

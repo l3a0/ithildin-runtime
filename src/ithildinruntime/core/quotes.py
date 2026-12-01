@@ -34,6 +34,7 @@ from .records import InstrumentId, Quote, Snapshot
 from .sessions import Session, load_sessions, require_utc
 
 __all__ = [
+    "QuoteFault",
     "maximum_faults",
     "midpoint",
     "quote_faults",
@@ -74,13 +75,25 @@ def quote_faults(quote: Quote, decision_at: datetime, now: datetime) -> tuple[st
     return tuple(_Judge(quote, decision_at, now).faults)
 
 
+class QuoteFault(Halt):
+    """A halt on a quote the snapshot holds and `quote_faults` refuses.
+
+    The order path holds the account on one raised at the gate's check, so it is
+    told apart by its type rather than by its words. A snapshot with no quote of
+    the instrument raises a plain `Halt`.
+    """
+
+
 def require_quote(snapshot: Snapshot, instrument: InstrumentId, now: datetime) -> Quote:
-    """The instrument's quote, which halts unless the snapshot holds one that can be read."""
+    """The instrument's quote, which halts unless the snapshot holds one that can be read.
+
+    A quote that `quote_faults` refuses raises `QuoteFault`.
+    """
     quote = snapshot.quotes.get(instrument)
     if quote is None:
         raise Halt(f"{instrument} has no quote in the snapshot")
     if faults := quote_faults(quote, snapshot.decision_at, now):
-        raise Halt(f"{instrument}'s quote cannot be read: {'; '.join(faults)}")
+        raise QuoteFault(f"{instrument}'s quote cannot be read: {'; '.join(faults)}")
     return quote
 
 

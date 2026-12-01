@@ -20,6 +20,7 @@ from fractions import Fraction
 import pytest
 
 from ithildinruntime.core import (
+    CAUSES,
     CONSTRAINTS_OUTPUT,
     DATA_STAGE,
     RECOVER_STAGE,
@@ -246,8 +247,15 @@ def order(
     return OrderIntent(name, strategy, instrument, gates.d(qty), kind, tif)  # type: ignore[arg-type]
 
 
-def caps_blob(caps: HardCaps, account: str = ACCOUNT) -> bytes:
-    """A caps blob as the owner writes one, by hand."""
+# The top-level fields of the owner's drafts for shadow and paper: a clear needs no release
+# blob, and the six causes `core.holding` names hold the account.
+SHADOW_TOP: Mapping[str, object] = {"release_needs_blob": False, "holding_causes": list(CAUSES)}
+
+
+def caps_blob(
+    caps: HardCaps, account: str = ACCOUNT, top: Mapping[str, object] | None = None
+) -> bytes:
+    """A caps blob as the owner writes one, by hand, with `top` beside `limits`."""
     limits: dict[str, object] = {}
     for name in HardCaps.__dataclass_fields__:
         value = getattr(caps, name)
@@ -259,7 +267,8 @@ def caps_blob(caps: HardCaps, account: str = ACCOUNT) -> bytes:
             limits[name] = value
         else:
             limits[name] = value.isoformat()
-    return json.dumps({"format": 1, "account": account, "limits": limits}, indent=1).encode()
+    blob = {"format": 1, "account": account, "limits": limits, **(top or {})}
+    return json.dumps(blob, indent=1).encode()
 
 
 def planted_verdict(name: str, book: int) -> VerdictEntry:
