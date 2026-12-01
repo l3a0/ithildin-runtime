@@ -149,6 +149,7 @@ from ithildinruntime.core.broker_step import leg_name, pulled_step
 from ithildinruntime.journal import ENDED, ReadEntry, RowCancel, SwitchDoneEntry, View
 
 from .account import Account, StageRecord
+from .controls import Where
 from .lease import LeaseHeld
 from .order_path import OrderPath
 from .patience import code_of
@@ -603,6 +604,7 @@ class KillSwitch:
                     at,
                     ruled_out=_sent_this_pull(row.broker_order_id, part),
                     cause_of=cause_of,
+                    where=Where("", self._deployment, self._run_name, at),
                 )
             except LeaseHeld as held:
                 raise Waiting(

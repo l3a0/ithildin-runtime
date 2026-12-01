@@ -1308,7 +1308,7 @@ Each cancel goes in four steps, under the account's lease.
 
 1. On the journal read under the lease, the order path checks that the row is still one of the three kinds, that no `row_cancel` of the same broker id is pending, on any pull, and that none names a read of this pull. One cancel of a row goes out per pull, whatever its answer, and its repeat is [#310](https://github.com/l3a0/ithildin-runtime/issues/310)'s. The journal's fold refuses a second `row_cancel` of an id while one is pending, and a `cancel` of an order whose broker id one is pending on, as it refuses a cancel of an order already `CancelSent`.
 2. It journals a `row_cancel` naming the broker's id, the read that listed the row, the attempt and the cause, and for the third kind the order in doubt.
-3. It renews the lease, then asks the broker to cancel by that id.
+3. It renews the lease, then asks the broker to cancel by that id. A take of a lease whose takeover is owed stores the takeover's list under the pass's own run, since the row is no order a decision planned, and journals the `takeover` before the `row_cancel`.
 4. It journals the answer as a `row_cancel_answer`, which moves no order, keeping it in memory first, so an answer the journal does not take is tried again before the next send, as a cancel's answer is. An answer that is lost is looked up once by the broker's id, stored first with a `read` entry naming it.
 
 **Table:** What each answer to a cancel by the broker's id comes to

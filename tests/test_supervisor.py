@@ -65,7 +65,13 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import pair_step
 from ithildinruntime.core.strategy import STRATEGIES
 from ithildinruntime.execution.controls import Controls
-from ithildinruntime.journal import Journal, PauseEntry, RowCancelEntry, record_of
+from ithildinruntime.journal import (
+    Journal,
+    PauseEntry,
+    RowCancelAnswerEntry,
+    RowCancelEntry,
+    record_of,
+)
 from ithildinruntime.runtime.deployment import Deployment, deployment_table
 from ithildinruntime.runtime.supervisor import (
     EXIT_ASKED,
@@ -3037,3 +3043,19 @@ def test_a_pending_cancel_by_the_brokers_id_is_named_with_the_cancels_not_settle
     world.supervisor().run(TODAY)
     (held,) = [alarm for alarm in world.alarms() if "stays held" in alarm]
     assert "Orders with a cancel sent and not settled: the broker's x9, cancelled by its id" in held
+
+
+@pytest.mark.parametrize("outcome", ["settled", "refused"])
+def test_an_answered_cancel_by_the_brokers_id_halts_nothing_past_its_deadline(
+    world: World, outcome: str
+) -> None:
+    world.opened()
+    world.ran()
+    _row_pending(world, CLOSE - timedelta(minutes=20))
+    asked = world.journal.head().seq
+    answer = RowCancelAnswerEntry(asked, outcome, "answered", b"{}", False, CLOSE)
+    world.journal.record(world.journal.view(), answer, CLOSE - timedelta(minutes=19))
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.most_ticks = 1
+    outcome_ = world.supervisor().run(TODAY)
+    assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None, outcome_.line

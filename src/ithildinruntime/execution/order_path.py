@@ -410,7 +410,12 @@ class Unstored:
     def _store_row(
         self, record: RowCancelAnswerEntry, report: Callable[[], None], once: bool = False
     ) -> None:
-        """Append an answer to a `row_cancel` until it lands, unless one already settled it."""
+        """Append an answer to a `row_cancel` until it lands.
+
+        It appends nothing where the journal already holds this answer, as an
+        append whose reply was lost leaves it, or where an earlier answer settled
+        the cancel, so one broker answer is never journaled twice.
+        """
         tries = None if once else self._patience.tries(report)
 
         def tried[R](call: Callable[[], R]) -> R:
@@ -424,6 +429,10 @@ class Unstored:
         for _ in range(_NUMBERS):
             view = tried(self._journal.view)
             if record.outcome == "settled" and record.answers in view.rows_settled:
+                break
+            held = tried(lambda: [record_of(e) for e in self._journal.read(after=record.answers)])
+            if record in held:
+                # An append whose reply was lost landed all the same.
                 break
             try:
                 tried(lambda v=view: self._journal.record(v, record, record.received_at))
@@ -1666,6 +1675,7 @@ class OrderPath:
         *,
         ruled_out: Callable[[View], str | None],
         cause_of: Callable[[View], int],
+        where: Where,
     ) -> RowOutcome:
         """Cancel by the broker's id alone a row no cancel by client order id can reach.
 
@@ -1679,8 +1689,10 @@ class OrderPath:
         is. On the view read under the lease, `ruled_out` gives why no cancel goes
         out, such as one of this pull already sent, or `None`, and `cause_of`
         names the cause, so the rule and the cause are one step under the lease.
-        A row the journal has since mapped to an order a cancel by client order
-        id reaches, or an order no longer in doubt, sends nothing either.
+        `where` names the run a takeover of the lease files its list under, since
+        the row is no order a decision planned. A row the journal has since
+        mapped to an order a cancel by client order id reaches, or an order no
+        longer in doubt, sends nothing either.
 
         The answer is journaled as a `row_cancel_answer`, which moves no order.
         One that is lost is looked up once by the broker's id, stored through
@@ -1696,7 +1708,7 @@ class OrderPath:
         except Halt as halt:
             joined.append(halt.reason)
         try:
-            joined += self._take(f"the broker's {_shown(broker)}", cancel=True)
+            joined += self._take(f"the broker's {_shown(broker)}", cancel=True, where=where)
             outcome = self._cancel_row(row, read, in_doubt, keep, stage, at, ruled_out, cause_of)
         except Outage as outage:
             kept = self._let_go(paged=True)
@@ -1880,7 +1892,7 @@ class OrderPath:
 
     # The account's lease
 
-    def _take(self, name: str, cancel: bool = False) -> list[str]:
+    def _take(self, name: str, cancel: bool = False, where: Where | None = None) -> list[str]:
         """Take the account's lease for one order, and journal its takeover where one is owed.
 
         The journal is read before the lease, so a first use is told from a lost
@@ -1891,7 +1903,9 @@ class OrderPath:
         absent lease's halt is stored first, and the lease is created with its
         takeover owed. A takeover that fails while the lease is still this
         handler's stops no cancel either. It returns what each of those says,
-        which the cancel joins to its own words.
+        which the cancel joins to its own words. `where` names the run a takeover
+        files its list under, where `name` is no order a decision planned, as a
+        cancel by the broker's id names none.
         """
         shared = self._shared
         tries = shared.patience.tries(self._report)
@@ -1917,7 +1931,7 @@ class OrderPath:
         self._lease = taken.held
         if taken.took is not None:
             try:
-                self._takeover(name, taken)
+                self._takeover(name, taken, where)
             except Halt as halt:
                 # A cancel goes on under a takeover that failed while the lease is still this
                 # handler's, its stored list's outage included, which the takeover's own page
@@ -1929,7 +1943,7 @@ class OrderPath:
                 said.append(halt.reason)
         return said
 
-    def _takeover(self, name: str, taken: Taken) -> None:
+    def _takeover(self, name: str, taken: Taken, where: Where | None = None) -> None:
         """Store the broker's order list and journal the takeover, before this handler acts.
 
         Any step that fails halts new orders, and the lease keeps the takeover
@@ -1941,7 +1955,7 @@ class OrderPath:
         shared, took = self._shared, taken.took
         assert took is not None and taken.tag is not None
         view = self._view()
-        where = self._planned(view, name).where
+        where = where or self._planned(view, name).where
         unsettled = [o for o in view.live.values() if o.state in _LATE and o.sent_at is not None]
         asked = shared.clock.now()
         since = min((o.sent_at for o in unsettled if o.sent_at is not None), default=asked)

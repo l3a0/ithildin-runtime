@@ -39,9 +39,12 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import pulled_step
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, ForeignOrder, OrderFault
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.execution.lease import Holder
 from ithildinruntime.execution.order_path import row_answer
 from ithildinruntime.journal import (
     RAW_LIMIT,
+    AckEntry,
+    CancelEntry,
     RowCancelAnswerEntry,
     RowCancelEntry,
     UnmatchedOrderEntry,
@@ -484,6 +487,19 @@ def test_the_initial_risk_reads_the_new_kinds() -> None:
 # Round 1 of PR #336's review
 
 
+def watch_lookups(monkeypatch) -> list[str]:
+    """List each broker id the simulated broker is asked to look up."""
+    real = SimulatedBroker.lookup
+    asked: list[str] = []
+
+    def lookup(self, broker_order_id):
+        asked.append(broker_order_id)
+        return real(self, broker_order_id)
+
+    monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
+    return asked
+
+
 def lost_request(made: SendWorld) -> str:
     """A row the journal does not hold whose cancel by its id never lands, and its id."""
     (foreign,) = planted(
@@ -576,6 +592,12 @@ def test_a_cancel_by_client_order_id_after_a_refused_one_by_its_id_waits_for_the
         stage(lambda: None)
     assert calls == []
     assert "so this cancel is not sent, and its repeat is #310's" in halted.value.reason
+    # A new pull leaves the cancel by client order id free to go out once.
+    made.faults = Faults()
+    pull(made, b'{"pulled": "again"}')
+    assert switch(made)(lambda: None) is True
+    assert calls == ["sim-o-1"]
+    assert made.states()[FIRST] == "Cancelled"
 
 
 def test_a_row_cancel_the_store_refuses_to_journal_is_never_sent(monkeypatch) -> None:
@@ -647,9 +669,58 @@ def test_an_answer_the_journal_does_not_take_is_kept_and_lands_later(monkeypatch
     kept = made.account._held().unstored.names()
     assert any("the answer to the cancel by the broker's id" in one for one in kept), kept
     armed[0] = False
+    lookups = watch_lookups(monkeypatch)
     assert stage(lambda: None) is True
     (answer,) = answers_of(made)
     assert answer.outcome == "settled" and calls.count(foreign) == 1
+    # The kept answer landed, and no lookup stood in for it.
+    assert foreign not in lookups
+    assert made.account._held().unstored.names() == ()
+
+
+def test_a_kept_refusal_lands_though_no_lookup_can_stand_in_for_it(monkeypatch) -> None:
+    """The broker still lists the row, so only the kept answer can say the broker refused."""
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.REFUSE})
+    pull(made)
+    armed = [True]
+
+    def before(number: int, op: str, key: str) -> None:
+        if armed[0] and op == "create" and key.startswith("journal/"):
+            if made.kinds()[-1:] == ["row_cancel"]:
+                raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    assert answers_of(made) == []
+    armed[0] = False
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    (answer,) = answers_of(made)
+    assert answer.outcome == "refused"
+    assert made.account._held().unstored.names() == ()
+
+
+def test_one_answer_whose_append_lands_but_reads_as_failed_is_journaled_once(monkeypatch) -> None:
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.REFUSE})
+    pull(made)
+    lost = []
+
+    def after(number: int, op: str, key: str) -> None:
+        # The answer lands, and its reply is lost once.
+        if not lost and op == "create" and made.kinds()[-1:] == ["row_cancel_answer"]:
+            lost.append(key)
+            raise StoreUnavailable(key, "the store's own text")
+
+    made.store.after = after
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt):
+        switch(made)(lambda: None)
+    assert lost and calls.count(foreign) == 1
+    assert [a.outcome for a in answers_of(made)] == ["refused"]
 
 
 def test_no_done_is_journaled_while_a_cancel_by_the_brokers_id_is_pending(monkeypatch) -> None:
@@ -964,13 +1035,15 @@ def test_the_fold_lets_a_refused_cancel_by_the_brokers_id_be_sent_again() -> Non
 
 
 def test_the_fold_refuses_a_cancel_by_client_order_id_while_its_brokers_id_is_pending() -> None:
-    journal, name = _folded("Cancelled")
-    # The order ended under "b1", so a cancel by that id is the kill switch's, and still pending.
-    seq = accepts(journal, RowCancelEntry("b1", None, 2, 1, 2)).through.seq
-    assert [row.seq for row in journal.view().pending_rows] == [seq]
-    journal, name = _folded("Acknowledged")
-    view = journal.view()
-    assert view.pending_row("b1") is None
+    """An order in doubt whose row was cancelled by its id, then acknowledged under that id."""
+    journal, name = _folded("InDoubt")
+    seq = accepts(journal, RowCancelEntry("b1", name, 2, 1, 2)).through.seq
+    accepts(journal, AckEntry(name, "b1", b"{}", False, AT))
+    refuses(
+        journal,
+        CancelEntry(name, "b1", 1, 2),
+        f"while the cancel by its broker's id at entry {seq}",
+    )
 
 
 def test_a_row_whose_cancel_never_reached_its_entry_is_named(monkeypatch) -> None:
@@ -989,3 +1062,68 @@ def test_a_row_whose_cancel_never_reached_its_entry_is_named(monkeypatch) -> Non
     said = halted.value.reason
     assert f"the cancel of the broker's {foreign} raised RuntimeError" in said
     assert f"its order {foreign}, which the journal does not hold, and no cancel of it" in said
+
+
+def test_a_row_cancel_that_is_the_first_take_of_a_dead_holders_lease_journals_the_takeover(
+    monkeypatch,
+) -> None:
+    made = resting()
+    pull(made, b'{"pulled": "first"}')
+    assert switch(made)(lambda: None) is True
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-dead")
+    now = made.clock.at
+    made.clock.at = now - timedelta(seconds=40)
+    shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+    made.clock.at = now
+    pull(made, b'{"pulled": "second"}')
+    calls = watch_cancels(monkeypatch)
+    assert switch(made)(lambda: None) is True
+    assert calls == [foreign]
+    kinds = made.kinds()
+    assert "takeover" in kinds and kinds.index("takeover") < kinds.index("row_cancel")
+
+
+def test_an_answer_the_store_refuses_once_lands_on_the_retry_and_pages_once(monkeypatch) -> None:
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))
+    pull(made)
+    refused = []
+
+    def before(number: int, op: str, key: str) -> None:
+        # The first write of the answer fails, and the retry lands.
+        if not refused and op == "create" and key.startswith("journal/"):
+            if made.kinds()[-1:] != ["row_cancel"]:
+                return
+            refused.append(key)
+            raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    assert switch(made)(lambda: None) is True
+    seq = next(iter(made.view().row_cancels))
+    assert refused and [a.outcome for a in answers_of(made)] == ["settled"]
+    scoped = [a for a in made.alarms.alarms if f":row-cancel-{seq}:" in a.cause]
+    assert len(scoped) == 1 and "the journal did not take" in scoped[0].reason
+
+
+def test_a_read_that_did_not_come_whole_looks_up_no_pending_row_it_leaves_out(
+    monkeypatch,
+) -> None:
+    """A row missing from a partial read may sit on a page the broker did not send."""
+    made = resting()
+    foreign = lost_request(made)
+    pull(made)
+    stage = switch(made)
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    real = SimulatedBroker.open_orders
+    monkeypatch.setattr(
+        SimulatedBroker, "open_orders", lambda self: replace(real(self), orders=(), whole=False)
+    )
+    lookups = watch_lookups(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert foreign not in lookups
+    assert "no longer lists" not in halted.value.reason
+    assert len(made.view().pending_rows) == 1
