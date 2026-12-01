@@ -729,7 +729,7 @@ The morning start fails and pages where it finds `ithildin.target` or any unit o
 sudo systemctl start ithildin-start.service
 ```
 
-The stop service waits for every unit of the run to stop, for a bound past the longest unit's own stop. It fails and pages, keeping the release file, where one is still running then, or where systemd cannot say which units still run. Its journal, `journalctl -u ithildin-stop.service`, names each unit left. Stop each by name, then start the stop service again.
+The stop service waits for every unit of the run to stop, for a bound past the longest unit's own stop. It fails and pages, keeping the release file, where one is still running then, or where systemd cannot say which units still run. Its journal, `journalctl -u ithildin-stop.service`, names each unit left, or says the units could not be listed. In the second case, and where the morning start says it could not tell what runs, read `systemctl list-units 'ithildin-*'` and `systemctl is-system-running`, stop each unit still running by name, then start the stop service again, and the morning's service after it.
 
 #### After a stop with no clean-shutdown record
 

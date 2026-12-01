@@ -327,7 +327,7 @@ The local release file the supervisor writes holds three lines: the release, the
 | `ithildin-watchdog.service` | The host's watchdog, a process on the host rather than a container |
 | `ithildin-release.path` | Starts `ithildin-workers.target`, which wants every worker instance, once the local release file exists |
 | `ithildin-alarm@.service` | The `OnFailure` handler of every unit above and of `docker.service` |
-| `ithildin-start.timer` | Each weekday at 09:00 New York time, `timer_calendar()`'s line, clears every unit's failures, removes the last run's release file and starts `ithildin.target`. A target or any unit of the run already running, such as one started by hand after the last stop, fails the start, which pages, because it may run on the last run's release |
+| `ithildin-start.timer` | Each weekday at 09:00 New York time, `timer_calendar()`'s line, clears every unit's failures, removes the last run's release file and starts `ithildin.target`. A target or any unit of the run already running, such as one started by hand after the last stop, fails the start, which pages, because it may run on the last run's release, and so does a list of the run's units systemd cannot give |
 | `ithildin-stop.timer` | Each weekday at 17:30 New York time, `stop_calendar()`'s line, stops `ithildin.target`, waits until each of its units has stopped, for a bound past the longest unit's own stop, then removes the run's release file, and fails and pages where a unit is still running or systemd cannot say, so no worker started by hand before the next run starts on the last run's release |
 | `ithildin-boot.service` | At a boot on a weekday between those two times, starts the run as the start timer does, and at any other boot starts nothing |
 

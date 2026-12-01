@@ -113,6 +113,9 @@ def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
         "StartLimitBurst",
     )
     shown = runner(["systemctl", "show", unit, *(f"--property={name}" for name in names)])
+    if shown.returncode != 0 or not shown.stdout.strip():
+        # A state that cannot be read is no state, so the page says so and is never held.
+        return {}
     state = dict.fromkeys(names, "")
     for line in shown.stdout.splitlines():
         key, _, value = line.partition("=")
@@ -185,7 +188,7 @@ def stopped(
             ]
         )
         tail = read.stdout.splitlines()[-TAIL:]
-    restarts = unit_state(unit, runner)["NRestarts"]
+    restarts = unit_state(unit, runner).get("NRestarts", "")
     at = now()
     record = stop_record(unit, environ, restarts, tail, at)
     written: Path | None = None
@@ -224,7 +227,10 @@ def at_start_limit(state: Mapping[str, str]) -> bool:
 
 
 def outcome(state: Mapping[str, str]) -> str:
-    """What became of a failed unit: `limit`, `down` or `restarts`."""
+    """What became of a failed unit: `limit`, `down`, `restarts`, or `unread` where systemd
+    would not say."""
+    if not state:
+        return "unread"
     if state.get("ActiveState") == "failed" and at_start_limit(state):
         return "limit"
     return "down" if state.get("ActiveState") == "failed" else "restarts"
@@ -234,6 +240,7 @@ _OUTCOMES = {
     "limit": ("reached its start limit", "so systemd restarts it no more today"),
     "down": ("failed and stays down", "and systemd does not restart it"),
     "restarts": ("failed and restarts", "and systemd restarts it"),
+    "unread": ("failed, and its state could not be read", "so whether it restarts is unknown"),
 }
 
 

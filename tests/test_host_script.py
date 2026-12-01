@@ -907,3 +907,45 @@ def test_a_unit_stopped_or_failed_is_not_running() -> None:
     )
     members = "ithildin-supervisor.service ithildin-data@1.service ithildin-data@2.service"
     assert host.running_units(Stopping([rows], members=members)) == ["ithildin-data@2.service"]
+
+
+def test_a_list_that_fails_while_the_stop_waits_fails_the_stop_and_keeps_the_file(
+    tmp_path: Path,
+) -> None:
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    still = "ithildin-supervisor.service loaded deactivating stop-sigterm the supervisor\n"
+
+    class FailsLater(Stopping):
+        def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+            if argv[1] == "list-units" and not self.listings:
+                self.calls.append(argv)
+                return subprocess.CompletedProcess(argv, 1, "", "Connection timed out")
+            return super().__call__(argv)
+
+    stop = host.stop(
+        runner=FailsLater([still]), release_file=release, pause=lambda s: None, within=60
+    )
+    assert stop == 1 and release.exists()
+
+
+def test_a_page_whose_state_systemd_would_not_give_says_so_and_is_never_held(
+    tmp_path: Path,
+) -> None:
+    titles: list[str] = []
+
+    def fails(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, "", "Failed to connect to bus")
+
+    for _ in range(2):
+        code = host.alarm(
+            "ithildin-stop.service",
+            runner=fails,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: titles.append(title) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda: 100.0,
+        )
+        assert code == 0
+    unread = "ithildin shadow: ithildin-stop.service failed, and its state could not be read"
+    assert titles == [unread, unread]
