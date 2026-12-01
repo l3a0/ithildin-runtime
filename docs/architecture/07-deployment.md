@@ -581,9 +581,10 @@ digest that fails.
   `lake-pin.yml`, a failed or missed rescan is a red run, or no run, that pages
   nobody.
 - The base is Ubuntu 26.04, the VM's own release, so the image's `journalctl` is
-  the same systemd 259 that writes the host's journal. The image installs
-  `libzstd1` by name, because that `journalctl` loads zstd only when it reads a
-  journal written in zstd, and `--no-install-recommends` would drop it. `.ubuntu-version` names
+  the same systemd 259 that writes the host's journal. The image names
+  `libzstd1` among its packages, because that `journalctl` loads zstd only when
+  it reads a journal written in zstd. The 26.04 base holds it already, and
+  naming it keeps it if a later base digest drops it. `.ubuntu-version` names
   that release once. The image check fails an image whose `/etc/os-release` or
   whose systemd major differs from it, a newer major included, and prints both.
   `tests/test_ubuntu_release.py` fails when the `runtime` stage's base, the
