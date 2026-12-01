@@ -148,13 +148,15 @@ def test_prose_naming_another_release_or_systemd_fails() -> None:
         "b": "`ubuntu:24.04`",
         "e": "runs on `ubuntu-24.04-arm`",
         "c": "The Ubuntu 24.04 base holds the same systemd 255 that writes it.",
-        "d": "# Its base is Ubuntu\n# 24.04, and its docs say Ubuntu\n  24.04 too.",
+        "d": "# Its base is Ubuntu\n# 24.04.",
+        "f": "Its docs say Ubuntu\n  24.04 too.",
     }
     assert prose_problems(texts, "26.04", 259) == [
         "b names Ubuntu 24.04, not 26.04",
         "e names Ubuntu 24.04, not 26.04",
         "c names Ubuntu 24.04, not 26.04",
         "d names Ubuntu 24.04, not 26.04",
+        "f names Ubuntu 24.04, not 26.04",
         "c names systemd 255, not 259",
     ]
     # The systemd compared is the one given, not a fixed number.
