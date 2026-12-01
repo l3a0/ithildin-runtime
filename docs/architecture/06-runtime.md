@@ -1233,9 +1233,12 @@ sequenceDiagram
     end
     Note over X,J: A cancel whose answer is lost is looked up first, and repeated only<br/>when the order is still working with no cancel pending,<br/>at most a written number of times
     Note over X,J: The done entry also waits until a lookup has settled<br/>each journal order the broker no longer lists
-    X->>J: journals that the cancels are done,<br/>naming the switch version it read
+    alt every cancel settled and no order rests
+        X->>J: journals that the cancels are done,<br/>naming the switch version it read
+    else a cancel failed or is late
+        X->>A: pages, and journals no done entry
+    end
     X->>F: releases the account's lease
-    X->>A: pages if any cancel failed or is late
     M->>J: are the cancels done within the deadline of the pull?
     M->>A: raises a second alarm if not,<br/>naming the broker's own console
     K->>J: reads once at its own deadline<br/>for the cancels-done entry

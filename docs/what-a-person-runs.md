@@ -197,7 +197,10 @@ This is one command with a default reason, because stopping should never be slow
 
 A pull past that deadline names the console at once.
 
-Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds this tool, its read of the journal in step 4 and monitoring's alarm on a late `switch_done`, a person has no command to pull the switch with, and no page says that a pull went unserved. So to stop trading, cancel every open order at the broker's own site.
+Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds this tool, its read of the journal in step 4 and monitoring's alarm on a late `switch_done`, no page says that a pull went unserved, and a person pulls the switch in two steps.
+
+1. Write the switch blob with your own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows, as `aws s3api put-object --bucket <bucket> --key accounts/<account>/switch.json --body <file>`. Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. This pull journals no entry of its own until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) settles what journals one.
+2. Then cancel any order still open at the broker's own site, because no page says whether the pull was served.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
 
