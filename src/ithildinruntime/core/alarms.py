@@ -43,7 +43,8 @@ __all__ = [
 ]
 
 ALARM_FORMAT = 1
-# The two commands an alarm's second line names, which #203 builds.
+# The two commands an alarm's second line names, which the `ithildin` tool in runtime/ithildin
+# runs once #353 builds them.
 STATUS = "ithildin status"
 EXPLAIN = "ithildin halt explain"
 _PREFIX = "ALARM "

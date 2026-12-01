@@ -22,7 +22,8 @@ releases nothing.
 
 Whatever the test answers, a halt over a capture not yet stored or journaled as
 lost stays held. No reader here reads a halt's body, so each reader's hold of
-such a halt is #11's, and the writer's refusal of an early clear is #203's.
+such a halt is #11's. `ithildin halt clear` refuses an early clear, of a firing
+no list of open firings shows or of a halt over a capture not yet stored.
 
 A firing's id takes one of three forms, which `is_firing` reads.
 

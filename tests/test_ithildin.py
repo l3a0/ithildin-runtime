@@ -60,7 +60,15 @@ from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import GhCli, Refused, Unreachable, check
-from tests.support.journals import BY, Memory, add, broker_record, opening, unmatched_record
+from tests.support.journals import (
+    BY,
+    Memory,
+    add,
+    broker_record,
+    opening,
+    read,
+    unmatched_record,
+)
 
 NAME = "shadow1"
 SHADOW = account(NAME)
@@ -120,6 +128,8 @@ def store_with_halt(release_needs_blob: object = False) -> Memory:
     released(store)
     put(store, caps_key(NAME), caps(release_needs_blob))
     put(store, f"accounts/{NAME}/halts/{HALT}.json", b'{"halt":{"unstored":[]}}')
+    journal = Journal(store, NAME, WRITER)
+    journal.record(journal.view(), opening(account=NAME), NOW)
     return store
 
 
@@ -335,7 +345,7 @@ def test_a_halt_clear_journals_who_cleared_it_and_why_and_releases_it() -> None:
     code, out, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "looked")
     assert (code, err) == (ithildin.DONE, "")
     assert out.splitlines() == [
-        f"entry 1 journals the clear of {HALT}, by {BY}",
+        f"entry 2 journals the clear of {HALT}, by {BY}",
         "the release test releases it",
     ]
     assert entries(store) == [ClearEntry(HALT, None, "looked", BY)]
@@ -346,7 +356,7 @@ def test_a_second_halt_clear_names_the_entry_that_did_it() -> None:
     run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "looked")
     code, out, _ = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "again")
     assert code == ithildin.DONE
-    assert out == f"nothing to do: {HALT} is released, by entry 1, a clear by {BY}\n"
+    assert out == f"nothing to do: {HALT} is released, by entry 2, a clear by {BY}\n"
     assert len(entries(store)) == 1
 
 
@@ -387,9 +397,9 @@ def test_a_strategy_halts_clear_names_its_strategy() -> None:
 def test_an_unmatched_entrys_clear_counts_from_after_it() -> None:
     store = store_with_halt()
     journal = Journal(store, NAME, WRITER)
-    add(journal, opening(account=NAME))
-    add(journal, unmatched_record(broker_record("r1", "5000")))
-    code, out, _ = run(store, "halt", "clear", "--account", NAME, "2", "--reason", "a deposit")
+    add(journal, read())
+    add(journal, unmatched_record(broker_record("r1", "5000"), read=2))
+    code, out, _ = run(store, "halt", "clear", "--account", NAME, "3", "--reason", "a deposit")
     assert code == ithildin.DONE
     assert out.splitlines()[-1] == "the release test releases it"
 
@@ -481,7 +491,7 @@ def test_another_writers_clear_of_the_same_firing_is_found_and_not_written_twice
     store.create = racing  # type: ignore[method-assign]
     code, out, _ = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "mine")
     assert code == ithildin.DONE
-    assert out == f"nothing more to do: entry 1 journals this clear, by {BY}\n"
+    assert out == f"nothing more to do: entry 2 journals this clear, by {BY}\n"
     assert entries(store) == [ClearEntry(HALT, None, "theirs", BY)]
 
 

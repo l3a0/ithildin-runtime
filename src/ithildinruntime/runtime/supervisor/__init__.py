@@ -417,7 +417,8 @@ class Supervisor:
                 HALT_STANDS,
                 f"{self._deployment}: on {today.isoformat()} {', '.join(held)} is still held "
                 f"by a halt no clear has released, so it sends no new order. "
-                f"{who(self._mode)}, with #203's `ithildin halt clear` once it is built",
+                f"{who(self._mode)}, with `ithildin halt clear --account {self._account} "
+                "<strategy>/<name> --reason <why>` for each strategy's halt",
             )
         return held
 

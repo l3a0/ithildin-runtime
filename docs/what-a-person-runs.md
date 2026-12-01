@@ -132,6 +132,27 @@ The operator approves no apply to any environment.
 
 ### The commands
 
+#### How to run the tool
+
+The tool runs on a laptop from a checkout of this repository, under the person's own AWS login, and never on the VM.
+
+1. Sign in to AWS with `aws login`, and to GitHub with `gh auth login`.
+2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
+3. Read the one line each step prints. Each entry the tool journals names the caller's ARN, which AWS's STS gives, as `by`, and the reason the person gave.
+
+Before it journals anything, the tool asks GitHub, through `gh`, whether every release still running, and the pin the next session takes, reads the kind it is about to write. It refuses while one does not, because the journal halts on a kind its release does not read, and it says which release and which commit. A GitHub it cannot reach refuses too, as [Each blob names what made it](design.md#rule-5-each-blob-names-what-made-it) asks of every writer.
+
+The tool has exit codes of its own, apart from the workers' in [What each exit code means](#what-each-exit-code-means).
+
+**Table:** The `ithildin` tool's exit codes
+
+| Code | Meaning | What a person does |
+| --- | --- | --- |
+| 0 | Done, or nothing to do, with the entry that already did it named | Nothing |
+| 1 | Refused, with what the tool found and what it wrote before it stopped | Read the line, fix what it names, and run the command again |
+| 2 | The arguments are wrong | Run the command with the arguments the line names |
+| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped | Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once |
+
 #### The commands that read
 
 Reading commands change nothing.
@@ -142,7 +163,7 @@ A halt's id takes one of three forms, because there are three kinds of halt and 
 2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. An account halt's id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing, and a strategy halt's id is `<strategy>/<name>`, because one stop writes the same name in each strategy it holds. It belongs to no single decision, so it has no result key to use.
 3. An unmatched record, fill or order the journal keeps holds the account through the book's own halt and has no blob. Its id is the number of the journal entry that keeps it, such as `51`.
 
-`ithildin halt clear` reduces a person's input to that id before it journals, so the tool finds the environment it lives in.
+Neither an account halt's name nor an entry's number names its account, so each command that takes a halt's id also takes `--account`, and the tool finds the account's environment and bucket in `ACCOUNTS`, in `src/ithildinruntime/core/accounts.py`. Given a result's key, `ithildin halt clear` names the hold that decision's fault wrote, where one did, because a result's halt ends with its decision.
 
 1. **`ithildin status`** shows, for every account, grouped by environment:
 
@@ -203,7 +224,7 @@ A pull past that deadline names the console at once.
 
 Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds this tool, its read of the journal in step 4 and monitoring's alarm on a late `switch_done`, no page says that a pull went unserved, and a person pulls the switch in two steps.
 
-1. Write the switch blob with your own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. `<bucket>` is the bucket of the account's environment and `<account>` is the account's alias, never the broker's number, both as `ENVIRONMENTS` in `src/ithildinruntime/runtime/deployment.py` names them, such as `ithildin-runtime-shadow` and `shadow1` on shadow, the one environment it lists today. Run `aws s3api put-object --bucket <bucket> --key accounts/<account>/switch.json --body "$(mktemp)"`, since any body counts. Then run `aws s3api head-object --bucket <bucket> --key accounts/<account>/switch.json` and check that the `VersionId` it prints is the one `put-object` printed, because a switch already pulled answers `head-object` even when the new write was refused. A write to another bucket or key pulls nothing, and nothing says so. Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. The write itself journals no halt and raises no alarm, so tell the owner. Execution's pass still journals each cancel, journals `switch_done` once its cancels are done, naming the pull by the blob's tag and stored time, and pages any fault it meets.
+1. Write the switch blob with your own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. `<bucket>` is the bucket of the account's environment and `<account>` is the account's alias, never the broker's number, both as `ACCOUNTS` in `src/ithildinruntime/core/accounts.py` names them, such as `ithildin-runtime-shadow` and `shadow1` on shadow, the one environment it lists today. Run `aws s3api put-object --bucket <bucket> --key accounts/<account>/switch.json --body "$(mktemp)"`, since any body counts. Then run `aws s3api head-object --bucket <bucket> --key accounts/<account>/switch.json` and check that the `VersionId` it prints is the one `put-object` printed, because a switch already pulled answers `head-object` even when the new write was refused. A write to another bucket or key pulls nothing, and nothing says so. Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. The write itself journals no halt and raises no alarm, so tell the owner. Execution's pass still journals each cancel, journals `switch_done` once its cancels are done, naming the pull by the blob's tag and stored time, and pages any fault it meets.
 2. On paper and live, then cancel any order still open at the broker's own site, because no page says whether the pull was served. Shadow builds no broker yet, so no order rests there, and its pass pages that the run has no broker each time it runs while the switch stays pulled. On shadow that page means telling the owner.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
@@ -264,9 +285,16 @@ An override brings a held cash record into the book, as the case list in design.
 
 These run from the narrowest reach to the widest in the usual case: one halt, one strategy, the fired loss stop on the account's gate, then the kill switch on the whole account. A halt of all trading is account-wide, so clearing that one reaches as far as the last two.
 
-###### `ithildin halt clear <haltid>`
+###### `ithildin halt clear --account <a> <haltid> --reason <why>`
 
-This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual.
+This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses four things, each with a line naming what it found.
+
+1. A firing that no list of the account's open firings shows, such as a mistyped name or one nothing has raised yet, because a `clear` of a name written early would release the halt that takes the name later.
+2. A halt whose record names a capture that no key holds yet.
+3. An account whose hard caps are missing or cannot be read, because the release test then releases nothing. Step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) writes them.
+4. A `clear` that a release still running cannot read, as [How to run the tool](#how-to-run-the-tool) says.
+
+A firing already released journals nothing, and the line names the `clear` that released it and who wrote it.
 
 A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number, journaled after it, that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds and defers, since none has been held on shadow or paper, and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
@@ -282,15 +310,15 @@ A clear brings a held cash record into the book, as the case list in design.md's
 
 This deletes the strategy's off switch and journals it. It refuses three kinds of strategy.
 
-1. A strategy with an unreleased firing of a strategy halt, naming each id. `ithildin halt clear <haltid>` releases each firing, which ends its sort.
+1. A strategy with an unreleased firing of a strategy halt, naming each id. `ithildin halt clear --account <a> <haltid> --reason <why>` releases each firing, which ends its sort.
 2. A strategy retired under design.md's sample rules that has no new registration.
 3. A strategy whose close after a broker's trade is still under way, while any leg has no outcome, its order is unsettled or still working, or an entry is owed, as [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
 
 On a live account only the owner may. On shadow and paper this doc proposes that the operator may too, read from the rule for a fired loss stop and the kill switch. It waits on a ruling in [Proposals awaiting a ruling](architecture/09-decisions.md#proposals-awaiting-a-ruling).
 
-###### `ithildin stop clear --account <a>`
+###### `ithildin stop clear --account <a> --reason <why>`
 
-This journals the clear of a fired loss stop, then deletes its blob, so the gate takes new orders again. Deleting the blob by hand clears nothing, because the journal keeps the firing, as [When a clear counts](architecture/06-runtime.md#when-a-clear-counts) says. [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds the command, and until it does a fired stop holds the account. On a live account only the owner may, and on shadow and paper the operator may too.
+This journals the clear of a fired loss stop, then deletes its blob, so the gate takes new orders again. Deleting the blob by hand clears nothing, because the journal keeps the firing, as [When a clear counts](architecture/06-runtime.md#when-a-clear-counts) says. Where the firing has no blob or no `stop_stored` yet, it completes them first, as execution's settle would, and where an earlier clear died before its delete, it only deletes. On a live account only the owner may, and on shadow and paper the operator may too.
 
 ###### `ithildin switch clear --account <a>`
 
@@ -461,7 +489,7 @@ A fault of a holding cause writes a halt in the account's halts folder, and ever
 
 2. On live, leave it out, so every cause that writes a hold holds there.
 3. Read it back with the same `aws s3 cp` as above, and run the check in step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) on it, which compares the list with the six words. A list that holds anything but cause words, such as a word with a `-` in it, reads as every cause holding, which fails closed and holds on more than the drafts mean to. A misspelt cause word is kept and holds nothing, so the cause it meant does not hold, which fails open.
-4. Narrowing the set later frees no halt already written. Clear each one with `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds.
+4. Narrowing the set later frees no halt already written. Clear each one with `ithildin halt clear`.
 
 ### Measure a stress move
 
@@ -702,7 +730,7 @@ The host restarts a process that ends with 1 or 7, or that a signal ends, such a
 
 #### After a stop with no clean-shutdown record
 
-A run that ended without its stop, such as one the host's timer ended or a machine that was lost, holds every strategy at the next start. The supervisor writes a halt into each strategy's halts folder, journals one `pause` naming the run, and alarms with each open position, each working order with its broker id, each order with a cancel sent and not settled with its broker id, including each cancel by the broker's id still pending, each order in doubt with its client order id and today's cancel cutoff. Until [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s sort cancels a held strategy's working orders that add to a position, cancel any such order at the broker's own site before the cutoff. A held strategy sends no new order. Clearing the hold is `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds, and until then a shadow strategy stays held. A hold that stands past its own start alarms again at each later start, naming each strategy still held. A pause covers only what it names, so a machine lost later in the same run, or the run's own end after a pause written in its session, holds again. Every alarm is a line starting `ALARM` in the host's journal, and reaches no person until [#202](https://github.com/l3a0/ithildin-runtime/issues/202) runs the forwarder's unit, which pages each line to the environment's push topic.
+A run that ended without its stop, such as one the host's timer ended or a machine that was lost, holds every strategy at the next start. The supervisor writes a halt into each strategy's halts folder, journals one `pause` naming the run, and alarms with each open position, each working order with its broker id, each order with a cancel sent and not settled with its broker id, including each cancel by the broker's id still pending, each order in doubt with its client order id and today's cancel cutoff. Until [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s sort cancels a held strategy's working orders that add to a position, cancel any such order at the broker's own site before the cutoff. A held strategy sends no new order. Clearing the hold is `ithildin halt clear --account <a> <strategy>/<name> --reason <why>`, once for each strategy's halt. A hold that stands past its own start alarms again at each later start, naming each strategy still held. A pause covers only what it names, so a machine lost later in the same run, or the run's own end after a pause written in its session, holds again. Every alarm is a line starting `ALARM` in the host's journal, and reaches no person until [#202](https://github.com/l3a0/ithildin-runtime/issues/202) runs the forwarder's unit, which pages each line to the environment's push topic.
 
 ### Set up the test environment
 
@@ -864,7 +892,7 @@ The order matters. Each step needs the one before it.
 
    The two names follow the keys of the same names in `runtime/settings.py`, which the VM's provisioning step writes from them. Of the roles in the account, apart from AWS's service-linked roles, only the VM's and the owner's may read them, as sub-step 8 does with the owner's. No role but the owner's may write any parameter under `/ithildin/`.
 6. **Create the session-ready route's connection and destination**, by the steps in [Write the session-ready route's address](#write-the-session-ready-routes-address), with `<e>` `shadow`. Keep the destination's ARN for step 8. The route's boundary admits only a destination named `ithildin-shadow-push`.
-7. **Write shadow's hard caps blob.** Write `accounts/shadow1/caps.json` in shadow's bucket, where `shadow1` is the account alias `runtime/deployment.py` gives shadow. The bucket refuses a write or delete of that key to every principal but the owner's role.
+7. **Write shadow's hard caps blob.** Write `accounts/shadow1/caps.json` in shadow's bucket, where `shadow1` is the account alias `core/accounts.py` gives shadow. The bucket refuses a write or delete of that key to every principal but the owner's role.
    1. The blob is a JSON object with five top-level fields: `"format": 1`, `"account": "shadow1"`, `"limits"`, `"release_needs_blob": false`, and `"holding_causes"`, the list of the six cause words [Say which faults hold the account](#say-which-faults-hold-the-account) gives. Write `release_needs_blob` and `holding_causes` at the top level, beside the other three, never inside `limits`. A blob without the list, or with a list that holds anything but cause words, such as a word with a `-` in it, holds the account on every cause, a quote that ages after the gate included, which the owner's ruling leaves to halt its decision alone on shadow. A misspelt cause word is kept and holds nothing, so the cause it meant does not hold, and neither does any of the six an empty list leaves out. Only the JSON boolean `false` lets the operator's journaled `clear` end a halt on shadow, as the charter allows, and [PR #313](https://github.com/l3a0/ithildin-runtime/pull/313), which closes [#303](https://github.com/l3a0/ithildin-runtime/issues/303), adds the general step on this page as `#### Say who may clear a halt on the account`. A blob without the field, or with any other value such as `"false"` in quotes, reads as set, and every `clear` on shadow then needs the owner's release blob.
    2. `limits` holds every field `parse_caps` in `core/limits.py` reads, and no other: `max_order_qty` and `max_position`, each a JSON object of instruments to decimal strings, `max_gross`, `loss_stop`, `share`, `share_step`, `stress_move`, `stress_low` and `stress_high` as decimal strings, `max_open_orders`, `moc_cutoff` and `stress_max_age_days` as JSON integers, `stress_vintage` as a SHA-256 and `stress_through` as a date. The owner sets each value, because a cap is a capital limit. `share` is a share of the account's value for the session before the decision: the net cap is that value times `share`, divided by `stress_move`, as [Where the limits come from](architecture/05-building-blocks.md#where-the-limits-come-from) says. [Measure a stress move](#measure-a-stress-move) gives the stress fields.
    3. Check the file before writing it, with `uv run python -c 'import sys; from ithildinruntime.core.holding import CAUSES; from ithildinruntime.core.limits import parse_caps, parse_holding_causes as causes, parse_release_needs_blob as needs; d = open(sys.argv[1], "rb").read(); parse_caps(d, "shadow1"); print(needs(d, "shadow1"), causes(d, "shadow1") == frozenset(CAUSES))' <file>`. It prints `False True` for a blob a session can read, a `clear` alone can release, and whose holding causes are exactly the six words, and a halt's reason for any other. `True` in place of the first word means a `clear` needs the owner's release blob, and `False` in place of the second means the list is missing, unread, empty, or holds a word other than the six.

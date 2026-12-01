@@ -28,9 +28,9 @@ __all__ = ["READERS", "REPOSITORY"]
 # The repository whose pull requests the table names.
 REPOSITORY = "l3a0/ithildin-runtime"
 
-# #351's pull request rewrote `clear` and `stop_cleared` with `by`, and is the first to read
+# #351's pull request, #363, rewrote `clear` and `stop_cleared` with `by`, and is the first to read
 # the four kinds #352 writes.
-_TOOL = 0
+_TOOL = 363
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
