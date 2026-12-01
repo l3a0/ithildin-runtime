@@ -41,7 +41,7 @@ Its writes go through the same journal, in the `journal` package, and the same s
 
 #### How a false name in an entry is caught
 
-The tool writes the identity AWS reports for the caller into each entry, but S3 does not stop a caller writing any name it likes. Two things cover that.
+The tool writes the identity AWS reports for the caller into each `clear` and `stop_cleared`, but S3 does not stop a caller writing any name it likes. This doc proposes two things to cover that, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), and neither is built yet.
 
 1. CloudTrail records every write to these places, in a bucket only the owner can change:
 

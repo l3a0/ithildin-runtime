@@ -391,6 +391,7 @@ class Supervisor:
         held = []
         # Each standing halt's id, as `ithildin halt clear` takes it, so the alarm can name it.
         ids: list[str] = []
+        strays: list[str] = []
         test: ReleaseTest | None = None
         unknown = False
         for strategy in sorted(s.name for s in self._table.strategies):
@@ -411,8 +412,10 @@ class Supervisor:
                 continue
             named = f"{strategy}/{found[0].removesuffix('.json')}"
             if is_halt_firing(named):
-                # A blob whose name is no firing's id no clear can name, so the alarm leaves it out.
                 ids.append(named)
+            else:
+                # A blob whose name is no firing's id no clear can name, so it is named apart.
+                strays.append(f"{prefix}{found[0]}")
             if unknown:
                 held.append(f"{strategy} (whose journal could not be read, so no clear is known)")
             elif found[1] is not None:
@@ -426,7 +429,13 @@ class Supervisor:
                 f"by a halt no clear has released, so it sends no new order. "
                 f"{who(self._mode)}, with `ithildin halt clear --account {self._account} <id> "
                 f"--reason <why>` for each halt"
-                + (f", the first standing of each strategy being {', '.join(ids)}" if ids else ""),
+                + (f", the first standing of each strategy being {', '.join(ids)}" if ids else "")
+                + (
+                    f". {', '.join(strays)} holds too, a blob no clear can name, so the owner "
+                    "reads it"
+                    if strays
+                    else ""
+                ),
             )
         return held
 

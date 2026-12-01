@@ -146,7 +146,9 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
         except Halt as halt:
             raise Refused(f"the journal refuses the clear: {halt.reason}") from None
         except StoreError as error:
-            raise _store_said(error, _unknown("the clear", release)) from None
+            raise _store_said(
+                error, _unknown("the clear", release), "the clear was not journaled"
+            ) from None
         say(f"entry {ack.seq} journals the clear of {firing}, by {_who(by)}")
         _after(tools, account, journal, firing, say)
         return
@@ -156,9 +158,9 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
 def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
     """Clear the account's fired loss stop in the four steps 06-runtime.md gives.
 
-    1. Where no firing stands and the blob is a covered firing's, an earlier
-       clear died before its delete, so it deletes that blob on its tag and
-       journals nothing.
+    1. Where the blob is a covered firing's, an earlier clear died before its
+       delete, so it deletes that blob on its tag and journals nothing. Where
+       no firing stands, it stops there.
     2. It completes the firing as the latch's settle does, through the one
        decision `journal.stop.owed` makes for both, and goes on only once the
        firing has its `stop_stored`.
@@ -178,6 +180,8 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
     checked = False
     # The entry of the firing that stood at the first read, the one the person ran this for.
     seen: int | None = None
+    # The entries this run journaled itself, so its refusal can say which kind of firing it was.
+    wrote: set[int] = set()
     for attempt in range(_VIEWS):
         view = _view(journal)
         latch = view.stop
@@ -194,11 +198,13 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
             checked = True
         if step is Owed.VERDICT:
             made = verdict_firing(latch)
-            _write(tools, journal, view, made, "the firing of a verdict", say)
+            wrote.add(_write(tools, journal, view, made, "the firing of a verdict", say))
             continue
         if step is Owed.ORPHAN:
             made = orphan_firing(lambda: tools.store.get(key), key, account.name, latch.firings)
-            _write(tools, journal, view, made, "the firing of a blob no entry names", say)
+            wrote.add(
+                _write(tools, journal, view, made, "the firing of a blob no entry names", say)
+            )
             continue
         if step is Owed.COVERED:
             if tag is None:
@@ -216,7 +222,9 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
             except KeyExists:
                 continue
             except StoreError as error:
-                raise _store_said(error, f"{key} may not have been stored") from None
+                raise _store_said(
+                    error, f"{key} may not have been stored", f"{key} was not stored"
+                ) from None
             say(f"stored {key} for the firing at entry {standing.seq}")
             continue
         if step is Owed.STORED:
@@ -227,10 +235,14 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
         if standing.stored is None:
             raise Refused("journal.stop.owed owed nothing to a firing with no stop_stored")
         if standing.seq != seen:
+            how = (
+                "was journaled by this run from what stood before it"
+                if standing.seq in wrote
+                else "fired the loss stop after this run first read the journal"
+            )
             raise Refused(
-                f"entry {standing.seq} fired the loss stop after this run first read the journal, "
-                f"because {standing.entry.reason}. Read why, then run `ithildin stop clear` "
-                "again to clear it"
+                f"entry {standing.seq} {how}, because {standing.entry.reason}. Read why, then run "
+                "`ithildin stop clear` again to clear it"
             )
         record = StopClearedEntry(standing.seq, reason, by)
         _bounds(record)
@@ -241,7 +253,9 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
         except Halt as halt:
             raise Refused(f"the journal refuses the clear: {halt.reason}") from None
         except StoreError as error:
-            raise _store_said(error, _unknown("the clear", None)) from None
+            raise _store_said(
+                error, _unknown("the clear", None), "the clear was not journaled"
+            ) from None
         said = f"entry {ack.seq} journals the clear of the firing at entry {standing.seq}"
         say(f"{said}, which fired because {standing.entry.reason}, by {_who(by)}")
         _delete(tools.store, key, standing.stored.etag, say, "the stop's blob")
@@ -370,7 +384,9 @@ def _release_blob(store: BlobStore, account: Account, firing: str, say: Say) -> 
         return sha
     except StoreError as error:
         raise _store_said(
-            error, f"the release blob {key} may not have been stored, and nothing was journaled"
+            error,
+            f"the release blob {key} may not have been stored, and nothing was journaled",
+            f"the release blob {key} was not stored, and nothing was journaled",
         ) from None
     say(f"stored the release blob {key}")
     return sha
@@ -389,17 +405,20 @@ def _after(tools: Tools, account: Account, journal: Journal, firing: str, say: S
     say("the release test releases it" if why is None else f"it still holds: {why}")
 
 
-def _write(tools: Tools, journal: Journal, view: View, record: Record, what: str, say: Say) -> None:
-    """Journal one entry that completes a firing, and say so. A number taken is read again."""
+def _write(tools: Tools, journal: Journal, view: View, record: Record, what: str, say: Say) -> int:
+    """Journal one entry that completes a firing, say so, and give its number, or 0 if taken."""
     try:
         ack, _ = journal.record(view, record, tools.now())
     except NumberTaken:
-        return
+        return 0
     except Halt as halt:
         raise Refused(f"the journal refuses {what}: {halt.reason}") from None
     except StoreError as error:
-        raise _store_said(error, f"{what} may not have been journaled") from None
+        raise _store_said(
+            error, f"{what} may not have been journaled", f"{what} was not journaled"
+        ) from None
     say(f"entry {ack.seq} journals {what}")
+    return ack.seq
 
 
 def _delete(store: BlobStore, key: str, tag: str, say: Say, what: str) -> None:
@@ -412,6 +431,13 @@ def _delete(store: BlobStore, key: str, tag: str, say: Say, what: str) -> None:
         say(f"{key} now holds a later firing's blob, which stays")
         return
     except StoreError as error:
+        if error.answer.startswith("403"):
+            raise Refused(
+                f"the clear is journaled, but {what} at {key} still stands, so the gate still "
+                f"reads the stop as fired: the store refused this login's delete ({error.answer}). "
+                "Run `ithildin stop clear` again under a role that may delete it, today the "
+                "owner's, and it only deletes"
+            ) from None
         raise _store_said(
             error, f"{what} at {key} may not have been deleted. A rerun deletes it if it stands"
         ) from None
@@ -466,17 +492,20 @@ def _unknown(what: str, release: str | None) -> str:
     return f"{what} may not have been journaled{stored}"
 
 
-def _store_said(error: StoreError, what: str) -> Refused | Unreachable:
+def _store_said(error: StoreError, what: str, refused: str | None = None) -> Refused | Unreachable:
     """A store's answer as the tool's own: a refusal by policy, or no answer to run again on.
 
-    An S3 refusal by policy, 403, answers the same on every rerun, so it is a
-    refusal naming who may, and anything else may answer on a rerun.
+    `what` says what the call may have left, and `refused` what a refusal
+    proves it left, where the two differ. An S3 refusal by policy, 403, answers
+    the same on every rerun, so it is a refusal naming who may, and anything
+    else may answer on a rerun.
     """
     if error.answer.startswith("403"):
         return Refused(
-            f"{what}: the store refused this login ({error.answer}), and a rerun under it gets "
-            "the same answer. Which role may do what on each bucket is #11's, and on today's "
-            "buckets only the owner's role may write a release blob or delete a stop's blob"
+            f"{refused or what}: the store refused this login ({error.answer}), and a rerun "
+            "under it gets the same answer. Which role may do what on each bucket is #11's, and "
+            "on today's buckets the owner's role may write the journal, write a release blob and "
+            "delete a stop's blob"
         )
     return Unreachable(
         f"{what} ({error.answer}). Run the command again once the store answers. A rerun reads "
