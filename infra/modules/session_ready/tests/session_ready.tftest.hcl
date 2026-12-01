@@ -5,7 +5,7 @@
 # ALARM, to the destination the owner made, with a dead-letter queue only those rules may
 # write. Each role's one inline policy and its trust are read from the configured policy, so
 # widening either fails here. A policy resource or attachment added to the module, or one
-# attached from outside it, is not read here, and #202 refuses it. Each run that expects a refusal breaks one check alone.
+# attached from outside it, is not read here, and #202 is asked to refuse it on shadow. Each run that expects a refusal breaks one check alone.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -232,7 +232,7 @@ run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destinatio
   }
 
   assert {
-    condition     = length(output.check.dead.Statement) == 1 && output.check.dead.Statement[0].Principal == { Service = "events.amazonaws.com" } && toset(output.check.dead.Statement[0].Condition.ArnEquals["aws:SourceArn"]) == toset([for r in aws_cloudwatch_event_rule.page : r.arn])
+    condition     = length(output.check.dead.Statement) == 1 && output.check.dead.Statement[0].Effect == "Allow" && output.check.dead.Statement[0].Action == "sqs:SendMessage" && output.check.dead.Statement[0].Principal == { Service = "events.amazonaws.com" } && toset(output.check.dead.Statement[0].Condition.ArnEquals["aws:SourceArn"]) == toset([for r in aws_cloudwatch_event_rule.page : r.arn])
     error_message = "Only the two rules may write the dead-letter queue."
   }
 

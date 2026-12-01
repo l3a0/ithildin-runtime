@@ -358,7 +358,7 @@ An `OnFailure` handler on the host sends its alarm, with the reason, to the envi
 
 #### What stops the units after the run's end
 
-A timer stops `ithildin.target` after the run's end, behind the supervisor's own stop, and a unit stopped that way stays down until the next day's timer starts the target. The run's end is the later of the close and the plan's last ping-only entry, so on an early close the units run until after the full day's ping, and on a weekday market holiday until after its ping. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) builds the timer.
+A timer stops `ithildin.target` after the run's end, behind the supervisor's own stop, and a unit stopped that way stays down until the next day's timer starts the target. The run's end is the later of the close and the plan's last ping-only entry, so on an early close the units run until after the full day's ping, and on a weekday market holiday until after its ping. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) builds the timer on shadow.
 
 ### Rule 8: the runtime has a VM of its own
 

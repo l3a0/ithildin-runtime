@@ -41,7 +41,7 @@ One start runs in this order.
    run's end has passed by `STOP_AFTER_CLOSE`. The run's end is the later of its
    session's close and its last ping-only entry, so a holiday's run ends after
    its ping and an early close's after the full day's ping. #151
-   adds a fourth condition, that the run has read the day's fills. Outside a
+   builds the last part of the third, that the run has read the day's fills. Outside a
    backtest it first reads the run's halt, and stores the stop only where the
    store answers that there is none. Where the run's halt could not be stored, a
    halt of each strategy stands in for it, and where none of those can be

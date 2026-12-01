@@ -1108,9 +1108,11 @@ def test_a_restart_on_another_boot_stores_the_stop_and_holds_as_a_lost_machine(
     world.supervisor(boot="boot-b").run(trading_day(world.timer.now()))
     assert _stop_of(world) is not None
     assert world.held() != []
+    assert any("was lost: it started on boot boot-a" in alarm for alarm in world.alarms())
+    assert [pause.boots for pause in world.pauses()] == [("boot-a",)]
 
 
-def test_a_restart_after_midnight_in_new_york_stores_no_stop_for_the_stalled_run(
+def test_a_restart_after_midnight_on_a_weekend_starts_no_run_and_stores_no_stop(
     world: World,
 ) -> None:
     from zoneinfo import ZoneInfo
