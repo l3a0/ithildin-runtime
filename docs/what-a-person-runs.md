@@ -268,7 +268,7 @@ On an account that sets `release_needs_blob`, it first writes the release blob, 
 
 This doc proposes it as the confirmation after a stop that [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks for, and as the release of a mismatched request's halt, for [#33](https://github.com/l3a0/ithildin-runtime/issues/33).
 
-A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says, once [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds that part. Until then a clear ends the record's hold and brings nothing in.
+A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says, once [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds that part. Until then a `clear` journaled after the record that passes the release test ends its hold and brings nothing in.
 
 ###### `ithildin strategy on --account <a> --strategy <s>`
 
@@ -435,10 +435,10 @@ Each deployment's check on healthchecks.io runs by cron expression in the `Ameri
 
 #### Say who may clear a halt on the account
 
-A person's journaled `clear` ends a halt on its own only where the account's hard caps blob says so. Everywhere else the `clear` also has to name a release blob that only the owner's role can write. The caps blob's top-level `release_needs_blob`, beside `format`, `account` and `limits`, says which. Only the JSON boolean `false` lets a `clear` alone end a halt. An absent field, or any other value, reads as set, so the owner's release blob is needed. [What releases a firing](halts-and-drills.md#how-a-sort-runs) gives the whole rule.
+A person's journaled `clear` ends a halt on its own only where the account's hard caps blob says so. Everywhere else the `clear` also has to name a release blob that only the owner's role can write, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal. The caps blob's top-level `release_needs_blob`, beside `format`, `account` and `limits`, says which. Only the JSON boolean `false` lets a `clear` alone end a halt. An absent field, or any other value, reads as set, so the owner's release blob is needed. [What releases a firing](halts-and-drills.md#how-a-sort-runs) gives the whole rule.
 
 1. On shadow and paper, write `"release_needs_blob": false` into the caps blob, so the operator may clear as the charter allows. A merge to `main` deploys to shadow, so write it before the merge of the release that first reads it, or every clear there needs the owner's release blob.
-2. On live, leave the field out, so only the owner ends a live halt.
+2. On live, leave the field out, so only the owner ends a live halt, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal.
 3. Read the field back after each write of the caps, with `aws s3 cp s3://<bucket>/accounts/<account>/caps.json -`, because a typo such as `"false"` in quotes reads as set and fails closed with nothing said.
 
 ### Measure a stress move

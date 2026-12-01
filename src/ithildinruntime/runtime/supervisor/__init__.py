@@ -761,10 +761,11 @@ class Supervisor:
         strategies = sorted(s.name for s in self._table.strategies)
         # One time for every try, so a halt whose create landed unanswered is not written twice.
         at = self._timer.now()
-        known = clears_of(Journal(self._store, self._account))
         alarmed = False
         asked = False
         while True:
+            # Read on each try, so a clear journaled between two tries is seen.
+            known = clears_of(Journal(self._store, self._account))
             held = write_halts(
                 self._storage,
                 self._account,

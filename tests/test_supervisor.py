@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import dataclasses
 import io
+import json
 import shutil
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
@@ -41,6 +42,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     StrategyHalt,
     SupervisorStart,
+    caps_key,
     decode,
     encode,
     heartbeats_prefix,
@@ -1735,6 +1737,31 @@ def test_a_runs_halt_that_cannot_be_stored_says_to_pull_the_kill_switch(world: W
     _refusing(world, lambda call, key: False)
     assert world.supervisor().run(TODAY).code == EXIT_HALTED
     assert world.blob(halt) is not None
+
+
+def test_a_runs_halt_in_place_passes_over_a_key_a_clear_already_releases(world: World) -> None:
+    from ithildinruntime.journal import ClearEntry
+    from ithildinruntime.runtime.supervisor import RUN_HALT_CAUSE
+
+    world.opened()
+    world.ran()
+    _doubtful(world, DECIDED[TODAY])
+    world.timer.at = at = _deadline(DECIDED[TODAY]) + timedelta(seconds=1)
+    world.put(
+        caps_key(ACCOUNT),
+        json.dumps(
+            {"format": 1, "account": ACCOUNT, "limits": {}, "release_needs_blob": False}
+        ).encode(),
+    )
+    first = strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 1)
+    name = first.removeprefix(strategy_halts_prefix(ACCOUNT, CHAN)).removesuffix(".json")
+    add(world.journal, ClearEntry(f"{CHAN}/{name}", None, "written in advance"))
+    halt = run_halt_key(DEPLOYMENT, TODAY.isoformat())
+    _refusing(world, lambda call, key: call == "create" and key == halt)
+    world.supervisor().run(TODAY)
+    # The key a clear already releases stands for nothing, so the next count holds.
+    assert world.blob(first) is not None
+    assert world.blob(strategy_halt_key(ACCOUNT, CHAN, COMPONENT, RUN_HALT_CAUSE, at, 2))
 
 
 def test_a_runs_halt_that_cannot_be_stored_halts_each_strategy_of_the_table(world: World) -> None:

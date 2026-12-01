@@ -179,10 +179,11 @@ class Journal:
 
         The test reads the store only where such an entry stands, so a journal
         with none costs nothing more. Where one does, each view reads the caps
-        once and each release blob a later clear names once, and a released
-        entry stays in `unmatched`, so that count grows with the entries ever
-        released. The answers are read afresh at each view,
-        because the owner's caps and release blobs can change with no entry.
+        once and each release blob a later clear names, once for each entry that
+        names it, and a released entry stays in `unmatched`, so that count grows
+        with the entries ever released. The answers are read afresh at each
+        view, because the owner's caps and release blobs can change with no
+        entry.
         """
         # Only a clear journaled after the entry counts, so one written before it, such as with
         # a mistyped number, releases nothing. Each entry's number is its own firing, so one

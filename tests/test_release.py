@@ -416,6 +416,27 @@ def test_a_clear_journaled_before_its_entry_releases_nothing() -> None:
     assert journal.view().releases == {ahead: None}
 
 
+@pytest.mark.parametrize("cleared", [2, 1])
+def test_each_cleared_unmatched_entry_is_released_on_one_caps_read(cleared: int) -> None:
+    journal = started()
+    journal._store.blobs[caps_key(ACCOUNT)] = caps(release_needs_blob=False)  # type: ignore[attr-defined]
+    first = add(journal, unmatched_record(broker_record("r::8", "100")))
+    second = add(journal, unmatched_record(broker_record("r::9", "200")))
+    for seq in (first, second)[:cleared]:
+        add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
+    store, keys = journal._store, []
+    real = store.get
+    store.get = lambda key: keys.append(key) or real(key)  # type: ignore[method-assign]
+    view = journal.view()
+    assert view.releases == {seq: None for seq in (first, second)[:cleared]}
+    assert keys.count(caps_key(ACCOUNT)) == 1
+    if cleared == 2:
+        _ = view.book
+    else:
+        with pytest.raises(Halt, match=f"entry {second} keeps an unmatched record"):
+            _ = view.book
+
+
 def test_an_unmatched_entry_holds_where_the_caps_cannot_be_read() -> None:
     journal, seq = held_journal(None)
     add(journal, ClearEntry(str(seq), None, "the owner's own deposit"))
