@@ -189,8 +189,8 @@ When a heading changes, verify the Contents anchors still resolve. `tests/test_m
 ## Running things
 
 [README.md](README.md) carries the local commands. `scripts/setup-repo.sh`
-applies the ruleset, the labels, CodeQL, GitHub Pages and the `github-pages`
-environment to this repository, reading the first two from
+applies the ruleset, the labels, CodeQL, GitHub Pages and the `github-pages`,
+`test` and `shadow` environments to this repository, reading the first two from
 `.github/rulesets/default.json` and `.github/labels.json`. It came from
 [repo-template](https://github.com/l3a0/repo-template), was applied when the
 repo was created, and was re-copied with its Pages and environment steps when
