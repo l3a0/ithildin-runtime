@@ -71,7 +71,7 @@ from ithildinruntime.monitoring import NEAR, LoadFinding
 from .alpha_worker import alpha_rows
 from .cost_worker import cost_rows
 from .data_worker import DATA_ROW
-from .execution_worker import RECOVER_ROW, SEND_ROW
+from .execution_worker import CLOSE_ROW, RECOVER_ROW, SEND_ROW
 from .loop import Hears, Table
 from .monitoring_worker import monitoring_row
 from .portfolio_worker import portfolio_row
@@ -238,7 +238,8 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
         RECOVER_ROW,
         SEND_ROW,
     )
-    rows = (*rows, monitoring_row(rows))
+    # The read after the close comes after monitoring's row, which reads none of its results.
+    rows = (*rows, monitoring_row(rows), CLOSE_ROW)
     hears = tuple(Hears(component, EventKind.CREATED, STOP_ROUTE) for component in WORKERS)
     # Execution hears its account's kill switch, whose pass the loop's kept handler runs.
     hears += (Hears("execution", EventKind.CREATED, SWITCH_ROUTE),)

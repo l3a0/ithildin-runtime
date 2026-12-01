@@ -12,8 +12,9 @@ named here too, because portfolio construction reads the forecast and no
 worker module imports another. So are cost's schedule, which it reads beside
 it, and the parts that begin an alpha and a cost stage's name. So are the risk
 stage and its constraints, which portfolio construction and execution read,
-execution's two stages, recover's capture of the broker and the three of its
-files risk and portfolio construction read, and the portfolio stage and its two
+execution's stages, recover's capture of the broker and the three of its
+files risk and portfolio construction read, the file the read after the close
+stores, and the portfolio stage and its two
 files, which execution reads. So is monitoring's stage, which the supervisor waits
 for. So are the daily interval a bar is filed under and
 the word a price-kind field holds where its source states nothing, which data
@@ -26,9 +27,11 @@ import re
 
 __all__ = [
     "ACCOUNT_OUTPUT",
+    "AFTER_CLOSE_OUTPUT",
     "ALPHA_COMPONENT",
     "BOOK_OUTPUT",
     "CAPS_OUTPUT",
+    "CLOSE_STAGE",
     "CONSTRAINTS_OUTPUT",
     "COST_COMPONENT",
     "DAILY",
@@ -65,6 +68,9 @@ RISK_STAGE = "risk"
 CONSTRAINTS_OUTPUT = "constraints"
 RECOVER_STAGE = "execution/recover"
 SEND_STAGE = "execution/send"
+# The read after the close, which the supervisor waits for before it stores the run's stop.
+CLOSE_STAGE = "execution/close"
+AFTER_CLOSE_OUTPUT = "after_close"
 # What the kill switch's pass stores its broker reads under. It is no stage of the table.
 SWITCH_STAGE = "execution/switch"
 ACCOUNT_OUTPUT = "account"

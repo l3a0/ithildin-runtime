@@ -92,7 +92,7 @@ from .alarms import NOT_SETTLED, OPEN_PAST_CLOSE
 from .order_path import OrderPath, Outage
 from .sync import UNSETTLED, journal_read, keeper, read_broker
 
-__all__ = ["RecoverStage", "differences", "fills_since"]
+__all__ = ["RecoverStage", "account_moved", "differences", "fills_since"]
 
 # The format of the stage's files, each lookup it stores included, and of its result header.
 # Format 2's capture holds the records read, which format 1's does not.
@@ -189,7 +189,7 @@ class RecoverStage:
         capture = decision.capture(ACCOUNT_OUTPUT, AccountRead, made, differences)
         # The capture that counts, which is an earlier attempt's where there was one.
         read = capture.entry
-        if read != made and (moved := _moved(read, made)):
+        if read != made and (moved := account_moved(read, made)):
             # The two reads differ, so the account may have moved and its files would be stale.
             raise Halt(
                 f"{capture.ref.key} and this attempt's read of the broker differ in "
@@ -412,7 +412,7 @@ def _undated(read: AccountRead) -> dict[str, object]:
 _UNMOVED = frozenset({"the time the records and fills were asked from", "the pages' bytes"})
 
 
-def _moved(first: AccountRead, later: AccountRead) -> list[str]:
+def account_moved(first: AccountRead, later: AccountRead) -> list[str]:
     """What differs between two reads in a way that may be a move.
 
     A fill or a record only the first holds counts as no move where the later read

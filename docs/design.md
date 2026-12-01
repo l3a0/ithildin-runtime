@@ -757,15 +757,15 @@ That timing lets execution serve a pull until the last moment a cancel could lan
 
 #### What execution reads after the close
 
-This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that after the close execution takes five steps.
+This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that after the close execution takes five steps, which execution's stage `execution/close` builds at a session's last decision.
 
 1. It reads the day's fills and the broker's positions, open orders, cash and records.
-2. It sorts what it finds, as `Sorting what the broker reports` under [Orders the platform did not send](#orders-the-platform-did-not-send) says.
+2. It sorts what it finds, as `Sorting what the broker reports` under [Orders the platform did not send](#orders-the-platform-did-not-send) says, once [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds the sort, which is deferred until the Live step. Until then it sorts nothing.
 3. It journals the fills and each record as an outside entry.
 4. It reconciles.
-5. It stores a result naming each order the journal holds as open as settled or still open.
+5. It stores a result naming each order of the session's decisions as settled or still open.
 
-The same proposal has the supervisor read that result before it stores the stop.
+The same proposal has the supervisor wait for that result before it stores the stop. The stage is a row of the table, so the supervisor waits for it as for every stage. A read that fails or finds a difference halts and pages, and the stop is still stored, because the next recover reads the same fills before any order.
 
 #### A clean stop in shadow, paper and live
 
@@ -781,14 +781,14 @@ sequenceDiagram
     participant S as One supervisor instance
     participant O as Every other supervisor instance
     participant T as The host's timer
-    Note over W,E: every worker, execution included, finishes its decision loop<br/>once every decision has a result
+    Note over W: every other worker finishes its decision loop<br/>once every decision has a result
     Note over E,B: The market's close passes
     E->>B: Proposed: reads the day's fills and the broker's positions, open orders, cash and records
-    E->>E: Proposed: sorts what it finds
     E->>J: Proposed: journals the fills and each record as an outside entry
     E->>E: Proposed: reconciles
-    E->>F: Proposed: stores a result saying whether each open order is settled or still open
-    S->>F: Proposed: reads that result
+    E->>F: Proposed: stores a result saying whether each order of the session is settled or still open
+    Note over E: execution's last result is stored, so its decision loop finishes
+    S->>F: Proposed: finds that result stored
     S->>F: stores the run's stop
     F-->>W: the stop's event reaches every other worker
     F-->>E: the stop's event reaches execution

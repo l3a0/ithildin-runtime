@@ -20,6 +20,7 @@ from botocore.config import Config
 from ithildinruntime.adapters import FolderStore, HistoryClock, PipeQueue, S3Store
 from ithildinruntime.core import (
     BOOK_OUTPUT,
+    CLOSE_STAGE,
     DATA_STAGE,
     RECOVER_STAGE,
     SEND_STAGE,
@@ -54,7 +55,7 @@ from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.journal import Journal, OpeningEntry, StopFiredEntry
 from ithildinruntime.runtime import execution_worker
 from ithildinruntime.runtime.data_worker import DATA_ROW
-from ithildinruntime.runtime.execution_worker import RECOVER_ROW, ExecutionWorker
+from ithildinruntime.runtime.execution_worker import CLOSE_ROW, RECOVER_ROW, ExecutionWorker
 from ithildinruntime.runtime.loop import Item, ReceiveLoop, Stage, Table, routes
 from tests.support import gates
 from tests.support.order_world import Wired, caps_blob, order
@@ -71,7 +72,7 @@ RUN = f"{DAYS[1].isoformat()}_{DAYS[4].isoformat()}"
 SEND_ROW = Stage(
     SEND_STAGE, StageKind.CAPTURING, inputs=(DATA_STAGE, RECOVER_STAGE), keeps_order=True
 )
-ROWS = (DATA_ROW, RECOVER_ROW, SEND_ROW)
+ROWS = (DATA_ROW, RECOVER_ROW, SEND_ROW, CLOSE_ROW)
 STAGES = Table(stages=ROWS, strategies=(CHAN,))
 
 
@@ -211,6 +212,11 @@ def send(item: Item, report: Callable[[], None]) -> DecisionResult:
     return DecisionResult(header(SEND_STAGE, item.decision_at), (), None)
 
 
+def close(item: Item, report: Callable[[], None]) -> DecisionResult:
+    """A stand-in read after the close, which reads nothing."""
+    return DecisionResult(header(CLOSE_STAGE, item.decision_at), (), None)
+
+
 # Acceptance 9: each mode
 
 
@@ -224,24 +230,28 @@ def test_9_a_backtest_over_a_folder_recovers_through_the_loop(case: Case, monkey
     monkeypatch.setattr(execution_worker, "SimulatedBroker", simulated)
     case.opened()
     worker = case.worker()
-    assert set(worker.handlers) == {RECOVER_STAGE, SEND_STAGE}
+    assert set(worker.handlers) == {RECOVER_STAGE, SEND_STAGE, CLOSE_STAGE}
     case.data(0)
     case.data(1)
     with running({"execution": case.loop({**worker.handlers, SEND_STAGE: send})}) as started:
-        assert started.wait_for(lambda: case.stored(SEND_STAGE, 1), 20)
+        assert started.wait_for(lambda: case.stored(CLOSE_STAGE, 1), 20)
     for n in (0, 1):
         result = case.read(RECOVER_STAGE, n)
         assert result.halt is None, result.halt
+        # The read after each session's close, which the next recover follows.
+        closed = case.read(CLOSE_STAGE, n)
+        assert closed.halt is None, closed.halt
         (ref,) = [r for r in result.outputs if r.key.endswith(f"/{BOOK_OUTPUT}.json")]
         blob = (case.folder / ref.key).read_bytes()
         (book,) = decode_output(blob, Book).entries
         assert (book.cash, dict(book.positions_by_strategy)) == (CASH, {})
     assert case.alarms.reasons == []
-    # One broker a decision over the one log, at the decision's prices, with no fault.
-    assert len(built) == 2
+    # One broker for each read of a decision, recover's and the read after the close, over the
+    # one log, at the decision's prices, with no fault.
+    assert len(built) == 4
     log, clock, prices, faults = built[0]
-    assert built[1][0] is log and log.account == ACCOUNT
-    assert [made[2].decision_at for made in built] == AT[:2]
+    assert all(made[0] is log for made in built) and log.account == ACCOUNT
+    assert [made[2].decision_at for made in built] == [AT[0], AT[0], AT[1], AT[1]]
     assert all(made[3] == Faults() for made in built)
     assert isinstance(clock, HistoryClock) and faults.events == faults.reads == faults.orders == {}
 
@@ -549,7 +559,7 @@ def test_9_a_table_whose_recover_row_is_another_halts_each_decision(
     case: Case, changed: dict
 ) -> None:
     case.opened()
-    rows = (DATA_ROW, replace(RECOVER_ROW, **changed), SEND_ROW)
+    rows = (DATA_ROW, replace(RECOVER_ROW, **changed), SEND_ROW, CLOSE_ROW)
     worker = case.worker(table=Table(stages=rows, strategies=(CHAN,)))
     case.data(0, case.silent)
     result = worker.recover(Item(AT[0], RECOVER_STAGE), _Quiet())
@@ -557,7 +567,8 @@ def test_9_a_table_whose_recover_row_is_another_halts_each_decision(
     assert result.halt.reason == (
         "the table's row of execution/recover is not the one it declares, so set recover's row "
         "in the deployment's stage table to ithildinruntime.runtime.execution_worker.RECOVER_ROW, "
-        "which captures, reads data, keeps the plan's order and follows execution/send"
+        "which captures, reads data, keeps the plan's order and follows execution/send and "
+        "execution/close"
     )
 
 
@@ -591,8 +602,9 @@ class Order:
 
     def recover(self, item: Item, report: Callable[[], None]) -> DecisionResult:
         n = AT.index(item.decision_at)
+        before = n == 0 or all(self.case.stored(s, n - 1) for s in (SEND_STAGE, CLOSE_STAGE))
         with self.lock:
-            self.starts.append((item.stage, n, n == 0 or self.case.stored(SEND_STAGE, n - 1)))
+            self.starts.append((item.stage, n, before))
         return DecisionResult(header(RECOVER_STAGE, item.decision_at), (), None)
 
     def send(self, item: Item, report: Callable[[], None]) -> DecisionResult:
@@ -605,7 +617,7 @@ class Order:
 
     @property
     def handlers(self) -> dict[str, Callable]:
-        return {RECOVER_STAGE: self.recover, SEND_STAGE: self.send}
+        return {RECOVER_STAGE: self.recover, SEND_STAGE: self.send, CLOSE_STAGE: close}
 
 
 @contextmanager
@@ -645,7 +657,8 @@ def recovering(case: Case) -> Iterator[tuple[list[int], object]]:
         return send(item, report)
 
     try:
-        with running({"execution": case.loop({RECOVER_STAGE: recover, SEND_STAGE: hung})}) as s:
+        handlers = {RECOVER_STAGE: recover, SEND_STAGE: hung, CLOSE_STAGE: close}
+        with running({"execution": case.loop(handlers)}) as s:
             yield starts, s
             release.set()
     finally:
@@ -698,6 +711,7 @@ def test_5_the_routes_bring_recover_the_results_it_reads_and_follows() -> None:
         "runs/ci/*/data/result.json",
         "runs/ci/*/execution/recover/result.json",
         "runs/ci/*/execution/send/result.json",
+        "runs/ci/*/execution/close/result.json",
     }
     follower = Stage("after", StageKind.DETERMINISTIC, follows=(SEND_STAGE,))
     only = routes(Table(stages=(*ROWS, follower), strategies=(CHAN,)), "ci")
@@ -712,7 +726,7 @@ def test_5_the_row_is_the_one_the_contract_gives() -> None:
         StageKind.CAPTURING,
         inputs=("data",),
         keeps_order=True,
-        follows=("execution/send",),
+        follows=("execution/send", "execution/close"),
     )
 
 

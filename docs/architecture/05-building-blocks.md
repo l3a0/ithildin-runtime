@@ -146,12 +146,12 @@ leaves out to stay legible. Each dotted arrow from an adapter is a port,
 labelled with its name, and each mode is one choice of adapter for each port. The diagram leaves out two kinds of port read to stay legible: each worker's heartbeat, and the `Clock` read that stamps a record's own time, such as a journal entry's `built_at`, which every writer makes.
 Execution and monitoring each appear twice because each has two stages in one
 process, and each stage writes its own decision result. Execution recovers first and then, once the target portfolio
-exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring reconciles again with nothing waiting on it and reports last.
+exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring reconciles again with nothing waiting on it and reports last. Execution has a third stage the diagram leaves out, the read after the close, `execution/close`. It reads the send stage's result, reads the broker only at a session's last decision once the close has passed, and no other stage reads its files, though the supervisor waits for its result before it stores the run's stop.
 
 Two groups of workers run at the same time.
 
 1. Execution's recovery for a decision waits for data's snapshot and for its
-   own send result for the decision before, so it reads the broker at the
+   own send result and read after the close for the decision before, so it reads the broker at the
    decision's own time, and reconciles the book with the broker itself, halting on a difference. Monitoring's reconcile repeats the check for its report and alarm, and no decision waits on it.
 2. Alpha and cost need only the snapshot, and risk also needs the reconciled
    book, the hard caps as recover read them and the session's valuation, so the
@@ -1594,7 +1594,7 @@ One reconciliation function in `core`, `core.reconcile(book, orders, account)`, 
 
 1. Execution's recover stage.
 2. Execution's send-stage sync ([#146](https://github.com/l3a0/ithildin-runtime/issues/146)).
-3. Execution's reconcile after the close ([#151](https://github.com/l3a0/ithildin-runtime/issues/151)).
+3. Execution's read after the close, the stage `execution/close`.
 4. Monitoring's reconcile stage ([#11](https://github.com/l3a0/ithildin-runtime/issues/11)).
 
 Each decides only what to do with the differences. Execution journals its own outcomes and halts on the rest, and monitoring alarms. Each caller first halts where a read did not come whole, because a missing row would read as a difference of its own. [#10](https://github.com/l3a0/ithildin-runtime/issues/10) holds how `core.reconcile` receives a takeover's stored order list, so it can flag a late order.

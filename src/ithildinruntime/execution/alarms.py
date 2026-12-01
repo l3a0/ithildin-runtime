@@ -14,6 +14,7 @@ from ithildinruntime.core import EXPLAIN, STATUS, Clears, Kind
 __all__ = [
     "ANSWER_REFUSED",
     "CLAIM_TAKEN",
+    "CLOSE_READ",
     "IN_DOUBT",
     "LEASE_ABSENT",
     "LEASE_HELD_LONG",
@@ -21,6 +22,7 @@ __all__ = [
     "LEASE_REWRITE",
     "LEASE_TAKEN",
     "LEGS_STAND",
+    "LONE_LEG",
     "LOSS_FIRED",
     "LOSS_PAST",
     "MOVED_BY_ANOTHER",
@@ -38,6 +40,7 @@ __all__ = [
 
 _ORDER = "Alarms on the order path"
 _LEASE = "Alarms on leases and takeover"
+_FILL = "Alarms on a fill and a quote"
 
 IN_DOUBT = Kind(
     "execution.in-doubt", _ORDER, "An order first journaled `InDoubt`", EXPLAIN, Clears.BY_MODE
@@ -109,6 +112,14 @@ OPEN_PAST_CLOSE = Kind(
     _ORDER,
     "An order that the book and the broker both hold open past its session's close",
 )
+CLOSE_READ = Kind(
+    "execution.close-read",
+    _ORDER,
+    "The read after the close halts",
+    EXPLAIN,
+    Clears.BY_MODE,
+)
+LONE_LEG = Kind("execution.lone-leg", _FILL, "A lone leg", STATUS, Clears.BY_MODE)
 # The page before the process's last tries, and the one after them, are two kinds, so a
 # pager never holds the outcome as a repeat of the attempt.
 PROCESS_ENDING = Kind(
