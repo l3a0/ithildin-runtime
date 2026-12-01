@@ -16,6 +16,8 @@ import pytest
 
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
+    SWITCH_STAGE,
+    BlobRef,
     Fill,
     Halt,
     OrderEntry,
@@ -33,6 +35,7 @@ from ithildinruntime.journal import (
     IntentEntry,
     Journal,
     NumberTaken,
+    ReadEntry,
     Record,
     RowCancelEntry,
     SendingEntry,
@@ -174,6 +177,10 @@ ALLOWED = {
     ("disputed_fill", "Expired"): "Expired",
     ("disputed_fill", "CancelSent part"): "CancelSent",
 }
+# A cancel of an order already `CancelSent` is only the kill switch's repeat of a lost cancel,
+# which the fold takes on conditions this generic case never meets, as the tests of
+# `CANCEL_AGAIN` below hold.
+AGAIN = {("cancel", "CancelSent")}
 # The same `cancelled` read twice moves no order, so it is allowed and is no move.
 REPEATS = {("cancelled", "Cancelled"): "Cancelled"}
 # The routes whose order has no fill, where a dispute of one halts.
@@ -304,6 +311,9 @@ def test_3_every_state_against_every_kind(route_: str, act: str) -> None:
         view = accepts(journal, record)
         assert view.orders[name] == before.orders[name]
         return
+    if (act, state) in AGAIN:
+        refuses(journal, record, "its cause is no read of the kill switch's stored after")
+        return
     if end is None:
         if act == "disputed_fill":
             match = "disputes the fill b1-f1, which no entry applied"
@@ -331,9 +341,83 @@ def test_3_every_state_against_every_kind(route_: str, act: str) -> None:
         assert view.orders[name].entries[-1].seq == view.through.seq
 
 
+# #310: the kill switch's repeat of a lost cancel, and an answer to an older cancel
+
+# A lookup the kill switch's pass stored, which a repeat names as its cause.
+LOOKED = ReadEntry(SWITCH_STAGE, AT, BlobRef("runs/d/2026-10-01/x/lookup-1.json", "b" * 64), AT)
+
+
+def newest_cancel(journal: Journal, name: str) -> int:
+    return max(e.seq for e in journal.view().orders[name].entries if e.kind == "cancel")
+
+
+def lost_and_looked_up() -> tuple[Journal, str, int, int]:
+    """An order whose cancel's answer was lost, with the switch's lookup stored after it."""
+    journal, name = at("CancelSent")
+    first = newest_cancel(journal, name)
+    add(journal, cancel_answer(name, first))
+    return journal, name, first, add(journal, LOOKED)
+
+
+def test_310_a_repeat_after_the_switchs_lookup_keeps_the_clock() -> None:
+    """Item 5: a resend of a cancel still pending never resets its deadline's clock."""
+    journal, name, _, looked = lost_and_looked_up()
+    before = journal.view().orders[name]
+    later = AT + timedelta(seconds=30)
+    _, view = journal.record(journal.view(), cancel(name, attempt=2, cause=looked), later)
+    order = view.orders[name]
+    assert order.state is OrderState.CANCEL_SENT
+    assert order.cancel_at == before.cancel_at == AT
+    assert order.entries[-1] == OrderEntry(view.through.seq, "cancel")
+    assert view.causes[view.through.seq] == looked
+
+
+@pytest.mark.parametrize("why", ["send stage", "before the cancel", "no answer"])
+def test_310_the_fold_takes_a_repeat_only_from_the_switchs_lookup(why: str) -> None:
+    """Item 5: a cause of another stage, a lookup older than the cancel, or no answer refuse it."""
+    if why == "before the cancel":
+        journal, name = at("Acknowledged")
+        cause = add(journal, LOOKED)
+        first = add(journal, cancel(name, cause=cause))
+        add(journal, cancel_answer(name, first))
+    else:
+        journal, name = at("CancelSent")
+        first = newest_cancel(journal, name)
+        if why == "send stage":
+            add(journal, cancel_answer(name, first))
+            cause = add(journal, read())
+        else:
+            cause = add(journal, LOOKED)
+    match = (
+        "again before an answer to its cancel"
+        if why == "no answer"
+        else "its cause is no read of the kill switch's stored after that cancel"
+    )
+    refuses(journal, cancel(name, attempt=2, cause=cause), match)
+
+
+@pytest.mark.parametrize("kind", ["cancel_refused", "cancel_answer"])
+def test_310_an_answer_to_an_older_cancel_moves_nothing(kind: str) -> None:
+    """Item 6: a late answer to the cancel a repeat followed cannot undo the repeat."""
+    journal, name, first, looked = lost_and_looked_up()
+    add(journal, cancel(name, attempt=2, cause=looked))
+    before = journal.view().orders[name]
+    late = cancel_refused(name, first) if kind == "cancel_refused" else cancel_answer(name, first)
+    view = accepts(journal, late)
+    assert view.orders[name] == before
+
+
+def test_310_a_cancelled_answer_to_an_older_cancel_still_ends_the_order() -> None:
+    """Item 6: the broker's word that the order is cancelled ends it, whichever cancel did."""
+    journal, name, first, looked = lost_and_looked_up()
+    add(journal, cancel(name, attempt=2, cause=looked))
+    view = accepts(journal, cancelled(name, first))
+    assert view.orders[name].state is OrderState.CANCELLED
+
+
 def test_3_the_table_holds_no_other_move() -> None:
     """The table's own size, so a move added with no case above is seen."""
-    assert len(MOVES) == len([pair for pair in ALLOWED if pair[0] != "disputed_fill"])
+    assert len(MOVES) == len([pair for pair in ALLOWED if pair[0] != "disputed_fill"]) + len(AGAIN)
     assert {move for move, _ in MOVES} == set(Move)
     assert OPEN == {
         OrderState.APPROVED,

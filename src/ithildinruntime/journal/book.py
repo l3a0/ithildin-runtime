@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    SWITCH_STAGE,
     Book,
     BrokerOrder,
     BrokerRecord,
@@ -659,6 +660,10 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             _cancelled(step, record)
         case CancelRefusedEntry():
             order = _answered(step, record.client_order_id, record.answers)
+            if record.answers != _newest_cancel(order):
+                # An answer to a cancel the kill switch has since repeated moves nothing, so it
+                # cannot return the order from `CancelSent` under the newer cancel.
+                return step
             if order.state in (OrderState.FILLED, OrderState.EXPIRED):
                 # The broker refused the cancel with the order still working, and the order filled
                 # or expired before the refusal reached the journal, so it moves nothing. Any
@@ -668,6 +673,9 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             step.order(kind, order, moved(seq, record.client_order_id, move, order.state))
         case CancelAnswerEntry():
             order = _answered(step, record.client_order_id, record.answers)
+            if record.answers != _newest_cancel(order):
+                # As a refusal of an older cancel, it moves nothing.
+                return step
             step.order(
                 kind, order, moved(seq, record.client_order_id, Move.CANCEL_ANSWER, order.state)
             )
@@ -814,7 +822,11 @@ def _touched(step: Step) -> None:
 def _cancel(step: Step, record: CancelEntry) -> None:
     """A cancel of an order the journal acknowledged, under the id it acknowledged."""
     seq, name = step.seq, record.client_order_id
-    order, state = _next(step, name, Move.CANCEL)
+    order = step.view.orders.get(name)
+    again = order is not None and order.state is OrderState.CANCEL_SENT
+    order, state = _next(step, name, Move.CANCEL_AGAIN if again else Move.CANCEL)
+    if again:
+        _again(step, record, order)
     if record.broker_order_id != order.broker_order_id:
         raise Halt(
             f"entry {seq} cancels {name} under a broker's id that is not the one the journal "
@@ -833,14 +845,45 @@ def _cancel(step: Step, record: CancelEntry) -> None:
             f"entry {seq} is attempt {record.attempt} to cancel {name}, and the journal holds it "
             f"as attempt {attempts}"
         )
-    # A cancel moves only an order that is not `CancelSent`, so each one starts the clock of the
-    # cancel the order then waits on, and a refused cancel lends a later one none of its age. A
-    # move that sends a cancel again while the order is still `CancelSent`, which #310 may add,
-    # must keep this clock, since a resend of a cancel still pending never resets it, and #310
-    # must hold that with a test.
-    step.order("cancel", order, state, cancel_at=step.at)
+    if again:
+        # A resend of a cancel still pending keeps the clock of the cancel the order waits on.
+        step.order("cancel", order, state)
+    else:
+        # A cancel of an order that is not `CancelSent` starts the clock of the cancel the order
+        # then waits on, so a refused cancel lends a later one none of its age.
+        step.order("cancel", order, state, cancel_at=step.at)
     step.add(step.view._shared.causes, seq, record.cause)
     _touched(step)
+
+
+def _again(step: Step, record: CancelEntry, order: OrderRecord) -> None:
+    """Halt unless a cancel of an order already `CancelSent` is the kill switch's repeat.
+
+    The repeat of a cancel whose answer was lost goes out only after a lookup the
+    kill switch's pass stored shows the order working, so its cause is that
+    lookup's `read`, of the switch's stage, journaled after the order's newest
+    cancel, and an answer to that cancel is journaled before it. So no other
+    caller can send a cancel again while one is pending, and no repeat goes out
+    while the answer to the cancel before it waits to be journaled.
+    """
+    seq, name = step.seq, record.client_order_id
+    newest = _newest_cancel(order)
+    read = step.view.reads.get(record.cause)
+    if read is None or read.stage != SWITCH_STAGE or record.cause <= newest:
+        raise Halt(
+            f"entry {seq} cancels {name}, whose cancel at entry {newest} is pending, and its cause "
+            f"is no read of the kill switch's stored after that cancel"
+        )
+    if not any(one.kind == "cancel_answer" and one.seq > newest for one in order.entries):
+        raise Halt(
+            f"entry {seq} cancels {name} again before an answer to its cancel at entry {newest} "
+            "is journaled"
+        )
+
+
+def _newest_cancel(order: OrderRecord) -> int:
+    """The number of the order's newest `cancel` entry."""
+    return max(one.seq for one in order.entries if one.kind == "cancel")
 
 
 def _row_cancel(step: Step, record: RowCancelEntry) -> None:
