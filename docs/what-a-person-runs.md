@@ -866,11 +866,11 @@ After every apply of the bootstrap, check that the alarm topic still has its con
 
 #### Drill shadow's budget alarm
 
-Run this once, once the month's spend has passed 0.01 US dollars, and as late in the month as test's step 1 allows, with at least 72 hours left, so the alarm's silence after it is short. Record the result on [#332](https://github.com/l3a0/ithildin-runtime/issues/332), as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Follow [Drill the budget alarm](#drill-the-budget-alarm) with three changes: the budget is `ithildin-shadow-monthly` in the shadow account, the `apply` runs in `infra/shadow/bootstrap` with step 3's variables and `-var budget_limit=0.01`, and the limit put back reads 50, which AWS prints as `50.0`. AWS Budgets emails on actual spend once a month, so the drill leaves the alarm unable to email for the rest of that month. The record names no address, account id, ARN or queue URL.
+Run this once, once the month's spend has passed 0.01 US dollars, and record the result on [#332](https://github.com/l3a0/ithildin-runtime/issues/332), as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Follow [Drill the budget alarm](#drill-the-budget-alarm) with three changes: the budget is `ithildin-shadow-monthly` in the shadow account, the `apply` runs in `infra/shadow/bootstrap` with step 3's variables and `-var budget_limit=0.01`, and the limit put back reads 50, which AWS prints as `50.0`. AWS Budgets emails on actual spend once a month, so the drill leaves the alarm unable to email for the rest of that month. The record names no address, account id, ARN or queue URL.
 
 #### Drill shadow's rollback
 
-Run this once, after the merge that adds `infra/shadow`, and record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
+Run this once, after the merge that adds `infra/shadow` and before [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s pull request merges, which starts shadow's sessions, and record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
 
 1. Merge a pull request that changes how long shadow's queues keep a message from 86400 to 86401 seconds, in `infra/shadow/main.tf`'s `message_retention_seconds` and the 86400 that `infra/shadow/tests/shadow.tftest.hcl` pins. It changes nothing under `src/`.
 2. Check that the merge's `Infra` run ran its `tofu apply (shadow)` job and that its summary lists an `update` of `module.routes.aws_sqs_queue.this[…]`, then read `aws sqs get-queue-attributes --queue-url $(aws sqs get-queue-url --queue-name ithildin-shadow-data --query QueueUrl --output text) --attribute-names MessageRetentionPeriod` and expect 86401.
