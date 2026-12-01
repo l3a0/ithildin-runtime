@@ -1901,8 +1901,9 @@ class CountedQueue(StubQueue):
 
     Once `hold` is set, the next receive waits for `answer` and is then refused,
     so a case can have a receive asked while a handler is free and refused only
-    after the pool has filled, whether or not it has freed again. `then` sets the held clock as the receive after that
-    one starts, which the loop reaches only once it has dealt with the refusal.
+    after the pool has filled, whether or not it has freed again. `then` sets
+    the held clock as the receive after that one starts, which the loop reaches
+    only once it has dealt with the refusal.
     """
 
     def __init__(self, clock: HeldClock | None = None) -> None:
