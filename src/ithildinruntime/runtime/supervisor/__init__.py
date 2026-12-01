@@ -431,8 +431,9 @@ class Supervisor:
                 f"--reason <why>` for each halt"
                 + (f", the first standing of each strategy being {', '.join(ids)}" if ids else "")
                 + (
-                    f". {', '.join(strays)} holds too, a blob no clear can name, so the owner "
-                    "reads it"
+                    f". {', '.join(strays)} holds as well, a blob no clear can name, so the owner "
+                    "reads it and removes it by hand, under a role #11 names, since no command "
+                    "deletes a halt"
                     if strays
                     else ""
                 ),

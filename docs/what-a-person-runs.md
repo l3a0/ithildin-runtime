@@ -59,7 +59,7 @@ The tool writes the identity AWS reports for the caller into each `clear` and `s
 
 2. Monitoring alarms when an entry's named identity differs from the one CloudTrail recorded.
 
-Every principal but the owner refuses `cloudtrail:StopLogging`, `DeleteTrail`, `UpdateTrail` and `PutEventSelectors`, and [the drill on CloudTrail](halts-and-drills.md#drills-with-no-alarm) tries each.
+Every principal but the owner would refuse `cloudtrail:StopLogging`, `DeleteTrail`, `UpdateTrail` and `PutEventSelectors`, and [the drill on CloudTrail](halts-and-drills.md#drills-with-no-alarm) would try each.
 
 #### Which credentials the tool uses
 
@@ -318,7 +318,7 @@ On a live account only the owner may. On shadow and paper this doc proposes that
 
 ###### `ithildin stop clear --account <a> --reason <why>`
 
-This journals the clear of a fired loss stop, then deletes its blob, so the gate takes new orders again. Deleting the blob by hand clears nothing, because the journal keeps the firing, as [When a clear counts](architecture/06-runtime.md#when-a-clear-counts) says. It checks that every release still running reads `stop_cleared` before it writes anything. Where the firing has no blob or no `stop_stored` yet, it completes them first, as execution's settle would, and where an earlier clear died before its delete, it deletes that blob. It clears only the firing that stood when it first read the journal, so where it had to journal a firing itself, or a worker journaled one while it ran, it stops once that firing is stored and says why it fired, and a second run clears it. On a live account only the owner may, and on shadow and paper the operator may too.
+This journals the clear of a fired loss stop, then deletes its blob, so the gate takes new orders again. Deleting the blob by hand clears nothing, because the journal keeps the firing, as [When a clear counts](architecture/06-runtime.md#when-a-clear-counts) says. It checks that every release still running reads `stop_cleared` before it writes anything. Where the firing has no blob or no `stop_stored` yet, it completes them first, as execution's settle would, and where an earlier clear died before its delete, it deletes that blob. It clears only the firing that stood when it first read the journal, so where it had to journal a firing itself, a worker journaled one while it ran, or one fired after an earlier clear whose delete did not land, it stops once that firing is stored and says why it fired, and a second run clears it. On a live account only the owner may, and on shadow and paper the operator may too.
 
 ###### `ithildin switch clear --account <a>`
 

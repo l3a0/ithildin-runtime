@@ -192,7 +192,12 @@ class Latch:
                 f"{_on(held[-1].reading, held[-1].reason)}"
             )
         else:
-            what = f"{self._key} stands, and the journal holds no firing of it yet"
+            what = f"{self._key} stands, and the journal holds no firing of it yet" + (
+                ", or it is a cleared firing's blob a clear's delete did not remove, which "
+                "`ithildin stop clear` deletes under a login that may delete it"
+                if latch.covered
+                else ""
+            )
         return (
             f"loss stop stands: {what}. `ithildin stop clear --account {self._account} --reason "
             "<why>` clears it"

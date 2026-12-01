@@ -105,7 +105,9 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
     journal = tools.journal(account)
     view = _view(journal)
     find = find_in(tools.store.get)
-    standing = {f.firing: f for f in _open(tools, account, view) if f.firing is not None}
+    found = _open(tools, account, view)
+    standing = {f.firing: f for f in found if f.firing is not None}
+    strays = [f.key for f in found if f.firing is None]
     if firing not in standing:
         done = _cleared(view, firing)
         if done is not None:
@@ -113,10 +115,16 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             say(f"nothing to do: {firing} is released, by entry {seq}, a clear by {_who(entry.by)}")
             return
         ids = ", ".join(standing) or "none"
+        held = (
+            f". {', '.join(str(k) for k in strays)} holds as well, a blob no clear can name, so "
+            "the owner reads it"
+            if strays
+            else ""
+        )
         raise Refused(
             f"no list of {account.name}'s open firings shows {firing}, so a clear of it would "
             "release a halt that takes the name later. Run `ithildin halt clear` only for a firing "
-            f"that stands. The firings that stand are: {ids}"
+            f"that stands. The firings that stand are: {ids}{held}"
         )
     key = standing[firing].key
     if key is not None:
@@ -147,7 +155,9 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
             raise Refused(f"the journal refuses the clear: {halt.reason}") from None
         except StoreError as error:
             raise _store_said(
-                error, _unknown("the clear", release), "the clear was not journaled"
+                error,
+                _unknown("the clear", release),
+                _unknown("the clear", release).replace("may not have been", "was not"),
             ) from None
         say(f"entry {ack.seq} journals the clear of {firing}, by {_who(by)}")
         _after(tools, account, journal, firing, say)
@@ -172,7 +182,9 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
     the journal. A firing journaled since, by this run from a verdict or a
     blob no entry named, or by a worker or another person racing it, is one
     the person has not read, so the run stops once that firing is stored and
-    asks for a second run to clear it.
+    asks for a second run to clear it. So is a firing that stands beside a
+    cleared firing's leftover blob at the first read, since it fired after a
+    clear whose delete did not land.
     """
     by = _caller(tools)
     journal = tools.journal(account)
@@ -187,9 +199,11 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
         latch = view.stop
         tag = _tag(tools.store, key)
         standing = latch.standing
-        if attempt == 0 and standing is not None:
-            seen = standing.seq
         step = owed(latch, tag)
+        if attempt == 0 and standing is not None and step is not Owed.COVERED:
+            # A firing beside a cleared firing's leftover blob came after that clear, which a
+            # refused or lost delete left, so the person has not read it, and it waits too.
+            seen = standing.seq
         if step is Owed.NOTHING and standing is None:
             _nothing(view, say)
             return
@@ -433,10 +447,12 @@ def _delete(store: BlobStore, key: str, tag: str, say: Say, what: str) -> None:
     except StoreError as error:
         if error.answer.startswith("403"):
             raise Refused(
-                f"the clear is journaled, but {what} at {key} still stands, so the gate still "
+                f"the clear of the firing this blob held is journaled, but {what} at {key} still "
+                "stands, so the gate still "
                 f"reads the stop as fired: the store refused this login's delete ({error.answer}). "
                 "Run `ithildin stop clear` again under a role that may delete it, today the "
-                "owner's, and it only deletes"
+                "owner's. It deletes this blob, and stops on any loss stop that fired since, for "
+                "you to read before a further run clears it"
             ) from None
         raise _store_said(
             error, f"{what} at {key} may not have been deleted. A rerun deletes it if it stands"
@@ -501,11 +517,16 @@ def _store_said(error: StoreError, what: str, refused: str | None = None) -> Ref
     else may answer on a rerun.
     """
     if error.answer.startswith("403"):
+        # Only a write names who may write. A refused read names #11 alone.
+        who = (
+            ", and on today's buckets the owner's role may write the journal, write a release "
+            "blob and delete a stop's blob"
+            if refused is not None
+            else ""
+        )
         return Refused(
             f"{refused or what}: the store refused this login ({error.answer}), and a rerun "
-            "under it gets the same answer. Which role may do what on each bucket is #11's, and "
-            "on today's buckets the owner's role may write the journal, write a release blob and "
-            "delete a stop's blob"
+            f"under it gets the same answer. Which role may do what on each bucket is #11's{who}"
         )
     return Unreachable(
         f"{what} ({error.answer}). Run the command again once the store answers. A rerun reads "

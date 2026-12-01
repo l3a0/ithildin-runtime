@@ -595,20 +595,22 @@ def test_a_stop_clear_journals_a_verdicts_firing_and_asks_for_a_second_run() -> 
     assert loss_stop_key(NAME) not in store.blobs
 
 
-def test_a_cleared_firings_blob_is_deleted_before_a_new_firing_is_stored_and_cleared() -> None:
-    """A clear died before its delete, and a new firing came before its blob was written."""
+def test_a_new_firing_beside_a_cleared_firings_blob_is_stored_and_waits_for_a_second_run() -> None:
+    """A clear's delete did not land, and a new firing came before its blob could be written."""
     store = Memory()
     released(store)
     journal, seq = fired(store)
     _, view = journal.record(journal.view(), StopClearedEntry(seq, "first", BY), NOW)
-    old = store.head(loss_stop_key(NAME)).etag
-    entry = StopFiredEntry("c" * 32, None, None, None, None, "a second firing")
+    entry = StopFiredEntry("c" * 32, None, None, None, None, "loss still past the stop")
     journal.record(view, entry, NOW)
-    code, out, _ = run(store, "stop", "clear", "--account", NAME, "--reason", "confirmed")
-    assert code == ithildin.DONE
+    code, out, err = run(store, "stop", "clear", "--account", NAME, "--reason", "confirmed")
+    assert code == ithildin.REFUSED
     assert out.splitlines()[0] == f"deleted the blob a cleared firing left at {loss_stop_key(NAME)}"
-    assert kinds(store)[-2:] == ["StopStoredEntry", "StopClearedEntry"]
-    assert loss_stop_key(NAME) not in store.blobs and old
+    assert "after this run first read the journal, because loss still past the stop" in err
+    assert kinds(store)[-1] == "StopStoredEntry" and loss_stop_key(NAME) in store.blobs
+    code, out, _ = run(store, "stop", "clear", "--account", NAME, "--reason", "read it")
+    assert code == ithildin.DONE and "which fired because loss still past the stop" in out
+    assert loss_stop_key(NAME) not in store.blobs
 
 
 def test_a_stop_clear_after_a_clear_that_died_before_its_delete_only_deletes() -> None:
@@ -1096,8 +1098,9 @@ def test_a_refused_delete_says_the_clear_is_journaled_and_the_stop_still_reads_f
     store.delete_if_match = denied  # type: ignore[method-assign]
     code, out, err = run(store, "stop", "clear", "--account", NAME, "--reason", "x")
     assert code == ithildin.REFUSED and "journals the clear" in out
-    assert "the clear is journaled, but the stop's blob at accounts/shadow1/stop.json still" in err
+    assert "the clear of the firing this blob held is journaled, but the stop's blob" in err
     assert "the gate still reads the stop as fired" in err and loss_stop_key(NAME) in store.blobs
+    assert "stops on any loss stop that fired since, for you to read" in err
 
 
 def test_a_refused_append_says_it_was_not_journaled_and_who_may() -> None:
@@ -1114,4 +1117,56 @@ def test_a_refused_append_says_it_was_not_journaled_and_who_may() -> None:
     store.create = denied  # type: ignore[method-assign]
     code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "x")
     assert code == ithildin.REFUSED and "the clear was not journaled: the store refused" in err
+    assert "the owner's role may write the journal" in err
+
+
+def test_a_refused_firing_names_a_blob_no_clear_can_name() -> None:
+    store = store_with_halt()
+    put(store, f"accounts/{NAME}/halts/a.json", b"{}")
+    other = "execution-book_differs-20261201T194000Z-2"
+    code, _, err = run(store, "halt", "clear", "--account", NAME, other, "--reason", "x")
+    assert code == ithildin.REFUSED
+    assert f"accounts/{NAME}/halts/a.json holds as well, a blob no clear can name" in err
+
+
+def test_a_refused_read_names_no_write_permission() -> None:
+    store = store_with_halt()
+
+    def denied(key: str) -> bytes:
+        from ithildinruntime.core import StoreUnavailable
+
+        raise StoreUnavailable(key, "403 AccessDenied")
+
+    store.get = denied  # type: ignore[method-assign]
+    code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "x")
+    assert code == ithildin.REFUSED and "is #11's" in err and "may write the journal" not in err
+
+
+@pytest.mark.parametrize(
+    ("stored", "blob", "said"),
+    [
+        (True, True, "the clear was not journaled"),
+        (False, True, "its stop_stored was not journaled"),
+        (False, False, "accounts/shadow1/stop.json was not stored"),
+    ],
+)
+def test_a_refused_write_in_stop_clear_says_it_was_not_made_and_who_may(
+    stored: bool, blob: bool, said: str
+) -> None:
+    store = Memory()
+    released(store)
+    fired(store, stored=stored, blob=blob)
+    create = store.create
+
+    def denied(key: str, data: bytes, sha256: str) -> str:
+        from ithildinruntime.core import StoreUnavailable
+
+        if key.startswith(f"journal/{NAME}/") or key == loss_stop_key(NAME):
+            raise StoreUnavailable(key, "403 AccessDenied")
+        return create(key, data, sha256)
+
+    store.create = denied  # type: ignore[method-assign]
+    code, _, err = run(store, "stop", "clear", "--account", NAME, "--reason", "x")
+    assert code == ithildin.REFUSED
+    assert f"{said}: the store refused this login" in err
     assert "the owner's role may write the journal" in err

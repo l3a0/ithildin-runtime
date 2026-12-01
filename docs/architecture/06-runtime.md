@@ -1102,7 +1102,7 @@ The journal's fold works out the state from those entries.
 The command, in `runtime/ithildin/clears.py`, first checks that every release still running reads `stop_cleared`, and then takes four steps.
 
 1. Where the blob is a covered firing's, an earlier clear died before its delete, so it deletes that blob on its tag and journals nothing. Where no firing stands, it stops there.
-2. It completes the firing as the order path's settle before each send does, and stops unless the firing then has its `stop_stored`. It stops too where the firing is not the one that stood at its first read of the journal, such as one it journaled itself from a verdict or a blob no entry named, so a person reads why it fired and a second run clears it.
+2. It completes the firing as the order path's settle before each send does, and stops unless the firing then has its `stop_stored`. It stops too where the firing is not the one that stood at its first read of the journal, such as one it journaled itself from a verdict or a blob no entry named, or one that stood beside a cleared firing's leftover blob and so fired after a clear whose delete did not land, so a person reads why it fired and a second run clears it.
 3. It journals `stop_cleared` with the person's reason and the caller's ARN.
 4. It deletes the blob with `If-Match` on the tag the firing's `stop_stored` names.
 

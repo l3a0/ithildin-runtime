@@ -713,7 +713,8 @@ def test_a_start_names_a_blob_whose_name_is_no_firing(tmp_path: Path) -> None:
     assert f"{CHAN} is still held by a halt no clear has released" in alarm
     # A name no clear can take is named apart, and offered as no id to clear.
     stray = f"{strategy_halts_prefix(ACCOUNT, CHAN)}a.json"
-    assert f"{stray} holds too, a blob no clear can name, so the owner reads it" in alarm
+    assert f"{stray} holds as well, a blob no clear can name, so the owner reads it" in alarm
+    assert "removes it by hand, under a role #11 names, since no command deletes a halt" in alarm
     assert "the first standing of each strategy being" not in alarm
 
 

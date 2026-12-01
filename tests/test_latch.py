@@ -458,6 +458,7 @@ def test_a_clear_that_died_before_its_delete_holds_until_the_blob_goes() -> None
     assert not standing(world).fired
     reason = halted(world, "loss stop stands")
     assert "the journal holds no firing of it yet" in reason
+    assert "or it is a cleared firing's blob a clear's delete did not remove" in reason
     # A settle leaves a covered firing's blob alone, for the command's first step to delete.
     assert stop_kinds(world) == ["stop_fired", "stop_stored", "stop_cleared"]
     world.store.delete_if_match(KEY, stop.standing.stored.etag)
