@@ -31,7 +31,7 @@ jobs:
   publish:
     # The trigger is publish.yml's, and this refuses any other as well.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 15
     permissions:
       packages: write

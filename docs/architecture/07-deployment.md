@@ -565,9 +565,10 @@ digest that fails.
 #### What else the build pins and keeps out
 
 - Every action is pinned to a full commit hash.
-- The image's base, `ubuntu:24.04`, and the uv image it installs with are each
+- The image's base, `ubuntu:26.04`, and the uv image it installs with are each
   pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
-  each new digest. `.github/workflows/rescan.yml` rescans the image `main`'s head
+  each new digest. That entry ignores a new Ubuntu release, such as 26.10,
+  because the base follows the VM's release. `.github/workflows/rescan.yml` rescans the image `main`'s head
   published with grype, every day, so a run GitHub drops is followed by another within a day, and
   fails on a hole rated high or critical that a fixed version exists for. It
   checks the image's attestation names `sign.yml` on `main` and scans by that
@@ -579,8 +580,21 @@ digest that fails.
   can differ from the one scanned. Like
   `lake-pin.yml`, a failed or missed rescan is a red run, or no run, that pages
   nobody.
-- The base is Ubuntu 24.04, the VM's own release, so the image's `journalctl` is
-  the same systemd 255 that writes the host's journal. Its Python is the exact
+- The base is Ubuntu 26.04, the VM's own release, so the image's `journalctl` is
+  the same systemd 259 that writes the host's journal. The image names
+  `libzstd1` among its packages, because that `journalctl` loads zstd only when
+  it reads a journal written in zstd. The Ubuntu 26.04 base holds it already, and
+  naming it keeps it if a later base digest drops it. `.ubuntu-version` names
+  that release once. The image check fails an image whose `/etc/os-release` or
+  whose systemd major differs from it, a newer major included, and prints both.
+  `tests/test_ubuntu_release.py` fails when the `runtime` stage's base, the
+  runner of any job this repository's workflows define, or the text that names
+  the release here, in the `Dockerfile` and in `image.yml` names another, so
+  neither the base's digest update nor GitHub's move of `ubuntu-latest` can
+  change the release unseen. The build board's workflow, called from another
+  repository, picks its own runner, and reads no image and no journal. A move to
+  another release starts with that file, and [#323](https://github.com/l3a0/ithildin-runtime/issues/323), which builds the VM,
+  must hold the VM's machine image to it too. Its Python is the exact
   release `.python-version` pins, the release the runner jobs in `ci.yml` run the
   suite on. uv installs it and checks it against the SHA-256 its own release
   carries. The build is the one the Dockerfile's uv picks for arm64, while the

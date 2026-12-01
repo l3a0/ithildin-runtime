@@ -35,6 +35,10 @@ IMAGE_WORKFLOWS = ("image.yml", "publish.yml", "sign.yml", "rescan.yml")
 WRITES = {"packages", "attestations"}
 
 
+def _release() -> str:
+    return (ROOT / ".ubuntu-version").read_text(encoding="utf-8").strip()
+
+
 def _load(name: str) -> dict:
     return yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
 
@@ -273,7 +277,7 @@ def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
         ("publish.yml", "aws"),
         ("sign.yml", "publish"),
     ]:
-        assert _load(name)["jobs"][job_name]["runs-on"] == "ubuntu-24.04-arm", job_name
+        assert _load(name)["jobs"][job_name]["runs-on"] == f"ubuntu-{_release()}-arm", job_name
     builds = [line for line in _runs("image.yml", "image").splitlines() if "docker build" in line]
     assert len(builds) == 2
     for line in builds:
@@ -289,7 +293,15 @@ def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
     ):
         assert words[words.index(mount) - 1] == "--volume", mount
     at = words.index("ithildin-runtime:build")
-    assert words[at + 1 :] == ["python", "/check.py", '"$(cat', '.python-version)"', "/expected"]
+    assert words[at + 1 :] == [
+        "python",
+        "/check.py",
+        '"$(cat',
+        '.python-version)"',
+        '"$(cat',
+        '.ubuntu-version)"',
+        "/expected",
+    ]
     runs = _runs("image.yml", "image")
     assert "pytest -m aws --collect-only" in runs
     assert '"${runtime%]},"*' in runs
@@ -302,9 +314,13 @@ def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
 
 def test_dependabot_proposes_the_bases_and_the_rescan_runs_on_a_schedule() -> None:
     updates = yaml.safe_load((ROOT / ".github" / "dependabot.yml").read_text(encoding="utf-8"))
-    assert {"package-ecosystem": "docker", "directory": "/"}.items() <= next(
-        u for u in updates["updates"] if u["package-ecosystem"] == "docker"
-    ).items()
+    docker = next(u for u in updates["updates"] if u["package-ecosystem"] == "docker")
+    assert {"package-ecosystem": "docker", "directory": "/"}.items() <= docker.items()
+    # The base follows the VM's release, so Dependabot proposes digests and no new release.
+    assert {
+        "dependency-name": "ubuntu",
+        "update-types": ["version-update:semver-major", "version-update:semver-minor"],
+    } in docker["ignore"]
     rescan = _load("rescan.yml")
     assert rescan[True]["schedule"]
     (scan,) = [s for s in _steps("rescan.yml", "rescan") if "scan-action" in s.get("uses", "")]

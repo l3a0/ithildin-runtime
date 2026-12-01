@@ -2,12 +2,22 @@
 # docs/architecture/07-deployment.md's "Rule 10: the release is one container image" says.
 #
 # It is built for linux/arm64, because shadow's VM is a t4g.medium, which is Graviton,
-# and CI builds and tests it on GitHub's ubuntu-24.04-arm runner. Its base is Ubuntu
-# 24.04, the VM's own release, so its `journalctl` is the same systemd 255 that writes
-# the host's journal, which the forwarder reads from a read-only mount. Its Python is the
-# exact release .python-version pins, the release the runner jobs in ci.yml run the suite
-# on, which image.yml passes in as PYTHON_VERSION. The build of it is the one this uv picks
-# for arm64, while the runner jobs run the x86_64 build their own uv picks.
+# and CI builds and tests it on GitHub's ubuntu-26.04-arm runner. Its base is Ubuntu
+# 26.04, the VM's own release, so its `journalctl` is the same systemd 259 that writes
+# the host's journal, which the forwarder reads from a read-only mount.
+#
+# .ubuntu-version names that release once. tests/test_ubuntu_release.py fails when the
+# `runtime` stage's base below, the runner of a job this repository's workflows define,
+# or this header, image.yml's or 07-deployment.md's text names another release, and
+# scripts/image_check.py fails an image whose release or systemd major differs from it.
+# So a move to another release starts with that file, and these checks name everything
+# else here it must change. #323, which builds the VM, must hold the VM's machine image
+# to it too.
+#
+# Its Python is the exact release .python-version pins, the release the runner jobs in
+# ci.yml run the suite on, which image.yml passes in as PYTHON_VERSION. The build of it is
+# the one this uv picks for arm64, while the runner jobs run the x86_64 build their own uv
+# picks.
 #
 # It installs every Python package from a wheel. scripts/image_wheels.py builds the
 # three that have none on PyPI, in a job that holds no token, and writes the hashed
@@ -25,12 +35,15 @@
 
 FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
 
-FROM ubuntu:24.04@sha256:562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b AS runtime
+FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS runtime
 
 # ca-certificates for TLS to AWS and the push service, and systemd for `journalctl`
-# alone. No unit runs inside a container.
+# alone. No unit runs inside a container. systemd 256 and later load zstd only when a
+# journal needs it, and the host writes its journal in zstd. The Ubuntu 26.04 base holds
+# libzstd1 already, and naming it keeps it if a later base digest drops it, which no
+# build step would notice.
 RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates systemd \
+    && apt-get install --yes --no-install-recommends ca-certificates libzstd1 systemd \
     && rm -rf /var/lib/apt/lists/*
 
 ENV UV_PYTHON_INSTALL_DIR=/opt/python \
