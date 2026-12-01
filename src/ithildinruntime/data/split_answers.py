@@ -72,7 +72,7 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 # forms only, so the person reads the address before saving it, and it refuses some
 # addresses that hold none, such as one with a page token. `_SECRET` reads the address
 # with one layer of %-escapes decoded, and `_SPACED` reads it as written, so an encoded
-# search phrase never reads as a field and its value.
+# search phrase with a space after a field's name is not read as that field's value.
 _FIELD = (
     r"api[_-]?key|access[_-]?key|secret|token|password|passwd|passphrase|pwd|"
     r"signature|credential|authorization"
@@ -86,7 +86,8 @@ _SECRET = re.compile(
     r"|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
 )
 _SPACED = re.compile(rf"(?i:(?<![a-z])(?:{_FIELD}|bearer)\s+[a-z0-9._~+/=-]{{3,}})")
-# A path on the machine, which a public listing never holds, at the start or inside it.
+# A path on the machine, at the start of the address or inside it. A backstop for common
+# forms, as the comment above `_FIELD` says of the key check.
 _LOCAL = re.compile(
     r"(?i)^[~/]|(?<![\w.])~/|\$\{?HOME\b|(?<![a-z])file:|/Users/|/home/|/private/|/tmp/|"
     r"/Volumes/|/var/folders/|/opt/|[A-Z]:\\"

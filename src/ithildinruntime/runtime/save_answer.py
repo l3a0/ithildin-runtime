@@ -13,7 +13,7 @@ UTC fetch time, and keeps two promises for it.
 1. A saved answer, and the listing of its address and fetch time, is never
    replaced or deleted.
 2. A copy off the machine, checked against the answer's SHA-256, exists before
-   any row can cite the answer.
+   any row can cite the answer as `sha256 <64 lowercase hex digits>`.
 
 Its key is `<UTC date the fetch started>/<name>`, the name the file's own
 unless `--name` gives one. It makes four writes, in this order, and a run can
@@ -40,8 +40,9 @@ again and refuses if anything else, such as a pull, changed it since the run
 read it, though not in the instant between that read and the replace.
 After writing the listing it reads it back and refuses unless the entry is
 there. It refuses an address carrying a key, a token, a password or a path on
-the machine in the forms `data.split_answers` names, because the listing is
-public.
+the machine in the common forms `data.split_answers`'s patterns catch,
+because the listing is public, and the person reads the address before saving
+it.
 
 A second run with the same file and values finishes what the first left. A
 saved file, a copy or an entry that exists with the same bytes counts as done,
@@ -236,21 +237,15 @@ def _write(listing: Path, read: str, text: str) -> None:
     edit by hand in the checkout, nor a save run with another folder. So the
     listing is read again just before it is replaced, and a run that finds it
     changed refuses, since replacing it would drop what changed. A change in
-    the instant between that read and the replace is not seen, so the runbook
-    says to change nothing in the checkout while the command runs. The new
-    bytes are flushed with fsync before the rename and the folder after it, so
-    a reader sees the old file or the new one whole.
+    the instant between that read and the rename is not seen, so the runbook
+    says to change nothing in the checkout while the command runs. The rename
+    replaces the file in one step, so a reader sees the old listing or the new
+    one whole. Through a crash, the entry is still held beside its copy in S3,
+    and every earlier entry in git.
     """
     temporary = listing.with_name(f".{listing.name}.{uuid.uuid4().hex}")
-    with open(temporary, "x", encoding="utf-8") as file:
-        try:
-            file.write(text)
-            file.flush()
-            os.fsync(file.fileno())
-        except BaseException:
-            temporary.unlink(missing_ok=True)
-            raise
     try:
+        temporary.write_text(text, encoding="utf-8")
         if _listing_text(listing) != read:
             raise Halt(
                 f"{listing.name} changed while this run copied the answer, so it was not "
@@ -259,11 +254,6 @@ def _write(listing: Path, read: str, text: str) -> None:
         os.replace(temporary, listing)
     finally:
         temporary.unlink(missing_ok=True)
-    folder = os.open(listing.parent, os.O_RDONLY)
-    try:
-        os.fsync(folder)
-    finally:
-        os.close(folder)
 
 
 # The command

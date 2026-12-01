@@ -24,9 +24,12 @@ underscore, a space or nothing between, not followed by a full
 citation, a run of 20 or more hex digits that is not one, such as a commit
 hash, and a 44-character base64 SHA-256 as S3 shows one. A fault in the
 listing halts every decision as a fault here does. Other forms are not
-caught: an answer named by its file name or address alone, and a digest split
-into groups, cut under 20 digits or written in URL-safe base64. So a person
-cites each answer by the digest the save command printed.
+caught: an answer named by its file name or address alone, the word spelled
+any other way, such as `SHA2-256` or with a dash that is not a hyphen, and a
+digest split into groups, cut under 20 digits, or written in base64 that is
+URL-safe or unpadded. So a person cites each answer by the digest the save
+command printed. This list is the one place these forms are stated, and every
+other page points here.
 
 **What a decision checks.** `LakeSource.read` gathers what covers each pair of
 consecutive sessions into `Snapshot.splits`, and `check_splits` judges it from
@@ -138,8 +141,9 @@ _RAW = "raw"
 _LATE = 5
 _FILE = "data/splits.csv"
 _LISTING = "data/split_answers.csv"
-# How a row cites a saved answer, and what else looks like a digest: the word in any
-# spelling, a long run of hex digits, and a SHA-256 in base64 as S3 shows one. An EDGAR
+# How a row cites a saved answer, and what else looks like a digest, as the module
+# docstring lists them: the word, a long run of hex digits, and a SHA-256 in padded
+# base64 as S3 shows one. An EDGAR
 # accession number holds 18 digits at most, so 20 leaves it alone.
 _CITED = re.compile(r"(?<![0-9A-Za-z])sha256 ([0-9a-f]{64})(?![0-9A-Za-z])")
 _SHA_WORD = re.compile(r"(?i)sha[-_ ]?256")

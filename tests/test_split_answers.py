@@ -180,6 +180,8 @@ def test_a_listing_that_is_missing_empty_unreadable_or_misheaded_halts(tmp_path:
         ("ASIAIOSFODNN7EXAMPLE", "shaped like an access key"),
         ("github_pat_11ABCDEFG0_" + "a" * 40, "shaped like an access key"),
         ('{"apiKey": "K1K1K1"}', "'apiKey'"),
+        ('{"key": "K1K1K1"}', "'key'"),
+        ("{'sig': 'K1K1K1'}", "'sig'"),
         ("params={'token': 'K1K1K1'}", "'token'"),
         ('GET /v1/x {"api_key":"K1K1K1"}', "'api_key'"),
         ("https://x.test/q?passphrase=K1", "'passphrase'"),
@@ -611,34 +613,6 @@ def test_a_listing_changed_during_a_run_is_never_replaced(tmp_path: Path) -> Non
     assert world.run() == 0, world.err.getvalue()
     names = [e.name for e in load_answers(world.listing).entries]
     assert names == ["old.json", "landed.json", "answer.json"]
-
-
-def test_the_new_listing_is_flushed_before_it_replaces_the_old_one(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world = World(tmp_path)
-    steps: list[tuple[str, int, str]] = []
-    fsync, replace = save_answer.os.fsync, save_answer.os.replace
-
-    def flushed(fd: int) -> None:
-        steps.append(("fsync", os.fstat(fd).st_ino, ""))
-        fsync(fd)
-
-    def replaced(source: Path, target: Path) -> None:
-        held = Path(source)
-        steps.append(("replace", held.stat().st_ino, held.read_text(encoding="utf-8")))
-        replace(source, target)
-
-    monkeypatch.setattr(save_answer.os, "fsync", flushed)
-    monkeypatch.setattr(save_answer.os, "replace", replaced)
-    assert world.run() == 0, world.err.getvalue()
-    (at,) = [n for n, step in enumerate(steps) if step[0] == "replace"]
-    renamed = steps[at][1]
-    # The temporary listing's own bytes are flushed, and nothing is renamed before them.
-    assert ("fsync", renamed, "") in steps[:at]
-    assert "answer.json" in steps[at][2]
-    # The folder that holds the listing is flushed after the rename.
-    assert steps[at + 1] == ("fsync", world.listing.parent.stat().st_ino, "")
 
 
 def test_a_listing_write_that_fails_leaves_the_old_listing_whole(
