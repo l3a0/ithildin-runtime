@@ -1251,9 +1251,7 @@ def test_5_the_row_is_shared_and_reads_data_and_recover() -> None:
     )
     assert dict(ONE.hashes_for("risk")) == {"chan": CHAN.config_hash}
     heard = {r.key for r in routes(ONE, DEPLOYMENT) if r.reader == "risk"}
-    assert heard == {
-        f"runs/{DEPLOYMENT}/*/{stage}/result.json" for stage in ("data", "execution/recover")
-    }
+    assert heard == {f"/{stage}/result.json" for stage in ("data", "execution/recover")}
 
 
 def test_5_the_row_refuses_to_build_without_recovers_row() -> None:

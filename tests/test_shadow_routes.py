@@ -6,7 +6,9 @@ import json
 import re
 from pathlib import Path
 
-from ithildinruntime.core import EventKind, Route
+import pytest
+
+from ithildinruntime.core import EventKind, Route, kill_switch_key, run_stop_key
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS, deployment_table
 from ithildinruntime.runtime.loop import QueueSettings, routes, routes_file
 from tests.support import shadow_routes_file
@@ -63,7 +65,7 @@ def test_the_configuration_names_each_queue_as_the_release_does() -> None:
 def test_a_rule_the_table_drops_stays_with_its_readers_queue() -> None:
     # An earlier file that also held a route no release names any more, for a reader no
     # stage reads for any more.
-    gone = Route("retired", EventKind.CREATED, "runs/shadow/*/retired/result.json")
+    gone = Route("retired", EventKind.CREATED, "/retired/result.json")
     table = shadow_routes_file.kept(shadow_routes_file.text('{"rules": []}'))
     settings = QueueSettings(SHADOW.visibility, shadow_routes_file.MAX_RECEIVES)
     earlier = routes_file(
@@ -73,3 +75,51 @@ def test_a_rule_the_table_drops_stays_with_its_readers_queue() -> None:
     assert gone.name in [r["name"] for r in document["rules"]]
     assert "retired" in [q["reader"] for q in document["queues"]]
     assert {r.name for r in table} <= {r["name"] for r in document["rules"]}
+
+
+def test_the_wildcard_rules_shadows_bus_holds_stay_and_no_route_adds_one() -> None:
+    """EventBridge refuses a bus a 31st rule that matches by wildcard, as #357 measured."""
+    document = json.loads(shadow_routes_file.PATH.read_text())
+    forms = [next(iter(r["pattern"]["detail"]["object"]["key"][0])) for r in document["rules"]]
+    assert forms.count("wildcard") == 30
+    assert set(forms) == {"wildcard", "suffix"}
+    # Every route the table needs is a suffix rule, so none of them adds a wildcard.
+    table = routes(deployment_table(SHADOW.deployment), SHADOW.deployment.name)
+    assert not any(r.wildcard for r in table)
+    names = {r["name"] for r in document["rules"]}
+    assert {r.name for r in table} <= names
+    # A wildcard rule read back keeps its form and so its name, and a file without it
+    # keeps the suffix rules alone.
+    kept = shadow_routes_file.kept(shadow_routes_file.PATH.read_text())
+    assert sum(r.wildcard for r in kept) == 30
+    assert {r.name for r in kept} == names
+
+
+def test_a_rule_matching_its_key_another_way_is_refused() -> None:
+    rule = {
+        "name": "alpha-x",
+        "reader": "alpha",
+        "pattern": {
+            "detail-type": ["Object Created"],
+            "detail": {"object": {"key": [{"prefix": "runs/"}]}},
+        },
+    }
+    with pytest.raises(ValueError, match="matches its key by prefix"):
+        shadow_routes_file.kept(json.dumps({"rules": [rule]}))
+
+
+def test_every_worker_hears_the_runs_stop_and_execution_every_switch() -> None:
+    """Each route is checked against the key the key builder writes, not its own string."""
+    table = routes(deployment_table(SHADOW.deployment), SHADOW.deployment.name)
+    stop = run_stop_key(SHADOW.deployment.name, "2026-12-01")
+    for worker in WORKERS:
+        assert any(r.reader == worker and r.matches(EventKind.CREATED, stop) for r in table)
+    for account in ("shadow1", "a-2"):
+        switch = kill_switch_key(account)
+        assert any(r.reader == "execution" and r.matches(EventKind.CREATED, switch) for r in table)
+
+
+def test_shadows_bus_stays_well_under_its_rule_quota() -> None:
+    """EventBridge holds 300 rules on a bus, and an apply past it would be refused."""
+    rules = json.loads(shadow_routes_file.PATH.read_text())["rules"]
+    assert len(rules) <= shadow_routes_file.RULE_LIMIT * 3 // 4

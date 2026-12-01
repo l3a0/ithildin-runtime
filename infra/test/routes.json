@@ -23,7 +23,7 @@
   ],
   "rules": [
     {
-      "name": "alpha-29888b8cd48e",
+      "name": "alpha-b84b858f5280",
       "reader": "alpha",
       "pattern": {
         "source": [
@@ -41,7 +41,7 @@
           "object": {
             "key": [
               {
-                "wildcard": "runs/ci/*/feed/result.json"
+                "suffix": "/feed/result.json"
               }
             ]
           }
@@ -49,7 +49,7 @@
       }
     },
     {
-      "name": "book-54eba3127b27",
+      "name": "book-3508ed390f27",
       "reader": "book",
       "pattern": {
         "source": [
@@ -67,7 +67,7 @@
           "object": {
             "key": [
               {
-                "wildcard": "runs/ci/*/alpha/result.json"
+                "suffix": "/alpha/result.json"
               }
             ]
           }
@@ -75,7 +75,7 @@
       }
     },
     {
-      "name": "book-ab4e249d5889",
+      "name": "book-133a9472a552",
       "reader": "book",
       "pattern": {
         "source": [
@@ -93,7 +93,7 @@
           "object": {
             "key": [
               {
-                "wildcard": "runs/ci/*/book/result.json"
+                "suffix": "/book/result.json"
               }
             ]
           }
@@ -101,7 +101,7 @@
       }
     },
     {
-      "name": "book-b2ab60123b9f",
+      "name": "book-c974e678e386",
       "reader": "book",
       "pattern": {
         "source": [
@@ -119,7 +119,7 @@
           "object": {
             "key": [
               {
-                "wildcard": "runs/ci/*/risk/result.json"
+                "suffix": "/risk/result.json"
               }
             ]
           }
@@ -127,7 +127,7 @@
       }
     },
     {
-      "name": "book-8ad2112f06aa",
+      "name": "book-466b0ab0309b",
       "reader": "book",
       "pattern": {
         "source": [
@@ -145,7 +145,7 @@
           "object": {
             "key": [
               {
-                "wildcard": "runs/ci/*/stop.json"
+                "suffix": "/stop.json"
               }
             ]
           }
@@ -153,7 +153,7 @@
       }
     },
     {
-      "name": "risk-5d65847bc100",
+      "name": "risk-eafa65eae106",
       "reader": "risk",
       "pattern": {
         "source": [
@@ -171,7 +171,7 @@
           "object": {
             "key": [
               {
-                "wildcard": "runs/ci/*/feed/result.json"
+                "suffix": "/feed/result.json"
               }
             ]
           }
@@ -179,7 +179,7 @@
       }
     },
     {
-      "name": "smoke-483ea2f8cd44",
+      "name": "smoke-48cc3b36418d",
       "reader": "smoke",
       "pattern": {
         "source": [
@@ -197,7 +197,7 @@
           "object": {
             "key": [
               {
-                "wildcard": "runs/ci/*/smoke/*"
+                "suffix": "/smoke.json"
               }
             ]
           }

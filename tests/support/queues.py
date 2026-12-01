@@ -90,7 +90,7 @@ TABLE = Table(
         Stage("risk", StageKind.DETERMINISTIC, ("feed",)),
         Stage("book", StageKind.DETERMINISTIC, ("alpha", "risk"), keeps_order=True),
     ),
-    hears=(Hears("book", EventKind.CREATED, "runs/{deployment}/*/stop.json"),),
+    hears=(Hears("book", EventKind.CREATED, "/stop.json"),),
     strategies=(STANDIN,),
 )
 COMPONENTS = ("feed", "alpha", "risk", "book")

@@ -1202,6 +1202,7 @@ classDiagram
         +str reader
         +EventKind kind
         +str key
+        +bool wildcard
         +str name
         +matches(EventKind, key) bool
     }

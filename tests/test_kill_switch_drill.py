@@ -58,7 +58,7 @@ FIRST, SECOND = order_id(CHAN, DECIDED, 1), order_id(CHAN, DECIDED, 2)
 KEY = kill_switch_key(ACCOUNT)
 WITH_SWITCH = Table(
     stages=TABLE.stages,
-    hears=(*TABLE.hears, Hears("alpha", EventKind.CREATED, KEY)),
+    hears=(*TABLE.hears, Hears("alpha", EventKind.CREATED, "/sim-1/switch.json")),
     strategies=TABLE.strategies,
 )
 # How long a pull may wait, in these cases, once the instance holding it stops receiving: the

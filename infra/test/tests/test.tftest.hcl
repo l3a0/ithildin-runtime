@@ -95,51 +95,51 @@ override_resource {
 }
 
 override_resource {
-  target = module.routes.aws_cloudwatch_event_rule.this["alpha-29888b8cd48e"]
+  target = module.routes.aws_cloudwatch_event_rule.this["alpha-b84b858f5280"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-alpha-29888b8cd48e"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-alpha-b84b858f5280"
   }
 }
 
 override_resource {
-  target = module.routes.aws_cloudwatch_event_rule.this["book-54eba3127b27"]
+  target = module.routes.aws_cloudwatch_event_rule.this["book-3508ed390f27"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-book-54eba3127b27"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-book-3508ed390f27"
   }
 }
 
 override_resource {
-  target = module.routes.aws_cloudwatch_event_rule.this["book-ab4e249d5889"]
+  target = module.routes.aws_cloudwatch_event_rule.this["book-133a9472a552"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-book-ab4e249d5889"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-book-133a9472a552"
   }
 }
 
 override_resource {
-  target = module.routes.aws_cloudwatch_event_rule.this["book-b2ab60123b9f"]
+  target = module.routes.aws_cloudwatch_event_rule.this["book-c974e678e386"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-book-b2ab60123b9f"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-book-c974e678e386"
   }
 }
 
 override_resource {
-  target = module.routes.aws_cloudwatch_event_rule.this["book-8ad2112f06aa"]
+  target = module.routes.aws_cloudwatch_event_rule.this["book-466b0ab0309b"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-book-8ad2112f06aa"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-book-466b0ab0309b"
   }
 }
 
 override_resource {
-  target = module.routes.aws_cloudwatch_event_rule.this["risk-5d65847bc100"]
+  target = module.routes.aws_cloudwatch_event_rule.this["risk-eafa65eae106"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-risk-5d65847bc100"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-risk-eafa65eae106"
   }
 }
 
 override_resource {
-  target = module.routes.aws_cloudwatch_event_rule.this["smoke-483ea2f8cd44"]
+  target = module.routes.aws_cloudwatch_event_rule.this["smoke-48cc3b36418d"]
   values = {
-    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-smoke-483ea2f8cd44"
+    arn = "arn:aws:events:us-east-1:000000000000:rule/ithildin-test-smoke-48cc3b36418d"
   }
 }
 
@@ -220,15 +220,15 @@ run "each_rule_matches_its_own_keys_on_the_test_bucket_and_targets_its_readers_q
     error_message = "A rule is not named ithildin-test- and its entry's name, does not carry its entry's pattern as written, or is not aimed at its reader's queue."
   }
 
-  # The smoke check writes under this pattern, so its whole rule is pinned here as a
+  # Every key the smoke check writes ends this way, so its whole rule is pinned here as a
   # literal rather than read back from the file.
   assert {
-    condition = jsonencode(module.routes.rules["smoke-483ea2f8cd44"].event_pattern) == jsonencode({
+    condition = jsonencode(module.routes.rules["smoke-48cc3b36418d"].event_pattern) == jsonencode({
       source        = ["aws.s3"]
       "detail-type" = ["Object Created"]
       detail = {
         bucket = { name = ["ithildin-runtime-test"] }
-        object = { key = [{ wildcard = "runs/ci/*/smoke/*" }] }
+        object = { key = [{ suffix = "/smoke.json" }] }
       }
     })
     error_message = "The smoke route's rule does not match S3's Object Created events for the keys the smoke check writes on the test bucket."

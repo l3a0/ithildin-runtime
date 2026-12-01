@@ -35,45 +35,64 @@ D = StageKind.DETERMINISTIC
 def test_the_routes_follow_each_stages_inputs_and_its_order() -> None:
     found = {(r.reader, r.kind, r.key) for r in routes(TABLE, "ci")}
     assert found == {
-        ("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json"),
-        ("risk", EventKind.CREATED, "runs/ci/*/feed/result.json"),
-        ("book", EventKind.CREATED, "runs/ci/*/alpha/result.json"),
-        ("book", EventKind.CREATED, "runs/ci/*/risk/result.json"),
+        ("alpha", EventKind.CREATED, "/feed/result.json"),
+        ("risk", EventKind.CREATED, "/feed/result.json"),
+        ("book", EventKind.CREATED, "/alpha/result.json"),
+        ("book", EventKind.CREATED, "/risk/result.json"),
         # book keeps the plan's order, so its instances hear each other's results.
-        ("book", EventKind.CREATED, "runs/ci/*/book/result.json"),
-        ("book", EventKind.CREATED, "runs/ci/*/stop.json"),
+        ("book", EventKind.CREATED, "/book/result.json"),
+        ("book", EventKind.CREATED, "/stop.json"),
     }
+    # A suffix covers every deployment, so the routes do not change with it.
+    assert set(routes(TABLE, "ci")) == set(routes(TABLE, "cd"))
 
 
-def test_a_route_matches_only_its_own_kind_and_keys() -> None:
-    route = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json")
+def test_a_route_matches_only_its_own_kind_and_keys_of_its_ending() -> None:
+    route = Route("alpha", EventKind.CREATED, "/feed/result.json")
     key = result_key("ci", RUN, FIRST, "feed")
     assert route.matches(EventKind.CREATED, key)
     assert not route.matches(EventKind.REMOVED, key)
     assert not route.matches(EventKind.CREATED, result_key("ci", RUN, FIRST, "alpha"))
-    assert not route.matches(EventKind.CREATED, result_key("cd", RUN, FIRST, "feed"))
+    # Every deployment's key of that ending, which the reader's exact key check sorts.
+    assert route.matches(EventKind.CREATED, result_key("cd", RUN, FIRST, "feed"))
     assert not route.matches(EventKind.CREATED, key + ".attempt-2")
+    # The leading / matches a whole part, never the tail of a longer stage name.
+    assert not route.matches(EventKind.CREATED, "runs/ci/x/y/newfeed/result.json")
+
+
+def test_a_wildcard_route_matches_as_the_rules_a_bus_already_holds() -> None:
+    route = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json", wildcard=True)
+    assert route.matches(EventKind.CREATED, result_key("ci", RUN, FIRST, "feed"))
+    assert not route.matches(EventKind.CREATED, result_key("cd", RUN, FIRST, "feed"))
+    # The pattern matches the whole key, so a key that runs on past it is not heard.
+    assert not route.matches(EventKind.CREATED, result_key("ci", RUN, FIRST, "feed") + ".x")
     # A literal dot or bracket in a pattern matches only itself.
-    assert not Route("alpha", EventKind.CREATED, "a.b").matches(EventKind.CREATED, "axb")
+    dotted = Route("alpha", EventKind.CREATED, "a.b", wildcard=True)
+    assert not dotted.matches(EventKind.CREATED, "axb")
+    # The two forms never share a key, so a rule a bus holds keeps its name.
+    assert route.name != Route("alpha", EventKind.CREATED, "/feed/result.json").name
 
 
 def test_a_rules_name_changes_with_its_pattern_or_its_target() -> None:
-    one = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json")
+    one = Route("alpha", EventKind.CREATED, "/feed/result.json")
     assert one.name == Route("alpha", EventKind.CREATED, one.key).name
     assert one.name.startswith("alpha-")
     assert one.name != Route("risk", EventKind.CREATED, one.key).name
     assert one.name != Route("alpha", EventKind.REMOVED, one.key).name
-    assert one.name != Route("alpha", EventKind.CREATED, "runs/ci/*/risk/result.json").name
+    assert one.name != Route("alpha", EventKind.CREATED, "/risk/result.json").name
 
 
 @pytest.mark.parametrize(
     ("reader", "kind", "key"),
     [
-        ("Alpha", EventKind.CREATED, "k"),
-        ("alpha", EventKind.OTHER, "k"),
+        ("Alpha", EventKind.CREATED, "/k"),
+        ("alpha", EventKind.OTHER, "/k"),
         ("alpha", EventKind.CREATED, ""),
-        ("alpha", EventKind.CREATED, "a\\*b"),
-        ("alpha", EventKind.CREATED, "a**b"),
+        ("alpha", EventKind.CREATED, "/"),
+        # An ending must start with / and hold no wildcard.
+        ("alpha", EventKind.CREATED, "k/result.json"),
+        ("alpha", EventKind.CREATED, "/a*b"),
+        ("alpha", EventKind.CREATED, "/a\\b"),
     ],
 )
 def test_a_route_refuses_what_no_rule_could_hold(reader, kind, key) -> None:
@@ -81,16 +100,31 @@ def test_a_route_refuses_what_no_rule_could_hold(reader, kind, key) -> None:
         Route(reader, kind, key)
 
 
+@pytest.mark.parametrize("key", ["a**b", "/runs/*/x", "a\\*b", ""])
+def test_a_wildcard_route_refuses_what_no_rule_a_bus_holds_could(key) -> None:
+    with pytest.raises(ValueError):
+        Route("alpha", EventKind.CREATED, key, wildcard=True)
+
+
+def test_a_route_refuses_a_wildcard_flag_that_is_not_a_bool() -> None:
+    with pytest.raises(ValueError, match="not true or false"):
+        Route("alpha", EventKind.CREATED, "/k", wildcard=1)
+
+
 def test_the_rule_pattern_matches_s3_as_the_source_and_the_environments_bucket() -> None:
-    route = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json")
+    route = Route("alpha", EventKind.CREATED, "/feed/result.json")
     assert event_pattern(route, "ithildin-test") == {
         "source": ["aws.s3"],
         "detail-type": ["Object Created"],
         "detail": {
             "bucket": {"name": ["ithildin-test"]},
-            "object": {"key": [{"wildcard": "runs/ci/*/feed/result.json"}]},
+            "object": {"key": [{"suffix": "/feed/result.json"}]},
         },
     }
+    kept = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json", wildcard=True)
+    assert event_pattern(kept, "b")["detail"]["object"]["key"] == [
+        {"wildcard": "runs/ci/*/feed/result.json"}
+    ]
 
 
 def test_the_committed_routes_file_is_what_the_generator_writes() -> None:
@@ -103,9 +137,9 @@ def test_the_committed_routes_file_is_what_the_generator_writes() -> None:
 
 def test_the_routes_file_holds_one_queue_per_reader_and_one_rule_per_route() -> None:
     settings = QueueSettings(visibility_timeout_seconds=30, max_receive_count=3)
-    one = Route("book", EventKind.CREATED, "runs/ci/*/alpha/result.json")
-    two = Route("book", EventKind.REMOVED, "runs/ci/*/stop.json")
-    other = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json")
+    one = Route("book", EventKind.CREATED, "/alpha/result.json")
+    two = Route("book", EventKind.REMOVED, "/stop.json")
+    other = Route("alpha", EventKind.CREATED, "/feed/result.json")
     queues = {"book": settings, "alpha": QueueSettings(31, 4)}
     document = json.loads(routes_file([two, one, other, one], queues, "b"))
     assert document == {
@@ -133,7 +167,10 @@ def test_two_routes_on_one_key_sort_by_kind() -> None:
     # leave a sort that ignores the kind about one chance in a million of passing.
     settings = {"book": QueueSettings(visibility_timeout_seconds=30, max_receive_count=3)}
     pairs = [
-        (Route("book", EventKind.REMOVED, f"k{n:02}"), Route("book", EventKind.CREATED, f"k{n:02}"))
+        (
+            Route("book", EventKind.REMOVED, f"/k{n:02}"),
+            Route("book", EventKind.CREATED, f"/k{n:02}"),
+        )
         for n in range(20)
     ]
     text = routes_file([r for pair in pairs for r in pair], settings, "b")
@@ -145,7 +182,7 @@ def test_two_routes_on_one_key_sort_by_kind() -> None:
 def test_the_test_environments_file_holds_the_stand_in_table_and_the_smoke_route() -> None:
     document = json.loads(test_environment.text())
     found = {(r["reader"], json.dumps(r["pattern"], sort_keys=True)) for r in document["rules"]}
-    smoke = Route("smoke", EventKind.CREATED, "runs/ci/*/smoke/*")
+    smoke = Route("smoke", EventKind.CREATED, "/smoke.json")
     assert found == {
         (r.reader, json.dumps(event_pattern(r, "ithildin-runtime-test"), sort_keys=True))
         for r in (*routes(TABLE, "ci"), smoke)
@@ -155,7 +192,7 @@ def test_the_test_environments_file_holds_the_stand_in_table_and_the_smoke_route
 
 def test_the_routes_file_refuses_a_route_with_no_queue_and_a_queue_with_no_route() -> None:
     settings = QueueSettings(visibility_timeout_seconds=30, max_receive_count=3)
-    route = Route("alpha", EventKind.CREATED, "runs/ci/*/feed/result.json")
+    route = Route("alpha", EventKind.CREATED, "/feed/result.json")
     with pytest.raises(ValueError, match="no queue settings for alpha"):
         routes_file([route], {}, "b")
     with pytest.raises(ValueError, match="no route feeds the queue of risk"):
@@ -213,8 +250,8 @@ def test_a_component_holds_every_stage_named_under_it() -> None:
         "execution/send",
     ]
     assert {r.key for r in routes(table, DEPLOYMENT)} == {
-        "runs/ci/*/execution/recover/result.json",
-        "runs/ci/*/execution/send/result.json",
+        "/execution/recover/result.json",
+        "/execution/send/result.json",
     }
 
 
@@ -341,3 +378,11 @@ def test_an_sqs_call_botocore_refuses_before_sending_leaves_as_pythons_own_error
     with pytest.raises(TypeError, match="refused the call") as raised:
         queue.done(event)
     assert not isinstance(raised.value, BotoCoreError) and raised.value.__cause__ is None
+
+
+def test_no_generator_writes_a_wildcard_rule() -> None:
+    """EventBridge refuses a bus a 31st wildcard rule, as #357 measured, so none is new."""
+    assert not any(r.wildcard for r in routes(TABLE, DEPLOYMENT))
+    document = json.loads(test_environment.text())
+    keys = [r["pattern"]["detail"]["object"]["key"] for r in document["rules"]]
+    assert keys and not any("wildcard" in k[0] for k in keys)

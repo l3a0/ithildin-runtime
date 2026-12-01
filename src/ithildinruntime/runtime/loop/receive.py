@@ -20,11 +20,13 @@ How the loop runs, in order.
    many events as it has handlers no event or check has taken, up to ten, and
    one more where a handler is kept, as item 13 says.
 3. **An event is only a reason to wake.** The loop deletes an event from
-   another bucket, outside its routes, or about a decision already stored or
-   already in a handler. It reads only keys it builds from the plan and the
-   table, and from an event's key it takes only which decision to check
-   first. After each event and each finished handler it checks its stages
-   again, in the plan's order, as far as the first decision not ready, so a
+   another bucket, outside its routes, with a key of a route's ending that the
+   plan does not build, such as another deployment's or another account's, or
+   about a decision already stored or already in a handler. It reads only
+   keys it builds from the plan and the table, and from an event's key it
+   takes only which decision to check first. After each event and each
+   finished handler it checks its stages again, in the plan's order, as far
+   as the first decision not ready, so a
    later decision whose event was lost waits for that one, a later event or
    a restart. An event whose check met a store that did not answer is left
    unanswered, so SQS hands it out again once its visibility runs out, and on

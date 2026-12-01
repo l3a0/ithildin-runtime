@@ -1374,8 +1374,11 @@ def test_an_error_from_receive_other_than_an_unavailable_queue_ends_the_loop(tmp
             "folder",
             EventKind.CREATED,
         ),
+        # A route matches a key's ending, so another deployment's result of the stage
+        # reaches this reader, and only the exact key check turns it away.
+        (result_key("other", RUN, FIRST, "feed"), "folder", EventKind.CREATED),
     ],
-    ids=["another-bucket", "off-every-route", "unbuilt-key"],
+    ids=["another-bucket", "off-every-route", "unbuilt-key", "another-deployment"],
 )
 def test_an_event_the_loop_does_not_want_is_deleted_at_once(tmp_path, key, bucket, kind) -> None:
     holder: list = []

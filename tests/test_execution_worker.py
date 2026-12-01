@@ -762,14 +762,14 @@ def test_5_the_routes_bring_recover_the_results_it_reads_and_follows() -> None:
         if r.reader == "execution"
     }
     assert heard == {
-        "runs/ci/*/data/result.json",
-        "runs/ci/*/execution/recover/result.json",
-        "runs/ci/*/execution/send/result.json",
-        "runs/ci/*/execution/close/result.json",
+        "/data/result.json",
+        "/execution/recover/result.json",
+        "/execution/send/result.json",
+        "/execution/close/result.json",
     }
     follower = Stage("after", StageKind.DETERMINISTIC, follows=(SEND_STAGE,))
     only = routes(Table(stages=(*ROWS, follower), strategies=(CHAN,)), "ci")
-    assert Route("after", EventKind.CREATED, "runs/ci/*/execution/send/result.json") in only
+    assert Route("after", EventKind.CREATED, "/execution/send/result.json") in only
     # A stage that follows another and keeps no order of its own hears no result of its own.
     assert not [r for r in only if r.reader == "after" and "after/result" in r.key]
 
