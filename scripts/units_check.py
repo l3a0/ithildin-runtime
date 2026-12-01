@@ -267,10 +267,6 @@ def set_clock() -> None:
     sh("timedatectl", "set-ntp", "false")
     sh("systemctl", "stop", "chrony.service", "systemd-timesyncd.service", check=False)
     sh("date", "--utc", "--set", f"@{int(at)}")
-    # journald woke its followers on a timer the jump left hours away, so every
-    # `journalctl --follow`, the forwarder's included, stopped seeing new lines.
-    sh("systemctl", "restart", "systemd-journald")
-    sh("journalctl", "--rotate")
     say(f"the runner's clock now reads {sh('date', '--utc', '--iso-8601=seconds').stdout.strip()}")
 
 
@@ -545,29 +541,6 @@ def supervised_restart() -> None:
     say(f"7. the supervisor restarted under its cap, and its start records name one boot: {counts}")
 
 
-FOLLOWS = Path("/tmp/ithildin-units-check")
-
-
-def start_follows() -> list[subprocess.Popen[bytes]]:
-    """Two follow reads of the journal from before any unit starts, to compare with the forwarder's.
-
-    One is the runner's own journalctl, of the systemd that writes the journal, and one is the
-    image's, the same the forwarder runs, so a read that stalls is placed on the version or on
-    the forwarder.
-    """
-    args = ["--boot", "--unit=ithildin-*", "--follow", "--no-tail", "--output=cat"]
-    image = [
-        "docker", "run", "--rm", "--name", "follow-image", "--user", "0",
-        "--mount", "type=bind,source=/var/log/journal,target=/j,readonly",
-        BUILT, "journalctl", "--directory=/j", *args,
-    ]  # fmt: skip
-    host = ["journalctl", "--directory=/var/log/journal", *args]
-    return [
-        subprocess.Popen(argv, stdout=(FOLLOWS / f"{name}.txt").open("wb"))
-        for name, argv in (("host-follow", host), ("image-follow", image))
-    ]
-
-
 def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
     unit = "ithildin-cost@2.service"
     settings = RUN / "own" / "cost" / "settings.toml"
@@ -610,25 +583,8 @@ def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
         version = sh("docker", "exec", "ithildin-forwarder", "journalctl", "--version", check=False)
         say(f"the image's {version.stdout.splitlines()[:1]} read, ending {read.returncode}:")
         say(read.stdout + read.stderr)
-        say(sh("ls", "-laR", "/var/log/journal", check=False).stdout[:2000])
-        # The forwarder reads with --follow, which a one-shot read above does not test.
-        follow = sh(
-            "docker", "exec", "ithildin-forwarder", "timeout", "5", "journalctl",
-            "--directory=/run/ithildin/journal", "--boot", "--unit=ithildin-*", "--follow",
-            "--no-tail", "--no-pager", "--output=cat",
-            check=False,
-        )  # fmt: skip
-        say(f"a follow read for 5 seconds gave {len(follow.stdout.splitlines())} lines, ending:")
-        say("\n".join(follow.stdout.splitlines()[-3:]) + follow.stderr)
-        say(sh("docker", "top", "ithildin-forwarder", check=False).stdout)
-        say(sh("ls", "-la", str(RUN / "forwarder"), check=False).stdout)
         cursor = RUN / "forwarder" / "cursor"
         say(cursor.read_text()[:300] if cursor.exists() else "no cursor file")
-        for name in ("host-follow", "image-follow"):
-            text = (FOLLOWS / f"{name}.txt").read_text(errors="replace")
-            lines = text.splitlines()
-            said = "holds" if "command.setting:cost" in text else "lacks"
-            say(f"{name}: {len(lines)} lines, {said} cost@2's alarm, ending {lines[-1:]}")
         raise
     forwarder = ip_of("ithildin-forwarder")
     if not push.refused.get(forwarder):
@@ -657,7 +613,6 @@ def main() -> int:
     push.start()
     install()
     provision(release)
-    follows = start_follows()
     checks = [
         every_unit_starts,
         fenced,
@@ -679,9 +634,6 @@ def main() -> int:
         print(f"pages: {push.pages}\nrefused handshakes: {push.refused}")
         return 1
     finally:
-        for follow in follows:
-            follow.terminate()
-        sh("docker", "rm", "--force", "follow-image", check=False)
         sh("timedatectl", "set-ntp", "true", check=False)
     say(f"every check passed. Pages the handler sent: {[p['title'] for p in push.pages]}")
     return 0

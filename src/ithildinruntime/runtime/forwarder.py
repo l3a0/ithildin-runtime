@@ -173,8 +173,12 @@ class Journalctl:
             "--no-tail",
             "--no-pager",
             "--boot",
-            "--unit=ithildin-*",
         ]
+        # No `--unit=ithildin-*`: journalctl matches a pattern once, as it starts, against
+        # the units the journal already names, so a worker whose first line comes after the
+        # forwarder starts would never be read. CI's units check found it on a runner, where
+        # the forwarder starts before the workers, as it does on the VM. `handle` keeps only
+        # a runtime unit's lines, by the `_SYSTEMD_UNIT` journald sets.
         if self._directory is not None:
             args.append(f"--directory={self._directory}")
         if after is not None:
