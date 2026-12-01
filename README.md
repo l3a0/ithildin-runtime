@@ -40,6 +40,11 @@ and will share code with its siblings through
 
 ## Running the checks locally
 
+`.python-version` pins the exact Python release the image and CI's runner jobs run. A uv
+too old to know that release, and with no newer uv having installed it before, refuses
+`uv sync` with "No interpreter found". uv 0.11.2 does not know it and uv 0.13.9 does, so
+upgrade with `brew upgrade uv` or `uv self update`, whichever installed it.
+
 ```bash
 uv sync --dev
 uv run ruff check
@@ -68,7 +73,7 @@ markdownlint has no Python package, so it runs in CI rather than locally. The
 prose checks it cannot do run in the test suite.
 
 The cases marked `aws` run against the test environment in AWS, so the default
-run leaves them out and only `ci.yml`'s `aws` job runs them, on a push to `main`.
+run leaves them out and only `publish.yml`'s `aws` job runs them, on a push to `main`.
 The default run leaves test 1 out too, which takes minutes. `uv run pytest -m replication`
 runs it, as `ci.yml`'s `replication` job does on every pull request.
 It leaves out the slowest data tests too, marked `slow_data`.
@@ -83,4 +88,8 @@ tofu -chdir=infra/test/bootstrap init -backend=false && tofu -chdir=infra/test/b
 tofu -chdir=infra/test init -backend=false && tofu -chdir=infra/test test
 tofu -chdir=infra/modules/bucket init -backend=false && tofu -chdir=infra/modules/bucket test
 tofu -chdir=infra/modules/routes init -backend=false && tofu -chdir=infra/modules/routes test
+tofu -chdir=infra/modules/session_ready init -backend=false && tofu -chdir=infra/modules/session_ready test
+tofu -chdir=infra/shadow/bootstrap init -backend=false && tofu -chdir=infra/shadow/bootstrap test
+tofu -chdir=infra/shadow/bucket init -backend=false && tofu -chdir=infra/shadow/bucket test
+tofu -chdir=infra/shadow init -backend=false && tofu -chdir=infra/shadow test
 ```

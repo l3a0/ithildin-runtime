@@ -15,6 +15,8 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Measure the capture lag](#measure-the-capture-lag)
   - [The processes a VM runs](#the-processes-a-vm-runs)
   - [Set up the test environment](#set-up-the-test-environment)
+  - [Set up the shadow environment](#set-up-the-shadow-environment)
+  - [Publish the runtime's image](#publish-the-runtimes-image)
 
 ## What a person runs
 
@@ -269,7 +271,7 @@ A clear of recover's halt does not end the hold of an unmatched record, fill or 
 
 A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) says what to read before the clear and after it, and what a clear made too early costs.
 
-On an account that sets `release_needs_blob`, it first writes the release blob, which only the owner's role can do once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal, and the journal entry names its SHA-256. The blob is a JSON object naming the account and the halt's id, such as `{"account": "paper-1", "firing": "51"}`, and members beside those two are not read. A strategy halt's id names its strategy, as in `chan_bollinger/supervisor-unclean_stop-20261005T193000Z-1`.
+On an account that sets `release_needs_blob`, it first writes the release blob, which only the owner's role can do on a bucket built from `infra/modules/bucket`, today test's and shadow's, and on live's once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it from that module, and the journal entry names its SHA-256. The blob is a JSON object naming the account and the halt's id, such as `{"account": "paper-1", "firing": "51"}`, and members beside those two are not read. A strategy halt's id names its strategy, as in `chan_bollinger/supervisor-unclean_stop-20261005T193000Z-1`.
 
 This doc proposes it as the confirmation after a stop that [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks for, and as the release of a mismatched request's halt, for [#33](https://github.com/l3a0/ithildin-runtime/issues/33).
 
@@ -364,7 +366,7 @@ Monitoring's report after each decision ends with the same summary `ithildin sta
 
 #### When a writing command is needed
 
-Most alarms on shadow and paper need no writing command at all. A missing bar that has since arrived, most gate refusals or a pair leg left open clear themselves at the next decision, which plans again from the book, and the person's job is to read the reason and decide whether something larger is wrong. A refusal repeats while what caused it stands. Examples are a fired stop, which `ithildin stop clear` ends, an order past `max_order_qty` or a `max_position` it adds to, an order that adds where a limit it counts toward is already past, and a pair's exit that would take net past its cap and further from zero, as [What may go out while a limit is past](design.md#rule-9-what-may-go-out-while-a-limit-is-past) says. On live, every halt holds the account until the owner clears it.
+Most alarms on shadow and paper need no writing command at all. A missing bar that has since arrived, most gate refusals or a pair leg left open clear themselves at the next decision, which plans again from the book, and the person's job is to read the reason and decide whether something larger is wrong. A refusal repeats while what caused it stands. Examples are a fired stop, which `ithildin stop clear` ends, an order past `max_order_qty` or a `max_position` it adds to, an order that adds where a limit it counts toward is already past, and a pair's exit that would take net past its cap and further from zero, as [What may go out while a limit is past](design.md#rule-9-what-may-go-out-while-a-limit-is-past) says. On live, every halt holds the account until the owner clears it, and today only the halts that write a hold carry that out, as [Rule 7: a halt is final for its decision](design.md#rule-7-a-halt-is-final-for-its-decision) says.
 
 The writing commands are for the cases the platform cannot resolve alone:
 
@@ -373,11 +375,11 @@ The writing commands are for the cases the platform cannot resolve alone:
 - a kill switch
 - a fired loss stop
 - a halt of all trading that waits for a person, as [How a sort runs](halts-and-drills.md#how-a-sort-runs) says
-- any halt on live
+- any hold on live, as [Say which faults hold the account](#say-which-faults-hold-the-account) says
 
 #### What to do about a halt on the clock
 
-A halt on the machine's clock is one decision's on shadow and paper, and the next decision reads the clock again, so a first one needs no command there. On live it holds the account until the owner clears it, as every halt does.
+A halt on the machine's clock is one decision's on shadow and paper, and the next decision reads the clock again, so a first one needs no command there. On live it holds the account until the owner clears it, as every halt does, once the rest of that rule is built. Today no clock halt writes a hold, so it stops its own decision alone, as [Rule 7: a halt is final for its decision](design.md#rule-7-a-halt-is-final-for-its-decision) says.
 
 **Table:** The owner's step where a halt on the clock repeats
 
@@ -412,7 +414,7 @@ An alarm's email subscription sends nothing until it is confirmed. The owner con
 
 Every command below runs under the owner's credential, signed in to the account that holds the topic. `<region>` is the region the topic's ARN names. The address is typed only at the command line, so it enters no tracked file and no OpenTofu state, as [How the email route is set up](architecture/07-deployment.md#how-the-email-route-is-set-up) says.
 
-1. Subscribe the address with `aws sns subscribe --region <region> --topic-arn <topic ARN> --protocol email --notification-endpoint <address>`, where `<topic ARN>` is the account's alarm topic, which on the test account is `ithildin-test-alarms`. It prints `pending confirmation` in place of the subscription's ARN, and SNS emails the address a confirmation link.
+1. Subscribe the address with `aws sns subscribe --region <region> --topic-arn <topic ARN> --protocol email --notification-endpoint <address>`, where `<topic ARN>` is the account's alarm topic, which on the test account is `ithildin-test-alarms` and on shadow's `ithildin-shadow-alarms`. It prints `pending confirmation` in place of the subscription's ARN, and SNS emails the address a confirmation link.
 2. Copy the emailed link's address without following it, and take the value of its `Token` parameter. AWS's [Subscribe](https://docs.aws.amazon.com/sns/latest/api/API_Subscribe.html) page says a token is valid for two days, and the [email notifications](https://docs.aws.amazon.com/sns/latest/dg/sns-email-notifications.html) page says SNS deletes a subscription still unconfirmed after 48 hours, so a token older than that means starting again at step 1.
 3. Run `aws sns confirm-subscription --region <region> --topic-arn <topic ARN> --token <token> --authenticate-on-unsubscribe true`, as AWS's [ConfirmSubscription](https://docs.aws.amazon.com/sns/latest/api/API_ConfirmSubscription.html) page describes. It prints the subscription's ARN.
 4. Run `aws sns get-subscription-attributes --region <region> --subscription-arn <subscription ARN>` and check that `ConfirmationWasAuthenticated` reads `true`. If it does not, the subscription was confirmed by the link instead. Remove it with `aws sns unsubscribe --region <region> --subscription-arn <subscription ARN>` and start again at step 1.
@@ -429,7 +431,7 @@ Every command below runs under the owner's credential, signed in to the environm
 
 1. Create the connection with `aws events create-connection --region <region> --name ithildin-<e>-push --authorization-type API_KEY --auth-parameters '{"ApiKeyAuthParameters":{"ApiKeyName":"X-Ithildin-Route","ApiKeyValue":"ithildin-<e>-push"}}'`. ntfy's public topic needs no key, and EventBridge's connection needs one, so this key only names the route and is no secret. The command prints the connection's ARN.
 2. Read the topic's address without echoing it, with `read -rs address`, so it stays out of the shell's history, and create the destination with `aws events create-api-destination --region <region> --name ithildin-<e>-push --connection-arn <connection ARN> --invocation-endpoint "$address" --http-method POST --invocation-rate-limit-per-second 1`, then `unset address`. It prints the destination's ARN. Anyone who may read EventBridge's settings in that account can read the address, and CloudTrail records the call that set it.
-3. Hand the destination's ARN to the apply that instantiates the module in that environment, which [#202](https://github.com/l3a0/ithildin-runtime/issues/202) provides on shadow, as the module's `push_destination_arn`, from where that apply keeps its untracked inputs, because the ARN names the account.
+3. Hand the destination's ARN to the apply that instantiates the module in that environment, which [#323](https://github.com/l3a0/ithildin-runtime/issues/323) provides on shadow, as the module's `push_destination_arn`, from where that apply keeps its untracked inputs, because the ARN names the account. On shadow that is the `shadow` GitHub environment's `SHADOW_PUSH_DESTINATION_ARN` secret, as [Set up the shadow environment](#set-up-the-shadow-environment) says.
 4. Once the apply has run, run the drill row for the push topic in [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm), which sends a push through the route and checks that it names this environment's topic and never marketlake's. After every apply that creates a deployment's schedule alarm, check the alarm once two full hours after the next weekday's due time have passed, since CloudWatch evaluates an alarm over several days once an hour, at a minute it does not state. Run `aws cloudwatch describe-alarms --region <region> --alarm-names <prefix>-session-ready-<deployment>-schedule --query 'MetricAlarms[0].StateValue' --output text`, where `<prefix>` and `<deployment>` are the module's `name_prefix` and `deployment` as the apply set them. A new alarm with no pulse yet may page once before then, or not at all. Any answer but `OK` fails the check. `ALARM` means the schedule writes nothing and the alarm will not page again, so the runbook row "The session-ready check's schedule stopped writing" applies, and `None` means the name or the region is wrong.
 
 To move the address to another topic, run `aws events update-api-destination --region <region> --name ithildin-<e>-push --invocation-endpoint "$address"` after the same `read -rs address`, then `unset address`, then the drill row again.
@@ -440,11 +442,25 @@ Each deployment's check on healthchecks.io runs by cron expression in the `Ameri
 
 #### Say who may clear a halt on the account
 
-A person's journaled `clear` ends a halt on its own only where the account's hard caps blob says so. Everywhere else the `clear` also has to name a release blob that only the owner's role can write, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal. The caps blob's top-level `release_needs_blob`, beside `format`, `account` and `limits`, says which. Only the JSON boolean `false` lets a `clear` alone end a halt. An absent field, or any other value, reads as set, so the owner's release blob is needed. [What releases a firing](halts-and-drills.md#how-a-sort-runs) gives the whole rule.
+A person's journaled `clear` ends a halt on its own only where the account's hard caps blob says so. Everywhere else the `clear` also has to name a release blob that only the owner's role can write, as `infra/modules/bucket` refuses every other principal on test's and shadow's buckets, and on live's once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it from that module. The caps blob's top-level `release_needs_blob`, beside `format`, `account`, `limits` and `holding_causes`, says which. Only the JSON boolean `false` lets a `clear` alone end a halt. An absent field, or any other value, reads as set, so the owner's release blob is needed. [What releases a firing](halts-and-drills.md#how-a-sort-runs) gives the whole rule.
 
-1. On shadow and paper, write `"release_needs_blob": false` into the caps blob, so the operator may clear as the charter allows. Write it with the caps blob's first write, which shadow's setup steps in [#321](https://github.com/l3a0/ithildin-runtime/issues/321) make, or every clear there needs the owner's release blob.
-2. On live, leave the field out, so only the owner ends a live halt, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal.
+1. On shadow and paper, write `"release_needs_blob": false` into the caps blob, so the operator may clear as the charter allows. Write it with the caps blob's first write, which step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) makes, or every clear there needs the owner's release blob.
+2. On live, leave the field out, so only the owner ends a live halt, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds live's bucket from `infra/modules/bucket`, which refuses every other principal a write of the caps and the releases.
 3. Read the field back after each write of the caps, with `aws s3 cp s3://<bucket>/accounts/<account>/caps.json -`, because a typo such as `"false"` in quotes reads as set and fails closed with nothing said.
+
+#### Say which faults hold the account
+
+A fault of a holding cause writes a halt in the account's halts folder, and every later decision halts on it until a person clears it. The caps blob's top-level `holding_causes`, beside `release_needs_blob`, lists the causes that hold. A set that is absent or cannot be read, or caps whose `release_needs_blob` reads as set, hold every cause. [Rule 7: a halt is final for its decision](design.md#rule-7-a-halt-is-final-for-its-decision) gives the rule.
+
+1. On shadow and paper, write the six words in the same write as `release_needs_blob`, at the caps blob's first write:
+
+   ```json
+   "holding_causes": ["unmatched_order", "snapshot_unstored", "price_kind_unstated", "quote_fault", "book_differs", "loss_unread"]
+   ```
+
+2. On live, leave it out, so every cause that writes a hold holds there.
+3. Read it back with the same `aws s3 cp` as above, and run the check in step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) on it, which compares the list with the six words. A list that holds anything but cause words, such as a word with a `-` in it, reads as every cause holding, which fails closed and holds on more than the drafts mean to. A misspelt cause word is kept and holds nothing, so the cause it meant does not hold, which fails open.
+4. Narrowing the set later frees no halt already written. Clear each one with `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds.
 
 ### Measure a stress move
 
@@ -689,7 +705,7 @@ A run that ended without its stop, such as one the host's timer ended or a machi
 
 ### Set up the test environment
 
-The test environment is the bucket, queues and roles that CI's `aws` job runs the store and queue suites against, in real S3 and SQS. [#78](https://github.com/l3a0/ithildin-runtime/issues/78) holds the plan it was built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what test is for. The configuration sits under `infra/`.
+The test environment is the bucket, queues and roles that `publish.yml`'s `aws` job runs the store and queue suites against, in real S3 and SQS. [#78](https://github.com/l3a0/ithildin-runtime/issues/78) holds the plan it was built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what test is for. The configuration sits under `infra/`.
 
 1. `infra/test/bootstrap/` holds what CI needs before it can run: the state bucket, GitHub's OIDC provider, the apply role, the test role, and a budget alarm with the account's alarm topic. The owner applies it.
 2. `infra/test/` holds the test bucket and the queues and rules `infra/test/routes.json` lists. `.github/workflows/infra.yml` applies it after each merge that changes `infra/` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
@@ -791,10 +807,144 @@ The drill passes when the email arrived, the limit reads 5 and the state read `O
 
 The bucket module carries OpenTofu's `prevent_destroy`, and other environments will call it, so retiring test removes the bucket from test's state rather than editing the module. In this order:
 
-1. Merge a pull request that removes the `aws` job from `ci.yml` and the `apply` job from `infra.yml`, so nothing writes to the bucket or applies to it again.
+1. Merge a pull request that removes the `aws` job from `publish.yml` and the `apply` job from `infra.yml`, so nothing writes to the bucket or applies to it again.
 2. Wait until the lifecycle has emptied the bucket of its current versions, noncurrent versions and delete markers, which takes at least three days. `aws s3api list-object-versions --bucket ithildin-runtime-test --max-items 1` shows no `Versions` and no `DeleteMarkers` once it has. Until then, wait a day and check again.
 3. Remove the bucket's resources from test's state, with `tofu -chdir=infra/test state list` and then `tofu -chdir=infra/test state rm` on each address under `module.bucket`. Then delete the empty bucket with `aws s3api delete-bucket --bucket ithildin-runtime-test`.
 4. Destroy the rest of test, the queues and rules, with `tofu -chdir=infra/test destroy`.
 5. The state bucket also carries `prevent_destroy`. Remove it from the bootstrap's state with `tofu -chdir=infra/test/bootstrap state rm aws_s3_bucket.state aws_s3_bucket_versioning.state`, and destroy the rest with `tofu -chdir=infra/test/bootstrap destroy -var state_bucket=<state bucket>`. The bootstrap's state stays in the bucket until the next step deletes it.
 6. Empty the state bucket of every version and delete it, with `aws s3api delete-objects` on each version `aws s3api list-object-versions` names, and then `aws s3api delete-bucket`.
 7. Delete the three secrets with `gh secret delete`, and the `test` GitHub environment under the repository's Settings.
+
+### Set up the shadow environment
+
+Shadow is the first environment a merge deploys to, so nothing it runs can start until its account holds a bucket, roles and routes. [#321](https://github.com/l3a0/ithildin-runtime/issues/321) holds the plan they were built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what shadow is for. The configuration sits under `infra/shadow/`, in three parts.
+
+1. `infra/shadow/bootstrap/` holds what a merge needs before it can apply or deploy to shadow: the state bucket, GitHub's OIDC provider, every role shadow runs, the two permissions boundaries the session-ready check's roles must take, and a budget alarm at 50 US dollars a month with the account's alarm topic. The owner applies it.
+2. `infra/shadow/bucket/` holds shadow's bucket, from `infra/modules/bucket`. Its settings are the owner's alone, so the owner applies it and no workflow does.
+3. `infra/shadow/` holds the queues and rules `infra/shadow/routes.json` lists. `.github/workflows/infra.yml` applies it after each merge that changes `infra/` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
+
+Each role's grant, and why each role holds it, sits in `infra/shadow/bootstrap/roles.tf`. Every role refuses the broker path, a recursive read of parameters, a write of any parameter under `/ithildin/`, a remote session or command on the VM, and any role in another account. The owner's role alone may open a Session Manager session on shadow's VM.
+
+#### Reach the shadow account
+
+Every command below runs as the shadow account's `OrganizationAccountAccessRole`, which AWS Organizations created with the account, and which shadow's bucket policy admits as the owner's role. It is reached the way [Reach the test account](#reach-the-test-account) reaches test's, from the management account's `ithildin-owner` user.
+
+1. The user holds `assume-shadow-admin`, which allows `sts:AssumeRole` on the shadow account's `OrganizationAccountAccessRole` alone, beside its `assume-test-admin`.
+2. An AWS CLI profile in `~/.aws/config` assumes the role from it, in the same form as test's profile with the shadow account's id.
+3. Before each step below, check that `aws sts get-caller-identity --query Account --output text` prints the shadow account, so nothing lands in test's.
+
+Run OpenTofu with the role's short-lived keys in the shell's environment, as test's section says, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`.
+
+#### Set it up, before the merge that adds it
+
+The order matters. Each step needs the one before it.
+
+1. **Create the account.** Create the shadow account in the organization from the management account, as test's was, then grant `ithildin-owner` the role and add the profile, as [Reach the shadow account](#reach-the-shadow-account) says.
+2. **Create the state bucket.** Run `aws s3api create-bucket --bucket <state bucket>` under a name of the owner's choosing, then `printf 'bucket = "%s"\n' <state bucket> > ~/.config/ithildin-runtime/shadow.tfbackend`.
+3. **Apply the bootstrap**, from the build's branch.
+   1. Run `tofu -chdir=infra/shadow/bootstrap init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend`.
+   2. Run `tofu -chdir=infra/shadow/bootstrap apply -var state_bucket=<state bucket> -var lake_bucket=<marketlake's bucket>`, where `<marketlake's bucket>` is the bucket the data worker's `lake_bucket` setting names. The apply prints the apply, deploy and data roles' ARNs, the two boundaries' ARNs and the alarm topic's ARN.
+   3. Subscribe an address to the alarm topic and confirm it, by the steps in [Confirm an alarm email subscription](#confirm-an-alarm-email-subscription), with `<region>` `us-east-1`.
+4. **Apply the bucket**, from the same branch, with `tofu -chdir=infra/shadow/bucket init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow/bucket apply`.
+5. **Write the ping and push addresses.** Create shadow's ntfy topic under a name nobody can guess, and shadow's dead-man check on healthchecks.io with the schedule [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives. Write each address as a `SecureString` under `/ithildin/shadow/heartbeat/`, reading it without echoing it, so it stays out of the shell's history.
+   1. Run `read -rs address`, then `aws ssm put-parameter --name /ithildin/shadow/heartbeat/push_topic --type SecureString --value "$address"`, then `unset address`.
+   2. Do the same for the check's ping address under `/ithildin/shadow/heartbeat/dead_man`.
+
+   The two names follow the keys of the same names in `runtime/settings.py`, which the VM's provisioning step writes from them. Only the VM's role may read them, and no role but the owner's may write any parameter under `/ithildin/`.
+6. **Create the session-ready route's connection and destination**, by the steps in [Write the session-ready route's address](#write-the-session-ready-routes-address), with `<e>` `shadow`. Keep the destination's ARN for step 8. The route's boundary admits only a destination named `ithildin-shadow-push`.
+7. **Write shadow's hard caps blob.** Write `accounts/shadow1/caps.json` in shadow's bucket, where `shadow1` is the account alias `runtime/deployment.py` gives shadow. The bucket refuses a write or delete of that key to every principal but the owner's role.
+   1. The blob is a JSON object with five top-level fields: `"format": 1`, `"account": "shadow1"`, `"limits"`, `"release_needs_blob": false`, and `"holding_causes"`, the list of the six cause words [Say which faults hold the account](#say-which-faults-hold-the-account) gives. Write `release_needs_blob` and `holding_causes` at the top level, beside the other three, never inside `limits`. A blob without the list, or with a list that holds anything but cause words, such as a word with a `-` in it, holds the account on every cause, a quote that ages after the gate included, which the owner's ruling leaves to halt its decision alone on shadow. A misspelt cause word is kept and holds nothing, so the cause it meant does not hold, and neither does any of the six an empty list leaves out. Only the JSON boolean `false` lets the operator's journaled `clear` end a halt on shadow, as the charter allows, and [PR #313](https://github.com/l3a0/ithildin-runtime/pull/313), which closes [#303](https://github.com/l3a0/ithildin-runtime/issues/303), adds the general step on this page as `#### Say who may clear a halt on the account`. A blob without the field, or with any other value such as `"false"` in quotes, reads as set, and every `clear` on shadow then needs the owner's release blob.
+   2. `limits` holds every field `parse_caps` in `core/limits.py` reads, and no other: `max_order_qty` and `max_position`, each a JSON object of instruments to decimal strings, `max_gross`, `loss_stop`, `share`, `share_step`, `stress_move`, `stress_low` and `stress_high` as decimal strings, `max_open_orders`, `moc_cutoff` and `stress_max_age_days` as JSON integers, `stress_vintage` as a SHA-256 and `stress_through` as a date. The owner sets each value, because a cap is a capital limit. `share` is a share of the account's value for the session before the decision: the net cap is that value times `share`, divided by `stress_move`, as [Where the limits come from](architecture/05-building-blocks.md#where-the-limits-come-from) says. [Measure a stress move](#measure-a-stress-move) gives the stress fields.
+   3. Check the file before writing it, with `uv run python -c 'import sys; from ithildinruntime.core.holding import CAUSES; from ithildinruntime.core.limits import parse_caps, parse_holding_causes as causes, parse_release_needs_blob as needs; d = open(sys.argv[1], "rb").read(); parse_caps(d, "shadow1"); print(needs(d, "shadow1"), causes(d, "shadow1") == frozenset(CAUSES))' <file>`. It prints `False True` for a blob a session can read, a `clear` alone can release, and whose holding causes are exactly the six words, and a halt's reason for any other. `True` in place of the first word means a `clear` needs the owner's release blob, and `False` in place of the second means the list is missing, unread, empty, or holds a word other than the six.
+   4. Write it with `aws s3api put-object --bucket ithildin-runtime-shadow --key accounts/shadow1/caps.json --body <file>`, from a file outside the repository.
+   5. Read it back with `aws s3 cp s3://ithildin-runtime-shadow/accounts/shadow1/caps.json <copy>`, and run step 3's check on `<copy>`, expecting `False True` again.
+8. **Set up the `shadow` GitHub environment.** Run `scripts/setup-repo.sh l3a0/ithildin-runtime`, which creates the `shadow` GitHub environment, limited to `main` with no reviewer, as `test` is. Then set the environment's four secrets, each with `gh secret set <name> --env shadow --repo l3a0/ithildin-runtime`, which asks for its value, so none enters the shell's history. No tracked file names the shadow account.
+
+   **Table:** The `shadow` environment's secrets, and where each value comes from
+
+   | Secret | Value | Read by |
+   | --- | --- | --- |
+   | `AWS_SHADOW_APPLY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn` | `infra.yml`'s `tofu apply (shadow)` job |
+   | `TF_STATE_BUCKET_SHADOW` | The state bucket's name from step 2 | the same job |
+   | `AWS_SHADOW_DEPLOY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw deploy_role_arn` | the deploy job [#322](https://github.com/l3a0/ithildin-runtime/issues/322) adds |
+   | `SHADOW_PUSH_DESTINATION_ARN` | The destination's ARN from step 6 | the session-ready check [#323](https://github.com/l3a0/ithildin-runtime/issues/323) adds to `infra/shadow` |
+
+9. **Apply the routes**, from the same branch, with `tofu -chdir=infra/shadow init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow apply`.
+10. **Grant the data worker the lake.** Put the data role's ARN, from `tofu -chdir=infra/shadow/bootstrap output -raw data_role_arn`, under `shadow` in marketlake's `RUNTIME_READERS` secret and in its `live.tfvars`, and apply marketlake's `infra/live/` from the laptop, as [l3a0/marketlake#1051](https://github.com/l3a0/marketlake/issues/1051) lays out. Until then every download the data worker makes is refused and every decision halts.
+
+Two checks follow the merge.
+
+1. The merge's own `Infra` run is the apply role's first real plan of shadow, because step 9 ran as the owner's role. Check that its `tofu apply (shadow)` job ends with no changes to apply. A grant the apply role lacks fails that run with AWS's "access denied" naming the action. The fix is to add the grant in `infra/shadow/bootstrap/roles.tf`, merge it, re-apply the bootstrap from `main` as step 3 says, and re-run the workflow with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main`.
+2. In a checkout of `main`, run step 3's and step 4's `init`, then `plan` for each of `infra/shadow/bootstrap` and `infra/shadow/bucket` with the same variables, and expect no changes. Both were applied from the build's branch, and no workflow compares either with what merged.
+
+After every apply of the bootstrap, check that the alarm topic still has its confirmed subscription, as test's section says.
+
+#### Drill shadow's budget alarm
+
+Run this once, once the month's spend has passed 0.01 US dollars, and record the result on [#332](https://github.com/l3a0/ithildin-runtime/issues/332), as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Follow [Drill the budget alarm](#drill-the-budget-alarm) with three changes: the budget is `ithildin-shadow-monthly` in the shadow account, the `apply` runs in `infra/shadow/bootstrap` with step 3's variables and `-var budget_limit=0.01`, and the limit put back reads 50, which AWS prints as `50.0`. AWS Budgets emails on actual spend once a month, so the drill leaves the alarm unable to email for the rest of that month. The record names no address, account id, ARN or queue URL.
+
+#### Drill shadow's rollback
+
+Run this once, after the merge that adds `infra/shadow` and before [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s pull request merges, which starts shadow's sessions, and record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
+
+1. Merge a pull request that changes how long shadow's queues keep a message from 86400 to 86401 seconds, in `infra/shadow/main.tf`'s `message_retention_seconds` and the 86400 that `infra/shadow/tests/shadow.tftest.hcl` pins. It changes nothing under `src/`.
+2. Check that the merge's `Infra` run ran its `tofu apply (shadow)` job and that its summary lists an `update` of `module.routes.aws_sqs_queue.this[…]`, then read `aws sqs get-queue-attributes --queue-url $(aws sqs get-queue-url --queue-name ithildin-shadow-data --query QueueUrl --output text) --attribute-names MessageRetentionPeriod` and expect 86401.
+3. Merge the revert of that pull request, and expect step 2's job to have run again and its read to show 86400.
+4. Check that the job's guard refuses a plan that removes a rule. In a checkout of `main`, after step 9's `init`, delete one rule from `infra/shadow/routes.json`, run `tofu -chdir=infra/shadow plan -out=<plan file>` and then `tofu -chdir=infra/shadow show -json <plan file> | python3 infra/ci/refuse_route_deletes.py`, and expect exit 1 with the guard's message. Restore the file with `git checkout -- infra/shadow/routes.json`, run `uv run python -m tests.support.shadow_routes_file`, plan and pipe again, and expect "the plan deletes, replaces and disables no queue, rule, target or queue policy".
+5. Check the backstop. The apply role trusts only GitHub's token, so ask IAM's policy simulator as the owner's role: `aws iam simulate-principal-policy --policy-source-arn $(tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn) --action-names events:DeleteRule events:RemoveTargets events:DisableRule sqs:DeleteQueue --resource-arns <a rule's ARN> <a queue's ARN> --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text`, with the ARNs from `aws events list-rules --name-prefix ithildin-shadow-data` and `aws sqs get-queue-attributes --queue-url <the data queue's URL> --attribute-names QueueArn`, and expect `explicitDeny` for each.
+
+#### Change a role's grant or the bucket's settings
+
+Every shadow role but the session-ready check's two lives in the bootstrap, so a change to a grant waits for the owner's apply. Merge the change, then run step 3's `init` and `apply` again from `main`. Change the bucket the same way, with step 4's. A component that starts a read or a write no grant allows halts on shadow until that apply, which costs a shadow session and no money.
+
+#### Clear a lock a failed apply leaves on shadow
+
+1. Check in [the Infra workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/infra.yml) that no `tofu apply (shadow)` job is still running.
+2. Find the lock's id. A cancelled apply prints none, so take it from the next run's `Plan` error after its five-minute wait, or read the lock file with `aws s3 cp s3://<state bucket>/shadow/terraform.tfstate.tflock -`, whose `Who` field says whether a laptop's plan, such as a drill's, holds it rather than a run. Then run step 9's `init` and `tofu -chdir=infra/shadow force-unlock <lock id>`.
+3. Re-apply `main`'s configuration with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main`.
+
+#### Roll back a bad apply on shadow
+
+- **`infra/shadow`:** revert the merge that changed it, in a pull request, and the revert's merge applies the earlier configuration. Rules only grow, as [Environment rule 10](architecture/07-deployment.md#environment-rule-10-how-an-environments-infrastructure-is-applied) says. So a revert that drops a rule or a queue from `infra/shadow/routes.json` stops at the job's step `Refuse a plan that removes or disables a queue, rule, target or queue policy`, before the apply, with the message "the plan deletes, replaces or disables a queue, rule, target or queue policy". The apply role is refused deleting a queue, a rule or a target too, as a backstop, while only the guard stops a queue policy's removal. So in the revert's pull request, restore `infra/shadow/routes.json` from the commit the revert undoes, with `git checkout <that commit> -- infra/shadow/routes.json`, then run `uv run python -m tests.support.shadow_routes_file`, which keeps every rule the file holds and adds any the reverted table needs.
+- **`infra/shadow/bootstrap` and `infra/shadow/bucket`:** revert the bad change in a pull request, and once it merges, run that configuration's `init` and `apply` again from `main`, from the laptop. The revert's own `Infra` run happens under the bad bootstrap, so after the laptop's apply re-run it with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main` and check that its `tofu apply (shadow)` summary reads "No changes."
+
+### Publish the runtime's image
+
+Each push to `main` publishes the runtime's image, through `.github/workflows/publish.yml`, as [Which jobs build and publish the image](architecture/07-deployment.md#which-jobs-build-and-publish-the-image) says. Three steps are the owner's, two once at the start and one whenever a run fails.
+
+#### Move the test role's trust, when the publishing workflow merges
+
+The test role trusts one workflow file on `main`. The pull request that adds `publish.yml` moves that trust from `ci.yml` to `publish.yml` in `infra/test/bootstrap/roles.tf`, and no workflow applies the bootstrap.
+
+1. Merge the pull request. Its first `Publish` run fails at its `aws` job's `configure-aws-credentials` step, with AWS refusing to assume the role, so nothing publishes yet. Applying before the merge instead would fail every `aws` run of a merge that lands in between.
+2. In a checkout of `main`, run step 5's `init` and `apply` from [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it) again.
+3. Read the trust back with `aws iam get-role --role-name ithildin-test-ci --query 'Role.AssumeRolePolicyDocument.Statement[0].Condition'`, with the test account's profile set as [Reach the test account](#reach-the-test-account) says, and expect its `sub` to end in `workflows/publish.yml@refs/heads/main`.
+4. Re-run the failed `aws` job of every `Publish` run that failed between the merge and the apply, from each run's page, with "Re-run failed jobs". Each reuses the image its run built, which the run keeps 7 days.
+5. Record the apply as a dated line on [#319](https://github.com/l3a0/ithildin-runtime/issues/319).
+
+Reverting the publishing workflow needs the same apply from `main` after the revert merges, as [Roll back a bad apply](#roll-back-a-bad-apply) says of the bootstrap.
+
+#### Make the image's package public, after its first publish
+
+The VM pulls the image by digest with no GitHub credential, which works only once the package is public. GitHub makes a new package private.
+
+1. Wait for the first `Publish` run whose `publish` job passed. Its summary names the digest it pushed.
+2. Open the package's settings, at `https://github.com/users/l3a0/packages/container/ithildin-runtime/settings`, and under "Danger Zone" change its visibility to public.
+3. Check it with no login and no Docker. Ask for an anonymous token with `t=$(curl -s "https://ghcr.io/token?scope=repository:l3a0/ithildin-runtime:pull" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')`, then fetch the manifest with `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $t" -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' https://ghcr.io/v2/l3a0/ithildin-runtime/manifests/<digest>`. A `200` means the package is public. A private package gives no token, so the first command fails and the second prints `401` or `403`. A `404` means the digest is wrong.
+4. Record it as a dated line on [#319](https://github.com/l3a0/ithildin-runtime/issues/319).
+
+#### When a Publish run fails
+
+A failed run pages nobody, and shadow stays on the image it last deployed. GitHub emails the person who pushed the commit, where their notification settings send one. Read [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml) to see which job failed.
+
+1. **`checks` failed with an error line naming a job.** That job of the commit's `ci.yml` run did not pass. Re-run its failed jobs. If they pass, re-run the `Publish` run's failed jobs within 7 days, which re-runs `checks` and `publish` on the image it built. If they fail again, fix the cause in a pull request, whose merge publishes a new image.
+2. **`checks` hit its 50-minute limit, and the last "Waiting for" line names a job.** That job of the `ci.yml` run never finished. Cancel the `ci.yml` run if it is still going, re-run its failed jobs, then re-run the `Publish` run's failed jobs.
+3. **`checks` hit its 50-minute limit waiting for "ci.yml's run".** GitHub made no `ci.yml` run for the push, and a manual dispatch of `ci.yml` does not count, because the gate reads push runs only. That commit cannot publish, and the next merge to `main` publishes its own.
+4. **`checks` failed after five failed reads of GitHub.** Its error line quotes what `gh` printed. Re-run the `Publish` run's failed jobs.
+5. **`checks` failed with any other error line**, such as two `ci.yml` runs for one push. Re-run the `Publish` run's failed jobs once, and if it fails the same way, read the docstring of `scripts/wait_for_checks.py`.
+6. **`aws` failed on the role.** The test role's trust does not name `publish.yml`, so apply the bootstrap from `main` as the first subsection above says.
+7. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
+8. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
+9. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
+
+A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest.

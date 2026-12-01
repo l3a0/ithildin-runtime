@@ -87,7 +87,7 @@ testpaths = ["tests"]
 # Puts the repo root on the path, so a test can import both the package under
 # src/ and the helpers under tests/support/.
 pythonpath = ["."]
-# The `aws` cases run only in ci.yml's push-only `aws` job, which passes `-m aws`. A
+# The `aws` cases run only in publish.yml's push-only `aws` job, which passes `-m aws`. A
 # later -m on the command line replaces this one. Each marker here names the CI job
 # that runs it, and tests/test_suite_split.py fails when some combination of them
 # runs in no job.
@@ -109,7 +109,7 @@ addopts = "-ra --strict-markers -m 'not aws and not replication and not slow_dat
 # tests/support/printout.py, which says why 21. Every other test keeps 10.
 faulthandler_timeout = 600
 markers = [
-    "aws: runs against the test environment in AWS, in ci.yml's aws job only",
+    "aws: runs against the test environment in AWS, in publish.yml's aws job only",
     "replication: test 1 of #4, in ci.yml's replication job, which passes `-m replication`",
     "slow_data: the slowest data tests, in ci.yml's slow-data job, which passes `-m slow_data`",
 ]

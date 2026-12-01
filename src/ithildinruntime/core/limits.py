@@ -33,6 +33,7 @@ __all__ = [
     "RISK_SECTION",
     "check_constraints",
     "parse_caps",
+    "parse_holding_causes",
     "parse_loss_stop",
     "parse_release_needs_blob",
     "require_current",
@@ -56,6 +57,8 @@ _MAX_STRESS_AGE_DAYS = 365
 # How much of a refused value a halt shows, since its reason is stored and sent.
 _SHOWN = 80
 _NET_CAP_PLACES = 4
+# A cause word as a halt's key carries it, with no `-`, which separates the key's parts.
+_CAUSE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_]*")
 _PLAIN = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?")
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _SHARES = ("max_order_qty", "max_position")
@@ -140,6 +143,28 @@ def parse_release_needs_blob(data: bytes, account: str) -> bool:
     except Halt:
         return True
     return written is not False
+
+
+def parse_holding_causes(data: bytes, account: str) -> frozenset[str] | None:
+    """The caps' top-level `holding_causes`, or `None` where it reads as every cause holding.
+
+    It sits beside `limits`, as `release_needs_blob` does, so `parse_caps` never
+    halts on it, and it never halts either. Only a blob of format 1 naming
+    `account` whose field is a JSON list of cause words, each a word a halt's
+    key can carry, gives a set. An absent field, a list holding anything else,
+    and a blob that cannot be read give `None`, so a fault meeting it holds the
+    account. A word this release raises no halt for is kept, and holds nothing.
+    """
+    try:
+        _limits(data, account)
+        written = _json(data).get("holding_causes")
+    except Halt:
+        return None
+    if not isinstance(written, list):
+        return None
+    if not all(isinstance(w, str) and _CAUSE.fullmatch(w) for w in written):
+        return None
+    return frozenset(written)
 
 
 def written_loss_stop(strategy: StrategyConfig) -> Decimal:

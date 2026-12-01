@@ -11,7 +11,7 @@ Events repeated, delayed, reordered and dropped at random come from the
 folder's seeded `Faults`, so those cases run over the folder alone, and so do
 the pipe's own cases.
 
-On the test queues, which ci.yml's `aws` job reaches on each push to `main`:
+On the test queues, which publish.yml's `aws` job reaches on each push to `main`:
 
 1. Every case shares the bucket and the queues, so each case's keys sit under
    the run's date and an hour of the case's own, which `_AWS_CASES` numbers,

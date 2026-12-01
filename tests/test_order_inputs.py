@@ -38,6 +38,7 @@ from ithildinruntime.core import (
     StopState,
     StoreUnavailable,
     Valuation,
+    account_halt_key,
     account_halts_prefix,
     caps_key,
     kill_switch_key,
@@ -262,7 +263,10 @@ def test_5_a_quote_is_judged_at_the_time_of_the_check_and_not_of_the_decision(la
     world.store.after = after
     if late:
         halted(world, "GLD's quote cannot be read")
-        assert world.kinds() == ["intent", "abandoned"]
+        # The quote passed at the decision and aged by the order's own check, and live's caps,
+        # which this world writes, hold the account on it under the cause quote_aged.
+        assert world.kinds() == ["intent", "hold", "abandoned"]
+        assert halts_listed(world) == [account_halt_key(ACCOUNT, "execution", "quote_aged", AT, 1)]
     else:
         assert world.send() is OrderState.ACKNOWLEDGED and world.rebuilt() == 1
 
@@ -316,11 +320,18 @@ def test_5_a_quote_that_ages_after_the_gate_stops_the_order(
             lambda: world.send(1, account),
         )
         assert world.state() is OrderState.ABANDONED
-        # A `sending` on its own reads as in doubt, so none is begun past the moment.
-        assert world.kinds()[-2] == entry_of
+        # A `sending` on its own reads as in doubt, so none is begun past the moment. Live's caps,
+        # which this world writes, hold the account on a quote that aged after the gate.
+        assert world.kinds()[-3:] == [entry_of, "hold", "abandoned"]
+        assert halts_listed(world) == [account_halt_key(ACCOUNT, "execution", "quote_aged", AT, 1)]
     else:
         assert world.send(1, account) is OrderState.ACKNOWLEDGED
     assert moved
+
+
+def halts_listed(world: World) -> list[str]:
+    """The keys of the account's halts folder."""
+    return world.store.list(account_halts_prefix(ACCOUNT), None)
 
 
 def _stopped_again(world: World, match: str, call: Callable[[], object]) -> None:
@@ -359,7 +370,9 @@ def test_5_a_quote_with_no_stamp_halts_by_the_gates_own_words() -> None:
     bad = replace(made.quotes[gates.GLD], bid_at=None)
     world = World(snapshot=replace(made, quotes={**made.quotes, gates.GLD: bad}))
     halted(world, "GLD's quote cannot be read: its bid has the stamp")
-    assert world.kinds() == ["intent", "abandoned"]
+    # A quote with no stamp fails at the decision too, so it holds as the gate's quote fault.
+    assert world.kinds() == ["intent", "hold", "abandoned"]
+    assert halts_listed(world) == [account_halt_key(ACCOUNT, "execution", "quote_fault", AT, 1)]
 
 
 def test_5_a_quote_of_an_instrument_the_gate_did_not_mark_ends_no_order() -> None:

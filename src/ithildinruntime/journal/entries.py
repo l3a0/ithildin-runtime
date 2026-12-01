@@ -45,6 +45,7 @@ from ithildinruntime.core import (
     encode,
     is_broker_id,
     is_firing,
+    is_halt_firing,
     is_sha256,
     shows_instrument,
 )
@@ -65,6 +66,7 @@ __all__ = [
     "DisputedFillEntry",
     "ExpiredEntry",
     "FillEntry",
+    "HoldEntry",
     "InDoubtEntry",
     "IntentEntry",
     "LostEntry",
@@ -585,6 +587,28 @@ class ClearEntry:
     reason: str
 
 
+@dataclass(frozen=True)
+class HoldEntry:
+    """A halt that holds the account until a person clears it, stored in its halts folder.
+
+    `core.holding` says which faults hold. The blob in the account's halts
+    folder is what every later decision reads, and this entry is its record in
+    the journal, written after the blob.
+
+    - `firing` is the halt's name, `<component>-<cause>-<timestamp>-<count>`,
+      which is the firing a `clear` names to release it.
+    - `reason` is why it holds, as the halt that wrote it says, or that recover
+      found the blob with no entry.
+
+    The fold keeps the first entry of each firing by its number, so a second
+    one, such as two stages finding one blob could write, changes nothing. Only
+    execution with a broker writes one.
+    """
+
+    firing: str
+    reason: str
+
+
 Record = (
     OpeningEntry
     | ReadEntry
@@ -617,6 +641,7 @@ Record = (
     | RowCancelAnswerEntry
     | SwitchDoneEntry
     | ClearEntry
+    | HoldEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -652,6 +677,7 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "row_cancel_answer": RowCancelAnswerEntry,
         "switch_done": SwitchDoneEntry,
         "clear": ClearEntry,
+        "hold": HoldEntry,
     }
 )
 _NAMES: Mapping[type, str] = MappingProxyType({kind: name for name, kind in KINDS.items()})
@@ -809,6 +835,11 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield "it names no firing's id"
             if record.release is not None and not is_sha256(record.release):
                 yield "its release blob's SHA-256 is none"
+            if not record.reason:
+                yield "it gives no reason"
+        case HoldEntry():
+            if not is_halt_firing(record.firing) or "/" in record.firing:
+                yield "it names no account halt's firing"
             if not record.reason:
                 yield "it gives no reason"
         case TakeoverEntry():

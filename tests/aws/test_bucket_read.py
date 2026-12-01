@@ -1,6 +1,6 @@
 """The read-only bucket's S3 adapter against the test environment's versioned bucket.
 
-These cases run only in ci.yml's `aws` job, on a push to main, with the test
+These cases run only in publish.yml's `aws` job, on a push to main, with the test
 role. moto returns no checksum on a read, so this is where the S3 bucket is
 shown reading S3's own version id and whole-object SHA-256 for an object
 stored the way marketlake's upload stores one. The role already writes and
@@ -37,7 +37,7 @@ _CONFIG = Config(region_name="us-east-1", retries={"mode": "standard", "total_ma
 def run() -> str:
     value = os.environ.get("ITHILDIN_TEST_RUN", "")
     if not value:
-        pytest.fail("ITHILDIN_TEST_RUN is empty. ci.yml's aws job sets it.")
+        pytest.fail("ITHILDIN_TEST_RUN is empty. publish.yml's aws job sets it.")
     return value
 
 

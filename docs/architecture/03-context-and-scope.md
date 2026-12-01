@@ -399,9 +399,12 @@ loses none of another's rows.
 
 Data's stage ends its own decision on each of these. [A fill is measured from the
 decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)
-says which halts hold an account until a person clears them, and
-[#150](https://github.com/l3a0/ithildin-runtime/issues/150) is asked to build
-that hold.
+says which halts hold an account until a person clears them. Recover holds the
+account on data's halt for a snapshot that cannot be stored or confirmed, a price of
+unstated kind or a quote that cannot be read, and the gate's check of the plan holds it
+on a quote fault. At an order's own check, after the plan's, a fault only the quote's age
+explains holds under `quote_aged`, only where every cause holds, as
+[Rule 7: a halt is final for its decision](../design.md#rule-7-a-halt-is-final-for-its-decision) says.
 
 A reason says what the bucket held, and not why it held no more. marketlake's own
 capture host says why.
@@ -507,8 +510,8 @@ says.
 On shadow and paper that halt holds no account, and neither does a quote that reaches
 its maximum after the gate and before the broker call, because each quote was a price
 when the gate judged it. Once recover has settled any plan left unfinished, the next
-decision trades on its own quotes. On live, as with
-every cause, the account is held until the owner clears it.
+decision trades on its own quotes. On live, where every cause holds, each holds the account
+under the cause `quote_aged` until the owner clears it.
 
 The check narrows the case of one leg sent without its partner, and does not close
 it. A send slower than the margin still meets its partner's quote past its maximum at
@@ -771,7 +774,7 @@ The alert channel is how an alarm reaches the owner, and it has three routes.
 
 1. **healthchecks.io's ntfy push and email integrations** carry the dead-man checks' alarms. No runtime VM holds an address for them.
 2. **The push topic** is an ntfy topic of an environment's own. Shadow, paper and live each hold one, separate from marketlake's and from each other's, on the same phone. Every push an environment's VM or AWS account sends straight to ntfy goes to that environment's topic. An environment's VM, parameters and EventBridge route hold only that environment's address, and no runtime VM, parameter or EventBridge route holds marketlake's topic address. [An ntfy topic's name is its only password](https://docs.ntfy.sh/publish/), so that separation holds only while no address can be guessed or derived from another environment's. This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that each topic's name is a long random value. Every environment, live included, posts to ntfy's free public server, which takes about 250 pushes a day from one address, so each name is kept as a secret and enters no tracked file. Of the runtime's processes, only monitoring and the forwarder on the host hold its address: monitoring posts its own pages, and every other process writes its alarm to the host's journal, which the forwarder reads and pages, as [Alarms of the alert channel](../halts-and-drills.md#alarms-of-the-alert-channel) says. Outside the processes, the session-ready route reaches the topic too, as [#259](https://github.com/l3a0/ithildin-runtime/issues/259) builds it.
-3. **Email through an SNS topic** goes with two alarms, the promotion check and the live drill check, which say that a scheduled job stopped running, and with the test account's budget alarm. [Email on two checks](07-deployment.md#environment-rule-9-email-on-two-checks) says how.
+3. **Email through an SNS topic** goes with two alarms, the promotion check and the live drill check, which say that a scheduled job stopped running, and with the test and shadow accounts' budget alarms. [Email on two checks](07-deployment.md#environment-rule-9-email-on-two-checks) says how.
 
 A ping says only that a decision finished. The jobs [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) lists, such as the daily report, run apart from a decision and get no check of their own. Monitoring reads each job's age and pages through the alert channel, as that section says.
 

@@ -1,8 +1,9 @@
 """Every test runs in some CI job, and every job a pull request runs is required, for #289.
 
-The suite is split across ci.yml's jobs by marker. The `-m` in `addopts` deselects
-the marked tests from a plain run, which is what the `test` job does, and each other
-job selects its own marker with `-m`. A test falls out of every job when no job's
+The suite is split by marker across ci.yml's jobs and publish.yml's `aws` job, which
+runs its suite inside the test image. The `-m` in `addopts` deselects the marked tests
+from a plain run, which is what the `test` job does, and each other job selects its own
+marker with `-m`. A test falls out of every job when no job's
 expression selects its markers, and nothing fails when that happens, because a
 deselected test is not a failure. So this evaluates each job's expression, with
 pytest's own parser, against every combination of the markers `pyproject.toml`
@@ -13,6 +14,12 @@ The same holds only while the jobs select by marker alone. So no job's pytest st
 and nothing in `addopts`, the rest of pytest's settings or a `conftest.py`, may name
 a path, a `-k` expression, a deselection or an ignore, and no job may be allowed to
 fail.
+
+The `aws` job runs pytest inside the test image with `docker run`, so its options before
+the image are held to a short list, and none may set a `PYTEST` variable. ci.yml's `image`
+job runs pytest only with `--collect-only`, which runs no test, so the test that every job
+a pull request runs is required leaves it out, and #320 makes the image's build a required
+check.
 
 These checks read text, so they see only the forms they name: pyproject.toml's
 pytest section, a second settings file at the root, the words in `DROPPING` in a
@@ -43,6 +50,13 @@ from _pytest.mark.expression import Expression
 ROOT = Path(__file__).resolve().parents[1]
 REPLICATION_CACHE = ".pytest_cache/d/replication"
 CI = ROOT / ".github" / "workflows" / "ci.yml"
+PUBLISH = ROOT / ".github" / "workflows" / "publish.yml"
+# The image publish.yml's `aws` job runs pytest in, which image.yml builds.
+TEST_IMAGE = "ithildin-runtime:test"
+# The options that `docker run` may pass before that image, each with its value but
+# `--rm`. Any other, such as `--entrypoint`, could run something other than pytest.
+DOCKER_FLAGS = {"--rm"}
+DOCKER_OPTIONS = {"--user", "--volume", "--workdir", "--env"}
 RULESET = ROOT / ".github" / "rulesets" / "default.json"
 # The arguments a job's pytest step may pass, other than `-m` and its expression.
 ALLOWED = {"-n", "auto", "--dist", "loadgroup", "-v"}
@@ -95,21 +109,48 @@ def default() -> str:
     return selection(shlex.split(_pytest_settings()["addopts"]))
 
 
-def jobs() -> dict[str, tuple[dict, list[str]]]:
-    """Each ci.yml job that runs pytest, with its definition and its pytest arguments."""
+def pytest_arguments(run: str) -> list[str] | None:
+    """The arguments a step's command passes pytest, or None where it runs no pytest.
+
+    Two forms run it: `uv run pytest` on the runner, and `docker run` of the test image
+    with `pytest` as its command, which publish.yml's `aws` job uses.
+    """
+    words = shlex.split(run)
+    if words[:3] == ["uv", "run", "pytest"]:
+        return words[3:]
+    if words[:2] == ["docker", "run"] and TEST_IMAGE in words:
+        at = words.index(TEST_IMAGE)
+        options = iter(words[2:at])
+        for option in options:
+            if option in DOCKER_OPTIONS:
+                value = next(options, None)
+                assert value is not None, f"{option} takes a value: {run!r}"
+                if option == "--env":
+                    assert "PYTEST" not in value, f"the container sets {value}: {run!r}"
+            else:
+                assert option in DOCKER_FLAGS, f"docker run passes {option}: {run!r}"
+        assert words[at + 1 : at + 2] == ["pytest"], f"the test image runs no pytest: {run!r}"
+        return words[at + 2 :]
+    assert "pytest" not in words, f"a step runs pytest in a form this does not read: {run!r}"
+    return None
+
+
+def jobs() -> dict[str, tuple[dict, list[str], Path]]:
+    """Each job that runs pytest, with its definition, its pytest arguments and its file."""
     found = {}
-    for name, job in yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"].items():
-        for step in job["steps"]:
-            words = shlex.split(step.get("run", ""))
-            if words[:3] == ["uv", "run", "pytest"]:
-                assert name not in found, f"{name} runs pytest twice"
-                found[name] = (job, words[3:])
+    for workflow in (CI, PUBLISH):
+        for name, job in yaml.safe_load(workflow.read_text(encoding="utf-8"))["jobs"].items():
+            for step in job.get("steps", []):
+                arguments = pytest_arguments(step.get("run", ""))
+                if arguments is not None:
+                    assert name not in found, f"{name} runs pytest twice"
+                    found[name] = (job, arguments, workflow)
     return found
 
 
 def expressions() -> dict[str, str]:
     """Each job's selection, which is `addopts`'s where the job passes no `-m`."""
-    return {name: selection(args) or default() for name, (_, args) in jobs().items()}
+    return {name: selection(args) or default() for name, (_, args, _) in jobs().items()}
 
 
 def test_the_jobs_are_the_ones_this_reads() -> None:
@@ -147,7 +188,7 @@ def test_every_combination_of_markers_runs_in_some_job() -> None:
 
 
 def test_no_job_selects_by_anything_but_a_marker() -> None:
-    for name, (_, args) in jobs().items():
+    for name, (_, args, _) in jobs().items():
         rest = without_selection(args)
         assert set(rest) <= ALLOWED, f"{name} passes {sorted(set(rest) - ALLOWED)}"
 
@@ -191,10 +232,10 @@ def conftests() -> list[Path]:
 
 
 def test_no_job_that_runs_pytest_may_fail() -> None:
-    for name, (job, _) in jobs().items():
+    for name, (job, _, _) in jobs().items():
         assert "continue-on-error" not in job, f"{name} may fail and still pass"
         for step in job["steps"]:
-            if step.get("run", "").startswith("uv run pytest"):
+            if pytest_arguments(step.get("run", "")) is not None:
                 assert "continue-on-error" not in step, f"{name}'s pytest step may fail"
 
 
@@ -202,7 +243,7 @@ def test_each_job_saves_the_replications_run_under_its_own_key() -> None:
     """Two jobs saving under one key race, and the one that loses logs a failed save."""
     saving = set()
     for name, job in yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"].items():
-        for step in job["steps"]:
+        for step in job.get("steps", []):
             uses, given = step.get("uses", ""), step.get("with", {})
             if uses.startswith("actions/cache") and given.get("path") == REPLICATION_CACHE:
                 assert "${{ github.job }}" in given["key"], f"{name}'s cache key"
@@ -218,7 +259,12 @@ def test_every_job_a_pull_request_runs_is_required() -> None:
         if r["type"] == "required_status_checks"
     ]
     required = {c["context"] for c in rule["parameters"]["required_status_checks"]}
-    # Only `aws` is limited to a push to main, which its condition says.
-    on_pulls = {name for name, (job, _) in jobs().items() if "if" not in job}
+    # Only `aws` is limited to a push to main, which publish.yml's trigger says.
+    assert yaml.safe_load(PUBLISH.read_text(encoding="utf-8"))[True] == {
+        "push": {"branches": ["main"]}
+    }
+    on_pulls = {
+        name for name, (job, _, workflow) in jobs().items() if workflow == CI and "if" not in job
+    }
     assert on_pulls == {"test", "replication", "slow-data"}
     assert on_pulls <= required

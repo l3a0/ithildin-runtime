@@ -1,0 +1,291 @@
+{
+  "Statement": [
+    {
+      "Action": "s3:*",
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/ithildin-shadow-supervisor",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-data",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-alpha",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-cost",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-risk",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-portfolio",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-execution",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-monitoring",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-vm",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-deploy",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-apply",
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow",
+        "arn:aws:s3:::ithildin-runtime-shadow/*"
+      ],
+      "Sid": "RefuseUnlistedPrincipals"
+    },
+    {
+      "Action": "s3:PutObject",
+      "Condition": {
+        "Null": {
+          "s3:if-none-match": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/journal/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/sim/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/halts/*"
+      ],
+      "Sid": "RefuseCreateOnlyWritesWithoutIfNoneMatch"
+    },
+    {
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/journal/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/sim/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/halts/*"
+      ],
+      "Sid": "RefuseCreateOnlyDeletes"
+    },
+    {
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/leases/*"
+      ],
+      "Sid": "RefuseLeaseDeletes"
+    },
+    {
+      "Action": "s3:PutObject",
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/ithildin-shadow-supervisor",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-data",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-alpha",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-cost",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-risk",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-portfolio",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-execution",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-monitoring"
+          ]
+        },
+        "Null": {
+          "s3:if-match": "true",
+          "s3:if-none-match": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/leases/*"
+      ],
+      "Sid": "RefuseRuntimeLeaseWritesWithNeitherCondition"
+    },
+    {
+      "Action": "s3:PutObject",
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/ithildin-shadow-supervisor",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-data",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-alpha",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-cost",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-risk",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-portfolio",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-execution",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-monitoring"
+          ]
+        },
+        "Null": {
+          "s3:if-none-match": "true"
+        }
+      },
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/leases/*"
+      ],
+      "Principal": "*",
+      "Sid": "RefuseRuntimeWritesWithoutIfNoneMatch"
+    },
+    {
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/ithildin-shadow-supervisor",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-data",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-alpha",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-cost",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-risk",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-portfolio",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-execution",
+            "arn:aws:iam::000000000000:role/ithildin-shadow-monitoring"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/*"
+      ],
+      "Sid": "RefuseRuntimeDeletes"
+    },
+    {
+      "Action": "s3:PutObject",
+      "Condition": {
+        "ArnLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        },
+        "Null": {
+          "s3:if-match": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/leases/accounts/*"
+      ],
+      "Sid": "RefusePeoplesAccountLeaseWritesWithoutIfMatch"
+    },
+    {
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/switch.json"
+      ],
+      "Sid": "RefuseSwitchDeletes"
+    },
+    {
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/stop.json"
+      ],
+      "Sid": "RefuseLossStopDeletes"
+    },
+    {
+      "Action": [
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/strategies/*/off.json"
+      ],
+      "Sid": "RefuseOffSwitchDeletes"
+    },
+    {
+      "Action": "s3:DeleteObjectVersion",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/releases/*"
+      ],
+      "Sid": "RefuseReleaseVersionDeletes"
+    },
+    {
+      "Action": [
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion"
+      ],
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/caps.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/releases/*"
+      ],
+      "Sid": "RefuseCapsAndReleaseWrites"
+    },
+    {
+      "Action": [
+        "s3:PutBucketPolicy",
+        "s3:DeleteBucketPolicy",
+        "s3:PutBucketVersioning",
+        "s3:PutBucketObjectLockConfiguration",
+        "s3:PutLifecycleConfiguration",
+        "s3:PutBucketNotification",
+        "s3:PutEncryptionConfiguration",
+        "s3:PutReplicationConfiguration",
+        "s3:PutBucketOwnershipControls",
+        "s3:PutBucketPublicAccessBlock"
+      ],
+      "Condition": {
+        "StringNotLike": {
+          "aws:PrincipalArn": [
+            "arn:aws:iam::000000000000:role/OrganizationAccountAccessRole"
+          ]
+        }
+      },
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow"
+      ],
+      "Sid": "RefuseSettingsChanges"
+    }
+  ],
+  "Version": "2012-10-17"
+}

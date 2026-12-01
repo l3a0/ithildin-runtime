@@ -1,6 +1,8 @@
-# Two roles, each assumed through GitHub's OIDC provider by any job of one workflow file
-# on main. One job in each file holds the permission or the environment that reaches
-# its role, which is what keeps each role to that job.
+# Two roles, each assumed through GitHub's OIDC provider by any job written in one workflow
+# file on main. One job in each file holds the permission or the environment that reaches
+# its role, which is what keeps each role to that job. A job of a reusable workflow the file
+# calls, such as publish.yml's call of sign.yml, carries the called file in its token, so
+# the role refuses it.
 #
 # 1. The apply role, for .github/workflows/infra.yml's apply job in the `test` GitHub
 #    environment. It plans and applies infra/test, so it carries the plan credential's
@@ -8,7 +10,7 @@
 #    action, so no apply can widen a role, and needs no iam:PassRole, because a rule
 #    reaches a queue through the queue's own policy. Test holds no separate plan
 #    credential until #32's drift check builds one.
-# 2. The test role, for ci.yml's `aws` job, with the grants #78's table gives.
+# 2. The test role, for publish.yml's `aws` job, with the grants #78's table gives.
 #
 # Every policy is a jsonencode() literal rather than an aws_iam_policy_document, because
 # under tofu test's mock provider that data source returns a random string and no test
@@ -24,7 +26,7 @@ locals {
   github_subject_prefix = "repo:l3a0@5200900/ithildin-runtime@1437672674"
   workflows             = "l3a0/ithildin-runtime/.github/workflows"
 
-  test_subject  = "${local.github_subject_prefix}:ref:refs/heads/main:job_workflow_ref:${local.workflows}/ci.yml@refs/heads/main"
+  test_subject  = "${local.github_subject_prefix}:ref:refs/heads/main:job_workflow_ref:${local.workflows}/publish.yml@refs/heads/main"
   apply_subject = "${local.github_subject_prefix}:environment:test:job_workflow_ref:${local.workflows}/infra.yml@refs/heads/main"
 
   queues = "arn:aws:sqs:us-east-1:${local.account_id}:${local.queue_prefix}-*"

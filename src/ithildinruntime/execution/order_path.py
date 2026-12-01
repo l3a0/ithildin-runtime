@@ -74,6 +74,8 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    QUOTE_AGED,
+    QUOTE_FAULT,
     STORE_OUTAGE,
     Ack,
     Alarm,
@@ -110,6 +112,7 @@ from ithildinruntime.core import (
     Outage,
     Outcome,
     PositionsRead,
+    QuoteFault,
     RecordsRead,
     RiskGate,
     Snapshot,
@@ -128,6 +131,7 @@ from ithildinruntime.core import (
     load_sessions,
     parse_caps,
     parse_loss_stop,
+    quote_faults,
     read_order_id,
     readable_until,
     require_current,
@@ -188,6 +192,7 @@ from .alarms import (
     UNJOURNALED,
 )
 from .controls import Controls, Stopping, Where
+from .holds import hold
 from .inputs import Inputs, read_inputs, read_measured
 from .latch import Latch
 from .lease import (
@@ -705,6 +710,25 @@ class Shared:
         """Send one alarm, and say what a halt adds where it could not be sent."""
         return _alarm(self.alerts, alarm)
 
+    def hold(self, cause: str, at: datetime, reason: str, report: Callable[[], None]) -> str:
+        """Hold the account on a fault of `cause` at the decision `at`: `holds.hold`.
+
+        It returns the words the fault's halt adds, and never raises.
+        """
+        tries = self.patience.tries(report)
+        return hold(
+            self.store,
+            self.storage,
+            self.journal,
+            self.clock,
+            self.alarm,
+            self.account,
+            cause,
+            at,
+            reason,
+            tries,
+        )
+
     def outage(self, reason: str) -> Outage:
         """A store that did not answer, alarmed here, since no halt blob could be stored either."""
         reason = f"{reason}. The owner's step: {self.storage.owner_step}"
@@ -732,10 +756,15 @@ class Shared:
 
 
 class _Last(NamedTuple):
-    """The last moment an order may go out, and what sets it."""
+    """The last moment an order may go out, and what sets it.
+
+    `aged` says a quote's maximum age sets it, which the 2026-11-26 ruling on
+    #206 holds the account on only where every cause holds.
+    """
 
     at: datetime
     what: str
+    aged: bool = False
 
 
 class _Cleared(NamedTuple):
@@ -766,6 +795,7 @@ class _Approved(NamedTuple):
     last: _Last
     order: OrderIntent
     caps: HardCaps
+    decision_at: datetime
 
 
 class _Answer(NamedTuple):
@@ -1005,7 +1035,10 @@ class OrderPath:
         raise Halt(f"the order {client_order_id} is {state}, so it is not abandoned")
 
     def ask(self, client_order_ids: tuple[str, ...] | list[str]) -> tuple[Asked, ...]:
-        """Ask the gate about each planned order in turn, and store nothing.
+        """Ask the gate about each planned order in turn, and store nothing but a hold.
+
+        A quote fault at the gate's check holds the account, as `execution/holds.py`
+        says, which writes its halt and journals its `hold` entry.
 
         Each order approved is counted open in the book the next is asked on, as
         a journal holding its `verdict` would count it. It stops at the first
@@ -1048,7 +1081,11 @@ class OrderPath:
                 # It paged, and is no refusal, so the stage asks and journals nothing more.
                 raise
             except Halt as halt:
-                answers.append(Asked(name, None, halt.reason))
+                reason = halt.reason
+                if isinstance(halt, QuoteFault):
+                    at = planned.entry.decision_at
+                    reason += shared.hold(QUOTE_FAULT, at, reason, self._report)
+                answers.append(Asked(name, None, reason))
                 break
             if verdict.loss.past:
                 # `loss` halts the decision on this before a plan is made. The gate read it
@@ -2204,7 +2241,14 @@ class OrderPath:
             # recover journals it abandoned.
             raise
         except Halt as halt:
-            raise self._ended(name, halt.reason) from None
+            reason = halt.reason
+            if isinstance(halt, QuoteFault):
+                # The send stage asked the gate about the plan on this snapshot first, so a quote
+                # every one of whose faults is its age passed there and aged since.
+                marked = {*held(view.book), order.instrument}
+                cause = _fault_cause(inputs.snapshot, marked)
+                reason += shared.hold(cause, planned.entry.decision_at, reason, self._report)
+            raise self._ended(name, reason) from None
         except Exception as error:
             self._ended(name, f"the check of {name} raised {type(error).__name__}")
             raise
@@ -2231,7 +2275,9 @@ class OrderPath:
             raise self._ended(name, halt.reason) if verdict.approved else halt
         if verdict.limit is Limit.STOP:
             raise Halt(f"the gate refused {name}: {stop}")
-        return _Approved(view, ends, order, caps) if verdict.approved else OrderState.REFUSED
+        if not verdict.approved:
+            return OrderState.REFUSED
+        return _Approved(view, ends, order, caps, planned.entry.decision_at)
 
     def _planned(self, view: View, name: str) -> _Planned:
         """The order as the journal's `decision` entry holds it, which halts on one in no plan."""
@@ -2307,6 +2353,12 @@ class OrderPath:
         try:
             # The verdict may have waited past it, and a `sending` on its own reads as in doubt.
             self._before(name, approved.last)
+        except Halt as halt:
+            reason = halt.reason
+            if approved.last.aged:
+                reason += self._shared.hold(QUOTE_AGED, approved.decision_at, reason, self._report)
+            raise self._ended(name, reason) from None
+        try:
             ack, _ = self._record(approved.view, SendingEntry(name), approved.last.at)
         except NumberTaken:
             raise self._ended(name, _taken(name, "sending")) from None
@@ -2403,12 +2455,33 @@ class OrderPath:
                 # tag. A renewal that waited leaves the pass behind as a read that waited does.
                 self._renew(tries)
                 if not tries.waited and shared.clock.monotonic() - began <= _PASS:
-                    return order, self._before(name, cleared.last), fired
+                    try:
+                        return order, self._before(name, cleared.last), fired
+                    except Halt as halt:
+                        raise self._aged_out(cleared.last, planned, halt.reason) from None
             if tries.over:
-                raise Halt(
+                # The deadline is the order's last moment, which a quote's age can set.
+                raise self._aged_out(
+                    cleared.last,
+                    planned,
                     f"the checks of {name} were not all read in one pass by the deadline: in every "
-                    f"pass a read was tried again, or the pass took longer than {_PASS:g} seconds"
+                    f"pass a read was tried again, or the pass took longer than {_PASS:g} seconds",
                 )
+
+    def _aged_out(self, last: _Last, planned: _Planned, reason: str) -> Halt:
+        """The halt on an order past its last moment, which holds the account where a quote set it.
+
+        The 2026-11-26 ruling on #206 holds the account on a quote that ages
+        after the gate and before the broker call wherever every cause holds,
+        so it takes the cause `quote_aged`, which no draft for shadow or paper
+        lists. A moment a quote did not set holds nothing, and neither does a
+        deadline that ran out on the store's patience before the quote aged. A
+        store that does not answer up to the quote's last moment pages as an
+        outage and holds nothing, and its order is not sent.
+        """
+        if last.aged and self._shared.clock.now() > last.at:
+            reason += self._shared.hold(QUOTE_AGED, planned.entry.decision_at, reason, self._report)
+        return Halt(reason)
 
     def _just_sending(self, view: View, cleared: _Cleared, tries: Tries) -> OrderRecord:
         """The order, which halts unless its newest entry is this `sending`, right after a yes.
@@ -2826,10 +2899,23 @@ def _last(planned: _Planned, minutes: int) -> _Last:
     return _Last(session.close, "its session's close")
 
 
+def _fault_cause(snapshot: Snapshot, marked: set[InstrumentId]) -> str:
+    """The cause a quote fault at an order's own gate check holds the account under.
+
+    It is `quote_aged` where every quote the gate marks passes at the decision's
+    own time, so only its age failed since, which the 2026-11-26 ruling on #206
+    holds only where every cause holds. Any other is the gate's `quote_fault`.
+    """
+    for name, quote in snapshot.quotes.items():
+        if name in marked and quote_faults(quote, snapshot.decision_at, snapshot.decision_at):
+            return QUOTE_FAULT
+    return QUOTE_AGED
+
+
 def _aged(snapshot: Snapshot, marked: set[InstrumentId]) -> list[_Last]:
     """When each quote the gate marked an instrument at is past its written maximum age."""
     return [
-        _Last(readable_until(quote), f"when the quote of {name} reaches its maximum age")
+        _Last(readable_until(quote), f"when the quote of {name} reaches its maximum age", True)
         for name, quote in snapshot.quotes.items()
         if name in marked
     ]

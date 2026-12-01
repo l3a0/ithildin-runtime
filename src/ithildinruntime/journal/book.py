@@ -58,6 +58,7 @@ from .entries import (
     DisputedFillEntry,
     ExpiredEntry,
     FillEntry,
+    HoldEntry,
     InDoubtEntry,
     IntentEntry,
     LostEntry,
@@ -237,6 +238,8 @@ class _Shared:
         self.late: _Kept[str, int] = _Kept()
         # Each `clear`'s firing and release blob SHA-256, with its own number, by that number.
         self.clears: _Kept[tuple[str, str | None, int], int] = _Kept()
+        # The number of the first `hold` entry of each firing.
+        self.holds: _Kept[str, int] = _Kept()
 
 
 @dataclass(frozen=True, eq=False)
@@ -355,6 +358,11 @@ class View:
         named once, in the order the clears were journaled.
         """
         return self.clears_after(0)
+
+    @property
+    def holds(self) -> Mapping[str, int]:
+        """The number of the first `hold` entry of each firing, by the firing's name."""
+        return _Upto(self._shared.holds, self.through.seq)
 
     def clears_after(self, seq: int) -> Mapping[str, tuple[str | None, ...]]:
         """`clears`, counting only the clears journaled after entry `seq`.
@@ -727,6 +735,11 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # first, so a clear whose release did not pass can be followed by one that does.
             # One for a firing nothing raised is kept too, and releases nothing.
             step.add(view._shared.clears, (record.firing, record.release, seq), seq)
+        case HoldEntry():
+            # It moves no order. The blob in the account's halts folder is what holds, and a
+            # second entry of one firing is kept by its first number and changes nothing.
+            if record.firing not in view.holds:
+                step.add(view._shared.holds, record.firing, seq)
         case _:
             raise Halt(f"entry {seq} is of the kind {kind}, which the book does not read")
     return step

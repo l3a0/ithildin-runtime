@@ -183,14 +183,14 @@ def run_case(number: int, attempt: int, index: int) -> Case:
 
 
 def case_from_environment(index: int) -> Case:
-    """Case `index`'s keys in this run of ci.yml, from what GitHub sets in every step."""
+    """Case `index`'s keys in this run of publish.yml, from what GitHub sets in every step."""
     read = {}
     for name in ("GITHUB_RUN_NUMBER", "GITHUB_RUN_ATTEMPT"):
         value = os.environ.get(name, "")
         if not value.isdigit():
             raise RuntimeError(
                 f"{name} is {value!r}, so the case has no keys of its own. "
-                "GitHub sets it in ci.yml's aws job, the one place these cases run."
+                "GitHub sets it in publish.yml's aws job, the one place these cases run."
             )
         read[name] = int(value)
     return run_case(read["GITHUB_RUN_NUMBER"], read["GITHUB_RUN_ATTEMPT"], index)

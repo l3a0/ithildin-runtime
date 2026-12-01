@@ -25,7 +25,8 @@ nothing, and then works in this order. docs/architecture/06-runtime.md's
    `broker-read-<n>.json`, a `read` entry, an entry for each new record, fill
    and open order as `execution/outside.py` sorts them, a halt on anything kept
    as unmatched, and `core.reconcile`. An order in doubt, a difference, and an entry past
-   recover's book that moved it and that this sync did not write each halt.
+   recover's book that moved it and that this sync did not write each halt, and a
+   difference also holds the account, as `execution/holds.py` says.
 4. Each strategy's off switch and halts. One that is off gets no order. One that
    cannot be read halts.
 5. `OrderPath.loss`, which fires the stop and halts past it with no order
@@ -38,7 +39,8 @@ nothing, and then works in this order. docs/architecture/06-runtime.md's
    at `MARGIN` for each order of the plan past the clock's `now`. Those are the
    quotes the snapshot holds of each instrument the book holds or has a working
    order in, and of each the plan orders. One that would not last the plan's
-   sends halts with nothing asked or sent, and every order of the plan ends
+   sends halts with nothing asked or sent, and holds the account where the caps
+   hold the cause `quote_aged`, as live's do. Every order of the plan ends
    `Abandoned`, by this stage or, where a store stops answering or the journal
    cannot be read, by the next recover where any order of the plan has an entry. Where any of those
    quotes fails at `now` itself, the whole plan is left to the gate. Then
@@ -85,6 +87,7 @@ from typing import NamedTuple, Protocol
 
 from ithildinruntime.core import (
     ALPHA_COMPONENT,
+    BOOK_DIFFERS,
     BOOK_OUTPUT,
     CANCEL_CUTOFF,
     CAPS_OUTPUT,
@@ -93,6 +96,7 @@ from ithildinruntime.core import (
     DATA_STAGE,
     FORECAST_OUTPUT,
     PORTFOLIO_STAGE,
+    QUOTE_AGED,
     RECOVER_STAGE,
     RISK_STAGE,
     SCHEDULE_OUTPUT,
@@ -339,7 +343,11 @@ class SendStage:
             report=report,
         )
         view = account.view(report)
-        _synced(view, recovered, seq, capture.ref, made)
+        try:
+            _synced(view, recovered, seq, capture.ref, made)
+        except _Differs as differs:
+            held = account.hold(BOOK_DIFFERS, at, differs.reason, report)
+            raise Halt(f"{differs.reason}{held}") from None
 
         # Step 4
         off = {s.name: why for s in self._strategies if (why := path.off(s.name)) is not None}
@@ -490,12 +498,11 @@ class SendStage:
             "order's gate check could meet a quote past its maximum"
         )
         why = f"a quote would not last its plan: {reason}"
-        then = (
-            "On shadow and paper this halts the decision alone, and the next decision trades on "
-            "its own quotes. On live the account is held until the owner clears it"
-        )
+        # The caps decide whether this holds the account: on live every cause holds, and the
+        # drafts for shadow and paper leave quote_aged out, so the decision halts alone there.
+        holding = self._account.hold(QUOTE_AGED, snapshot.decision_at, why, report)
         names = [order.client_order_id for order in orders]
-        self._none_sent(path, names, why, [why], report, then=then)
+        self._none_sent(path, names, why, [f"{why}{holding}"], report)
 
     def _asked(self, path: OrderPath, names: list[str], report: Callable[[], None]) -> None:
         """Ask the gate about the whole plan, and end every order of it where any is refused.
@@ -541,14 +548,11 @@ class SendStage:
         why: str,
         said: list[str],
         report: Callable[[], None],
-        then: str = "",
         down: bool = False,
     ) -> None:
         """Journal each order of the plan not yet ended `abandoned` for `why`, alarm and halt.
 
-        `then` says what follows, and is added only where every order ended.
-        Where the journal refused an `abandoned`, the halt names it and says
-        nothing of the next decision, which depends on what the journal holds.
+        Where the journal refused an `abandoned`, the halt names it.
         `down` says a store has stopped answering. Its alarm went, and each later
         read or abandon would page the same outage, so none is tried, and one
         that is met stops the rest. A journal that cannot be read takes no
@@ -556,7 +560,6 @@ class SendStage:
         order of the plan has an entry.
         """
         view = None if down else self._read(said, report)
-        ended = view is not None
         for name in [] if view is None else names:
             order = view.orders.get(name)
             if order is None or order.state in NOT_SENT:
@@ -564,13 +567,9 @@ class SendStage:
                     path.abandon(name, why)
                 except Outage as outage:
                     said.append(outage.reason)
-                    ended = False
                     break
                 except Halt as halt:
                     said.append(halt.reason)
-                    ended = False
-        if ended and then:
-            said.append(then)
         reason = ". ".join(said)
         scope = names[0] if names else self._run.run
         added = self._account.alarm(NOTHING_SENT(f"nothing is sent: {reason}", scope=scope), report)
@@ -1056,7 +1055,11 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
         raise Halt(f"an order is in doubt in {', '.join(book.in_doubt)}")
     if found := reconcile(book, view.live.values(), read, view.late):
         said = "; ".join(str(difference) for difference in found)
-        raise Halt(f"the book and the broker differ, as {ref.key} holds it: {said}")
+        raise _Differs(f"the book and the broker differ, as {ref.key} holds it: {said}")
+
+
+class _Differs(Halt):
+    """The halt on a book that differs from the broker, which holds the account where it holds."""
 
 
 def _outcome(

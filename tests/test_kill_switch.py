@@ -15,6 +15,7 @@ from datetime import timedelta
 import pytest
 
 from ithildinruntime.core import (
+    BOOK_DIFFERS,
     CANCEL_LIMIT,
     BlobRef,
     BrokerUnavailable,
@@ -23,6 +24,8 @@ from ithildinruntime.core import (
     Overdue,
     StoreUnavailable,
     Waiting,
+    account_halt_key,
+    account_halts_prefix,
     account_lease_key,
     journal_entry_key,
     kill_switch_key,
@@ -1490,3 +1493,23 @@ def test_the_refusal_rule_reads_the_cause_the_view_holds_and_no_store(monkeypatc
         switch(made)(lambda: None)
     assert f"the broker refused a cancel of {FIRST}" in halted.value.reason
     assert calls.count("sim-o-1") == 0
+
+
+@pytest.mark.parametrize("stored", [True, False], ids=["stored", "held-in-memory"])
+def test_a_pulled_switch_cancels_on_an_account_a_hold_holds(stored: bool, monkeypatch) -> None:
+    """A hold refuses new orders and never the switch's cancels, stored or held in memory."""
+    made = resting()
+    key = account_halt_key(ACCOUNT, "execution", BOOK_DIFFERS, DECIDED, 1)
+    if not stored:
+        made.store.refuse(("create", key))
+    made.account.hold(BOOK_DIFFERS, DECIDED, "the book and the broker differ", lambda: None)
+    assert (key in made.store.list(account_halts_prefix(ACCOUNT), None)) is stored
+    if not stored:
+        made.store.refuse()
+        unstored = made.account._shared.storage.unstored()  # type: ignore[union-attr]
+        assert key in [ref.key for ref in unstored]
+    calls = watch_cancels(monkeypatch)
+    pull(made)
+    switch(made)(lambda: None)
+    assert len(calls) == 2
+    assert {made.states()[FIRST], made.states()[SECOND]} <= {"Cancelled", "CancelSent"}

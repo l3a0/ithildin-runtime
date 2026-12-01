@@ -1,12 +1,14 @@
-# Checks and applies the test environment's configuration under infra/.
+# Checks and applies the test and shadow environments' configurations under infra/.
 #
 # On every pull request: tofu fmt, validate and tofu test against a mock provider, with
 # no AWS credential, and the `infra` job that the ruleset on main requires. They run
 # whether or not the pull request changes infra/, because a required check that no
 # workflow starts blocks the merge. On a push to main that changes infra/ or this file,
-# or a manual dispatch from main: plan and apply infra/test in the `test` GitHub environment, with
-# the apply role infra/test/bootstrap creates. The bootstrap itself
-# is the owner's to apply, from the laptop, as docs/what-a-person-runs.md says.
+# or a manual dispatch from main: plan and apply infra/test in the `test` GitHub
+# environment, with the apply role infra/test/bootstrap creates, and infra/shadow in the
+# `shadow` GitHub environment, with the apply role infra/shadow/bootstrap creates. Each
+# bootstrap, and shadow's bucket, is the owner's to apply, from the laptop, as
+# docs/what-a-person-runs.md says.
 #
 # No job here is named `test`, because the ruleset on main requires a check by that
 # name and ci.yml provides it.
@@ -74,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config: [test/bootstrap, test, modules/bucket, modules/routes, modules/session_ready]
+        config: [test/bootstrap, test, shadow/bootstrap, shadow/bucket, shadow, modules/bucket, modules/routes, modules/session_ready]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -196,3 +198,84 @@ jobs:
         run: |
           tofu -chdir=infra/test apply -input=false -lock-timeout=5m \
             "$RUNNER_TEMP/test.tfplan" > /dev/null
+
+  apply-shadow:
+    name: tofu apply (shadow)
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+    needs: [fmt, validate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The apply role trusts any job of this file on main in the `shadow` environment. This
+    # is the only job here that runs in `shadow`, and a job added there later reaches the
+    # role too.
+    environment: shadow
+    # Applies take turns, and none is cancelled halfway, since a cancelled apply leaves
+    # its lock behind. docs/what-a-person-runs.md says how to clear one.
+    concurrency:
+      group: infra-shadow
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Refuse an empty secret
+        env:
+          AWS_SHADOW_APPLY_ROLE_ARN: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
+          TF_STATE_BUCKET_SHADOW: ${{ secrets.TF_STATE_BUCKET_SHADOW }}
+        run: |
+          missing=0
+          for name in AWS_SHADOW_APPLY_ROLE_ARN TF_STATE_BUCKET_SHADOW; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty. docs/what-a-person-runs.md says where to set it."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Initialise
+        env:
+          TF_STATE_BUCKET_SHADOW: ${{ secrets.TF_STATE_BUCKET_SHADOW }}
+        run: |
+          printf 'bucket = "%s"\n' "$TF_STATE_BUCKET_SHADOW" > "$RUNNER_TEMP/shadow.tfbackend"
+          tofu -chdir=infra/shadow init -input=false -lockfile=readonly \
+            -backend-config="$RUNNER_TEMP/shadow.tfbackend"
+
+      - name: Plan
+        run: |
+          tofu -chdir=infra/shadow plan -input=false -lock-timeout=5m \
+            -out="$RUNNER_TEMP/shadow.tfplan" > /dev/null
+
+      - name: Summarise the plan
+        run: |
+          tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
+            | python3 infra/ci/plan_summary.py "Plan this run applies to infra/shadow" >> "$GITHUB_STEP_SUMMARY"
+
+      # Rules only grow on shadow. The apply role is refused each delete too, but OpenTofu
+      # deletes a queue's policy before the refused call, and a disable through PutRule has
+      # no refusal of its own, so the plan is refused first.
+      - name: Refuse a plan that removes or disables a queue, rule, target or queue policy
+        run: |
+          tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
+            | python3 infra/ci/refuse_route_deletes.py
+
+      - name: Apply
+        run: |
+          tofu -chdir=infra/shadow apply -input=false -lock-timeout=5m \
+            "$RUNNER_TEMP/shadow.tfplan" > /dev/null

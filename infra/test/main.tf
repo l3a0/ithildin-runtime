@@ -1,4 +1,4 @@
-# The test environment CI's `aws` job runs against: the test bucket, and the queues and
+# The test environment publish.yml's `aws` job runs against: the test bucket, and the queues and
 # rules that infra/test/routes.json lists. .github/workflows/infra.yml applies this
 # after each merge to main that changes infra/ or that workflow, and on a manual
 # dispatch from main, in the `test` GitHub environment, with the apply role
@@ -61,6 +61,7 @@ module "bucket" {
   switch_clearer_arns     = [local.owner_role]
   stop_clearer_arns       = [local.owner_role]
   off_switch_clearer_arns = [local.owner_role]
+  caps_writer_arns        = [local.owner_role]
 
   # No test write can lock a version for longer than a day, so the lifecycle can
   # always empty the bucket.

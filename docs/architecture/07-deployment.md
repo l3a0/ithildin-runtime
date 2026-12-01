@@ -211,7 +211,7 @@ Pulling the switch needs no deploy.
 
 #### Who may write the hard caps and the releases
 
-The hard caps blob can be written or deleted only by the owner's credential. An explicit refusal in the bucket's policy for every other principal enforces that, because raising a cap raises a capital limit, which hard limit 1 keeps for the owner. Copying an older version back counts as a write, so the same refusal covers it. Only the owner's credential may write `accounts/<account>/releases/`, under the same refusal.
+The hard caps blob can be written or deleted only by the owner's credential. An explicit refusal in the bucket's policy for every other principal enforces that, because raising a cap raises a capital limit, which hard limit 1 keeps for the owner. Copying an older version back counts as a write, so the same refusal covers it. Only the owner's credential may write `accounts/<account>/releases/`, under the same refusal, and no principal deletes a release's version, so the owner revokes one with a plain delete.
 
 ### Rule 5: the runtime's credential does only what the rules need
 
@@ -271,20 +271,22 @@ On the test bucket the test environment's apply credential may change them too, 
 
 #### What the bucket's policy refuses, and to whom
 
-The bucket's policy makes the nine refusals in this table.
+The bucket's policy makes the eleven refusals in this table.
 
 **Table:** What the bucket's policy refuses, by the principal it refuses
 
 | Refused to | What the policy refuses |
 | --- | --- |
 | The runtime's principals | Any write on the prefixes the table of what each role may do lists that lacks the refuse-if-it-exists condition, and any delete, while a lease may be rewritten with `If-Match` on its current tag, which takes, renews or releases it, or takes it over once expired |
-| Every principal, the owner's and the operator's included | Any write on `runs/`, `journal/` and `sim/` that lacks the refuse-if-it-exists condition, and any delete there |
+| Every principal, the owner's and the operator's included | Any write on `runs/`, `journal/`, `sim/`, `release/deploys/` and each halts folder, an account's and a strategy's, that lacks the refuse-if-it-exists condition, and any delete there |
 | Every principal | Any delete under `leases/` |
 | The owner's and the operator's principals | Any write under `leases/accounts/` that lacks `If-Match` |
 | Any principal that is not one of that environment's own runtime, deploy, promotion, plan, apply or VM change roles, the owner's or the operator's, or on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn` | Every S3 action on the bucket |
 | The operator | Any version delete |
 | Every principal but those who may clear the switch | Any delete of an account's switch, `accounts/<account>/switch.json`. On the shadow and paper buckets that leaves the owner and the operator. On the live bucket it leaves the owner, and the approved drill role for a delete that carries `If-Match` and names no version. The policy cannot test which tag the header names, so the drill job's code holds it to the role's own create's tag |
 | Every principal but those who may delete a fired loss stop or a strategy's off switch | Any delete of an account's fired loss stop, `accounts/<account>/stop.json`, and of a strategy's off switch, `accounts/<account>/strategies/<strategy>/off.json`. On the live bucket that leaves the owner alone, never the approved drill role. On the shadow and paper buckets it leaves the owner and the operator for a fired loss stop, and the owner alone for an off switch until the owner rules on the proposal that the operator may delete one too, listed in [Proposals awaiting a ruling](09-decisions.md#proposals-awaiting-a-ruling) |
+| All but the owner | Any write or delete of an account's hard caps, `accounts/<account>/caps.json`, and of its releases under `accounts/<account>/releases/`, a copy of an older version back included, as [Rule 4](#rule-4-the-kill-switch-and-the-hard-caps-are-blobs) says |
+| Every principal, the owner's included | Any version delete of a release blob under `accounts/<account>/releases/`, because a journaled clear reads it again at every view. The owner revokes a release with a plain delete, and copies the old version back to undo that |
 | All but the owner | Changes to the policy itself |
 
 An explicit refusal in a bucket policy overrides any role's own grant, so a role added later is refused without anyone remembering it.
@@ -292,17 +294,17 @@ An explicit refusal in a bucket policy overrides any role's own grant, so a role
 The table's refusals are written once, in the OpenTofu module `infra/modules/bucket/`, which every environment's bucket is meant to come from, and who each statement names is an input. So the suites that run against the test bucket meet the statements production will use. On the test bucket the test role is the runtime's principal, and the test environment's apply credential may change the policy beside the owner. Four details differ from the text above.
 
 1. The module also refuses changes to the bucket's encryption, replication, ownership and public access block to all but those who may change its settings, because it sets those itself.
-2. It refuses a multipart upload on `runs/`, `journal/` and `sim/` at its start rather than at its completion, because a multipart upload's first requests cannot carry `If-None-Match`.
-3. It does not yet carry Rule 4's refusal on the hard caps and the releases, or live's limit on the approved drill role's delete of the switch. The module gains both, with who they name as inputs, before a later environment's bucket stores anything, so the test bucket runs them too. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds those grants.
+2. It refuses a multipart upload on those create-only prefixes at its start rather than at its completion, because a multipart upload's first requests cannot carry `If-None-Match`.
+3. It names who may write the hard caps and the releases as an input, the owner's role on test and shadow, so the test bucket runs that refusal too. It does not yet carry live's limit on the approved drill role's delete of the switch, which the module gains, with whom it names as an input, before live's bucket stores anything. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds that grant.
 4. It accepts only the lifecycle rules a runtime bucket may carry: an expiry under `heartbeats/`, an expiry of noncurrent versions under `leases/`, and the abort of an unfinished upload. A bucket policy cannot stop a lifecycle rule, so the module refuses every other rule. Only a bucket whose every blob is regenerable, such as test's, lifts that check, and it must also cap retention at a day so its lifecycle can empty it.
 
 #### How the release uploads each blob
 
-The release writes every blob with one single-part upload, never a multipart one, so each blob is one request checked against one SHA-256, and the policy refuses a multipart start on `runs/`, `journal/` and `sim/`, so a stray one never begins there.
+The release writes every blob with one single-part upload, never a multipart one, so each blob is one request checked against one SHA-256, and the policy refuses a multipart start on every create-only prefix, so a stray one never begins there.
 
 ### Rule 6: a rollback is a pin to an earlier digest
 
-**A rollback is a pin to an earlier digest.** Every blob carries a format version, and each release writes only formats the release before it can read, so the old release reads what the new one left. The header's map from each strategy to its hash is one of four exceptions: no release from before it runs a worker, and one that read a map would halt, as [Rule 5](../design.md#rule-5-each-blob-names-what-made-it) says. Data's snapshot file is the second, at every format before the first release that runs a worker in an environment, for the same reason: no such release has run, so no environment holds a snapshot of an earlier format. It is at format 5. Execution's recover files and its send stage's files at format 2, whose broker reads hold the broker's records, and the journal's four kinds for a broker's record and what the platform did not send, with its kind for an order given up as lost, its kind for a takeover of the account's lease with the takeover's stored order list and an absent lease's halt, each at format 1, the loss stop's three kinds, the four kinds of a cancel and its answer, `cancel`, `cancelled`, `cancel_refused` and `cancel_answer`, the two of a cancel by the broker's id, `row_cancel` and `row_cancel_answer`, and the kill switch's `switch_done` with the switch's stored order list, are the third: no release runs a worker in an environment, and none builds a broker there outside a backtest over a folder, so none holds a recover or send file of format 1 or a journal entry of those kinds. That holds until shadow builds a broker, once [#150](https://github.com/l3a0/ithildin-runtime/issues/150) and [#151](https://github.com/l3a0/ithildin-runtime/issues/151) close. A pin back past the release that brought them halts on a broker read of format 2 and on any entry of those kinds. The journal's `pause` kind is the fourth, for the same reason: the release that first writes it is the first that runs a worker in an environment, and a pin back past it halts on a `pause` entry. The VM keeps the session's digest until the session ends and takes the pin at the next one, so nobody needs to reach the VM. A rollback during a session therefore first stops sending, by pulling the kill switch of every account in the environment or by waiting past the cancel cutoff, so nothing is left half sent. Then `ithildin pin set` writes the earlier digest, as `### Four environments` says, and the earlier release takes the next session. A switch pulled for the rollback stays set, so no session trades until it is cleared, and it stays set until the next session runs the earlier digest. [Roll a release back during a session](../what-a-person-runs.md#roll-a-release-back-during-a-session) gives the steps a person runs.
+**A rollback is a pin to an earlier digest.** Every blob carries a format version, and each release writes only formats the release before it can read, so the old release reads what the new one left. The header's map from each strategy to its hash is one of four exceptions: no release from before it runs a worker, and one that read a map would halt, as [Rule 5](../design.md#rule-5-each-blob-names-what-made-it) says. Data's snapshot file is the second, at every format before the first release that runs a worker in an environment, for the same reason: no such release has run, so no environment holds a snapshot of an earlier format. It is at format 5. Execution's recover files and its send stage's files at format 2, whose broker reads hold the broker's records, and the journal's four kinds for a broker's record and what the platform did not send, with its kind for an order given up as lost, its kind for a takeover of the account's lease with the takeover's stored order list and an absent lease's halt, each at format 1, the loss stop's three kinds, the four kinds of a cancel and its answer, `cancel`, `cancelled`, `cancel_refused` and `cancel_answer`, the two of a cancel by the broker's id, `row_cancel` and `row_cancel_answer`, the kill switch's `switch_done` with the switch's stored order list, and the account's `hold` with the hold's halt blob at format 1, are the third: no release runs a worker in an environment, and none builds a broker there outside a backtest over a folder, so none holds a recover or send file of format 1 or a journal entry of those kinds. That holds until shadow builds a broker, once [#150](https://github.com/l3a0/ithildin-runtime/issues/150) and [#151](https://github.com/l3a0/ithildin-runtime/issues/151) close. A pin back past the release that brought them halts on a broker read of format 2 and on any entry of those kinds. The journal's `pause` kind is the fourth, for the same reason: the release that first writes it is the first that runs a worker in an environment, and a pin back past it halts on a `pause` entry. The VM keeps the session's digest until the session ends and takes the pin at the next one, so nobody needs to reach the VM. A rollback during a session therefore first stops sending, by pulling the kill switch of every account in the environment or by waiting past the cancel cutoff, so nothing is left half sent. Then `ithildin pin set` writes the earlier digest, as `### Four environments` says, and the earlier release takes the next session. A switch pulled for the rollback stays set, so no session trades until it is cleared, and it stays set until the next session runs the earlier digest. [Roll a release back during a session](../what-a-person-runs.md#roll-a-release-back-during-a-session) gives the steps a person runs.
 
 ### Rule 7: systemd keeps every process running, up to a limit
 
@@ -522,8 +524,7 @@ Five things follow.
 
 #### What CI runs on a pull request
 
-CI builds the image on every pull request and runs the tests inside it,
-in the required `test` check and the image check that [How CI runs them](10-quality.md#how-ci-runs-them) describes.
+CI builds the image on every pull request, in `ci.yml`'s `image` job, through the same reusable workflow, `.github/workflows/image.yml`, that publishing calls. That job checks the runtime image from inside it with no network, with `scripts/image_check.py`, whose docstring lists what it checks, and collects the `aws` suite in the test image. It is not yet a required check. Today the required `test` check runs the suite on the runner, on the same Python release the image holds. The required check that runs the units in the image under systemd, which [How CI runs them](10-quality.md#how-ci-runs-them) describes, is [#320](https://github.com/l3a0/ithildin-runtime/issues/320)'s and is not built yet.
 
 #### Why the guard on publishing is provenance
 
@@ -534,19 +535,13 @@ it never publishes. The control is provenance.
 
 #### Which jobs build and publish the image
 
-Two jobs run only on a
-push to `main`, never on `pull_request_target`, `workflow_run` or a
-manual dispatch.
+`.github/workflows/publish.yml` runs only on a push to `main`, never on `pull_request_target`, `workflow_run` or a manual dispatch. Its jobs build the image once, so the runtime layers published are the ones the `aws` suite ran on, and the project's code in them is the commit's, which the image check compares file by file. A rebuild could not give the tested digest back, because `apt-get update` reads Ubuntu's archive as it stands that minute and each layer carries its build time.
 
-1. A test job rebuilds the image and runs the tests on it.
-2. A publish job, which needs
-   the test job, rebuilds the image, publishes it to GitHub's container
-   registry tagged with its commit and attests its build provenance. It
-   runs no project code beyond the image build. Signing runs where no test code can reach the token, and the VM and the deploy job require that signer. Its image build installs every dependency from
-   wheels only, with `uv`'s `--no-build`, so the job that signs runs no
-   dependency's build code either.
-
-Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the image and this publishing workflow, the run against the test bucket and queues sits in `.github/workflows/ci.yml`'s `aws` job, on the runner rather than in the image, and only on a push to `main`. When the publishing workflow arrives, that job moves into it as its test job, and the test role's trust moves with it. It moves rather than gaining a second copy, because two jobs purging the same queues would break each other.
+1. **A wheels job builds the three packages PyPI has no wheel for.** They are the project itself and its two git dependencies, `marketlake` and `ithildincore`. `scripts/image_wheels.py` builds them and writes the hashed lists the image installs from. Building from source runs each package's build backend, which `scripts/image_build_constraints.txt` pins by hash, so a new release of it changes no wheel until a pull request moves that file. This job holds no `id-token` and no write scope, and its only output is that folder.
+2. **An image job builds the image from those wheels.** It installs every package from a wheel, with `uv`'s `--no-build` and `--require-hashes`, so it runs no package's build code. It builds two targets, the runtime image and a test image that adds the dev group, on the exact Python release `.python-version` pins, checks the runtime image from inside it, checks that the test image's layers start with the runtime image's, and saves both as the run's artifacts for 7 days. It too holds no `id-token` and no write scope. Both jobs are `.github/workflows/image.yml`, which a pull request runs as well.
+3. **A test job runs the `aws` suite in the test image**, against the test bucket and queues with the test role. It mounts the commit's checkout, because the suite reads which files git tracks, and puts the checkout's `src/` ahead of the installed wheel, because the suite reads the package's files from under the checkout. So the interpreter, the system libraries and every installed package are the image's, and the project's code is the commit's, which the wheel was built from. It moved here from `ci.yml`, and the test role's trust moved with it, rather than gaining a second copy, because two jobs purging the same queues would break each other.
+4. **A checks job waits for the jobs of `ci.yml`'s own run for the push**, the ones the ruleset requires, `test`, `replication`, `slow-data` and `docs`, with `scripts/wait_for_checks.py`, and fails as soon as one does not pass. The latest attempt of each job counts, so a job that failed and then passed on a re-run lets the commit publish when the publish's own failed jobs are re-run. A workflow cannot wait on another workflow's jobs, and a commit on `main` can be one no check ran on until its push, so without this a commit whose suite failed would still publish an attested image. It reads `ci.yml`'s run rather than check runs by name, since any workflow that runs on the commit could name a job `test`. It reads workflow runs and nothing else.
+5. **A publish job, which needs the test and checks jobs, pushes the runtime image's own bytes** to GitHub's container registry, tagged with its commit, and attests its build provenance. It runs in `.github/workflows/sign.yml`, a reusable workflow with no inputs, so each certificate names that file and no caller can steer what it signs. It builds nothing and runs no project code, so no test code or build code reaches its token, and the VM and the deploy job require that signer.
 
 #### Which job holds which permission
 
@@ -554,14 +549,15 @@ Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the image
 
 | Job | `packages: write` | `attestations: write` | `id-token: write` |
 | --- | --- | --- | --- |
-| The test job, which is `ci.yml`'s `aws` job until the publishing workflow arrives | No | No | Yes, for the test role alone |
-| The publish job | Yes, and it alone | Yes, and it alone | Yes |
+| The test job, `publish.yml`'s `aws` job | No | No | Yes, for the test role alone |
+| The publish job, `sign.yml`'s `publish` job | Yes, and it alone | Yes, and it alone | Yes. The test role refuses it, because GitHub names a called workflow's own file in its token |
+| The wheels and image jobs, `image.yml`'s | No | No | No |
 | Each deploy, promotion, plan, apply, VM change and approved drill job | No | No | Yes, each in its own GitHub environment |
 | Every other job | No | No | No. It reads only |
 
 #### How a digest is checked before it becomes a pin
 
-Before a digest becomes a pin, the deploy job, and the owner for live, runs `gh attestation verify` on it, requiring the publish workflow on
+Before a digest becomes a pin, the deploy job, and the owner for live, runs `gh attestation verify` on it, requiring the signer `.github/workflows/sign.yml` on
 `refs/heads/main`, and the deploy runbook on
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11) refuses a
 digest that fails.
@@ -569,12 +565,34 @@ digest that fails.
 #### What else the build pins and keeps out
 
 - Every action is pinned to a full commit hash.
-- The
-  base image is pinned by digest, a bot proposes its updates, and a
-  scheduled job rescans the digest the owner pinned.
-- A `.dockerignore`
-  keeps `.git`, `.venv`, `.env*` and `.claude/` out, and no secret enters
-  the build through an argument or an environment variable.
+- The image's base, `ubuntu:24.04`, and the uv image it installs with are each
+  pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
+  each new digest. `.github/workflows/rescan.yml` rescans the image `main`'s head
+  published with grype, every day, so a run GitHub drops is followed by another within a day, and
+  fails on a hole rated high or critical that a fixed version exists for. It
+  checks the image's attestation names `sign.yml` on `main` and scans by that
+  digest, since a tag can be moved. It scans the whole image rather than the base
+  alone, because the packages the image adds from Ubuntu's archive, systemd among
+  them, and the interpreter uv installs sit outside both the base's digest and
+  Dependabot. It scans `main`'s head, which a deploy pins until
+  [#322](https://github.com/l3a0/ithildin-runtime/issues/322) records the pin, so
+  after a rollback the digest that runs can differ from the one scanned. Like
+  `lake-pin.yml`, a failed or missed rescan is a red run, or no run, that pages
+  nobody.
+- The base is Ubuntu 24.04, the VM's own release, so the image's `journalctl` is
+  the same systemd 255 that writes the host's journal. Its Python is the exact
+  release `.python-version` pins, the release the runner jobs in `ci.yml` run the
+  suite on. uv installs it and checks it against the SHA-256 its own release
+  carries. The build is the one the Dockerfile's uv picks for arm64, while the
+  runner jobs run the x86_64 build their own uv picks, so the `aws` suite and the
+  image check are what run on the image's own interpreter. A patch release moves
+  only by a pull request that changes that file, which a person opens when a
+  rescan names CPython or a 3.12 security release is announced.
+- `.dockerignore` lets in `dist/image` alone, the wheels and lists the wheels job
+  writes, so `.git`, `.venv`, every `.env` file and `.claude/` stay out. The
+  Dockerfile copies nothing and mounts that folder only for the install, so no
+  wheel lands in a layer, and no secret enters the build through an argument or
+  an environment variable.
 - marketlake's package is pinned to one commit by a direct URL in
   `pyproject.toml`, since it has no tags or releases, and `uv.lock` pins the
   rest. Its dependencies enter the image with it, schwab-py among them, which
@@ -974,7 +992,7 @@ The figure below is a C4 dynamic diagram.
 
 ```mermaid
 flowchart TB
-    merge["The owner's merge to main"] --> publish["Publishing job<br/>rebuilds, tests, publishes and attests the image"]
+    merge["The owner's merge to main"] --> publish["Publishing workflow<br/>builds the image once, tests it,<br/>then pushes and attests its runtime image"]
     publish --> deploy["Deploy job<br/>writes the deploy record and shadow's pin"]
     deploy --> shadow["Shadow runs the digest"]
     shadow --> promote{"Promotion job after each session<br/>is shadow healthy, paper clear,<br/>and the digest blocked in neither bucket?"}
@@ -992,7 +1010,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 1. **A merge deploys to shadow, and a healthy shadow promotes to paper.** CI runs the tests on every pull request, with no AWS credential.
 
-   When the owner merges a pull request to `main`, the publishing job of [The release is one container image](#rule-10-the-release-is-one-container-image) rebuilds the image, runs the tests again with the store and queue suites' runs against the test bucket and queues, publishes the image and attests its provenance. Until that job exists, the runs against the test bucket and queues sit in `ci.yml`'s `aws` job, on the runner, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
+   When the owner merges a pull request to `main`, the publishing workflow of [The release is one container image](#rule-10-the-release-is-one-container-image) builds the image, runs the store and queue suites in it against the test bucket and queues, waits for the commit's own `ci.yml` checks to pass, publishes the runtime image the suite's image was built on and attests its provenance, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
 
    A deploy job then takes these steps.
 
@@ -1040,7 +1058,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Before every container start, whatever named the digest, a pin, a run's plan or a restart, the VM makes two checks on it.
 
-   1. Its attestation names the publishing workflow on `refs/heads/main`, verified from the bundle stored beside the image so the VM needs no GitHub credential, against a trusted root, an expected signer and a pinned verifier that ship in the VM's image rather than in the registry the image came from.
+   1. Its attestation names the publishing workflow's signer, `.github/workflows/sign.yml`, on `refs/heads/main`, verified from the bundle stored beside the image so the VM needs no GitHub credential, against a trusted root, an expected signer and a pinned verifier that ship in the VM's image rather than in the registry the image came from.
    2. The environment holds a deploy record, a promotion record or an earlier run for it.
 
    A digest that fails either check halts the session with "release pin not trusted" and alarms. The checks run here because a pin is a plain S3 write, so a check inside a tool can be skipped by writing the pin directly.
@@ -1067,7 +1085,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Each environment's worker roles trust only that environment's VM role, by its exact ARN. Every role but the owner's refuses two actions.
 
-   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply credential of each environment where it instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge. The schedule's role can hold no identity grant beyond the namespace write, and the route's role none beyond the destination's invocation, whatever the apply writes. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) provides both on shadow, and no issue yet owns them on paper and live.
+   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply credential of each environment where it instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge. The schedule's role can hold no identity grant beyond the namespace write, and the route's role none beyond the destination's invocation, whatever the apply writes. On shadow, `infra/shadow/bootstrap` holds both: a permissions boundary for each role, which the apply may create the role only with and may never write or remove, and an apply role whose IAM writes reach those two roles alone and attach no managed policy. No issue yet owns them on paper and live.
    2. `sts:AssumeRole` on another environment's roles.
 
    Every VM and volume carries a tag naming its environment, and every principal but the owner's refuses to add, change or remove it.
@@ -1076,7 +1094,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    The tags and paths are this doc's proposal.
 
-6. **GitHub's tokens reach a role only from one workflow file on `main`.** The repository's OIDC subject template includes `context`, which carries `environment:<name>` for a job that runs in a GitHub environment, and the calling workflow's `job_workflow_ref`. Each deploy, promotion, publish, plan, apply, VM change and approved drill role's trust matches both exactly: its own GitHub environment, and its one workflow file on `refs/heads/main`. The approved drill role's environment is live's deploy environment, the one that names live's reviewer, and its workflow starts only by `workflow_dispatch`. The test job runs in no deploy environment, so its token matches none of those roles.
+6. **GitHub's tokens reach a role only from one workflow file on `main`.** The repository's OIDC subject template includes `context`, which carries `environment:<name>` for a job that runs in a GitHub environment, and the `job_workflow_ref` of the workflow file the job is written in, which for a job of a reusable workflow is the called file, such as `sign.yml`, rather than its caller. Each deploy, promotion, publish, plan, apply, VM change and approved drill role's trust matches both exactly: its own GitHub environment, and its one workflow file on `refs/heads/main`. The approved drill role's environment is live's deploy environment, the one that names live's reviewer, and its workflow starts only by `workflow_dispatch`. The test job runs in no deploy environment, so its token matches none of those roles.
 
    The deploy, promotion and infrastructure workflows have no `pull_request_target`, `workflow_run`, `issues` or `issue_comment` trigger, check out only the commit that started them, and read no event payload. Each GitHub environment's branch rule names `main` alone, with no tag rule.
 
@@ -1184,7 +1202,7 @@ The promotion check and the live drill check each have a second alarm action, an
 
 ##### Which accounts send the email
 
-As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm and needs no topic. Test's account holds one topic, `ithildin-test-alarms`, which carries only its budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) says.
+As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm. Test's account holds one topic, `ithildin-test-alarms`, and shadow's holds one, `ithildin-shadow-alarms`, and each carries only its account's budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) and [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) say.
 
 ##### How the email route is set up
 
@@ -1264,7 +1282,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 | Environment | When its drills run |
 | --- | --- |
 | Test | Drills that depend only on code run once, in test, and the drills whose Gate is before [#78](https://github.com/l3a0/ithildin-runtime/issues/78) or [#98](https://github.com/l3a0/ithildin-runtime/issues/98) closes run once before that issue closes |
-| Shadow | Before paper's gate |
+| Shadow | Before paper's gate, and the rollback drill runs once before [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s pull request merges, which starts shadow's sessions, and the budget alarm's drill once before [#332](https://github.com/l3a0/ithildin-runtime/issues/332) closes |
 | Paper | Before paper's gate |
 | Live | Before the owner switches, in a live session started with the kill switch already set. After the switch only while no live session is open: on a fixed schedule, and after any apply in the environment's account or any host patch |
 
@@ -1313,6 +1331,8 @@ With detail this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime
    Reach to the VM counts as reach to that environment's broker key. That is why it stays behind that approval, and why it is the one exception to the refusals that bind every principal ([A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault)). Among those refusals, no role that applies the code may change who can act as the principal that may read a broker credential.
 
    On shadow, which holds no broker key, the apply credential does this.
+
+The shadow account departs from this list too. It holds an apply credential and a deploy credential, and no plan or VM change credential. Its apply job, `.github/workflows/infra.yml`'s `tofu apply (shadow)`, plans and applies `infra/shadow` with the apply credential, which carries the plan credential's limits, as test's does. Shadow holds no broker key, so its apply credential also passes the VM's role, as item 3 says, and every other shadow role lives in `infra/shadow/bootstrap`, which the owner applies, so no merge can widen one.
 
 The test account departs from this list. It holds an apply credential and a test credential, and no plan or VM change credential. Its apply job, `.github/workflows/infra.yml`'s, plans and applies with the apply credential, which carries the plan credential's limits: no `ReadOnlyAccess`, no `ssm:Get*`, and reads listed one by one. Test has no approval between plan and apply, and no job there needs to read without being able to write, so its separate plan credential arrives with the drift check of [#32](https://github.com/l3a0/ithildin-runtime/issues/32). The test credential is the `aws` job's, with the grants [#78](https://github.com/l3a0/ithildin-runtime/issues/78) lists.
 
