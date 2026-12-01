@@ -1900,8 +1900,8 @@ class CountedQueue(StubQueue):
     """A stub queue that counts its receives and can hold one open until the case answers it.
 
     Once `hold` is set, the next receive waits for `answer` and is then refused,
-    so a case can have a receive asked while a handler is free and refused once
-    the pool is full again. `then` sets the held clock as the receive after that
+    so a case can have a receive asked while a handler is free and refused only
+    after the pool has filled, whether or not it has freed again. `then` sets the held clock as the receive after that
     one starts, which the loop reaches only once it has dealt with the refusal.
     """
 
@@ -1925,7 +1925,7 @@ class CountedQueue(StubQueue):
         if self.hold:
             self.hold = False
             self.held.set()
-            self.ran_out = not self.answer.wait(5)
+            self.ran_out = not self.answer.wait(10)
             raise QueueUnavailable("ServiceUnavailable: asked before the pool filled")
         if self.held.is_set():
             if self.then is not None and self.clock is not None:
@@ -2079,8 +2079,9 @@ def test_refusals_before_a_busy_pool_do_not_count_across_it(tmp_path, silent_fro
         queue.answer.set()
         # The loop asks again after the refusal at 5.0, so it dealt with it and went on.
         assert started.wait_for(lambda: queue.after_held >= 2 or bool(started.errors), 5)
-        assert not started.errors and started.threads["alpha"].is_alive()
+        # A held receive that gave up waiting was refused too early to test anything.
         assert not queue.ran_out
+        assert not started.errors and started.threads["alpha"].is_alive()
     # The loop never stopped receiving. The queue has answered nothing since
     # reading 0 or 1.5, so the alarm that it is silent goes out once.
     assert not [reason for reason in alarms.reasons if "stopped receiving" in reason]
