@@ -537,7 +537,8 @@ class Supervisor:
                     "session's start "
                     "holds every strategy, unless every missing result and record lands and a "
                     "person "
-                    "starts the supervisor's unit again before then, which stores the stop, "
+                    "starts the supervisor's unit again before midnight in New York on the run's "
+                    "day, which stores the stop, "
                     "or the run's "
                     "halt where one is owed",
                 )

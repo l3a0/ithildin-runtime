@@ -27,8 +27,9 @@ an alert channel and never the environment's name.
    whose schedules give `core.check_cron` another one, so a moved schedule is
    caught before its session. The host's timer starts each weekday's run at
    `SESSION_TIMER`, and the session-ready check is due `SESSION_READY_MARGIN`
-   after it. #202's timer unit and its apply of the session-ready module read
-   these, through `timer_calendar` and `ready_schedule`.
+   after it. Each environment's timer unit and its apply of the session-ready
+   module read these, through `timer_calendar` and `ready_schedule`, which
+   #202 provides on shadow.
 """
 
 from __future__ import annotations

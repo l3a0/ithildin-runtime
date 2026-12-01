@@ -1067,7 +1067,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Each environment's worker roles trust only that environment's VM role, by its exact ARN. Every role but the owner's refuses two actions.
 
-   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply credential of each environment where it instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge. Neither of those roles can hold a grant beyond the check's own, the namespace write and the destination's invocation, whatever the apply writes. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) provides both on shadow, and no issue yet owns them on paper and live.
+   1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply credential of each environment where it instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge. The schedule's role can hold no identity grant beyond the namespace write, and the route's role none beyond the destination's invocation, whatever the apply writes. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) provides both on shadow, and no issue yet owns them on paper and live.
    2. `sts:AssumeRole` on another environment's roles.
 
    Every VM and volume carries a tag naming its environment, and every principal but the owner's refuses to add, change or remove it.

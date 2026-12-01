@@ -1507,9 +1507,9 @@ A halt is final for its decision, which is this doc's choice. The owner or the o
 
 The run's stop waits for three things, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
-1. The run's end, the later of the market's close and the plan's last ping-only entry.
-2. The run's read of the day's fills.
-3. Monitoring's record of each ping-only entry.
+1. Every decision has a result.
+2. Monitoring has recorded each of the plan's ping-only entries.
+3. The run's end has passed, the later of the market's close and the plan's last ping-only entry, and the run has read the day's fills.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 

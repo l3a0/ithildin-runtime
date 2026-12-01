@@ -3,8 +3,9 @@
 # healthy. The second fires on four 24-hour spans in a row with no pulse from the schedule,
 # and counts a span with no data as a failure. Each alarm's route carries only its own change to
 # ALARM, to the destination the owner made, with a dead-letter queue only those rules may
-# write. Every grant and trust is read from the configured policy, so a widened grant fails
-# here. Each run that expects a refusal breaks one check alone.
+# write. Every grant and trust the module writes is read from the configured policy, so a
+# widened one fails here. A grant attached to a role from outside the module is #202's to
+# refuse. Each run that expects a refusal breaks one check alone.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -137,6 +138,11 @@ run "a_schedule_that_stops_writing_pages_after_about_four_days" {
 
 run "the_schedule_writes_a_0_and_a_pulse_on_weekdays_in_new_york" {
   command = apply
+
+  assert {
+    condition     = aws_scheduler_schedule.due.target[0].arn == "arn:aws:scheduler:::aws-sdk:cloudwatch:putMetricData"
+    error_message = "The schedule calls CloudWatch's PutMetricData and nothing else."
+  }
 
   assert {
     condition     = aws_scheduler_schedule.due.schedule_expression == "cron(30 9 ? * MON-FRI *)" && aws_scheduler_schedule.due.schedule_expression_timezone == "America/New_York"
@@ -306,6 +312,8 @@ run "a_deployment_that_would_make_a_name_too_long_is_refused" {
   expect_failures = [var.deployment]
 }
 
+# The provider refuses an over-long schedule, group, role, rule or alarm name at plan, so for
+# those this run fails on the provider's own error. Its assertion matters for the queue's 80.
 run "a_prefix_and_a_deployment_of_20_characters_each_are_accepted" {
   command = plan
 

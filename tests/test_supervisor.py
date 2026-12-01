@@ -1062,10 +1062,50 @@ def test_a_stall_alarm_says_a_later_restart_can_still_store_the_stop(world: Worl
     world.supervisor().run(TODAY)
     (alarm,) = world.alarms()
     assert (
-        "unless every missing result and record lands and a person starts the supervisor's unit"
-        in alarm
+        "unless every missing result and record lands and a person starts the supervisor's unit "
+        "again before midnight in New York on the run's day, which stores the stop" in alarm
     )
     assert world.raised()[0].clears is Clears.OPERATOR
+
+
+def _stalled_then_landed(world: World) -> None:
+    """Friday 2026-10-02's run stalls on a missing result, which then lands."""
+    world.opened()
+    world.ran()
+    world.results(stages=BUT_SEND)
+    world.timer.at = CLOSE
+    assert world.supervisor().run(TODAY).code == EXIT_STALLED
+    world.results()
+
+
+def test_a_restart_on_the_runs_own_new_york_day_stores_its_stop(world: World) -> None:
+    from zoneinfo import ZoneInfo
+
+    from ithildinruntime.runtime.entry import trading_day
+
+    _stalled_then_landed(world)
+    world.timer.at = datetime(2026, 10, 2, 23, 0, tzinfo=ZoneInfo("America/New_York")).astimezone(
+        UTC
+    )
+    outcome = world.supervisor(boot="boot-b").run(trading_day(world.timer.now()))
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert _stop_of(world) is not None
+
+
+def test_a_restart_after_midnight_in_new_york_stores_no_stop_for_the_stalled_run(
+    world: World,
+) -> None:
+    from zoneinfo import ZoneInfo
+
+    from ithildinruntime.runtime.entry import trading_day
+
+    _stalled_then_landed(world)
+    # 00:30 on Saturday in New York is before Monday's session, and the start names Saturday.
+    world.timer.at = datetime(2026, 10, 3, 0, 30, tzinfo=ZoneInfo("America/New_York")).astimezone(
+        UTC
+    )
+    world.supervisor(boot="boot-b").run(trading_day(world.timer.now()))
+    assert _stop_of(world) is None
 
 
 def test_a_stop_asked_before_the_runs_stop_ends_with_its_own_code(world: World) -> None:

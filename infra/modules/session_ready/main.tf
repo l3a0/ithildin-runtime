@@ -57,7 +57,8 @@ variable "name_prefix" {
   nullable    = false
 
   # Every name here is the prefix, "-session-ready-", the deployment and a suffix of up to
-  # nine characters, which AWS caps at 64.
+  # nine characters. 64 is the tightest limit among them, the one schedules, groups, roles
+  # and rules carry.
   validation {
     condition     = can(regex("^[a-z0-9][a-z0-9-]{0,19}$", var.name_prefix))
     error_message = "The prefix is 1 to 20 lowercase letters, digits and hyphens."
