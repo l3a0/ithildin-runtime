@@ -20,6 +20,7 @@ import pytest
 
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
+    CLOSE_STAGE,
     DATA_STAGE,
     MONITORING_STAGE,
     SEND_STAGE,
@@ -273,11 +274,12 @@ def world(tmp_path: Path) -> World:
 # The stage
 
 
-def test_monitoring_reads_every_other_stage_and_keeps_the_plans_order() -> None:
+def test_monitoring_reads_every_other_stage_but_the_close_and_keeps_the_plans_order() -> None:
     row = TABLE.stage(MONITORING_STAGE)
-    others = {s.name for s in TABLE.stages} - {MONITORING_STAGE}
+    # The read after the close pages its own halt, so no decision's report waits for the close.
+    others = {s.name for s in TABLE.stages} - {MONITORING_STAGE, CLOSE_STAGE}
     assert set(row.inputs) == others and row.keeps_order
-    assert TABLE.stages[-1] is row
+    assert TABLE.stages[-2] is row and TABLE.stages[-1].name == CLOSE_STAGE
 
 
 def test_a_missing_bar_pages_once_and_the_halts_passed_on_from_it_do_not(world: World) -> None:

@@ -141,17 +141,17 @@ A decision result reaches the workers that read it in three steps.
 
 Every
 worker reads the plan, which the diagram draws only into the two that start
-the day, and monitoring reads every component's results, which the diagram
+the day, and monitoring reads every component's results but the read after the close, which the diagram
 leaves out to stay legible. Each dotted arrow from an adapter is a port,
 labelled with its name, and each mode is one choice of adapter for each port. The diagram leaves out two kinds of port read to stay legible: each worker's heartbeat, and the `Clock` read that stamps a record's own time, such as a journal entry's `built_at`, which every writer makes.
-Execution and monitoring each appear twice because each has two stages in one
+Execution and monitoring each appear twice, for two of execution's three stages and monitoring's two, each in one
 process, and each stage writes its own decision result. Execution recovers first and then, once the target portfolio
-exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring reconciles again with nothing waiting on it and reports last.
+exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring reconciles again with nothing waiting on it and reports last. Execution has a third stage the diagram leaves out, the read after the close, `execution/close`. It reads the send stage's result, reads the broker only at a session's last decision once the close has passed, and no other stage reads its files, though the supervisor waits for its result before it stores the run's stop.
 
 Two groups of workers run at the same time.
 
 1. Execution's recovery for a decision waits for data's snapshot and for its
-   own send result for the decision before, so it reads the broker at the
+   own send result and read after the close for the decision before, so it reads the broker at the
    decision's own time, and reconciles the book with the broker itself, halting on a difference. Monitoring's reconcile repeats the check for its report and alarm, and no decision waits on it.
 2. Alpha and cost need only the snapshot, and risk also needs the reconciled
    book, the hard caps as recover read them and the session's valuation, so the
@@ -1545,7 +1545,7 @@ A fill that carries a correction identifier is refused as a `fill`, and recover 
 
 ##### How a broker's record and what the platform did not send are kept
 
-A broker moves cash on its own, and an order or a fill can reach the account that the platform never sent. Recover and the send stage each sort them into entries with `execution/outside.py`, through `execution/sync.py`'s one read, and the fold reads four kinds for them.
+A broker moves cash on its own, and an order or a fill can reach the account that the platform never sent. Recover, the send stage and the read after the close each sort them into entries with `execution/outside.py`, through `execution/sync.py`'s one read, and the fold reads four kinds for them.
 
 1. `outside_record` holds a fee, debit interest or a dividend inside its range, which moves the book's cash by its amount. `View.records` holds each by the broker's record id, and an identical repeat is skipped.
 2. `unmatched_record`, `unmatched_fill` and `unmatched_order` each hold what no rule lets reach a book, kept as it came, with the platform's own words for why. `View.unmatched` holds each, and the book halts while any stands, naming each one.
@@ -1594,7 +1594,7 @@ One reconciliation function in `core`, `core.reconcile(book, orders, account)`, 
 
 1. Execution's recover stage.
 2. Execution's send-stage sync ([#146](https://github.com/l3a0/ithildin-runtime/issues/146)).
-3. Execution's reconcile after the close ([#151](https://github.com/l3a0/ithildin-runtime/issues/151)).
+3. Execution's read after the close, the stage `execution/close`.
 4. Monitoring's reconcile stage ([#11](https://github.com/l3a0/ithildin-runtime/issues/11)).
 
 Each decides only what to do with the differences. Execution journals its own outcomes and halts on the rest, and monitoring alarms. Each caller first halts where a read did not come whole, because a missing row would read as a difference of its own. [#10](https://github.com/l3a0/ithildin-runtime/issues/10) holds how `core.reconcile` receives a takeover's stored order list, so it can flag a late order.
@@ -1961,7 +1961,7 @@ sequenceDiagram
 
 ##### An empty journal is never a flat book
 
-A journal with no entry halts when its book is read, because it looks the same as a wrong account or a lost store. Entry 1 is an `opening`, which names the account and its cash, and a journal whose first entry is another kind, or which holds a second `opening`, halts at the view. A person writes it on shadow and paper. The only other way to know an account is new is to ask the broker, whose empty answer looks like a lost one. The price is one command a person runs per account, and that a wrong one leaves that account alias unusable until [#151](https://github.com/l3a0/ithildin-runtime/issues/151), since no entry is ever deleted. [#146](https://github.com/l3a0/ithildin-runtime/issues/146) writes a backtest's, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the command.
+A journal with no entry halts when its book is read, because it looks the same as a wrong account or a lost store. Entry 1 is an `opening`, which names the account and its cash, and a journal whose first entry is another kind, or which holds a second `opening`, halts at the view. A person writes it on shadow and paper. The only other way to know an account is new is to ask the broker, whose empty answer looks like a lost one. The price is one command a person runs per account, and that a wrong one leaves that account alias unusable until something corrects it, since no entry is ever deleted. Nothing built corrects one yet, and `ithildin override`, which [#33](https://github.com/l3a0/ithildin-runtime/issues/33) holds, is the nearest planned. [#146](https://github.com/l3a0/ithildin-runtime/issues/146) writes a backtest's, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the command.
 
 ##### What the checks on an entry hold
 

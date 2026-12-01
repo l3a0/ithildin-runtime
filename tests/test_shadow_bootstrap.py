@@ -144,6 +144,17 @@ ROWS = [
         (role, "s3:GetObject", stage("execution/recover", "account"), False)
         for role in ("supervisor", "data", "alpha", "cost", "risk", "portfolio")
     ],
+    # The read after the close stores the same pages, and its attempts beside them.
+    ("monitoring", "s3:GetObject", stage("execution/close", "account"), True),
+    *[
+        (role, "s3:GetObject", key, False)
+        for role in ("supervisor", "data", "alpha", "cost", "risk", "portfolio")
+        for captured in ("execution/recover", "execution/close")
+        for key in (
+            stage(captured, "account"),
+            obj(keys.attempt_key(DEPLOYMENT, RUN, AT, captured, "account", 2)),
+        )
+    ],
     # Monitoring's pages are its own.
     ("monitoring", "s3:PutObject", obj(keys.page_claim_key(DEPLOYMENT, RUN, "late")), True),
     ("supervisor", "s3:GetObject", obj(keys.page_claim_key(DEPLOYMENT, RUN, "late")), False),

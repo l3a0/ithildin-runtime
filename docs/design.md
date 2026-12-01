@@ -422,8 +422,9 @@ Ten entries define the design's terms.
    one decision, such as a snapshot or a forecast, at a key fixed by the run,
    the component's stage, the decision and the output's name.
 2. A **stage** is one step a component takes in a decision. Most components
-   take one. Execution takes two, recover and send, and monitoring takes two,
-   reconcile and report, because each acts at two points in a decision.
+   take one. Execution takes three, recover, send and the read after the
+   close, and monitoring takes two, reconcile and report, because each acts at
+   more than one point in a decision.
 3. A **decision result** is the blob a stage writes last for a decision, at a
    key fixed by the run, the stage and the decision. It either lists the
    stage's output files for the decision, by key and SHA-256, or it is a
@@ -623,9 +624,10 @@ report naming the last journal entry it read as an input so a rerun reads
 the same journal. When S3 refuses one of their writes because the key
 exists, the contract compares the stored blob's SHA-256 with the stage's
 own. Equal means an earlier attempt already did this work. Different means
-the stage is not deterministic, which is a bug, so it halts. Two stages
-capture something that may not come again: data's snapshot, and
-execution's recover stage, which reads the broker. Execution's send stage
+the stage is not deterministic, which is a bug, so it halts. Three stages
+capture something that may not come again: data's snapshot,
+execution's recover stage, which reads the broker, and execution's read after
+the close, which reads it again once a session's close has passed. Execution's send stage
 reads the broker again, but as a fresh read on every attempt, which the design choice
 to fetch and sync before changing state asks for, and it stores each read as an output file beside the hash the journal holds,
 rather than as a capture the first one wins. For those the first
@@ -640,7 +642,7 @@ valuation, and builds only one that is missing
 ([What a second attempt goes on from](architecture/06-runtime.md#what-a-second-attempt-goes-on-from)).
 The table also names the stages a stage **follows**, whose result for the
 decision before must be stored before it starts, a halt included. Recover
-follows the send stage. It reads no such result, so a stage it follows is no
+follows the send stage and the read after the close. It reads no such result, so a stage it follows is no
 input of it.
 The price is that a decision resumed after marketlake restated its data
 trades on the first capture, wrong values included, and only the alarm on
@@ -747,7 +749,7 @@ A supervisor instance stores the run's stop once three things hold.
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and the run has read the day's fills.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close has a result at the session's last decision, a read that halted included.
 
 Then the run ends in three steps.
 
@@ -759,19 +761,19 @@ That timing lets execution serve a pull until the last moment a cancel could lan
 
 #### What execution reads after the close
 
-This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that after the close execution takes five steps.
+After the close execution takes five steps, in its stage `execution/close` at a session's last decision.
 
 1. It reads the day's fills and the broker's positions, open orders, cash and records.
-2. It sorts what it finds, as `Sorting what the broker reports` under [Orders the platform did not send](#orders-the-platform-did-not-send) says.
+2. It sorts what it finds, as `Sorting what the broker reports` under [Orders the platform did not send](#orders-the-platform-did-not-send) says, once [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds the sort, which is deferred until the Live step. Until then it sorts nothing.
 3. It journals the fills and each record as an outside entry.
 4. It reconciles.
-5. It stores a result naming each order the journal holds as open as settled or still open.
+5. It stores a result naming each order of the session's decisions as settled or still open.
 
-The same proposal has the supervisor read that result before it stores the stop.
+The supervisor waits for that result before it stores the stop. The stage is a row of the table, so the supervisor waits for it as for every stage. A read that fails or finds a difference halts and pages, and the stop is still stored, because the next recover reads the same fills before any order.
 
 #### A clean stop in shadow, paper and live
 
-The figure below is a C4 dynamic diagram of a clean stop in shadow, paper and live. The steps marked "Proposed" are the proposal for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) above. It leaves out the wait for each ping-only entry's record, which can end a run after the close or on a day with none, as [Who stores the stop, and when](#who-stores-the-stop-and-when) says. It also leaves out a read that fails or finds a difference, and a failed run, which the next three subsections cover.
+The figure below is a C4 dynamic diagram of a clean stop in shadow, paper and live. It leaves out the wait for each ping-only entry's record, which can end a run after the close or on a day with none, as [Who stores the stop, and when](#who-stores-the-stop-and-when) says. It also leaves out a read that fails or finds a difference, and a failed run, which the next three subsections cover.
 
 ```mermaid
 sequenceDiagram
@@ -783,14 +785,14 @@ sequenceDiagram
     participant S as One supervisor instance
     participant O as Every other supervisor instance
     participant T as The host's timer
-    Note over W,E: every worker, execution included, finishes its decision loop<br/>once every decision has a result
+    Note over W: every other worker finishes its decision loop<br/>once every decision has a result
     Note over E,B: The market's close passes
-    E->>B: Proposed: reads the day's fills and the broker's positions, open orders, cash and records
-    E->>E: Proposed: sorts what it finds
-    E->>J: Proposed: journals the fills and each record as an outside entry
-    E->>E: Proposed: reconciles
-    E->>F: Proposed: stores a result saying whether each open order is settled or still open
-    S->>F: Proposed: reads that result
+    E->>B: reads the day's fills and the broker's positions, open orders, cash and records
+    E->>J: journals the fills and each record as an outside entry
+    E->>E: reconciles
+    E->>F: stores a result saying whether each order of the session is settled or still open
+    Note over E: execution's last result is stored, so its decision loop finishes
+    S->>F: finds that result stored
     S->>F: stores the run's stop
     F-->>W: the stop's event reaches every other worker
     F-->>E: the stop's event reaches execution
@@ -804,17 +806,13 @@ sequenceDiagram
 
 #### When the read fails, finds a difference, or finds an order open
 
-This doc also proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), what follows a read that fails or misses a written time.
+A read that fails or finds a difference takes three steps.
 
-1. The read pages the owner.
-2. The next recover stage reads the fills.
-3. The host's timer ends the run.
+1. Its stage halts and pages the owner with the reason.
+2. The supervisor still stores the run's stop, as after any halted stage.
+3. The next recover stage reads the same fills and reconciles before any order.
 
-For the same two issues it proposes three things about a difference the read finds.
-
-1. The difference halts and pages with its reason.
-2. Execution writes the hold the holding-halt check reads in the account's halts folder, and journals its `hold` entry.
-3. Neither that write nor the page waits on the result or the stop.
+A read that misses its written time leaves its stage with no result an hour after the close, so the supervisor's stall alarm pages, no stop is stored and the host's timer ends the run. A difference the read finds holds nothing there, because the next recover reads the same fills before any order and holds the account where the difference still stands.
 
 In shadow the market-on-close order stays open past the read, as [What fills, and when](architecture/05-building-blocks.md#what-fills-and-when) says, so the read finds it open, which counts as read, and the fill lands at the next recover stage.
 
@@ -863,7 +861,7 @@ cleanly, which its unit does not restart.
 ### Rule 7: monitoring tells the owner once
 
 **Monitoring tells the owner once.** Monitoring, the one worker that reads
-every component's results and holds the alert channel, journals every
+every component's results, apart from execution's read after the close, which pages its own halt so that no decision's report waits for the close, and holds the alert channel, journals every
 halt with its reason and raises an alarm on the halt that names no
 earlier one. Within one run, a run of halts with the same reason alarms
 once, and again only after a decision succeeds, so a fault that persists
@@ -1708,11 +1706,12 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
    queue for another, which may start the same decision again. The
    create-only result keeps the first result stored, and a stage that writes
    outside rests on its own claim and on [#10](https://github.com/l3a0/ithildin-runtime/issues/10)'s lease on the account.
-4. **Stages that read the journal keep the plan's order.** Execution's two
+4. **Stages that read the journal keep the plan's order.** Execution's
    stages and monitoring's reconcile read a book the decision before
    changed, so a handler starts decision N of one of them only once the same
    stage's result for decision N−1 is stored, a halt included. Recover also
-   follows the send stage, so it starts only once send's is stored. Every other
+   follows the send stage and the read after the close, so it starts only once
+   both of theirs are stored. Every other
    stage reads only blobs keyed by its own decision, so its handlers may run
    decisions side by side.
 5. **A handler's failure stays in its item.** A handler that raises an error
@@ -2075,8 +2074,9 @@ decision.
 Five rules keep a day of decisions safe.
 
 1. **Each decision starts from the broker's state at its own time.**
-   Execution's recover stage for a decision waits for two inputs: its own send
-   result for the decision before, and data's result for this one. So it reads
+   Execution's recover stage for a decision waits for three results: its own
+   send result and its read after the close for the decision before, and
+   data's result for this one. So it reads
    the broker after the last decision's orders went out and once the
    decision's time has come, rather than once at the start of the day, and
    reconcile, risk and portfolio construction size every decision on a
@@ -2085,7 +2085,7 @@ Five rules keep a day of decisions safe.
    has a result for the one before, so two decisions never share the order
    path. The order holds across instances because it rests on stored keys,
    not on which instance ran a stage. Send for decision N needs recover for
-   N, which needs the stored send result for N−1. An instance that wakes
+   N, which needs the stored send result and read after the close for N−1. An instance that wakes
    checks the keys of every decision its component has not finished, so
    whichever instance receives the event for the last missing input runs
    the stage, and one that finds an input missing drops the message. A lost
@@ -3946,7 +3946,7 @@ glossing it.
 | **worker** | One component, meaning one module of the charter's module table, run as its own process, which the host keeps running. It listens on its queue through its receive loop, which hands each item to a handler in its pool, reads its input blobs, writes its output blobs, and reaches the outside world only through the adapter at its edge. [Processes and files](#processes-and-files) gives its rules |
 | **blob** | One object in storage, written once and never replaced, except a lease, which its holder rewrites only by a condition on the tag it last got |
 | **output file** | A blob holding one thing a stage produced for one decision, at a key fixed by the run, the stage, the decision and the output's name |
-| **stage** | One step a component takes in a decision. Execution's are recover and send, and monitoring's are reconcile and report. Every other component has one |
+| **stage** | One step a component takes in a decision. Execution's are recover, send and the read after the close, and monitoring's are reconcile and report. Every other component has one |
 | **decision result** | The blob a stage writes last for a decision, at a key fixed by the run, the stage and the decision, listing its output files by key and SHA-256 or saying the decision halted. One key, so a stage ends each decision exactly once |
 | **receive loop** | The one event loop in each worker, and in the supervisor, that reads its queue and hands each item, a stage and a decision, to a free handler. [How a component learns of a change](#how-a-component-learns-of-a-change) gives its rules |
 | **handler** | One thread of a worker's pool, which works on one item at a time, independently of the worker's other handlers |
@@ -4592,7 +4592,8 @@ This section lists every decision made on the project, oldest first, one heading
 10. The owner ruled that shadow's VM sits in a public subnet with a public IPv4 address, no inbound rule and a gateway endpoint for S3, and that shadow's budget alarm is set at 50 US dollars a month. The owner answered "k" to the same list. The metric was the environment's running cost, about 30 US dollars a month by AWS's price list read on 2026-12-01, of which the public address is about 3.65 against about 32.85 for a NAT gateway before data. Turned down: a NAT gateway, and test's 5 dollar budget, which shadow's VM alone would pass. The price is a VM with a public address, held by having no inbound rule, and up to 50 dollars a month spent before the alarm emails. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/202#issuecomment-7312842270) Governs: `infra/shadow/bootstrap/main.tf`'s budget, and the VM's network, which [#323](https://github.com/l3a0/ithildin-runtime/issues/323) builds.
 11. The owner ruled that shadow's sessions may run, and [#323](https://github.com/l3a0/ithildin-runtime/issues/323) may close, before shadow's budget alarm has emailed once, and that its drill passes before paper's first promotion. The owner answered "k" to the recommendation in [round 5 of PR #328's review](https://github.com/l3a0/ithildin-runtime/pull/328#issuecomment-7317893024), relayed from the owner's chat of 2026-12-01. The metric was how long shadow runs with an alarm not yet seen to email, about a month either way, since the drill needs the month's spend that shadow's VM brings and then silences the alarm for the rest of that month. Turned down: holding [#323](https://github.com/l3a0/ithildin-runtime/issues/323), and the deploy and runbook behind it, until such a month has passed. The price is up to 50 US dollars of shadow spend unseen in that window. [#332](https://github.com/l3a0/ithildin-runtime/issues/332) holds the drill, and the issue that builds paper's promotion job, [#205](https://github.com/l3a0/ithildin-runtime/issues/205), carries the requirement. [The ruling](https://github.com/l3a0/ithildin-runtime/pull/328#issuecomment-7318399783) Governs: the row "Shadow's actual cost for the month…" in halts-and-drills.md and `#### Drill shadow's budget alarm` in what-a-person-runs.md.
 12. Settled in the build of [#309](https://github.com/l3a0/ithildin-runtime/issues/309), as the architect's to rule. Recover writes and journals the hold for the three causes data finds, a snapshot that cannot be stored or confirmed, a price of unstated kind and a quote its own check refuses, when it reads data's halt, because data does not know the account and may not import the journal. A fault reads the holding set where it writes its halt, rather than a later decision reading it, so the absent lease's halt and every other cause no draft names keep holding. A hold's key names its decision, so a clear that releases it releases nothing later. Turned down: filtering the account's halts by the set at each read, which would stop those causes holding on shadow and paper. The price is that a halt already written holds after the owner narrows the set, until a person clears it. [The plan audit](https://github.com/l3a0/ithildin-runtime/issues/309#issuecomment-7316095376). Governs: [Rule 7: a halt is final for its decision](#rule-7-a-halt-is-final-for-its-decision), and `execution/holds.py`.
-13. The owner ruled that each environment's dead-man check pushes through an ntfy integration of that environment's own in marketlake's healthchecks.io project, which posts to that environment's push topic and reaches no other check, while its email stays on the project's existing email integration. This replaces the sentence of entry 1 of [2026-11-06](#2026-11-06) that kept the dead-man checks on healthchecks.io's existing integration, and the rest of that entry stands. The owner answered "Keep shadow's own" to the question in [round 1 of PR #338's review](https://github.com/l3a0/ithildin-runtime/pull/338#issuecomment-7320198012), relayed from the owner's chat of 2026-12-01, and answered "k" to [round 2's question](https://github.com/l3a0/ithildin-runtime/pull/338#issuecomment-7320640723) that this covers paper and live as well as shadow. The metric was how many hand toggles each new environment needs and how many places hold its topic address. Turned down: keeping shadow's check on marketlake's ntfy integration, which a new check gets with no toggle, and which the session recommended. The price is about ten toggles for shadow's setup, and more for each later environment, read back by hand, a misclick that silences another check's push until the read-back catches it, and healthchecks.io holding each environment's topic address. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/11#issuecomment-7320475177) and [its scope](https://github.com/l3a0/ithildin-runtime/issues/11#issuecomment-7320744015) Governs: `### The heartbeat` in architecture/03-context-and-scope.md, the threat row "14.2 pings and alarms" in architecture/06-runtime.md, `#### Environment rule 9: how each check reaches the owner` in architecture/07-deployment.md, step 5 of `### Set up the shadow environment` in what-a-person-runs.md, the row "The push topic" and `### What each environment drills as it arrives` in halts-and-drills.md, and the push topic's row in `## Configuration` here.
+13. The owner ruled that execution reads the broker after each session's close in a stage of its own, `execution/close`, at the session's last decision, which journals what it finds as recover does, reconciles and stores a file naming each order of the session as settled or still open. The supervisor waits for that read's result as for every stage's, and a read that fails or finds a difference halts its stage and pages, while the run's stop is still stored and the next session starts with no hold. A difference that still stands is held by the next recover, under the hold [#309](https://github.com/l3a0/ithildin-runtime/issues/309) built, before any order. The owner's words were "Accept as built", relayed from the owner's chat, in answer to the question in [round 1 of PR #335's review](https://github.com/l3a0/ithildin-runtime/pull/335#issuecomment-7320291275), as [the ruling on #151](https://github.com/l3a0/ithildin-runtime/issues/151#issuecomment-7320417026) records. The metric was whether an order can go out before the book is compared with the broker after a failed read, and none can, because the next recover reads the same fills and reconciles before any order. The price is that a failed read pages and the next session starts unheld. Turned down: ending the run with no stop after a failed read, so the next session's start holds every strategy, which needed a supervisor change and would have held shadow and paged every day until [#207](https://github.com/l3a0/ithildin-runtime/issues/207) gives it a broker. Governs: `#### Who stores the stop, and when` and `#### What execution reads after the close` here, and `### After the close`, `### When the run stops` and `### When the read after the close goes wrong` in architecture/06-runtime.md.
+14. The owner ruled that each environment's dead-man check pushes through an ntfy integration of that environment's own in marketlake's healthchecks.io project, which posts to that environment's push topic and reaches no other check, while its email stays on the project's existing email integration. This replaces the sentence of entry 1 of [2026-11-06](#2026-11-06) that kept the dead-man checks on healthchecks.io's existing integration, and the rest of that entry stands. The owner answered "Keep shadow's own" to the question in [round 1 of PR #338's review](https://github.com/l3a0/ithildin-runtime/pull/338#issuecomment-7320198012), relayed from the owner's chat of 2026-12-01, and answered "k" to [round 2's question](https://github.com/l3a0/ithildin-runtime/pull/338#issuecomment-7320640723) that this covers paper and live as well as shadow. The metric was how many hand toggles each new environment needs and how many places hold its topic address. Turned down: keeping shadow's check on marketlake's ntfy integration, which a new check gets with no toggle, and which the session recommended. The price is about ten toggles for shadow's setup, and more for each later environment, read back by hand, a misclick that silences another check's push until the read-back catches it, and healthchecks.io holding each environment's topic address. [The ruling](https://github.com/l3a0/ithildin-runtime/issues/11#issuecomment-7320475177) and [its scope](https://github.com/l3a0/ithildin-runtime/issues/11#issuecomment-7320744015) Governs: `### The heartbeat` in architecture/03-context-and-scope.md, the threat row "14.2 pings and alarms" in architecture/06-runtime.md, `#### Environment rule 9: how each check reaches the owner` in architecture/07-deployment.md, step 5 of `### Set up the shadow environment` in what-a-person-runs.md, the row "The push topic" and `### What each environment drills as it arrives` in halts-and-drills.md, and the push topic's row in `## Configuration` here.
 
 ## Considered and rejected
 
@@ -4839,4 +4840,5 @@ once rather than re-argued.
 | A supervisor with a queue of its own and a receive loop, whose deadlines are timers started by events, and a worker that ends on the event of its run's stop alone | Turned down for slice 1. `ReceiveLoop` refuses a component with no stage, and a stop whose event is lost would leave a loop running. Slice 1 reads on a tick instead, at about 40,000 requests a day, near 3 US cents, as `## Decisions` records for 2026-11-27 |
 | Two supervisor instances before the plan's lease exists | Deferred rather than rejected. Two instances acting on one read of the run would need the lease that [#210](https://github.com/l3a0/ithildin-runtime/issues/210) builds. One runs until then, at the price that nothing watches the run while that one is down or hung, as `## Decisions` records for 2026-11-27 |
 | A plugin that kills a test past a time limit, such as pytest-timeout's `signal` method, because pytest's 10-minute stack printout can hang a slow test | It adds a dev dependency, and it fails a slow test rather than letting it finish. Its limit would sit above test 1's setup, about 18.7 minutes on a loaded laptop, just as the moved printout's does. The two fixtures that take minutes move the printout to 21 minutes instead, as `tests/support/printout.py` says and [#295](https://github.com/l3a0/ithildin-runtime/issues/295) records |
+| Ending the run with no stop after a read after the close that fails, so the next session's start holds every strategy | It needed a supervisor change and would have held shadow and paged every day until [#207](https://github.com/l3a0/ithildin-runtime/issues/207) gives it a broker, while the next recover already reads the same fills and reconciles before any order. The owner accepted the read as built on 2026-12-01, at the price that a failed read pages and the next session starts unheld |
 | Turning the stack printout off for ci.yml's `replication` job alone, with `-o faulthandler_timeout=0` | The flag covers CI only, and the printout's hang came from a local run. It would also give CI a setting a local run lacks, so the two would run with different settings. The fixtures move the printout instead, so every run that builds them does the same, as [#295](https://github.com/l3a0/ithildin-runtime/issues/295) records |

@@ -32,6 +32,7 @@ from .names import is_name, is_sha256
 
 __all__ = [
     "AccountRead",
+    "AfterClose",
     "Ack",
     "Bar",
     "BarStatus",
@@ -1158,6 +1159,24 @@ class AccountRead(_Record):
     def short(self) -> tuple[str, ...]:
         """The name of each read that did not come whole, which a caller halts on."""
         return tuple(name for name, part in self.reads.items() if not part.whole)
+
+
+@dataclass(frozen=True)
+class AfterClose(_Record):
+    """What execution's read after the close found of the orders of one session's decisions.
+
+    - `session` is the session whose close the read came after.
+    - `read` is the number of the `read` entry that names the read's capture.
+    - `settled` names each order of the session's decisions that had ended by
+      the read, and `open` each that had not, by client order id, in the order
+      they were planned. On shadow a market-on-close order is open here, since
+      the simulator fills it only once a decision's prices hold the close.
+    """
+
+    session: date
+    read: int
+    settled: tuple[str, ...]
+    open: tuple[str, ...]
 
 
 @dataclass(frozen=True)

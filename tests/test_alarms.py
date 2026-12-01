@@ -255,6 +255,7 @@ HALTS = [
     "execution.nothing-sent",
     "execution.legs-stand",
     "execution.unsettled",
+    "execution.close-read",
     "execution.process-ending",
     "execution.process-ends",
     "execution.takeover-failed",

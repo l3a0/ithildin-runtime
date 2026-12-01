@@ -247,7 +247,7 @@ The broker's positions, open orders and cash are used in these places only:
 4. A takeover's read of the broker's order list, which it stores.
 5. The kill switch's read of open orders.
 6. A sort's read of open orders.
-7. The reconcile after the close. This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that it compares positions, open orders and cash, and those issues hold the read.
+7. The reconcile after the close, in the stage `execution/close`, which reads the broker as recover does and compares positions, open orders and cash.
 8. A read of the broker's order list that gives an order in doubt its broker id. It supplies an id, checks each row against the order's `sending` entry, and never replaces the book.
 9. The read of a leg's position and open orders just before each send of a close after a broker's trade, under [A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control).
 
@@ -492,16 +492,15 @@ sequenceDiagram
         M->>L: pages on it
     end
     M->>H: pings the heartbeat service
-    Note over V,J: After the close, once every decision has a result
+    Note over V,J: Five minutes after the close, at the session's last decision
     X->>B: reads the day's fills, positions, open orders,<br/>cash and the broker's records
     B-->>X: returns the day's fills, positions, open orders,<br/>cash and the broker's records
-    X->>X: sorts what it read
     X->>J: journals each fill,<br/>and each record as an outside entry
     X->>X: reconciles the book
-    X->>F: stores a result saying, for each order the journal<br/>holds as open, whether it is settled or still open
-    V->>F: reads that result
+    X->>F: stores a result saying, for each order of the session,<br/>whether it is settled or still open
+    V->>F: waits for that result, as for every stage's
     V->>F: once the run's end has passed and monitoring<br/>has recorded each ping-only entry, stores the run's stop
-    Note over V,J: A read that fails or misses a written time<br/>pages the owner, and the supervisor stores no stop.<br/>A difference halts and pages whether or not<br/>the result and the stop follow
+    Note over V,J: A read that fails or finds a difference halts and pages,<br/>and the supervisor still stores the stop.<br/>A read that misses its written time stalls,<br/>and the supervisor stores no stop
 ```
 
 ### Before the first decision
@@ -515,7 +514,7 @@ sequenceDiagram
 A run that starts on a book the broker disagrees with would trade the wrong difference. So this phase ends in a comparison, and a difference halts.
 
 1. **Data reads the bars and the quotes.** It reads what the decision's lookback needs from marketlake, 60 sessions of each ETF, then, for a decision inside its session, one capture's quote of each, and records which ones it read before any model sees them.
-2. **Execution waits for that snapshot,** and for its own send result of the decision before, a halt included, so it reads the broker at the decision's own time and after the last decision's orders went out.
+2. **Execution waits for that snapshot,** and for its own send result and its read after the close of the decision before, a halt included, so it reads the broker at the decision's own time and after the last decision's orders went out.
 3. **Execution recovers,** in the steps below. They end in a comparison of the book, replayed from the journal, with the broker's positions, open orders and cash. Ahead of the comparison, recover reads the broker's own records, such as fees and dividends, and journals each one. A fee, debit interest or a dividend inside its written range moves the book's cash, so a cash difference it explains in full passes, and any other difference halts. A record that halts enters no book's cash, a repeat with other content is kept beside the first, and a record posted late is still fetched, as design.md's `## Decisions` records for [2026-11-05](../design.md#2026-11-05), [2026-11-24](../design.md#2026-11-24) and [2026-11-26](../design.md#2026-11-26).
 4. **Execution stores what the risk model and portfolio construction read:** the book, the hard caps as it read them and the session's valuation.
 5. **Monitoring repeats the same check** for its report, and nothing waits on it.
@@ -534,7 +533,7 @@ The stage is `execution/recover.py`, and its reads of the broker and what the jo
     2. Each fill the journal does not hold. A fill of an order the platform sent is a `fill`, and a repeat whose content differs from the fill held under its id is a `disputed_fill`. Any other fill is an `unmatched_fill`: one of no order the platform acknowledged, one on an order that has ended, one past its order's quantity or on its other side, one for zero shares or at no price, and one carrying a correction's id, which no rule reads yet.
     3. Each open order under a broker's id no `ack` mapped, which is an `unmatched_order`.
 
-    An unmatched entry moves nothing and is kept as it came. The book halts while one stands, so it holds the account until a `clear` naming its entry number, journaled after it, passes the release test in `core/release.py`, which `Journal.view` reads for each such entry. That clear moves nothing into the book, so recover's comparison with the broker still halts on what the entry stands for until the book takes it in, which [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds for a cash record. Nothing is kept as unmatched while an order is `Sending` or `InDoubt`, because that order could own it, so the read halts instead. A record or a fill whose own id the journal refuses halts and is kept only in the capture.
+    An unmatched entry moves nothing and is kept as it came. The book halts while one stands, so it holds the account until a `clear` naming its entry number, journaled after it, passes the release test in `core/release.py`, which `Journal.view` reads for each such entry. That clear moves nothing into the book, so recover's comparison with the broker still halts on what the entry stands for until the book takes it in, which [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds for a cash record and defers, since no cash record has been held on shadow or paper. Nothing is kept as unmatched while an order is `Sending` or `InDoubt`, because that order could own it, so the read halts instead. A record or a fill whose own id the journal refuses halts and is kept only in the capture.
 7. It looks up, by the broker's id, each order the broker no longer lists and whose fills do not explain it. Each answer is stored as it came, and a `read` entry names it, before anything judges it. An order that `expired` or was `rejected` is journaled so. Any other answer halts, naming where the answer is stored. An order whose cancel is unsettled is judged by the cancel's own rule instead, and where its answer settles nothing the comparison in step 8 halts. Where that answer halts, its `cancel_answer` lands in the journal once. A rerun after a kill, or a second instance, that gets the same answer at the same time finds it there and adds none. A journal that does not answer that check pages an outage naming the order and the stored answer, and journals no `cancel_answer`. Every stored answer the journal names is listed in the result in the journal's order, then any this attempt stored that the journal does not name. That holds on a halt too, and on an outage. Either lists from the journal as the lookups last read it, and reads it no more, so the halt or outage that stopped them is the one told. So a rerun, or a second instance, that finds an order already ended gives the result the run that asked gives.
 8. It takes a second reading of the journal and compares it with the capture through `core.reconcile`. Any difference halts, with every one of them in the reason, and holds the account.
 9. It reads the owner's hard caps.
@@ -595,8 +594,8 @@ The first recover of a session values the book at the official closes of the ses
 
 | Mode | What it builds | What lifts the halt |
 | --- | --- | --- |
-| A backtest over a folder | The simulated broker, with no fault | Nothing halts, unless the stage table's row of recover is not the one the worker declares, which halts both stages, or its row of send is not, which halts send alone |
-| Shadow | No broker. Every decision of each of its stages halts | Whichever of [#150](https://github.com/l3a0/ithildin-runtime/issues/150) and [#151](https://github.com/l3a0/ithildin-runtime/issues/151) closes last |
+| A backtest over a folder | The simulated broker, with no fault | Nothing halts, unless the stage table's row of recover is not the one the worker declares, which halts every stage of execution, or its row of send is not, which halts send alone, or its row of the read after the close is not, which halts that read alone |
+| Shadow | No broker. Every decision of recover and send halts, and so does the read after the close at a session's last decision | [#150](https://github.com/l3a0/ithildin-runtime/issues/150) |
 | Paper | The same | [#153](https://github.com/l3a0/ithildin-runtime/issues/153), once all of shadow's are closed |
 | Live | The same | Only the owner switches an account to live |
 | An unknown mode, and a backtest over any other store | The same | The configuration |
@@ -760,21 +759,20 @@ No cutoff, kill switch, stored halt, loss stop or off switch stops a cancel, and
 
 ### After the close
 
-Once every decision has a result, the day ends in three steps, which this doc proposes for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11).
+Once the send stage has a result for a session's last decision, the day ends in three steps, which execution's stage `execution/close` takes.
 
-1. Execution checks the day against the broker, in four parts.
+1. Execution waits for the session's close and five minutes more, `READ_AFTER` in `execution/close.py`, so the closing auction's fills have posted. Then it checks the day against the broker in three parts.
 
-   1. It reads the day's fills and the broker's positions, open orders, cash and records.
-   2. It sorts what it finds, as design.md's `Sorting what the broker reports` says.
-   3. It journals the fills, and each record as an outside entry.
-   4. It reconciles.
+   1. It reads the day's fills and the broker's positions, open orders, cash and records, as recover reads them.
+   2. It journals what it finds as recover does: each fill, each record on the closed list as an outside entry, and anything the platform did not send as unmatched, which holds the account.
+   3. It reconciles, with each late order a takeover of the lease named.
 
-   A difference halts and pages with its reason. Execution writes the hold the holding-halt check reads in the account's halts folder and journals its `hold` entry, and neither that write nor the page waits on the result or the stop. [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) hold whether those are still stored after it.
+   It sorts nothing, because the sort waits for [#306](https://github.com/l3a0/ithildin-runtime/issues/306), which is deferred until the Live step. A lone leg in one decision's legs pages and halts nothing, and a read that halts judges none and says so. That is one check at the close, and the check a written time after a first fill, which alerts whether or not a halt holds, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, as [#50](https://github.com/l3a0/ithildin-runtime/issues/50) asks. A difference halts and pages with its reason, and holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands.
 
-2. Execution stores a result naming each order the journal holds as open as settled or still open.
-3. The supervisor reads that result, and stores the run's stop once the run's end has passed and monitoring has recorded each ping-only entry, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+2. Execution stores `after_close.json`, naming each order of the session's decisions as settled or still open, and then the stage's result.
+3. The supervisor stores the run's stop once every stage, this one included, has a result for every decision, the run's end has passed and monitoring has recorded each ping-only entry, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
-A read that fails or misses a written time pages the owner, and no stop is stored, as [The life of a run](#the-life-of-a-run) says.
+At a session's other decisions the stage reads nothing and stores its result at once, since the session's last decision reads. Recover's row follows this stage within a plan, so in a backtest a later session's first read of the broker comes after it. In shadow, paper and live a run is one session, and the next one starts the next morning, after this run's stop or its stall an hour after the close. Monitoring reads none of its results, so no decision's report waits for the close. A read that halts still lets the stop be stored, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says.
 
 ### If an instance dies in the middle of a send
 
@@ -851,7 +849,7 @@ Every halt takes the same route.
    read first, and its halt names that file.
 2. Every worker downstream finds that halt as its input's result, writes its
    own halt naming it, skips the decision and goes on to its next one.
-3. Monitoring, which reads every component's results, journals every halt,
+3. Monitoring, which reads every component's results but execution's read after the close, which pages its own halt so that no decision's report waits for the close, journals every halt,
    raises an alarm on the halt that names no earlier one, once per reason in
    a run until a decision succeeds, writes the decision's report and pings the
    heartbeat service. Its own halt on a store outage pages about once in each
@@ -1500,7 +1498,7 @@ stateDiagram-v2
 `Preparing` is the first phase of a decision, in two steps.
 
 1. Data reads the snapshot.
-2. Once that snapshot and its own send result for the decision before exist, execution settles orders in doubt, journals fills, writes the book and reconciles it with the broker.
+2. Once that snapshot, its own send result for the decision before and its read after that decision's close exist, execution settles orders in doubt, journals fills, writes the book and reconciles it with the broker.
 
 Monitoring reconciles again, and no decision waits on it.
 
@@ -1530,29 +1528,30 @@ The run's stop waits for three things, as design.md's [Who stores the stop, and 
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and the run has read the day's fills, which [#151](https://github.com/l3a0/ithildin-runtime/issues/151) adds.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close has a result at the session's last decision, a read that halted included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 
-This doc proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that the read after the close runs in five steps. The same steps appear, grouped as three, under [After the close](#after-the-close).
+The read after the close runs in five steps, in the stage `execution/close`. The same steps appear, grouped as three, under [After the close](#after-the-close).
 
 1. Execution reads the day's fills and the broker's positions, open orders, cash and records.
-2. It sorts what it finds as design.md's `Sorting what the broker reports` says.
+2. It sorts nothing until the sort of [#306](https://github.com/l3a0/ithildin-runtime/issues/306) is built, which is deferred until the Live step.
 3. It journals the fills and each record as an outside entry.
-4. It reconciles, and stores a result naming each order the journal holds as open as settled or still open.
-5. The supervisor reads that result before it stores the stop.
+4. It reconciles, and stores a result naming each order of the session's decisions as settled or still open.
+5. The supervisor waits for that result before it stores the stop, as it waits for every stage's.
 
-In shadow the read finds the market-on-close order open, which counts as read. [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) hold how.
+In shadow the read finds the market-on-close order open, which counts as read, because the simulator fills one only once a decision's prices hold the session's close.
 
 The host's timer stops every unit after that stop.
 
 ### When the read after the close goes wrong
 
-This doc also proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11), what happens in two cases. One of them writes a hold for the holding-halt check, which halts each later decision while the account's halts folder holds an unreleased halt whose cause holds the account, as [A halt is final for its decision](../design.md#rule-7-a-halt-is-final-for-its-decision) says.
+Three cases go wrong, and the stage `execution/close` handles each.
 
 **Table:** What happens when the read after the close goes wrong
 
 | What goes wrong | What happens |
 | --- | --- |
-| The read fails or misses a written time | It pages the owner, the next recover stage, where execution settles orders and journals fills before a decision, reads the fills, and the host's timer ends the run, which [How a run stops](../design.md#rule-7-how-a-run-stops) proposes not to count as a clean shutdown |
-| The read finds a difference | The difference halts and pages with its reason. Execution writes the hold the holding-halt check reads in the account's halts folder and journals its `hold` entry, and neither that write nor the page waits on the result or the stop |
+| The read fails, such as a broker that does not answer or a read that does not come whole | The stage halts and pages the owner once in a process through `execution.close-read`. The supervisor stores the stop as after any halted stage, and the next recover stage, where execution settles orders and journals fills before a decision, reads the same fills and reconciles before any order |
+| The read misses a written time | The supervisor's stall alarm pages an hour after the close, naming the stage and its decision, and the start ends with no stop, as [The life of a run](#the-life-of-a-run) says |
+| The read finds a difference | The same as a read that fails. It holds nothing there, as the owner ruled on 2026-12-01, because the next recover reads the same fills before any order and holds the account where the difference still stands |
