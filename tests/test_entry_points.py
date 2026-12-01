@@ -440,6 +440,36 @@ def test_a_runs_day_is_closed_only_where_it_holds_no_session(mode, run, closed) 
     assert entry.closed_day(plan) is closed
 
 
+def test_execution_on_a_day_the_session_table_cannot_place_pages_and_builds_nothing(
+    tmp_path, monkeypatch
+) -> None:
+    """The halt pages with the step and the cancel it no longer serves, rather than a crash."""
+    from ithildinruntime.core import Plan
+
+    run = Run(tmp_path, tmp_path / "lake")
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run="2026-11-28",
+        mode=Mode.SHADOW,
+        release=RELEASE,
+        decisions=(),
+        pings=(),
+    )
+    monkeypatch.setattr(entry, "wait_for_plan", lambda worker: plan)
+
+    def no_loop(**kwargs):
+        raise AssertionError("no loop is built for a plan the worker cannot run")
+
+    monkeypatch.setattr(entry, "ReceiveLoop", no_loop)
+    worker = run.worker("execution")
+    code = entry.run_execution(worker, clock=HistoryClock(readings=None), servers=None)
+    assert code == entry.EXIT_PLAN
+    (alarm,) = worker.alerts.reasons  # type: ignore[attr-defined]
+    assert "2026-11-28 is a weekend" in alarm
+    assert "Execution serves no cancel and no kill switch on this machine" in alarm
+
+
 @pytest.mark.parametrize("run", ["2026-11-28", "2099-01-05"])
 def test_a_runs_day_the_session_table_cannot_place_halts_rather_than_reading_closed(run) -> None:
     """A Saturday, and a Monday past the table's last date."""

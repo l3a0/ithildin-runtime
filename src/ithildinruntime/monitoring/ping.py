@@ -1,4 +1,4 @@
-"""The dead-man ping, sent as each decision's last step unless a page is owed.
+"""The dead-man ping, sent as each decision's last step and at each ping-only entry, unless owed.
 
 healthchecks.io's check for a deployment pages the owner when its pings stop,
 through its own route, outside AWS. healthchecks.io notifies only when a check

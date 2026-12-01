@@ -576,3 +576,52 @@ def test_a_backtests_monitoring_judges_no_load(world: World) -> None:
         boot=BOOT,
     )
     assert made.watch is None and world.channel.alarms == []
+
+
+def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
+    tmp_path: Path,
+) -> None:
+    """The watch reads the load before it takes an entry, so a page it could not push keeps
+    the holiday's one ping back and the dead-man check goes down, rather than the run's stop
+    landing over a page nobody saw."""
+    from ithildinruntime.core import PingEntry, decode, ping_entry_key
+
+    ping = datetime(2026, 12, 25, 20, 40, tzinfo=UTC)
+    world = World(tmp_path)
+    world.timer.at = ping
+    world.channel.refuse = True
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run="2026-12-25",
+        mode=Mode.SHADOW,
+        release="r1",
+        decisions=(),
+        pings=(ping,),
+    )
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+        load=lambda given: (
+            LoadFinding(False, "decisions", "near", "a finding the release fixes", True),
+        ),
+        host=FakeHost(available_kb=10),
+        boot=BOOT,
+    )
+    assert made.watch is not None
+    made.watch.tick()
+    entry = decode(world.store.get(ping_entry_key(DEPLOYMENT, "2026-12-25", ping)), PingEntry)
+    assert world.channel.pings == 0
+    assert entry.sent is False
+    # Both load readers ran on the entry's tick: the release's load and the VM's memory.
+    owed = made.pages.owed
+    assert any(key.startswith("load/") for key in owed), owed
+    assert any("/load-memory-" in key for key in owed), owed

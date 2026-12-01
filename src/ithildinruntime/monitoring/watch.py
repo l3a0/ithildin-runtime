@@ -1,4 +1,4 @@
-"""Monitoring's watch, on its own timer: the clock, the supervisor, load and owed pages.
+"""Monitoring's watch, on its own timer: the clock, the supervisor, load, pages and entries.
 
 A decision runs a few times a day, and a fault between two of them must still
 page. So monitoring runs a watch beside its receive loop, every `WATCH_EVERY`
@@ -40,7 +40,8 @@ seconds from its start through the session, and each tick does six things.
 
 A tick that raises is caught, so one bad read stops no later tick. A watch
 whose thread has stopped is caught by the next decision, which pages it as
-silent, as `monitoring/stage.py` says.
+silent, as `monitoring/stage.py` says. On a day whose plan holds no decision the
+dead-man check catches it instead, because the entry's ping does not come.
 """
 
 from __future__ import annotations
@@ -163,7 +164,7 @@ def clock_alarms(reading: ClockReading) -> list[tuple[str, str, bool]]:
 
 
 class Watch:
-    """Monitoring's timer: the clock, the supervisor's heartbeat, load and owed pages, each tick."""
+    """Monitoring's timer: the clock, the supervisor, load, owed pages and ping-only entries."""
 
     def __init__(
         self,

@@ -309,9 +309,14 @@ def _serve(
     handlers_for: Callable[[Plan], Mapping[str, Handler]],
     run: Callable[[ReceiveLoop], None] | None = None,
     kept_for: Callable[[], Kept] | None = None,
+    check: Callable[[Plan], None] | None = None,
 ) -> int:
     try:
         plan = wait_for_plan(worker)
+        if plan is not None and check is not None:
+            # A check of the plan this component makes before it builds anything halts here
+            # too, so it pages rather than restarting into the same plan.
+            check(plan)
     except Halt as halt:
         # A plan this worker cannot run is no reason to restart into the same plan.
         worker.alerts.alarm(
@@ -443,6 +448,8 @@ def closed_day(plan: Plan) -> bool:
 def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) -> int:
     """Execution's worker, which settles its account once the loop has ended."""
     made: list[ExecutionWorker] = []
+    # Whether the run's day holds no session, which the plan's check in `_serve` reads first.
+    closed: dict[str, bool] = {}
 
     def handlers(plan: Plan) -> Mapping[str, Handler]:
         made.append(
@@ -461,7 +468,7 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
                 table=worker.table,
                 stress_moves=worker.stress_moves,
                 decisions=tuple(decision.at for decision in plan.decisions),
-                closed=closed_day(plan),
+                closed=closed[plan.run],
             )
         )
         return made[0].handlers
@@ -474,8 +481,11 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
         # One handler of the pool is kept for the account's kill switch alone.
         return made[0].kept
 
+    def check(plan: Plan) -> None:
+        closed[plan.run] = closed_day(plan)
+
     return _with_servers(
-        servers, lambda: _serve(worker, "execution", handlers, run, kept), wait=False
+        servers, lambda: _serve(worker, "execution", handlers, run, kept, check), wait=False
     )
 
 

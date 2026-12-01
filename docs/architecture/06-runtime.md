@@ -1253,7 +1253,7 @@ The two cover different failures.
    wants.
 2. **The dead-man check** is for a run that is not alive at all, including a
    supervisor that died, since monitoring pings only as each decision's last
-   step. The check runs on the deployment's schedule, and its grace period has
+   step and at each ping-only entry of the plan. The check runs on the deployment's schedule, and its grace period has
    to exceed the longest chain of worker deadlines plus the report, or a slow,
    healthy decision alarms.
 
