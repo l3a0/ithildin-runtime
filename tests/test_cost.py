@@ -797,7 +797,7 @@ def test_the_entry_point_gives_each_strategy_a_deterministic_row_that_reads_data
     )
     assert [s.name for s in TABLE.stages_of("cost")] == ["cost/chan", "cost/other"]
     (heard,) = [r for r in routes(TABLE, DEPLOYMENT) if r.reader == "cost"]
-    assert heard.key == f"runs/{DEPLOYMENT}/*/data/result.json"
+    assert heard.key == "/data/result.json"
 
 
 def test_the_handler_takes_its_kind_and_its_input_from_the_table(tmp_path) -> None:

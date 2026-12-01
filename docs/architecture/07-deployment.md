@@ -65,7 +65,7 @@ flowchart TB
     registry["GitHub's container registry<br/>holds the image by digest,<br/>and the VM verifies its provenance"]
     mlvm["marketlake's VM<br/>capture daemon"]
     lake[("marketlake's bucket")]
-        events["EventBridge<br/>a rule per reader and prefix,<br/>generated from the input table"]
+        events["EventBridge<br/>a rule per reader and key ending,<br/>generated from the input table"]
     queues[("SQS<br/>a queue per component")]
     bucket[("That environment's S3 bucket<br/>run blobs, journal entries, heartbeats,<br/>leases, kill switch, hard caps, overrides, releases, halts")]
     secrets["Secret store<br/>that environment's broker key,<br/>none in shadow"]
