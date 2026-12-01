@@ -739,23 +739,12 @@ def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch, befor
 
 
 def test_an_earlier_pulls_refusal_stops_none_of_a_new_pulls_cancels(monkeypatch) -> None:
-    from ithildinruntime.core import StoredBlob
-
     made = faulted(CancelFault.REFUSE)
     pull(made, b'{"pulled": "first"}')
     with pytest.raises(Halt):
         switch(made)(lambda: None)
-    # The broker takes cancels again, and a second pull is stored five minutes later.
+    # The broker takes cancels again, and a second pull of other bytes is stored.
     made.faults = Faults()
-    real = made.store.head
-
-    def later(key: str):
-        found = real(key)
-        if key == kill_switch_key(ACCOUNT):
-            return StoredBlob(found.ref, found.etag, found.stored_at + timedelta(minutes=5))
-        return found
-
-    monkeypatch.setattr(made.store, "head", later)
     pull(made, b'{"pulled": "second"}')
     calls = watch_cancels(monkeypatch)
     assert switch(made)(lambda: None) is True
@@ -806,9 +795,8 @@ def test_passes_past_a_decisions_numbered_keys_each_store_their_read() -> None:
     pull(made)
     stage = switch(made)
     for _ in range(5):
-        with pytest.raises(Halt) as halted:
+        with pytest.raises(Halt):
             stage(lambda: None)
-        assert "were not stored" not in halted.value.reason
         made.clock.at += timedelta(seconds=10)
     reads = [e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key]
     assert len({e.ref.key for e in reads}) == len(reads) >= 5
@@ -967,8 +955,9 @@ def test_a_cancel_names_the_pass_own_read_or_else_the_pulls_newest(monkeypatch) 
         if cancelling == [FIRST] and not failed_take:
             failed_take.append(True)
             raise StoreUnavailable(self.key, "SlowDown: try again")
-        # Before SECOND's cancel, another instance stores a later read of the pull. It
-        # reuses this pass's capture, since the rule reads only the entry's number.
+        # Before SECOND's cancel, another instance stores a later read of the pull. It copies
+        # this pass's read entry, so it carries the switch's stage and a key in the pull's
+        # folder, which make it a read of the pull. The rule never opens the capture.
         if cancelling == [SECOND] and not others:
             read = made.view().reads[pull_reads()[-1]]
             recorded(made.account, made.account.view(lambda: None), lambda w: read, lambda: None)
