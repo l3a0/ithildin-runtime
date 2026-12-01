@@ -178,10 +178,27 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
             {"ActiveState": "failed", "Result": "start-limit-hit", "NRestarts": "3"},
             "reached its start limit",
         ),
-        ({"ActiveState": "failed", "Result": "exit-code", "NRestarts": "0"}, "failed"),
+        (
+            {
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "NRestarts": "3",
+                "StartLimitBurst": "4",
+            },
+            "reached its start limit",
+        ),
+        (
+            {
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "NRestarts": "0",
+                "StartLimitBurst": "4",
+            },
+            "failed",
+        ),
         ({"ActiveState": "activating", "SubState": "auto-restart"}, "failed"),
     ],
-    ids=["start limit", "failed", "restarting"],
+    ids=["start limit by hand", "start limit on restart", "failed", "restarting"],
 )
 def test_the_page_says_whether_the_unit_restarts(state: dict[str, str], said: str) -> None:
     title, body = host.alarm_text("ithildin-alpha@1.service", "shadow", state)

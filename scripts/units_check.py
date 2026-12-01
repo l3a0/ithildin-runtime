@@ -115,7 +115,7 @@ def wait(what: str, test: Callable[[], bool], seconds: float) -> None:
 
 
 def state(unit: str) -> dict[str, str]:
-    names = ("ActiveState", "SubState", "Result", "NRestarts", "ExecMainStatus")
+    names = ("ActiveState", "SubState", "Result", "NRestarts", "ExecMainStatus", "StartLimitBurst")
     shown = sh("systemctl", "show", unit, *(f"--property={n}" for n in names)).stdout
     return dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
 
@@ -490,12 +490,14 @@ def cap_fails_the_unit(push: PushServer) -> None:
         else:
             wait(
                 "alpha@1 to reach its start limit",
-                lambda: state(unit).get("Result") == "start-limit-hit",
+                # systemd 259 keeps the last exit's result on a restart the limit refused.
+                lambda: state(unit)["ActiveState"] == "failed",
                 90,
             )
     got = state(unit)
-    if got["ActiveState"] != "failed":
-        raise CheckFailed(f"alpha@1 after {cap + 1} crashes is {got}")
+    said = sh("journalctl", f"--unit={unit}", "--no-pager", "--output=cat").stdout
+    if got["NRestarts"] != str(cap) or "Start request repeated too quickly" not in said:
+        raise CheckFailed(f"alpha@1 after {cap + 1} crashes failed short of its limit: {got}")
     wait(
         "the OnFailure handler's page that alpha@1 reached its start limit",
         lambda: any(unit in p["title"] and "start limit" in p["title"] for p in push.pages),

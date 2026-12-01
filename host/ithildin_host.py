@@ -81,7 +81,15 @@ def container_of(unit: str) -> str:
 
 def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
     """The unit's state as `systemctl show` gives it, for the properties the handlers read."""
-    names = ("ActiveState", "SubState", "Result", "NRestarts", "ExecMainCode", "ExecMainStatus")
+    names = (
+        "ActiveState",
+        "SubState",
+        "Result",
+        "NRestarts",
+        "ExecMainCode",
+        "ExecMainStatus",
+        "StartLimitBurst",
+    )
     shown = runner(["systemctl", "show", unit, *(f"--property={name}" for name in names)])
     state = dict.fromkeys(names, "")
     for line in shown.stdout.splitlines():
@@ -161,10 +169,24 @@ def stopped(
 # 2. The OnFailure handler
 
 
+def at_start_limit(state: Mapping[str, str]) -> bool:
+    """Whether a failed unit's restarts used its start limit.
+
+    systemd 259 leaves the last exit's result, such as `exit-code`, on a unit
+    whose restart the limit refused, and keeps `start-limit-hit` for a start by
+    hand, so the count of restarts against the burst tells the two apart. The
+    burst counts the first start, so a cap of N restarts is a burst of N + 1.
+    """
+    if state.get("Result") == "start-limit-hit":
+        return True
+    burst, restarts = state.get("StartLimitBurst", ""), state.get("NRestarts", "")
+    return burst.isdigit() and restarts.isdigit() and 0 < int(burst) <= int(restarts) + 1
+
+
 def alarm_text(unit: str, environment: str, state: Mapping[str, str]) -> tuple[str, str]:
     """The page's title and body for a unit that failed, saying whether it restarts."""
     result = state.get("Result") or "unknown"
-    if state.get("ActiveState") == "failed" and result == "start-limit-hit":
+    if state.get("ActiveState") == "failed" and at_start_limit(state):
         what = "reached its start limit, so systemd restarts it no more"
     elif state.get("ActiveState") == "failed":
         what = "failed, and systemd does not restart it"
