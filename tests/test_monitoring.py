@@ -1918,7 +1918,10 @@ def test_monitorings_worker_hands_its_pages_the_kept_time(world: World) -> None:
 
     kept = FIRST - timedelta(minutes=3)
     plan = SimpleNamespace(
-        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+        run=RUN,
+        release=RELEASE,
+        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        pings=(),
     )
     made = MonitoringWorker(
         mode=Mode.SHADOW,
@@ -1946,7 +1949,10 @@ def test_monitorings_worker_holds_an_unsent_claim_owed_as_it_starts(world: World
     world.channel.refuse = True
     world.pages_of("monitoring@before").page(HALT_STORED("a halt"), claim)
     plan = SimpleNamespace(
-        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+        run=RUN,
+        release=RELEASE,
+        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        pings=(),
     )
     made = MonitoringWorker(
         mode=Mode.SHADOW,
@@ -1988,7 +1994,10 @@ def test_monitorings_worker_hands_out_a_journal_whose_failure_stops_nothing(
         raise BrokenPipeError("stderr")
 
     plan = SimpleNamespace(
-        run=RUN, release=RELEASE, decisions=[SimpleNamespace(at=at) for at in DECISIONS]
+        run=RUN,
+        release=RELEASE,
+        decisions=[SimpleNamespace(at=at) for at in DECISIONS],
+        pings=(),
     )
     made = MonitoringWorker(
         mode=Mode.SHADOW,
@@ -2095,3 +2104,340 @@ def test_an_unreadable_file_is_named_corrupt_or_unopened_by_its_error(
     from ithildinruntime.monitoring import unreadable
 
     assert unreadable(error) == said
+
+
+# Each ping-only entry, #259
+
+
+def _ping_only(world: World, pings=(FIRST,), decisions=()):
+    from ithildinruntime.monitoring import PingOnly
+
+    return PingOnly(
+        store=world.store,
+        storage=world.storage,
+        pages=world.pages,
+        dead_man=world.dead_man,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        pings=pings,
+        decisions=decisions,
+        instance="monitoring@a",
+        now=world.timer.now,
+        record=world.lines.append,
+    )
+
+
+def _entry(world: World, at: datetime):
+    from ithildinruntime.core import PingEntry, decode, ping_entry_key
+
+    return decode(world.store.get(ping_entry_key(DEPLOYMENT, RUN, at)), PingEntry)
+
+
+def test_a_ping_only_entry_pings_once_its_time_has_come_and_records_it(world: World) -> None:
+    entries = _ping_only(world)
+    world.timer.at = FIRST - timedelta(seconds=1)
+    assert entries.take(world.timer.now()) == [] and world.channel.pings == 0
+    world.timer.at = FIRST
+    assert entries.take(world.timer.now()) == [FIRST] and world.channel.pings == 1
+    entry = _entry(world, FIRST)
+    assert (entry.at, entry.sent, entry.why, entry.writer) == (FIRST, True, "", "monitoring@a")
+    # Taken once: a later tick pings nothing more.
+    assert entries.take(world.timer.now()) == [] and world.channel.pings == 1
+
+
+def test_a_page_owed_withholds_the_entrys_ping_as_a_decisions(world: World) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    pings = world.channel.pings
+    world.timer.at = SECOND
+    assert _ping_only(world, (SECOND,)).take(SECOND) == [SECOND]
+    assert world.channel.pings == pings
+    entry = _entry(world, SECOND)
+    assert not entry.sent and "page(s) are still owed" in entry.why
+    (line,) = [line for line in world.lines if '"ping_only"' in line]
+    assert json.loads(line.removeprefix("MONITORING "))["ping"] == "withheld"
+
+
+def test_an_entry_already_recorded_is_not_pinged_again_after_a_restart(world: World) -> None:
+    world.timer.at = FIRST
+    assert _ping_only(world).take(FIRST) == [FIRST]
+    restarted = _ping_only(world)
+    assert restarted.take(FIRST) == [] and world.channel.pings == 1
+
+
+def test_a_record_the_store_will_not_take_is_written_again_and_not_pinged_again(
+    world: World,
+) -> None:
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    assert entries.take(FIRST) == [] and world.channel.pings == 1
+    world.store.refused = None
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+    assert _entry(world, FIRST).sent
+
+
+def test_the_watch_takes_each_ping_only_entry_on_its_tick(world: World) -> None:
+    watch = Watch(
+        pages=world.pages,
+        store=world.store,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        timer=world.timer,
+        clock=None,
+        record=world.lines.append,
+        ping_only=_ping_only(world),
+    )
+    world.timer.at = FIRST
+    watch.tick()
+    assert world.channel.pings == 1 and _entry(world, FIRST).sent
+
+
+def test_monitorings_worker_hands_its_watch_the_plans_ping_only_entries(world: World) -> None:
+    from types import SimpleNamespace
+
+    from ithildinruntime.core import Mode
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    plan = SimpleNamespace(run=RUN, release=RELEASE, decisions=[], pings=(FIRST,))
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,  # type: ignore[arg-type]
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+    )
+    world.timer.at = FIRST
+    made.watch.tick()
+    assert world.channel.pings == 1 and _entry(world, FIRST).sent
+
+
+def test_the_watch_sweeps_before_it_takes_an_entry_so_a_page_pushed_again_frees_its_ping(
+    world: World,
+) -> None:
+    world.channel.refuse = True
+    world.decide(FIRST, data_halt(world, FIRST))
+    assert len(world.pages.owed) == 1
+    world.channel.refuse = False
+    world.timer.move(CLAIM_LIMIT.total_seconds())
+    due = world.timer.now()
+    watch = Watch(
+        pages=world.pages,
+        store=world.store,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        timer=world.timer,
+        clock=None,
+        record=world.lines.append,
+        ping_only=_ping_only(world, (due,)),
+    )
+    pings = world.channel.pings
+    watch.tick()
+    # The sweep pushed the owed page again on this tick, so the entry's ping was not held back.
+    assert world.pages.owed == () and world.channel.pings == pings + 1
+    assert _entry(world, due).sent
+
+
+class _Unanswering(Refusing):
+    """A folder store whose reads under one prefix get no answer."""
+
+    unread: str | None = None
+
+    def get(self, key: str) -> bytes:
+        if self.unread is not None and key.startswith(self.unread):
+            raise StoreUnavailable(key, "no answer")
+        return super().get(key)
+
+
+def test_a_store_that_does_not_answer_the_entrys_read_writes_one_line_and_waits_a_tick(
+    tmp_path,
+) -> None:
+    world = World(tmp_path)
+    world.store.__class__ = _Unanswering
+    world.store.unread = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    assert entries.take(FIRST) == [] and world.channel.pings == 0
+    assert entries.take(FIRST) == []
+    (line,) = world.lines
+    assert line.startswith("MONITORING ") and '"record": "not read"' in line
+    world.store.unread = None
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
+def _record_lines(world: World) -> list[dict]:
+    return [
+        json.loads(line.removeprefix("MONITORING "))
+        for line in world.lines
+        if '"ping_only"' in line and '"record"' in line
+    ]
+
+
+def test_a_read_then_a_record_the_store_refuses_each_write_their_own_line(tmp_path) -> None:
+    world = World(tmp_path)
+    world.store.__class__ = _Unanswering
+    world.store.unread = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    assert entries.take(FIRST) == []
+    world.store.unread = None
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    assert entries.take(FIRST) == []
+    said = _record_lines(world)
+    assert [line["record"] for line in said] == ["not read", "not record"], world.lines
+    assert {line["ping_only"] for line in said} == {FIRST.isoformat()}
+
+
+def test_two_entries_whose_records_the_store_refuses_are_each_named(tmp_path) -> None:
+    world = World(tmp_path)
+    world.store.refused = f"runs/{DEPLOYMENT}/{RUN}/monitoring/pings/"
+    entries = _ping_only(world, (FIRST, SECOND))
+    world.timer.at = SECOND
+    assert entries.take(SECOND) == []
+    said = [line["ping_only"] for line in _record_lines(world)]
+    assert said == [FIRST.isoformat(), SECOND.isoformat()], world.lines
+
+
+def test_a_read_the_store_will_not_answer_for_one_entry_leaves_a_later_entry_to_be_taken(
+    tmp_path,
+) -> None:
+    from ithildinruntime.core import ping_entry_key
+
+    world = World(tmp_path)
+    world.store.__class__ = _Unanswering
+    world.store.unread = ping_entry_key(DEPLOYMENT, RUN, FIRST)
+    entries = _ping_only(world, (FIRST, SECOND))
+    world.timer.at = SECOND
+    assert entries.take(SECOND) == [SECOND] and world.channel.pings == 1
+    said = _record_lines(world)
+    assert [(line["ping_only"], line["record"]) for line in said] == [
+        (FIRST.isoformat(), "not read")
+    ], world.lines
+
+
+def test_a_record_refused_by_two_kinds_of_error_writes_a_line_for_each(world: World) -> None:
+    from ithildinruntime.core import ChecksumMismatch, StoreUnavailable
+
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    created = world.store.create
+    errors = [StoreUnavailable("k", "no answer"), ChecksumMismatch("k", "bad")]
+
+    def refused(key: str, data: bytes, sha256: str) -> str:
+        if errors and "/monitoring/pings/" in key:
+            raise errors.pop(0)
+        return created(key, data, sha256)
+
+    world.store.create = refused  # type: ignore[method-assign]
+    assert entries.take(FIRST) == [] and entries.take(FIRST) == []
+    whys = [line["why"] for line in _record_lines(world)]
+    assert whys == ["StoreUnavailable", "ChecksumMismatch"], world.lines
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
+def test_a_record_the_store_will_not_take_writes_one_line_and_is_written_again(
+    world: World,
+) -> None:
+    from ithildinruntime.core import StoreUnavailable
+
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    created = world.store.create
+    refusing = True
+
+    def refused(key: str, data: bytes, sha256: str) -> str:
+        if refusing and "/monitoring/pings/" in key:
+            raise StoreUnavailable(key, "AccessDenied")
+        return created(key, data, sha256)
+
+    world.store.create = refused  # type: ignore[method-assign]
+    assert entries.take(FIRST) == [] and entries.take(FIRST) == []
+    said = [line for line in world.lines if '"record": "not record"' in line]
+    assert len(said) == 1 and '"why": "StoreUnavailable"' in said[0], world.lines
+    # It pinged once, and writes the record again on a later tick without a second ping.
+    refusing = False
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
+def test_a_record_another_instance_wrote_first_counts_as_recorded(world: World) -> None:
+    from ithildinruntime.core import KeyExists
+
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    created = world.store.create
+
+    def raced(key: str, data: bytes, sha256: str) -> str:
+        if "/monitoring/pings/" in key:
+            created(key, data, sha256)
+            raise KeyExists(key, "it exists")
+        return created(key, data, sha256)
+
+    world.store.create = raced  # type: ignore[method-assign]
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+    assert entries.take(FIRST) == []
+
+
+def test_an_entry_waits_while_an_earlier_decision_has_no_monitoring_result(world: World) -> None:
+    # An early close's decision at FIRST, and the full day's ping-only entry three hours on.
+    entry = FIRST + timedelta(hours=3)
+    entries = _ping_only(world, (entry,), decisions=(FIRST,))
+    world.timer.at = entry
+    # The decision hangs: no ping and no record, so the dead-man check still pages it.
+    assert entries.take(entry) == [] and world.channel.pings == 0
+    from ithildinruntime.core import ping_entry_key
+
+    assert world.store.list(ping_entry_key(DEPLOYMENT, RUN, entry), None) == []
+    # Once the decision's result lands, the entry pings late, once.
+    world.decide(FIRST)
+    pings = world.channel.pings
+    assert entries.take(entry) == [entry] and world.channel.pings == pings + 1
+
+
+def test_a_store_that_does_not_answer_for_an_earlier_decision_holds_the_entry(
+    world: World, monkeypatch
+) -> None:
+    from ithildinruntime.core import Halt
+
+    entry = FIRST + timedelta(hours=3)
+    world.decide(FIRST)
+    entries = _ping_only(world, (entry,), decisions=(FIRST,))
+    world.timer.at = entry
+    exists = world.storage.exists
+    silent = {"on": True}
+
+    def flaky(key: str) -> bool:
+        if silent["on"] and "/monitoring/result.json" in key:
+            raise Halt("the store did not answer")
+        return exists(key)
+
+    monkeypatch.setattr(world.storage, "exists", flaky)
+    pings = world.channel.pings
+    # The decision's result is stored, but the store does not say so: no ping, no record.
+    assert entries.take(entry) == [] and world.channel.pings == pings
+    silent["on"] = False
+    assert entries.take(entry) == [entry] and world.channel.pings == pings + 1
+
+
+def test_a_decision_after_the_entry_does_not_hold_it(world: World) -> None:
+    later = FIRST + timedelta(hours=1)
+    entries = _ping_only(world, (FIRST,), decisions=(later,))
+    world.timer.at = FIRST
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
+def test_a_ping_that_raises_is_recorded_as_failed_not_as_withheld(world: World) -> None:
+    def refused() -> None:
+        raise TimeoutError("healthchecks.io did not answer")
+
+    world.channel.heartbeat = refused  # type: ignore[method-assign]
+    world.timer.at = FIRST
+    assert _ping_only(world).take(FIRST) == [FIRST]
+    entry = _entry(world, FIRST)
+    assert (entry.sent, entry.failed) == (False, True) and "TimeoutError" in entry.why
+    (line,) = [line for line in world.lines if '"ping_only"' in line]
+    assert json.loads(line.removeprefix("MONITORING "))["ping"] == "failed"

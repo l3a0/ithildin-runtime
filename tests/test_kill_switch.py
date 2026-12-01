@@ -81,18 +81,19 @@ def pull(made: SendWorld, body: bytes = b'{"pulled": "drill"}') -> str:
     return made.store.head(kill_switch_key(ACCOUNT)).etag
 
 
-def switch(made: SendWorld, brokers=None) -> KillSwitch:
+def switch(made: SendWorld, brokers=None, decisions=None, closed=False) -> KillSwitch:
     return KillSwitch(
         made.account,
         brokers or (lambda at: made.broker()),
         made.store,  # type: ignore[arg-type]
         made.storage(),
         made.clock,  # type: ignore[arg-type]
-        decisions=(DECIDED,),
+        decisions=(DECIDED,) if decisions is None else decisions,
         deployment=DEPLOYMENT,
         run=made.run,
         release=made.release,
         config_hashes=dict(made.hashes),
+        closed=closed,
     )
 
 
@@ -327,6 +328,89 @@ def test_no_broker_halts_the_pass_naming_the_console() -> None:
     assert "no broker is built on shadow" in halted.value.reason
     assert "at the broker's own site" in halted.value.reason
     assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
+
+
+# A weekday market holiday's run, whose plan holds ping-only entries and no decision
+
+
+def no_broker(at):
+    raise AssertionError("a pass on a plan with no decision builds no broker")
+
+
+def test_a_holidays_pass_reads_a_pull_already_done_as_done_and_journals_nothing() -> None:
+    """A switch left pulled after a session's pass, as a rollback leaves it, pages nothing."""
+    made = resting()
+    pull(made)
+    assert switch(made)(lambda: None) is True
+    before = len(entries(made))
+    assert switch(made, no_broker, decisions=(), closed=True)(lambda: None) is True
+    assert len(entries(made)) == before
+
+
+def test_a_holidays_pass_halts_on_a_pull_not_yet_done() -> None:
+    """With no order open, only the pull's missing done entry keeps the pass from done."""
+    made = SendWorld(CLOSES)
+    assert not made.view().live
+    pull(made)
+    with pytest.raises(Halt) as halted:
+        switch(made, no_broker, decisions=(), closed=True)(lambda: None)
+    assert "the run's plan holds no decision, on a weekday market holiday" in halted.value.reason
+    assert "at the broker's own site" in halted.value.reason
+    assert done_entries(made) == []
+
+
+def test_a_holidays_pass_halts_where_an_order_is_open_after_the_pull_was_done(
+    monkeypatch,
+) -> None:
+    from ithildinruntime.execution.account import Account
+
+    made = resting()
+    pull(made)
+    assert switch(made)(lambda: None) is True
+    real = Account.view
+    order = made.view().orders[FIRST]
+
+    def with_one_sending(self, report):
+        view = real(self, report)
+        sending = replace(order, state=OrderState.SENDING, broker_order_id=None)
+        return replace(view, live={**view.live, FIRST: sending})
+
+    monkeypatch.setattr(Account, "view", with_one_sending)
+    with pytest.raises(Halt) as halted:
+        switch(made, no_broker, decisions=(), closed=True)(lambda: None)
+    assert "the run's plan holds no decision" in halted.value.reason
+
+
+def test_a_holidays_pass_halts_on_a_second_pull_after_the_first_was_done() -> None:
+    made = resting()
+    pull(made)
+    assert switch(made)(lambda: None) is True
+    pull(made, b'{"pulled": "again"}')
+    with pytest.raises(Halt) as halted:
+        switch(made, no_broker, decisions=(), closed=True)(lambda: None)
+    assert "the run's plan holds no decision" in halted.value.reason
+
+
+def test_a_closed_days_pass_with_a_decision_reads_the_broker_and_takes_no_shortcut() -> None:
+    """The shortcut needs both a day with no session and a plan with no decision."""
+    made = resting()
+    pull(made)
+    assert switch(made)(lambda: None) is True
+    before = len(entries(made))
+    assert switch(made, closed=True)(lambda: None) is True
+    # The pass read the broker again, which journals one more read.
+    assert len(entries(made)) == before + 1
+
+
+def test_an_open_days_pass_with_no_decision_halts_on_a_pull_already_done() -> None:
+    """An open day whose plan holds no decision trades, so a pull already done still halts."""
+    made = resting()
+    pull(made)
+    assert switch(made)(lambda: None) is True
+    with pytest.raises(Halt) as halted:
+        switch(made, no_broker, decisions=(), closed=False)(lambda: None)
+    assert "the run's plan holds no decision, on an open day" in halted.value.reason
+    assert "at the broker's own site" in halted.value.reason
 
 
 def faulted(fault) -> SendWorld:

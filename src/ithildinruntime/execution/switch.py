@@ -13,7 +13,11 @@ ends the pass early.
    included, reads as pulled and halts with the reason "kill switch
    unreadable", which the loop alarms and tries again. The blob's tag and the
    time the store says it stored it name the pull, since two pulls of the same
-   bytes can share a tag.
+   bytes can share a tag. Where the run's plan holds no decision, no broker
+   can be built. On a day with no session, such as a weekday market holiday, a
+   pull the journal already holds done, with no order open since, then ends the
+   pass done. Any other pull, and any pull on an open day whose plan holds no
+   decision, halts with the reason "the run's plan holds no decision".
 2. **It reads the broker's open orders**, stores the list under the decision
    the broker is built for, in a folder named for the pull under
    `SWITCH_STAGE`, at the pass's own time, and journals a `read` naming it
@@ -152,9 +156,12 @@ class KillSwitch:
 
     `brokers` builds the broker for a decision's time, or is the `Halt` that
     says why this run has none. `decisions` are the plan's decision times in
-    order. The broker is built for the newest one at or before the clock's
-    time, or the first one where the clock reads earlier, because a simulated
-    broker prices its account by a decision.
+    order, and none on a weekday market holiday or on an open day whose plan
+    holds no decision, where step 1 of the module's docstring says what the
+    pass does. `closed` says the run's day holds no
+    session in the session table. The broker is built for the newest one
+    at or before the clock's time, or the first one where the clock reads
+    earlier, because a simulated broker prices its account by a decision.
     """
 
     def __init__(
@@ -170,8 +177,10 @@ class KillSwitch:
         run: str,
         release: str,
         config_hashes: dict[str, str],
+        closed: bool = False,
     ) -> None:
         self._account = account
+        self._closed = closed
         self._brokers = brokers
         self._store = store
         self._clock = clock
@@ -240,6 +249,14 @@ class KillSwitch:
                 f"{self._brokers.reason}, so the platform cancels nothing"
             )
         account = self._account
+        if not self._decisions and self._closed:
+            # A weekday market holiday's run builds no broker, and no order fills before the next
+            # session's start reads the broker again. A pull a pass already journaled done, with
+            # no order open since, needs none. An open day whose plan holds no decision, such as
+            # an early close that dropped every decision, halts in `_at` instead.
+            held = account.view(report)
+            if pull in held.switched and not held.live:
+                return True
         at = self._at()
         faults: list[str] = []
         try:
@@ -311,7 +328,11 @@ class KillSwitch:
     def _at(self) -> datetime:
         """The decision the broker is built for: the newest at or before now, or the first."""
         if not self._decisions:
-            raise Halt("the run's plan holds no decision, so no broker can be built for the pass")
+            day = "a weekday market holiday" if self._closed else "an open day"
+            raise Halt(
+                f"the run's plan holds no decision, on {day}, so no broker can be built for "
+                f"the pass"
+            )
         now = self._clock.now()
         before = [at for at in self._decisions if at <= now]
         return before[-1] if before else self._decisions[0]

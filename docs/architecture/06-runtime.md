@@ -202,7 +202,7 @@ The table below names each flow of the dynamic diagram that crosses a trust boun
 | 6, 11 broker answers | Alpaca into execution | An answer is lost, or shows an order the platform did not send | A lookup settles doubt, reconciliation compares the journal with the broker, and an unmatched order or fill halts |
 | 7.4, 9.2 controls | Storage into execution | A switch or a halt is missed, or a cap is | Execution reads the hard caps in its recover stage, for the risk model and portfolio construction, and again as each order's send begins. It reads them once more, with the other controls, right before each broker call, and an unreadable control halts |
 | 10 orders and cancels | Execution to Alpaca | An order is sent twice or around the gate, or a cancel is sent with no record | One order path through the gate, each step journaled before the send, and a client order id on every order. A cancel skips the gate on purpose, so it is journaled first and sent only while the account's lease tag is unchanged |
-| 14.2 pings and alarms | Monitoring to vendors | An alarm is lost or forged | Each environment holds only its own checks' addresses and its own push topic's address, and the dead-man check pages when pings stop. On paper and live the SNS subscription also holds the owner's email address, written by hand. No runtime VM, parameter or EventBridge route holds marketlake's topic address, no tracked file holds a push topic's. Only monitoring and the forwarder on the host hold that address. Every other process writes its alarm to the host's journal, and the forwarder pages only lines whose unit, as the journal records it, is one of the runtime's, so no worker can post to the topic. The owner writes the session-ready route's address by hand, so no OpenTofu state holds it, and [#259](https://github.com/l3a0/ithildin-runtime/issues/259) builds that route |
+| 14.2 pings and alarms | Monitoring to vendors | An alarm is lost or forged | Each environment holds only its own checks' addresses and its own push topic's address, and the dead-man check pages when pings stop. On paper and live the SNS subscription also holds the owner's email address, written by hand. No runtime VM, parameter or EventBridge route holds marketlake's topic address, no tracked file holds a push topic's. Only monitoring and the forwarder on the host hold that address. Every other process writes its alarm to the host's journal, and the forwarder pages only lines whose unit, as the journal records it, is one of the runtime's, so no worker can post to the topic. The owner writes the session-ready route's address by hand, so no OpenTofu state holds it: the owner creates the route's API destination by hand and `infra/modules/session_ready` names it only by its ARN, since OpenTofu reads every attribute of a resource it manages into its state, and the drill checks that the route names this environment's topic and never marketlake's |
 | 15.1, 15.2, 15.3 person's writes | A person's machine into storage | Someone else acts as the owner | Each person has their own credential, on live only the owner's role writes the release and override keys or clears a lease, on every account only the owner's role writes the hard caps and an owner's record, and CloudTrail records each write and delete |
 | 16.1, 16.2, 16.3 time | AWS's time service into data, execution and monitoring | An answer is forged, late, withheld or wrong, since nothing authenticates it | Both servers have to be fresh and within the bound, so one forged answer can only halt, apart from hiding what neither of the machine's clocks shows until the other server's next answer, or for 300 seconds without one. Both forged hide any fault. A reply counts only from the address asked and with the random bytes sent, its 48 bytes are checked by value, the public server's address rests on a lookup nothing authenticates and has to be a global one, and a handler reads the last answers from memory, as [The time servers](03-context-and-scope.md#the-time-servers) says. [#165](https://github.com/l3a0/ithildin-runtime/issues/165) builds execution's reading, and [#258](https://github.com/l3a0/ithildin-runtime/issues/258) built monitoring's |
 
@@ -302,7 +302,7 @@ The figure below is a C4 dynamic diagram.
 flowchart LR
     p1["Phase 1<br/>read the data<br/>and recover"] --> p2["Phase 2<br/>decide"]
     p2 --> p3["Phase 3<br/>send"]
-    p3 --> p4["After the close<br/>read the day's fills,<br/>store the run's stop"]
+    p3 --> p4["After the close<br/>read the day's fills,<br/>and after the run's end<br/>store the run's stop"]
     p3 -. "next decision of the day" .-> p1
 ```
 
@@ -313,7 +313,7 @@ flowchart LR
 | 1. Read the data and recover | Data and execution, with monitoring checking beside them | A snapshot of the bars and quotes read, and a book that agrees with the broker | Missing or stale data, or a book the broker disagrees with |
 | 2. Decide | The alpha, risk and cost models, then portfolio construction | The target portfolio, within this decision's limits | A halt in any input, which each worker passes on, or one of its own |
 | 3. Send | Execution, then monitoring | Orders at the broker, the decision's report and the heartbeat's ping | A failed check, a refused order or an order in doubt |
-| After the close | Execution, then the supervisor | A result on each open order, then the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
+| After the close | Execution, then the supervisor | A result on each open order, then, once the run's end has passed, the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
 
 ### The whole decision in order
 
@@ -499,7 +499,8 @@ sequenceDiagram
     X->>J: journals each fill,<br/>and each record as an outside entry
     X->>X: reconciles the book
     X->>F: stores a result saying, for each order the journal<br/>holds as open, whether it is settled or still open
-    V->>F: reads that result, and only then stores the run's stop
+    V->>F: reads that result
+    V->>F: once the run's end has passed and monitoring<br/>has recorded each ping-only entry, stores the run's stop
     Note over V,J: A read that fails or misses a written time<br/>pages the owner, and the supervisor stores no stop.<br/>A difference halts and pages whether or not<br/>the result and the stop follow
 ```
 
@@ -771,7 +772,7 @@ Once every decision has a result, the day ends in three steps, which this doc pr
    A difference halts and pages with its reason. Execution journals the open halt the holding-halt check reads, and neither that write nor the page waits on the result or the stop. [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) hold whether those are still stored after it.
 
 2. Execution stores a result naming each order the journal holds as open as settled or still open.
-3. The supervisor reads that result, and only then stores the run's stop.
+3. The supervisor reads that result, and stores the run's stop once the run's end has passed and monitoring has recorded each ping-only entry, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
 A read that fails or misses a written time pages the owner, and no stop is stored, as [The life of a run](#the-life-of-a-run) says.
 
@@ -1252,7 +1253,7 @@ The two cover different failures.
    wants.
 2. **The dead-man check** is for a run that is not alive at all, including a
    supervisor that died, since monitoring pings only as each decision's last
-   step. The check runs on the deployment's schedule, and its grace period has
+   step and at each ping-only entry of the plan. The check runs on the deployment's schedule, and its grace period has
    to exceed the longest chain of worker deadlines plus the report, or a slow,
    healthy decision alarms.
 
@@ -1277,7 +1278,7 @@ Monitoring's report says the switch is set.
 
 [#237](https://github.com/l3a0/ithildin-runtime/issues/237) builds the pass with [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s first two items, in `execution/switch.py`. The receive loop keeps one handler of each execution instance for it, runs it at every start before the run's stop and on each event of the switch's key, holds the event's message until a pass is done, and runs the pass again on its ticker: 2 seconds after a wait on a held lease, and 10 seconds after a pass that is not done or that met a fault, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. One pass goes in five steps.
 
-1. It reads the switch's blob, whose tag and stored time name the pull, since two pulls of the same bytes can share a tag, and an absent switch ends the pass with nothing journaled.
+1. It reads the switch's blob, whose tag and stored time name the pull, since two pulls of the same bytes can share a tag, and an absent switch ends the pass with nothing journaled. Where the run's plan holds no decision, no broker can be built. On a day with no session, such as a weekday market holiday, a pull the journal already holds done, with no order open since, ends the pass done. Any other pull, and any pull on an open day whose plan holds no decision, halts with "the run's plan holds no decision".
 2. It reads the broker's open orders, stores them under `execution/switch` of the decision the broker is built for, in a folder named for the pull, at the pass's own time, and journals a `read` naming them.
 3. It cancels each order the journal holds acknowledged or partly filled, whatever the read listed, so a failed or empty list leaves none uncancelled. The refusal rule of [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) holds some back. It sends no cancel of an order whose cancel of this pull's the broker refused, checked under the lease, nor, while no read of the pull's open orders stands, of any order with a refused cancel. An order whose cancel was refused before the pull's first read stood gets one cancel more, however many instances run.
 4. It reads the broker again where it cancelled anything, and looks up each order left `CancelSent` that the read no longer lists.
@@ -1518,10 +1519,11 @@ A halt is final for its decision, which is this doc's choice. The owner or the o
 
 ### When the run stops
 
-The run's stop waits for two things.
+The run's stop waits for three things, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
-1. The market's close.
-2. The run's read of the day's fills.
+1. Every decision has a result.
+2. Monitoring has recorded each of the plan's ping-only entries.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and the run has read the day's fills, which [#151](https://github.com/l3a0/ithildin-runtime/issues/151) adds.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 

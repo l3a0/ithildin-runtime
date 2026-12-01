@@ -72,7 +72,13 @@ MEMINFO = "MemTotal:        3903448 kB\nMemFree:          100000 kB\nMemAvailabl
 def plan_of(times: list[datetime], run: str = RUN) -> Plan:
     decisions = tuple(PlanDecision(at=at, strategies=("chan_bollinger",)) for at in times)
     return Plan(
-        format=1, deployment="shadow", run=run, mode=Mode.SHADOW, release="r1", decisions=decisions
+        format=1,
+        deployment="shadow",
+        run=run,
+        mode=Mode.SHADOW,
+        release="r1",
+        decisions=decisions,
+        pings=(),
     )
 
 
@@ -570,3 +576,56 @@ def test_a_backtests_monitoring_judges_no_load(world: World) -> None:
         boot=BOOT,
     )
     assert made.watch is None and world.channel.alarms == []
+
+
+@pytest.mark.parametrize(
+    ("release", "available_kb", "owed_part"),
+    [
+        (True, None, "load/"),  # the release's load alone
+        (False, 10, "/load-memory-"),  # the VM's memory alone
+    ],
+)
+def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
+    tmp_path: Path, release: bool, available_kb: int | None, owed_part: str
+) -> None:
+    """The watch reads each kind of load before it takes an entry, so a page of either that
+    it could not push keeps the holiday's one ping back and the dead-man check goes down,
+    rather than the run's stop landing over a page nobody saw."""
+    from ithildinruntime.core import PingEntry, decode, ping_entry_key
+
+    ping = datetime(2026, 12, 25, 20, 40, tzinfo=UTC)
+    world = World(tmp_path)
+    world.timer.at = ping
+    world.channel.refuse = True
+    plan = Plan(
+        format=1,
+        deployment=DEPLOYMENT,
+        run="2026-12-25",
+        mode=Mode.SHADOW,
+        release="r1",
+        decisions=(),
+        pings=(ping,),
+    )
+    finding = LoadFinding(False, "decisions", "near", "a finding the release fixes", True)
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+        load=lambda given: (finding,) if release else (),
+        host=FakeHost() if available_kb is None else FakeHost(available_kb=available_kb),
+        boot=BOOT,
+    )
+    assert made.watch is not None
+    made.watch.tick()
+    entry = decode(world.store.get(ping_entry_key(DEPLOYMENT, "2026-12-25", ping)), PingEntry)
+    assert world.channel.pings == 0
+    assert entry.sent is False
+    owed = made.pages.owed
+    assert len(owed) == 1 and owed_part in owed[0], owed
