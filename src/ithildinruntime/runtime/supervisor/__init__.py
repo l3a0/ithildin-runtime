@@ -83,6 +83,7 @@ from ithildinruntime.core import (
     OrderRecord,
     OrderState,
     Plan,
+    ReleaseTest,
     RunHalt,
     RunStop,
     ScheduleTime,
@@ -135,7 +136,7 @@ from .alarms import (
 )
 from .deadline import STALL_AFTER_CLOSE, STOP_AFTER_CLOSE, past_deadline
 from .hold import COMPONENT as HOLD_COMPONENT
-from .hold import HoldFailed, Starts, hold_after_unclean_stops, who, write_halts
+from .hold import HoldFailed, Starts, clears_of, hold_after_unclean_stops, who, write_halts
 
 __all__ = [
     "EXIT_ASKED",
@@ -361,21 +362,44 @@ class Supervisor:
         return self._watch(plan)
 
     def _name_standing_halts(self, today: date) -> None:
-        """Alarm on each strategy a halt still holds, which a later clean start never clears."""
+        """Alarm on each strategy a halt still holds, which a later clean start never clears.
+
+        A halt stands while its folder holds a firing the release test does not
+        release. The journal is read only once a folder lists a blob. The alarm
+        says, for each strategy, why a clear naming its halt released nothing,
+        or that the journal could not be read, so no clear of it is known.
+        """
         held = []
+        test: ReleaseTest | None = None
+        unknown = False
         for strategy in sorted(s.name for s in self._table.strategies):
+            prefix = strategy_halts_prefix(self._account, strategy)
             try:
-                if self._store.list(strategy_halts_prefix(self._account, strategy), None):
-                    held.append(strategy)
+                keys = self._store.list(prefix, None)
             except StoreError as error:
                 held.append(f"{strategy} (whose halts could not be read: {_said(error)})")
+                continue
+            if not keys:
+                continue
+            if test is None:
+                clears = clears_of(Journal(self._store, self._account))
+                test = ReleaseTest(self._storage.find_blob, self._account, clears)
+                unknown = clears is None
+            found = test.standing(keys, prefix)
+            if found is None:
+                continue
+            if unknown:
+                held.append(f"{strategy} (whose journal could not be read, so no clear is known)")
+            elif found[1] is not None:
+                held.append(f"{strategy} (whose clear released nothing: {found[1]})")
+            else:
+                held.append(strategy)
         if held:
             self._raise(
                 HALT_STANDS,
                 f"{self._deployment}: on {today.isoformat()} {', '.join(held)} is still held "
-                f"by a halt nobody has cleared, so it sends no new order. {who(self._mode)}, "
-                "with "
-                "#203's `ithildin halt clear` once it is built",
+                f"by a halt no clear has released, so it sends no new order. "
+                f"{who(self._mode)}, with #203's `ithildin halt clear` once it is built",
             )
 
     # Starting
@@ -732,14 +756,24 @@ class Supervisor:
         execution's controls read those too, and a later start stores the run's halt
         from one of them. Where none can be stored either, the supervisor stays up and
         tries again on each tick, because a restart would know nothing of the halt,
-        until it is asked to stop, when it makes one more try and ends with 3.
+        until it is asked to stop, when it makes one more try and ends with 3. Its
+        alarm that a halt holds a strategy can predate a person's clear of it, so the
+        strategy's halts folder decides.
         """
         strategies = sorted(s.name for s in self._table.strategies)
         # One time for every try, so a halt whose create landed unanswered is not written twice.
         at = self._timer.now()
         alarmed = False
         asked = False
+        # One journal for every try, whose view reads only the entries since the last.
+        journal = Journal(self._store, self._account)
+        known: Mapping[str, tuple[str | None, ...]] | None = None
         while True:
+            # Read on each try, so a clear journaled between two tries is seen. A read that
+            # fails keeps the last one that did, since the journal only grows, so a key an
+            # earlier try found released is never taken for this halt.
+            fresh = clears_of(journal)
+            known = fresh if fresh is not None else known
             held = write_halts(
                 self._storage,
                 self._account,
@@ -749,6 +783,7 @@ class Supervisor:
                 at,
                 at,
                 cause=RUN_HALT_CAUSE,
+                journal_clears=known,
                 quiet=True,
             )
             if held:

@@ -17,7 +17,8 @@ format 1.
    no boot, so it cannot tell the two apart.
 4. **`StrategyHalt`** is one halt of one strategy on one account, in the
    strategy's halts folder. Execution's controls refuse every new order of a
-   strategy while its folder holds any blob, and read nothing inside it.
+   strategy while its folder holds a firing the release test in `release.py`
+   does not release, and read nothing inside the blob.
 
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`
