@@ -805,8 +805,8 @@ The test role trusts one workflow file on `main`. The pull request that adds `pu
 
 1. Merge the pull request. Its first `Publish` run fails at its `aws` job's `configure-aws-credentials` step, with AWS refusing to assume the role, so nothing publishes yet. Applying before the merge instead would fail every `aws` run of a merge that lands in between.
 2. In a checkout of `main`, run step 5's `init` and `apply` from [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it) again.
-3. Read the trust back with `aws iam get-role --role-name ithildin-test-ci --query 'Role.AssumeRolePolicyDocument.Statement[0].Condition'`, and expect its `sub` to end in `workflows/publish.yml@refs/heads/main`.
-4. Re-run the failed `aws` job from the run's page, with "Re-run failed jobs". It reuses the image the run built, which the run keeps 7 days.
+3. Read the trust back with `aws iam get-role --role-name ithildin-test-ci --query 'Role.AssumeRolePolicyDocument.Statement[0].Condition'`, with the test account's profile set as [Reach the test account](#reach-the-test-account) says, and expect its `sub` to end in `workflows/publish.yml@refs/heads/main`.
+4. Re-run the failed `aws` job of every `Publish` run that failed between the merge and the apply, from each run's page, with "Re-run failed jobs". Each reuses the image its run built, which the run keeps 7 days.
 5. Record the apply as a dated line on [#319](https://github.com/l3a0/ithildin-runtime/issues/319).
 
 Reverting the publishing workflow needs the same apply from `main` after the revert merges, as [Roll back a bad apply](#roll-back-a-bad-apply) says of the bootstrap.
@@ -817,21 +817,19 @@ The VM pulls the image by digest with no GitHub credential, which works only onc
 
 1. Wait for the first `Publish` run whose `publish` job passed. Its summary names the digest it pushed.
 2. Open the package's settings, at `https://github.com/users/l3a0/packages/container/ithildin-runtime/settings`, and under "Danger Zone" change its visibility to public.
-3. Check it with `docker logout ghcr.io` and then `docker pull ghcr.io/l3a0/ithildin-runtime@<digest>`, which should pull with no login.
+3. Check it with no login and no Docker. Ask for an anonymous token with `t=$(curl -s "https://ghcr.io/token?scope=repository:l3a0/ithildin-runtime:pull" | python3 -c 'import sys,json;print(json.load(sys.stdin)["token"])')`, then fetch the manifest with `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $t" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' https://ghcr.io/v2/l3a0/ithildin-runtime/manifests/<digest>`, and expect `200`. A private package gives no token.
 4. Record it as a dated line on [#319](https://github.com/l3a0/ithildin-runtime/issues/319).
 
 #### When a Publish run fails
 
 A failed run pages nobody, and shadow stays on the image it last deployed. GitHub emails the person who pushed the commit, where their notification settings send one. Read [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml) to see which job failed.
 
-1. **`checks` failed.** One of the commit's `ci.yml` checks did not pass, and its error line names it. Fix the cause in a pull request. Its merge publishes a new image.
-2. **`aws` failed on the role.** The test role's trust does not name `publish.yml`, so apply the bootstrap from `main` as the first subsection above says.
-3. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
-4. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
-5. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
+1. **`checks` failed with an error line naming a job.** That job of the commit's `ci.yml` run did not pass. Re-run its failed jobs. If they pass, re-run the `Publish` run's failed jobs within 7 days, which re-runs `checks` and `publish` on the image it built. If they fail again, fix the cause in a pull request, whose merge publishes a new image.
+2. **`checks` hit its 50-minute limit, with no error line.** A `ci.yml` job never finished, and the last "Waiting for" line names it. Re-run it, then re-run the `Publish` run's failed jobs.
+3. **`checks` failed after five failed reads of GitHub.** Its error line quotes what `gh` printed. Re-run the `Publish` run's failed jobs.
+4. **`aws` failed on the role.** The test role's trust does not name `publish.yml`, so apply the bootstrap from `main` as the first subsection above says.
+5. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
+6. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
+7. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
 
 A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest.
-
-#### Use a uv that knows the pinned Python
-
-`.python-version` pins the exact release the image and the runner jobs run, 3.12.16. A uv too old to know that release refuses every `uv run` and `uv sync` with "No interpreter found". uv 0.11.2 does not know it and uv 0.13.9 does, so upgrade with `brew upgrade uv` or `uv self update`, whichever installed it.

@@ -5,8 +5,9 @@
 # and CI builds and tests it on GitHub's ubuntu-24.04-arm runner. Its base is Ubuntu
 # 24.04, the VM's own release, so its `journalctl` is the same systemd 255 that writes
 # the host's journal, which the forwarder reads from a read-only mount. Its Python is the
-# exact release .python-version pins, from the same uv-managed builds the runner jobs in
-# ci.yml install, which image.yml passes in as PYTHON_VERSION.
+# exact release .python-version pins, the release the runner jobs in ci.yml run the suite
+# on, which image.yml passes in as PYTHON_VERSION. The build of it is the one this uv picks
+# for arm64, while the runner jobs run the x86_64 build their own uv picks.
 #
 # It installs every Python package from a wheel. scripts/image_wheels.py builds the
 # three that have none on PyPI, in a job that holds no token, and writes the hashed
@@ -20,7 +21,7 @@
 #
 # Both bases are pinned by digest. Dependabot's `docker` entry in .github/dependabot.yml
 # proposes each new one, and .github/workflows/rescan.yml rescans the published image
-# every week.
+# every day.
 
 FROM ghcr.io/astral-sh/uv:0.13.10@sha256:a3ea1357342c1a4bf9a0c53a3deb1b55379aefa037338d8113d5771efa01774f AS uv
 

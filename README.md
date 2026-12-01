@@ -40,6 +40,11 @@ and will share code with its siblings through
 
 ## Running the checks locally
 
+`.python-version` pins the exact Python release the image and CI's runner jobs run. A uv
+too old to know that release, and with no newer uv having installed it before, refuses
+`uv sync` with "No interpreter found". uv 0.11.2 does not know it and uv 0.13.9 does, so
+upgrade with `brew upgrade uv` or `uv self update`, whichever installed it.
+
 ```bash
 uv sync --dev
 uv run ruff check

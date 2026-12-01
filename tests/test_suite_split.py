@@ -17,8 +17,9 @@ fail.
 
 The `aws` job runs pytest inside the test image with `docker run`, so its options before
 the image are held to a short list, and none may set a `PYTEST` variable. ci.yml's `image`
-job runs no pytest, so the test that every job a pull request runs is required leaves it
-out, and #320 makes the image's build a required check.
+job runs pytest only with `--collect-only`, which runs no test, so the test that every job
+a pull request runs is required leaves it out, and #320 makes the image's build a required
+check.
 
 These checks read text, so they see only the forms they name: pyproject.toml's
 pytest section, a second settings file at the root, the words in `DROPPING` in a

@@ -5,8 +5,8 @@ network, as `python /check.py <python version> /expected`. The first argument is
 .python-version pins, and /expected is the commit's `src/ithildinruntime`, mounted read
 only. It prints every check that fails, and exits 1 when any does.
 
-1. The interpreter is exactly the release .python-version pins, the one the runner jobs
-   in ci.yml run the suite on.
+1. The interpreter is exactly the release .python-version pins, the release the runner
+   jobs in ci.yml run the suite on, in the arm64 build the image's uv picks.
 2. The container's default user is not root.
 3. The runtime is installed in /opt/venv, the folder the image's PATH names.
 4. The installed package holds exactly the commit's files under `src/ithildinruntime`,
@@ -101,7 +101,10 @@ def problems(wanted: str, expected: Path) -> list[str]:
         if path is None or Path(path).parent != VENV / "bin":
             found.append(f"{entry.name} is not on PATH from {VENV / 'bin'}: {path}")
             continue
-        entry.load()
+        try:
+            entry.load()
+        except Exception as error:  # noqa: BLE001 - any failure to load fails the image
+            found.append(f"{entry.name}'s entry point does not load: {error!r}")
     found.extend(
         f"{name}, from the dev group, imports" for name in DEV_MODULES if _importable(name)
     )

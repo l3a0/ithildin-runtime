@@ -88,13 +88,19 @@ def test_a_good_image_passes_and_loads_every_command(image) -> None:
         (lambda c, s, e, m: m.setattr(c, "_uid", lambda: 0), "is root"),
         (lambda c, s, e, m: m.setattr(c, "VENV", s.parent / "elsewhere"), "outside"),
         (lambda c, s, e, m: (s / "ithildinruntime" / "data" / "splits.csv").unlink(), "differs"),
-        (lambda c, s, e, m: (e / "data" / "splits.csv").write_text("x", "utf-8"), "differs"),
+        (
+            lambda c, s, e, m: (e / "data" / "splits.csv").write_text("symbol,ratiX\n", "utf-8"),
+            "differs",
+        ),
         (
             lambda c, s, e, m: (s / "ithildinruntime" / "extra.py").write_text("", "utf-8"),
             "differs",
         ),
         (lambda c, s, e, m: m.setattr(c, "_which", lambda name: None), "not on PATH"),
-        (lambda c, s, e, m: m.setattr(c, "_importable", lambda name: name == "pytest"), "pytest"),
+        (
+            lambda c, s, e, m: m.setattr(c, "_which", lambda name: f"/usr/local/bin/{name}"),
+            "not on PATH",
+        ),
         (lambda c, s, e, m: m.setattr(c, "_journalctl", lambda: "systemd 254 (254)\n"), "systemd"),
         (lambda c, s, e, m: m.setattr(c, "_journalctl", lambda: "journalctl 255\n"), "systemd"),
     ],
@@ -107,15 +113,37 @@ def test_each_defect_fails_the_image(image, monkeypatch, defect, said) -> None:
     assert check.main(["3.12.16", str(expected)]) == 1
 
 
-def test_a_tool_on_path_or_an_empty_comparison_fails_the_image(image, monkeypatch) -> None:
-    check, site, expected, _ = image
+@pytest.mark.parametrize("module", ["pytest", "moto", "ruff", "ithildincore"])
+def test_a_dev_package_in_the_runtime_image_fails_it(image, monkeypatch, module) -> None:
+    check, _, expected, _ = image
+    monkeypatch.setattr(check, "_importable", lambda name: name == module)
+    assert check.problems("3.12.16", expected) == [f"{module}, from the dev group, imports"]
+
+
+@pytest.mark.parametrize("tool", ["uv", "pip", "git"])
+def test_a_tool_on_path_fails_the_image(image, monkeypatch, tool) -> None:
+    check, _, expected, _ = image
     which = check._which
-    monkeypatch.setattr(
-        check, "_which", lambda name: "/usr/bin/git" if name == "git" else which(name)
-    )
-    assert check.problems("3.12.16", expected) == ["git is on PATH: /usr/bin/git"]
-    monkeypatch.setattr(check, "_which", which)
+    monkeypatch.setattr(check, "_which", lambda n: f"/usr/bin/{n}" if n == tool else which(n))
+    assert check.problems("3.12.16", expected) == [f"{tool} is on PATH: /usr/bin/{tool}"]
+
+
+def test_an_empty_comparison_or_a_command_that_does_not_load_fails_the_image(
+    image, monkeypatch
+) -> None:
+    check, site, expected, entries = image
     assert "holds no file" in check.problems("3.12.16", site / "nothing")[0]
+
+    def broken() -> None:
+        raise ImportError("no module named ithildinruntime.runtime")
+
+    monkeypatch.setattr(entries[0], "load", broken)
+    (found,) = check.problems("3.12.16", expected)
+    assert (
+        found.startswith(f"{entries[0].name}'s entry point does not load")
+        and "ImportError" in found
+    )
+    assert check.main(["3.12.16", str(expected)]) == 1
 
 
 def test_a_wheel_with_no_command_fails_the_image(image, monkeypatch) -> None:
@@ -127,40 +155,78 @@ def test_a_wheel_with_no_command_fails_the_image(image, monkeypatch) -> None:
 # -- wait_for_checks ------------------------------------------------------------------
 
 
-def _run(name: str, status: str = "completed", conclusion: str | None = "success", at="1"):
-    return {"name": name, "status": status, "conclusion": conclusion, "started_at": at}
+def _job(name: str, status: str = "completed", conclusion: str | None = "success"):
+    return {"name": name, "status": status, "conclusion": conclusion}
 
 
-def test_the_checks_pass_only_once_every_named_check_succeeded() -> None:
+def test_the_jobs_pass_only_once_every_named_job_succeeded() -> None:
     wait = _script("wait_for_checks")
     named = ["test", "docs"]
-    assert wait.verdict(
-        [_run("test"), _run("docs"), _run("other", conclusion="failure")], named
-    ) == (
-        "pass",
-        [],
-    )
-    assert wait.verdict([_run("test")], named) == ("wait", ["docs"])
-    assert wait.verdict([_run("test"), _run("docs", "in_progress", None, None)], named) == (
+    others = [_job("aws", conclusion="failure"), _job("image", conclusion="skipped")]
+    assert wait.verdict([_job("test"), _job("docs"), *others], named) == ("pass", [])
+    assert wait.verdict([_job("test")], named) == ("wait", ["docs"])
+    assert wait.verdict([_job("test"), _job("docs", "in_progress", None)], named) == (
         "wait",
         ["docs"],
     )
-    state, lines = wait.verdict([_run("test", conclusion="skipped"), _run("docs")], named)
-    assert state == "fail" and lines[0].startswith("test concluded skipped")
-    # A failure decides at once, while another check still runs.
-    state, _ = wait.verdict([_run("test", conclusion="failure")], named)
-    assert state == "fail"
+    for conclusion in ("failure", "skipped", "cancelled", "timed_out", "neutral"):
+        state, lines = wait.verdict([_job("test", conclusion=conclusion), _job("docs")], named)
+        assert state == "fail" and lines[0].startswith(f"test concluded {conclusion}")
+    # A failure decides at once, while another job still runs.
+    assert wait.verdict([_job("test", conclusion="failure")], named)[0] == "fail"
+    assert wait.verdict([_job("test"), _job("test"), _job("docs")], named)[0] == "fail"
 
 
-def test_a_rerun_that_passed_replaces_the_run_that_failed() -> None:
+def _drive(answers):
+    """main against a stand-in read that gives each answer in turn, and no real sleep.
+
+    `answers` is a list, or a function from the loaded module to one, so a case can raise
+    that module's own `Unreadable`.
+    """
     wait = _script("wait_for_checks")
-    runs = [_run("test", conclusion="failure", at="1"), _run("test", at="2"), _run("docs")]
-    assert wait.verdict(runs, ["test", "docs"]) == ("pass", [])
-    runs = [_run("test", at="2"), _run("test", conclusion="failure", at="3"), _run("docs")]
-    assert wait.verdict(runs, ["test", "docs"])[0] == "fail"
+    left = iter(answers(wait) if callable(answers) else answers)
+
+    def read(repo: str, commit: str):
+        answer = next(left)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    return wait, wait.main(["l3a0/ithildin-runtime", "0" * 40, "test"], read, lambda s: None)
 
 
-def test_naming_no_check_fails() -> None:
+def test_the_gate_waits_for_ci_yml_s_run_and_its_jobs() -> None:
+    wait, code = _drive([None, [_job("test", "queued", None)], [_job("test")]])
+    assert code == 0
+    _, code = _drive([None, [_job("test", conclusion="failure")]])
+    assert code == 1
+
+
+def test_a_failed_read_is_tried_again_and_five_in_a_row_fail() -> None:
+    def flaky(times: int, then: list):
+        return lambda wait: [wait.Unreadable("HTTP 502: Bad Gateway")] * times + then
+
+    assert _drive(flaky(1, [[_job("test")]]))[1] == 0
+    assert _drive(flaky(4, [[_job("test")]]))[1] == 0
+    assert _drive(flaky(5, []))[1] == 1
+    assert _drive([ValueError("2 ci.yml runs for one push")])[1] == 1
+
+
+def test_every_page_of_a_list_is_read(monkeypatch) -> None:
+    wait = _script("wait_for_checks")
+
+    class Done:
+        returncode, stderr = 0, ""
+        stdout = '{"jobs": [{"name": "test"}]}\n{"jobs": [{"name": "docs"}]}\n'
+
+    monkeypatch.setattr(wait.subprocess, "run", lambda *a, **k: Done())
+    assert [page["jobs"][0]["name"] for page in wait._api("repos/x")] == ["test", "docs"]
+    Done.returncode, Done.stderr = 1, "HTTP 502: Bad Gateway"
+    with pytest.raises(wait.Unreadable, match="502"):
+        wait._api("repos/x")
+
+
+def test_naming_no_job_fails() -> None:
     assert _script("wait_for_checks").main(["l3a0/ithildin-runtime", "0" * 40]) == 1
 
 
@@ -178,9 +244,10 @@ def test_a_git_source_must_name_its_commit_and_keeps_no_query() -> None:
         "ithildinruntime",
         {"marketlake": ("https://github.com/l3a0/marketlake", "a" * 40)},
     )
-    bad = {"name": "marketlake", "source": {"git": "https://github.com/l3a0/marketlake?rev=main"}}
-    with pytest.raises(ValueError, match="names no commit"):
-        wheels.sources({"package": [editable, bad]})
+    for url in ("?rev=main", "?rev=main#abc1234", "?rev=main#" + "A" * 40):
+        bad = {"name": "marketlake", "source": {"git": "https://github.com/l3a0/marketlake" + url}}
+        with pytest.raises(ValueError, match="names no commit"):
+            wheels.sources({"package": [editable, bad]})
 
 
 def test_every_wheel_is_built_with_the_backend_pinned_by_hash(tmp_path: Path) -> None:
@@ -203,7 +270,8 @@ def test_the_runtime_list_leaves_the_dev_group_out(tmp_path: Path, monkeypatch) 
 
     def export(*flags: str) -> str:
         exports.append(flags)
-        return "boto3==1.0 \\\n    --hash=sha256:aa\n"
+        dev = "" if flags == ("--no-dev",) else "pytest==9.0 \\\n    --hash=sha256:bb\n"
+        return "boto3==1.0 \\\n    --hash=sha256:aa\n" + dev
 
     def build(source: Path, out: Path) -> Path:
         made = out / f"{source.name}-0.0.0-py3-none-any.whl"
@@ -218,5 +286,7 @@ def test_the_runtime_list_leaves_the_dev_group_out(tmp_path: Path, monkeypatch) 
     runtime = (tmp_path / "requirements.txt").read_text(encoding="utf-8")
     digest = hashlib.sha256(ROOT.name.encode()).hexdigest()
     assert runtime.endswith(f"--hash=sha256:{digest}\n")
+    assert "pytest" not in runtime
+    assert "pytest==9.0" in (tmp_path / "requirements-test.txt").read_text(encoding="utf-8")
     lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
     assert len(list(tmp_path.glob("*.whl"))) == 1 + len(wheels.sources(lock)[1])

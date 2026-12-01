@@ -19,6 +19,7 @@ that repeat those rules stay once the lint exists.
 from __future__ import annotations
 
 import importlib.util
+import json
 import re
 import tomllib
 from pathlib import Path
@@ -218,19 +219,30 @@ def test_the_image_is_pushed_only_after_the_aws_suite_and_this_commits_checks_pa
     assert jobs["aws"]["needs"] == "image"
     for name in ("aws", "checks"):
         assert "if" not in jobs[name] and "continue-on-error" not in jobs[name], name
-    assert jobs["checks"]["permissions"] == {"contents": "read", "checks": "read"}
+    assert jobs["checks"]["permissions"] == {"contents": "read", "actions": "read"}
 
 
-def test_the_checks_job_waits_for_every_ci_job_a_push_runs() -> None:
-    on_push = [name for name, job in _load("ci.yml")["jobs"].items() if "if" not in job]
+def test_the_checks_job_waits_for_every_required_ci_job_past_its_ceiling() -> None:
+    """The names are the ruleset's required checks that ci.yml's jobs report.
+
+    A job ci.yml adds that no ruleset requires, such as an informational one, holds back
+    no publish. The time limit sits above every named job's own, so a slow suite is waited
+    for rather than read as a failure.
+    """
+    ci = _load("ci.yml")["jobs"]
+    ruleset = json.loads((ROOT / ".github" / "rulesets" / "default.json").read_text("utf-8"))
+    (rule,) = [r for r in ruleset["rules"] if r["type"] == "required_status_checks"]
+    required = [c["context"] for c in rule["parameters"]["required_status_checks"]]
+    named = [name for name in required if name in ci and "if" not in ci[name]]
     (run,) = [
         step["run"]
         for step in _steps("publish.yml", "checks")
         if "wait_for_checks" in step.get("run", "")
     ]
     assert run.split()[:4] == ["python3", "scripts/wait_for_checks.py", '"$REPO"', '"$SHA"']
-    assert run.split()[4:] == on_push
-    assert sorted(on_push) == ["docs", "replication", "slow-data", "test"]
+    assert sorted(run.split()[4:]) == sorted(named) == ["docs", "replication", "slow-data", "test"]
+    ceiling = max(ci[name]["timeout-minutes"] for name in named)
+    assert _load("publish.yml")["jobs"]["checks"]["timeout-minutes"] >= ceiling + 10
 
 
 def test_sign_pushes_the_runtime_image_image_yml_saved_and_builds_nothing() -> None:
@@ -240,8 +252,9 @@ def test_sign_pushes_the_runtime_image_image_yml_saved_and_builds_nothing() -> N
     assert download["with"] == {"name": "runtime-image"}
     runs = _runs("sign.yml", "publish")
     assert "docker load --input runtime.tar" in runs
-    assert 'docker tag ithildin-runtime:build "$IMAGE:$SHA"' in runs
-    assert '[[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]' in runs
+    (tag,) = [line.split() for line in runs.splitlines() if line.strip().startswith("docker tag")]
+    assert tag[2] == "ithildin-runtime:build", tag
+    assert re.search(r'\[\[ "\$\{?digest\}?" =~ \^sha256:\[0-9a-f\]\{64\}\$ \]\]', runs)
     for word in ("docker build", "uv ", "pytest", "pip "):
         assert word not in runs, word
     assert not [s for s in _steps("sign.yml", "publish") if "checkout" in s.get("uses", "")]
@@ -252,21 +265,30 @@ def test_sign_pushes_the_runtime_image_image_yml_saved_and_builds_nothing() -> N
 
 
 def test_the_image_is_built_and_checked_for_arm64_on_the_exact_python() -> None:
-    for name in IMAGE_WORKFLOWS:
-        for job_name, job in _load(name)["jobs"].items():
-            if "uses" not in job:
-                assert job["runs-on"] == "ubuntu-24.04-arm", f"{name}:{job_name}"
+    # The jobs that build, test or push the image, so they run the VM's architecture.
+    for name, job_name in [
+        ("image.yml", "wheels"),
+        ("image.yml", "image"),
+        ("publish.yml", "aws"),
+        ("sign.yml", "publish"),
+    ]:
+        assert _load(name)["jobs"][job_name]["runs-on"] == "ubuntu-24.04-arm", job_name
     builds = [line for line in _runs("image.yml", "image").splitlines() if "docker build" in line]
     assert len(builds) == 2
     for line in builds:
         assert "--platform linux/arm64" in line and '--build-arg "PYTHON_VERSION=$python"' in line
     (check,) = [s["run"] for s in _steps("image.yml", "image") if "/check.py" in s.get("run", "")]
-    assert check.split() == [
-        "docker", "run", "--rm", "--network", "none",
-        "--volume", '"$PWD/scripts/image_check.py:/check.py:ro"',
-        "--volume", '"$PWD/src/ithildinruntime:/expected:ro"',
-        "ithildin-runtime:build", "python", "/check.py", '"$(cat', '.python-version)"', "/expected",
-    ]  # fmt: skip
+    words = check.split()
+    # The words that carry the rule, so a hardening flag added beside them passes.
+    assert words[:2] == ["docker", "run"] and "--network" in words
+    assert words[words.index("--network") + 1] == "none"
+    for mount in (
+        '"$PWD/scripts/image_check.py:/check.py:ro"',
+        '"$PWD/src/ithildinruntime:/expected:ro"',
+    ):
+        assert words[words.index(mount) - 1] == "--volume", mount
+    at = words.index("ithildin-runtime:build")
+    assert words[at + 1 :] == ["python", "/check.py", '"$(cat', '.python-version)"', "/expected"]
     runs = _runs("image.yml", "image")
     assert "pytest -m aws --collect-only" in runs
     assert '"${runtime%]},"*' in runs
@@ -303,3 +325,157 @@ def test_each_stage_checks_its_install_and_ends_on_a_user_other_than_root() -> N
         assert stage.count("uv pip install") == stage.count("uv pip check") == 1
     assert 'test -n "$PYTHON_VERSION"' in stages[0]
     assert 'uv python install --no-cache "$PYTHON_VERSION"' in stages[0]
+
+
+# -- the steps' own shell, run under bash with stand-in commands ---------------------
+
+STAND_IN_DOCKER = """#!/bin/bash
+case "$1 $2" in
+  "image inspect") last="${@: -1}"
+    if [[ "$last" == *:test ]]; then echo "$FAKE_TEST"; else echo "$FAKE_RUNTIME"; fi ;;
+  "run "*) echo "$FAKE_OUT" ;;
+  "login "*) cat >/dev/null ;;
+  "pull "*) exit "${FAKE_PULL:-0}" ;;
+esac
+"""
+STAND_IN_GH = """#!/bin/bash
+exit "${FAKE_VERIFY:-0}"
+"""
+
+
+def _step(name: str, job: str, title: str) -> dict:
+    (step,) = [s for s in _steps(name, job) if s.get("name") == title]
+    return step
+
+
+def _bash(body: str, tmp_path: Path, **env: str) -> int:
+    """Run a step's `run:` text as GitHub does for bash, with docker and gh stood in."""
+    import os
+    import subprocess
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    for name, text in (("docker", STAND_IN_DOCKER), ("gh", STAND_IN_GH)):
+        (bin_dir / name).write_text(text, encoding="utf-8")
+        (bin_dir / name).chmod(0o755)
+    output = tmp_path / "output"
+    output.write_text("", encoding="utf-8")
+    environment = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    environment.update(GITHUB_OUTPUT=str(output), **env)
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", body],
+        cwd=tmp_path,
+        env=environment,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return done.returncode
+
+
+def test_no_step_of_the_image_workflows_may_fail_or_be_skipped() -> None:
+    for name in IMAGE_WORKFLOWS:
+        for job_name, job in _load(name)["jobs"].items():
+            assert "continue-on-error" not in job, f"{name}:{job_name}"
+            for step in job.get("steps", []):
+                assert "continue-on-error" not in step, f"{name}:{job_name}:{step}"
+    for title in (
+        "Check the runtime image from inside it",
+        "Check the test image extends the runtime image",
+        "Collect the aws suite in the test image",
+    ):
+        assert "if" not in _step("image.yml", "image", title), title
+    (wait,) = [s for s in _steps("publish.yml", "checks") if "wait_for_checks" in s.get("run", "")]
+    assert set(wait) == {"name", "env", "run"}
+    assert wait["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "REPO": "${{ github.repository }}",
+        "SHA": "${{ github.sha }}",
+    }
+    # GitHub names a check by a job's `name` where one is set, and the gate reads names.
+    ci = _load("ci.yml")["jobs"]
+    assert not [n for n in ("test", "replication", "slow-data", "docs") if "name" in ci[n]]
+
+
+def test_only_a_push_saves_the_test_image_and_every_run_saves_the_runtime_image() -> None:
+    image = _steps("image.yml", "image")
+    test_steps = [
+        s
+        for s in image
+        if "test.tar" in s.get("run", "") or s.get("with", {}).get("name") == "test-image"
+    ]
+    assert len(test_steps) == 2
+    assert all(s["if"] == "github.event_name == 'push'" for s in test_steps)
+    (runtime,) = [s for s in image if s.get("with", {}).get("name") == "runtime-image"]
+    assert "if" not in runtime
+
+
+@pytest.mark.parametrize(
+    ("test_layers", "passes"),
+    [
+        ('["sha256:a","sha256:b","sha256:c"]', True),
+        ('["sha256:a","sha256:b"]', False),
+        ('["sha256:a","sha256:x","sha256:c"]', False),
+        ('["sha256:ab","sha256:b","sha256:c"]', False),
+    ],
+)
+def test_the_layer_check_passes_only_a_test_image_that_extends_the_runtime(
+    tmp_path: Path, test_layers: str, passes: bool
+) -> None:
+    body = _step("image.yml", "image", "Check the test image extends the runtime image")["run"]
+    code = _bash(body, tmp_path, FAKE_RUNTIME='["sha256:a","sha256:b"]', FAKE_TEST=test_layers)
+    assert (code == 0) is passes
+
+
+@pytest.mark.parametrize(
+    ("collected", "passes"),
+    [
+        ("45/12874 tests collected (12829 deselected) in 9.01s", True),
+        ("no tests collected (12874 deselected) in 9.00s", False),
+        ("12874 tests collected in 9.00s", False),
+        ("", False),
+    ],
+)
+def test_the_collect_step_passes_only_a_selection_of_the_aws_suite(
+    tmp_path: Path, collected: str, passes: bool
+) -> None:
+    body = _step("image.yml", "image", "Collect the aws suite in the test image")["run"]
+    assert (_bash(body, tmp_path, FAKE_OUT=collected) == 0) is passes
+
+
+@pytest.mark.parametrize(
+    ("fakes", "passes"),
+    [
+        ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 64}, True),
+        ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 64, "FAKE_VERIFY": "1"}, False),
+        ({"FAKE_RUNTIME": ""}, False),
+        ({"FAKE_RUNTIME": "ghcr.io/x@sha256:" + "a" * 64, "FAKE_PULL": "1"}, False),
+    ],
+)
+def test_the_rescan_scans_only_an_attested_digest(
+    tmp_path: Path, fakes: dict, passes: bool
+) -> None:
+    step = _step(
+        "rescan.yml",
+        "rescan",
+        "Pull the image this ref's head published, and check its attestation",
+    )
+    env = {"REPOSITORY": "ghcr.io/x", "SHA": "b" * 40, "REF": "refs/heads/main"}
+    env.update(GH_TOKEN="t", ACTOR="a", REPO="l3a0/ithildin-runtime", **fakes)
+    assert (_bash(step["run"], tmp_path, **env) == 0) is passes
+    if passes:
+        assert (tmp_path / "output").read_text().strip() == "digest=sha256:" + "a" * 64
+    verify = step["run"].split("gh attestation verify", 1)[1].split("\n")
+    words = " ".join(line.strip().rstrip("\\") for line in verify[:2]).split()
+    assert words == [
+        '"oci://$REPOSITORY@$digest"', "--repo", '"$REPO"',
+        "--signer-workflow", '"$REPO/.github/workflows/sign.yml"',
+        "--source-ref", "refs/heads/main",
+    ]  # fmt: skip
+    (scan,) = [s for s in _steps("rescan.yml", "rescan") if "scan-action" in s.get("uses", "")]
+    assert scan["with"]["only-fixed"] is True
+
+
+def test_the_test_image_sets_no_pytest_variable() -> None:
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert not re.search(r"^\s*(ENV|ARG)\b[^\n]*PYTEST", text, flags=re.MULTILINE)

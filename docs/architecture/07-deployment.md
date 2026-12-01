@@ -538,7 +538,7 @@ it never publishes. The control is provenance.
 1. **A wheels job builds the three packages PyPI has no wheel for.** They are the project itself and its two git dependencies, `marketlake` and `ithildincore`. `scripts/image_wheels.py` builds them and writes the hashed lists the image installs from. Building from source runs each package's build backend, which `scripts/image_build_constraints.txt` pins by hash, so a new release of it changes no wheel until a pull request moves that file. This job holds no `id-token` and no write scope, and its only output is that folder.
 2. **An image job builds the image from those wheels.** It installs every package from a wheel, with `uv`'s `--no-build` and `--require-hashes`, so it runs no package's build code. It builds two targets, the runtime image and a test image that adds the dev group, on the exact Python release `.python-version` pins, checks the runtime image from inside it, checks that the test image's layers start with the runtime image's, and saves both as the run's artifacts for 7 days. It too holds no `id-token` and no write scope. Both jobs are `.github/workflows/image.yml`, which a pull request runs as well.
 3. **A test job runs the `aws` suite in the test image**, against the test bucket and queues with the test role. It mounts the commit's checkout, because the suite reads which files git tracks, and puts the checkout's `src/` ahead of the installed wheel, because the suite reads the package's files from under the checkout. So the interpreter, the system libraries and every installed package are the image's, and the project's code is the commit's, which the wheel was built from. It moved here from `ci.yml`, and the test role's trust moved with it, rather than gaining a second copy, because two jobs purging the same queues would break each other.
-4. **A checks job waits for the commit's own `ci.yml` checks**, `test`, `replication`, `slow-data` and `docs`, with `scripts/wait_for_checks.py`, and fails as soon as one does not pass. A workflow cannot wait on another workflow's jobs, and a commit on `main` can be one no check ran on until its push, so without this a commit whose suite failed would still publish an attested image. It reads check runs and nothing else.
+4. **A checks job waits for the jobs of `ci.yml`'s own run for the push**, the ones the ruleset requires, `test`, `replication`, `slow-data` and `docs`, with `scripts/wait_for_checks.py`, and fails as soon as one does not pass. A workflow cannot wait on another workflow's jobs, and a commit on `main` can be one no check ran on until its push, so without this a commit whose suite failed would still publish an attested image. It reads `ci.yml`'s run rather than check runs by name, since any workflow that runs on the commit could name a job `test`. It reads workflow runs and nothing else.
 5. **A publish job, which needs the test and checks jobs, pushes the runtime image's own bytes** to GitHub's container registry, tagged with its commit, and attests its build provenance. It runs in `.github/workflows/sign.yml`, a reusable workflow with no inputs, so each certificate names that file and no caller can steer what it signs. It builds nothing and runs no project code, so no test code or build code reaches its token, and the VM and the deploy job require that signer.
 
 #### Which job holds which permission
@@ -566,7 +566,7 @@ digest that fails.
 - The image's base, `ubuntu:24.04`, and the uv image it installs with are each
   pinned by digest in the `Dockerfile`, and Dependabot's `docker` entry proposes
   each new digest. `.github/workflows/rescan.yml` rescans the image `main`'s head
-  published with grype, twice a day because GitHub drops many scheduled runs, and
+  published with grype, every day because GitHub drops many scheduled runs, and
   fails on a hole rated high or critical that a fixed version exists for. It
   checks the image's attestation names `sign.yml` on `main` and scans by that
   digest, since a tag can be moved. It scans the whole image rather than the base
@@ -579,10 +579,13 @@ digest that fails.
   nobody.
 - The base is Ubuntu 24.04, the VM's own release, so the image's `journalctl` is
   the same systemd 255 that writes the host's journal. Its Python is the exact
-  release `.python-version` pins, 3.12.16, which uv installs from the same builds
-  the runner jobs in `ci.yml` run the suite on, and checks against the SHA-256 its
-  own release carries. A patch release moves only by a pull request that changes
-  that file.
+  release `.python-version` pins, the release the runner jobs in `ci.yml` run the
+  suite on. uv installs it and checks it against the SHA-256 its own release
+  carries. The build is the one the Dockerfile's uv picks for arm64, while the
+  runner jobs run the x86_64 build their own uv picks, so the `aws` suite and the
+  image check are what run on the image's own interpreter. A patch release moves
+  only by a pull request that changes that file, which a person opens when a
+  rescan names CPython or a 3.12 security release is announced.
 - `.dockerignore` lets in `dist/image` alone, the wheels and lists the wheels job
   writes, so `.git`, `.venv`, every `.env` file and `.claude/` stay out. The
   Dockerfile copies nothing and mounts that folder only for the install, so no
@@ -987,7 +990,7 @@ The figure below is a C4 dynamic diagram.
 
 ```mermaid
 flowchart TB
-    merge["The owner's merge to main"] --> publish["Publishing workflow<br/>builds the image once, tests it,<br/>then pushes and attests those bytes"]
+    merge["The owner's merge to main"] --> publish["Publishing workflow<br/>builds the image once, tests it,<br/>then pushes and attests its runtime image"]
     publish --> deploy["Deploy job<br/>writes the deploy record and shadow's pin"]
     deploy --> shadow["Shadow runs the digest"]
     shadow --> promote{"Promotion job after each session<br/>is shadow healthy, paper clear,<br/>and the digest blocked in neither bucket?"}
@@ -1005,7 +1008,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 1. **A merge deploys to shadow, and a healthy shadow promotes to paper.** CI runs the tests on every pull request, with no AWS credential.
 
-   When the owner merges a pull request to `main`, the publishing workflow of [The release is one container image](#rule-10-the-release-is-one-container-image) builds the image, runs the store and queue suites in it against the test bucket and queues, waits for the commit's own `ci.yml` checks to pass, publishes that same image and attests its provenance, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
+   When the owner merges a pull request to `main`, the publishing workflow of [The release is one container image](#rule-10-the-release-is-one-container-image) builds the image, runs the store and queue suites in it against the test bucket and queues, waits for the commit's own `ci.yml` checks to pass, publishes the runtime image the suite's image was built on and attests its provenance, as [Which jobs build and publish the image](#which-jobs-build-and-publish-the-image) says.
 
    A deploy job then takes these steps.
 

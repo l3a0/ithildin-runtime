@@ -8,7 +8,8 @@
 # there whatever it pushed. With no inputs, a caller cannot steer what it signs.
 #
 # It builds nothing and runs no project code. It loads the runtime image that image.yml
-# built and publish.yml's `aws` job tested, from the run's own artifact, pushes it tagged
+# built and checked, whose layers the test image of publish.yml's `aws` job starts with,
+# from the run's own artifact, pushes it tagged
 # with its commit, and attests the digest the registry returned. The package is private
 # until the owner makes it public once, after this first runs, so the VM pulls by digest
 # with no GitHub credential.
