@@ -1,0 +1,268 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::example-state"
+      ],
+      "Sid": "ListTheStateBucket"
+    },
+    {
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::example-state/shadow/terraform.tfstate",
+        "arn:aws:s3:::example-state/shadow/terraform.tfstate.tflock"
+      ],
+      "Sid": "ReadAndWriteInfraShadowsStateAndLock"
+    },
+    {
+      "Action": [
+        "s3:DeleteObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::example-state/shadow/terraform.tfstate.tflock"
+      ],
+      "Sid": "ReleaseTheLock"
+    },
+    {
+      "Action": [
+        "sqs:CreateQueue",
+        "sqs:SetQueueAttributes",
+        "sqs:GetQueueAttributes",
+        "sqs:GetQueueUrl",
+        "sqs:ListQueueTags",
+        "sqs:ListDeadLetterSourceQueues"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:sqs:us-east-1:000000000000:ithildin-shadow-*"
+      ],
+      "Sid": "ManageTheShadowQueues"
+    },
+    {
+      "Action": [
+        "events:PutRule",
+        "events:DescribeRule",
+        "events:PutTargets",
+        "events:ListTargetsByRule",
+        "events:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:events:us-east-1:000000000000:rule/ithildin-shadow-*"
+      ],
+      "Sid": "ManageTheShadowRules"
+    },
+    {
+      "Action": [
+        "iam:CreateRole",
+        "iam:PutRolePolicy"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::000000000000:policy/ithildin-shadow-session-ready-schedule-boundary"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-due"
+      ],
+      "Sid": "CreateTheScheduleRoleOnlyWithItsBoundary"
+    },
+    {
+      "Action": [
+        "iam:CreateRole",
+        "iam:PutRolePolicy"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PermissionsBoundary": "arn:aws:iam::000000000000:policy/ithildin-shadow-session-ready-route-boundary"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-route"
+      ],
+      "Sid": "CreateTheRouteRoleOnlyWithItsBoundary"
+    },
+    {
+      "Action": [
+        "iam:UpdateAssumeRolePolicy",
+        "iam:GetRole",
+        "iam:GetRolePolicy",
+        "iam:ListRolePolicies",
+        "iam:ListAttachedRolePolicies"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-route",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-due"
+      ],
+      "Sid": "TrustAndReadTheSessionReadyRoles"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "scheduler.amazonaws.com"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-due"
+      ],
+      "Sid": "PassTheScheduleRoleToScheduler"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "events.amazonaws.com"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-route"
+      ],
+      "Sid": "PassTheRouteRoleToEventBridge"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ec2.amazonaws.com"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-vm"
+      ],
+      "Sid": "PassTheVMsRoleToEC2"
+    },
+    {
+      "Action": [
+        "iam:PutRolePermissionsBoundary",
+        "iam:DeleteRolePermissionsBoundary",
+        "iam:AttachRolePolicy",
+        "iam:DetachRolePolicy",
+        "iam:CreatePolicy",
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseBoundaryAndManagedPolicyChanges"
+    },
+    {
+      "Action": [
+        "sqs:DeleteQueue",
+        "events:DeleteRule",
+        "events:RemoveTargets",
+        "events:DisableRule"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:sqs:us-east-1:000000000000:ithildin-shadow-session-ready-shadow*",
+        "arn:aws:events:us-east-1:000000000000:rule/ithildin-shadow-session-ready-shadow*"
+      ],
+      "Sid": "RefuseRemovingAQueueRuleOrTarget"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-due",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-route",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-vm"
+      ],
+      "Sid": "RefusePassingAnyOtherRole"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*/broker/*"
+      ],
+      "Sid": "RefuseTheBrokerKey"
+    },
+    {
+      "Action": [
+        "ssm:GetParametersByPath"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRecursiveParameterReads"
+    },
+    {
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*"
+      ],
+      "Sid": "RefuseParameterWrites"
+    },
+    {
+      "Action": [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:iam::000000000000:role/*"
+      ],
+      "Sid": "RefuseOtherAccountsRoles"
+    }
+  ],
+  "Version": "2012-10-17"
+}

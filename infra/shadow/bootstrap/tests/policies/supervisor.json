@@ -1,0 +1,177 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow"
+      ],
+      "Sid": "ListTheBucket"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*"
+      ],
+      "Sid": "ReadTheRuns"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/recover/account.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/recover/account.attempt-*.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/execution/send/broker-read-*.json"
+      ],
+      "Sid": "RefuseTheBrokersPages"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/monitoring/pages/*"
+      ],
+      "Sid": "RefuseMonitoringsPages"
+    },
+    {
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/starts/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/plan.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/halt.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/stop.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/result.json"
+      ],
+      "Sid": "CreateARunsOwnBlobs"
+    },
+    {
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/heartbeats/shadow/supervisor/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/shadow1/strategies/*/halts/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/journal/shadow1/*"
+      ],
+      "Sid": "CreateHeartbeatsHaltsAndJournalEntries"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/shadow1/switch.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/shadow1/caps.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/shadow1/releases/*"
+      ],
+      "Sid": "ReadTheKillSwitchCapsAndReleases"
+    },
+    {
+      "Action": [
+        "cloudwatch:PutMetricData"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "Ithildin/SessionReady"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "ReportSessionReady"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefusePassingRoles"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*/broker/*"
+      ],
+      "Sid": "RefuseTheBrokerKey"
+    },
+    {
+      "Action": [
+        "ssm:GetParametersByPath"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRecursiveParameterReads"
+    },
+    {
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*"
+      ],
+      "Sid": "RefuseParameterWrites"
+    },
+    {
+      "Action": [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:iam::000000000000:role/*"
+      ],
+      "Sid": "RefuseOtherAccountsRoles"
+    }
+  ],
+  "Version": "2012-10-17"
+}

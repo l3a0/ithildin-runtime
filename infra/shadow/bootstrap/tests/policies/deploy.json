@@ -1,0 +1,113 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow"
+      ],
+      "Sid": "ListTheBucket"
+    },
+    {
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/release/pin.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*"
+      ],
+      "Sid": "PutThePinAndCreateADeployRecord"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/blocked/*"
+      ],
+      "Sid": "ReadDeployAndBlockRecords"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefusePassingRoles"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*/broker/*"
+      ],
+      "Sid": "RefuseTheBrokerKey"
+    },
+    {
+      "Action": [
+        "ssm:GetParametersByPath"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRecursiveParameterReads"
+    },
+    {
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*"
+      ],
+      "Sid": "RefuseParameterWrites"
+    },
+    {
+      "Action": [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:iam::000000000000:role/*"
+      ],
+      "Sid": "RefuseOtherAccountsRoles"
+    }
+  ],
+  "Version": "2012-10-17"
+}

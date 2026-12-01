@@ -5,18 +5,18 @@
 # against the test bucket meet the statements production uses. Who the statements name,
 # the retention cap and the lifecycle are inputs.
 #
-# Two refusals the docs promise are not carried here yet. This module gains each, with
-# who it names as an input, before a later environment's bucket stores anything, so
-# the test bucket runs them too:
-# 1. Rule 4's refusal of every principal but the owner on accounts/<account>/caps.json
-#    and accounts/<account>/releases/, whose grants #11 holds.
-# 2. Live's limit on the approved drill role, which may delete the switch only with
-#    If-Match and never a version. switch_clearer_arns exempts a principal from both.
+# Rule 4's refusal of every principal but the owner on accounts/<account>/caps.json and
+# accounts/<account>/releases/ is here, with who it exempts as caps_writer_arns, so the
+# test bucket runs it too. One refusal the docs promise is not carried here yet: live's
+# limit on the approved drill role, which may delete the switch only with If-Match and
+# never a version. switch_clearer_arns exempts a principal from both. This module gains
+# it, with who it names as an input, before live's bucket stores anything.
 # #11 also weighs a refusal of a create-only write that carries no retention date, the
 # one control that holds against a lifecycle rule.
 #
-# A multipart upload on runs/, journal/ and sim/ is refused at its start, because its
-# first requests cannot carry If-None-Match.
+# A multipart upload under a create-only prefix, runs/, journal/, sim/, release/deploys/
+# and each halts folder, is refused at its start, because its first requests cannot carry
+# If-None-Match.
 #
 # The policy is a jsonencode() literal rather than an aws_iam_policy_document, because
 # under tofu test's mock provider that data source returns a random string and no test
@@ -37,9 +37,13 @@ locals {
   bucket_arn = "arn:aws:s3:::${var.name}"
   objects    = "${local.bucket_arn}/*"
 
-  # The prefixes nobody may rewrite or delete: a run's records, the journal and the
-  # simulated broker's accounts.
-  create_only = [for prefix in ["runs", "journal", "sim"] : "${local.bucket_arn}/${prefix}/*"]
+  # The prefixes nobody may rewrite or delete: a run's records, the journal, the
+  # simulated broker's accounts, the deploy records and every halt, an account's and a
+  # strategy's, since `*` in an ARN also matches `/`.
+  create_only = [
+    for prefix in ["runs", "journal", "sim", "release/deploys", "accounts/*/halts"] :
+    "${local.bucket_arn}/${prefix}/*"
+  ]
 
   people = concat(var.owner_principal_arns, var.operator_principal_arns)
 
@@ -49,6 +53,7 @@ locals {
     switch   = var.switch_clearer_arns
     stop     = var.stop_clearer_arns
     off      = var.off_switch_clearer_arns
+    caps     = var.caps_writer_arns
     settings = var.settings_principal_arns
   }
   all_but_condition = {
@@ -166,6 +171,28 @@ locals {
         Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
         Resource  = ["${local.bucket_arn}/accounts/*/strategies/*/off.json"]
       }, local.all_but_condition.off),
+      {
+        # A release blob is named by its own SHA-256 and a journaled clear reads it again at
+        # every view, so no principal destroys a version of one. The owner revokes a release
+        # with a plain delete, which leaves the version to copy back.
+        Sid       = "RefuseReleaseVersionDeletes"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:DeleteObjectVersion"
+        Resource  = ["${local.bucket_arn}/accounts/*/releases/*"]
+      },
+      merge({
+        # Raising a cap raises a capital limit, which hard limit 1 keeps for the owner, and
+        # copying an older version back is a PutObject too.
+        Sid       = "RefuseCapsAndReleaseWrites"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = ["s3:PutObject", "s3:DeleteObject", "s3:DeleteObjectVersion"]
+        Resource = [
+          "${local.bucket_arn}/accounts/*/caps.json",
+          "${local.bucket_arn}/accounts/*/releases/*",
+        ]
+      }, local.all_but_condition.caps),
       merge({
         Sid       = "RefuseSettingsChanges"
         Effect    = "Deny"

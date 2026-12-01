@@ -4,14 +4,15 @@
 # l3a0/repo-template at commit 4bb3f7f301300ed3f86a4992e6792fba3f7d3ed7,
 # the merge of l3a0/repo-template#26. Three changes are local: this
 # paragraph, the closing note naming repo-template's README.md, since this
-# repo's README has no seeding section, and the `test` environment, which
-# .github/workflows/infra.yml applies the test environment's infrastructure in.
+# repo's README has no seeding section, and the `test` and `shadow`
+# environments, which .github/workflows/infra.yml applies each environment's
+# infrastructure in.
 # .github/labels.json comes unchanged from the same commit. "This template"
 # below means l3a0/repo-template.
 #
 # Apply this template's GitHub-side policy to a repository.
 #
-# Six things live on GitHub rather than in tracked files, so a fresh clone of
+# Seven things live on GitHub rather than in tracked files, so a fresh clone of
 # the template carries none of them.
 #
 # 1. The branch ruleset that makes `main` require a pull request, read from
@@ -23,6 +24,7 @@
 #    reusable workflow deploys to.
 # 5. The github-pages environment, limited to deploying from `main`.
 # 6. The test environment, limited to `main` the same way, with no reviewer.
+# 7. The shadow environment, limited to `main` the same way, with no reviewer.
 #
 # Reading the first two from the repo's own files keeps those files the source
 # of truth.
@@ -270,6 +272,16 @@ limit_environment_to_main github-pages
 # owner's approval. The same rule applies: an environment the owner already
 # limited keeps what it has.
 limit_environment_to_main test
+
+# --- The shadow environment -------------------------------------------------
+# infra.yml applies infra/shadow in this environment, and #322's deploy job
+# deploys to shadow from it. The apply and deploy roles' trusts name it, so
+# only a job on `main` in it reaches either. It has no reviewer, because a
+# merge to `main` deploys to shadow with no second approval. Its secrets, the
+# two roles' ARNs, the state bucket and the session-ready route's destination,
+# are the owner's to set, as docs/what-a-person-runs.md says, so no tracked
+# file names the shadow account.
+limit_environment_to_main shadow
 
 # --- Reserved human steps ----------------------------------------------------
 # A pointer rather than a copy. This script is kept and re-run by every repo
