@@ -2303,6 +2303,43 @@ def test_two_entries_whose_records_the_store_refuses_are_each_named(tmp_path) ->
     assert said == [FIRST.isoformat(), SECOND.isoformat()], world.lines
 
 
+def test_a_read_the_store_will_not_answer_for_one_entry_leaves_a_later_entry_to_be_taken(
+    tmp_path,
+) -> None:
+    from ithildinruntime.core import ping_entry_key
+
+    world = World(tmp_path)
+    world.store.__class__ = _Unanswering
+    world.store.unread = ping_entry_key(DEPLOYMENT, RUN, FIRST)
+    entries = _ping_only(world, (FIRST, SECOND))
+    world.timer.at = SECOND
+    assert entries.take(SECOND) == [SECOND] and world.channel.pings == 1
+    said = _record_lines(world)
+    assert [(line["ping_only"], line["record"]) for line in said] == [
+        (FIRST.isoformat(), "not read")
+    ], world.lines
+
+
+def test_a_record_refused_by_two_kinds_of_error_writes_a_line_for_each(world: World) -> None:
+    from ithildinruntime.core import ChecksumMismatch, StoreUnavailable
+
+    entries = _ping_only(world)
+    world.timer.at = FIRST
+    created = world.store.create
+    errors = [StoreUnavailable("k", "no answer"), ChecksumMismatch("k", "bad")]
+
+    def refused(key: str, data: bytes, sha256: str) -> str:
+        if errors and "/monitoring/pings/" in key:
+            raise errors.pop(0)
+        return created(key, data, sha256)
+
+    world.store.create = refused  # type: ignore[method-assign]
+    assert entries.take(FIRST) == [] and entries.take(FIRST) == []
+    whys = [line["why"] for line in _record_lines(world)]
+    assert whys == ["StoreUnavailable", "ChecksumMismatch"], world.lines
+    assert entries.take(FIRST) == [FIRST] and world.channel.pings == 1
+
+
 def test_a_record_the_store_will_not_take_writes_one_line_and_is_written_again(
     world: World,
 ) -> None:
