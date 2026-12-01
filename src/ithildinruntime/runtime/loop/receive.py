@@ -58,15 +58,15 @@ How the loop runs, in order.
    `LoopFailed`, and so does a queue that has refused every receive for longer
    than `deaf_after`, because a loop that can no longer receive must not go on
    beating as if it worked. Each queue failure alarms first. The refusals
-   count from the first one since the queue last answered or every handler was
-   last busy, so a pool busy for a while and then refused once goes on. A
-   receive asked before every handler was last busy, and refused after, starts
-   no count, and the count starts at the next refusal instead. A
-   queue that has answered nothing for longer than `deaf_after` while a
-   backlog keeps every handler busy alarms once, and an answer lets a later
-   silence alarm again. With no handler kept, the loop ends once a handler
-   frees and the refusals go on. A loop that keeps a handler, as item 13
-   says, goes on asking with the kept handler's slot while every stage
+   count from the first one since the queue last answered or every stage
+   handler was last busy, so a pool busy for a while and then refused once
+   goes on. A receive asked before every stage handler was last busy, and
+   refused after, starts no count, and the count starts at the next refusal
+   instead. A queue that has answered nothing for longer than `deaf_after`
+   while a backlog keeps every stage handler busy alarms once, and an answer
+   lets a later silence alarm again. With no handler kept, the loop ends once
+   a handler frees and the refusals go on. A loop that keeps a handler, as
+   item 13 says, goes on asking with the kept handler's slot while every stage
    handler is busy, so those refusals count. A queue that refuses them for
    longer than `deaf_after` stops it receiving while the stage handlers are
    still busy, and item 8's drain follows, because a refused kept slot cannot
@@ -900,8 +900,9 @@ class ReceiveLoop:
         """Alarm once when the queue has answered nothing for longer than `deaf_after`.
 
         The count that ends the loop starts afresh each time the pool fills,
-        so a backlog that keeps every handler busy could hold a deaf queue's
-        halt back until the work runs out. This alarm counts from the first
+        so a backlog that keeps every stage handler busy could hold a deaf
+        queue's halt back for as long as it refills the pool within
+        `deaf_after`. This alarm counts from the first
         refusal since the queue last answered, which a busy pool never
         clears, so the owner hears of it on time.
         """
