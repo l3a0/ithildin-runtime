@@ -1,8 +1,10 @@
 # Every role shadow runs, and the two permissions boundaries the session-ready check's roles
-# take. Each role's grant comes from 07-deployment.md's "Rule 5: the runtime's credential
-# does only what the rules need", narrowed to the calls its code makes at the commit that
-# wrote it. A row of that table no code calls yet is left out, so a component that starts
-# a new read or write halts on shadow until the owner applies the grant here. Every policy
+# take. Each process role's grant comes from 07-deployment.md's "Rule 5: the runtime's
+# credential does only what the rules need", narrowed to the calls its code makes at the
+# commit that last changed it. A row of that table no code calls yet is left out, so a
+# component that starts a new read or write halts on shadow until the owner applies the
+# grant here. The deploy role and the VM's role hold what the steps #322 and #323 plan need,
+# by #321's plan, before any code calls them. Every policy
 # is a jsonencode() literal rather than an aws_iam_policy_document, because under tofu
 # test's mock provider that data source returns a random string and no test could read
 # the document. tests/bootstrap.tftest.hcl holds each policy whole.
@@ -82,10 +84,21 @@ locals {
       Resource = ["arn:aws:ssm:us-east-1:${local.account_id}:parameter/ithildin/*"]
     },
     {
-      # The owner's role alone opens a session on shadow's VM.
-      Sid      = "RefuseRemoteSessionsAndCommands"
-      Effect   = "Deny"
-      Action   = ["ssm:StartSession", "ssm:SendCommand"]
+      # The owner's role alone opens a session on shadow's VM, and every other way in, a
+      # command, an association or an Instance Connect key, is refused too.
+      Sid    = "RefuseRemoteSessionsAndCommands"
+      Effect = "Deny"
+      Action = [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel",
+      ]
       Resource = ["*"]
     },
     {
@@ -194,11 +207,16 @@ locals {
         ]
       },
       {
-        # Read only while an order is in doubt.
-        Sid      = "ReadTheKillSwitch"
-        Effect   = "Allow"
-        Action   = ["s3:GetObject"]
-        Resource = ["${local.bucket}/accounts/${local.account}/switch.json"]
+        # The switch, read only while an order is in doubt, and the hard caps and the
+        # releases, which the release test reads before a halt ends.
+        Sid    = "ReadTheKillSwitchCapsAndReleases"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "${local.bucket}/accounts/${local.account}/switch.json",
+          "${local.bucket}/accounts/${local.account}/caps.json",
+          "${local.bucket}/accounts/${local.account}/releases/*",
+        ]
       },
       {
         # The session-ready check's report, infra/modules/session_ready's
@@ -276,6 +294,7 @@ locals {
         Action = ["s3:GetObject"]
         Resource = [
           "${local.bucket}/accounts/${local.account}/caps.json",
+          "${local.bucket}/accounts/${local.account}/releases/*",
           "${local.bucket}/accounts/${local.account}/switch.json",
           "${local.bucket}/accounts/${local.account}/strategies/*",
         ]
@@ -413,7 +432,6 @@ resource "aws_iam_role_policy" "apply" {
         Effect = "Allow"
         Action = [
           "sqs:CreateQueue",
-          "sqs:DeleteQueue",
           "sqs:SetQueueAttributes",
           "sqs:GetQueueAttributes",
           "sqs:GetQueueUrl",
@@ -427,12 +445,10 @@ resource "aws_iam_role_policy" "apply" {
         Effect = "Allow"
         Action = [
           "events:PutRule",
-          "events:DeleteRule",
           "events:DescribeRule",
           "events:EnableRule",
           "events:DisableRule",
           "events:PutTargets",
-          "events:RemoveTargets",
           "events:ListTargetsByRule",
           "events:ListTagsForResource",
         ]
@@ -501,6 +517,14 @@ resource "aws_iam_role_policy" "apply" {
           "iam:DeletePolicyVersion",
           "iam:SetDefaultPolicyVersion",
         ]
+        Resource = ["*"]
+      },
+      {
+        # Rules only grow on shadow. infra.yml's shadow apply job refuses a plan that
+        # removes one before it applies, and this refusal backs that step.
+        Sid      = "RefuseRemovingAQueueRuleOrTarget"
+        Effect   = "Deny"
+        Action   = ["sqs:DeleteQueue", "events:DeleteRule", "events:RemoveTargets"]
         Resource = ["*"]
       },
       {
@@ -693,6 +717,35 @@ resource "aws_iam_role_policy" "process" {
     Version   = "2012-10-17"
     Statement = concat(local.grants[each.key], [local.refuse_passing], local.refusals)
   })
+}
+
+# -- each role holds its one inline policy and no other ------------------------------
+
+# A policy added outside OpenTofu, inline or attached, is removed at the owner's next apply.
+# tests/test_shadow_bootstrap.py refuses a second policy resource in this configuration.
+locals {
+  inline_policies = merge(
+    {
+      apply  = { role = aws_iam_role.apply.name, policy = aws_iam_role_policy.apply.name }
+      deploy = { role = aws_iam_role.deploy.name, policy = aws_iam_role_policy.deploy.name }
+      vm     = { role = aws_iam_role.vm.name, policy = aws_iam_role_policy.vm.name }
+    },
+    { for c in local.components : c => { role = aws_iam_role.process[c].name, policy = aws_iam_role_policy.process[c].name } },
+  )
+}
+
+resource "aws_iam_role_policies_exclusive" "each" {
+  for_each = local.inline_policies
+
+  role_name    = each.value.role
+  policy_names = [each.value.policy]
+}
+
+resource "aws_iam_role_policy_attachments_exclusive" "each" {
+  for_each = local.inline_policies
+
+  role_name   = each.value.role
+  policy_arns = []
 }
 
 # -- outputs ------------------------------------------------------------------------

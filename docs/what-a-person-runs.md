@@ -832,11 +832,12 @@ The order matters. Each step needs the one before it.
 
    The two names follow the keys of the same names in `runtime/settings.py`, which the VM's provisioning step writes from them. Only the VM's role may read them, and no role but the owner's may write any parameter under `/ithildin/`.
 6. **Create the session-ready route's connection and destination**, by the steps in [Write the session-ready route's address](#write-the-session-ready-routes-address), with `<e>` `shadow`. Keep the destination's ARN for step 8. The route's boundary admits only a destination named `ithildin-shadow-push`.
-7. **Write shadow's hard caps blob.** Write `accounts/shadow1/caps.json` in shadow's bucket, where `shadow1` is the account alias `runtime/deployment.py` gives shadow. The bucket refuses that key to every principal but the owner's role.
+7. **Write shadow's hard caps blob.** Write `accounts/shadow1/caps.json` in shadow's bucket, where `shadow1` is the account alias `runtime/deployment.py` gives shadow. The bucket refuses a write or delete of that key to every principal but the owner's role.
    1. The blob is a JSON object with four top-level fields: `"format": 1`, `"account": "shadow1"`, `"limits"`, and `"release_needs_blob": false`. Write `release_needs_blob` at the top level, beside the other three, never inside `limits`. Only the JSON boolean `false` lets the operator's journaled `clear` end a halt on shadow, as the charter allows, and [PR #313](https://github.com/l3a0/ithildin-runtime/pull/313), which closes [#303](https://github.com/l3a0/ithildin-runtime/issues/303), adds the general step on this page as `#### Say who may clear a halt on the account`. A blob without the field, or with any other value such as `"false"` in quotes, reads as set, and every `clear` on shadow then needs the owner's release blob.
-   2. `limits` holds every field `parse_caps` in `core/limits.py` reads, and no other: `max_order_qty` and `max_position`, each a JSON object of instruments to decimal strings, `max_gross`, `loss_stop`, `share`, `share_step`, `stress_move`, `stress_low` and `stress_high` as decimal strings, `max_open_orders`, `moc_cutoff` and `stress_max_age_days` as JSON integers, `stress_vintage` as a SHA-256 and `stress_through` as a date. The owner sets each value, because a cap is a capital limit. [Measure a stress move](#measure-a-stress-move) gives the stress fields.
-   3. Write it with `aws s3api put-object --bucket ithildin-runtime-shadow --key accounts/shadow1/caps.json --body <file>`, from a file outside the repository.
-   4. Read it back with `aws s3 cp s3://ithildin-runtime-shadow/accounts/shadow1/caps.json -`, and check that `release_needs_blob` reads `false` with no quotes, at the top level.
+   2. `limits` holds every field `parse_caps` in `core/limits.py` reads, and no other: `max_order_qty` and `max_position`, each a JSON object of instruments to decimal strings, `max_gross`, `loss_stop`, `share`, `share_step`, `stress_move`, `stress_low` and `stress_high` as decimal strings, `max_open_orders`, `moc_cutoff` and `stress_max_age_days` as JSON integers, `stress_vintage` as a SHA-256 and `stress_through` as a date. The owner sets each value, because a cap is a capital limit. `share` is a share of the account's value for the session before the decision: the net cap is that value times `share`, divided by `stress_move`, as [Where the limits come from](architecture/05-building-blocks.md#where-the-limits-come-from) says. [Measure a stress move](#measure-a-stress-move) gives the stress fields.
+   3. Check the file before writing it, with `uv run python -c 'import sys; from ithildinruntime.core.limits import parse_caps, parse_release_needs_blob as needs; d = open(sys.argv[1], "rb").read(); parse_caps(d, "shadow1"); print(needs(d, "shadow1"))' <file>`. It prints `False` for a blob a session can read and a `clear` alone can release, and a halt's reason for any other.
+   4. Write it with `aws s3api put-object --bucket ithildin-runtime-shadow --key accounts/shadow1/caps.json --body <file>`, from a file outside the repository.
+   5. Read it back with `aws s3 cp s3://ithildin-runtime-shadow/accounts/shadow1/caps.json <copy>`, and run step 3's check on `<copy>`, expecting `False` again.
 8. **Set up the `shadow` GitHub environment.** Run `scripts/setup-repo.sh l3a0/ithildin-runtime`, which creates the `shadow` GitHub environment, limited to `main` with no reviewer, as `test` is. Then set the environment's four secrets, each with `gh secret set <name> --env shadow --repo l3a0/ithildin-runtime`, which asks for its value, so none enters the shell's history. No tracked file names the shadow account.
 
    **Table:** The `shadow` environment's secrets, and where each value comes from
@@ -858,11 +859,30 @@ Two checks follow the merge.
 
 After every apply of the bootstrap, check that the alarm topic still has its confirmed subscription, as test's section says.
 
+#### Drill shadow's budget alarm
+
+Run this once, after the setup and before shadow's first session, and record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Follow [Drill the budget alarm](#drill-the-budget-alarm) with three changes: the budget is `ithildin-shadow-monthly` in the shadow account, the `apply` runs in `infra/shadow/bootstrap` with step 3's variables and `-var budget_limit=0.01`, and the limit put back reads 50, which AWS prints as `50.0`. The record names no address, account id, ARN or queue URL.
+
+#### Drill shadow's rollback
+
+Run this once, after the merge that adds `infra/shadow`, and record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
+
+1. Merge a pull request that changes shadow's queues' visibility timeout from 60 to 61, by changing `visibility` on shadow's row in `runtime/deployment.py`, rewriting `infra/shadow/routes.json` with `uv run python -m tests.support.shadow_routes_file`, and changing the 60 that `infra/shadow/tests/shadow.tftest.hcl` and `tests/test_shadow_routes.py` pin.
+2. Check that the merge's `Infra` run ran its `tofu apply (shadow)` job and that its summary lists an `update` of `module.routes.aws_sqs_queue.this[…]`, then read `aws sqs get-queue-attributes --queue-url $(aws sqs get-queue-url --queue-name ithildin-shadow-data --query QueueUrl --output text) --attribute-names VisibilityTimeout` and expect 61.
+3. Merge the revert of that pull request, and expect step 2's job to have run again and its read to show 60.
+4. Check that a rule cannot leave. The apply role trusts only GitHub's token, so ask IAM's policy simulator as the owner's role: `aws iam simulate-principal-policy --policy-source-arn $(tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn) --action-names events:DeleteRule events:RemoveTargets sqs:DeleteQueue --resource-arns <a rule's ARN> <a queue's ARN> --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text`, with the ARNs from `aws events list-rules --name-prefix ithildin-shadow-` and `aws sqs get-queue-attributes --attribute-names QueueArn`, and expect `explicitDeny` for each.
+
 #### Change a role's grant or the bucket's settings
 
 Every shadow role but the session-ready check's two lives in the bootstrap, so a change to a grant waits for the owner's apply. Merge the change, then run step 3's `init` and `apply` again from `main`. Change the bucket the same way, with step 4's. A component that starts a read or a write no grant allows halts on shadow until that apply, which costs a shadow session and no money.
 
+#### Clear a lock a failed apply leaves on shadow
+
+1. Check in [the Infra workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/infra.yml) that no `tofu apply (shadow)` job is still running.
+2. Run step 9's `init`, then `tofu -chdir=infra/shadow force-unlock <lock id>`, with the id the failed apply names.
+3. Re-apply `main`'s configuration with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main`.
+
 #### Roll back a bad apply on shadow
 
-- **`infra/shadow`:** revert the merge that changed it, in a pull request, and the revert's merge applies the earlier configuration. A rule stays even when a release drops its route, as [Environment rule 10](architecture/07-deployment.md#environment-rule-10-how-an-environments-infrastructure-is-applied) says, so the generator's file only grows.
-- **`infra/shadow/bootstrap` and `infra/shadow/bucket`:** revert the bad change in a pull request, and once it merges, run that configuration's `init` and `apply` again from `main`, from the laptop.
+- **`infra/shadow`:** revert the merge that changed it, in a pull request, and the revert's merge applies the earlier configuration. The apply role may delete no queue, rule or target, so rules only grow, as [Environment rule 10](architecture/07-deployment.md#environment-rule-10-how-an-environments-infrastructure-is-applied) says, and a revert that drops one from `infra/shadow/routes.json` fails its apply with "access denied". So in the revert's pull request, restore `infra/shadow/routes.json` from the commit the revert undoes, with `git checkout <that commit> -- infra/shadow/routes.json`, then run `uv run python -m tests.support.shadow_routes_file`, which keeps every rule the file holds and adds any the reverted table needs.
+- **`infra/shadow/bootstrap` and `infra/shadow/bucket`:** revert the bad change in a pull request, and once it merges, run that configuration's `init` and `apply` again from `main`, from the laptop. The revert's own `Infra` run happens under the bad bootstrap, so after the laptop's apply re-run it with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main` and check that its `tofu apply (shadow)` summary reads "No changes."

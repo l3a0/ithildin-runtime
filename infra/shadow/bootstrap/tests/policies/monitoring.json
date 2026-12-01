@@ -117,7 +117,14 @@
     {
       "Action": [
         "ssm:StartSession",
-        "ssm:SendCommand"
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
       ],
       "Effect": "Deny",
       "Resource": [

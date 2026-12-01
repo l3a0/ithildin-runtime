@@ -9,7 +9,7 @@
 # "Environment rule 10: how an environment's infrastructure is applied" says. On shadow,
 # paper and live a rule is never removed, as design.md's "Rules only grow, and a release
 # checks them" says, so the generator keeps every rule routes.json already holds when a
-# release drops its route.
+# release drops its route, and the apply role may delete no queue, rule or target.
 # docs/what-a-person-runs.md's "Set up the shadow environment" carries the owner's steps.
 
 terraform {

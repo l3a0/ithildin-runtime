@@ -40,7 +40,9 @@
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-shadow/runs/*",
         "arn:aws:s3:::ithildin-runtime-shadow/journal/*",
-        "arn:aws:s3:::ithildin-runtime-shadow/sim/*"
+        "arn:aws:s3:::ithildin-runtime-shadow/sim/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/halts/*"
       ],
       "Sid": "RefuseCreateOnlyWritesWithoutIfNoneMatch"
     },
@@ -54,7 +56,9 @@
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-shadow/runs/*",
         "arn:aws:s3:::ithildin-runtime-shadow/journal/*",
-        "arn:aws:s3:::ithildin-runtime-shadow/sim/*"
+        "arn:aws:s3:::ithildin-runtime-shadow/sim/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/halts/*"
       ],
       "Sid": "RefuseCreateOnlyDeletes"
     },

@@ -31,7 +31,7 @@ provider "aws" {
 data "aws_caller_identity" "current" {}
 
 variable "promotion_principal_arns" {
-  description = "Paper's promotion role, which reads shadow's records from paper's account. #205 adds it by an owner apply. Empty until then."
+  description = "Paper's promotion role, which reads shadow's records from paper's account. Listing it only lifts the refusal of unlisted principals, and a read from another account also needs an Allow in this bucket's policy, so #205 adds both by an owner apply. Empty until then."
   type        = list(string)
   default     = []
   nullable    = false

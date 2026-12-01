@@ -372,3 +372,26 @@ run "an_empty_list_of_caps_writers_refuses_everyone" {
     error_message = "An empty list of caps writers does not refuse every principal."
   }
 }
+
+run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_and_halts" {
+  command = plan
+
+  variables {
+    lifecycle_rules = []
+  }
+
+  # Every principal, the owner's included, is refused a rewrite and a delete there, so a
+  # deploy record or a halt, once written, stays as written.
+  assert {
+    condition = alltrue([for sid in ["RefuseCreateOnlyWritesWithoutIfNoneMatch", "RefuseCreateOnlyDeletes"] :
+      one([for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s.Resource if s.Sid == sid]) == [
+        "arn:aws:s3:::example-runtime/runs/*",
+        "arn:aws:s3:::example-runtime/journal/*",
+        "arn:aws:s3:::example-runtime/sim/*",
+        "arn:aws:s3:::example-runtime/release/deploys/*",
+        "arn:aws:s3:::example-runtime/accounts/*/halts/*",
+      ]
+    ])
+    error_message = "The create-only refusals do not cover exactly runs/, journal/, sim/, release/deploys/ and every halts folder."
+  }
+}

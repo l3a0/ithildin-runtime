@@ -35,7 +35,6 @@
     {
       "Action": [
         "sqs:CreateQueue",
-        "sqs:DeleteQueue",
         "sqs:SetQueueAttributes",
         "sqs:GetQueueAttributes",
         "sqs:GetQueueUrl",
@@ -51,12 +50,10 @@
     {
       "Action": [
         "events:PutRule",
-        "events:DeleteRule",
         "events:DescribeRule",
         "events:EnableRule",
         "events:DisableRule",
         "events:PutTargets",
-        "events:RemoveTargets",
         "events:ListTargetsByRule",
         "events:ListTagsForResource"
       ],
@@ -178,6 +175,18 @@
     },
     {
       "Action": [
+        "sqs:DeleteQueue",
+        "events:DeleteRule",
+        "events:RemoveTargets"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemovingAQueueRuleOrTarget"
+    },
+    {
+      "Action": [
         "iam:PassRole"
       ],
       "Effect": "Deny",
@@ -229,7 +238,14 @@
     {
       "Action": [
         "ssm:StartSession",
-        "ssm:SendCommand"
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
       ],
       "Effect": "Deny",
       "Resource": [

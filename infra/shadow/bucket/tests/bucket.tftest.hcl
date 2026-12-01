@@ -64,3 +64,13 @@ run "paper_s_promotion_role_is_admitted_once_given" {
     error_message = "A promotion principal passed in is not admitted to the bucket."
   }
 }
+
+run "a_promotion_principal_that_is_no_role_is_refused" {
+  command = plan
+
+  variables {
+    promotion_principal_arns = ["*"]
+  }
+
+  expect_failures = [var.promotion_principal_arns]
+}

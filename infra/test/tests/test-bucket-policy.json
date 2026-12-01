@@ -31,7 +31,9 @@
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-test/runs/*",
         "arn:aws:s3:::ithildin-runtime-test/journal/*",
-        "arn:aws:s3:::ithildin-runtime-test/sim/*"
+        "arn:aws:s3:::ithildin-runtime-test/sim/*",
+        "arn:aws:s3:::ithildin-runtime-test/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/halts/*"
       ],
       "Sid": "RefuseCreateOnlyWritesWithoutIfNoneMatch"
     },
@@ -45,7 +47,9 @@
       "Resource": [
         "arn:aws:s3:::ithildin-runtime-test/runs/*",
         "arn:aws:s3:::ithildin-runtime-test/journal/*",
-        "arn:aws:s3:::ithildin-runtime-test/sim/*"
+        "arn:aws:s3:::ithildin-runtime-test/sim/*",
+        "arn:aws:s3:::ithildin-runtime-test/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-test/accounts/*/halts/*"
       ],
       "Sid": "RefuseCreateOnlyDeletes"
     },

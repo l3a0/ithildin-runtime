@@ -275,3 +275,99 @@ run "the_budget_alarm_is_fifty_dollars_a_month_to_its_topic" {
     error_message = "The shadow account's alarm topic is not named ithildin-shadow-alarms, the name the docs give."
   }
 }
+
+# Each input that names a grant's resource refuses a value that would widen it.
+
+run "a_lake_prefix_with_a_wildcard_is_refused" {
+  command = plan
+
+  variables {
+    lake_prefix = "*"
+  }
+
+  expect_failures = [var.lake_prefix]
+}
+
+run "a_lake_prefix_with_a_slash_is_refused" {
+  command = plan
+
+  variables {
+    lake_prefix = "lake/x"
+  }
+
+  expect_failures = [var.lake_prefix]
+}
+
+run "an_empty_lake_prefix_is_refused" {
+  command = plan
+
+  variables {
+    lake_prefix = ""
+  }
+
+  expect_failures = [var.lake_prefix]
+}
+
+run "a_lake_bucket_that_is_no_bucket_name_is_refused" {
+  command = plan
+
+  variables {
+    lake_bucket = "*"
+  }
+
+  expect_failures = [var.lake_bucket]
+}
+
+run "a_state_bucket_that_is_no_bucket_name_is_refused" {
+  command = plan
+
+  variables {
+    state_bucket = "a/b"
+  }
+
+  expect_failures = [var.state_bucket]
+}
+
+run "a_deploy_workflow_outside_the_workflows_folder_is_refused" {
+  command = plan
+
+  variables {
+    deploy_workflow = "../ci.yml"
+  }
+
+  expect_failures = [var.deploy_workflow]
+}
+
+run "a_deploy_workflow_with_a_wildcard_is_refused" {
+  command = plan
+
+  variables {
+    deploy_workflow = "*.yml"
+  }
+
+  expect_failures = [var.deploy_workflow]
+}
+
+run "each_role_holds_its_one_inline_policy_and_no_attached_one" {
+  command = plan
+
+  assert {
+    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "deploy", "vm", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"]))
+    error_message = "A role is missing from the exclusive list of inline policies."
+  }
+
+  assert {
+    condition = alltrue([for k, v in aws_iam_role_policies_exclusive.each :
+      v.role_name == "ithildin-shadow-${k}"
+      && length(v.policy_names) == 1
+    ])
+    error_message = "A role's exclusive list names another role, or more or fewer than its one inline policy."
+  }
+
+  assert {
+    condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
+      v.role_name == "ithildin-shadow-${k}" && length(v.policy_arns) == 0
+    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 11
+    error_message = "A role may hold an attached managed policy."
+  }
+}
