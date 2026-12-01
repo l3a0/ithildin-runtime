@@ -69,9 +69,9 @@ How the loop runs, in order.
    says, goes on asking with the kept handler's slot while every stage
    handler is busy, so those refusals count. A queue that refuses them for
    longer than `deaf_after` stops it receiving while the stage handlers are
-   still busy, and item 8's drain follows, because a refused kept slot is a
-   worker that cannot hear the kill switch's event, and a restart runs the
-   kept handler at its start. Each
+   still busy, and item 8's drain follows, because a refused kept slot cannot
+   hear its control blob's event, which on execution is the kill switch's,
+   and a restart runs the kept handler at its start. Each
    time every stage handler is busy again, the count starts afresh there
    too, so a backlog that refills the stage handlers within `deaf_after`
    holds that end back, and the alarm that the queue has answered nothing
@@ -856,8 +856,10 @@ class ReceiveLoop:
                 self._alarmed_unanswered = False
             except QueueUnavailable as refused:
                 # Counted from the first refusal since the queue last answered
-                # or the loop last waited with every handler busy, so time it
-                # spent asking nothing never counts as the queue refusing.
+                # or the pool last filled, so time a loop that keeps no handler
+                # spent asking nothing never counts as the queue refusing. A
+                # loop that keeps one goes on asking with the kept handler's
+                # slot, so its refusals while the pool is full count.
                 now = self._timer.monotonic()
                 if self._fills == fills and self._refused_since is None:
                     # A receive asked before the pool last filled spans the busy
@@ -916,7 +918,8 @@ class ReceiveLoop:
                 )
             )
         except Exception:
-            # The loop goes on, and the halt on the deaf queue still comes.
+            # The loop goes on, and the halt on the deaf queue comes once the
+            # pool stops filling, which a backlog can hold back.
             pass
 
     def _receive_or_return(self, limit: int) -> Sequence[Event]:

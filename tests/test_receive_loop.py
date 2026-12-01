@@ -2132,6 +2132,7 @@ def test_an_answer_lets_a_second_silence_page_again(tmp_path) -> None:
 
     def silences(started, began: float, busy: int, then: tuple[int, int]) -> None:
         """Refusals from `began`, a fill and a free 0.9 in, and refusals 1.5 in."""
+        pages = paged()
         two_more_receives(started)
         clock.at = began + 0.9
         two_more_receives(started)
@@ -2148,6 +2149,8 @@ def test_an_answer_lets_a_second_silence_page_again(tmp_path) -> None:
             5,
         )
         two_more_receives(started)
+        # The silence has not yet lasted longer than the bound, so it has not paged.
+        assert paged() == pages
         clock.at = began + 1.5
 
     def paged() -> int:
@@ -2160,6 +2163,9 @@ def test_an_answer_lets_a_second_silence_page_again(tmp_path) -> None:
             assert started.wait_for(lambda: len(gated.started) == 1, 5)
             silences(started, 0.0, busy=0, then=(1, 2))
             assert started.wait_for(lambda: paged() == 1, 5)
+            # The refusals after the page do not page again.
+            two_more_receives(started)
+            assert paged() == 1
             # The queue answers, and then refuses again from reading 1.5.
             answered = len(queue.limits)
             queue.error = None
@@ -2167,6 +2173,8 @@ def test_an_answer_lets_a_second_silence_page_again(tmp_path) -> None:
             queue.error = down
             silences(started, 1.5, busy=1, then=(3, 4))
             assert started.wait_for(lambda: paged() == 2, 5), alarms.reasons
+            two_more_receives(started)
+            assert paged() == 2
             gated.go[3].set()
             assert started.wait_for(lambda: not made._running, 5)
             assert not started.errors and started.threads["alpha"].is_alive()
@@ -2176,9 +2184,11 @@ def test_an_answer_lets_a_second_silence_page_again(tmp_path) -> None:
             for gate in gated.go:
                 gate.set()
     assert not [reason for reason in alarms.reasons if "stopped receiving" in reason]
-    assert [r for r in alarms.reasons if "answered no receive for 2 seconds" in r] == [
-        r for r in alarms.reasons if "answered no receive" in r
+    # Each silence paged once, 1.5 after it began.
+    assert [r for r in alarms.reasons if "answered no receive" in r] == [
+        r for r in alarms.reasons if "answered no receive for 2 seconds" in r
     ]
+    assert paged() == 2
 
 
 def test_an_error_from_a_release_other_than_an_unavailable_queue_ends_the_loop(
