@@ -49,7 +49,8 @@ UNSAFE_TRIGGERS = {"pull_request_target", "workflow_run", "issues", "issue_comme
 # other than main, so each such job's condition skips it.
 WRITER_TRIGGERS = {"push", "workflow_dispatch", "workflow_call", "pull_request"}
 # The only conditions that keep a job holding a token to main, matched whole, since a
-# substring match passes `a || b`.
+# substring match passes `a || b`. So a reworded or reformatted condition is a change to
+# this list too, which a review reads.
 MAIN_CONDITIONS = {
     "github.event_name == 'push' && github.ref == 'refs/heads/main'",
     "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
@@ -151,6 +152,11 @@ def problems(name: str, loaded: dict) -> list[str]:
                 )
             if name != "board.yml" and not _main_only(name, loaded, job):
                 found.append(f"{where} holds a write or a token on more than a push to main")
+            # Every step of a job in a container runs in that image, which its publisher
+            # can change, so a job that can mint a token runs on the runner alone.
+            for key in ("container", "services"):
+                if key in job:
+                    found.append(f"{where} holds a token and runs in a {key} image")
         uses = job.get("uses")
         if uses and not uses.startswith("./.github/workflows/"):
             if name != "board.yml":
@@ -269,6 +275,22 @@ def _push_tags(w: dict) -> None:
     w[True]["push"]["tags"] = ["v*"]
 
 
+def _container(w: dict) -> None:
+    w["jobs"]["deploy"]["container"] = {"image": "someone/tool:latest"}
+
+
+def _services(w: dict) -> None:
+    w["jobs"]["deploy"]["services"] = {"x": {"image": "someone/tool:latest"}}
+
+
+def _schedule(w: dict) -> None:
+    w[True]["schedule"] = [{"cron": "0 6 * * *"}]
+
+
+def _push_other_branch(w: dict) -> None:
+    w[True]["push"]["branches"] = ["main", "dev"]
+
+
 @pytest.mark.parametrize(
     ("breaks", "said"),
     [
@@ -288,6 +310,10 @@ def _push_tags(w: dict) -> None:
         (_trigger_as_string, "runs on workflow_run"),
         (_discussion, "publish.yml holds a token and runs on discussion"),
         (_push_tags, "publish.yml holds a token and runs on a push beyond main"),
+        (_container, "publish.yml:deploy holds a token and runs in a container image"),
+        (_services, "publish.yml:deploy holds a token and runs in a services image"),
+        (_schedule, "publish.yml holds a token and runs on schedule"),
+        (_push_other_branch, "publish.yml holds a token and runs on a push beyond main"),
     ],
 )
 def test_the_lint_fails_each_break(breaks, said: str) -> None:
@@ -317,6 +343,12 @@ def test_a_workflow_holding_a_token_runs_on_its_listed_triggers_alone() -> None:
     # Each job keeps its condition, so only the trigger rule can catch it.
     infra[True]["discussion"] = None
     assert problems("infra.yml", infra) == ["infra.yml holds a token and runs on discussion"]
+    infra = copy.deepcopy(_workflows()["infra.yml"])
+    # Each job's condition still names main, so only the push rule can catch it.
+    infra[True]["push"]["branches"] = ["main", "dev"]
+    assert problems("infra.yml", infra) == [
+        "infra.yml holds a token and runs on a push beyond main"
+    ]
 
 
 def test_the_board_s_own_call_stays_pinned() -> None:

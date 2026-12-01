@@ -195,7 +195,7 @@ def test_a_commit_that_is_not_the_head_is_refused(capsys) -> None:
     assert not stand.written
 
 
-def test_a_merge_after_the_record_stops_the_pin(capsys) -> None:
+def test_a_merge_during_the_deploy_stops_the_record_and_the_pin(capsys) -> None:
     """A run whose first head check passed before a newer merge writes no older pin."""
     stand = Stand()
     stand.heads = [COMMIT, OTHER]

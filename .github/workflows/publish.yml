@@ -19,8 +19,9 @@
 #    scripts/deploy_shadow.py, whose docstring lists its steps, in the `shadow` GitHub
 #    environment, with the deploy role. That role trusts this file on main in that
 #    environment, which is why the job is written here rather than in a called workflow.
-#    A deploy that fails leaves shadow on its earlier pin, and this run's red is how the
-#    owner learns of it.
+#    A deploy that fails leaves shadow on its earlier pin, unless its pin write itself
+#    failed, after which the pin may name either digest. This run's red is how the owner
+#    learns of it.
 #
 # The test role trusts any job of this file on main outside a GitHub environment, and
 # `aws` is the one such job here that holds `id-token: write`, which is what keeps the
@@ -198,7 +199,9 @@ jobs:
   deploy:
     needs: publish
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04-arm
+    # Ubuntu 26.04, the VM's own release. Its runner image carries python3, Docker, the
+    # AWS CLI and gh, which is all the step runs.
+    runs-on: ubuntu-26.04-arm
     # Above infra.yml's 30-minute apply, which step 3 of the script may wait for. Time
     # spent waiting for the concurrency group does not count.
     timeout-minutes: 45

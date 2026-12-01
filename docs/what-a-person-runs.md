@@ -904,12 +904,6 @@ Run this once, after the merge that adds `infra/shadow` and before [#323](https:
 3. Merge the revert of that pull request, and expect step 2's job to have run again and its read to show 86400.
 4. Check that the job's guard refuses a plan that removes a rule. In a checkout of `main`, after step 9's `init`, delete one rule from `infra/shadow/routes.json`, run `tofu -chdir=infra/shadow plan -out=<plan file>` and then `tofu -chdir=infra/shadow show -json <plan file> | python3 infra/ci/refuse_route_deletes.py`, and expect exit 1 with the guard's message. Restore the file with `git checkout -- infra/shadow/routes.json`, run `uv run python -m tests.support.shadow_routes_file`, plan and pipe again, and expect "the plan deletes, replaces and disables no queue, rule, target or queue policy".
 5. Check the backstop. The apply role trusts only GitHub's token, so ask IAM's policy simulator as the owner's role: `aws iam simulate-principal-policy --policy-source-arn $(tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn) --action-names events:DeleteRule events:RemoveTargets events:DisableRule sqs:DeleteQueue --resource-arns <a rule's ARN> <a queue's ARN> --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text`, with the ARNs from `aws events list-rules --name-prefix ithildin-shadow-data` and `aws sqs get-queue-attributes --queue-url <the data queue's URL> --attribute-names QueueArn`, and expect `explicitDeny` for each.
-6. Check the release's two rollback routes, which need `publish.yml`'s `deploy` job, so run steps 1 and 3 after the pull request that adds it has merged. Read the pin each time with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`.
-   1. After step 1's merge, wait for its `Publish` run to end, and expect the pin to name the digest its `deploy` job printed.
-   2. After step 3's revert, do the same for the revert's digest. That shows route 1 of [Roll shadow back](#roll-shadow-back).
-   3. Roll back by route 2 of [Roll shadow back](#roll-shadow-back), to step 1's digest, which blocks the revert's.
-   4. With no other merge in between, re-run the revert run's `deploy` job alone, from its own re-run button or with `gh run rerun <run> --job <the deploy job's id>`, never "Re-run all jobs", which would build a new digest. Expect `fail: the digest is not blocked`.
-   5. Read the pin and expect step 1's digest. Merge nothing else until the record is written, then merge any pull request to put the pin back on `main`'s head.
 
 #### Change a role's grant or the bucket's settings
 
@@ -964,9 +958,9 @@ A failed run pages nobody, and shadow stays on the image it last deployed. GitHu
 7. **`aws` failed on a queue that does not exist yet.** The run's own error says so. Re-run the job once the merge's `Infra` apply has ended.
 8. **`image / wheels` or `image / image` failed.** The same build ran on the pull request, so read the difference between the two logs. A package that lost its wheel fails `--no-build`.
 9. **`publish` failed.** Re-run it. It pushes the same image again, and an attestation for a digest already attested is harmless.
-10. **`deploy` failed.** The image is published and attested, and shadow stays on its earlier pin. [When a deploy to shadow fails](#when-a-deploy-to-shadow-fails) says what each of its lines asks.
+10. **`deploy` failed.** The image is published and attested, and shadow stays on its earlier pin, unless the pin write itself failed. [When a deploy to shadow fails](#when-a-deploy-to-shadow-fails) says what each of its lines asks.
 
-A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest.
+A re-run of failed jobs works for 7 days, while the run keeps the images it built. After that, "Re-run all jobs" builds a new image with a new digest, which the deploy writes as shadow's pin, so never use it on a commit whose digest a rollback has blocked while that commit is still `main`'s head, as [Roll shadow back](#roll-shadow-back) says.
 
 ### Deploy each merge to shadow
 
@@ -976,7 +970,7 @@ The job prints `pass` or `fail` for each step, why a step failed, and how many o
 
 #### When a deploy to shadow fails
 
-A failed deploy pages nobody, and shadow keeps its earlier pin, so the next session runs the earlier digest. Read the `deploy` job of [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml). "Re-run failed jobs" on the run's page re-runs `deploy` alone, on the digest `publish` returned.
+A failed deploy pages nobody, and shadow keeps its earlier pin, so the next session runs the earlier digest. The one exception is a pin write that failed, after which the pin may name either digest, as the table's last step says. Read the `deploy` job of [the Publish workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/publish.yml). "Re-run failed jobs" on the run's page re-runs `deploy` alone, on the digest `publish` returned.
 
 **Table:** What each failed step of the deploy asks
 
@@ -993,6 +987,17 @@ A failed deploy pages nobody, and shadow keeps its earlier pin, so the next sess
 | the deploy record exists | S3 refused the record, or a record already there names another digest | Re-run once. A record naming another digest cannot come from this job, so tell the owner |
 | shadow's pin names the digest | The pin write did not succeed, so the pin may still name the earlier digest, or may name this one where S3 took the write and its answer was lost | Re-run, which writes the same digest |
 | No `fail` line, and the job hit its 45-minute limit or was cancelled | The job waited for the push's `tofu apply (shadow)` past its limit, or a newer merge's deploy replaced it while it waited for its turn | Where a newer merge has reached `main`, nothing. Otherwise re-run once that apply has ended |
+
+#### Drill the release's rollback on shadow
+
+Run this once, after the pull request that adds `publish.yml`'s `deploy` job has merged and before [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s pull request merges, which starts shadow's sessions, and record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323). It drills both routes of [Roll shadow back](#roll-shadow-back) and the one signal of a failed deploy. This doc proposes the drill as a condition of [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s merge, and until the owner rules, [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s `## Merges only when` names only [Drill shadow's rollback](#drill-shadows-rollback). Read the pin each time with `aws s3 cp s3://ithildin-runtime-shadow/release/pin.json -`, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says.
+
+1. Merge a pull request that changes nothing under `src/`, such as a line of a document. Wait for its `Publish` run to end, and expect the pin to name the digest its `deploy` job printed.
+2. Merge the revert of that pull request, which is route 1. Wait for its `Publish` run to end, and expect the pin to name the revert's digest.
+3. Roll back by route 2 to step 1's digest, which blocks the revert's. No session has run yet, so step 1's digest qualifies on its deploy record alone. Route 2's last dated line goes on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
+4. With no other merge in between, re-run the revert run's `deploy` job alone, from its own re-run button or with `gh run rerun <run> --job <the deploy job's id>`, never "Re-run all jobs", which would build a new digest. Expect `fail: the digest is not blocked`, and GitHub's email on the failed run at the address of the person who re-ran it, where their notification settings send one. A missing email means those settings, which [GitHub's notification settings](https://github.com/settings/notifications) show, before it means a fault.
+5. Read the pin and expect step 1's digest.
+6. Record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323) before merging anything else. The next merge then moves the pin back to `main`'s head.
 
 #### Roll shadow back
 

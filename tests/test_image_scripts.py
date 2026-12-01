@@ -387,4 +387,6 @@ def test_the_gate_reads_another_workflow_s_push_run_by_its_name(monkeypatch, cap
         refused="Shadow keeps its earlier pin.",
     )
     assert code == 1
-    assert "Shadow keeps its earlier pin." in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "::error::infra.yml: tofu apply (shadow) concluded failure" in out
+    assert "Shadow keeps its earlier pin." in out
