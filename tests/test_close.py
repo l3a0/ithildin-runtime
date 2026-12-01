@@ -391,7 +391,7 @@ def test_a_read_that_fails_or_comes_short_halts_and_pages(read: str, fault: Read
 def test_a_page_that_differs_only_in_a_stored_lookups_key_is_sent_once() -> None:
     world, _ = traded((5, GLD, MOC))
     made = stage(world)
-    # One step either side of a second digit.
+    # A number of one digit and one of two.
     for n in (2, 10):
         made._alarm(CLOSE_READ, f"looked up, as runs/d-7/x/lookup-{n}.json", "s", lambda: None)
     assert len([a for a in world.alarms.alarms if a.cause.startswith("execution.close-read")]) == 1
