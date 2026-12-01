@@ -70,7 +70,7 @@ from tests.test_recover import (
     ready,
 )
 
-HELD = "which holds the account until a person releases it, and nothing releases one yet"
+HELD = "which holds the account until a person releases it"
 # The decision `ready` makes.
 AT = close_of(DAYS[3])
 

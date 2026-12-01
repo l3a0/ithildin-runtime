@@ -972,7 +972,10 @@ class OrderPath:
         """
         self._one_account()
         shared = self._shared
-        stopping = shared.controls.strategy(strategy, shared.patience.tries(self._report))
+        tries = shared.patience.tries(self._report)
+        stopping = shared.controls.strategy(
+            strategy, tries, lambda: tries(shared.journal.view).clears
+        )
         if stopping is None:
             return None
         if stopping.down:
@@ -1858,7 +1861,9 @@ class OrderPath:
         except StoreError as error:
             raise self._ended(name, f"the intent of {name} was not stored", error) from None
         tries = shared.patience.tries(self._report, until)
-        stopping = shared.controls.stopping(planned.where, tries, with_stop=False)
+        stopping = shared.controls.stopping(
+            planned.where, tries, with_stop=False, clears=lambda: view.clears
+        )
         if stopping is not None:
             if stopping.down:
                 # Its `intent` stands, so the next recover journals it abandoned.
@@ -2072,7 +2077,9 @@ class OrderPath:
             if self._caps_now(tries) != cleared.caps:
                 raise Halt(f"the hard caps' limits changed since the send of {name} began")
             # The strategy's two are the last blobs read, so a switch hides no other blob's halt.
-            stopping = shared.controls.stopping(planned.where, tries, with_stop=True)
+            stopping = shared.controls.stopping(
+                planned.where, tries, with_stop=True, clears=lambda seen=view: seen.clears
+            )
             if stopping is not None:
                 raise self._outage(stopping.reason) if stopping.down else _stopped(stopping)
             if not tries.waited and shared.clock.monotonic() - began <= _PASS:

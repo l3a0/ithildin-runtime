@@ -134,10 +134,11 @@ The operator approves no apply to any environment.
 
 Reading commands change nothing.
 
-A halt's id takes one of two forms, because there are two kinds of halt and each id is where its halt is stored. So the tool goes straight to a halt without searching for it.
+A halt's id takes one of three forms, because there are three kinds of halt and each id is where its halt is stored. So the tool goes straight to a halt without searching for it.
 
 1. A halt in a result belongs to one decision, as a stage's result saying why that decision cannot go on. Its id is the key of that result, `<deployment>/<run>/<decision>/<stage>`.
-2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. Its id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing. It belongs to no single decision, so it has no result key to use.
+2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. An account halt's id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing, and a strategy halt's id is `<strategy>/<name>`, because one stop writes the same name in each strategy it holds. It belongs to no single decision, so it has no result key to use.
+3. An unmatched record, fill or order the journal keeps holds the account through the book's own halt and has no blob. Its id is the number of the journal entry that keeps it, such as `51`.
 
 `ithildin halt clear` reduces a person's input to that id before it journals, so the tool finds the environment it lives in.
 
@@ -260,15 +261,15 @@ These run from the narrowest reach to the widest in the usual case: one halt, on
 
 This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual.
 
-A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. The next recover halts on the same entry, because nothing releases one until [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds the release on [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s release test, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
+A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number, journaled after it, that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds, and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
 A halt raised because S3 would not store a capture refuses the clear until the condition in [Rule 1: a write S3 refuses or does not answer](design.md#rule-1-a-write-s3-refuses-or-does-not-answer) holds. After a store outage, the store outage row of [Alarms on storage and backups](halts-and-drills.md#alarms-on-storage-and-backups) says what to read before the clear and after it, and what a clear made too early costs.
 
-On an account that sets `release_needs_blob`, it first writes the release blob, whose body names the halt's id, which only the owner's role can do, and the journal entry names its hash.
+On an account that sets `release_needs_blob`, it first writes the release blob, which only the owner's role can do once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal, and the journal entry names its SHA-256. The blob is a JSON object naming the account and the halt's id, such as `{"account": "paper-1", "firing": "51"}`, and members beside those two are not read. A strategy halt's id names its strategy, as in `chan_bollinger/supervisor-unclean_stop-20261005T193000Z-1`.
 
 This doc proposes it as the confirmation after a stop that [A strategy is judged over a sample](design.md#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it) asks for, and as the release of a mismatched request's halt, for [#33](https://github.com/l3a0/ithildin-runtime/issues/33).
 
-A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says.
+A clear brings a held cash record into the book, as the case list in design.md's `### Strategies, schedules and decisions` says, once [#151](https://github.com/l3a0/ithildin-runtime/issues/151) builds that part. Until then a `clear` journaled after the record that passes the release test ends its hold and brings nothing in.
 
 ###### `ithildin strategy on --account <a> --strategy <s>`
 
@@ -432,6 +433,14 @@ To move the address to another topic, run `aws events update-api-destination --r
 #### Set the dead-man check's schedule
 
 Each deployment's check on healthchecks.io runs by cron expression in the `America/New_York` zone, and `runtime/deployment.py` pins the expression beside the deployment, such as `40 15 * * 1-5` for shadow. The owner sets the check's schedule to that expression by hand when creating the check. A pull request that moves the pin cannot merge without the change to the pin, since `tests/test_schedules.py` fails a release whose schedules give another one. Once that release reaches an environment, which a merge does on shadow first and on paper once shadow is healthy, the owner sets that environment's check to the new expression. The price is the window between the release's first run and the hand step, in which the check expects pings at the old times and may page once.
+
+#### Say who may clear a halt on the account
+
+A person's journaled `clear` ends a halt on its own only where the account's hard caps blob says so. Everywhere else the `clear` also has to name a release blob that only the owner's role can write, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal. The caps blob's top-level `release_needs_blob`, beside `format`, `account` and `limits`, says which. Only the JSON boolean `false` lets a `clear` alone end a halt. An absent field, or any other value, reads as set, so the owner's release blob is needed. [What releases a firing](halts-and-drills.md#how-a-sort-runs) gives the whole rule.
+
+1. On shadow and paper, write `"release_needs_blob": false` into the caps blob, so the operator may clear as the charter allows. Write it with the caps blob's first write, which shadow's setup steps in [#321](https://github.com/l3a0/ithildin-runtime/issues/321) make, or every clear there needs the owner's release blob.
+2. On live, leave the field out, so only the owner ends a live halt, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s bucket policy refuses every other principal.
+3. Read the field back after each write of the caps, with `aws s3 cp s3://<bucket>/accounts/<account>/caps.json -`, because a typo such as `"false"` in quotes reads as set and fails closed with nothing said.
 
 ### Measure a stress move
 

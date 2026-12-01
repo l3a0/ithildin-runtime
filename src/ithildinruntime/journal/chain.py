@@ -41,8 +41,10 @@ from ithildinruntime.core import (
     JournalEntry,
     KeyExists,
     OrderRecord,
+    ReleaseTest,
     decode,
     encode,
+    find_in,
     journal_entry_key,
 )
 
@@ -151,6 +153,9 @@ class Journal:
     def view(self, through: int | None = None) -> View:
         """One consistent reading of the journal, through its newest entry.
 
+        Each unmatched entry a `clear` names carries the release test's answer,
+        read afresh, which the view's `book` reads.
+
         It reads forward from what this `Journal` has folded, to the end,
         before it returns, so nothing is acted on ahead of a later entry's
         check. An entry that halts stays unfolded and halts the next view too.
@@ -161,13 +166,37 @@ class Journal:
         halts past the end.
         """
         if through is not None:
-            return self._view_at(through)
+            return self._released(self._view_at(through))
         with self._reading:
             with self._lock:
                 found = self._view
             for entry, digest in self._read_on(found.through):
                 found = self._keep(after(found, entry), digest)
-            return found
+        return self._released(found)
+
+    def _released(self, view: View) -> View:
+        """`view` with the release test's answer for each unmatched entry a later `clear` names.
+
+        The test reads the store only where such an entry stands, so a journal
+        with none costs nothing more. Where one does, each view reads the caps
+        once and each release blob a later clear names, once for each entry that
+        names it, and a released entry stays in `unmatched`, so that count grows
+        with the entries ever released. The answers are read afresh at each
+        view, because the owner's caps and release blobs can change with no
+        entry.
+        """
+        # Only a clear journaled after the entry counts, so one written before it, such as with
+        # a mistyped number, releases nothing. Each entry's number is its own firing, so one
+        # test, and one read of the caps, serves every entry.
+        named: dict[str, tuple[str | None, ...]] = {}
+        for one in view.unmatched:
+            later = view.clears_after(one.seq).get(str(one.seq))
+            if later is not None:
+                named[str(one.seq)] = later
+        if not named:
+            return view
+        test = ReleaseTest(find_in(self._store.get), self._account, named)
+        return view.releasing({int(firing): test.why_held(firing) for firing in named})
 
     def replay(self) -> Book:
         """The book through the newest entry."""
