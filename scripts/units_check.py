@@ -679,9 +679,10 @@ def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) 
         if state("ithildin-stop.service")["ActiveState"] in stopped:
             break
         time.sleep(1)
-    # The supervisor takes seconds to stop, so a look that saw no unit stopping saw no order.
-    if not seen:
-        raise CheckFailed("no look saw a unit stopping, so the release file's order went unchecked")
+    # The supervisor takes seconds to stop, so the first look alone, taken before the stop
+    # service could remove anything, shows no order. A second look a second later does.
+    if seen < 2:
+        raise CheckFailed(f"{seen} looks saw a unit stopping, too few to check the file's order")
     say(f"   {seen} looks saw a unit stopping with the release file still there")
     got = state("ithildin-stop.service")
     if got["ActiveState"] != "inactive" or got["Result"] != "success":

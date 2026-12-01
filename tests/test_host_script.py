@@ -864,7 +864,9 @@ class Unreadable(Stopping):
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
         if argv[1] == self.failing:
             self.calls.append(argv)
-            return subprocess.CompletedProcess(argv, 1, "", "Connection timed out")
+            # The members on stdout, so only the return code can mark the read as failed.
+            out = self.members + "\n" if self.failing == "show" else ""
+            return subprocess.CompletedProcess(argv, 1, out, "Connection timed out")
         if argv[1] == "is-active":
             self.calls.append(argv)
             return subprocess.CompletedProcess(argv, 3, "", "")
@@ -889,8 +891,12 @@ def test_a_morning_start_that_cannot_read_the_units_starts_nothing(
     tmp_path: Path, failing: str
 ) -> None:
     runner = Unreadable(failing)
-    assert host.start(runner=runner, release_file=tmp_path / "release", alarms=tmp_path / "x") == 1
+    release = tmp_path / "release"
+    release.write_text("sha256:yesterday\nrun\nboot\n")
+    assert host.start(runner=runner, release_file=release, alarms=tmp_path / "x") == 1
     assert ["systemctl", "start", "--no-block", "ithildin.target"] not in runner.calls
+    # What may still run on it keeps the last run's release file, as a running target does.
+    assert release.exists()
 
 
 def test_a_target_that_names_no_service_reads_as_unread() -> None:

@@ -194,9 +194,11 @@ def test_the_timers_read_the_release_tables_calendars() -> None:
     # It waits past the longest stop of any unit, and systemd's timeout comes after that,
     # so the stop removes the release file before systemd would kill it.
     assert max(STOP_TIMEOUTS.values()) < STOP_WAITS < int(waits.removesuffix("s"))
-    # The service's timeout leaves room past the wait for the stop's own calls and last look.
-    assert int(waits.removesuffix("s")) - STOP_WAITS >= 60
-    assert STOP_WAITS - max(STOP_TIMEOUTS.values()) >= 30
+    # The service's timeout leaves two minutes past the wait for the stop's own calls and
+    # last look, and the wait a minute past the longest unit stop, for systemd to finish the
+    # stop it kills, as units.py says.
+    assert int(waits.removesuffix("s")) - STOP_WAITS == 120
+    assert STOP_WAITS - max(STOP_TIMEOUTS.values()) == 60
 
 
 def test_systemd_kills_and_restarts_a_watchdog_that_froze() -> None:
@@ -479,6 +481,9 @@ def test_a_unit_runs_only_a_digest_read_from_a_regular_file(
         assert done.stdout == f"ran sha256:{'a' * 64}\n"
     else:
         assert done.returncode == 2 and done.stderr.startswith("ithildin: ")
+        # The unit's own line says why it ends, on standard error, which reaches the journal.
+        said = "ithildin: no one sha256 digest was read from"
+        assert said in done.stderr and said not in done.stdout
         assert "pwned" not in done.stdout and "ran" not in done.stdout
 
 
