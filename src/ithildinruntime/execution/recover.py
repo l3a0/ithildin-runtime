@@ -60,6 +60,7 @@ from ithildinruntime.core import (
     BOOK_OUTPUT,
     CAPS_OUTPUT,
     PRICE_KIND_UNSTATED,
+    QUOTE_FAULT,
     RECOVER_STAGE,
     SNAPSHOT_UNSTORED,
     VALUATION_OUTPUT,
@@ -83,6 +84,7 @@ from ithildinruntime.core import (
     Valuation,
     caps_key,
     load_sessions,
+    names_quote_fault,
     names_unconfirmed_snapshot,
     names_unstated_kind,
     parse_caps,
@@ -243,8 +245,13 @@ class RecoverStage:
         for it. A capture data's halt lists as not stored, or a stored snapshot
         data could not read back as stored, is a snapshot that cannot be stored
         or confirmed. A reason naming a field of unstated kind is a price of
-        unstated kind. A result that cannot be read adds nothing, since its own
-        halt already stops the decision.
+        unstated kind. Any capture data's process still holds counts, an
+        earlier decision's included, which holds the account once more and
+        costs one more clear. A quote data's own check refused at the decision's time
+        is the gate's quote fault, which the gate then never meets, and #206's
+        two cases arise only at send time, so none of them is here. A result
+        that cannot be read adds nothing, since its own halt already stops the
+        decision.
         """
         run = self._run
         key = result_key(run.deployment, run.run, at, self._data_stage)
@@ -259,6 +266,8 @@ class RecoverStage:
             said += self._account.hold(SNAPSHOT_UNSTORED, at, halt.reason, report)
         if names_unstated_kind(halt.reason):
             said += self._account.hold(PRICE_KIND_UNSTATED, at, halt.reason, report)
+        if names_quote_fault(halt.reason):
+            said += self._account.hold(QUOTE_FAULT, at, halt.reason, report)
         return said
 
     # Step 2

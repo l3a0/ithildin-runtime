@@ -34,6 +34,7 @@ from ithildinruntime.core import (
     QUOTE_FAULT,
     SNAPSHOT_UNSTORED,
     BlobRef,
+    Clears,
     DecisionResult,
     Halt,
     HaltRecord,
@@ -52,13 +53,14 @@ from ithildinruntime.core import (
     quote_faults,
     require_quote,
     result_key,
+    valuing,
 )
 from ithildinruntime.data import source
 from ithildinruntime.data.stage import _counted
 from ithildinruntime.execution import holds as holds_module
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.holds import HoldBlob
-from ithildinruntime.journal import ClearEntry, HoldEntry
+from ithildinruntime.journal import ClearEntry, HoldEntry, NumberTaken
 from tests.support import gates
 from tests.support.order_world import SHADOW_TOP, caps_blob
 from tests.support.send_world import CHAN, SendWorld
@@ -204,16 +206,39 @@ def unstated_bar() -> list[str]:
     return source._unstated(GLD, [bar])
 
 
+def unstated_close() -> str:
+    """`core.valuing`'s reason for a close of unstated kind, raised by its own code."""
+    bar = replace(gates.stated(GLD, FULL, D(100)), price_kind="unstated")
+    with pytest.raises(Halt) as halted:
+        valuing._close(GLD, (bar,), FULL)
+    return halted.value.reason
+
+
+def unstated_quote_kind() -> str:
+    """`data.source`'s reason for a quote whose kind the contract states nothing of."""
+    snapshot = gates.quoted({GLD: (3, "3.01")})
+    quote = replace(snapshot.quotes[GLD], normal_status="unstated")
+    snapshot = replace(snapshot, quotes={GLD: quote})
+    (reason,) = [
+        r
+        for r in source._quote_halts(snapshot, (GLD,), source.load_sessions())
+        if "quote_kinds.csv" in r
+    ]
+    return reason
+
+
 def test_every_reason_that_names_a_price_of_unstated_kind_is_read_as_one() -> None:
+    """Each reason is built by the code that gives it, so a reworded reason fails here."""
     snapshot = gates.quoted({GLD: (3, "3.01")})
     at = snapshot.decision_at
     quote = replace(snapshot.quotes[GLD], price_kind="unstated")
     (fault,) = [f for f in quote_faults(quote, at, at) if "price kind" in f]
     reasons = [
         *unstated_bar(),
+        unstated_close(),
         fault,
         f"GLD's quote cannot be read: {fault}",
-        "data/quote_kinds.csv states no price kind or no normal status of schwab on 2026-11-04",
+        unstated_quote_kind(),
         f"a.json, which counts: {unstated_bar()[0]}",
         f"something else; {fault}",
     ]
@@ -267,12 +292,24 @@ def test_a_quote_fault_at_the_ask_holds_and_its_hold_pages_once_by_its_firing() 
     assert dict(made.view().holds) == {firing_of(key): made.view().holds[firing_of(key)]}
     pages = [a for a in made.alarms.sent if f"the hold {firing_of(key)}" in a]
     assert len(pages) == 1 and "of the cause quote_fault" in pages[0]
+    # It pages under its own firing, so a second hold in the same hour pages too, and the
+    # owner's draft for shadow lets the operator clear it.
+    (alarm,) = [a for a in made.alarms.alarms if a.cause.startswith("execution.held")]
+    assert alarm.cause == f"execution.held:{firing_of(key)}:{ACCOUNT}"
+    assert alarm.clears is Clears.OPERATOR
     assert made.submits() == []
 
 
-def test_a_quote_fault_at_an_orders_own_check_holds(monkeypatch) -> None:
-    """The ask passes, and the gate meets a quote fault at the order's own check before its send."""
-    made = world()
+@pytest.mark.parametrize("live", [False, True], ids=["shadow", "live"])
+def test_a_quote_that_ages_between_the_ask_and_an_orders_own_check_holds_only_on_live(
+    monkeypatch, live: bool
+) -> None:
+    """The ask passed, and the gate meets the quote past its age at the order's own check.
+
+    The ruling on #206 of 2026-11-26 holds the account on such a quote on live alone, so
+    it takes `quote_aged`, whatever the gate's fault says.
+    """
+    made = world(LIVE if live else SHADOW_TOP)
     at = early(DAYS[1])
     made.ready(at, {CHAN: {GLD: 3, USO: 0}})
     gate = made.account._shared.gate  # type: ignore[union-attr]
@@ -281,15 +318,21 @@ def test_a_quote_fault_at_an_orders_own_check_holds(monkeypatch) -> None:
     def check(*args: object) -> object:
         checks.append(args)
         if len(checks) > 1:
-            raise QuoteFault("GLD's quote cannot be read: its status is 'Halted'")
+            raise QuoteFault("GLD's quote cannot be read: it is 31 seconds past its maximum age")
         return real(*args)
 
     monkeypatch.setattr(gate, "check", check)
     result = made.send_attempt()
     assert len(checks) == 2
-    assert result.halt is not None and "its status is 'Halted'" in result.halt.reason
-    assert f"The account is held at {key_of(QUOTE_FAULT, at)}" in result.halt.reason
-    assert listed(made) == [key_of(QUOTE_FAULT, at)]
+    assert result.halt is not None and "past its maximum age" in result.halt.reason
+    key = key_of(QUOTE_AGED, at)
+    if live:
+        assert f"The account is held at {key}" in result.halt.reason
+        assert listed(made) == [key]
+    else:
+        said = "leaves quote_aged out, so this halts its decision alone"
+        assert said in result.halt.reason
+        assert listed(made) == []
     assert made.submits() == []
 
 
@@ -306,48 +349,120 @@ def test_caps_that_leave_a_cause_out_halt_the_decision_alone_and_store_nothing()
     assert not [a for a in made.alarms.sent if "the hold " in a]
 
 
-def test_on_live_a_quote_that_ages_before_its_send_holds_the_account() -> None:
-    """The gate passed and the quote reached its maximum age before the broker call."""
+def aging_at(made: SendWorld, call: int) -> None:
+    """Move the clock past an aged last moment at the `call`th check of one, 1 or 2.
+
+    The first is the check before the `sending` entry, and the second the last check
+    before the broker call, after the `sending` entry stands.
+    """
+    path = made.account.path(made.broker(), lambda: None)
+    real, seen = path._before, []
+
+    def before(name, last):
+        if last.aged:
+            seen.append(name)
+            if len(seen) == call:
+                made.clock.at = last.at + TICK
+        return real(name, last)
+
+    path._before = before  # type: ignore[method-assign]
+    made.account.path = lambda *a: path  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("call", [1, 2], ids=["before-sending", "last-checks"])
+@pytest.mark.parametrize("live", [False, True], ids=["shadow", "live"])
+def test_a_quote_that_ages_before_the_broker_call_holds_only_on_live(live: bool, call: int) -> None:
+    """The ruling on #206 of 2026-11-26 holds the account on it on live alone."""
+    made = world(LIVE if live else SHADOW_TOP)
+    at = early(DAYS[1])
+    made.ready(at, {CHAN: {GLD: 3, USO: 0}})
+    made.clock.at = at
+    aging_at(made, call)
+    result = made.send_attempt()
+    key = key_of(QUOTE_AGED, at)
+    assert result.halt is not None and "reaches its maximum age" in result.halt.reason
+    sent = list(made.submits())
+    made.snapshot = SendWorld.snapshot.__get__(made)  # type: ignore[method-assign]
+    made.account.path = type(made.account).path.__get__(made.account)  # type: ignore[method-assign]
+    later = early(DAYS[2])
+    made.ready(later, {CHAN: {GLD: 6, USO: 0}})
+    nxt = made.send_attempt()
+    if live:
+        assert f"The account is held at {key} until the owner alone clears it" in result.halt.reason
+        assert listed(made) == [key]
+        assert nxt.halt is not None and f"account halt stands: {firing_of(key)}" in nxt.halt.reason
+        assert made.submits() == sent
+    else:
+        said = "leaves quote_aged out, so this halts its decision alone"
+        assert said in result.halt.reason
+        assert listed(made) == []
+        assert nxt.halt is None, nxt.halt.reason
+
+
+@pytest.mark.parametrize("aged", [True, False], ids=["quote-aged", "store-slow"])
+def test_on_live_a_deadline_the_quotes_age_set_holds_the_account(aged: bool) -> None:
+    """The last checks run out of time: past the quote's last moment, or on the store's patience.
+
+    Only a deadline the quote's age set holds, because a slow store says nothing of the quote.
+    """
     made = world(LIVE)
     at = early(DAYS[1])
     made.ready(at, {CHAN: {GLD: 3, USO: 0}})
     made.clock.at = at
     path = made.account.path(made.broker(), lambda: None)
-    real = path._before
+    real = path._renew
 
-    def before(name, last):
-        if last.aged:
-            made.clock.at = last.at + TICK
-        return real(name, last)
+    def renew(tries):
+        found = real(tries)
+        if aged:
+            made.clock.at = at + timedelta(minutes=5)
+        made.clock.elapsed += 600
+        return found
 
-    path._before = before  # type: ignore[method-assign]
+    path._renew = renew  # type: ignore[method-assign]
     made.account.path = lambda *a: path  # type: ignore[method-assign]
     result = made.send_attempt()
+    assert result.halt is not None
+    assert "were not all read in one pass by the deadline" in result.halt.reason
     key = key_of(QUOTE_AGED, at)
-    assert result.halt is not None and "reaches its maximum age" in result.halt.reason
-    assert f"The account is held at {key} until the owner alone clears it" in result.halt.reason
-    assert listed(made) == [key]
+    if aged:
+        assert f"The account is held at {key}" in result.halt.reason
+        assert listed(made) == [key]
+    else:
+        assert "held at" not in result.halt.reason and listed(made) == []
 
 
-def test_off_live_a_quote_that_ages_before_its_send_halts_its_decision_alone() -> None:
-    made = world()
+def test_on_live_a_last_moment_no_quote_set_holds_nothing() -> None:
+    """A quote that outlasts the session leaves the session's close as the last moment."""
+    made = world(LIVE)
+    for instrument in (GLD, USO):
+        changed(made, instrument, max_age=10**6)
     at = early(DAYS[1])
     made.ready(at, {CHAN: {GLD: 3, USO: 0}})
     made.clock.at = at
     path = made.account.path(made.broker(), lambda: None)
-    real = path._before
+    real, seen = path._before, []
 
     def before(name, last):
-        if last.aged:
+        seen.append(last)
+        if len(seen) == 2:
+            assert not last.aged
             made.clock.at = last.at + TICK
         return real(name, last)
 
     path._before = before  # type: ignore[method-assign]
     made.account.path = lambda *a: path  # type: ignore[method-assign]
     result = made.send_attempt()
-    assert result.halt is not None
-    assert "leaves quote_aged out, so this halts its decision alone" in result.halt.reason
-    assert listed(made) == []
+    assert result.halt is not None and "may go out until" in result.halt.reason
+    assert "held" not in result.halt.reason and "quote_aged" not in result.halt.reason
+    assert listed(made) == [] and "hold" not in made.kinds()
+
+
+def crossed_quote() -> str:
+    """Data's own reason for a quote whose ask is below its bid, built by its own check."""
+    snapshot = gates.quoted({GLD: (3, "2.99")})
+    (reason,) = source._quote_halts(snapshot, (GLD,), source.load_sessions())
+    return reason
 
 
 def stored_data_halt(made: SendWorld, at: datetime, record: HaltRecord) -> None:
@@ -373,9 +488,10 @@ def stored_data_halt(made: SendWorld, at: datetime, record: HaltRecord) -> None:
             HaltRecord(unstated_bar()[0], None, (), (), (BlobRef("a.json", "a" * 64),)),
             [SNAPSHOT_UNSTORED, PRICE_KIND_UNSTATED],
         ),
+        (HaltRecord(crossed_quote(), None, (), (), ()), [QUOTE_FAULT]),
         (HaltRecord("GLD is stale", None, (), (), ()), []),
     ],
-    ids=["unstated", "unstored", "unconfirmed", "both", "neither"],
+    ids=["unstated", "unstored", "unconfirmed", "both", "crossed", "neither"],
 )
 def test_recover_holds_on_datas_halt_where_its_cause_holds(
     record: HaltRecord, causes: list[str]
@@ -397,7 +513,7 @@ def test_recover_holds_on_datas_halt_where_its_cause_holds(
     assert result.halt.cause == made.result_ref("data")
 
 
-def test_recover_holds_where_the_book_differs_and_the_send_stage_does_too() -> None:
+def test_recover_holds_where_the_book_differs() -> None:
     made = world(targets=PAIR)
     at = early(DAYS[1])
     made.faults = Faults(events={1: EditCash(D("0.0001"))})
@@ -434,6 +550,10 @@ def test_a_hold_s3_does_not_store_is_held_by_the_process_and_halts_its_next_deci
     result = made.send_attempt()
     assert result.halt is not None
     assert f"The account is held at {key}, which S3 did not store" in result.halt.reason
+    # Only this process holds it, so a crash would lose it: the halt and its page give the step.
+    step = "A process that ends before S3 stores it loses the hold, so pull the account's kill"
+    assert step in result.halt.reason
+    assert any(step in a for a in made.alarms.sent if f"the hold {firing_of(key)}" in a)
     assert listed(made) == []
     assert key in [ref.key for ref in made.account._shared.storage.unstored()]  # type: ignore[union-attr]
     made.store.refuse()
@@ -485,6 +605,29 @@ def test_a_halts_folder_recover_cannot_list_halts_it_and_pages_the_outage() -> N
     assert result.halt is not None
     assert "the account's halts could not be listed to journal them" in result.halt.reason
     assert any("could not be listed" in a for a in made.alarms.sent)
+
+
+def test_a_hold_entry_whose_number_another_writer_took_is_journaled_once(monkeypatch) -> None:
+    made = world(LIVE)
+    changed(made, USO, status="Halted")
+    at = early(DAYS[1])
+    made.ready(at, PAIR)
+    journal = made.account._shared.journal  # type: ignore[union-attr]
+    real, taken = journal.record, []
+
+    def record(view, entry, at):
+        if isinstance(entry, HoldEntry) and not taken:
+            taken.append(entry)
+            raise NumberTaken(ACCOUNT, view.through.seq + 1)
+        return real(view, entry, at)
+
+    monkeypatch.setattr(journal, "record", record)
+    result = made.send_attempt()
+    assert taken and result.halt is not None
+    assert "not journaled" not in result.halt.reason
+    assert made.kinds().count("hold") == 1
+    (alarm,) = [a for a in made.alarms.alarms if a.cause.startswith("execution.held")]
+    assert alarm.clears is Clears.OWNER
 
 
 def test_two_hold_entries_of_one_firing_keep_the_first() -> None:

@@ -399,9 +399,10 @@ loses none of another's rows.
 
 Data's stage ends its own decision on each of these. [A fill is measured from the
 decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)
-says which halts hold an account until a person clears them, and
-[#150](https://github.com/l3a0/ithildin-runtime/issues/150) is asked to build
-that hold.
+says which halts hold an account until a person clears them. Recover holds the
+account on data's halt for a price of unstated kind or a quote that cannot be read,
+and the gate's check holds it on a quote fault, as
+[Rule 7: a halt is final for its decision](../design.md#rule-7-a-halt-is-final-for-its-decision) says.
 
 A reason says what the bucket held, and not why it held no more. marketlake's own
 capture host says why.

@@ -12,7 +12,8 @@ things, in order, and then halts its own decision as before.
    write S3 refuses or does not answer is held by the process, which the receive
    loop keeps alive until S3 stores it, and execution's controls read a held
    blob in the account's folder as standing, so the next decision in this
-   process halts too.
+   process halts too. A process that ends first, by a crash or a kill, loses
+   the hold, so the halt and its page tell the owner to pull the kill switch.
 3. It journals a `hold` entry naming the halt's firing, unless the journal names
    it already. An entry the journal does not take is left to `journal_holds`,
    which recover runs at each decision and which journals one for any blob in
@@ -59,6 +60,12 @@ COMPONENT = "execution"
 HOLD_FORMAT = 1
 # How many views one entry is tried on, since another writer can take each number.
 _VIEWS = 4
+# What a hold S3 has not stored adds: only this process's memory holds it, so a crash, a kill or
+# a lost machine before S3 stores it lets the next process trade.
+_LOST = (
+    ". A process that ends before S3 stores it loses the hold, so pull the account's kill switch "
+    "at once"
+)
 
 
 @dataclass(frozen=True)
@@ -104,7 +111,7 @@ def hold(
     assert firing is not None
     who = Clears.OWNER if found.owner_only else Clears.OPERATOR
     if any(ref.key == key for ref in storage.unstored()):
-        return f". The account is held at {key}, which this process holds until S3 stores it"
+        return f". The account is held at {key}, which this process holds until S3 stores it{_LOST}"
     blob = HoldBlob(HOLD_FORMAT, account, cause, at, storage.halt_record(Halt(reason)))
     try:
         storage.hold_create(key, encode(blob))
@@ -112,7 +119,7 @@ def hold(
         said = error.reason if isinstance(error, Halt) else code_of(error)
         held = (
             f". The account is held at {key}, which S3 did not store, so this process holds it "
-            f"and halts each later decision until S3 stores it: {said}"
+            f"and halts each later decision until S3 stores it: {said}{_LOST}"
         )
         return f"{held}{_paged(alarm, firing, cause, who, held)}"
     held = f". The account is held at {key} until {who} clears it, as {found.why}"
@@ -154,13 +161,14 @@ def journal_holds(
 
 def _journal(journal: Journal, clock: Clock, firing: str, reason: str, tries: Tries) -> str | None:
     """Journal one `hold` entry unless the journal names its firing, and say why where it failed."""
-    entry = HoldEntry(firing, reason)
+    # Read once, so a retry of one append resends the same bytes, as `Journal.record` asks.
+    entry, at = HoldEntry(firing, reason), clock.now()
     for _ in range(_VIEWS):
         try:
             view = tries(journal.view)
             if firing in view.holds:
                 return None
-            tries(lambda v=view: journal.record(v, entry, clock.now()))
+            tries(lambda v=view: journal.record(v, entry, at))
         except NumberTaken:
             continue
         except StoreError as error:

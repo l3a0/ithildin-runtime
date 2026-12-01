@@ -451,7 +451,7 @@ A fault of a holding cause writes a halt in the account's halts folder, and ever
    "holding_causes": ["unmatched_order", "snapshot_unstored", "price_kind_unstated", "quote_fault", "book_differs", "loss_unread"]
    ```
 
-2. On live, leave it out, so every cause holds.
+2. On live, leave it out, so every cause that writes a hold holds there.
 3. Read it back with the same `aws s3 cp` as above. A list that holds anything but such words, such as a word with a `-` in it, reads as every cause holding, which fails closed and holds on more than the drafts mean to.
 4. Narrowing the set later frees no halt already written. Clear each one with `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds.
 

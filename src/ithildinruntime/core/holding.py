@@ -47,6 +47,7 @@ __all__ = [
     "UNMATCHED_ORDER",
     "Holding",
     "holds",
+    "names_quote_fault",
     "names_unconfirmed_snapshot",
     "names_unstated_kind",
 ]
@@ -76,7 +77,7 @@ QUOTE_AGED = "quote_aged"
 
 # The reasons that name a price of unstated kind: a bar's, as `data.source` and
 # `core.valuing` word it, a quote's, as `core.quote_faults` words it, and the
-# quote-kind contract's, as `data.source` words it. tests/test_holding.py builds
+# quote-kind contract's, as `data.source` words it. tests/test_holds.py builds
 # each from its own code, so a reworded reason fails there.
 _UNSTATED = re.compile(
     r"'s bar for [0-9]{4}-[0-9]{2}-[0-9]{2} has unstated "
@@ -97,6 +98,9 @@ class Holding(NamedTuple):
     owner_only: bool
 
 
+# The reason `core.require_quote` gives for a quote `core.quote_faults` refuses, which data's own
+# check of its quotes gives too, so a fault the gate never meets still holds.
+_QUOTE_FAULT = re.compile(r"'s quote cannot be read: ")
 # The reasons `data.stage` gives for a stored snapshot it could not read back as stored.
 _UNCONFIRMED = re.compile(
     r" counts and could not be read to judge it| counts and was read back with SHA-256 "
@@ -113,9 +117,11 @@ def holds(find: Callable[[str], bytes | None], account: str, cause: str) -> Hold
     try:
         data = find(key)
     except Exception as error:
-        return Holding(True, f"{key} could not be read ({error_name(error)})", True)
+        said = f"{key} could not be read ({error_name(error)})"
+        return Holding(True, f"{said}, and no clear releases it until it can", True)
     if data is None:
-        return Holding(True, f"{key} is missing", True)
+        said = f"{key} is missing, and no clear releases it until it is written"
+        return Holding(True, said, True)
     if parse_release_needs_blob(data, account):
         return Holding(True, "the hard caps do not set release_needs_blob to false", True)
     named = parse_holding_causes(data, account)
@@ -129,6 +135,11 @@ def holds(find: Callable[[str], bytes | None], account: str, cause: str) -> Hold
 def names_unstated_kind(reason: str) -> bool:
     """Whether a halt's reason names a price of unstated kind."""
     return _UNSTATED.search(reason) is not None
+
+
+def names_quote_fault(reason: str) -> bool:
+    """Whether a halt's reason names a quote that `core.quote_faults` refuses."""
+    return _QUOTE_FAULT.search(reason) is not None
 
 
 def names_unconfirmed_snapshot(reason: str) -> bool:

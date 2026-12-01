@@ -811,7 +811,7 @@ This doc also proposes, for [#10](https://github.com/l3a0/ithildin-runtime/issue
 For the same two issues it proposes three things about a difference the read finds.
 
 1. The difference halts and pages with its reason.
-2. Execution journals the open halt the holding-halt check reads.
+2. Execution writes the hold the holding-halt check reads in the account's halts folder, and journals its `hold` entry.
 3. Neither that write nor the page waits on the result or the stop.
 
 In shadow the market-on-close order stays open past the read, as [What fills, and when](architecture/05-building-blocks.md#what-fills-and-when) says, so the read finds it open, which counts as read, and the fill lands at the next recover stage.
@@ -931,10 +931,10 @@ causes that hold an account is the hard caps blob's top-level `holding_causes`, 
 One holding-halt check, `core.holds`, reads that value rather than
 the environment, so no stage branches on which environment it runs in. A fault reads it where it writes its halt, so a halt already written holds until a person clears it even after the owner narrows the set.
 A fault of a holding cause writes a halt in the account's halts folder and journals a `hold` entry naming it, as `execution/holds.py` says, and each later decision halts while that folder holds a halt of a holding
-cause that is not released, by the release test in [Halts and drills](halts-and-drills.md#how-a-sort-runs), so no cause that clears itself resumes live trading without the owner. A halt that S3 does not store holds its own process, which halts each later decision until S3 stores it. That check also ends the hold on a split or an assignment an outside entry explains in full, where the setting [#33](https://github.com/l3a0/ithildin-runtime/issues/33) names allows it, as [Faults are expected](#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. The setting is a value rather than the environment, a shadow or paper account's allows it and a live account's refuses. Shadow and paper name
-only an order the platform did not send, a snapshot that cannot be stored or confirmed, and the two halts [A fill is measured from the decision](#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) keeps until a person clears them, a price of unstated kind and a quote that fails its age and status check at the gate. They keep the rule above for
-every other cause, so the owner's drafts of their caps list six words: `unmatched_order`, `snapshot_unstored`, `price_kind_unstated`, `quote_fault`, `book_differs` and `loss_unread`. Execution holds on each where it finds it: recover's and the send stage's comparison with the broker, and the gate's check of a quote. Recover holds on data's halt for a snapshot that was not stored or not read back as stored, and for a price of unstated kind, because data does not know the account and may not import the journal. The book's own halt holds an order the platform did not send, whatever the set says, and [#264](https://github.com/l3a0/ithildin-runtime/issues/264) raises a day's loss that cannot be read. A quote that would not last its plan, or that ages between the gate and the broker call, takes the word `quote_aged`, which no draft lists, so it holds only where every cause does. A run of test 2's replay with every cause set to
-hold and `release_needs_blob` set puts live's behaviour through CI. A hold ends a backtest: no clear is scripted, so every later decision of the run halts on the hold and names it, and the run's results report it. `ithildin
+cause that is not released, by the release test in [Halts and drills](halts-and-drills.md#how-a-sort-runs), so no holding cause that clears itself resumes live trading without the owner. Only the faults named below write a hold, so on live any other halt still stops its own decision alone until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the rest of the rule that every halt holds a live account. A halt that S3 does not store holds its own process, which halts each later decision until S3 stores it. A process that ends first loses it, so its page tells the owner to pull the account's kill switch. That check also ends the hold on a split or an assignment an outside entry explains in full, where the setting [#33](https://github.com/l3a0/ithildin-runtime/issues/33) names allows it, as [Faults are expected](#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. The setting is a value rather than the environment, a shadow or paper account's allows it and a live account's refuses. Shadow and paper name
+only an order the platform did not send, a snapshot that cannot be stored or confirmed, and the two halts [A fill is measured from the decision](#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) keeps until a person clears them, a price of unstated kind and a quote that fails its age and status check, wherever that check finds it. They keep the rule above for
+every other cause, so the owner's drafts of their caps list six words: `unmatched_order`, `snapshot_unstored`, `price_kind_unstated`, `quote_fault`, `book_differs` and `loss_unread`. Execution holds on each where it finds it: recover's and the send stage's comparison with the broker, and the gate's check of a quote. Recover holds on data's halt for a snapshot that was not stored or not read back as stored, for a price of unstated kind, and for a quote data's own check refuses, which the gate then never meets, because data does not know the account and may not import the journal. The book's own halt holds an order the platform did not send, whatever the set says, and [#264](https://github.com/l3a0/ithildin-runtime/issues/264) raises a day's loss that cannot be read. A quote that would not last its plan, or that ages between the gate and the broker call, takes the word `quote_aged`, which no draft lists, so it holds only where every cause does. A run of test 2's replay with every cause set to
+hold and `release_needs_blob` set puts live's behaviour through CI, which [#331](https://github.com/l3a0/ithildin-runtime/issues/331) builds. A hold ends a backtest: no clear is scripted, so every later decision of the run halts on the hold and names it, and the run's results report it. `ithildin
 explain` and the alarm's second line say who may clear it: nobody
 needed, the operator or the owner, or the owner alone.
 
@@ -2394,10 +2394,11 @@ finds it there.
    persistent cause such as a book that disagrees with the broker halts the
    next decision again, because every decision checks again. A strategy
    deciding minutes apart would meet a gate refusal again before a person
-   could look. Holding the account needs a halt in the account's halts folder
-   and its `hold` entry in the journal, written before its halt result by
-   execution where it finds the cause, or by recover where data found it,
-   and cleared only by a release that passes the release test in [Halts and drills](halts-and-drills.md#how-a-sort-runs), apart from the outside entry [Faults are expected](#faults-are-expected-and-the-platform-checks-itself-while-it-runs) allows.
+   could look. Holding the account needs a halt in the account's halts folder,
+   written before its halt result by execution where it finds the cause, or by
+   recover where data found it. Its `hold` entry records it in the journal,
+   at once where the journal takes it and otherwise at the next recover. It is
+   cleared only by a release that passes the release test in [Halts and drills](halts-and-drills.md#how-a-sort-runs), apart from the outside entry [Faults are expected](#faults-are-expected-and-the-platform-checks-itself-while-it-runs) allows.
 
 Two limits come from marketlake rather than from this design.
 
@@ -2570,9 +2571,9 @@ The price is seven things.
 2. A position held when a later change arrives is held through those decisions.
    No strategy exit goes out. The day's loss is not tested either, because data's
    halt leaves the send stage no snapshot to read it from. On shadow and paper
-   such a decision is to hold the account until a person clears it, as
-   [#264](https://github.com/l3a0/ithildin-runtime/issues/264) says and
-   [#150](https://github.com/l3a0/ithildin-runtime/issues/150) builds, and
+   such a decision is to hold the account until a person clears it under the
+   cause `loss_unread`, as [#264](https://github.com/l3a0/ithildin-runtime/issues/264) says and
+   builds on the hold [#309](https://github.com/l3a0/ithildin-runtime/issues/309) built, and
    until then it does what it did before. Worst loss covers only the
    stress move's window, so, as [for any position a halt leaves
    open](#a-strategy-is-judged-over-a-sample-and-runs-unchanged-through-it), only
