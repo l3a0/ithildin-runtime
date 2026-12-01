@@ -356,7 +356,7 @@ When there is nothing to do, a command says what it found and who acted on it, r
 Each line of an alarm has one job.
 
 1. Its first line names the environment, the account, the decision and the reason, so a push on a phone says what happened without opening anything.
-2. Its second line is the command to run first, almost always `ithildin halt explain` on the halt, or `ithildin status` for an alarm with no halt, such as one the heartbeat service raises, whose check's description carries that line.
+2. Its second line is the command to run first, almost always `ithildin halt explain` on the halt, or `ithildin status` for an alarm with no halt. An alarm the heartbeat service raises has no such line, and its check's description names its runbook row and the broker's console instead.
 3. Its third line names the alarm's row in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill) by its first words, with a link to its section, where each row says what to check and which writing command, if any, follows. The rows of the supervisor's, the commands' and the channel's own alarms came with [#257](https://github.com/l3a0/ithildin-runtime/issues/257), monitoring's with [#258](https://github.com/l3a0/ithildin-runtime/issues/258), and [#259](https://github.com/l3a0/ithildin-runtime/issues/259) adds the rows of the alarms it raises.
 
 A cause that lasts pages once, then again every 15 minutes for its first hour and every hour after that, and a repeat says how many alarms of the cause arrived since it began. A second cause pages at once. A cause with no alarm for an hour has ended, and where it ended with alarms held, its own next alarm names how many were held and never paged, if it comes within two hours of the cause's last alarm. The host's journal holds every alarm line until it rotates the line out. A page longer than ntfy's 4,096 bytes is cut in its first line, so the second and third stay whole.
@@ -712,9 +712,9 @@ region = us-east-1
 
 OpenTofu's AWS provider cannot read an `aws login` session through that profile, so run OpenTofu with the role's short-lived keys in the shell's environment, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`, then `unset AWS_PROFILE` and `export AWS_REGION=us-east-1`. While `AWS_PROFILE` stays set, OpenTofu still tries the profile and fails the same way, and the exported keys carry no region, so the AWS CLI commands below take it from `AWS_REGION`.
 
-1. The keys last an hour. The AWS CLI caches them under `~/.aws/cli/cache/` until they expire, and they enter no tracked file.
-2. They live in that one shell, so a new terminal tab needs the three commands again.
-3. When the steps are done, close the tab, or run `unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_CREDENTIAL_EXPIRATION`. Start no agent session from a tab that holds them, because the keys act as the account's administrator.
+1. The keys act as the account's administrator and last an hour. They enter no tracked file.
+2. The AWS CLI also caches them under `~/.aws/cli/cache/` until they expire, and while the `ithildin-owner` login lasts any process the owner's user runs can make new ones. So the tab does not contain them. Run `aws logout --profile ithildin-owner` when the steps are done.
+3. The variables live in that one shell, so a new terminal tab needs the three commands again.
 
 #### Set it up, before the merge that adds it
 
@@ -822,7 +822,7 @@ Every command below runs as the shadow account's `OrganizationAccountAccessRole`
 2. An AWS CLI profile in `~/.aws/config` assumes the role from it, in the same form as test's profile with the shadow account's id.
 3. Before each step below, check that `aws sts get-caller-identity --query Account --output text` prints the shadow account, so nothing lands in test's.
 
-Run OpenTofu with the role's short-lived keys in the shell's environment, as test's section says, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`, then `unset AWS_PROFILE` and `export AWS_REGION=us-east-1`, in each terminal tab that runs a step, and clear them when done as that section says.
+Run OpenTofu with the role's short-lived keys in the shell's environment, as test's section says, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`, then `unset AWS_PROFILE` and `export AWS_REGION=us-east-1`, in each terminal tab that runs a step, and sign out when done as that section says.
 
 #### Set it up, before the merge that adds it
 
@@ -838,10 +838,12 @@ The order matters. Each step needs the one before it.
 5. **Write the ping and push addresses.** Create shadow's ntfy topic under a name nobody can guess. Then create shadow's dead-man check on healthchecks.io, in marketlake's project, and write each address as a `SecureString` under `/ithildin/shadow/heartbeat/`, reading it without echoing it, so it stays out of the shell's history.
    1. Name the check `ithildin-shadow-shadow`, and give it the schedule [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives.
    2. Write the check's description from the row "Dead-man" in [Alarms on operations](halts-and-drills.md#alarms-on-operations). That row has no first command, so the description names the row and the broker's console, and says to read the host's journal for a refused push.
-   3. Add an ntfy integration that posts to shadow's topic, and give it to this check alone. healthchecks.io's web UI turns a new integration on for every check in the project, and every integration on for a new check. So turn shadow's ntfy integration off on every other check, marketlake's included, and turn every other ntfy integration off on shadow's check. Leave the email integration on for every check. Otherwise one environment's alarm reaches another's topic.
-   4. Read the result back on the project's Integrations page. Shadow's ntfy integration reaches one check, the email integration reaches every check, and every other ntfy integration reaches the same checks it reached before. Then send the integration's test notification, and check that it arrives on shadow's topic and on no other.
-   5. Run `read -rs address`, then `aws ssm put-parameter --name /ithildin/shadow/heartbeat/push_topic --type SecureString --value "$address"`, then `unset address`. The `read` shows nothing and waits until the address is pasted and Return pressed.
-   6. Do the same for the check's ping address under `/ithildin/shadow/heartbeat/dead_man`. Use the check's own address, `https://hc-ping.com/<uuid>`, never the `<ping-key>/<slug>` form, because that form carries the project's ping key, which reaches every check in marketlake's project.
+   3. Before adding shadow's integration, note on the project's Integrations page which checks each integration reaches. Not every check takes every integration: marketlake routes its `vm-stop` check to email only.
+   4. Add an ntfy integration that posts to shadow's topic, and give it to this check alone. healthchecks.io's web UI turns a new integration on for every check in the project, and every integration on for a new check. So turn shadow's ntfy integration off on every other check, marketlake's included, and turn every integration but email and shadow's ntfy off on shadow's check. Otherwise one environment's alarm reaches another's topic.
+   5. Read the result back on the Integrations page. Shadow's ntfy integration reaches `ithildin-shadow-shadow` alone, the email integration reaches every check, and every other integration reaches the checks the note from sub-step 3 lists.
+   6. Run `read -rs address`, then `aws ssm put-parameter --name /ithildin/shadow/heartbeat/push_topic --type SecureString --value "$address"`, then `unset address`. The `read` shows nothing and waits until the address is pasted and Return pressed.
+   7. Do the same for the check's ping address under `/ithildin/shadow/heartbeat/dead_man`. Use the check's own address, `https://hc-ping.com/<uuid>`, never the `<ping-key>/<slug>` form, because that form carries the project's ping key, which reaches every check in marketlake's project.
+   8. Send the check a failure, with `read -rs address`, then `curl -fsS -o /dev/null "$address/fail"`, then `unset address`, pasting the check's own address. Expect the page on shadow's topic and in the inbox, and on no other topic, because only a real alert shows which integrations the check uses. Then pause the check in the web UI, so it waits for the VM's first ping.
 
    The two names follow the keys of the same names in `runtime/settings.py`, which the VM's provisioning step writes from them. Only the VM's role may read them, and no role but the owner's may write any parameter under `/ithildin/`.
 6. **Create the session-ready route's connection and destination**, by the steps in [Write the session-ready route's address](#write-the-session-ready-routes-address), with `<e>` `shadow`. Keep the destination's ARN for step 8. The route's boundary admits only a destination named `ithildin-shadow-push`.
