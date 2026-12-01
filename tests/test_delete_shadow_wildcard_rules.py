@@ -2,7 +2,7 @@
 
 scripts/delete_shadow_wildcard_rules.py runs once, by hand, as the shadow account's admin
 role. These build a bus the way shadow's looked after #357: wildcard rules each beside a
-suffix twin of the same source, event type, bucket and target. Moto cannot show that the
+suffix twin whose pattern, its key aside, and target are the same. Moto cannot show that the
 owner's role grants each call.
 """
 
@@ -19,7 +19,7 @@ from typing import Any
 
 import boto3
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, EndpointConnectionError
 from moto import mock_aws
 
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
@@ -68,12 +68,27 @@ def _pattern(
 
 
 @pytest.fixture
-def events(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
+def events(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Iterator[Any]:
     for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
         monkeypatch.setenv(name, "testing")
     monkeypatch.setenv("AWS_CONFIG_FILE", "/dev/null")
+    monkeypatch.setattr(script, "ROUTES", tmp_path / "routes.json")
     with mock_aws():
         yield boto3.client("events", region_name="us-east-1")
+
+
+def _snapshot(events: Any) -> None:
+    """Write the routes file the branch would hold: every suffix rule now on the bus."""
+    rules = []
+    for page in events.get_paginator("list_rules").paginate(NamePrefix=script.PREFIX):
+        for rule in page["Rules"]:
+            pattern = json.loads(rule["EventPattern"])
+            key = pattern.get("detail", {}).get("object", {}).get("key", [{}])[0]
+            if "suffix" in key:
+                name = rule["Name"].removeprefix(script.PREFIX)
+                reader = name.rsplit("-", 1)[0]
+                rules.append({"name": name, "reader": reader, "pattern": pattern})
+    script.ROUTES.write_text(json.dumps({"rules": rules}))
 
 
 def _rule(
@@ -85,7 +100,9 @@ def _rule(
 
 def _pair(events: Any, reader: str, wildcard: str, ending: str, n: int) -> None:
     _rule(events, f"ithildin-shadow-{reader}-w{n:02d}", _pattern("wildcard", wildcard), reader)
-    _rule(events, f"ithildin-shadow-{reader}-s{n:02d}", _pattern("suffix", ending), reader)
+    # The provider makes up each target's id, so a twin's differs from its wildcard rule's.
+    twin = f"ithildin-shadow-{reader}-s{n:02d}"
+    _rule(events, twin, _pattern("suffix", ending), reader, Id=twin[-20:])
 
 
 def _shadow(events: Any) -> None:
@@ -94,10 +111,12 @@ def _shadow(events: Any) -> None:
     _pair(events, "data", "runs/shadow/*/stop.json", "/stop.json", 2)
     _pair(events, "execution", "accounts/*/switch.json", "/switch.json", 3)
     _rule(events, "ithildin-test-alpha-w99", _pattern("wildcard", "x/*/y.json", "other"), "alpha")
+    _snapshot(events)
 
 
 def _drop(events: Any, name: str) -> None:
-    events.remove_targets(Rule=name, Ids=["reader"])
+    targets = events.list_targets_by_rule(Rule=name)["Targets"]
+    events.remove_targets(Rule=name, Ids=[target["Id"] for target in targets])
     events.delete_rule(Name=name)
 
 
@@ -278,6 +297,7 @@ def test_it_refuses_and_deletes_nothing(events: Any, change: Any, why: str) -> N
 def test_it_refuses_more_wildcard_rules_than_shadows_bus_held(events: Any) -> None:
     for n in range(script.MOST + 1):
         _pair(events, "alpha", f"runs/shadow/*/k{n}.json", f"/k{n}.json", n)
+    _snapshot(events)
     code, out = _run(events, "--delete")
     assert (code, out) == (
         1,
@@ -289,6 +309,7 @@ def test_it_refuses_more_wildcard_rules_than_shadows_bus_held(events: Any) -> No
 def test_it_pairs_as_many_wildcard_rules_as_shadows_bus_held(events: Any) -> None:
     for n in range(script.MOST):
         _pair(events, "alpha", f"runs/shadow/*/k{n}.json", f"/k{n}.json", n)
+    _snapshot(events)
     code, out = _run(events)
     assert code == 0
     assert "30 wildcard rules, each with a twin" in out
@@ -307,6 +328,8 @@ def test_a_target_less_rule_still_needs_a_twin_of_its_own_reader(events: Any) ->
     _shadow(events)
     events.remove_targets(Rule="ithildin-shadow-alpha-w01", Ids=["reader"])
     _drop(events, "ithildin-shadow-alpha-s01")
+    # Another reader still hears the ending, so only the reader check refuses.
+    _rule(events, "ithildin-shadow-risk-s01", _pattern("suffix", "/data/result.json"), "risk")
     code, out = _run(events, "--delete")
     assert code == 1
     assert "ithildin-shadow-alpha-w01 has no enabled twin" in out
@@ -371,3 +394,66 @@ def test_the_check_after_deleting_fails_when_the_bus_is_not_as_it_should_be(
     out = io.StringIO()
     assert script.main(["--delete"], client=Faulty(), out=out) == 1
     assert "check failed" in out.getvalue()
+
+
+def test_a_run_again_after_a_failed_check_fails_until_the_rules_are_back(events: Any) -> None:
+    _shadow(events)
+
+    class Disabling:
+        def __getattr__(self, name: str) -> Any:
+            real = getattr(events, name)
+            if name != "delete_rule":
+                return real
+
+            def call(**kwargs: Any) -> Any:
+                events.disable_rule(Name="ithildin-shadow-execution-s03")
+                return real(**kwargs)
+
+            return call
+
+    out = io.StringIO()
+    assert script.main(["--delete"], client=Disabling(), out=out) == 1
+    assert "check failed" in out.getvalue()
+    code, again = _run(events, "--delete")
+    assert code == 1
+    assert "ithildin-shadow-execution-s03" in again
+    assert "no wildcard rule is left" not in again
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda e: _drop(e, "ithildin-shadow-data-s02"),
+        lambda e: e.disable_rule(Name="ithildin-shadow-data-s02"),
+        lambda e: e.put_targets(
+            Rule="ithildin-shadow-data-s02", Targets=[{"Id": "x", "Arn": _queue("risk")}]
+        ),
+    ],
+    ids=["missing", "disabled", "second-target"],
+)
+def test_a_dry_run_refuses_a_bus_without_the_routes_files_rules(events: Any, change: Any) -> None:
+    _shadow(events)
+    _run(events, "--delete")
+    change(events)
+    code, out = _run(events)
+    assert code == 1
+    assert "the bus does not hold these rules as the routes file says" in out
+    assert "ithildin-shadow-data-s02" in out
+
+
+def test_a_lost_connection_prints_its_kind_and_stops(events: Any) -> None:
+    _shadow(events)
+
+    class Offline:
+        def __getattr__(self, name: str) -> Any:
+            if name == "delete_rule":
+
+                def call(**kwargs: Any) -> Any:
+                    raise EndpointConnectionError(endpoint_url="https://events.example")
+
+                return call
+            return getattr(events, name)
+
+    out = io.StringIO()
+    assert script.main(["--delete"], client=Offline(), out=out) == 1
+    assert out.getvalue().endswith("stopped: EndpointConnectionError; run again\n")

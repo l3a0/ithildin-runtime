@@ -11,6 +11,8 @@ the same form. So deleting the wildcard rules leaves no reader without an event.
 apply role is refused `events:DeleteRule`, and `infra/ci/refuse_route_deletes.py` refuses
 a plan that deletes a rule, so this is the owner's step, run as the shadow account's
 admin role. docs/what-a-person-runs.md's `#### Delete shadow's wildcard rules` says when.
+It reads no queue policy. That step's plan of `main` before it, which shows no change, is
+what shows each queue's policy admits the twin, so its events reach the queue.
 
 1. **It reads the bus.** Every rule whose name starts with `ithildin-shadow-`, its
    pattern, its state and its targets.
@@ -19,17 +21,24 @@ admin role. docs/what-a-person-runs.md's `#### Delete shadow's wildcard rules` s
    another bucket or other than one key entry, or where the bus holds more than 30
    wildcard rules. A rule that matches no key, such as a session-ready alarm's, is left
    alone.
-3. **Without `--delete` it stops there**, having printed each wildcard rule beside its twin.
-4. **With `--delete` it deletes one rule at a time.** It removes the rule's targets, then
+3. **It checks the bus against the routes file**, `infra/shadow/routes.json` in the checkout
+   it runs from, and refuses unless the bus holds every rule the file lists, enabled, with
+   the file's pattern and one target on its reader's queue. Every run makes this check,
+   one that finds no wildcard rule left included, so a run again never passes over a twin
+   that a run before it left disabled or retargeted.
+4. **Without `--delete` it stops there**, having printed each wildcard rule beside its twin.
+5. **With `--delete` it deletes one rule at a time.** It removes the rule's targets, then
    deletes the rule, so no target is left on a missing rule.
-5. **It reads the bus again** and fails unless no wildcard rule is left and every twin
-   is still enabled with the same targets.
+6. **It reads the bus again** and fails unless no wildcard rule is left, every twin is
+   still enabled with the same targets, and the bus still holds the routes file's rules.
 
 A run stopped partway is run again: it finds the wildcard rules left and deletes them. A
 wildcard rule whose targets a stopped run already removed carries nothing, and pairs
 with the suffix rule of the same reader, ending and pattern. A run that finds none prints
 so and exits 0. It prints rule names and queue names, never an ARN, which names the
-account, and of a call AWS refuses only the call and AWS's error code.
+account, and of a call AWS refuses only the call and AWS's error code. A run that fails
+its check deletes nothing more, and running it again fails the same way until the apply
+puts the rules back, as the runbook step says.
 
 Usage: `uv run python scripts/delete_shadow_wildcard_rules.py [--delete]`, with the
 shadow account's keys in the environment.
@@ -43,9 +52,10 @@ import json
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, TextIO
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import BotoCoreError, ClientError
 
 # runtime/deployment.py's queue prefix, bucket and region for shadow, which
 # tests/test_delete_shadow_wildcard_rules.py holds equal.
@@ -54,6 +64,8 @@ BUCKET = "ithildin-runtime-shadow"
 REGION = "us-east-1"
 # How many wildcard rules shadow's bus held, as #357 counted. EventBridge refuses a 31st.
 MOST = 30
+# The routes file of the checkout the script runs from, which holds every suffix rule.
+ROUTES = Path(__file__).resolve().parents[1] / "infra" / "shadow" / "routes.json"
 
 
 class Refused(Exception):
@@ -164,6 +176,27 @@ def twins(rules: Sequence[Rule]) -> dict[str, str]:
     return found
 
 
+def unheard(rules: Sequence[Rule], routes: str) -> list[str]:
+    """Each rule the routes file lists that the bus lacks, or holds disabled or changed."""
+    by_name = {r.name: r for r in rules}
+    found = []
+    for entry in json.loads(routes)["rules"]:
+        name = f"{PREFIX}{entry['name']}"
+        rule = by_name.get(name)
+        targets = [json.loads(t) for t in rule.targets] if rule else []
+        if (
+            rule is None
+            or not rule.enabled
+            or json.dumps(rule.pattern, sort_keys=True)
+            != json.dumps(entry["pattern"], sort_keys=True)
+            or len(targets) != 1
+            or set(targets[0]) != {"Arn"}
+            or not targets[0]["Arn"].endswith(f":{PREFIX}{entry['reader']}")
+        ):
+            found.append(name)
+    return sorted(found)
+
+
 def _queues(rule: Rule) -> str:
     arns = (json.loads(target).get("Arn", "") for target in rule.targets)
     return ", ".join(sorted(arn.rsplit(":", 1)[-1] for arn in arns)) or "no target"
@@ -185,11 +218,13 @@ def delete(client: Any, names: Iterable[str]) -> int:
     return count
 
 
-def run(client: Any, deleting: bool, out: TextIO) -> int:
+def run(client: Any, deleting: bool, out: TextIO, routes: str) -> int:
     """The steps in the docstring. Returns the exit code."""
     try:
         rules = read(client)
         pairs = twins(rules)
+        if missing := unheard(rules, routes):
+            raise Refused(f"the bus does not hold these rules as the routes file says: {missing}")
     except Refused as why:
         print(f"refused, nothing deleted: {why}", file=out)
         return 1
@@ -204,7 +239,8 @@ def run(client: Any, deleting: bool, out: TextIO) -> int:
         print("nothing deleted, because --delete was not given", file=out)
         return 0
     print(f"deleted {delete(client, pairs)} rules", file=out)
-    after = {r.name: r for r in read(client)}
+    rules_after = read(client)
+    after = {r.name: r for r in rules_after}
     left = [r for r in after.values() if (k := key(r)) and k.form == "wildcard"]
     changed = sorted(
         twin
@@ -212,7 +248,7 @@ def run(client: Any, deleting: bool, out: TextIO) -> int:
         if twin not in after
         or not after[twin].enabled
         or after[twin].targets != by_name[twin].targets
-    )
+    ) + unheard(rules_after, routes)
     if left or changed:
         print(f"check failed: {len(left)} wildcard rules left, twins changed: {changed}", file=out)
         return 1
@@ -220,7 +256,12 @@ def run(client: Any, deleting: bool, out: TextIO) -> int:
     return 0
 
 
-def main(argv: Sequence[str] | None = None, client: Any = None, out: TextIO = sys.stdout) -> int:
+def main(
+    argv: Sequence[str] | None = None,
+    client: Any = None,
+    out: TextIO = sys.stdout,
+    routes: Path | None = None,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--delete", action="store_true", help="delete the wildcard rules")
     args = parser.parse_args(argv)
@@ -229,11 +270,14 @@ def main(argv: Sequence[str] | None = None, client: Any = None, out: TextIO = sy
 
         client = boto3.client("events", region_name=REGION)
     try:
-        return run(client, args.delete, out)
+        return run(client, args.delete, out, (routes or ROUTES).read_text())
     except ClientError as error:
         # AWS's message can name the account, so only its code is printed.
         code = error.response.get("Error", {}).get("Code", "an error")
         print(f"stopped: AWS answered {error.operation_name} with {code}; run again", file=out)
+        return 1
+    except BotoCoreError as error:
+        print(f"stopped: {type(error).__name__}; run again", file=out)
         return 1
 
 
