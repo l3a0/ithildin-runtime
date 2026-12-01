@@ -32,7 +32,7 @@ Then it checks, in order, and stops at the first that fails.
 1. Every unit starts from its real file: the supervisor, the forwarder, the
    watchdog and, once the supervisor writes the release file, every worker.
 2. Each container is fenced as runtime/units.py says.
-3. Data started in shadow mode and asked both stand-in time servers.
+3. Data started and asked both stand-in time servers.
 4. The watchdog kills a frozen worker, and its unit restarts it.
 5. A worker with a cap of N is crashed N + 1 times. Restart N runs, the crash
    after it fails the unit, and the `OnFailure` handler pages once as it
@@ -665,6 +665,10 @@ def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) 
         raise CheckFailed("the stop left the run's release file")
     if state("ithildin-forwarder.service")["ActiveState"] == "failed":
         raise CheckFailed("the forwarder's unit failed at the stop, which pages each evening")
+    # It ended by the stop's signal, 143, which its unit counts as a clean end.
+    ended = stop_records("ithildin-forwarder.service")[-1]
+    if ended["exit_status"] != "143" or ended["result"] != "success":
+        raise CheckFailed(f"the forwarder did not end cleanly on the stop's signal: {ended}")
     # A supervisor stopped before its run's stop ends with 7 and pages, as it should.
     others = [p["title"] for p in push.pages[before:] if "ithildin-supervisor" not in p["title"]]
     if others:

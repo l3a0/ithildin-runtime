@@ -143,8 +143,8 @@ def test_a_start_while_the_target_runs_keeps_its_release_file_and_fails(tmp_path
 class Stopping:
     """`systemctl` that stops the target at once and lists its units stopping for a while."""
 
-    def __init__(self, listings: list[str], code: int = 0) -> None:
-        self.listings, self.code = listings, code
+    def __init__(self, listings: list[str], code: int = 0, release: Path | None = None) -> None:
+        self.listings, self.code, self.release = listings, code, release
         self.calls: list[list[str]] = []
 
     def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
@@ -152,6 +152,9 @@ class Stopping:
         if argv[1] == "list-units":
             out = self.listings.pop(0) if self.listings else ""
             return subprocess.CompletedProcess(argv, 0, out, "")
+        if self.release is not None:
+            # The release file stays until the target has been asked to stop.
+            assert self.release.exists()
         return subprocess.CompletedProcess(argv, self.code, "", "")
 
 
@@ -165,7 +168,7 @@ def test_the_stop_waits_for_each_unit_then_removes_the_runs_release_file(tmp_pat
         "ithildin-stop.service loaded activating start stop\n"
         "ithildin-alarm@ithildin-supervisor.service.service loaded activating start page\n"
     )
-    runner = Stopping([still + others, still + others, others])
+    runner = Stopping([still + others, still + others, others], release=release)
     pauses: list[float] = []
 
     def pause(seconds: float) -> None:
@@ -351,8 +354,26 @@ def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_con
             "and systemd restarts it",
             "1",
         ),
+        (
+            # A unit still restarting is never at its limit, whatever the count and burst read.
+            {
+                "ActiveState": "activating",
+                "SubState": "auto-restart",
+                "NRestarts": "6",
+                "StartLimitBurst": "5",
+            },
+            "failed and restarts",
+            "and systemd restarts it",
+            "6",
+        ),
     ],
-    ids=["start limit by hand", "start limit on restart", "stays down", "restarting"],
+    ids=[
+        "start limit by hand",
+        "start limit on restart",
+        "stays down",
+        "restarting",
+        "restarting past a burst",
+    ],
 )
 def test_the_page_says_whether_the_unit_restarts(
     state: dict[str, str], title: str, then: str, restarts: str
@@ -658,7 +679,7 @@ def test_a_digest_is_read_once_from_a_regular_file(tmp_path: Path) -> None:
     assert host.digest(path) == f"sha256:{'b' * 64}"
 
 
-@pytest.mark.parametrize("kind", ["link", "pipe", "folder", "missing", "form"])
+@pytest.mark.parametrize("kind", ["link", "pipe", "folder", "missing", "form", "no prefix"])
 def test_a_digest_refuses_anything_but_one_digest_in_a_regular_file(
     tmp_path: Path, kind: str
 ) -> None:
@@ -675,5 +696,45 @@ def test_a_digest_refuses_anything_but_one_digest_in_a_regular_file(
         path.mkdir()
     elif kind == "form":
         path.write_text(f"sha256:{'B' * 64}\n")
+    elif kind == "no prefix":
+        path.write_text("b" * 71 + "\n")
     with pytest.raises(ValueError):
         host.digest(path)
+
+
+@pytest.mark.parametrize("command", ["start", "stop"])
+@pytest.mark.parametrize("code", [0, 1])
+def test_the_command_ends_with_what_its_step_returns(
+    monkeypatch: pytest.MonkeyPatch, command: str, code: int
+) -> None:
+    """systemd reads the exit status, so a 1 lost here would fail no service and page nobody."""
+    monkeypatch.setattr(host, command, lambda **kwargs: code)
+    assert host.main([command]) == code
+
+
+def test_the_digest_command_prints_the_digest_or_ends_with_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "release"
+    path.write_text(f"sha256:{'c' * 64}\n")
+    assert host.main(["digest", str(path)]) == 0
+    assert capsys.readouterr().out == f"sha256:{'c' * 64}\n"
+    path.write_text("c" * 71 + "\n")
+    assert host.main(["digest", str(path)]) == 2
+    assert "holds no one sha256 digest" in capsys.readouterr().err
+
+
+def test_a_regular_file_planted_where_the_record_is_written_is_left_alone(tmp_path: Path) -> None:
+    stops, beats = _stop_folders(tmp_path)
+    at = datetime(2026, 12, 1, 15, 0, 1, 2, tzinfo=UTC)
+    planted = stops / "ithildin-data@1" / "20261201T150001000002Z-abcdef01.part"
+    planted.write_text("kept\n")
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ={"INVOCATION_ID": "abcdef0123"},
+        runner=Runner(),
+        stops=stops,
+        beats=beats,
+        now=lambda: at,
+    )
+    assert written is None and planted.read_text() == "kept\n"

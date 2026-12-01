@@ -373,7 +373,7 @@ def _watchdog_unit() -> str:
         "Type=notify",
         "NotifyAccess=main",
         f"WatchdogSec={STALE_AFTER}s",
-        # A watchdog that froze takes no abort signal, so systemd kills it after this.
+        # systemd kills a watchdog that ignores the abort signal this long after sending it.
         "TimeoutAbortSec=10s",
         *service_lines,
         f"ExecStart={_COMMAND} watchdog --beats {BEATS} --stale {STALE_AFTER}",

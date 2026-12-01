@@ -406,6 +406,7 @@ def test_ci_lets_every_container_user_but_the_forwarders_into_the_folder_and_the
         ("link", False),
         ("pipe", False),
         ("folder", False),
+        ("a" * 71, False),
     ],
     ids=[
         "three lines",
@@ -420,6 +421,7 @@ def test_ci_lets_every_container_user_but_the_forwarders_into_the_folder_and_the
         "a link",
         "a pipe",
         "a folder",
+        "no prefix",
     ],
 )
 def test_a_unit_runs_only_a_digest_read_from_a_regular_file(
