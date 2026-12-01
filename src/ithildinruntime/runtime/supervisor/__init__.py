@@ -756,7 +756,9 @@ class Supervisor:
         execution's controls read those too, and a later start stores the run's halt
         from one of them. Where none can be stored either, the supervisor stays up and
         tries again on each tick, because a restart would know nothing of the halt,
-        until it is asked to stop, when it makes one more try and ends with 3.
+        until it is asked to stop, when it makes one more try and ends with 3. Its
+        alarm that a halt holds a strategy can predate a person's clear of it, so the
+        strategy's halts folder decides.
         """
         strategies = sorted(s.name for s in self._table.strategies)
         # One time for every try, so a halt whose create landed unanswered is not written twice.
