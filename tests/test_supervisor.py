@@ -1059,7 +1059,8 @@ def test_a_hold_a_failed_check_left_is_named_at_a_later_clean_start(world: World
     # The command names the account and each halt's id, so a person can run it as written.
     command = f"`ithildin halt clear --account {ACCOUNT} <id> --reason <why>` for each halt"
     assert re.search(
-        rf"{re.escape(command)}, whose ids are {CHAN}/supervisor-[a-z_]+-[0-9]{{8}}T[0-9]{{6}}Z-1",
+        rf"{re.escape(command)}, the first standing of each strategy being "
+        rf"{CHAN}/supervisor-[a-z_]+-[0-9]{{8}}T[0-9]{{6}}Z-1(?![.\w])",
         alarm,
     ), alarm
 

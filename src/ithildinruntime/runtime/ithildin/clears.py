@@ -166,20 +166,25 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
     4. It deletes the blob with `If-Match` on the tag `stop_stored` names.
 
     Before it writes anything it checks that every release still running reads
-    `stop_cleared`. A firing this run had to journal itself, from a verdict or
-    from a blob no entry named, is one the person has not read, so the run
-    stops once that firing is stored and asks for a second run to clear it.
+    `stop_cleared`. It clears only the firing that stood at its first read of
+    the journal. A firing journaled since, by this run from a verdict or a
+    blob no entry named, or by a worker or another person racing it, is one
+    the person has not read, so the run stops once that firing is stored and
+    asks for a second run to clear it.
     """
     by = _caller(tools)
     journal = tools.journal(account)
     key = loss_stop_key(account.name)
     checked = False
-    fired_here: set[str] = set()
-    for _ in range(_VIEWS):
+    # The entry of the firing that stood at the first read, the one the person ran this for.
+    seen: int | None = None
+    for attempt in range(_VIEWS):
         view = _view(journal)
         latch = view.stop
         tag = _tag(tools.store, key)
         standing = latch.standing
+        if attempt == 0 and standing is not None:
+            seen = standing.seq
         step = owed(latch, tag)
         if step is Owed.NOTHING and standing is None:
             _nothing(view, say)
@@ -190,20 +195,20 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
         if step is Owed.VERDICT:
             made = verdict_firing(latch)
             _write(tools, journal, view, made, "the firing of a verdict", say)
-            fired_here.add(made.firing)
             continue
         if step is Owed.ORPHAN:
             made = orphan_firing(lambda: tools.store.get(key), key, account.name, latch.firings)
             _write(tools, journal, view, made, "the firing of a blob no entry names", say)
-            fired_here.add(made.firing)
             continue
         if step is Owed.COVERED:
-            assert tag is not None
+            if tag is None:
+                raise Refused("journal.stop.owed named a covered blob and no tag, which is a fault")
             _delete(tools.store, key, tag, say, "the blob a cleared firing left")
             if standing is None:
                 return
             continue
-        assert standing is not None
+        if standing is None:
+            raise Refused(f"journal.stop.owed asked for {step.value} with no firing standing")
         if step is Owed.BLOB:
             data = encode(stop_blob(standing.entry, account.name, standing.seq))
             try:
@@ -215,13 +220,15 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
             say(f"stored {key} for the firing at entry {standing.seq}")
             continue
         if step is Owed.STORED:
-            assert tag is not None
+            if tag is None:
+                raise Refused("journal.stop.owed asked for a stop_stored with no tag, a fault")
             _write(tools, journal, view, StopStoredEntry(standing.seq, tag), "its stop_stored", say)
             continue
-        assert standing.stored is not None
-        if standing.entry.firing in fired_here:
+        if standing.stored is None:
+            raise Refused("journal.stop.owed owed nothing to a firing with no stop_stored")
+        if standing.seq != seen:
             raise Refused(
-                f"entry {standing.seq} fired the loss stop just now, journaled by this run "
+                f"entry {standing.seq} fired the loss stop after this run first read the journal, "
                 f"because {standing.entry.reason}. Read why, then run `ithildin stop clear` "
                 "again to clear it"
             )
@@ -236,7 +243,7 @@ def stop_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
         except StoreError as error:
             raise _store_said(error, _unknown("the clear", None)) from None
         said = f"entry {ack.seq} journals the clear of the firing at entry {standing.seq}"
-        say(f"{said}, by {_who(by)}")
+        say(f"{said}, which fired because {standing.entry.reason}, by {_who(by)}")
         _delete(tools.store, key, standing.stored.etag, say, "the stop's blob")
         return
     raise Unreachable(f"other writers took the stop's numbers {_VIEWS} times in a row")
@@ -467,8 +474,9 @@ def _store_said(error: StoreError, what: str) -> Refused | Unreachable:
     """
     if error.answer.startswith("403"):
         return Refused(
-            f"{what}: the store refused this login ({error.answer}). Only the owner's role may "
-            "write the journal, a release blob or a delete on this bucket"
+            f"{what}: the store refused this login ({error.answer}), and a rerun under it gets "
+            "the same answer. Which role may do what on each bucket is #11's, and on today's "
+            "buckets only the owner's role may write a release blob or delete a stop's blob"
         )
     return Unreachable(
         f"{what} ({error.answer}). Run the command again once the store answers. A rerun reads "

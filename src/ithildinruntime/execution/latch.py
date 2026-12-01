@@ -273,7 +273,8 @@ class Latch:
         # firing's blob, left by a clear between its entry and its delete, is owed nothing here.
         step = owed(latch, found)
         if step is Owed.BLOB:
-            assert standing is not None
+            if standing is None:
+                raise Halt("journal.stop.owed asked for a blob with no firing standing")
             if not self._create(standing.entry, standing.seq, failing):
                 return False
             try:
@@ -283,7 +284,8 @@ class Latch:
                 return False
             step = owed(latch, found)
         if step is Owed.STORED:
-            assert standing is not None and found is not None
+            if standing is None or found is None:
+                raise Halt("journal.stop.owed asked for a stop_stored with no firing or no tag")
             stored = StopStoredEntry(standing.seq, found)
             made = self._write(
                 view, stored, tries, failing, "its stop_stored", standing.entry.decision_at

@@ -1064,7 +1064,7 @@ flowchart TD
 
 ##### Where a firing is kept
 
-A firing is kept in three places, and any one of them alone reads as fired. `execution/latch.py` writes and reads all three, and `ithildin stop clear` writes the entry and the blob the same way before it clears a firing, through the one decision `journal/stop.py`'s `owed` makes for both.
+A firing is kept in three places, and any one of them alone reads as fired. `execution/latch.py` writes and reads all three, and `ithildin stop clear` writes the same entries and the same blob before it clears a firing, through the one decision `journal/stop.py`'s `owed` makes for both. The latch holds a blob S3 does not take until it is stored, while the command writes once and a rerun goes on, and only the command deletes a cleared firing's leftover blob.
 
 **Table:** The three records of a firing
 
@@ -1099,11 +1099,11 @@ The journal's fold works out the state from those entries.
 2. At most one firing stands, so a second `stop_fired` while one stands is refused.
 3. A `stop_cleared` names the standing firing, and is refused unless that firing's `stop_stored` comes before it. A future number and a covered firing are refused too. So a clear counts only where a blob was stored for someone with the right to delete it.
 
-The command, in `runtime/ithildin/clears.py`, takes four steps.
+The command, in `runtime/ithildin/clears.py`, first checks that every release still running reads `stop_cleared`, and then takes four steps.
 
-1. Where no firing stands and the blob is a covered firing's, an earlier clear died before its delete, so it deletes that blob on its tag and journals nothing.
-2. It completes the firing as the order path's settle before each send does, and stops unless the firing then has its `stop_stored`.
-3. It journals `stop_cleared` with the person's reason and the caller's ARN, once every release still running reads the kind.
+1. Where the blob is a covered firing's, an earlier clear died before its delete, so it deletes that blob on its tag and journals nothing. Where no firing stands, it stops there.
+2. It completes the firing as the order path's settle before each send does, and stops unless the firing then has its `stop_stored`. It stops too where the firing is not the one that stood at its first read of the journal, such as one it journaled itself from a verdict or a blob no entry named, so a person reads why it fired and a second run clears it.
+3. It journals `stop_cleared` with the person's reason and the caller's ARN.
 4. It deletes the blob with `If-Match` on the tag the firing's `stop_stored` names.
 
 A worker's journal credential can still write a `stop_stored` and a `stop_cleared`. [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s open question on which kinds each credential may write covers that, and a test fails any module under `src` but the command's own that builds a `stop_cleared`.

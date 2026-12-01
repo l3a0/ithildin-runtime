@@ -13,8 +13,10 @@ commands #352 to #356 add join it here.
    it reads the account's bucket and region from `core.ACCOUNTS`, and refuses
    an account that table does not name. The table names no live account, so
    no command reaches live.
-2. **Each entry names who wrote it.** Every entry a person writes carries `by`,
-   the ARN AWS's STS gives the login, read before any write.
+2. **Each clear names who wrote it.** Every entry of a kind only a person
+   writes, `journal.PERSON_KINDS`, carries `by`, the ARN AWS's STS gives the
+   login, read before any write. The `stop_fired` and `stop_stored` that
+   complete a firing carry none, as the latch's do not.
 3. **It writes no kind the running release cannot read.** `release_check.check`
    refuses before an append unless every release still running, and the pin,
    holds the pull request `core.READERS` names for the kind.

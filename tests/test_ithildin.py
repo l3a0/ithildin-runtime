@@ -529,7 +529,8 @@ def test_a_stop_clear_journals_the_clear_with_who_and_why_then_deletes_the_blob(
     code, out, err = run(store, "stop", "clear", "--account", NAME, "--reason", "confirmed")
     assert (code, err) == (ithildin.DONE, "")
     assert out.splitlines() == [
-        f"entry 4 journals the clear of the firing at entry {seq}, by {WHO}",
+        f"entry 4 journals the clear of the firing at entry {seq}, which fired because the day's "
+        f"loss read past it, by {WHO}",
         f"deleted the stop's blob at {loss_stop_key(NAME)}",
     ]
     assert entries(store) == [StopClearedEntry(seq, "confirmed", BY)]
@@ -562,7 +563,9 @@ def test_a_stop_clear_journals_a_blob_no_entry_names_and_asks_for_a_second_run()
         "entry 2 journals the firing of a blob no entry names",
         "entry 3 journals its stop_stored",
     ]
-    assert "entry 2 fired the loss stop just now, journaled by this run because written" in err
+    assert (
+        "entry 2 fired the loss stop after this run first read the journal, because written" in err
+    )
     assert kinds(store)[1:] == ["StopFiredEntry", "StopStoredEntry"]
     assert loss_stop_key(NAME) in store.blobs
     code, _, _ = run(store, "stop", "clear", "--account", NAME, "--reason", "read it")
@@ -585,7 +588,7 @@ def test_a_stop_clear_journals_a_verdicts_firing_and_asks_for_a_second_run() -> 
     add(journal, replace(made, verdict=replace(made.verdict, loss=reading)))
     assert Journal(store, NAME).view().stop.alone
     code, out, err = run(store, "stop", "clear", "--account", NAME, "--reason", "confirmed")
-    assert code == ithildin.REFUSED and "fired the loss stop just now" in err
+    assert code == ithildin.REFUSED and "fired the loss stop after this run first read" in err
     assert out.splitlines()[0] == "entry 6 journals the firing of a verdict"
     assert kinds(store)[5:] == ["StopFiredEntry", "StopStoredEntry"]
     code, _, _ = run(store, "stop", "clear", "--account", NAME, "--reason", "read it")
@@ -796,7 +799,7 @@ def test_a_store_that_refuses_by_policy_is_a_refusal_naming_who_may() -> None:
     code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "x")
     assert code == ithildin.REFUSED
     assert "may not have been stored, and nothing was journaled" in err
-    assert "the store refused this login (403 AccessDenied). Only the owner's role may" in err
+    assert "the store refused this login (403 AccessDenied), and a rerun under it gets" in err
 
 
 def test_a_store_that_does_not_answer_an_append_says_it_may_have_landed() -> None:
@@ -969,3 +972,86 @@ def test_with_no_aws_login_the_tool_says_so_and_ends_unreached(monkeypatch) -> N
     assert err.getvalue() == (
         "ithildin: not reached: no AWS login was found. Sign in with aws login and run it again\n"
     )
+
+
+def past_verdict_alone(store: Memory) -> Journal:
+    """A journal whose last entry is a verdict that read the day's loss past its stop."""
+    journal = Journal(store, NAME, WRITER)
+    order = planned(1, 1)
+    for record in (opening(account=NAME), read(), decision(order), IntentEntry(3, order)):
+        add(journal, record)
+    made = verdict(order.client_order_id, approved=False, book=4)
+    reading = LossReading(Decimal("101"), Decimal("100"), True, NOW.date())
+    add(journal, replace(made, verdict=replace(made.verdict, loss=reading)))
+    return journal
+
+
+def test_a_firing_a_worker_journals_while_the_run_goes_on_is_not_cleared_in_that_run() -> None:
+    """The latch's settle wins the race to journal the verdict's firing, under its own id."""
+    store = Memory()
+    released(store)
+    past_verdict_alone(store)
+    create = store.create
+
+    def racing(key: str, data: bytes, sha256: str) -> str:
+        if key.startswith(f"journal/{NAME}/") and "raced" not in store.blobs:
+            store.blobs["raced"] = b"1"
+            worker = Journal(store, NAME, "a" * 32)
+            view = worker.view()
+            worker.record(
+                view, StopFiredEntry("d" * 32, None, None, None, None, "the latch's"), NOW
+            )
+        return create(key, data, sha256)
+
+    store.create = racing  # type: ignore[method-assign]
+    code, _, err = run(store, "stop", "clear", "--account", NAME, "--reason", "x")
+    assert code == ithildin.REFUSED and "fired the loss stop after this run first read" in err
+    assert "StopClearedEntry" not in kinds(store) and loss_stop_key(NAME) in store.blobs
+
+
+def test_a_blob_a_worker_creates_between_the_runs_read_and_its_create_is_stored_once() -> None:
+    store = Memory()
+    released(store)
+    _, seq = fired(store, stored=False, blob=False)
+    create = store.create
+
+    def racing(key: str, data: bytes, sha256: str) -> str:
+        if key == loss_stop_key(NAME) and "raced" not in store.blobs:
+            store.blobs["raced"] = b"1"
+            create(key, data, sha256)
+        return create(key, data, sha256)
+
+    store.create = racing  # type: ignore[method-assign]
+    code, out, _ = run(store, "stop", "clear", "--account", NAME, "--reason", "x")
+    assert code == ithildin.DONE and "stored " not in out
+    assert kinds(store).count("StopStoredEntry") == 1 and kinds(store)[-1] == "StopClearedEntry"
+    assert loss_stop_key(NAME) not in store.blobs and seq
+
+
+def test_a_release_check_that_refuses_before_a_verdicts_firing_journals_nothing() -> None:
+    store = Memory()
+    released(store)
+    past_verdict_alone(store)
+    before = kinds(store)
+    code, _, err = run(
+        store, "stop", "clear", "--account", NAME, "--reason", "x", hub=Hub(holds={COMMIT: False})
+    )
+    assert code == ithildin.REFUSED and "does not read stop_cleared" in err
+    assert kinds(store) == before and loss_stop_key(NAME) not in store.blobs
+
+
+def test_only_a_403_is_a_refusal_and_another_answer_may_answer_on_a_rerun() -> None:
+    store = store_with_halt(release_needs_blob=True)
+    create = store.create
+
+    def missing_bucket(key: str, data: bytes, sha256: str) -> str:
+        from ithildinruntime.core import StoreUnavailable
+
+        if key.startswith(f"accounts/{NAME}/releases/"):
+            raise StoreUnavailable(key, "404 NoSuchBucket")
+        return create(key, data, sha256)
+
+    store.create = missing_bucket  # type: ignore[method-assign]
+    code, _, err = run(store, "halt", "clear", "--account", NAME, HALT, "--reason", "x")
+    assert code == ithildin.UNREACHABLE and "refused this login" not in err
+    assert "(404 NoSuchBucket). Run the command again once the store answers" in err
