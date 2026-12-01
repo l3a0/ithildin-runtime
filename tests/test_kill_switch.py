@@ -800,8 +800,9 @@ def test_passes_past_a_decisions_numbered_keys_each_store_their_read() -> None:
         made.clock.at += timedelta(seconds=10)
     reads = [e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key]
     assert len({e.ref.key for e in reads}) == len(reads) >= 5
-    # Each pass numbers its keys from 1 and reads the open orders twice, so no key passes 2.
-    assert {int(e.ref.key.rsplit("-", 1)[1].removesuffix(".json")) for e in reads} <= {1, 2}
+    # Each pass numbers its keys from 1 and reads the open orders twice, so its two reads
+    # are stored as 1 and 2, and no key passes 2.
+    assert {int(e.ref.key.rsplit("-", 1)[1].removesuffix(".json")) for e in reads} == {1, 2}
 
 
 def test_an_order_left_sending_keeps_the_pass_from_reading_done(monkeypatch) -> None:
@@ -956,8 +957,8 @@ def test_a_cancel_names_the_pass_own_read_or_else_the_pulls_newest(monkeypatch) 
             failed_take.append(True)
             raise StoreUnavailable(self.key, "SlowDown: try again")
         # Before SECOND's cancel, another instance stores a later read of the pull. It copies
-        # this pass's read entry, so it carries the switch's stage and a key in the pull's
-        # folder, which make it a read of the pull. The rule never opens the capture.
+        # this pass's read entry, so it carries the switch's stage and an open-orders key in
+        # the pull's folder, which make it a read of the pull. The rule never opens the capture.
         if cancelling == [SECOND] and not others:
             read = made.view().reads[pull_reads()[-1]]
             recorded(made.account, made.account.view(lambda: None), lambda w: read, lambda: None)
