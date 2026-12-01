@@ -8,9 +8,12 @@ key, which `core/keys.py` builds, so a grant too narrow for a call the code make
 enough for one Rule 5 refuses, fails here. The evaluator shares nothing with `roles.tf`.
 
 It reads only what these policies use: an action or resource with `*` and `?`, a
-`NotResource`, and Allow and Deny. A statement with a condition counts neither as an
-Allow nor as a Deny here, and no row asks about one, because IAM decides a condition on
-the request, so a refusal a row relies on must hold whatever the request carries.
+`NotResource`, and Allow and Deny. IAM decides a condition on the request, so a statement
+with one is read the way that is safe for each row: a conditional Deny refuses nothing,
+since a refusal a row relies on must hold whatever the request carries, and a
+conditional Allow grants the call when a row asks whether it is refused, since some
+request may meet it, and does not when a row asks whether it is allowed. Square brackets
+are plain text in IAM, so they are matched as written.
 """
 
 from __future__ import annotations
@@ -18,7 +21,6 @@ from __future__ import annotations
 import json
 import re
 from datetime import UTC, date, datetime
-from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -49,10 +51,14 @@ def _listed(value: str | list[str]) -> list[str]:
     return [value] if isinstance(value, str) else value
 
 
+def _pattern(pattern: str, *, ignore_case: bool) -> re.Pattern[str]:
+    # IAM's wildcards are `*` and `?` alone, so every other character is matched as written.
+    text = "".join({"*": ".*", "?": "."}.get(c, re.escape(c)) for c in pattern)
+    return re.compile(text, re.IGNORECASE | re.DOTALL if ignore_case else re.DOTALL)
+
+
 def _matches(patterns: list[str], value: str, *, ignore_case: bool = False) -> bool:
-    if ignore_case:
-        return any(fnmatchcase(value.lower(), p.lower()) for p in patterns)
-    return any(fnmatchcase(value, p) for p in patterns)
+    return any(_pattern(p, ignore_case=ignore_case).fullmatch(value) for p in patterns)
 
 
 def _covers(statement: dict, action: str, resource: str) -> bool:
@@ -71,13 +77,19 @@ def _refuses(statement: dict, action: str, resource: str) -> bool:
     )
 
 
-def allowed(role: str, action: str, resource: str) -> bool:
-    """IAM's answer for `role`'s own policy alone: an explicit deny wins, then any allow."""
+def allowed(role: str, action: str, resource: str, *, even_if_conditional: bool = False) -> bool:
+    """IAM's answer for `role`'s own policy alone: an explicit deny wins, then any allow.
+
+    `even_if_conditional` counts an Allow that carries a condition, which a row expecting
+    a refusal asks for, since some request may meet the condition.
+    """
     statements = _policy(role)
     if any(_refuses(s, action, resource) for s in statements):
         return False
     return any(
-        s["Effect"] == "Allow" and "Condition" not in s and _covers(s, action, resource)
+        s["Effect"] == "Allow"
+        and (even_if_conditional or "Condition" not in s)
+        and _covers(s, action, resource)
         for s in statements
     )
 
@@ -264,7 +276,28 @@ REMOTE = (
 
 @pytest.mark.parametrize(("role", "action", "resource", "expected"), ROWS)
 def test_each_role_may_make_only_the_calls_rule_5_gives_it(role, action, resource, expected):
-    assert allowed(role, action, resource) is expected
+    if expected:
+        assert allowed(role, action, resource)
+    else:
+        assert not allowed(role, action, resource, even_if_conditional=True)
+
+
+@pytest.mark.parametrize(
+    "action", ["sqs:DeleteQueue", "events:DeleteRule", "events:RemoveTargets", "events:DisableRule"]
+)
+def test_the_apply_role_refuses_removing_a_routes_queue_rule_or_target_whatever_it_is_granted(
+    action,
+) -> None:
+    # The refusal backs the plan guard, so it must stand on its own, as a Deny, and not
+    # only through a grant left out.
+    for resource in (queue("data"), rule("ithildin-shadow-data-x")):
+        assert [s for s in _policy("apply") if _refuses(s, action, resource)]
+    # The session-ready check's own rule and dead-letter queue are no release's routes.
+    for resource in (
+        f"arn:aws:sqs:{REGION_ACCOUNT}:ithildin-shadow-session-ready-shadow-dead",
+        rule("ithildin-shadow-session-ready-shadow"),
+    ):
+        assert not [s for s in _policy("apply") if _refuses(s, action, resource)]
 
 
 @pytest.mark.parametrize("role", EVERY_ROLE)

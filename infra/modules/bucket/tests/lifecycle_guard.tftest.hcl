@@ -395,3 +395,23 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_and_halts" {
     error_message = "The create-only refusals do not cover exactly runs/, journal/, sim/, release/deploys/ and every halts folder."
   }
 }
+
+run "no_principal_destroys_a_version_of_a_release_blob" {
+  command = plan
+
+  variables {
+    lifecycle_rules = []
+  }
+
+  # The owner's role, which may write a release, is refused a version delete there too.
+  assert {
+    condition = [for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s if s.Sid == "RefuseReleaseVersionDeletes"] == [{
+      Sid       = "RefuseReleaseVersionDeletes"
+      Effect    = "Deny"
+      Principal = "*"
+      Action    = "s3:DeleteObjectVersion"
+      Resource  = ["arn:aws:s3:::example-runtime/accounts/*/releases/*"]
+    }]
+    error_message = "The policy does not refuse every principal a version delete of a release blob."
+  }
+}

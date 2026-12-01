@@ -84,8 +84,10 @@ locals {
       Resource = ["arn:aws:ssm:us-east-1:${local.account_id}:parameter/ithildin/*"]
     },
     {
-      # The owner's role alone opens a session on shadow's VM, and every other way in, a
-      # command, an association or an Instance Connect key, is refused too.
+      # The owner's role alone opens a session on shadow's VM. A command, an association and
+      # an Instance Connect key are refused too. A change to the VM's user data or launch
+      # template also runs code on it, and #323, which adds those grants, refuses them to
+      # every role but the apply role.
       Sid    = "RefuseRemoteSessionsAndCommands"
       Effect = "Deny"
       Action = [
@@ -446,8 +448,6 @@ resource "aws_iam_role_policy" "apply" {
         Action = [
           "events:PutRule",
           "events:DescribeRule",
-          "events:EnableRule",
-          "events:DisableRule",
           "events:PutTargets",
           "events:ListTargetsByRule",
           "events:ListTagsForResource",
@@ -521,11 +521,17 @@ resource "aws_iam_role_policy" "apply" {
       },
       {
         # Rules only grow on shadow. infra.yml's shadow apply job refuses a plan that
-        # removes one before it applies, and this refusal backs that step.
-        Sid      = "RefuseRemovingAQueueRuleOrTarget"
-        Effect   = "Deny"
-        Action   = ["sqs:DeleteQueue", "events:DeleteRule", "events:RemoveTargets"]
-        Resource = ["*"]
+        # removes or disables one before it applies, and this refusal backs that step. A
+        # disable through PutRule carries no condition key IAM can refuse, so only the
+        # job's step stops that one. The session-ready check's own rules and dead-letter
+        # queue are no release's routes, so #323 may remove them.
+        Sid    = "RefuseRemovingAQueueRuleOrTarget"
+        Effect = "Deny"
+        Action = ["sqs:DeleteQueue", "events:DeleteRule", "events:RemoveTargets", "events:DisableRule"]
+        NotResource = [
+          "arn:aws:sqs:us-east-1:${local.account_id}:${local.queue_prefix}-session-ready-${local.deployment}*",
+          "arn:aws:events:us-east-1:${local.account_id}:rule/${local.queue_prefix}-session-ready-${local.deployment}*",
+        ]
       },
       {
         Sid    = "RefusePassingAnyOtherRole"

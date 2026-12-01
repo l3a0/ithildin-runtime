@@ -51,8 +51,6 @@
       "Action": [
         "events:PutRule",
         "events:DescribeRule",
-        "events:EnableRule",
-        "events:DisableRule",
         "events:PutTargets",
         "events:ListTargetsByRule",
         "events:ListTagsForResource"
@@ -177,11 +175,13 @@
       "Action": [
         "sqs:DeleteQueue",
         "events:DeleteRule",
-        "events:RemoveTargets"
+        "events:RemoveTargets",
+        "events:DisableRule"
       ],
       "Effect": "Deny",
-      "Resource": [
-        "*"
+      "NotResource": [
+        "arn:aws:sqs:us-east-1:000000000000:ithildin-shadow-session-ready-shadow*",
+        "arn:aws:events:us-east-1:000000000000:rule/ithildin-shadow-session-ready-shadow*"
       ],
       "Sid": "RefuseRemovingAQueueRuleOrTarget"
     },

@@ -271,7 +271,7 @@ On the test bucket the test environment's apply credential may change them too, 
 
 #### What the bucket's policy refuses, and to whom
 
-The bucket's policy makes the ten refusals in this table.
+The bucket's policy makes the eleven refusals in this table.
 
 **Table:** What the bucket's policy refuses, by the principal it refuses
 
@@ -286,6 +286,7 @@ The bucket's policy makes the ten refusals in this table.
 | Every principal but those who may clear the switch | Any delete of an account's switch, `accounts/<account>/switch.json`. On the shadow and paper buckets that leaves the owner and the operator. On the live bucket it leaves the owner, and the approved drill role for a delete that carries `If-Match` and names no version. The policy cannot test which tag the header names, so the drill job's code holds it to the role's own create's tag |
 | Every principal but those who may delete a fired loss stop or a strategy's off switch | Any delete of an account's fired loss stop, `accounts/<account>/stop.json`, and of a strategy's off switch, `accounts/<account>/strategies/<strategy>/off.json`. On the live bucket that leaves the owner alone, never the approved drill role. On the shadow and paper buckets it leaves the owner and the operator for a fired loss stop, and the owner alone for an off switch until the owner rules on the proposal that the operator may delete one too, listed in [Proposals awaiting a ruling](09-decisions.md#proposals-awaiting-a-ruling) |
 | All but the owner | Any write or delete of an account's hard caps, `accounts/<account>/caps.json`, and of its releases under `accounts/<account>/releases/`, a copy of an older version back included, as [Rule 4](#rule-4-the-kill-switch-and-the-hard-caps-are-blobs) says |
+| Every principal, the owner's included | Any version delete of a release blob under `accounts/<account>/releases/`, because a journaled clear reads it again at every view. The owner revokes a release with a plain delete, and copies the old version back to undo that |
 | All but the owner | Changes to the policy itself |
 
 An explicit refusal in a bucket policy overrides any role's own grant, so a role added later is refused without anyone remembering it.

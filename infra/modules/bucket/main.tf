@@ -171,6 +171,16 @@ locals {
         Action    = ["s3:DeleteObject", "s3:DeleteObjectVersion"]
         Resource  = ["${local.bucket_arn}/accounts/*/strategies/*/off.json"]
       }, local.all_but_condition.off),
+      {
+        # A release blob is named by its own SHA-256 and a journaled clear reads it again at
+        # every view, so no principal destroys a version of one. The owner revokes a release
+        # with a plain delete, which leaves the version to copy back.
+        Sid       = "RefuseReleaseVersionDeletes"
+        Effect    = "Deny"
+        Principal = "*"
+        Action    = "s3:DeleteObjectVersion"
+        Resource  = ["${local.bucket_arn}/accounts/*/releases/*"]
+      },
       merge({
         # Raising a cap raises a capital limit, which hard limit 1 keeps for the owner, and
         # copying an older version back is a PutObject too.

@@ -1,10 +1,14 @@
-"""Refuse a plan that deletes or replaces any queue, rule, target or queue policy.
+"""Refuse a plan that deletes, replaces or disables any queue, rule, target or queue policy.
 
 On shadow, paper and live a rule is never removed, as design.md's "Rules only grow, and
 a release checks them" says, so a rolled-back pin still finds every rule it needs. The
 apply role is refused each delete too, but that refusal comes too late: OpenTofu deletes a
 queue's policy before it removes the rule's target, so an apply refused at the target has
-already left the rule with no queue that admits it. So the shadow apply job pipes
+already left the rule with no queue that admits it. A rule disabled through `PutRule`
+carries no condition IAM can refuse, so this step is the only check on that. The
+session-ready check's own rules and dead-letter queue, under `module.session_ready`, are
+no release's routes, so they are left out, and every other address is guarded, a resource
+added outside the routes module included. So the shadow apply job pipes
 ``tofu show -json <plan>`` into this script between plan and apply, and the apply runs
 only when it exits 0.
 
@@ -40,13 +44,31 @@ GUARDED = frozenset(
 )
 
 
+# The session-ready check's instance, which #323 adds to infra/shadow.
+EXEMPT = ("module.session_ready.", "module.session_ready[")
+
+
+def _disabled(change: Mapping[str, Any]) -> bool:
+    # A plan holds `state` as the rule's stored value on an update and null on a create, and
+    # `is_enabled` null unless set, so only an explicit DISABLED or false disables it.
+    after = change.get("change", {}).get("after") or {}
+    return change.get("type") == "aws_cloudwatch_event_rule" and (
+        after.get("state") == "DISABLED" or after.get("is_enabled") is False
+    )
+
+
 def refused(plan: Mapping[str, Any]) -> list[str]:
-    """One line per guarded resource the plan deletes or replaces, sorted."""
+    """One line per guarded resource the plan deletes, replaces or disables, sorted."""
     found = []
     for change in plan.get("resource_changes") or []:
+        address = change.get("address", "")
+        if change.get("type") not in GUARDED or address.startswith(EXEMPT):
+            continue
         actions = change.get("change", {}).get("actions") or []
-        if change.get("type") in GUARDED and "delete" in actions:
-            found.append(f"{address_without_keys(change['address'])}: {'/'.join(actions)}")
+        if "delete" in actions:
+            found.append(f"{address_without_keys(address)}: {'/'.join(actions)}")
+        elif _disabled(change):
+            found.append(f"{address_without_keys(address)}: disable")
     return sorted(found)
 
 
@@ -54,7 +76,8 @@ def main(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> int:
     lines = refused(json.load(stdin))
     if lines:
         print(
-            "::error::the plan deletes or replaces a queue, rule, target or queue policy, "
+            "::error::the plan deletes, replaces or disables a queue, rule, target or queue "
+            "policy, "
             "and rules only grow on shadow, as docs/what-a-person-runs.md's "
             '"Roll back a bad apply on shadow" says.',
             file=stdout,
@@ -62,7 +85,10 @@ def main(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> int:
         for line in lines:
             print(line, file=stdout)
         return 1
-    print("the plan deletes no queue, rule, target or queue policy", file=stdout)
+    print(
+        "the plan deletes, replaces and disables no queue, rule, target or queue policy",
+        file=stdout,
+    )
     return 0
 
 

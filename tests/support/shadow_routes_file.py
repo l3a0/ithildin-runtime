@@ -15,8 +15,9 @@ Rules only grow on shadow, as design.md's "Rules only grow, and a release checks
 them" says, so a rolled-back pin still finds every rule it needs. So the file holds
 the table's routes and every rule the committed file already holds, and a route the
 table drops keeps its rule and its reader's queue. What holds a rule against a hand
-edit or a revert that drops it from the file is the apply role, which may delete no
-queue, rule or target, so such an apply fails with "access denied".
+edit or a revert that drops it from the file is the shadow apply job's guard,
+`infra/ci/refuse_route_deletes.py`, which refuses the plan before the apply, with the
+apply role's refusal of each delete as a backstop.
 
 Each queue moves a message to its dead-letter queue only after `MAX_RECEIVES`
 receives, because the receive loop hands a message back on purpose and each hand

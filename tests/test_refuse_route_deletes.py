@@ -9,6 +9,7 @@ from pathlib import Path
 from types import ModuleType
 
 import pytest
+import yaml
 
 SCRIPT = Path(__file__).parents[1] / "infra" / "ci" / "refuse_route_deletes.py"
 WORKFLOW = Path(__file__).parents[1] / ".github" / "workflows" / "infra.yml"
@@ -69,16 +70,75 @@ def test_creates_updates_and_other_deletes_pass() -> None:
     assert guard.main(io.StringIO(json.dumps(plan)), out) == 0
 
 
+def _change(address: str, kind: str, actions: list[str], after: dict | None) -> dict:
+    return {"address": address, "type": kind, "change": {"actions": actions, "after": after}}
+
+
+@pytest.mark.parametrize("after", [{"state": "DISABLED"}, {"is_enabled": False}])
+def test_a_rule_left_disabled_is_refused(after) -> None:
+    rule = 'module.routes.aws_cloudwatch_event_rule.this["data-x"]'
+    plan = {"resource_changes": [_change(rule, "aws_cloudwatch_event_rule", ["update"], after)]}
+    out = io.StringIO()
+    assert guard.main(io.StringIO(json.dumps(plan)), out) == 1
+    assert "module.routes.aws_cloudwatch_event_rule.this[…]: disable" in out.getvalue()
+
+
+@pytest.mark.parametrize(
+    "after", [{"state": "ENABLED"}, {"state": None, "is_enabled": None}, None, {}]
+)
+def test_a_rule_left_enabled_or_unset_passes(after) -> None:
+    rule = 'module.routes.aws_cloudwatch_event_rule.this["data-x"]'
+    plan = {"resource_changes": [_change(rule, "aws_cloudwatch_event_rule", ["update"], after)]}
+    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 0
+
+
+def test_the_session_ready_checks_own_route_may_go_and_every_other_address_is_guarded() -> None:
+    gone = ["delete"]
+    exempt = _plan(
+        (
+            "module.session_ready.aws_cloudwatch_event_rule.page[0]",
+            "aws_cloudwatch_event_rule",
+            gone,
+        ),
+        ("module.session_ready.aws_sqs_queue.dead_letter", "aws_sqs_queue", gone),
+    )
+    assert guard.main(io.StringIO(json.dumps(exempt)), io.StringIO()) == 0
+    outside = _plan(("aws_cloudwatch_event_rule.x", "aws_cloudwatch_event_rule", gone))
+    assert guard.main(io.StringIO(json.dumps(outside)), io.StringIO()) == 1
+
+
 def test_an_empty_plan_passes() -> None:
     assert guard.main(io.StringIO(json.dumps({})), io.StringIO()) == 0
 
 
-def test_the_shadow_apply_job_runs_the_guard_between_plan_and_apply() -> None:
-    text = WORKFLOW.read_text()
-    job = text[text.index("  apply-shadow:") :]
-    plan, guarded, apply = (
-        job.index("- name: Plan"),
-        job.index("refuse_route_deletes.py"),
-        job.index("- name: Apply"),
+def _shadow_steps() -> list[dict]:
+    jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
+    return jobs["apply-shadow"]["steps"]
+
+
+def _run(steps: list[dict], name: str) -> dict:
+    found = [s for s in steps if s.get("name") == name]
+    assert len(found) == 1, f"the shadow apply job has {len(found)} steps named {name!r}"
+    return found[0]
+
+
+def test_the_shadow_apply_job_runs_the_guard_on_the_plan_it_then_applies() -> None:
+    steps = _shadow_steps()
+    names = [s.get("name") for s in steps]
+    guard_name = "Refuse a plan that removes a queue, rule, target or queue policy"
+    assert names.index("Plan") < names.index(guard_name) < names.index("Apply")
+    plan, guard_step, apply = _run(steps, "Plan"), _run(steps, guard_name), _run(steps, "Apply")
+    # The guard reads the plan file the Apply step applies, and nothing lets a failure pass.
+    assert " ".join(guard_step["run"].replace("\\\n", " ").split()) == (
+        'tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" '
+        "| python3 infra/ci/refuse_route_deletes.py"
     )
-    assert plan < guarded < apply
+    assert '-out="$RUNNER_TEMP/shadow.tfplan"' in plan["run"]
+    assert " ".join(apply["run"].replace("\\\n", " ").split()).endswith(
+        '"$RUNNER_TEMP/shadow.tfplan" > /dev/null'
+    )
+    assert "auto-approve" not in apply["run"]
+    for step in (plan, guard_step, apply):
+        assert "continue-on-error" not in step and "if" not in step
+    # bash adds pipefail, so a failed `tofu show` fails the guard too.
+    assert yaml.safe_load(WORKFLOW.read_text())["defaults"]["run"]["shell"] == "bash"

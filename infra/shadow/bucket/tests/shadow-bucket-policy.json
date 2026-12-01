@@ -230,6 +230,15 @@
       "Sid": "RefuseOffSwitchDeletes"
     },
     {
+      "Action": "s3:DeleteObjectVersion",
+      "Effect": "Deny",
+      "Principal": "*",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/accounts/*/releases/*"
+      ],
+      "Sid": "RefuseReleaseVersionDeletes"
+    },
+    {
       "Action": [
         "s3:PutObject",
         "s3:DeleteObject",
