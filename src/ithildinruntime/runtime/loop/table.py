@@ -82,8 +82,7 @@ class Stage:
 class Hears:
     """A control blob a component hears beside its inputs, such as the run's stop.
 
-    `key` is a route's wildcard pattern, where `{deployment}` stands for the
-    deployment the routes are generated for.
+    `key` is the end of the blob's key, a route's suffix, such as `/stop.json`.
     """
 
     component: str
@@ -200,10 +199,10 @@ class Table:
         return {name: self._strategies[name].config_hash for name in names}
 
 
-def _result_pattern(deployment: str, stage: str) -> str:
-    # The run and the decision each fill one part of the key, and `*`
-    # stands for both, so the pattern ends with the stage's whole name.
-    return f"runs/{deployment}/*/{stage}/result.json"
+def _result_suffix(stage: str) -> str:
+    # The stage's whole name and the file, which every deployment's, run's and
+    # decision's result of that stage ends with.
+    return f"/{stage}/result.json"
 
 
 def routes(table: Table, deployment: str) -> tuple[Route, ...]:
@@ -213,6 +212,10 @@ def routes(table: Table, deployment: str) -> tuple[Route, ...]:
     the result of each of its own stages that keeps the plan's order, so another
     instance of it learns that decision N−1 is stored. It also hears every
     control blob the table names for it.
+
+    Each route matches the end of a key, so the routes are the same for every
+    deployment and `deployment` only checks the key form. `Table` refuses a stage
+    whose name ends with another's, so no route hears another stage's results.
     """
     result_key(deployment, "2000-01-03", _ANY_DECISION, "check")
     found: set[Route] = set()
@@ -221,9 +224,9 @@ def routes(table: Table, deployment: str) -> tuple[Route, ...]:
         if stage.keeps_order:
             heard = (*heard, stage.name)
         for name in heard:
-            found.add(Route(stage.component, EventKind.CREATED, _result_pattern(deployment, name)))
+            found.add(Route(stage.component, EventKind.CREATED, _result_suffix(name)))
     for control in table.hears:
-        found.add(Route(control.component, control.kind, control.key.format(deployment=deployment)))
+        found.add(Route(control.component, control.kind, control.key))
     return tuple(sorted(found, key=lambda r: (r.reader, r.key, r.kind)))
 
 
@@ -233,6 +236,9 @@ def event_pattern(route: Route, bucket: str) -> dict[str, Any]:
     It matches `aws.s3` as the source, because EventBridge refuses a custom
     event whose source starts with `aws.`, so nobody can put a forged S3 event
     on the bus that a rule would pass on.
+
+    It matches the key by the route's ending, as EventBridge's `suffix`, or as
+    its `wildcard` for a route read back from a rule a bus already holds.
 
     This is the one place a rule's pattern is built. The moto side of the queue
     suite builds its rules from it, and `routes_file` writes it for an
@@ -246,7 +252,7 @@ def event_pattern(route: Route, bucket: str) -> dict[str, Any]:
         "detail-type": [str(route.kind)],
         "detail": {
             "bucket": {"name": [bucket]},
-            "object": {"key": [{"wildcard": route.key}]},
+            "object": {"key": [{"wildcard" if route.wildcard else "suffix": route.key}]},
         },
     }
 

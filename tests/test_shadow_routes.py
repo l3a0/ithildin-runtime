@@ -6,6 +6,8 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from ithildinruntime.core import EventKind, Route
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS, deployment_table
 from ithildinruntime.runtime.loop import QueueSettings, routes, routes_file
@@ -63,7 +65,7 @@ def test_the_configuration_names_each_queue_as_the_release_does() -> None:
 def test_a_rule_the_table_drops_stays_with_its_readers_queue() -> None:
     # An earlier file that also held a route no release names any more, for a reader no
     # stage reads for any more.
-    gone = Route("retired", EventKind.CREATED, "runs/shadow/*/retired/result.json")
+    gone = Route("retired", EventKind.CREATED, "/retired/result.json")
     table = shadow_routes_file.kept(shadow_routes_file.text('{"rules": []}'))
     settings = QueueSettings(SHADOW.visibility, shadow_routes_file.MAX_RECEIVES)
     earlier = routes_file(
@@ -73,3 +75,34 @@ def test_a_rule_the_table_drops_stays_with_its_readers_queue() -> None:
     assert gone.name in [r["name"] for r in document["rules"]]
     assert "retired" in [q["reader"] for q in document["queues"]]
     assert {r.name for r in table} <= {r["name"] for r in document["rules"]}
+
+
+def test_the_wildcard_rules_shadows_bus_holds_stay_and_no_route_adds_one() -> None:
+    """EventBridge refuses a bus a 31st rule that matches by wildcard, as #357 measured."""
+    document = json.loads(shadow_routes_file.PATH.read_text())
+    forms = [next(iter(r["pattern"]["detail"]["object"]["key"][0])) for r in document["rules"]]
+    assert forms.count("wildcard") == 30
+    assert set(forms) == {"wildcard", "suffix"}
+    # Every route the table needs is a suffix rule, so none of them adds a wildcard.
+    table = routes(deployment_table(SHADOW.deployment), SHADOW.deployment.name)
+    assert not any(r.wildcard for r in table)
+    names = {r["name"] for r in document["rules"]}
+    assert {r.name for r in table} <= names
+    # A wildcard rule read back keeps its form and so its name, and a file without it
+    # keeps the suffix rules alone.
+    kept = shadow_routes_file.kept(shadow_routes_file.PATH.read_text())
+    assert sum(r.wildcard for r in kept) == 30
+    assert {r.name for r in kept} == names
+
+
+def test_a_rule_matching_its_key_another_way_is_refused() -> None:
+    rule = {
+        "name": "alpha-x",
+        "reader": "alpha",
+        "pattern": {
+            "detail-type": ["Object Created"],
+            "detail": {"object": {"key": [{"prefix": "runs/"}]}},
+        },
+    }
+    with pytest.raises(ValueError, match="matches its key by prefix"):
+        shadow_routes_file.kept(json.dumps({"rules": [rule]}))

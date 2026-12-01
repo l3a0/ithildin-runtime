@@ -23,7 +23,7 @@ from tests.support import queues as q
 # The stand-in table, with every component hearing the run's stop.
 TABLE = Table(
     stages=q.TABLE.stages,
-    hears=tuple(Hears(c, EventKind.CREATED, "runs/{deployment}/*/stop.json") for c in q.COMPONENTS),
+    hears=tuple(Hears(c, EventKind.CREATED, "/stop.json") for c in q.COMPONENTS),
     strategies=q.TABLE.strategies,
 )
 STOP = run_stop_key(q.DEPLOYMENT, q.RUN)

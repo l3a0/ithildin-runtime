@@ -70,8 +70,8 @@ def spec(request: pytest.FixtureRequest, tmp_path) -> StoreSpec:
 def test_a_key_a_test_route_would_hear_is_refused() -> None:
     """A store key under a route's pattern would put a message on a queue a suite reads."""
     spec = StoreSpec("folder", root="unused", run="local", case="case")
-    with pytest.raises(ValueError, match=r"runs/ci/\*/smoke/\*"):
-        spec.key("smoke/a.json")
+    with pytest.raises(ValueError, match=r"/smoke\.json"):
+        spec.key("a/smoke.json")
     # The layout the test role's grants admit, which only the bucket run would otherwise show.
     assert spec.key("alpha/a.json") == "runs/ci/local/store/case/alpha/a.json"
     assert spec.lease(2) == "leases/plans/ci/local-case-2.json"
@@ -81,29 +81,39 @@ def test_a_routes_file_the_check_cannot_read_is_refused(tmp_path) -> None:
     from tests.support import stores
 
     # The file `routes_file` writes, each rule's pattern as `event_pattern` builds it.
-    routes = [Route("alpha", EventKind.CREATED, "a/*/b"), Route("alpha", EventKind.REMOVED, "c/*")]
+    routes = [
+        Route("alpha", EventKind.CREATED, "/b.json"),
+        Route("alpha", EventKind.REMOVED, "/c.json"),
+        # A rule of the earlier form, which shadow's bus still holds, reads back too.
+        Route("alpha", EventKind.CREATED, "w/*/x.json", wildcard=True),
+    ]
     rules = json.loads(routes_file(routes, {"alpha": QueueSettings(30, 3)}, "bucket"))
     path = tmp_path / "routes-rules.json"
     path.write_text(json.dumps(rules))
-    assert sorted((r.kind, r.key) for r in stores._routes(path)) == sorted(
-        (r.kind, r.key) for r in routes
+    assert sorted((r.kind, r.key, r.wildcard) for r in stores._routes(path)) == sorted(
+        (r.kind, r.key, r.wildcard) for r in routes
     )
     # A delete route hears a key the bucket's expiry removes, so its keys are refused too.
-    with pytest.raises(ValueError, match=r"c/\*"):
-        stores._unrouted("c/key.json", path)
+    with pytest.raises(ValueError, match=r"/c\.json"):
+        stores._unrouted("any/deployment/c.json", path)
+    with pytest.raises(ValueError, match=r"w/\*/x\.json"):
+        stores._unrouted("w/run/x.json", path)
     assert stores._unrouted("d/key.json", path) == "d/key.json"
+    assert stores._unrouted("d/bc.json", path) == "d/bc.json"
 
     # A rule may list several kinds and several key patterns, and each pair is a route.
     wide = json.loads(json.dumps(rules))
     wide["rules"][0]["pattern"]["detail-type"] = ["Object Created", "Object Deleted"]
     wide["rules"][0]["pattern"]["detail"]["object"]["key"] = [
-        {"wildcard": "e/*"},
-        {"wildcard": "f/*"},
+        {"suffix": "/e.json"},
+        {"suffix": "/f.json"},
     ]
     wide_path = tmp_path / "routes-wide.json"
     wide_path.write_text(json.dumps(wide))
     assert {(r.kind, r.key) for r in stores._routes(wide_path)} >= {
-        (kind, key) for kind in (EventKind.CREATED, EventKind.REMOVED) for key in ("e/*", "f/*")
+        (kind, key)
+        for kind in (EventKind.CREATED, EventKind.REMOVED)
+        for key in ("/e.json", "/f.json")
     }
 
     def with_keys(entries: list) -> dict:
@@ -119,7 +129,7 @@ def test_a_routes_file_the_check_cannot_read_is_refused(tmp_path) -> None:
 
     for body, words in (
         (with_key({"prefix": "runs/"}), "cannot read"),
-        (with_key({"wildcard": "a/*", "prefix": "a/"}), "cannot read"),
+        (with_key({"suffix": "/a.json", "prefix": "a/"}), "cannot read"),
         (with_keys([]), "cannot read"),
         (
             {

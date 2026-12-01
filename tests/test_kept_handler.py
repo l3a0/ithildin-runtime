@@ -38,7 +38,8 @@ HELD = Kind("execution.lease-held-long", "Alarms on leases and takeover", "The k
 LATE = Kind("execution.switch-cancel-late", "Alarms on the order path", "A cancel")
 WITH_KEPT = Table(
     stages=TABLE.stages,
-    hears=(*TABLE.hears, Hears("alpha", EventKind.CREATED, KEY)),
+    # The route hears the end of the key, which only this account's switch ends with.
+    hears=(*TABLE.hears, Hears("alpha", EventKind.CREATED, "/a-1/switch.json")),
     strategies=TABLE.strategies,
 )
 TAKEN = datetime(2026, 11, 29, 20, 40, tzinfo=UTC)

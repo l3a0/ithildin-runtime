@@ -335,9 +335,7 @@ def test_execution_hears_its_accounts_kill_switch() -> None:
     from ithildinruntime.core import EventKind, Route
 
     table = stage_table(load_strategies(STRATEGIES, [NAME]))
-    assert Route("execution", EventKind.CREATED, "accounts/*/switch.json") in routes(
-        table, DEPLOYMENT
-    )
+    assert Route("execution", EventKind.CREATED, "/switch.json") in routes(table, DEPLOYMENT)
 
 
 def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypatch) -> None:

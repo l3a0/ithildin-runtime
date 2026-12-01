@@ -233,7 +233,9 @@ def test_a_write_reaches_every_reader_its_routes_name_and_no_other(
     }
     if not side.on_aws:
         # The test role writes only under runs/ci/, so this key is the folder's and moto's.
-        written[result_key("other", case.run, case.at(), "feed")] = set()
+        # A route matches a key's ending, so another deployment's result of the same
+        # stage reaches the same readers, whose exact key check finds nothing to do.
+        written[result_key("other", case.run, case.at(), "feed")] = {"alpha", "risk"}
     for key in written:
         _write(store, key)
     expected = {

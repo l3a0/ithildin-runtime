@@ -2067,9 +2067,7 @@ def test_the_row_is_shared_and_reads_every_model_in_order() -> None:
         "cost/reversal",
     )
     heard = {r.key for r in routes(ONE, DEPLOYMENT) if r.reader == "portfolio"}
-    assert heard == {
-        f"runs/{DEPLOYMENT}/*/{stage}/result.json" for stage in ONE.stage("portfolio").inputs
-    }
+    assert heard == {f"/{stage}/result.json" for stage in ONE.stage("portfolio").inputs}
     assert dict(TWO.hashes_for("portfolio")) == {
         "chan": CHAN.config_hash,
         "reversal": SECOND.config_hash,
