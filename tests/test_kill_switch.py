@@ -799,10 +799,14 @@ def test_passes_past_a_decisions_numbered_keys_each_store_their_read() -> None:
             stage(lambda: None)
         made.clock.at += timedelta(seconds=10)
     reads = [e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key]
-    assert len({e.ref.key for e in reads}) == len(reads) >= 5
-    # Each pass numbers its keys from 1 and reads the open orders twice, so its two reads
-    # are stored as 1 and 2, and no key passes 2.
-    assert {int(e.ref.key.rsplit("-", 1)[1].removesuffix(".json")) for e in reads} == {1, 2}
+    assert len({e.ref.key for e in reads}) == len(reads)
+    # Each pass numbers its keys from 1 under its own time and reads the open orders twice,
+    # so its two reads are stored as 1 and 2, in that order.
+    passes: dict[str, list[int]] = {}
+    for e in reads:
+        when, _, n = e.ref.key.rsplit("/", 1)[1].removesuffix(".json").rpartition("-orders-")
+        passes.setdefault(when, []).append(int(n))
+    assert len(passes) == 5 and all(ns == [1, 2] for ns in passes.values())
 
 
 def test_an_order_left_sending_keeps_the_pass_from_reading_done(monkeypatch) -> None:
