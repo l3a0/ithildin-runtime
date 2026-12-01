@@ -10,7 +10,8 @@ in this order. docs/architecture/06-runtime.md's `#### What recover does, step b
 step` says why each comes where it does.
 
 1. Data's result and its snapshot. Where data halted on a snapshot it could
-   not store or read back as stored, or on a price of unstated kind, the
+   not store or read back as stored, a price of unstated kind or a quote its
+   own check refused, the
    account is held as `execution/holds.py` says, since data does not know the
    account.
 2. The answers this process still owes the journal, a view of the journal, a

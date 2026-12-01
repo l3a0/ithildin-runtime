@@ -263,7 +263,7 @@ finished. Each quality has a home in these two docs.
 4. **Operability.** A person acts through the one `ithildin` tool, every
    halt says why, and every live halt that writes a hold holds until the owner
    clears it, as what-a-person-runs.md's `## What a person runs` says. The rest
-   of the rule that every live halt holds is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s, as
+   of the rule that every live halt holds is proposed for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), as
    [A halt is final for its decision](#rule-7-a-halt-is-final-for-its-decision) says.
 5. **Monitoring.** A monitoring component reports every decision and
    raises one alarm per cause, rarely more and never none, and a dead-man
@@ -2407,8 +2407,8 @@ finds it there.
    [How the caps are held to the stress move's record](architecture/05-building-blocks.md#how-the-caps-are-held-to-the-stress-moves-record) says.
 2. **A halt that holds a shadow or paper account until a person clears
    it**, for every cause but those [A halt is final for its decision](#rule-7-a-halt-is-final-for-its-decision) names for shadow and paper. Slice 1
-   builds the one holding-halt check for every cause, because live holds on
-   every cause, and the hard caps blob's set of holding causes decides
+   builds the one holding-halt check for the causes that write a hold, and live
+   holds on every one of them, and the hard caps blob's set of holding causes decides
    which apply only where `release_needs_blob` reads as not set, as [A halt is final for its decision](#rule-7-a-halt-is-final-for-its-decision) says. So holding a shadow or paper account on
    more causes waits only for the owner to widen that set. Once a day, a
    persistent cause such as a book that disagrees with the broker halts the
