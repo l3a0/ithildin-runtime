@@ -3,8 +3,9 @@
 docs/design.md's `### How a component learns of a change` holds the rules this
 module follows, in its list under "One receive loop hands work to a pool of
 handlers". The loop reads its queue, turns each event into the stage and
-decision it concerns, and hands that item to a pool of handler threads. The
-lease steps and execution's kill switch handler are #10's and #11's.
+decision it concerns, and hands that item to a pool of handler threads. One
+handler may be kept for a control blob, as item 13 says, which is how execution
+serves its account's kill switch. The lease steps are #10's and #11's.
 
 How the loop runs, in order.
 
@@ -16,7 +17,8 @@ How the loop runs, in order.
    start, so a check slowed by a store outage never reads as a hung worker,
    and `stop` ends the check.
 2. **It receives only for free handlers.** It asks the queue for at most as
-   many events as it has handlers no event or check has taken, up to ten.
+   many events as it has handlers no event or check has taken, up to ten, and
+   one more where a handler is kept, as item 13 says.
 3. **An event is only a reason to wake.** The loop deletes an event from
    another bucket, outside its routes, or about a decision already stored or
    already in a handler. It reads only keys it builds from the plan and the
@@ -28,7 +30,8 @@ How the loop runs, in order.
    unanswered, so SQS hands it out again once its visibility runs out, and on
    a named pipe it is gone. A full check that met such a store runs again
    from the ticker until one completes. A heard control blob's event names
-   no decision, so it wakes a check and is deleted. The run's stop is the one
+   no decision, so it wakes a check and is deleted, apart from the kept
+   handler's, which item 13 holds. The run's stop is the one
    the loop acts on, as item 12 says, and no component may rely on hearing
    any other.
 4. **A stage that keeps the plan's order starts decision N only once its own
@@ -120,6 +123,25 @@ How the loop runs, in order.
     reads as no stop yet, so an outage never ends a run early. Another run's
     stop names another key, so it ends nothing. A loop already stopping once
     its first check is done starts no receiver.
+13. **One handler may be kept for a control blob's key**, `Kept`, which #237
+    builds for execution's kill switch with #150. It runs in a thread of its
+    own, so the stages have one handler fewer and it never waits for one, and
+    a receive always asks for one more event than the stages' free handlers,
+    so the blob's event is heard while every other handler is busy. Any other
+    event that then finds no free handler goes back at once, and the next
+    receive waits a tick. The loop runs it at every start before its run's stop
+    is stored, before the first check, and on each event of the key, holding
+    the event until a run is done with nothing owed. An event that comes while it runs runs it again
+    once it ends. A run that returns `False`, or raises anything but
+    `core.Waiting`, is run again `again_after` later from the ticker, and one
+    that raises alarms with its reason. One that raises `core.Waiting` is run
+    again `wake_after` later, and alarms once for each lease `taken` it has
+    waited past `held_after`, counted from the lease's own `taken` to the
+    handler's clock at the take, so no wall clock of the loop's counts. A wait
+    with no `taken` counts toward no bound. Its message is extended while it
+    runs or is owed a run, and a drain returns it unless the last run was done.
+    No check starts it, and a stage handler that raises `core.Waiting` halts
+    its decision as an error it did not handle.
 
 Every limit is measured on the timer's monotonic reading.
 """
@@ -153,6 +175,7 @@ from ithildinruntime.core import (
     Storage,
     StoreUnavailable,
     Timer,
+    Waiting,
     decision_part,
     read_result_key,
     result_key,
@@ -169,7 +192,7 @@ from .alarms import (
 )
 from .table import Stage, Table, routes
 
-__all__ = ["Handler", "Item", "LoopFailed", "ReceiveLoop"]
+__all__ = ["Handler", "Item", "Kept", "KeptHandler", "LoopFailed", "ReceiveLoop"]
 
 # SQS hands at most ten messages to one receive.
 _MOST_PER_RECEIVE = 10
@@ -205,6 +228,41 @@ class Handler(Protocol):
     def __call__(self, item: Item, report: Progress) -> DecisionResult: ...
 
 
+class KeptHandler(Protocol):
+    """The work of the one handler a loop keeps for a control blob, such as execution's kill switch.
+
+    It returns `True` once its work is done, or where the blob is absent, and
+    `False` where a later run is owed, such as while a cancel is pending. It
+    raises `core.Waiting` on a lease another handler holds, and anything else on
+    a fault, which the loop alarms. Either way the loop runs it again later, so
+    each run reads what storage holds afresh.
+    """
+
+    def __call__(self, report: Progress) -> bool: ...
+
+
+@dataclass(frozen=True)
+class Kept:
+    """One handler kept for one control blob's key, and how the loop runs it again.
+
+    - `key` is the blob's key, whose events reach the loop through a `Hears`
+      row of the table.
+    - `failed` is the kind of alarm a run that raises sends, scoped by the key.
+    - `held` is the kind of alarm a wait sends once the lease's holder has held
+      it for more than `held_after` seconds, counted from the lease's own `taken`.
+    - `again_after` is how long after a run that is not done, or that failed,
+      the ticker runs it again, and `wake_after` how long after a wait.
+    """
+
+    key: str
+    handler: KeptHandler
+    failed: Kind
+    held: Kind
+    held_after: float = 70.0
+    again_after: float = 10.0
+    wake_after: float = 2.0
+
+
 class LoopFailed(Exception):
     """A halt the loop could not store, an item it could not finish, or a queue
     it could not read or answer.
@@ -232,12 +290,37 @@ class _Running:
         return "" if self.ended is None else f". The item had ended with {self.ended}"
 
 
+@dataclass(eq=False)
+class _KeptRun:
+    """The kept handler's state: idle, running, or waiting for the ticker to run it again."""
+
+    messages: list[Event] = field(default_factory=list)
+    # From its start until the loop has handled how it ended.
+    running: bool = False
+    # Set by its thread's end, before the loop has handled it.
+    finished: bool = False
+    said: object = None
+    # An event of the key came while it ran, so it runs again as soon as it ends.
+    again: bool = False
+    # The ticker's reading at which it runs again, or `None` where nothing is owed.
+    due: float | None = None
+    last_report: float = 0.0
+    extended: float = 0.0
+    extending: bool = False
+    # What its last run ended with: done, again, wait, failed or stopped.
+    outcome: str | None = None
+    # Each lease's key and `taken` whose long hold this instance has alarmed on.
+    alarmed: set[tuple[str, datetime]] = field(default_factory=set)
+
+
 class _Progress:
     """The `report` one handler is handed, which reads the loop's stop and cannot ask it."""
 
     __slots__ = ("_running", "_timer", "_wait")
 
-    def __init__(self, running: _Running, timer: Timer, wait: Callable[[float], bool]) -> None:
+    def __init__(
+        self, running: _Running | _KeptRun, timer: Timer, wait: Callable[[float], bool]
+    ) -> None:
         self._running = running
         self._timer = timer
         self._wait = wait
@@ -296,6 +379,7 @@ class ReceiveLoop:
         stop_timeout: float = 30.0,
         deaf_after: float = 60.0,
         stop_key: str | None = None,
+        kept: Kept | None = None,
     ) -> None:
         stages = table.stages_of(component)
         if not stages:
@@ -305,6 +389,8 @@ class ReceiveLoop:
             raise ValueError(f"{component} needs a handler for each of {sorted(names)}")
         if pool_size < 1:
             raise ValueError("a pool holds at least one handler")
+        if kept is not None and pool_size < 2:
+            raise ValueError("a pool that keeps a handler holds at least one more for the stages")
         if not table.strategies:
             raise ValueError("the table declares no strategy, so no blob could name its hash")
         self._worker = worker
@@ -368,6 +454,9 @@ class ReceiveLoop:
         self._stop_key = stop_key
         self._reading_stop = False
         self._read_stop_at = float("-inf")
+        # The handler kept for a control blob, and its state.
+        self._kept = kept
+        self._kept_run = _KeptRun() if kept is not None else None
 
     # Running and stopping
 
@@ -448,6 +537,7 @@ class ReceiveLoop:
         # Queue calls have threads of their own, so a slow one never holds up a check.
         self._answers = ThreadPoolExecutor(2, f"{self._worker}-answer")
         self._receiving = ThreadPoolExecutor(1, f"{self._worker}-receive")
+        self._kept_pool = ThreadPoolExecutor(1, f"{self._worker}-kept")
         self._slots = asyncio.Condition()
         # One task beats from the start until the hold ends, so no wait on
         # the loop's own work, from a check to the drain, holds the beat back.
@@ -460,6 +550,9 @@ class ReceiveLoop:
                     # A loop started after its run's stop runs no handler.
                     self._stopping = True
                 else:
+                    # The kept handler runs at every start before the run's stop, so a switch
+                    # pulled while this instance was down is served once it is up.
+                    self._start_kept()
                     await self._check(full=True)
                     await self._in_io(self._announce_newest)
             finally:
@@ -480,6 +573,8 @@ class ReceiveLoop:
                     await self._check(full=False)
                 elif kind == "recheck":
                     await self._check(full=True)
+                elif kind == "kept":
+                    await self._on_kept_ended()
         except Exception as error:
             # A bug, which ends the loop as a failure does, and which the
             # hold's alarm names.
@@ -509,6 +604,7 @@ class ReceiveLoop:
             self._receiving.shutdown(wait=False, cancel_futures=True)
             self._io.shutdown(wait=False, cancel_futures=True)
             self._answers.shutdown(wait=False, cancel_futures=True)
+            self._kept_pool.shutdown(wait=False, cancel_futures=True)
 
     def _held_keys(self) -> list[str]:
         with self._stored_lock:
@@ -518,7 +614,9 @@ class ReceiveLoop:
     def _beat_if_reporting(self) -> None:
         """Beat only while every busy handler has reported within the heartbeat limit."""
         now = self._timer.monotonic()
-        busy = [r for r in self._running.values() if not r.done]
+        busy: list[_Running | _KeptRun] = [r for r in self._running.values() if not r.done]
+        if self._kept_run is not None and self._kept_run.running and not self._kept_run.finished:
+            busy.append(self._kept_run)
         if all(now - r.last_report <= self._heartbeat_limit for r in busy):
             self._beat_quietly()
 
@@ -631,10 +729,23 @@ class ReceiveLoop:
 
     async def _drain(self) -> None:
         pending = [r for r in self._running.values() if not r.done]
+        kept = self._kept_run
         end = self._timer.monotonic() + self._stop_timeout
-        while pending and self._timer.monotonic() < end:
+
+        def kept_busy() -> bool:
+            return kept is not None and kept.running and not kept.finished
+
+        while (pending or kept_busy()) and self._timer.monotonic() < end:
             await asyncio.sleep(min(0.05, self._tick))
             pending = [r for r in pending if not r.done]
+        if kept is not None:
+            # A kept run's messages are deleted only once it is done with nothing owed, so
+            # a wait, a run owed again or one cut by the stop leaves them for the next start.
+            done = kept.finished and kept.outcome == "done" and not kept.again
+            answer = self._queue.done if done else self._queue.release
+            for message in kept.messages:
+                await self._quietly(answer, message)
+            kept.messages.clear()
         for running in self._running.values():
             if running.done:
                 await self._finish_messages(running)
@@ -697,18 +808,28 @@ class ReceiveLoop:
         return self._stopping or self._stop_asked.is_set()
 
     def _free(self) -> int:
-        return self._pool_size - len(self._running)
+        """Handlers free for the stages, leaving out the one kept for a control blob."""
+        return self._pool_size - (self._kept is not None) - len(self._running)
+
+    def _receivable(self) -> int:
+        """How many events a receive may ask for: one for each free handler, the kept one too.
+
+        The kept handler is always counted, so its blob's event is received while every
+        other handler is busy. Any other event that then finds no free handler goes
+        back to the queue at once.
+        """
+        return self._free() + (self._kept is not None)
 
     async def _receiver(self) -> None:
         assert self._loop is not None and self._inbox is not None
         while not self._stopping:
             async with self._slots:
-                await self._slots.wait_for(lambda: self._free() > 0 or self._stopping)
+                await self._slots.wait_for(lambda: self._receivable() > 0 or self._stopping)
             if self._stopping:
                 return
             # A check can take a handler while this receive waits. An event
             # that then finds no free handler goes back to the queue at once.
-            limit = min(self._free(), _MOST_PER_RECEIVE)
+            limit = min(self._receivable(), _MOST_PER_RECEIVE)
             try:
                 events = await self._loop.run_in_executor(
                     self._receiving, self._receive_or_return, limit
@@ -749,6 +870,10 @@ class ReceiveLoop:
                 handled = self._loop.create_future()
                 self._inbox.put_nowait(("events", (events, handled)))
                 await handled
+                if self._kept is not None and self._free() <= 0:
+                    # Only the kept handler's slot asked, so an event for a busy stage went
+                    # back at once, and the next receive waits a tick rather than spin on it.
+                    await asyncio.sleep(self._tick)
 
     def _alarm_unanswered(self, now: float, refused: QueueUnavailable) -> None:
         """Alarm once when the queue has answered nothing for longer than `deaf_after`.
@@ -792,6 +917,9 @@ class ReceiveLoop:
             if self._stop_key is not None and event.key == self._stop_key and self._wanted(event):
                 # An event is only a reason to read sooner. The read decides.
                 self._spawn(self._read_stop())
+            if self._kept is not None and event.key == self._kept.key and self._wanted(event):
+                self._hand_kept(event)
+                continue
             items = self._items_for(event) if self._wanted(event) else []
             attached = False
             unplaced = False
@@ -1171,6 +1299,128 @@ class ReceiveLoop:
         record = self._storage.halt_record(halt, found_outputs=found)
         return DecisionResult(header=header, outputs=(), halt=record)
 
+    # The kept handler
+
+    def _hand_kept(self, event: Event) -> None:
+        """Hold an event of the kept handler's key, and run the handler now or once it ends."""
+        kept = self._kept_run
+        assert kept is not None
+        if not kept.messages:
+            kept.extended = self._timer.monotonic()
+        kept.messages.append(event)
+        if kept.running or self._ending():
+            # A run owes this event, so the drain returns it rather than deleting it.
+            kept.again = True
+        else:
+            self._start_kept()
+
+    def _start_kept(self) -> None:
+        kept = self._kept_run
+        if kept is None or kept.running or self._ending():
+            return
+        assert self._loop is not None and self._inbox is not None
+        kept.running, kept.finished, kept.again, kept.due = True, False, False, None
+        kept.outcome, kept.said = None, None
+        kept.last_report = self._timer.monotonic()
+        future = self._loop.run_in_executor(self._kept_pool, self._work_kept, kept)
+        inbox = self._inbox
+
+        def ended(done: asyncio.Future) -> None:
+            if done.cancelled():
+                kept.outcome, said = "stopped", None
+            elif (error := done.exception()) is not None:
+                kept.outcome, said = "failed", _said(error)
+            else:
+                kept.outcome, said = done.result()
+            kept.said, kept.finished = said, True
+            inbox.put_nowait(("kept", None))
+
+        future.add_done_callback(ended)
+
+    def _work_kept(self, kept: _KeptRun) -> tuple[str, object]:
+        """Run the kept handler once, in its own thread, and say what it ended with."""
+        assert self._kept is not None
+        report = _Progress(kept, self._timer, self._stop_asked.wait)
+        try:
+            done = self._kept.handler(report)
+        except Waiting as waiting:
+            return "wait", waiting
+        except Halt as halt:
+            return "failed", _escaped(halt.reason)
+        except Stopped as stopped:
+            if self._stop_asked.is_set():
+                return "stopped", None
+            return "failed", f"{_said(stopped)}, and no stop was asked"
+        except BaseException as error:
+            return "failed", f"an error it did not handle: {_said(error)}"
+        if done is True:
+            return "done", None
+        if done is False:
+            return "again", None
+        return "failed", f"it returned {type(done).__name__}, neither True nor False"
+
+    async def _on_kept_ended(self) -> None:
+        kept, rules = self._kept_run, self._kept
+        assert kept is not None and rules is not None
+        if not kept.running or not kept.finished:
+            return
+        kept.running = False
+        outcome, said = kept.outcome, kept.said
+        now = self._timer.monotonic()
+        if outcome == "stopped":
+            return
+        if outcome == "done" and not kept.again:
+            for message in kept.messages:
+                await self._quietly(self._queue.done, message)
+            kept.messages.clear()
+            return
+        if outcome == "wait" and isinstance(said, Waiting):
+            kept.due = now + rules.wake_after
+            self._held_long(said)
+        elif outcome == "failed":
+            kept.due = now + rules.again_after
+            self._send(rules.failed(f"{self._worker}: {said}", scope=rules.key))
+        else:
+            kept.due = now + rules.again_after
+        if kept.again:
+            self._start_kept()
+
+    def _held_long(self, waiting: Waiting) -> None:
+        """Alarm once for each lease `taken` this instance has waited past the bound."""
+        kept, rules = self._kept_run, self._kept
+        assert kept is not None and rules is not None
+        if waiting.taken is None or waiting.seen is None:
+            # A take that lost a race read no lease of the winner's, so it counts toward nothing.
+            return
+        held = (waiting.seen - waiting.taken).total_seconds()
+        mark = (waiting.key, waiting.taken)
+        if held <= rules.held_after or mark in kept.alarmed:
+            return
+        kept.alarmed.add(mark)
+        holder = waiting.holder or "a holder the lease does not name"
+        self._send(
+            rules.held(
+                f"{self._worker}: the account's lease at {waiting.key} has been held by {holder} "
+                f"for {held:.0f} seconds since {waiting.taken.isoformat()}, past the bound of "
+                f"{rules.held_after:.0f} seconds, and the work kept for {rules.key} waits on it. "
+                f"{_escaped(waiting.reason)}",
+                scope=f"{waiting.key}:{waiting.taken.isoformat()}",
+            )
+        )
+
+    def _tick_kept(self, now: float) -> None:
+        kept = self._kept_run
+        if kept is None:
+            return
+        if not kept.running and kept.due is not None and now >= kept.due and not self._ending():
+            self._start_kept()
+        holding = kept.running or kept.due is not None
+        due = now - kept.extended >= self._extend_every
+        if kept.messages and holding and due and not kept.extending:
+            kept.extended = now
+            kept.extending = True
+            self._spawn(self._extend(kept))
+
     # The heartbeat and the visibility of held messages
 
     async def _beater(self) -> None:
@@ -1193,6 +1443,7 @@ class ReceiveLoop:
                     running.extended = now
                     running.extending = True
                     self._spawn(self._extend(running))
+            self._tick_kept(now)
             if self._stop_key is not None and now - self._read_stop_at >= self._extend_every:
                 self._spawn(self._read_stop())
             if not self._retrying and now - self._retried >= self._extend_every:
@@ -1231,7 +1482,7 @@ class ReceiveLoop:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    async def _extend(self, running: _Running) -> None:
+    async def _extend(self, running: _Running | _KeptRun) -> None:
         try:
             for message in list(running.messages):
                 await self._quietly(self._queue.extend, message)

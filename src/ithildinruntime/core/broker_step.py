@@ -3,7 +3,10 @@
 Two pages give it: the send stage's page when a plan stops with a leg that may
 be alone at the broker, and the supervisor's page for a cancel left unsettled
 past its deadline. Both state one rule from here, so a person who reads both
-about one pair is never told two things.
+about one pair is never told two things, apart from one case. Where the
+supervisor finds the account's kill switch pulled, or cannot read it, its page
+says to cancel every order still open, since the switch cancels legs of a whole
+pair on purpose, and that step wins.
 
 The rule states what to check on the broker's site rather than what the
 platform last read, since the site is what a person checks and the journal may

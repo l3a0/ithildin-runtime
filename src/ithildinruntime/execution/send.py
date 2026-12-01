@@ -353,8 +353,8 @@ class SendStage:
         An `Outage` and a `LeaseHeld` pass through with no reading. A loss read
         inside its stop leaves `halt` as it is, and a joined halt keeps its cause.
         """
-        # No step before 5 takes the account's lease today. A `LeaseHeld` passes through for the
-        # wait #237's plan ends one with, once a step before the loss takes the lease.
+        # No step before 5 takes the account's lease today. A `LeaseHeld` passes through, so a
+        # step before the loss that takes the lease one day halts as a send's held lease does.
         if isinstance(halt, (Outage, LeaseHeld)):
             return halt
         said = self._loss_after(halt.reason, at, f"the decision halted: {halt.reason}", report)

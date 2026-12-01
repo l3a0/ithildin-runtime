@@ -32,6 +32,14 @@ MAY_USE = {
         "core/halt.py",
         "runtime/loop/receive.py",
     },
+    # #237 item 4: only the kill switch's pass ends with a wait, and only at a take that found
+    # the account's lease held. `core` exports it and the loop catches it.
+    "Waiting": {
+        "core/__init__.py",
+        "core/halt.py",
+        "execution/switch.py",
+        "runtime/loop/receive.py",
+    },
 }
 
 
@@ -73,6 +81,7 @@ def test_only_the_listed_modules_wait_on_the_clock_or_end_on_a_stop() -> None:
         "report.wait_for_stop(1.0)",
         "raise Stopped('now')",
         "from ithildinruntime.core import Stopped as Ended",
+        "raise Waiting('held', key='leases/accounts/a.json')",
     ],
 )
 def test_each_way_to_use_a_name_is_found(source: str) -> None:

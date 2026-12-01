@@ -241,12 +241,14 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     stop = {"stop_fired", "stop_stored", "stop_cleared"}
     # A pause moves no order, as an opening, a read and a decision move none.
     # A takeover names late orders and moves none, and tests/test_order_lease.py folds it.
+    # The kill switch's done entry moves none, and tests/test_kill_switch.py folds it.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
         "decision",
         "pause",
         "takeover",
+        "switch_done",
         *unowned,
         *stop,
     }
@@ -1209,6 +1211,17 @@ def test_18_a_view_held_before_an_entry_shows_nothing_of_it_in_any_map() -> None
     entry = journal._build(body_of(filled(fill("f1", "b1", 4)), WRITER), AT, held.through)
     with pytest.raises(Halt, match="b1, which no order was acknowledged under"):
         after(held, entry)
+
+
+def test_18_a_view_held_before_a_cancel_holds_none_of_its_cause() -> None:
+    journal, name = at("Acknowledged")
+    held = journal.view()
+    _, newer = journal.record(held, cancel(name, cause=3), AT)
+    seq = newer.through.seq
+    assert dict(newer.causes) == {seq: 3}
+    assert seq not in held.causes and len(held.causes) == 0 and list(held.causes) == []
+    with pytest.raises(KeyError):
+        held.causes[seq]
 
 
 def test_18_the_newest_sent_at_is_the_latest_of_any_order() -> None:

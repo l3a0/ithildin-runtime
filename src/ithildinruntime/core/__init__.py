@@ -23,7 +23,7 @@ from .codec import (
 )
 from .exact import *  # noqa: F403
 from .exact import __all__ as _exact
-from .halt import Halt, Outage, Stopped
+from .halt import Halt, Outage, Stopped, Waiting
 from .keys import *  # noqa: F403
 from .keys import __all__ as _keys
 from .limits import *  # noqa: F403
@@ -47,6 +47,7 @@ from .names import (
     SIGNALS_OUTPUT,
     SIZING_OUTPUT,
     SNAPSHOT_OUTPUT,
+    SWITCH_STAGE,
     TARGET_OUTPUT,
     UNSTATED,
     VALUATION_OUTPUT,
@@ -85,6 +86,7 @@ from .storage import __all__ as _storage
 from .strategy import STRATEGIES, StrategyConfig, load_strategies, parse_strategy
 from .stress import *  # noqa: F403
 from .stress import __all__ as _stress
+from .switch import SwitchUnreadable, pull_part, read_kill_switch
 from .valuing import *  # noqa: F403
 from .valuing import __all__ as _valuing
 
@@ -105,6 +107,7 @@ __all__ = [
     "RISK_STAGE",
     "SCHEDULE_OUTPUT",
     "SEND_STAGE",
+    "SWITCH_STAGE",
     "SIGNALS_OUTPUT",
     "SIZING_OUTPUT",
     "SNAPSHOT_OUTPUT",
@@ -127,6 +130,8 @@ __all__ = [
     "TARGET_OUTPUT",
     "UNSTATED",
     "VALUATION_OUTPUT",
+    "SwitchUnreadable",
+    "Waiting",
     "build_plan",
     "decode",
     "encode",
@@ -141,6 +146,8 @@ __all__ = [
     "parse_sessions",
     "parse_strategy",
     "places",
+    "pull_part",
+    "read_kill_switch",
     "require_utc",
     "shows_instrument",
     "to_decimal",

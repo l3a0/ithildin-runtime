@@ -69,6 +69,7 @@ __all__ = [
     "UNSETTLED",
     "Keep",
     "journal_read",
+    "keep_at",
     "keeper",
     "read_broker",
     "recorded",
@@ -103,24 +104,14 @@ class Keep:
         self.made: list[BlobRef] = []
 
     def __call__(self, found: OrderLookup) -> BlobRef:
-        return self._stored(found, named=True)
+        return _stored(self._decision, self._key, found, named=True)
 
     def quietly(self, found: OrderLookup) -> BlobRef:
         """Store the answer, listed in the result and named in no header until `listed` names it."""
-        ref = self._stored(found, named=False)
+        ref = _stored(self._decision, self._key, found, named=False)
         if ref not in self.made:
             self.made.append(ref)
         return ref
-
-    def _stored(self, found: OrderLookup, *, named: bool) -> BlobRef:
-        try:
-            return self._decision.fresh(self._key, OrderLookup, found, named=named).ref
-        except CodecError:
-            # Its text quotes a field, and the field came from the broker.
-            raise Halt(
-                f"what the broker answered of {found.client_order_id} is no stored lookup, so it "
-                "is not stored and nothing settles the order"
-            ) from None
 
     def listed(self, refs: Sequence[BlobRef]) -> None:
         """List and name, in `refs`' order, each lookup of this stage at this decision alone."""
@@ -135,6 +126,29 @@ class Keep:
 def keeper(decision: StageDecision, deployment: str, run: str, stage: str, at: datetime) -> Keep:
     """Store each lookup of a decision afresh, at `lookup-<n>.json` under the stage's prefix."""
     return Keep(decision, deployment, run, stage, at)
+
+
+def keep_at(
+    decision: StageDecision, key_of: Callable[[int], str]
+) -> Callable[[OrderLookup], BlobRef]:
+    """Store each lookup afresh, at the first number `key_of` leaves free, named in every header.
+
+    The kill switch's pass hands it keys under the pull's own folder.
+    """
+    return lambda found: _stored(decision, key_of, found, named=True)
+
+
+def _stored(
+    decision: StageDecision, key_of: Callable[[int], str], found: OrderLookup, *, named: bool
+) -> BlobRef:
+    try:
+        return decision.fresh(key_of, OrderLookup, found, named=named).ref
+    except CodecError:
+        # Its text quotes a field, and the field came from the broker.
+        raise Halt(
+            f"what the broker answered of {found.client_order_id} is no stored lookup, so it "
+            "is not stored and nothing settles the order"
+        ) from None
 
 
 def read_broker(path: OrderPath, since: datetime) -> AccountRead:
