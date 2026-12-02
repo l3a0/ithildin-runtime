@@ -1,0 +1,13 @@
+[Unit]
+Description=ithildin: start the run's units at a boot inside a weekday's window
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+Wants=network-online.target
+After=network-online.target docker.service
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py boot --start 09:00:00 --stop 17:30:00 --zone America/New_York
+
+[Install]
+WantedBy=multi-user.target

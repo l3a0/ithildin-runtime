@@ -17,9 +17,8 @@ fail.
 
 The `aws` job runs pytest inside the test image with `docker run`, so its options before
 the image are held to a short list, and none may set a `PYTEST` variable. ci.yml's `image`
-job runs pytest only with `--collect-only`, which runs no test, so the test that every job
-a pull request runs is required leaves it out, and #320 makes the image's build a required
-check.
+job runs pytest only with `--collect-only`, which runs no test. It and the `units` job run on
+a pull request alone, and the ruleset requires both, the image's two jobs by their own names.
 
 These checks read text, so they see only the forms they name: pyproject.toml's
 pytest section, a second settings file at the root, the words in `DROPPING` in a
@@ -268,3 +267,11 @@ def test_every_job_a_pull_request_runs_is_required() -> None:
     }
     assert on_pulls == {"test", "replication", "slow-data"}
     assert on_pulls <= required
+    # The jobs a push to main skips, because publish.yml builds and checks that commit's image.
+    ci = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]
+    pull_only = {name for name, job in ci.items() if job.get("if") == "github.event_name != 'push'"}
+    assert pull_only == {"image", "units"}
+    # A reusable workflow's jobs report as `<caller> / <job>`, and a check that a failed `needs`
+    # skips reports as skipped, which passes, so each job of the image's build is required too.
+    image = yaml.safe_load((ROOT / ".github" / "workflows" / "image.yml").read_text("utf-8"))
+    assert {f"image / {job}" for job in image["jobs"]} | {"units"} <= required

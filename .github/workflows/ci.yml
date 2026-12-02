@@ -165,6 +165,40 @@ jobs:
     permissions:
       contents: read
 
+  # The real unit files under the runner's own systemd, on the image the `image` job built, so
+  # the image is built once. scripts/units_check.py installs host/ci, which differs from
+  # host/shadow only in the folders the units mount and the registry they pull from, and checks
+  # that every unit starts, each container is fenced, data asks its time servers, the watchdog
+  # kills a frozen worker, a worker crashed past its cap fails and pages, execution keeps on,
+  # the supervisor restarts under its cap, and the forwarder pages a line it reads from the
+  # journal. The ruleset requires it, and `image / wheels` and `image / image` beside it,
+  # because a required check that a failed `needs` skips reports as skipped, which GitHub
+  # counts as passing. A push to main skips it, as it skips the `image` job.
+  units:
+    if: github.event_name != 'push'
+    needs: image
+    # The VM's own release, Ubuntu 26.04 with systemd 259, by the owner's ruling on #202.
+    runs-on: ubuntu-26.04-arm
+    # The check took about 8 minutes on its first runs. 25 is about three times that.
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: runtime-image
+
+      - name: Load the runtime image
+        run: docker load --input runtime.tar
+
+      # Root, because it installs units, makes users and sets the runner's clock.
+      - name: Run the units under the runner's systemd
+        run: sudo python3 scripts/units_check.py
+
   # CLAUDE.md requires every .md file to pass markdownlint. Without this job
   # that rule is advice, which is how it sat in the repos this template came
   # from. The ruleset requires this check by name too.
