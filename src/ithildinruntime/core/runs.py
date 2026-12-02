@@ -19,6 +19,10 @@ format 1.
    strategy's halts folder. Execution's controls refuse every new order of a
    strategy while its folder holds a firing the release test in `release.py`
    does not release, and read nothing inside the blob.
+5. **`MatchRecord`** is one run of the outcome match and the retiring check,
+   at `match_key`. It names the journal position the match reached, so the
+   next run judges only the requests past it, and monitoring reads the newest
+   one's age.
 
 `CANCEL_CUTOFF` is how many minutes before the close the exchange's closing
 auction stops taking cancels, as 06-runtime.md's `#### The cancel cutoff`
@@ -33,6 +37,16 @@ and not in a caps blob, so a caps blob that is missing or unreadable cannot
 move them. #153 measures the 2 minutes against Alpaca's own time to confirm a
 cancel.
 
+`MATCH_EVERY` is how often the supervisor records a run of the outcome match
+while nothing new moves its position, and `MATCH_BOUND` how old the newest record
+may be when monitoring reads it at a decision or a ping-only entry. Six records
+fit inside the bound, so one write the store refused pages nothing.
+
+`newest_match` finds the newest such record of a deployment, in the run of a
+given day or one up to `MATCH_LOOK_BACK` before it. The supervisor's first match
+run of a process starts from it, and `ithildin halt clear` reads it before it
+clears a hold.
+
 `KILL_SWITCH_CANCELS` is how many cancels the kill switch's pass sends one order
 in one pull, a cancel the broker refused counting as one, before it leaves the
 order to a person at the broker's own site. A change to it is a change to a
@@ -42,28 +56,42 @@ limit.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
-from .records import _Record
+from .codec import decode
+from .keys import match_keys, match_prefix, run_part
+from .ports import BlobStore
+from .records import Mode, _Record
 from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
 
 __all__ = [
     "CANCEL_CUTOFF",
     "CANCEL_LIMIT",
     "KILL_SWITCH_CANCELS",
+    "MATCH_EVERY",
+    "MATCH_LOOK_BACK",
+    "MATCH_BOUND",
     "RUN_RECORD_FORMAT",
+    "MatchRecord",
     "RunHalt",
     "RunStop",
     "StrategyHalt",
     "SupervisorStart",
     "cancel_cutoff",
     "cancel_deadline",
+    "newest_match",
 ]
 
 RUN_RECORD_FORMAT = 1
 CANCEL_CUTOFF = 10
 CANCEL_LIMIT = timedelta(minutes=2)
 KILL_SWITCH_CANCELS = 3
+# How often the supervisor records a run of the outcome match while nothing moves its position,
+# and how old the newest record may be at a decision or a ping-only entry before monitoring pages.
+MATCH_EVERY = timedelta(minutes=5)
+MATCH_BOUND = timedelta(minutes=30)
+# How far back a reader looks for the newest match record, from the run of a given day.
+MATCH_LOOK_BACK = timedelta(days=14)
 
 
 def cancel_cutoff(at: datetime, sessions: SessionTable | None = None) -> datetime:
@@ -129,3 +157,43 @@ class StrategyHalt(_Record):
     reason: str
     run: str
     halted_at: datetime
+
+
+@dataclass(frozen=True)
+class MatchRecord(_Record):
+    """One run of the outcome match and the retiring check, which the supervisor writes.
+
+    - `through` is the journal position the match reached: every `decision`
+      entry numbered at or below it has had each of its requests judged, and
+      none past it has. A request still in flight holds it below its entry.
+    - `checked` is how many requests this run judged, and `unmatched` how many
+      of those it found with no outcome, whose strategies it halted.
+    - `retiring` says what the retiring check measured. While no registration
+      exists it measured nothing, and it halts nothing.
+    - `ran_at` is when the run finished.
+    """
+
+    format: int
+    deployment: str
+    run: str
+    through: int
+    checked: int
+    unmatched: int
+    retiring: str
+    ran_at: datetime
+
+
+def newest_match(store: BlobStore, deployment: str, mode: Mode, today: date) -> MatchRecord | None:
+    """The newest match record of the run of `today`, or of one up to `MATCH_LOOK_BACK` before.
+
+    It reads each day's run from `today` back, and stops at the first that holds
+    a record. A store's error, and a record that is not one, are raised.
+    """
+    day = today
+    while day >= today - MATCH_LOOK_BACK:
+        prefix = match_prefix(deployment, run_part(mode, day, day))
+        keys = match_keys(store.list(prefix, None), prefix)
+        if keys:
+            return decode(store.get(keys[-1]), MatchRecord)
+        day -= timedelta(days=1)
+    return None

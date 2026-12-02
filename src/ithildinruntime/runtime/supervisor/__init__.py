@@ -24,6 +24,10 @@ One start runs in this order.
 3. Outside a backtest it runs the hold after an unclean stop, as `hold` says,
    and alarms on each strategy a halt still holds from before. A hold check
    that cannot finish writes no plan and no release file.
+   Then it runs the outcome match and the retiring check to the journal's head,
+   as `match` says. Where they could not run it alarms and still releases its
+   workers, and a clear of the hold after an unclean stop waits for a match run
+   past it.
 4. It records its own start, numbered one past the newest of its boot, only now
    that the hold has finished, so a start that died mid-hold leaves none.
 5. It stores the run's plan, create-only. An equal plan already stored is
@@ -32,13 +36,15 @@ One start runs in this order.
    this boot.
 7. On each tick, outside a backtest, it checks the deadline of each order in
    doubt, as `deadline` says, and halts the run past it, and then stores its
-   heartbeat, which monitoring reads. It also reports to the session-ready
-   check every `READY_EVERY` seconds, from the first tick on, because the plan is
-   stored or read by then. The check is due each weekday morning, and a report
-   that fails is dropped as a beat is, since the check pages when reports stop.
+   heartbeat, which monitoring reads, and runs the outcome match again. It also
+   reports to the session-ready check every `READY_EVERY` seconds, from the first
+   tick on, because the plan is stored or read by then. The check is due each
+   weekday morning, and a report that fails is dropped as a beat is, since the
+   check pages when reports stop.
 8. It stores the run's stop once every stage has a result for every decision,
    monitoring has recorded every ping-only entry, and, outside a backtest, the
-   run's end has passed by `STOP_AFTER_CLOSE`. The run's end is the later of its
+   run's end has passed by `STOP_AFTER_CLOSE`, and the outcome match has run at or
+   after `IN_FLIGHT_AFTER_CLOSE` past the close. The run's end is the later of its
    session's close and its last ping-only entry, so a holiday's run ends after
    its ping and an early close's after the full day's ping. The first holds
    only once execution's read after the close, `execution/close`, a stage of
@@ -54,7 +60,8 @@ One start runs in this order.
    halt from it and ends with 3, and halts the run where those halts cannot be
    read. The stop reads them again, and stores no stop and ends with 1 where it
    cannot.
-9. A result still missing `STALL_AFTER_CLOSE` past the close, or a ping-only
+9. A result still missing `STALL_AFTER_CLOSE` past the close, an outcome match
+   that has not run since `IN_FLIGHT_AFTER_CLOSE` past the close, or a ping-only
    entry monitoring has not recorded that long past the entry's own time,
    alarms, naming each against its own time, and the start ends with no stop.
    Where this start's alarms named a strategy held, by its own hold, by a halt
@@ -87,7 +94,6 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Heartbeat,
-    Kind,
     Mode,
     OrderRecord,
     OrderState,
@@ -129,6 +135,7 @@ from ithildinruntime.runtime.loop import Table
 from .alarms import (
     CANCEL_UNSETTLED,
     HALT_STANDS,
+    MATCH_STOPPED,
     PLAN_UNSTORED,
     RELEASE_UNWRITTEN,
     RUN_HALT_IN_PLACE,
@@ -144,7 +151,13 @@ from .alarms import (
     STOP_ASKED_BEFORE_HALT,
     raised,
 )
-from .deadline import STALL_AFTER_CLOSE, STOP_AFTER_CLOSE, past_deadline, rows_past_deadline
+from .deadline import (
+    IN_FLIGHT_AFTER_CLOSE,
+    STALL_AFTER_CLOSE,
+    STOP_AFTER_CLOSE,
+    past_deadline,
+    rows_past_deadline,
+)
 from .hold import COMPONENT as HOLD_COMPONENT
 from .hold import (
     HoldFailed,
@@ -155,6 +168,7 @@ from .hold import (
     who,
     write_halts,
 )
+from .match import Match
 
 __all__ = [
     "EXIT_ASKED",
@@ -253,8 +267,8 @@ class Supervisor:
         self._alerts = alerts
         # Who clears each alarm is read from the mode here, once, and no call site passes it.
         live = self._mode is Mode.LIVE
-        self._raise: Callable[[Kind, str], None] = lambda kind, reason: alerts.alarm(
-            raised(kind, reason, deployment=deployment, live=live)
+        self._raise: Callable[..., None] = lambda kind, reason, scope="": alerts.alarm(
+            raised(kind, reason, deployment=deployment, live=live, within=scope)
         )
         self._release_file = release_file
         self._wait = wait
@@ -268,6 +282,11 @@ class Supervisor:
         self._ready_every = ready_every
         self._ready_last: float | None = None
         self._ready_fault: str | None = None
+        # The outcome match of this run, built once the run is known outside a backtest, the time
+        # its last run finished, and the type of the error its last run met.
+        self._match: Match | None = None
+        self._matched_at: datetime | None = None
+        self._match_fault: str | None = None
 
     @property
     def _trading(self) -> bool:
@@ -331,6 +350,21 @@ class Supervisor:
             if not found:
                 # The hold's own alarm already names what it held on this start.
                 standing = self._name_standing_halts(today)
+            # Both checks run to the journal's head before any worker of this start is released.
+            self._match = Match(
+                store=self._store,
+                storage=self._storage,
+                mode=self._mode,
+                deployment=self._deployment,
+                account=self._account,
+                run=run,
+                today=today,
+                sessions=self._sessions,
+                now=self._timer.now,
+                alarm=self._raise,
+                strategies=[s.name for s in self._table.strategies],
+            )
+            self._check(record=True)
         # Recorded only once the hold has finished, so a start that died mid-hold, or whose
         # hold failed, never makes its restart read as supervised. A machine with no record
         # of today could be lost unseen, so a start that cannot record itself, and whose boot
@@ -554,6 +588,9 @@ class Supervisor:
         decisions = [d.at for d in plan.decisions]
         end = _end(plan, self._sessions)
         close = _close(plan, self._sessions)
+        # The time past which a match run lets the stop be stored, once an order on the close
+        # has left flight, or `None` for a plan with no decision.
+        last = None if close is None else close + IN_FLIGHT_AFTER_CLOSE
         first_open = dict.fromkeys(stages, 0)
         unrecorded = list(plan.pings)
         journal = Journal(self._store, self._account)
@@ -578,23 +615,32 @@ class Supervisor:
                 # After the check of orders in doubt, so a slow or failing beat delays no halt.
                 self._beat(self._timer.now())
                 self._report_ready()
+                self._check(record=last is not None and now >= last and not self._matched(last))
             missing = self._missing(plan.run, stages, decisions, first_open)
             unrecorded = self._unrecorded(plan.run, unrecorded)
             if (
                 not missing
                 and not unrecorded
-                and (not self._trading or now >= end + STOP_AFTER_CLOSE)
+                and (not self._trading or (now >= end + STOP_AFTER_CLOSE and self._matched(last)))
             ):
                 return self._stop(plan, stages, decisions)
             # Each counts from its own time: a missing result from the close, and a ping-only
             # entry monitoring has not recorded from that entry.
             results = missing if close is not None and now >= close + STALL_AFTER_CLOSE else []
             pings = [at for at in unrecorded if now >= at + STALL_AFTER_CLOSE]
-            if self._trading and (results or pings):
+            unmatched = (
+                close is not None and now >= close + STALL_AFTER_CLOSE and not self._matched(last)
+            )
+            if self._trading and (results or pings or unmatched):
                 parts = []
                 if results:
                     stages = "; ".join(f"{stage} at {at:%Y-%m-%dT%H:%M}Z" for stage, at in results)
                     parts.append(f"{plan.run} has no result for {stages} an hour after the close")
+                if unmatched:
+                    parts.append(
+                        f"the outcome match of {plan.run} has not run since thirty minutes after "
+                        "the close, an hour after it"
+                    )
                 parts += [
                     f"monitoring has not recorded {plan.run}'s ping-only entry at "
                     f"{at:%Y-%m-%dT%H:%M}Z an hour after it"
@@ -632,6 +678,35 @@ class Supervisor:
                     "again. If its unit shows stopped, start the supervisor's unit again",
                 )
                 return Outcome(EXIT_ASKED, f"asked to stop before {plan.run} stopped")
+
+    def _check(self, *, record: bool = False) -> None:
+        """Run the outcome match and the retiring check, and alarm once as a fault in them starts.
+
+        A run that cannot finish leaves its position where it was, and the next
+        tick tries again. While none finishes since `IN_FLIGHT_AFTER_CLOSE` past the
+        close, the stop waits, and the stall alarms an hour after the close.
+        """
+        if self._match is None:
+            return
+        try:
+            self._matched_at = self._match.run(record=record)
+        except Exception as error:
+            fault = type(error).__name__
+            if fault != self._match_fault:
+                self._raise(
+                    MATCH_STOPPED,
+                    f"{self._deployment}: the outcome match and the retiring check could not "
+                    f"run: {_said(error)}. The supervisor tries again on each tick. While they "
+                    "cannot, a request lost without a record halts nothing, the run's stop waits, "
+                    "and the stall alarms an hour after the close",
+                )
+            self._match_fault = fault
+        else:
+            self._match_fault = None
+
+    def _matched(self, last: datetime | None) -> bool:
+        """Whether a match run finished at or past `last`, or there is no decision to wait on."""
+        return last is None or (self._matched_at is not None and self._matched_at >= last)
 
     def _beat(self, now: datetime) -> None:
         """Store this instance's heartbeat, which monitoring reads to tell that a supervisor runs.

@@ -285,6 +285,13 @@ run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destinatio
     condition     = alltrue([for t in values(output.check.templates) : endswith(jsondecode(t), "\nAt <time>: <reason>")])
     error_message = "Each page ends with the alarm's time and CloudWatch's reason."
   }
+
+  # EventBridge reads the template as written, so its placeholders must stand as <time>
+  # and <reason> there, not only once the JSON is decoded.
+  assert {
+    condition     = alltrue([for t in values(output.check.templates) : endswith(t, "At <time>: <reason>\"") && !strcontains(t, "\\u003c") && !strcontains(t, "\\u003e")])
+    error_message = "A page's template escapes its placeholders, so EventBridge would not fill them."
+  }
 }
 
 run "a_due_time_on_every_day_is_refused" {

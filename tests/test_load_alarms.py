@@ -591,11 +591,25 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
     """The watch reads each kind of load before it takes an entry, so a page of either that
     it could not push keeps the holiday's one ping back and the dead-man check goes down,
     rather than the run's stop landing over a page nobody saw."""
-    from ithildinruntime.core import PingEntry, decode, ping_entry_key
+    from ithildinruntime.core import (
+        RUN_RECORD_FORMAT,
+        MatchRecord,
+        PingEntry,
+        decode,
+        encode,
+        match_key,
+        ping_entry_key,
+        sha256_of,
+    )
 
     ping = datetime(2026, 12, 25, 20, 40, tzinfo=UTC)
     world = World(tmp_path)
     world.timer.at = ping
+    # The supervisor's outcome match ran a minute before, so its own job owes no page.
+    ran = ping - timedelta(minutes=1)
+    made_record = MatchRecord(RUN_RECORD_FORMAT, DEPLOYMENT, "2026-12-25", 0, 0, 0, "nothing", ran)
+    data = encode(made_record)
+    world.store.create(match_key(DEPLOYMENT, "2026-12-25", ran), data, sha256_of(data))
     world.channel.refuse = True
     plan = Plan(
         format=1,

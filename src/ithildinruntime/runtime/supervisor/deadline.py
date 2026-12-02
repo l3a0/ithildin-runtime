@@ -32,12 +32,15 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    stored no earlier than `STOP_AFTER_CLOSE` past the run's end, the later of
    the close and the plan's last ping-only entry, so execution still serves a
    cancel until the last moment one could land, and monitoring has pinged at
-   the full day's time.
+   the full day's time. It also waits for a run of the outcome match at or after
+   `IN_FLIGHT_AFTER_CLOSE` past the close, once an order on the close has left
+   flight, so a lost request pages the same evening.
 3. **A stalled run alarms.** At `STALL_AFTER_CLOSE` past the close, a result
    still missing alarms, naming each stage and decision without one, and so
-   does a ping-only entry monitoring has not recorded that long past its own
-   time. The supervisor then exits with no stop. The host's timer, which #202 sets later than
-   this, ends the run, and the next session's start holds its strategies,
+   do an outcome match that has not run since `IN_FLIGHT_AFTER_CLOSE` past the
+   close and a ping-only entry monitoring has not recorded that long past its own time.
+   The supervisor then exits with no stop. The host's timer, which #202 sets
+   later than this, ends the run, and the next session's start holds its strategies,
    unless a start on the same boot before midnight in New York on the run's
    day finds every result and record landed and stores the stop. A strategy a
    halt already holds stays held until a person clears it either way.
@@ -74,6 +77,7 @@ __all__ = [
     "CAUSE_ENDS_AFTER",
     "HEARTBEAT_GRACE",
     "IN_DOUBT_LIMIT",
+    "IN_FLIGHT_AFTER_CLOSE",
     "PAGES_A_DAY",
     "PAGES_WARN_AT",
     "PAGE_AGAIN_FIRST",
@@ -88,6 +92,10 @@ __all__ = [
 ]
 
 IN_DOUBT_LIMIT = timedelta(minutes=30)
+# How long past its session's close a market-on-close order's request stays in flight, which the
+# outcome match reads and the run's stop waits for. The read after the close waits five minutes and
+# the stop five, so this leaves the close's fills room to post, and the stall at 60 comes after it.
+IN_FLIGHT_AFTER_CLOSE = timedelta(minutes=30)
 STOP_AFTER_CLOSE = timedelta(minutes=5)
 STALL_AFTER_CLOSE = timedelta(minutes=60)
 # The dead-man check's grace, which #201 reads. It exceeds every deadline above

@@ -63,8 +63,12 @@ locals {
   vm_launched   = [for t in ["instance", "volume", "network-interface"] : "${local.ec2}:${t}/*"]
   vm_ec2_create = ["CreateVpc", "CreateInternetGateway", "CreateSubnet", "CreateRouteTable", "CreateSecurityGroup", "CreateVpcEndpoint", "CreateLaunchTemplate", "RunInstances"]
 
-  # Canonical's account, which publishes the Ubuntu images the VM boots from.
-  canonical = "099720109477"
+  # Canonical's account, which publishes the Ubuntu images the VM boots from. An image whose
+  # owner has an alias, as Canonical's do, gives ec2:Owner that alias, "amazon", which AWS
+  # and every publisher it verifies share, rather than the account. So the grant takes
+  # both, and infra/shadow/vm.tf pins the image and refuses it unless Canonical owns it.
+  canonical    = "099720109477"
+  image_owners = [local.canonical, "amazon"]
 
   # The session-ready check's schedule group and alarms, infra/modules/session_ready's names.
   session_ready = "${local.queue_prefix}-session-ready-${local.deployment}"
@@ -253,8 +257,8 @@ locals {
       local.refuse_broker_pages,
       local.refuse_monitoring_pages,
       {
-        # A run's start records, plan, halt and stop, and the halt it writes at every
-        # result key a halted run leaves.
+        # A run's start records, plan, halt and stop, the halt it writes at every result
+        # key a halted run leaves, and the records of its outcome match.
         Sid    = "CreateARunsOwnBlobs"
         Effect = "Allow"
         Action = ["s3:PutObject"]
@@ -264,6 +268,7 @@ locals {
           "${local.runs}/*/halt.json",
           "${local.runs}/*/stop.json",
           "${local.runs}/*/result.json",
+          "${local.runs}/*/match/*",
         ]
       },
       {
@@ -773,15 +778,15 @@ resource "aws_iam_policy" "apply_vm" {
         Condition = { ArnLike = { "ec2:LaunchTemplate" = "${local.ec2}:launch-template/*" } }
       },
       {
-        Sid       = "LaunchOnlyCanonicalsImages"
+        Sid       = "LaunchOnlyImagesAWSOrCanonicalPublish"
         Effect    = "Allow"
         Action    = ["ec2:RunInstances"]
         Resource  = ["arn:aws:ec2:us-east-1::image/*"]
-        Condition = { StringEquals = { "ec2:Owner" = local.canonical } }
+        Condition = { StringEquals = { "ec2:Owner" = local.image_owners } }
       },
       {
         # The group, its launch hook and its tags, by its name. A group created with a hook
-        # puts the hook in a second call.
+        # puts the hook in a second call and sets the group's size in a third, an update.
         Sid    = "ManageTheVMsGroupAndRefresh"
         Effect = "Allow"
         Action = [
@@ -795,10 +800,14 @@ resource "aws_iam_policy" "apply_vm" {
       },
       {
         # The group names a numbered version of its launch template, never $Latest or
-        # $Default, because AWS rolls a refresh back only to a numbered version.
+        # $Default, because AWS rolls a refresh back only to a numbered version. The refusal
+        # covers the create alone. The provider's create ends with an update that names no
+        # template, and AWS does not document what this key holds then, so refusing updates
+        # could leave the group half made. No apply updates the group's template, which the
+        # group ignores, and infra/ci/vm_rollout.py's check fails any group off a numbered one.
         Sid       = "RefuseAGroupOnTheLatestOrDefaultTemplate"
         Effect    = "Deny"
-        Action    = ["autoscaling:CreateAutoScalingGroup", "autoscaling:UpdateAutoScalingGroup"]
+        Action    = ["autoscaling:CreateAutoScalingGroup"]
         Resource  = ["*"]
         Condition = { Bool = { "autoscaling:LaunchTemplateVersionSpecified" = "false" } }
       },

@@ -19,6 +19,7 @@ __all__ = [
     "JOB_UNREAD",
     "LOAD_NEAR",
     "LOAD_PLANNING",
+    "MATCH_LATE",
     "MOVE_FLAG",
     "REPLAY_HALT",
     "REPLAY_SLOW",
@@ -81,6 +82,11 @@ REPORT_HALT = Kind("monitoring.report", _MONITORING, "The daily report halts", f
 REPORT_FIGURE = Kind("monitoring.report-figure", _FILLS, "A report figure is missing")
 REPORT_LATE = Kind(
     "monitoring.report-late", _SAMPLES, "The daily report's last run is past its bound"
+)
+MATCH_LATE = Kind(
+    "monitoring.match-late",
+    _SAMPLES,
+    "A retiring check, an outcome match, or the check of orders back to their causes has stopped",
 )
 JOB_UNREAD = Kind("monitoring.job-unread", _MONITORING, "Monitoring cannot tell whether a job ran")
 # Nothing waits on the comparison's halt, so it needs no clear. Paper's promotion counts no

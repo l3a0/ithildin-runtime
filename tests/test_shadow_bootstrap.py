@@ -565,9 +565,11 @@ def test_each_ec2_resource_the_apply_role_creates_carries_shadows_tag_from_its_c
     assert _covers(changed, "ec2:CreateSubnet", vpc)
 
 
-def test_the_apply_role_launches_only_canonicals_images_from_a_launch_template() -> None:
-    image = _statement("apply", "LaunchOnlyCanonicalsImages")
-    assert image["Condition"] == {"StringEquals": {"ec2:Owner": "099720109477"}}
+def test_the_apply_role_launches_only_published_images_from_a_launch_template() -> None:
+    # Canonical's images carry the owner alias "amazon", and an aliased image gives
+    # ec2:Owner its alias, so a grant on Canonical's account alone launched nothing.
+    image = _statement("apply", "LaunchOnlyImagesAWSOrCanonicalPublish")
+    assert image["Condition"] == {"StringEquals": {"ec2:Owner": ["099720109477", "amazon"]}}
     launched = _statement("apply", "LaunchFromALaunchTemplate")
     assert launched["Condition"] == {
         "ArnLike": {"ec2:LaunchTemplate": f"arn:aws:ec2:{REGION_ACCOUNT}:launch-template/*"}
@@ -582,10 +584,9 @@ def test_the_apply_role_refuses_a_group_on_the_latest_or_default_template() -> N
     refusal = _statement("apply", "RefuseAGroupOnTheLatestOrDefaultTemplate")
     assert refusal["Effect"] == "Deny"
     assert refusal["Condition"] == {"Bool": {"autoscaling:LaunchTemplateVersionSpecified": "false"}}
-    assert set(refusal["Action"]) == {
-        "autoscaling:CreateAutoScalingGroup",
-        "autoscaling:UpdateAutoScalingGroup",
-    }
+    # The create alone, because the provider's create ends with an update that names no
+    # template, and AWS does not document what the key holds then.
+    assert refusal["Action"] == ["autoscaling:CreateAutoScalingGroup"]
 
 
 def test_every_key_the_pin_check_reads_falls_under_the_vm_roles_read(tmp_path: Path) -> None:

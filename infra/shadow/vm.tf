@@ -137,8 +137,11 @@ resource "aws_vpc_endpoint" "s3" {
 }
 
 resource "aws_security_group" "vm" {
-  name        = local.vm_name
-  description = "Shadow's VM: no inbound rule, and out only HTTPS and the public time server"
+  name = local.vm_name
+  # EC2 refuses a security group whose description holds an apostrophe, or any character
+  # outside letters, digits, spaces and ._-:/()#,@[]+=&;{}!$*, and tests/shadow.tftest.hcl
+  # checks it, because only an apply would find out.
+  description = "Shadow VM: no inbound rule, and out only HTTPS and the public time server"
   vpc_id      = aws_vpc.vm.id
 
   # GitHub's registry and releases, the archive's snapshot, AWS's APIs and Session Manager.

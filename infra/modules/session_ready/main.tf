@@ -378,7 +378,9 @@ resource "aws_cloudwatch_event_target" "page" {
       time   = "$.time"
       reason = "$.detail.state.reason"
     }
-    input_template = jsonencode(join("\n", concat(each.value.lines, ["At <time>: <reason>"])))
+    # EventBridge fills a placeholder only where <name> stands as written, and jsonencode
+    # writes < and > as \u003c and \u003e, so those two are put back.
+    input_template = replace(replace(jsonencode(join("\n", concat(each.value.lines, ["At <time>: <reason>"]))), "\\u003c", "<"), "\\u003e", ">")
   }
 
   http_target {
