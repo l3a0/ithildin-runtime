@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import errno
 import hashlib
 import json
+import os
 import threading
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -1257,17 +1259,263 @@ def test_13_an_interrupted_download_leaves_the_old_file_or_none(
     objects = tmp_path / "mirror" / "objects"
     held = {p.name: p.read_bytes() for p in objects.iterdir()}
     key = lakes.partition_key("GLD", before(LAST, 50))
-    real = mirror.os.replace
+    real = {"link": os.link, "replace": os.replace}
 
-    def dies(src_path, dst_path):
-        raise OSError("the machine lost power")
+    # The version record lands, and the object's link or rename dies.
+    def dies(name):
+        def call(src_path, dst_path, **kw):
+            if Path(dst_path).parent == objects:
+                raise OSError("the machine lost power")
+            return real[name](src_path, dst_path, **kw)
 
-    monkeypatch.setattr(mirror.os, "replace", dies)
-    with pytest.raises(OSError):
+        return call
+
+    monkeypatch.setattr(mirror.os, "link", dies("link"))
+    monkeypatch.setattr(mirror.os, "replace", dies("replace"))
+    with pytest.raises(Halt, match=f"^{key} could not be stored or linked in the mirror: OSError$"):
         src._mirror._download(key, None)
-    monkeypatch.setattr(mirror.os, "replace", real)
+    monkeypatch.undo()
     after = {p.name: p.read_bytes() for p in objects.iterdir()}
     assert after == held
+    # The version record lands first, so the crash leaves a record with no file.
+    records = [json.loads(p.read_text()) for p in (tmp_path / "mirror" / "versions").iterdir()]
+    assert key in [r["key"] for r in records]
+
+
+def test_13_a_second_download_keeps_the_copy_the_mirror_holds(lake: Path, tmp_path: Path) -> None:
+    """A held object keeps its name, so a decision linking it never finds it gone (#381)."""
+    held = Mirror(FolderBucket(lake), tmp_path / "mirror")
+    first = held.open()
+    manifest = tmp_path / "mirror" / "objects" / first.manifest.sha256
+    before = manifest.stat().st_ino
+    second = held.open()
+    assert second.manifest == first.manifest
+    assert manifest.stat().st_ino == before
+    assert (second.path / "manifest.jsonl").stat().st_ino == before
+    # Each temporary name is removed once its file is linked or kept.
+    for folder in ("objects", "versions"):
+        assert [p.name for p in (tmp_path / "mirror" / folder).iterdir() if ".part" in p.name] == []
+
+
+def test_13_a_copy_gone_between_the_link_and_the_check_is_written_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.data import mirror
+
+    path = tmp_path / "object"
+    real = os.link
+    calls: list[str] = []
+
+    def exists_then_gone(source, target, **kw):
+        calls.append(str(target))
+        if len(calls) == 1:
+            raise FileExistsError(errno.EEXIST, "File exists", str(target))
+        return real(source, target, **kw)
+
+    monkeypatch.setattr(mirror.os, "link", exists_then_gone)
+    mirror._write_new(path, b"bytes", keep=True)
+    assert path.read_bytes() == b"bytes"
+    assert [p.name for p in tmp_path.iterdir()] == ["object"]
+
+
+def test_13_a_damaged_copy_of_the_manifest_is_replaced(lake: Path, tmp_path: Path) -> None:
+    held = Mirror(FolderBucket(lake), tmp_path / "mirror")
+    first = held.open()
+    first.remove()
+    cached = tmp_path / "mirror" / "objects" / first.manifest.sha256
+    data = bytearray(cached.read_bytes())
+    data[10] ^= 1
+    cached.unlink()
+    cached.write_bytes(bytes(data))
+    held.open()
+    assert hashlib.sha256(cached.read_bytes()).hexdigest() == first.manifest.sha256
+
+
+def test_13_a_decision_links_the_manifest_while_another_downloads_it(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The interleaving #381 met, forced: another decision stores the manifest mid-link.
+
+    Linux's `link(2)` looks its source up, then refuses with ENOENT a source
+    that has since lost its last name. Holding the manifest open models the
+    lookup, and the link refuses as Linux does once the name has moved to
+    another file.
+    """
+    from ithildinruntime.data import mirror
+    from ithildinruntime.data.mirror import LakeRoot
+
+    held = Mirror(FolderBucket(lake), tmp_path / "mirror")
+    real = os.link
+    other: dict[str, object] = {}
+
+    def link(source, target, **kw):
+        if other or not str(target).endswith("manifest.jsonl"):
+            return real(source, target, **kw)
+        found = os.open(source, os.O_RDONLY)
+        try:
+            other["busy"] = True
+            other["root"] = held.open()
+            if os.stat(source).st_ino != os.fstat(found).st_ino:
+                raise FileNotFoundError(errno.ENOENT, "the source lost its last name", source)
+            return real(source, target, **kw)
+        finally:
+            os.close(found)
+
+    monkeypatch.setattr(mirror.os, "link", link)
+    first = held.open()
+    second = other["root"]
+    assert isinstance(second, LakeRoot)
+    for root in (first, second):
+        assert (root.path / "manifest.jsonl").read_bytes() == (lake / "manifest.jsonl").read_bytes()
+
+
+def test_13_a_link_the_mirror_cannot_make_halts_and_leaves_no_root(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The reason names no path, so one lasting fault reads as one halt at every decision."""
+    from ithildinruntime.data import mirror
+
+    src = make(lake, tmp_path)
+    real = os.link
+
+    def gone(source, target, **kw):
+        if str(target).endswith("manifest.jsonl") and "roots" in str(target):
+            raise FileNotFoundError(2, "No such file or directory", str(source))
+        return real(source, target, **kw)
+
+    monkeypatch.setattr(mirror.os, "link", gone)
+    reasons = []
+    for _ in range(2):
+        with pytest.raises(Halt) as halt:
+            src.read(close(LAST))
+        reasons.append(halt.value.reason)
+    assert (
+        reasons
+        == ["manifest.jsonl could not be stored or linked in the mirror: FileNotFoundError"] * 2
+    )
+    assert "No such file or directory" in caplog.text
+    assert list((tmp_path / "mirror" / "roots").iterdir()) == []
+
+
+def test_13_a_partition_the_mirror_cannot_link_halts(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.data import mirror
+
+    src = make(lake, tmp_path)
+    key = lakes.partition_key("GLD", LAST)
+    real = os.link
+
+    def full(source, target, **kw):
+        if str(target).endswith(key) and "roots" in str(target):
+            raise OSError(errno.ENOSPC, "No space left on device", str(target))
+        return real(source, target, **kw)
+
+    monkeypatch.setattr(mirror.os, "link", full)
+    with pytest.raises(Halt) as halt:
+        src.read(close(LAST))
+    assert halt.value.reason == f"{key} could not be stored or linked in the mirror: OSError"
+
+
+@pytest.mark.parametrize("step", ["root", "manifest", "held"])
+def test_13_a_folder_or_read_the_mirror_cannot_make_halts(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    src = make(lake, tmp_path)
+    src.read(close(LAST))
+    key = lakes.partition_key("GLD", LAST)
+    objects = tmp_path / "mirror" / "objects"
+    roots = tmp_path / "mirror" / "roots"
+    refused = {
+        "manifest": hashlib.sha256((lake / "manifest.jsonl").read_bytes()).hexdigest(),
+        "held": hashlib.sha256((lake / key).read_bytes()).hexdigest(),
+    }.get(step)
+    real_mkdir, real_read = Path.mkdir, Path.read_bytes
+    reads: list[Path] = []
+
+    def mkdir(self, *args, **kw):
+        if step == "root" and self.parent == roots:
+            raise OSError(errno.EROFS, "Read-only file system", str(self))
+        return real_mkdir(self, *args, **kw)
+
+    def read_bytes(self):
+        if self.parent == objects and self.name == refused:
+            reads.append(self)
+            # The store compares the held manifest's bytes first, and open then
+            # reads them, so the manifest's case refuses only open's read.
+            if step == "held" or len(reads) % 2 == 0:
+                raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    reasons = []
+    for _ in range(2):
+        with pytest.raises(Halt) as halt:
+            src.read(close(LAST))
+        reasons.append(halt.value.reason)
+    monkeypatch.undo()
+    want = {
+        "root": "manifest.jsonl could not be stored or linked in the mirror: OSError",
+        "manifest": "manifest.jsonl could not be stored or linked in the mirror: PermissionError",
+        "held": f"{key} could not be stored or linked in the mirror: PermissionError",
+    }[step]
+    assert reasons == [want] * 2
+    assert list(roots.iterdir()) == []
+
+
+def test_13_a_link_refused_for_another_reason_replaces_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a name already taken falls back to comparing bytes, so a refused link never replaces."""
+    from ithildinruntime.data import mirror
+
+    path = tmp_path / "object"
+    path.write_bytes(b"held")
+    replaced: list[str] = []
+    real_replace = os.replace
+
+    def refuse(source, target, **kw):
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(target))
+
+    def replace(source, target):
+        replaced.append(str(target))
+        return real_replace(source, target)
+
+    monkeypatch.setattr(mirror.os, "link", refuse)
+    monkeypatch.setattr(mirror.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        mirror._write_new(path, b"other", keep=True)
+    assert replaced == []
+    assert path.read_bytes() == b"held"
+
+
+def test_13_an_error_from_the_bucket_is_not_named_the_mirrors(lake: Path, tmp_path: Path) -> None:
+    """Only the mirror's own files halt as the mirror's, so a bucket's bug keeps its own alarm."""
+    bucket = Counting(FolderBucket(lake))
+    bucket.refuse["manifest.jsonl"] = ConnectionResetError("the bucket")
+    with pytest.raises(ConnectionResetError):
+        Mirror(bucket, tmp_path / "mirror").open()
+
+
+def test_13_a_damaged_copy_keeps_its_name_until_a_download_replaces_it(
+    lake: Path, tmp_path: Path
+) -> None:
+    held = Mirror(FolderBucket(lake), tmp_path / "mirror")
+    root = held.open()
+    key = lakes.partition_key("GLD", LAST)
+    held.add(root, key)
+    sha = root.files[key].sha256
+    cached = tmp_path / "mirror" / "objects" / sha
+    data = bytearray(cached.read_bytes())
+    data[100] ^= 1
+    cached.unlink()
+    cached.write_bytes(bytes(data))
+    assert held._held(key, sha) is None
+    assert cached.read_bytes() == bytes(data)
+    again = held.open()
+    held.add(again, key)
+    assert hashlib.sha256(cached.read_bytes()).hexdigest() == sha
 
 
 # 15. Places.
