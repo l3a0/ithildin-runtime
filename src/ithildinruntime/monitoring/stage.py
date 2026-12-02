@@ -33,7 +33,7 @@ Before step 1 it reads the age of each job that runs apart from a decision,
 such as the daily report, through `monitoring/jobs.py`, which pages a job past
 its bound and never halts this stage. The daily report itself is its own stage,
 `monitoring/report.py`, since it runs after the read after the close. A report
-of each decision is #11's, deferred, since nothing reads one. A halt of
+of each decision is #11's, and deferred. A halt of
 monitoring's own, such as a result it cannot read, pages with its reason, once
 per reason in a run and again after a decision succeeds as step 2's halts do,
 becomes its result and sends no ping, so the dead-man check pages too. A halt
