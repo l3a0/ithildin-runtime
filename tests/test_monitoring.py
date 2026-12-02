@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     CLOSE_STAGE,
     DATA_STAGE,
     MONITORING_STAGE,
+    REPLAY_STAGE,
     REPORT_STAGE,
     SEND_STAGE,
     SNAPSHOT_OUTPUT,
@@ -284,11 +285,13 @@ def world(tmp_path: Path) -> World:
 
 def test_monitoring_reads_every_other_stage_but_the_close_and_keeps_the_plans_order() -> None:
     row = TABLE.stage(MONITORING_STAGE)
-    # The read after the close and the daily report page their own halts, and run after it.
-    others = {s.name for s in TABLE.stages} - {MONITORING_STAGE, CLOSE_STAGE, REPORT_STAGE}
+    # The read after the close, the daily report and the comparison with the replay page their
+    # own halts, and run after it.
+    after = {CLOSE_STAGE, REPORT_STAGE, REPLAY_STAGE}
+    others = {s.name for s in TABLE.stages} - {MONITORING_STAGE, *after}
     assert set(row.inputs) == others and row.keeps_order
-    assert TABLE.stages[-3] is row
-    assert [s.name for s in TABLE.stages[-2:]] == [CLOSE_STAGE, REPORT_STAGE]
+    assert TABLE.stages[-4] is row
+    assert [s.name for s in TABLE.stages[-3:]] == [CLOSE_STAGE, REPORT_STAGE, REPLAY_STAGE]
 
 
 def test_a_missing_bar_pages_once_and_the_halts_passed_on_from_it_do_not(world: World) -> None:

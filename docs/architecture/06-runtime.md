@@ -15,6 +15,7 @@ This page is section 6 of [the architecture](00-README.md), in the order of the 
   - [Phase 3: send](#phase-3-send)
   - [After the close](#after-the-close)
   - [What a missing daily report pages](#what-a-missing-daily-report-pages)
+  - [The comparison with a replay of the same day](#the-comparison-with-a-replay-of-the-same-day)
   - [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check)
   - [If an instance dies in the middle of a send](#if-an-instance-dies-in-the-middle-of-a-send)
 - [When something is wrong](#when-something-is-wrong)
@@ -173,7 +174,7 @@ flowchart LR
     exec -->|"12 send outcome"| d1
     d1 -->|"13.1 results, halts"| mon
     d3 -->|"13.2 orders and fills"| mon
-    mon -->|"14.1 daily report"| d4
+    mon -->|"14.1 daily report and<br/>comparison with a replay"| d4
     mon -->|"14.2 pings and alarms"| alert
     person -->|"15.1 switch, clears, overrides,<br/>releases, hard caps, owner's records"| d5
     person -->|"15.2 clear and override entries"| d3
@@ -315,7 +316,7 @@ flowchart LR
 | 1. Read the data and recover | Data and execution, with monitoring checking beside them | A snapshot of the bars and quotes read, and a book that agrees with the broker | Missing or stale data, or a book the broker disagrees with |
 | 2. Decide | The alpha, risk and cost models, then portfolio construction | The target portfolio, within this decision's limits | A halt in any input, which each worker passes on, or one of its own |
 | 3. Send | Execution, then monitoring | Orders at the broker and the heartbeat's ping | A failed check, a refused order or an order in doubt |
-| After the close | Execution, then monitoring, then the supervisor | A result on each open order, the session's daily report, a judgement of each request's outcome thirty minutes after the close, then the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
+| After the close | Execution, then monitoring, then the supervisor | A result on each open order, the session's daily report and its comparison with a replay of the same day, a judgement of each request's outcome thirty minutes after the close, then the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
 
 ### The whole decision in order
 
@@ -495,6 +496,7 @@ sequenceDiagram
     M->>F: stores monitoring's status
     M->>H: pings the heartbeat service
     M->>F: stores monitoring's result
+    M->>F: at the session's last decision, compares the session's<br/>orders with a replay and stores that result
     Note over V,J: Five minutes after the close, at the session's last decision
     X->>B: reads the day's fills, positions, open orders,<br/>cash and the broker's records
     B-->>X: returns the day's fills, positions, open orders,<br/>cash and the broker's records
@@ -502,7 +504,7 @@ sequenceDiagram
     X->>X: reconciles the book
     X->>F: stores a result saying, for each order of the session,<br/>whether it is settled or still open
     M->>F: reads that result, a halt included,<br/>and stores the session's daily report once
-    V->>F: waits for both results, as for every stage's
+    V->>F: waits for the close's, the report's and the comparison's results,<br/>as for every stage's
     V->>J: thirty minutes after the close, judges<br/>each request of the session against its outcome
     V->>F: once the run's end has passed, monitoring has recorded<br/>each ping-only entry and that judgement has run,<br/>stores the run's stop
     Note over V,J: A read that fails or finds a difference halts and pages,<br/>and the supervisor still stores the stop.<br/>A read that misses its written time stalls,<br/>and the supervisor stores no stop
@@ -779,7 +781,7 @@ Once the send stage has a result for a session's last decision, the day ends in 
 2. Execution stores `after_close.json`, naming each order of the session's decisions as settled or still open, and then the stage's result.
 3. Monitoring reads that result, a halt included, and writes the session's daily report once, under `monitoring/report/`. It shows the reconciliation the read found, or the reason the read halted. A part it cannot read shows as missing and pages, and its own halt pages too, since monitoring's stage never reads this row's result. Each later entry reads whether the report was written, as [What a missing daily report pages](#what-a-missing-daily-report-pages) says.
 4. The supervisor's outcome match judges each request of the session once it leaves flight, thirty minutes after the close for an order on the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
-5. The supervisor stores the run's stop once every stage, these two included, has a result for every decision, the run's end has passed, monitoring has recorded each ping-only entry and the outcome match has run at or after thirty minutes past the close, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+5. The supervisor stores the run's stop once every stage, these two and the comparison with a replay of the same day included, has a result for every decision, the run's end has passed, monitoring has recorded each ping-only entry and the outcome match has run at or after thirty minutes past the close, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
 At a session's other decisions the stage reads nothing and stores its result at once, since the session's last decision reads. Recover's row follows this stage within a plan, so in a backtest a later session's first read of the broker comes after it. In shadow, paper and live a run is one session, and the next one starts the next morning, after this run's stop or its stall an hour after the close. Monitoring's own stage reads none of its results, so no decision's ping waits for the close, and the daily report reads them in a row of its own. A read that halts still lets the stop be stored, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says.
 
@@ -795,6 +797,21 @@ Monitoring reads whether the daily report was written at each decision and each 
 A backtest reads none of this, since its one run spans many sessions. The first session after a release that adds the report pages once for the session before, whose run wrote none. Monitoring's age check also reads the outcome match's newest record, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
 
 The price of the report's row is that the supervisor's stop waits for it as for every stage. A report that hangs, or a halt the store will not take, leaves the run with no stop, so the stall alarm pages an hour after the close and the next session's start holds every strategy, which on live only the owner clears.
+
+### The comparison with a replay of the same day
+
+Paper's promotion counts a shadow session toward a digest only where each decision's orders matched what a replay of the same day emits, as [The rules that keep the environments apart](07-deployment.md#the-rules-that-keep-the-environments-apart) says. Monitoring's stage `monitoring/replay`, in `monitoring/replay.py`, records that comparison in a row after the send stage, which it reads. It works in four steps.
+
+1. **It waits for the session's last decision.** At every other decision it stores an empty result at once, so the supervisor's stop waits for it as for every stage.
+2. **It compares each decision of the session** from the results the run stored.
+   1. A decision where the send stage halted and one of its inputs, data, recover, risk or portfolio construction, stored a halt is a match. The send stage plans only once it has read every input, and reading a halted one halts it, so neither the run nor a replay holds an order, and that input's halt explains the decision. On shadow today the send stage halts on its own missing broker before it reads anything, and recover halts for the same reason, so this holds there too.
+   2. Every other decision is not compared, and so is one whose results it cannot read. Its send stage read every input and may have planned orders, and the replay that runs its stages again on its recorded inputs is [#390](https://github.com/l3a0/ithildin-runtime/issues/390)'s.
+3. **It writes the result once**, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. The result names the session, the release digest the plan names, when the comparison started and ended, how long it took on the monotonic clock, which a stepped wall clock cannot shorten, how many decisions it replayed, and each decision's comparison with its reason. A redelivered event finds the first attempt's result and writes nothing new.
+4. **It pages**, once per session, the decisions it did not compare, and a comparison that took longer than half the hour from the close to the supervisor's stall, `REPLAY_SLOW_AFTER`. It also pages its own halt, since monitoring's stage never reads this row's result. It switches no strategy off.
+
+Only shadow compares. A backtest is its own replay, and paper's comparison, where a found error switches the strategy off, is [#57](https://github.com/l3a0/ithildin-runtime/issues/57)'s, so in every other mode the row stores an empty result at every decision and compares nothing.
+
+Shadow builds no broker until [#207](https://github.com/l3a0/ithildin-runtime/issues/207), so recover halts every shadow decision and each one is a match with no orders on either side. The price is that once [#207](https://github.com/l3a0/ithildin-runtime/issues/207) lands and before [#390](https://github.com/l3a0/ithildin-runtime/issues/390) does, every shadow decision that plans reads as not compared, so the row pages each session and paper's promotion stays blocked. A comparison that hangs, or a halt the store will not take, leaves the run with no stop, as a daily report's does.
 
 ### The outcome match and the retiring check
 
@@ -929,7 +946,7 @@ Every halt takes the same route.
    read first, and its halt names that file.
 2. Every worker downstream finds that halt as its input's result, writes its
    own halt naming it, skips the decision and goes on to its next one.
-3. Execution's read after the close and the daily report page their own halts, so no decision's ping waits for the close. Monitoring reads every other component's results, journals every halt,
+3. Execution's read after the close, the daily report and the comparison with a replay of the same day page their own halts, so no decision's ping waits for them. Monitoring reads every other component's results, journals every halt,
    raises an alarm on the halt that names no earlier one, once per reason in
    a run until a decision succeeds, and pings the
    heartbeat service. Its own halt on a store outage pages about once in each
@@ -1636,7 +1653,7 @@ The run's stop waits for three things, as design.md's [Who stores the stop, and 
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close and monitoring's daily report each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says. The outcome match has also run at or after thirty minutes past the close, as [The outcome match and the retiring check](#the-outcome-match-and-the-retiring-check) says.
 
 So execution serves a pull of the kill switch until the last moment a cancel could land, and the closing auction's fills are reconciled the same evening.
 
@@ -1646,7 +1663,7 @@ The read after the close runs in five steps, in the stage `execution/close`. The
 2. It sorts nothing until the sort of [#306](https://github.com/l3a0/ithildin-runtime/issues/306) is built, which is deferred until the Live step.
 3. It journals the fills and each record as an outside entry.
 4. It reconciles, and stores a result naming each order of the session's decisions as settled or still open.
-5. Monitoring's daily report reads that result, and the supervisor waits for both before it stores the stop, as it waits for every stage's.
+5. Monitoring's daily report reads that result, and the supervisor waits for it and for the comparison with a replay of the same day before it stores the stop, as it waits for every stage's.
 
 In shadow the read finds the market-on-close order open, which counts as read, because the simulator fills one only once a decision's prices hold the session's close.
 

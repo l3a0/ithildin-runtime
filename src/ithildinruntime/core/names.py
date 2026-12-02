@@ -39,6 +39,8 @@ __all__ = [
     "FORECAST_OUTPUT",
     "MONITORING_STAGE",
     "PORTFOLIO_STAGE",
+    "REPLAY_OUTPUT",
+    "REPLAY_STAGE",
     "REPORT_OUTPUT",
     "REPORT_STAGE",
     "RECOVER_STAGE",
@@ -86,6 +88,10 @@ MONITORING_STAGE = "monitoring"
 # The daily report, which monitoring writes once a session, after the read after the close.
 REPORT_STAGE = "monitoring/report"
 REPORT_OUTPUT = "report"
+# The comparison of each session's orders with a replay of the same day, which monitoring writes
+# once a session, after the send stage.
+REPLAY_STAGE = "monitoring/replay"
+REPLAY_OUTPUT = "replay"
 
 DAILY = "1d"
 UNSTATED = "unstated"
