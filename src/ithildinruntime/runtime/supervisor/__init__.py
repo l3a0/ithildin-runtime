@@ -35,10 +35,11 @@ One start runs in this order.
    this boot.
 7. On each tick, outside a backtest, it checks the deadline of each order in
    doubt, as `deadline` says, and halts the run past it, and then stores its
-   heartbeat, which monitoring reads, and runs the outcome match again. It also reports to the session-ready
-   check every `READY_EVERY` seconds, from the first tick on, because the plan is
-   stored or read by then. The check is due each weekday morning, and a report
-   that fails is dropped as a beat is, since the check pages when reports stop.
+   heartbeat, which monitoring reads, and runs the outcome match again. It also
+   reports to the session-ready check every `READY_EVERY` seconds, from the first
+   tick on, because the plan is stored or read by then. The check is due each
+   weekday morning, and a report that fails is dropped as a beat is, since the
+   check pages when reports stop.
 8. It stores the run's stop once every stage has a result for every decision,
    monitoring has recorded every ping-only entry, and, outside a backtest, the
    run's end has passed by `STOP_AFTER_CLOSE`, and the outcome match has run at or
