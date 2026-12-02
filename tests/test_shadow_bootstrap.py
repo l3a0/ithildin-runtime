@@ -474,8 +474,10 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     assert managed == ["apply_vm", "route_boundary", "schedule_boundary"]
     assert text.count("aws_iam_policy.apply_vm.arn") == 1
     assert 'each.key == "apply" ? [aws_iam_policy.apply_vm.arn] : []' in text
-    attached = {"aws_iam_role_policy_attachment", "aws_iam_policy_attachment"}
-    assert not [r for r in resources if r[0] in attached]
+    # Every attachment of a managed policy, to a role, a user or a group, goes through the
+    # per-role exclusive list, so the apply role's VM grants reach no other principal.
+    exclusive = "aws_iam_role_policy_attachments_exclusive"
+    assert not [r for r in resources if "attachment" in r[0] and r[0] != exclusive]
     assert ("aws_iam_role_policies_exclusive", "each") in resources
     assert ("aws_iam_role_policy_attachments_exclusive", "each") in resources
 

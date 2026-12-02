@@ -1,5 +1,5 @@
-# Every role shadow runs, and the two permissions boundaries the session-ready check's roles
-# take. Each process role's grant comes from 07-deployment.md's "Rule 5: the runtime's
+# Every role shadow runs, the two permissions boundaries the session-ready check's roles
+# take, and the apply role's managed policy of VM grants. Each process role's grant comes from 07-deployment.md's "Rule 5: the runtime's
 # credential does only what the rules need", narrowed to the calls its code makes at the
 # commit that last changed it. A row of that table no code calls yet is left out, so a
 # component that starts a new read or write halts on shadow until the owner applies the
