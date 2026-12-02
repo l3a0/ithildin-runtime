@@ -14,8 +14,9 @@ own, as `monitoring/watch.py` says.
 
 The worker also runs the daily report's row, `REPORT_ROW`, where the table holds
 it, after the read after the close. In shadow, paper and live its stage and its
-ping-only entries read the age of the report, through one `JobAges`. A backtest
-reads none, since its one run spans many sessions.
+ping-only entries read the age of the report and of the outcome match's newest
+record, through one `JobAges`. A backtest reads neither, since its one run spans
+many sessions and runs no match.
 
 It runs the comparison with a replay of the same day, `REPLAY_ROW`, where the
 table holds it, after the send stage. Its bound is half of the supervisor's
@@ -48,6 +49,7 @@ from ithildinruntime.monitoring import (
     DeadMan,
     JobAges,
     LoadFinding,
+    MatchJob,
     MonitoringStage,
     Pages,
     PingOnly,
@@ -132,10 +134,13 @@ class MonitoringWorker:
             if trading
             else None
         )
-        # The daily report is the first job whose age monitoring reads, at each entry.
+        # The jobs whose age monitoring reads at each entry: the daily report and the match.
         jobs = (
             JobAges(
-                [ReportJob(store, deployment=deployment, mode=mode)],
+                [
+                    ReportJob(store, deployment=deployment, mode=mode),
+                    MatchJob(store, deployment=deployment, run=plan.run),
+                ],
                 pages=self.pages,
                 deployment=deployment,
                 run=plan.run,

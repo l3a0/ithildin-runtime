@@ -24,17 +24,21 @@ from ithildinruntime.core import (
     Account,
     BlobMissing,
     BlobStore,
+    CodecError,
     Halt,
     KeyExists,
     ReleaseTest,
     StaleTag,
     StoreError,
+    StrategyHalt,
     account_halts_prefix,
     caps_key,
+    decode,
     encode,
     find_in,
     is_firing,
     loss_stop_key,
+    newest_match,
     open_firings,
     parse_release_needs_blob,
     release_key,
@@ -64,6 +68,9 @@ __all__ = ["Tools", "halt_clear", "stop_clear"]
 _VIEWS = 8
 # A decision's result key, `<deployment>/<run>/<decision>/<stage>`, which names no firing.
 _RESULT = re.compile(r"([^/]+)/([0-9]{4}-[0-9]{2}-[0-9]{2})/([0-9]{8}T[0-9]{6}Z)/([^/]+)")
+# The name a strategy's hold after an unclean stop starts with, as `runtime/supervisor/hold.py`
+# writes it.
+_HOLD = "supervisor-unclean_stop-"
 _SETUP = "step 7 of `### Set up the shadow environment` in docs/what-a-person-runs.md writes them"
 
 
@@ -94,7 +101,9 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
 
     It refuses a decision's result key, a firing no list of the account's open
     firings shows, a halt over a capture not yet stored or whose blob it cannot
-    read, and an account whose hard caps are missing or unreadable. On an
+    read, an account whose hard caps are missing or unreadable, and the hold
+    after an unclean stop until the outcome match has run since the hold was
+    written and judged past it, as `_matched_past_hold` says. On an
     account whose caps set `release_needs_blob` it writes the owner's release
     blob first.
     """
@@ -136,6 +145,7 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
     key = standing[firing].key
     if key is not None:
         _stored_captures(tools.store, key)
+    _matched_past_hold(tools, account, view, firing, key)
     caps = _find(find, caps_key(account.name))
     if caps is None:
         raise Refused(
@@ -170,6 +180,66 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
         _after(tools, account, journal, firing, say)
         return
     raise Unreachable(f"other writers took the clear's number {_VIEWS} times in a row")
+
+
+def _matched_past_hold(
+    tools: Tools, account: Account, view: View, firing: str, key: str | None
+) -> None:
+    """Refuse a clear of the hold after an unclean stop until the outcome match has passed it.
+
+    The clear runs no match of its own, so the match keeps one writer. A hold is
+    cleared only once the newest match record ran at or after the time the hold's
+    blob says it was written, and has judged past every `decision` entry made by
+    then and every `pause` entry of the hold's own run that names the strategy.
+    """
+    strategy, _, name = firing.partition("/")
+    if not name.startswith(_HOLD):
+        return
+    try:
+        data = None if key is None else tools.store.get(key)
+        hold = decode(data, StrategyHalt) if data is not None else None
+    except StoreError as error:
+        raise _store_said(error, f"{firing}'s blob could not be read") from None
+    except CodecError as error:
+        raise Refused(
+            f"{firing}'s blob is no strategy's halt this release reads ({error}), so no run of "
+            "the outcome match can be shown to have come after it. Roll forward to the release "
+            "that wrote it, or the owner reads it, since removing a blob from a halts folder "
+            "waits on #11"
+        ) from None
+    if hold is None:
+        raise Refused(f"{firing} names no blob, so no run of the outcome match can follow it")
+    pauses = [
+        seq
+        for seq, pause in view.pauses.items()
+        if strategy in pause.strategies and pause.run == hold.run
+    ]
+    decided = [seq for seq, entry in view.decisions.items() if entry.decision_at <= hold.halted_at]
+    needed = max([0, *pauses, *decided])
+    try:
+        found = newest_match(tools.store, account.deployment, account.mode, tools.now().date())
+    except (StoreError, CodecError) as error:
+        raise Unreachable(f"the newest outcome match record could not be read: {error}") from None
+    if found is not None and found.ran_at >= hold.halted_at and found.through >= needed:
+        return
+    reached = (
+        "has stored no record"
+        if found is None
+        else f"last ran at {found.ran_at:%Y-%m-%dT%H:%M}Z, through entry {found.through}"
+    )
+    waits = (
+        f"a run since {hold.halted_at:%Y-%m-%dT%H:%M}Z, when the hold was written, that has "
+        f"judged through entry {needed}, past every decision made by then"
+        + (f" and the hold's pause at entry {max(pauses)}" if pauses else "")
+    )
+    raise Refused(
+        f"{firing} is a hold the supervisor wrote ({hold.reason}), and the outcome match "
+        f"of deployment {account.deployment} {reached}. The clear waits for {waits}, so {strategy} "
+        "trades only once each request made before the hold is judged. The match stops below a "
+        "request still in flight, an order in doubt or a cancel not settled, and below "
+        "everything where it could not run, which its own alarm names. Run the clear again "
+        "once a later run of the supervisor's match has passed it"
+    )
 
 
 def stop_clear(tools: Tools, account: Account, fired: int, reason: str, say: Say) -> None:
