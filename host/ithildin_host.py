@@ -272,7 +272,8 @@ def alarm_text(
 ) -> tuple[str, str]:
     """The page's title and body for a unit that failed, saying whether it restarts.
 
-    `said` is a provisioning step's own last line, which the body quotes.
+    `said` is a provisioning step's own last line in the run that failed, which the body
+    quotes.
     """
     result = state.get("Result") or "unknown"
     happened = outcome_of(unit, state)
@@ -315,12 +316,24 @@ def alarm_text(
 
 
 def provision_said(unit: str, runner: Run = run) -> str:
-    """A provisioning step's last line of its own, or nothing for any other unit."""
+    """A provisioning step's last line of its own in the run that failed, or what stands in.
+
+    It reads only that run's lines, by systemd's id for the run, so a run killed before it
+    wrote a line never quotes an earlier run's. Another unit gets nothing.
+    """
     if unit not in PROVISIONING:
         return ""
-    read = runner(["journalctl", f"--unit={unit}", "--output=cat", "--lines=20", "--no-pager"])
+    shown = runner(["systemctl", "show", unit, "--property=InvocationID", "--value"])
+    invocation = shown.stdout.strip()
+    if shown.returncode != 0 or not invocation.isalnum():
+        return "nothing could be read of its run's own lines"
+    read = runner(
+        ["journalctl", f"_SYSTEMD_INVOCATION_ID={invocation}", "--output=cat", "--no-pager"]
+    )
     mine = [line for line in read.stdout.splitlines() if line.startswith(PROVISION_SAYS)]
-    return mine[-1].removeprefix(PROVISION_SAYS)[:300] if mine else ""
+    if read.returncode != 0 or not mine:
+        return "nothing of its own in its last run"
+    return mine[-1].removeprefix(PROVISION_SAYS)[:300]
 
 
 def host_settings(path: Path = HOST_SETTINGS) -> tuple[str, str]:
@@ -346,14 +359,15 @@ def post(address: str, title: str, body: str, timeout: float = 10.0) -> int:
 
 
 def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
-    """Whether an outcome pages: any but a repeat of a restart or unread state, or one an hour on.
+    """Whether an outcome pages: any but a repeat of a held outcome, or one an hour on.
 
     Only an exact repeat of the last page is held, so any change of outcome pages and a
     failure always reaches the owner. A unit that restarts can fail again on its own, and
-    so can one whose state could not be read, since nothing shows it does not restart, so
-    a repeat of either is held for `REPEAT`, which bounds a crash loop. A unit that stays
-    down or reached its limit fails again only after a person or the timer starts it, and
-    each such failure is news. This is the host's own rule, beside `adapters/ntfy.Pager`,
+    so can one whose state could not be read, since nothing shows it does not restart, and
+    so can the credential writer, whose own timer runs it again, so a repeat of any of the
+    three is held for `REPEAT`, which bounds a crash loop. Another unit that stays down or
+    reached its limit fails again only after a person or a timer starts it, and each such
+    failure is news. This is the host's own rule, beside `adapters/ntfy.Pager`,
     because the handler must page when the image or the forwarder is what failed, so it
     runs without the package. It times on the monotonic clock, which a reboot restarts
     along with `/run`, so a step of the wall clock holds no page.

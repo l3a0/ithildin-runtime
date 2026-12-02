@@ -117,9 +117,10 @@ PAUSE = 10.0
 TIMEOUT = 10.0
 # The longest a verify or a pull may take.
 VERIFY_TIMEOUT = 120
-# A pull's tries all fit before the session-ready check is due, half an hour after the
-# start timer, which tests/test_provision.py holds.
-PULL_TIMEOUT = 300
+# The credential writer's run and the pin check, which waits for it, fit before the
+# session-ready check is due, half an hour after the start timer, which
+# tests/test_provision.py holds.
+PULL_TIMEOUT = 240
 
 # The longest one iptables call may take, past its own 30-second wait for the table's lock.
 FIREWALL_TIMEOUT = 40
@@ -656,14 +657,14 @@ def write_credentials(
     aws: Aws,
     users: Mapping[str, int],
     root: Path | None = None,
-) -> int:
-    """Write each process's credential file, and return how many could not be written.
+) -> list[str]:
+    """Write each process's credential file, and return why each one that failed did.
 
     A credential that expires before the next two runs and a client's longest hold have
     passed is refused, since a client could then sign with it after it died.
     """
     root = root or RUN
-    failed = 0
+    failed: list[str] = []
     least = 2 * INTERVAL + REREAD + ADVISORY
     for component, uid in users.items():
         if component in NO_ROLE:
@@ -677,11 +678,11 @@ def write_credentials(
                 root / "own" / component / "credentials", credential_file(credential), uid=uid
             )
         except Failed as error:
-            say(f"no credential written for {component}: {error.args[0]}")
-            failed += 1
+            failed.append(f"{component}: {error.args[0]}")
+            say(f"no credential written for {failed[-1]}")
         except Exception as error:  # noqa: BLE001 - one process's fault leaves the others' files
-            say(f"no credential written for {component}: {type(error).__name__}")
-            failed += 1
+            failed.append(f"{component}: {type(error).__name__}")
+            say(f"no credential written for {failed[-1]}")
     return failed
 
 
@@ -881,7 +882,8 @@ def main(
         elif command == "credentials":
             failed = write_credentials(machine, identity, aws, components())
             if failed:
-                say(f"{failed} processes have no fresh credential")
+                # The last line is what a page quotes, so it carries the first reason too.
+                say(f"{len(failed)} processes have no fresh credential, the first {failed[0]}")
                 return 1
             say("wrote each process's credential")
         elif command == "pin":

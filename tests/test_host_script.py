@@ -24,7 +24,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from ithildinruntime.runtime.deployment import SESSION_STOP, SESSION_TIMER
+from ithildinruntime.runtime import units
+from ithildinruntime.runtime.deployment import ENVIRONMENTS, SESSION_STOP, SESSION_TIMER
 
 ROOT = Path(__file__).resolve().parent.parent
 _SPEC = importlib.util.spec_from_file_location("ithildin_host", ROOT / "host" / "ithildin_host.py")
@@ -575,7 +576,7 @@ def test_an_outcome_that_changes_while_the_handler_pages_pages_too(tmp_path: Pat
     ]
 
 
-def test_only_a_restart_or_an_unread_state_is_held_and_only_within_the_hour() -> None:
+def test_only_a_held_outcome_is_held_and_only_within_the_hour() -> None:
     assert host.due(None, "restarts", 0)
     assert not host.due({"outcome": "restarts", "at": 0}, "restarts", host.REPEAT - 1)
     assert host.due({"outcome": "restarts", "at": 0}, "restarts", host.REPEAT)
@@ -589,6 +590,9 @@ def test_only_a_restart_or_an_unread_state_is_held_and_only_within_the_hour() ->
     assert host.due({"outcome": "unread", "at": 0}, "restarts", 1)
     assert host.due({"outcome": "down", "at": 0}, "restarts", 1)
     assert host.due({"outcome": "limit", "at": 0}, "unread", 1)
+    # The credential writer's timer runs it again, so its failure is held the same way.
+    assert not host.due({"outcome": "timer", "at": 0}, "timer", host.REPEAT - 1)
+    assert host.due({"outcome": "timer", "at": 0}, "timer", host.REPEAT)
     # A unit down or at its limit fails again only after a person or the timer starts it.
     assert host.due({"outcome": "down", "at": 0}, "down", 1)
     assert host.due({"outcome": "limit", "at": 0}, "limit", 1)
@@ -1162,15 +1166,22 @@ def test_a_limit_whose_state_could_not_be_read_after_a_restart_page_still_pages(
 DOWN = "ActiveState=failed\nResult=exit-code\nNRestarts=0\nExecMainStatus=1\n"
 
 
-def provisioning_page(tmp_path: Path, unit: str, journal: str, now: float = 1000.0) -> list[str]:
-    """Page `unit` failing, with `journal` as its journal's last lines, and return the bodies."""
+def provisioning_page(
+    tmp_path: Path, unit: str, runs: dict[str, str], now: float = 1000.0, last: str = "run2"
+) -> list[str]:
+    """Page `unit` failing on its run `last`, with each run's journal in `runs`."""
     bodies: list[str] = []
-    runner = Runner(
-        {
-            ("systemctl", "show", unit): (0, DOWN),
-            ("journalctl", f"--unit={unit}"): (0, journal),
-        }
-    )
+
+    def runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if argv[:3] == ["systemctl", "show", unit] and "--property=InvocationID" in argv:
+            return subprocess.CompletedProcess(argv, 0, last + "\n", "")
+        if argv[:3] == ["systemctl", "show", unit]:
+            return subprocess.CompletedProcess(argv, 0, DOWN, "")
+        if argv[0] == "journalctl":
+            run_id = argv[1].removeprefix("_SYSTEMD_INVOCATION_ID=")
+            return subprocess.CompletedProcess(argv, 0, runs.get(run_id, ""), "")
+        raise AssertionError(argv)
+
     host.alarm(
         unit,
         runner=runner,
@@ -1186,36 +1197,65 @@ def test_a_failed_pin_check_pages_its_own_reason_and_the_remedy_that_starts_the_
     tmp_path: Path,
 ) -> None:
     said = "release pin not trusted: sha256:aa: a rollback blocked it"
-    (body,) = provisioning_page(
-        tmp_path, "ithildin-pin.service", f"Starting...\nithildin-provision: {said}\nDone.\n"
-    )
-    assert f"It said: {said}" in body
+    runs = {
+        "run1": "ithildin-provision: the run starts on sha256:old\n",
+        "run2": f"ithildin-provision: an earlier line\nStarting\nithildin-provision: {said}\n",
+    }
+    (body,) = provisioning_page(tmp_path, "ithildin-pin.service", runs)
+    assert f"It said: {said} " in body
     assert "`systemctl start ithildin-stop.service`, then `systemctl start ithildin-start" in body
     assert "reset-failed ithildin-pin.service" not in body
 
 
+def test_a_run_killed_before_its_own_line_never_quotes_an_earlier_run(tmp_path: Path) -> None:
+    runs = {"run1": "ithildin-provision: the run starts on sha256:old\n", "run2": "Killed\n"}
+    (body,) = provisioning_page(tmp_path, "ithildin-pin.service", runs)
+    assert "sha256:old" not in body
+    assert "It said: nothing of its own in its last run" in body
+
+
 def test_only_the_provisioning_steps_own_lines_reach_a_page(tmp_path: Path) -> None:
-    (body,) = provisioning_page(tmp_path, "ithildin-hook.service", "a line from elsewhere\n")
-    assert "It said" not in body
+    (body,) = provisioning_page(tmp_path, "ithildin-hook.service", {"run2": "from elsewhere\n"})
+    assert "from elsewhere" not in body
     (tmp_path / "w").mkdir()
     (body,) = provisioning_page(
-        tmp_path / "w", "ithildin-data@1.service", "ithildin-provision: not this unit's\n"
+        tmp_path / "w", "ithildin-data@1.service", {"run2": "ithildin-provision: not its\n"}
     )
     assert "It said" not in body
+
+
+def test_the_provisioning_units_the_handler_names_are_the_ones_the_table_writes() -> None:
+    written = units.host_files(ENVIRONMENTS["shadow"])
+    services = {
+        name.removeprefix("systemd/")
+        for name in written
+        if name.startswith("systemd/ithildin-") and "provision" in written[name]
+    }
+    assert host.PROVISIONING == {s for s in services if s.endswith(".service")}
+    timed = {
+        line.removeprefix("Unit=")
+        for name, text in written.items()
+        if name.endswith(".timer") and "provision" not in name
+        for line in text.splitlines()
+        if line.startswith("Unit=") and line.removeprefix("Unit=") in host.PROVISIONING
+    }
+    assert host.TIMED == timed
+    assert f"within {units.CREDENTIAL_INTERVAL} minutes" in host._OUTCOMES["timer"][1]
 
 
 def test_the_credential_writer_pages_once_an_hour_while_its_timer_keeps_failing(
     tmp_path: Path,
 ) -> None:
     unit = "ithildin-credentials.service"
-    (first,) = provisioning_page(tmp_path, unit, "ithildin-provision: 1 processes have no fresh\n")
+    runs = {"run2": "ithildin-provision: 1 processes have no fresh credential, the first x\n"}
+    (first,) = provisioning_page(tmp_path, unit, runs)
     assert first.startswith(f"{unit} failed, and its timer runs it again within 15 minutes.")
     # The timer's next run, 15 minutes on, is the same cause, held.
-    assert provisioning_page(tmp_path, unit, "", now=1000.0 + 900) == []
-    assert len(provisioning_page(tmp_path, unit, "", now=1000.0 + host.REPEAT)) == 1
+    assert provisioning_page(tmp_path, unit, runs, now=1000.0 + 900) == []
+    assert len(provisioning_page(tmp_path, unit, runs, now=1000.0 + host.REPEAT)) == 1
     # A run that writes every file clears the hold, so the next failure pages at once.
     service = (ROOT / "host" / "shadow" / "systemd" / unit).read_text().splitlines()
     (cleared,) = [line for line in service if line.startswith("ExecStartPost=")]
     assert cleared == f"ExecStartPost=/bin/rm -f {host.ALARMS}/{unit}.json"
     (tmp_path / "alarms" / f"{unit}.json").unlink()
-    assert len(provisioning_page(tmp_path, unit, "", now=1000.0 + host.REPEAT + 900)) == 1
+    assert len(provisioning_page(tmp_path, unit, runs, now=1000.0 + host.REPEAT + 900)) == 1

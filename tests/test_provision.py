@@ -366,7 +366,7 @@ IDENTITY = provision.Identity(ACCOUNT, "us-east-1", INSTANCE)
 def test_each_process_but_the_forwarder_gets_its_own_roles_credential(tmp_path: Path) -> None:
     root = provisioned(tmp_path)
     fake = Fake()
-    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == 0
+    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == []
     for component in USERS:
         path = root / "own" / component / "credentials"
         if component == "forwarder":
@@ -395,11 +395,11 @@ def test_a_credential_too_short_lived_for_the_clients_hold_is_refused(tmp_path: 
     root = provisioned(tmp_path)
     fake = Fake()
     fake.lasts = 2 * provision.INTERVAL + provision.REREAD + provision.ADVISORY
-    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == 0
+    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == []
     fake.lasts -= dt.timedelta(seconds=1)
     for path in root.glob("own/*/credentials"):
         path.unlink()
-    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == 8
+    assert len(provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root)) == 8
     assert not list(root.glob("own/*/credentials"))
 
 
@@ -407,7 +407,9 @@ def test_one_refused_role_still_writes_the_others_and_fails(tmp_path: Path) -> N
     root = provisioned(tmp_path)
     fake = Fake()
     fake.refused = {"ithildin-shadow-execution"}
-    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == 1
+    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == [
+        "execution: sts refused AssumeRole with 403 AccessDenied"
+    ]
     assert not (root / "own" / "execution" / "credentials").exists()
     assert (root / "own" / "data" / "credentials").exists()
 
@@ -738,13 +740,17 @@ def test_a_refused_role_fails_the_command_and_its_line_names_no_account(
 ) -> None:
     machine_files(tmp_path, monkeypatch)
     fake = Fake()
-    fake.refused = {"ithildin-shadow-execution"}
+    fake.refused = {"ithildin-shadow-execution", "ithildin-shadow-monitoring"}
     assert provision.main(["credentials"], opener=fake, runner=Commands()) == 1
     said = capsys.readouterr().out
     assert (
         "no credential written for execution: sts refused AssumeRole with 403 AccessDenied" in said
     )
-    assert "1 processes have no fresh credential" in said
+    # The last line, which a page quotes, carries the first reason.
+    assert said.splitlines()[-1] == (
+        "ithildin-provision: 2 processes have no fresh credential, the first execution: "
+        "sts refused AssumeRole with 403 AccessDenied"
+    )
     assert ACCOUNT not in said
     assert provision.main(["credentials"], opener=Fake(), runner=Commands()) == 0
 
@@ -897,10 +903,70 @@ def test_each_unit_gives_its_step_longer_than_its_worst_case() -> None:
         "pin": pin,
         "hook": pin + call,
     }
-    # The run's pin is checked and pulled before the session-ready check is due.
+    # The pin check waits for a credential run, and both end before the session-ready check
+    # is due, even where each runs to its unit's limit.
     margin = deployment.SESSION_READY_MARGIN.total_seconds()
-    assert units.PROVISION_TIMEOUTS["pin"] < margin
+    assert units.PROVISION_TIMEOUTS["credentials"] + units.PROVISION_TIMEOUTS["pin"] < margin
+    pin_unit = (ROOT / "host" / "shadow" / "systemd" / "ithildin-pin.service").read_text()
+    assert "ithildin-credentials.service" in setting_of(pin_unit, "After")
     for name, seconds in worst.items():
         unit = (ROOT / "host" / "shadow" / "systemd" / f"ithildin-{name}.service").read_text()
         assert f"TimeoutStartSec={units.PROVISION_TIMEOUTS[name]}s" in unit.splitlines()
         assert units.PROVISION_TIMEOUTS[name] > seconds, name
+
+
+def setting_of(unit: str, key: str) -> str:
+    return " ".join(
+        line.split("=", 1)[1] for line in unit.splitlines() if line.startswith(f"{key}=")
+    )
+
+
+# -- round 2 of the review ---------------------------------------------------------------
+
+
+def test_a_failure_quotes_the_tools_last_line_cut_short() -> None:
+    assert provision.last_line("first\n\n  second  \n\n") == "second"
+    assert provision.last_line("x" * 500) == "x" * 200
+    assert provision.last_line("\n\n") == "nothing"
+
+
+def test_a_command_that_cannot_start_or_finish_reads_as_no_answer() -> None:
+    assert provision.run(["/nonexistent/ithildin-verifier"]).returncode == 127
+    assert provision.run(["sleep", "5"], None, 1).returncode == 124
+
+
+def test_one_process_whose_file_cannot_be_written_leaves_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = provisioned(tmp_path)
+    real = provision.write_file
+
+    def refuse(path: Path, text: str, **kept: int) -> None:
+        if path.parent.name == "data":
+            raise PermissionError
+        real(path, text, **kept)
+
+    monkeypatch.setattr(provision, "write_file", refuse)
+    failed = provision.write_credentials(MACHINE, IDENTITY, aws(Fake()), USERS, root)
+    assert failed == ["data: PermissionError"]
+    assert (root / "own" / "monitoring" / "credentials").exists()
+
+
+def test_an_answer_that_is_not_the_services_form_fails_in_words() -> None:
+    fake = Fake()
+    fake.first["sts"] = []
+    broken = Fake()
+
+    def garbled(request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        host = urllib.parse.urlsplit(request.full_url).netloc
+        if host.startswith(("sts.", "ssm.")):
+            return 200, b"<<not xml or json"
+        return broken(request, timeout)
+
+    client = provision.Aws(
+        "us-east-1", OWN, opener=garbled, clock=lambda: NOW, pause=lambda _: None
+    )
+    with pytest.raises(provision.Failed, match="sts answered AssumeRole with no XML"):
+        client.assume_role("arn:aws:iam::1:role/x", "s")
+    with pytest.raises(provision.Failed, match="ssm answered GetParameters with no list"):
+        client.parameters(["/ithildin/shadow/heartbeat/dead_man"])

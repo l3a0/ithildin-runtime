@@ -545,8 +545,8 @@ def _schedule() -> dict[str, str]:
 PROVISION_TIMEOUTS: Mapping[str, int] = {
     "settings": 300,
     "firewall": 600,
-    "credentials": 900,
-    "pin": 1500,
+    "credentials": 500,
+    "pin": 1200,
     "hook": 1500,
 }
 
