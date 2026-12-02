@@ -166,6 +166,8 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
         "RefuseRecursiveParameterReads",
         "RefuseParameterWrites",
         "RefuseRemoteSessionsAndCommands",
+        "RefuseChangingTheEnvironmentTag",
+        "RefuseRemovingTags",
         "RefuseOtherAccountsRoles",
     ], [for s in jsondecode(p).Statement : s.Sid if s.Effect == "Deny"])) == 0])
     error_message = "A role lacks one of the refusals every shadow role carries."
@@ -369,5 +371,21 @@ run "each_role_holds_its_one_inline_policy_and_no_attached_one" {
       v.role_name == "ithildin-shadow-${k}" && length(v.policy_arns) == 0
     ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 11
     error_message = "A role may hold an attached managed policy."
+  }
+}
+
+run "auto_scaling_gets_its_service_linked_role_here_since_the_apply_role_may_not_create_it" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_service_linked_role.autoscaling.aws_service_name == "autoscaling.amazonaws.com"
+    error_message = "The bootstrap does not create Auto Scaling's service-linked role, which the VM group's first create needs and the apply role may not make."
+  }
+
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_role_policy.apply.policy).Statement :
+      alltrue([for a in s.Action : a != "iam:CreateServiceLinkedRole"]) if s.Effect == "Allow"
+    ])
+    error_message = "The apply role may create a service-linked role."
   }
 }

@@ -894,11 +894,11 @@ The bucket module carries OpenTofu's `prevent_destroy`, and other environments w
 
 Shadow is the first environment a merge deploys to, so nothing it runs can start until its account holds a bucket, roles and routes. [#321](https://github.com/l3a0/ithildin-runtime/issues/321) holds the plan they were built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what shadow is for. The configuration sits under `infra/shadow/`, in three parts.
 
-1. `infra/shadow/bootstrap/` holds what a merge needs before it can apply or deploy to shadow: the state bucket, GitHub's OIDC provider, every role shadow runs, the two permissions boundaries the session-ready check's roles must take, and a budget alarm at 50 US dollars a month with the account's alarm topic. The owner applies it.
+1. `infra/shadow/bootstrap/` holds what a merge needs before it can apply or deploy to shadow: the state bucket, GitHub's OIDC provider, every role shadow runs, Auto Scaling's service-linked role where the account lacks it, the two permissions boundaries the session-ready check's roles must take, and a budget alarm at 50 US dollars a month with the account's alarm topic. The owner applies it.
 2. `infra/shadow/bucket/` holds shadow's bucket, from `infra/modules/bucket`. Its settings are the owner's alone, so the owner applies it and no workflow does.
 3. `infra/shadow/` holds the queues and rules `infra/shadow/routes.json` lists, shadow's VM with its group, network and launch template, and the session-ready check. `.github/workflows/infra.yml` applies it after each merge that changes `infra/`, `host/`, `.ubuntu-version` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
 
-Each role's grant, and why each role holds it, sits in `infra/shadow/bootstrap/roles.tf`. Every role refuses the broker path, a recursive read of parameters, a write of any parameter under `/ithildin/`, a remote session or command on the VM, and any role in another account. The owner's role alone may open a Session Manager session on shadow's VM.
+Each role's grant, and why each role holds it, sits in `infra/shadow/bootstrap/roles.tf`. Every role refuses the broker path, a recursive read of parameters, a write of any parameter under `/ithildin/`, a remote session or command on the VM, a change to the tag naming the environment on an EC2 resource that already exists, and any role in another account. Every role but the apply role also refuses each change that runs code on the VM: its launch template, its user data, its group and the group's refresh. The owner's role alone may open a Session Manager session on shadow's VM.
 
 #### Reach the shadow account
 
@@ -918,8 +918,9 @@ The order matters. Each step needs the one before it.
 2. **Create the state bucket.** Run `aws s3api create-bucket --bucket <state bucket>` under a name of the owner's choosing, then `printf 'bucket = "%s"\n' <state bucket> > ~/.config/ithildin-runtime/shadow.tfbackend`.
 3. **Apply the bootstrap**, from the build's branch.
    1. Run `tofu -chdir=infra/shadow/bootstrap init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend`.
-   2. Run `tofu -chdir=infra/shadow/bootstrap apply -var state_bucket=<state bucket> -var lake_bucket=<marketlake's bucket>`, where `<marketlake's bucket>` is the bucket the data worker's `lake_bucket` setting names. The apply prints the apply, deploy and data roles' ARNs, the two boundaries' ARNs and the alarm topic's ARN.
-   3. Subscribe an address to the alarm topic and confirm it, by the steps in [Confirm an alarm email subscription](#confirm-an-alarm-email-subscription), with `<region>` `us-east-1`.
+   2. Run `aws iam get-role --role-name AWSServiceRoleForAutoScaling --query Role.Arn --output text`. It answers `NoSuchEntity` in an account that has never held an Auto Scaling group, and the bootstrap then creates the role. Where it prints an ARN, add `-var adopt_autoscaling_role=true` to every `apply` and `plan` of the bootstrap below, so the bootstrap adopts the role rather than fail to create it.
+   3. Run `tofu -chdir=infra/shadow/bootstrap apply -var state_bucket=<state bucket> -var lake_bucket=<marketlake's bucket>`, where `<marketlake's bucket>` is the bucket the data worker's `lake_bucket` setting names. The apply prints the apply, deploy and data roles' ARNs, the two boundaries' ARNs and the alarm topic's ARN.
+   4. Subscribe an address to the alarm topic and confirm it, by the steps in [Confirm an alarm email subscription](#confirm-an-alarm-email-subscription), with `<region>` `us-east-1`.
 4. **Apply the bucket**, from the same branch, with `tofu -chdir=infra/shadow/bucket init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow/bucket apply`.
 5. **Write the ping and push addresses.** Create shadow's ntfy topic under a name nobody can guess. Then create shadow's dead-man check on healthchecks.io, in marketlake's project, and write each address as a `SecureString` under `/ithildin/shadow/heartbeat/`, reading it without echoing it, so it stays out of the shell's history.
    1. Name the check `ithildin-shadow-shadow`, and give it the schedule and the grace [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives.
@@ -957,7 +958,7 @@ The order matters. Each step needs the one before it.
 
 Two checks follow the merge.
 
-1. The merge's own `Infra` run is the apply role's first real plan of shadow, because step 9 ran as the owner's role. Check that its `tofu apply (shadow)` job ends with no changes to apply. A grant the apply role lacks fails that run with AWS's "access denied" naming the action. The fix is to add the grant in `infra/shadow/bootstrap/roles.tf`, merge it, re-apply the bootstrap from `main` as step 3 says, and re-run the workflow with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main`.
+1. The merge's own `Infra` run is the apply role's first real plan of shadow, because step 9 ran as the owner's role. Check that its `tofu apply (shadow)` job ends with no changes to apply. A grant the apply role lacks fails that run with AWS's "access denied" naming the action. The fix is to add the grant in `infra/shadow/bootstrap/roles.tf`, merge it, re-apply the bootstrap from `main` as step 3 says, and re-run the workflow with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main`. A resource the failed run created stays in the state marked for replacement, which the apply role cannot delete, so first run `tofu -chdir=infra/shadow untaint <address>` from the laptop for each one, after step 9's `init`.
 2. In a checkout of `main`, run step 3's and step 4's `init`, then `plan` for each of `infra/shadow/bootstrap` and `infra/shadow/bucket` with the same variables, and expect no changes. Both were applied from the build's branch, and no workflow compares either with what merged.
 
 After every apply of the bootstrap, check that the alarm topic still has its confirmed subscription, as test's section says.
@@ -1002,7 +1003,7 @@ The shadow apply job's `Roll the VM out` step fails every later shadow apply, an
 
 #### Change a role's grant or the bucket's settings
 
-Every shadow role but the session-ready check's two lives in the bootstrap, so a change to a grant waits for the owner's apply. Merge the change, then run step 3's `init` and `apply` again from `main`. Change the bucket the same way, with step 4's. A component that starts a read or a write no grant allows halts on shadow until that apply, which costs a shadow session and no money.
+Every shadow role but the session-ready check's two lives in the bootstrap, so a change to a grant waits for the owner's apply. Merge the change, then run step 3's `init` and `apply` again from `main`. The first apply that holds Auto Scaling's service-linked role runs step 3's sub-step 2 first, on an account set up before the role was added too. Change the bucket the same way, with step 4's. A component that starts a read or a write no grant allows halts on shadow until that apply, which costs a shadow session and no money.
 
 #### Clear a lock a failed apply leaves on shadow
 
