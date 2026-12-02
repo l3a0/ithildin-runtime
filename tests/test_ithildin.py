@@ -200,7 +200,7 @@ def test_no_module_outside_the_tool_calls_the_stores_delete() -> None:
         for node in ast.walk(ast.parse(path.read_text()))
         if isinstance(node, ast.Call) and getattr(node.func, "attr", None) == "delete_if_match"
     }
-    assert found == {"runtime/ithildin/clears.py"}
+    assert found == {"runtime/ithildin/clears.py", "runtime/ithildin/switches.py"}
 
 
 # The fold reads #352's kinds, and none moves the book

@@ -3,10 +3,18 @@
     uv run --locked --extra ithildin ithildin halt clear --account <a> <haltid> --reason <why>
     uv run --locked --extra ithildin ithildin stop clear --account <a> --fired <entry> \
         --reason <why>
+    uv run --locked --extra ithildin ithildin switch pull --account <a> [--reason <why>]
+    uv run --locked --extra ithildin ithildin switch clear --account <a> --reason <why>
+    uv run --locked --extra ithildin ithildin strategy off --account <a> --strategy <s> \
+        [--reason <why>]
+    uv run --locked --extra ithildin ithildin strategy on --account <a> --strategy <s> \
+        --reason <why>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool and its two clears, and the
-commands #352 to #356 add join it here.
+commands #353 to #356 add join it here. `switches` holds the kill switch's
+pull and clear and a strategy's off switch and its release, which write their
+blob before the release check, so a stop never waits on GitHub.
 
 1. **One tool, off the VM.** It runs under the person's own AWS login, as
    `runtime.save_answer` does, and reaches an account's bucket through
@@ -42,6 +50,7 @@ from ithildinruntime.core import Account, StoreError, account
 
 from .clears import Tools, halt_clear, stop_clear
 from .release_check import GhCli, Refused, Unreachable
+from .switches import STOP_REASON, strategy_off, strategy_on, switch_clear, switch_pull
 
 __all__ = ["DONE", "REFUSED", "UNREACHABLE", "USAGE", "main"]
 
@@ -75,7 +84,26 @@ def _parser() -> argparse.ArgumentParser:
     cleared.add_argument("--account", required=True)
     cleared.add_argument("--fired", required=True, type=_entry)
     cleared.add_argument("--reason", required=True)
+    switch = groups.add_parser("switch").add_subparsers(dest="command", required=True)
+    for name, needed in (("pull", False), ("clear", True)):
+        command = switch.add_parser(name, allow_abbrev=False)
+        command.add_argument("--account", required=True)
+        _reason(command, needed)
+    strategy = groups.add_parser("strategy").add_subparsers(dest="command", required=True)
+    for name, needed in (("off", False), ("on", True)):
+        command = strategy.add_parser(name, allow_abbrev=False)
+        command.add_argument("--account", required=True)
+        command.add_argument("--strategy", required=True)
+        _reason(command, needed)
     return parser
+
+
+def _reason(command: argparse.ArgumentParser, needed: bool) -> None:
+    """A stop takes a default reason, because stopping should never be slow, and a release none."""
+    if needed:
+        command.add_argument("--reason", required=True)
+    else:
+        command.add_argument("--reason", default=STOP_REASON)
 
 
 def _entry(text: str) -> int:
@@ -116,10 +144,19 @@ def main(
         if not reason:
             raise _Usage("--reason gives no reason")
         made = tools(place)
-        if given.group == "halt":
-            halt_clear(made, place, given.haltid, reason, say)
-        else:
-            stop_clear(made, place, given.fired, reason, say)
+        match given.group, given.command:
+            case "halt", _:
+                halt_clear(made, place, given.haltid, reason, say)
+            case "stop", _:
+                stop_clear(made, place, given.fired, reason, say)
+            case "switch", "pull":
+                switch_pull(made, place, reason, say)
+            case "switch", _:
+                switch_clear(made, place, reason, say)
+            case "strategy", "off":
+                strategy_off(made, place, given.strategy, reason, say)
+            case _:
+                strategy_on(made, place, given.strategy, reason, say)
     except _Usage as error:
         print(f"ithildin: {_one_line(str(error))}", file=err)
         return USAGE

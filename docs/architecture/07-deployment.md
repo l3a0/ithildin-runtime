@@ -207,7 +207,7 @@ Pulling the switch needs no deploy.
 | Blob | Who may create it | Who may delete it |
 | --- | --- | --- |
 | A fired loss stop's blob, which takes the same grants as the switch | Execution's role, which may never delete it | The principals who may clear the switch, the owner alone on live, never the approved drill role, and the operator too on shadow and paper |
-| A strategy's off switch, which sits beside a fired loss stop's blob | Any person's credential | The principals who may clear the switch, the owner alone on live, never the approved drill role, and, as this doc proposes from the rule for the kill switch and a fired loss stop, the operator too on shadow and paper, which waits on a ruling in [Proposals awaiting a ruling](09-decisions.md#proposals-awaiting-a-ruling) |
+| A strategy's off switch, which sits beside a fired loss stop's blob | Any person's credential | The principals who may clear the switch, the owner alone on live, never the approved drill role, and the operator too on shadow and paper |
 
 #### Who may write the hard caps and the releases
 
