@@ -49,6 +49,11 @@ SWITCH = kill_switch_key(NAME)
 CHAN = "chan_bollinger"
 OFF = off_switch_key(NAME, CHAN)
 PAPER = Account("paper1", "paper", Mode.PAPER, "paper", "us-east-1", "b", (CHAN,))
+# The two stops: the command, the blob it writes, and what its line says stands.
+STOPS = {
+    "pull": (("switch", "pull", "--account", NAME), SWITCH, "stays pulled"),
+    "off": (("strategy", "off", "--account", NAME, "--strategy", CHAN), OFF, "stays off"),
+}
 
 
 def ready(name: str = NAME) -> Memory:
@@ -582,19 +587,29 @@ def test_a_strategy_on_the_release_check_refuses_writes_nothing() -> None:
     assert OFF in store.blobs and len(persons(store)) == 1
 
 
-def test_a_stop_blob_the_store_cannot_read_back_says_the_stop_stands() -> None:
+@pytest.mark.parametrize("kind", ["pull", "off"])
+def test_a_stop_blob_the_store_cannot_read_back_says_the_stop_stands(kind) -> None:
+    argv, key, stands = {
+        "pull": (("switch", "pull", "--account", NAME), SWITCH, "is pulled and stays pulled"),
+        "off": (
+            ("strategy", "off", "--account", NAME, "--strategy", CHAN),
+            OFF,
+            "stays off",
+        ),
+    }[kind]
+
     class Blind(Memory):
-        def head(self, key):
-            if key == SWITCH and key in self.blobs:
-                raise StoreUnavailable(key, "503 Slow Down")
-            if key not in self.blobs:
-                raise BlobMissing(key, "no blob")
-            return super().head(key)
+        def head(self, at):
+            if at == key and at in self.blobs:
+                raise StoreUnavailable(at, "503 Slow Down")
+            if at not in self.blobs:
+                raise BlobMissing(at, "no blob")
+            return super().head(at)
 
     store = Blind(ready().blobs)
-    code, _, err = run(store, "switch", "pull", "--account", NAME)
-    assert code == ithildin.UNREACHABLE and SWITCH in store.blobs and persons(store) == []
-    assert "the kill switch is pulled and stays pulled, but" in err
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and key in store.blobs and persons(store) == []
+    assert f"{stands}, but" in err
     assert "could not be read back" in err and "journals each entry at most once" not in err
 
 
@@ -915,12 +930,32 @@ class Conflicted(Memory):
     """A store whose next write to `key` meets S3's 409, which lands nothing."""
 
     key: str | None = None
+    rewrite: str | None = None
 
     def create(self, key, data, sha256):
         if key == self.key:
             self.key = None
             raise Conflict(key, "409 ConditionalRequestConflict")
         return super().create(key, data, sha256)
+
+    def replace_if_match(self, key, data, sha256, etag):
+        if key == self.rewrite:
+            self.rewrite = None
+            raise Conflict(key, "409 ConditionalRequestConflict")
+        return super().replace_if_match(key, data, sha256, etag)
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_whose_rewrite_meets_a_409_tries_again(kind) -> None:
+    argv, key, _ = STOPS[kind]
+    store = Conflicted(ready().blobs)
+    run(store, *argv)
+    store.rewrite = key
+    assert run(store, *argv)[0] == ithildin.DONE and store.rewrite is None
+    stands = store.head(key)
+    last = persons(store)[-1]
+    named = (last.switch, last.pulled_at) if kind == "pull" else (last.off, last.stored_at)
+    assert len(persons(store)) == 2 and named == (stands.etag, stands.stored_at)
 
 
 @pytest.mark.parametrize(
@@ -1058,12 +1093,6 @@ def test_a_stop_reason_exactly_at_the_limit_is_journaled_whole() -> None:
         store = ready()
         assert run(store, *argv, "--reason", at)[0] == ithildin.DONE
         assert [p.reason for p in persons(store)] == [at]
-
-
-STOPS = {
-    "pull": (("switch", "pull", "--account", NAME), SWITCH, "stays pulled"),
-    "off": (("strategy", "off", "--account", NAME, "--strategy", CHAN), OFF, "stays off"),
-}
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))
@@ -1258,3 +1287,17 @@ def test_a_switch_ons_rerun_that_only_deletes_still_refuses_a_strategy_halt() ->
     code, _, err = run(store, *on)
     assert code == ithildin.REFUSED and OFF in store.blobs
     assert f"{CHAN} has a halt that stands" in err
+
+
+def test_a_switch_done_for_this_tag_at_another_stored_time_is_not_this_pulls(broker) -> None:
+    store = ready(PAPER.name)
+
+    def sleep(seconds: float) -> None:
+        journal = Journal(store, PAPER.name, WRITER)
+        add(journal, read())
+        pull = store.head(kill_switch_key(PAPER.name))
+        earlier = pull.stored_at - timedelta(days=1)
+        add(journal, SwitchDoneEntry(pull.etag, earlier, journal.head().seq))
+
+    code, out = run_on(store, sleep, now=AT)
+    assert code == ithildin.UNSERVED and "no entry says this pull's cancels are done" in out
