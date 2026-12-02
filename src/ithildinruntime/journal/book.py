@@ -232,6 +232,9 @@ class _Shared:
         self.pauses: _Kept[int, PauseEntry] = _Kept()
         # Each `cancel` entry's cause, by the cancel's number, which the kill switch's limit reads.
         self.causes: _Kept[int, int] = _Kept()
+        # The number of the first `cancel_answer` of each `cancel`, by the cancel's number, which
+        # the fold reads before it takes the kill switch's repeat of that cancel.
+        self.answered: _Kept[int, int] = _Kept()
         # Each `row_cancel` entry, by its number, and the number of the first answer that settled
         # it, and of the first that said the broker refused it, by the cancel's number.
         self.rows: _Kept[int, RowCancel] = _Kept()
@@ -696,6 +699,8 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             step.order(
                 kind, order, moved(seq, record.client_order_id, Move.CANCEL_ANSWER, order.state)
             )
+            if record.answers not in _Upto(view._shared.answered, view.through.seq):
+                step.add(view._shared.answered, record.answers, seq)
         case RowCancelEntry():
             _row_cancel(step, record)
         case RowCancelAnswerEntry():
@@ -901,7 +906,7 @@ def _again(step: Step, record: CancelEntry, order: OrderRecord) -> None:
             f"entry {seq} cancels {name}, whose cancel at entry {newest} is pending, and its cause "
             f"is no read of the kill switch's stored after that cancel"
         )
-    if not any(one.kind == "cancel_answer" and one.seq > newest for one in order.entries):
+    if _Upto(step.view._shared.answered, step.view.through.seq).get(newest) is None:
         raise Halt(
             f"entry {seq} cancels {name} again before an answer to its cancel at entry {newest} "
             "is journaled"

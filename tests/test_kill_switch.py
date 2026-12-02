@@ -106,6 +106,17 @@ def entries(made: SendWorld) -> list[object]:
     return [record_of(entry) for entry in made.account._held().journal.read()]
 
 
+def spends(stage) -> Halt:
+    """A pass whose lost cancel's repeats are spent on a working order halts at once, naming them
+    and the broker's console, rather than waiting for the cancel's deadline."""
+    with pytest.raises(Halt) as spent:
+        stage(lambda: None)
+    assert not isinstance(spent.value, Overdue)
+    assert "so it sends no more" in spent.value.reason
+    assert spent.value.reason.endswith("leave the kill switch pulled")
+    return spent.value
+
+
 def passed(stage) -> bool | Halt:
     """One pass's result, or the halt it raised, for a pass that may end either way."""
     try:
@@ -448,7 +459,7 @@ def test_one_orders_lookup_that_halts_leaves_the_next_orders_lookup_running(
     assert made.send_stage().halt is None
     pull(made)
     stage = switch(made)
-    assert stage(lambda: None) is False
+    spends(stage)
     assert {made.view().orders[n].state for n in (FIRST, SECOND)} == {OrderState.CANCEL_SENT}
     # The broker now cancels both where the platform cannot see it, and loses one.
     sim = made.broker()
@@ -483,7 +494,7 @@ def test_the_switch_and_a_sync_look_up_one_order_and_journal_one_end(monkeypatch
     made = faulted(CancelFault.LOSE_REQUEST)
     pull(made)
     stage = switch(made)
-    assert stage(lambda: None) is False
+    spends(stage)
     # The broker now cancels the order where the platform cannot see it.
     sim = made.broker()
     sim._faults = replace(sim._faults, cancels={})
@@ -538,7 +549,7 @@ def test_a_cancel_left_pending_is_owed_again_and_pages_only_past_its_deadline(
     calls = watch_cancels(monkeypatch)
     sent = made.clock.at
     # The first leg's cancel never reached the broker, and its lookup shows it working.
-    assert stage(lambda: None) is False
+    spends(stage)
     assert made.view().orders[FIRST].state is OrderState.CANCEL_SENT
     assert made.view().orders[FIRST].cancel_at == sent
     assert done_entries(made) == []
@@ -592,7 +603,12 @@ def test_a_lost_cancel_goes_again_only_where_its_lookup_shows_the_order_working(
 
     monkeypatch.setattr(SimulatedBroker, "lookup", lookup)
     calls = watch_cancels(monkeypatch)
-    assert switch(made)(lambda: None) is False
+    result = passed(switch(made))
+    # Repeats spent on a working order page at once, and any other answer is left to the deadline.
+    if shows == "working":
+        assert isinstance(result, Halt) and "so it sends no more" in result.reason
+    else:
+        assert result is False
     view = made.view()
     order = view.orders[FIRST]
     assert order.state is OrderState.CANCEL_SENT
@@ -662,6 +678,8 @@ def test_a_lost_cancel_stops_at_the_limit_while_every_read_of_the_broker_fails(m
     def failed(self):
         raise BrokerUnavailable("open_orders", TimeoutError)
 
+    from ithildinruntime.journal import CancelEntry
+
     made = faulted(CancelFault.LOSE_REQUEST)
     pull(made)
     monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
@@ -671,7 +689,76 @@ def test_a_lost_cancel_stops_at_the_limit_while_every_read_of_the_broker_fails(m
         with pytest.raises(Halt) as halted:
             stage(lambda: None)
         assert "the broker's open orders could not be read" in halted.value.reason
-    assert 1 < calls.count("sim-o-1") <= KILL_SWITCH_CANCELS + 1
+        assert "raised" not in halted.value.reason
+    # The first cancel counts for none, so the call's own bound is what stops it at the limit.
+    assert calls.count("sim-o-1") == KILL_SWITCH_CANCELS
+    mine = [e for e in entries(made) if isinstance(e, CancelEntry) and e.client_order_id == FIRST]
+    assert len(mine) == KILL_SWITCH_CANCELS
+
+
+def test_the_pulls_count_stops_a_lost_cancel_before_the_calls_own_bound(monkeypatch) -> None:
+    """Round 2 of PR #366's review: the count, asked before the no-read rule, binds on its own.
+
+    The switch's limit is lowered to 1 here, so only the count can stop the repeats before the
+    order path's own bound of 3 sends: the first cancel counts for none, and its one repeat
+    names the pull's lookup.
+    """
+    from ithildinruntime.execution import switch as module
+
+    def failed(self):
+        raise BrokerUnavailable("open_orders", TimeoutError)
+
+    made = faulted(CancelFault.LOSE_REQUEST)
+    pull(made)
+    monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
+    monkeypatch.setattr(module, "KILL_SWITCH_CANCELS", 1)
+    calls = watch_cancels(monkeypatch)
+    passed(switch(made))
+    assert calls.count("sim-o-1") == 2
+
+
+def test_one_call_sends_no_more_than_the_limit_whatever_its_rule_allows(monkeypatch) -> None:
+    """Round 2 of PR #366's review: the order path's own bound, with a caller's rule that allows
+    every repeat."""
+    from itertools import count
+
+    from ithildinruntime.core import SWITCH_STAGE
+
+    made = faulted(CancelFault.LOSE_REQUEST)
+    path = made.account.path(made.broker(), lambda: None)
+    numbers = count(1)
+
+    def keep(found):
+        return BlobRef(f"runs/x/{SWITCH_STAGE}/lookup-{next(numbers)}.json", "0" * 64)
+
+    calls = watch_cancels(monkeypatch)
+    outcome = path.cancel(
+        FIRST,
+        made.view().through.seq,
+        keep,
+        SWITCH_STAGE,
+        DECIDED,
+        ruled_out=lambda view, order: None,
+        repeat=True,
+    )
+    assert calls == ["sim-o-1"] * KILL_SWITCH_CANCELS
+    assert outcome.spent is True
+    assert f"this call has sent {KILL_SWITCH_CANCELS} cancels of {FIRST}" in outcome.said
+
+
+def test_a_fill_after_a_refusal_leaves_it_the_newest_move() -> None:
+    """Round 2 of PR #366's review: a fill journaled after a refusal does not make it page early."""
+    from ithildinruntime.core import OrderEntry
+    from ithildinruntime.execution.switch import _refused_last
+
+    made = resting()
+    order = made.view().orders[FIRST]
+    refused = (OrderEntry(90, "cancel"), OrderEntry(91, "cancel_refused"))
+    assert _refused_last(replace(order, entries=(*order.entries, *refused)))
+    filled = (*order.entries, *refused, OrderEntry(92, "fill"))
+    assert _refused_last(replace(order, entries=filled))
+    again = (*order.entries, *refused, OrderEntry(93, "cancel"))
+    assert not _refused_last(replace(order, entries=again))
 
 
 @pytest.mark.parametrize("step", [0, 1])
@@ -682,7 +769,7 @@ def test_a_cancel_sent_near_the_cutoff_pages_at_the_cutoff(step) -> None:
     made.clock.at = cutoff - timedelta(minutes=1)
     pull(made)
     stage = switch(made)
-    assert stage(lambda: None) is False
+    spends(stage)
     made.clock.at = cutoff + timedelta(microseconds=step)
     if not step:
         assert stage(lambda: None) is False
@@ -772,7 +859,7 @@ def test_a_fault_that_ends_the_pass_early_pages_alone_without_the_late_cancel(
     made = faulted(CancelFault.LOSE_REQUEST)
     pull(made)
     stage = switch(made)
-    assert stage(lambda: None) is False
+    spends(stage)
     made.clock.at += CANCEL_LIMIT + timedelta(seconds=1)
     real = made.store.head
 
@@ -807,7 +894,7 @@ def test_a_cancel_refused_before_the_pull_lends_the_pulls_cancel_none_of_its_age
     made.clock.at = DECIDED + timedelta(minutes=5)
     pull(made)
     stage = switch(made)
-    assert stage(lambda: None) is False
+    spends(stage)
     assert made.view().orders[FIRST].cancel_at == made.clock.at
     made.clock.at += CANCEL_LIMIT
     assert stage(lambda: None) is False
@@ -821,7 +908,7 @@ def test_a_late_cancel_pages_beside_a_fault_of_the_pass(monkeypatch) -> None:
     made = faulted(CancelFault.LOSE_REQUEST)
     pull(made)
     stage = switch(made)
-    assert stage(lambda: None) is False
+    spends(stage)
     made.clock.at += CANCEL_LIMIT + timedelta(seconds=1)
 
     def failed(self):
@@ -1002,11 +1089,13 @@ def test_a_refused_cancel_goes_out_up_to_the_limit_and_no_more_even_after_a_rest
     assert done_entries(made) == []
 
 
-def test_a_refused_cancel_past_the_limit_halts_and_pages_no_late_cancel(monkeypatch) -> None:
+def test_a_refused_cancel_past_two_minutes_goes_again_and_pages_no_late_cancel(
+    monkeypatch,
+) -> None:
     """A refused cancel leaves the order working with its `cancel_at`, and no cancel pending.
 
-    So past the 2-minute limit the pass still halts on the refusal, and names no
-    cancel as pending.
+    So past the 2-minute limit the pass sends it again below the limit, ends with no
+    fault, and names no cancel as pending.
     """
     made = faulted(CancelFault.REFUSE)
     pull(made)
@@ -1100,7 +1189,7 @@ def test_a_cancel_the_broker_settles_out_of_sight_is_looked_up_and_the_pass_is_d
     made = faulted(CancelFault.LOSE_REQUEST)
     pull(made)
     stage = switch(made)
-    assert stage(lambda: None) is False
+    spends(stage)
     assert made.view().orders[FIRST].state is OrderState.CANCEL_SENT
     # The broker cancels the order by some other route, so its list no longer shows it.
     sim = made.broker()

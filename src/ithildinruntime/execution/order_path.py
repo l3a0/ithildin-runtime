@@ -876,10 +876,18 @@ class Settled(NamedTuple):
 
 
 class CancelOutcome(NamedTuple):
-    """Where one cancel left its order, and what a person reads of it."""
+    """Where one cancel left its order, and what a person reads of it.
+
+    `spent` says the kill switch's repeat stopped at its limit though the last
+    lookup's copy showed the order working with no cancel pending, so no more
+    cancels go out and a person acts now. `joined` is what the call joined to
+    `said` that is not this cancel's own, such as a settle that failed.
+    """
 
     state: OrderState
     said: str
+    spent: bool = False
+    joined: str = ""
 
 
 class RowOutcome(NamedTuple):
@@ -888,11 +896,13 @@ class RowOutcome(NamedTuple):
     - `sent` says the cancel was journaled and the broker asked.
     - `settled` says the broker's answer shows the order ended.
     - `said` is what a person reads, the empty string where nothing needs saying.
+    - `joined` is what the call joined to `said` that is not this cancel's own.
     """
 
     sent: bool
     settled: bool
     said: str
+    joined: str = ""
 
 
 class Judged(NamedTuple):
@@ -1429,9 +1439,11 @@ class OrderPath:
         pass sets it, a lookup whose copy shows the order working, with no
         cancel pending, sends the cancel again in the same call, under the same
         lease, naming that lookup's `read` as its cause, while `ruled_out`
-        allows it. So the switch's repeat of a lost cancel never goes out on a
-        copy that shows the cancel pending, nor after a restart, where the
-        cancel's deadline pages instead.
+        allows it and at most `core.KILL_SWITCH_CANCELS` in one call, and the
+        outcome says when it stopped with the order still working. So the
+        switch's repeat of a lost cancel never goes out on a copy that shows the
+        cancel pending, nor after a restart, where the cancel's deadline pages
+        instead.
         """
         self._one_account()
         joined: list[str] = []
@@ -1461,7 +1473,9 @@ class OrderPath:
         finally:
             self._let_go()
         if joined:
-            return outcome._replace(said=". ".join([outcome.said, *joined]))
+            return outcome._replace(
+                said=". ".join([outcome.said, *joined]), joined=". ".join(joined)
+            )
         return outcome
 
     def _cancel(
@@ -1528,7 +1542,7 @@ class OrderPath:
                 return CancelOutcome(state, ". ".join(said))
             if sent == KILL_SWITCH_CANCELS:
                 said.append(f"this call has sent {sent} cancels of {name}, so it sends no more")
-                return CancelOutcome(state, ". ".join(said))
+                return CancelOutcome(state, ". ".join(said), spent=True)
             try:
                 again = self._again(name, read, ruled_out)
             except Outage as outage:
@@ -1540,7 +1554,7 @@ class OrderPath:
                 raise Halt(". ".join([*said, halt.reason])) from None
             if isinstance(again, str):
                 said.append(again)
-                return CancelOutcome(state, ". ".join(said))
+                return CancelOutcome(state, ". ".join(said), spent=True)
             seq, view = again
         raise AssertionError("unreachable")
 
@@ -1825,7 +1839,9 @@ class OrderPath:
         finally:
             self._let_go()
         if joined:
-            return outcome._replace(said=". ".join([s for s in (outcome.said, *joined) if s]))
+            return outcome._replace(
+                said=". ".join([s for s in (outcome.said, *joined) if s]), joined=". ".join(joined)
+            )
         return outcome
 
     def _cancel_row(

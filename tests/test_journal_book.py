@@ -378,9 +378,24 @@ def test_310_a_repeat_after_the_switchs_lookup_keeps_the_clock() -> None:
     assert view.causes[view.through.seq] == looked
 
 
-@pytest.mark.parametrize("why", ["send stage", "before the cancel", "no answer"])
+@pytest.mark.parametrize(
+    "why", ["send stage", "before the cancel", "no answer", "an answer to another cancel"]
+)
 def test_310_the_fold_takes_a_repeat_only_from_the_switchs_lookup(why: str) -> None:
-    """Item 5: a cause of another stage, a lookup older than the cancel, or no answer refuse it."""
+    """Item 5: a cause of another stage, a lookup older than the cancel, or no answer refuse it.
+
+    A late answer to an earlier cancel is no answer to the one being repeated, as round 2 of
+    PR #366's review found.
+    """
+    if why == "an answer to another cancel":
+        journal, name = at("Acknowledged")
+        earlier = add(journal, cancel(name))
+        add(journal, cancel_refused(name, earlier))
+        first = add(journal, cancel(name, attempt=2))
+        add(journal, cancel_answer(name, earlier))
+        cause = add(journal, LOOKED)
+        refuses(journal, cancel(name, attempt=3, cause=cause), "again before an answer to its")
+        return
     if why == "before the cancel":
         journal, name = at("Acknowledged")
         cause = add(journal, LOOKED)
@@ -403,7 +418,7 @@ def test_310_the_fold_takes_a_repeat_only_from_the_switchs_lookup(why: str) -> N
 
 
 @pytest.mark.parametrize("kind", ["cancel_refused", "cancel_answer"])
-def test_310_an_answer_to_an_older_cancel_moves_nothing(kind: str) -> None:
+def test_310_an_answer_to_a_cancel_since_repeated_moves_nothing(kind: str) -> None:
     """Item 6: a late answer to the cancel a repeat followed cannot undo the repeat."""
     journal, name, first, looked = lost_and_looked_up()
     add(journal, cancel(name, attempt=2, cause=looked))

@@ -707,6 +707,23 @@ def test_an_answer_the_journal_does_not_take_is_kept_and_lands_later(monkeypatch
     assert made.account._held().unstored.names() == ()
 
 
+def test_a_row_cancel_lost_after_a_refused_one_is_named_by_its_own_words(monkeypatch) -> None:
+    """Round 2 of PR #366's review: only the newest cancel of an id decides it is no fault.
+
+    The first pass's cancel by the broker's id is refused, which is no fault below the limit.
+    The second is lost and its lookup shows the order working, so that cancel is pending, and
+    its own words page beside the row the pass names.
+    """
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.REFUSE})
+    pull(made)
+    assert switch(made)(lambda: None) is False
+    made.faults = Faults(cancels={"": CancelFault.LOSE_REQUEST})
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert f"the cancel of the broker's {foreign} by its id has no answer" in halted.value.reason
+
+
 def test_a_kept_refusal_lands_though_no_lookup_can_stand_in_for_it(monkeypatch) -> None:
     """The broker still lists the row, so only the kept answer can say the broker refused."""
     made = resting()

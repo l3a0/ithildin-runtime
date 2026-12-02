@@ -81,7 +81,8 @@ sixth ends the pass early.
    storing each answer before it is judged. A lookup that settles nothing is named, since
    the broker lists no such order open. Each row the read still lists that no
    cancel by client order id serves is named, so it alarms until its cancel
-   settles.
+   settles, apart from one whose refused cancel the next pass sends again within
+   the limit.
 8. **It journals `switch_done`** naming the pull and that read, only where the
    read came whole and listed no open order, the journal holds no order that
    has not ended, and no cancel by the broker's id is pending. One
@@ -111,7 +112,9 @@ it reaches its end, such as a switch it cannot read, pages alone.
 
 The pass whose refused cancel spends the limit halts, naming the refusal,
 that no more go out and the broker's own site, as does every later pass of the
-pull, and a lost cancel left `CancelSent` pages at its deadline.
+pull. A lost cancel whose repeats are spent while its last lookup still shows the
+order working halts the pass that spent them in the same words, and one left
+`CancelSent` otherwise pages at its deadline.
 
 Where the journal's entries cannot be read, or the store cannot take a write,
 no cancel goes out, because `OrderPath.cancel` journals every cancel first and
@@ -492,13 +495,25 @@ class KillSwitch:
                 faults.append(f"the cancel of {name} raised {error_name(error)}")
                 continue
             tried = True
+            if outcome.spent:
+                # Its lookup shows the order working and no more cancels go out, so a person acts
+                # now rather than at the cancel's deadline.
+                faults.append(outcome.said)
+                continue
             if outcome.state in _ACCEPTED:
                 # The broker refused it, or the order's copy shows it working.
-                now = self._account.view(report)
+                try:
+                    now = self._account.view(report)
+                except Halt as halt:
+                    faults.append(f"{outcome.said}. {halt.reason}")
+                    continue
                 held = now.orders.get(name)
                 why = None if held is None else ruled_out(now, held)
                 if why is None and held is not None and _refused_last(held):
-                    # The next pass sends it again, so the page waits for the limit.
+                    # The next pass sends it again, so the page waits for the limit, and only what
+                    # the cancel joined that is not the refusal is named.
+                    if outcome.joined:
+                        faults.append(outcome.joined)
                     continue
                 faults.append(outcome.said if why is None else f"{outcome.said}. {why}")
         return tried
@@ -644,10 +659,17 @@ class KillSwitch:
                 continue
             tried = tried or outcome.sent
             if outcome.sent and not outcome.settled:
-                now = self._account.view(report)
+                try:
+                    now = self._account.view(report)
+                except Halt as halt:
+                    faults.append(f"{outcome.said}. {halt.reason}")
+                    continue
                 why = _row_limit(row, part)(now)
                 if why is None and _row_refused_last(now, row.broker_order_id):
-                    # The next pass sends it again, so the page waits for the limit.
+                    # The next pass sends it again, so the page waits for the limit, and only what
+                    # the cancel joined that is not the refusal is named.
+                    if outcome.joined:
+                        faults.append(outcome.joined)
                     continue
                 faults.append(outcome.said if why is None else f"{outcome.said}. {why}")
         return tried
@@ -659,7 +681,8 @@ class KillSwitch:
 
         A row whose order a cancel by client order id serves is named by that
         cancel's own words, so it is left out here. Each other row is named until
-        the broker stops listing it, so it alarms until its cancel settles.
+        the broker stops listing it, so it alarms until its cancel settles, apart
+        from one whose refused cancel the next pass sends again within the limit.
         """
         for row in read.orders:
             broker = row.broker_order_id
