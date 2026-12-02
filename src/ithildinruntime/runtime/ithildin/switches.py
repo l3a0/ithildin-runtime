@@ -111,7 +111,8 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
     except (Refused, Unreachable) as error:
         if account.mode in _NO_BROKER:
             raise
-        raise Unserved(
+        # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
+        raise type(error)(
             f"{error}. Meanwhile, cancel each order still open at the broker's own console"
         ) from None
     pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
@@ -225,20 +226,28 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     runs yet, since #306 builds it, so it lists the orders the journal holds
     open for the strategy.
     """
-    _named(account, strategy)
+    _named(account, strategy, stopping=True)
     key = off_switch_key(account.name, strategy)
     stays = f"{strategy} is off and stays off"
-    written, replaced = _stop(
-        tools.store,
-        key,
-        lambda: _blob(account, reason, strategy=strategy),
-        _Stop(
-            f"{strategy} is off",
-            f"{strategy} is not off",
-            f"{strategy} may not be off",
-            f"`ithildin status --account {account.name}`",
-        ),
-    )
+    try:
+        written, replaced = _stop(
+            tools.store,
+            key,
+            lambda: _blob(account, reason, strategy=strategy),
+            _Stop(
+                f"{strategy} is off",
+                f"{strategy} is not off",
+                f"{strategy} may not be off",
+                f"`ithildin status --account {account.name}`",
+            ),
+        )
+    except (Refused, Unreachable) as error:
+        if account.mode in _NO_BROKER:
+            raise
+        raise type(error)(
+            f"{error}. Meanwhile, stop the whole account with `ithildin switch pull --account "
+            f"{account.name}`, or cancel what rests at the broker's own console"
+        ) from None
     off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
     try:
@@ -302,7 +311,7 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     each. Nothing records a retired strategy or a close still under way yet, so
     it says it did not check those two.
     """
-    _named(account, strategy)
+    _named(account, strategy, stopping=False)
     by = _caller(tools)
     key = off_switch_key(account.name, strategy)
     check(tools.store, account, ["strategy_on"], tools.github, tools.now())
@@ -453,6 +462,11 @@ def _unsure(
         )
     else:
         what = f"{why}. A read shows a version standing at {key}, so {said.on}"
+        if error is not None:
+            what += (
+                ", but this run cannot tell it wrote that version, so nothing is journaled. A "
+                "rerun writes and journals a stop of its own"
+            )
     if error is not None and error.answer.startswith("403"):
         return Refused(what)
     if error is None:
@@ -496,16 +510,21 @@ class _Unknown(Unreachable):
     """An append with no answer that a read of the journal could not settle."""
 
 
+class _UnknownRefused(Refused):
+    """The same, where the read of the journal was refused or halts, so a rerun meets it too."""
+
+
 def _unjournaled(error: Refused | Unreachable, stands: str, rerun: str) -> Refused | Unreachable:
     """A failure after a stop's blob landed, saying the stop stands unjournaled and what to do.
 
     Every step after the blob goes through here: STS, the release check, the
     entry's bounds, and each read and append of the journal. Where an append
-    got no answer and the journal could not be read again, it says whether the
-    stop is journaled is not known.
+    got no answer and a read of the journal fails or does not show the entry,
+    it says whether the stop is journaled is not known.
     """
-    if isinstance(error, _Unknown):
-        return Unreachable(f"{stands}, but whether it is journaled is not known: {error}")
+    if isinstance(error, _Unknown | _UnknownRefused):
+        known = Refused if isinstance(error, _UnknownRefused) else Unreachable
+        return known(f"{stands}, but whether it is journaled is not known: {error}")
     return type(error)(f"{stands}, but it is not journaled: {error}. {rerun}")
 
 
@@ -553,12 +572,17 @@ def _journal(
             try:
                 view = journal.view()
             except Halt as halt:
-                raise _Unknown(
+                raise _UnknownRefused(
                     f"{what} may have been journaled ({error.answer}), and the journal could not "
                     f"be read again to tell: {halt.reason}. If it holds a kind this checkout does "
                     "not read, update the checkout"
                 ) from None
             except StoreError as again:
+                if again.answer.startswith("403"):
+                    raise _UnknownRefused(
+                        f"{what} may have been journaled ({error.answer}), and the store refused "
+                        f"the read of the journal that would tell ({again.answer})"
+                    ) from None
                 raise _Unknown(
                     f"{what} may have been journaled ({error.answer}), and the journal could not "
                     f"be read again to tell ({again.answer}). {rerun}"
@@ -575,7 +599,7 @@ def _journal(
 
 
 class Unserved(Exception):
-    """The switch is pulled, and no entry says execution's cancels for the pull are done.
+    """A pull stands, and no entry says execution's cancels for the pull are done.
 
     The tool ends with its own exit code, so the person, or a script, reads
     that a step is left: cancelling at the broker's own console.
@@ -686,13 +710,18 @@ def _resting(view: View, strategy: str) -> str:
     )
 
 
-def _named(account: Account, strategy: str) -> None:
+def _named(account: Account, strategy: str, *, stopping: bool) -> None:
     if strategy not in account.strategies:
+        stop = (
+            f", or stop the whole account now with `ithildin switch pull --account "
+            f"{account.name}`, which needs no strategy"
+            if stopping
+            else ""
+        )
         raise Refused(
             f"this checkout's table names no strategy {strategy!r} on {account.name}, only "
             f"{', '.join(account.strategies)}. If the running release trades it, update the "
-            "checkout and run the command again, or stop the whole account now with "
-            f"`ithildin switch pull --account {account.name}`, which needs no strategy"
+            f"checkout and run the command again{stop}"
         )
 
 

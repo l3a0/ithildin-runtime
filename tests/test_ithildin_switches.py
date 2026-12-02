@@ -505,7 +505,9 @@ def test_a_strategy_the_table_does_not_name_is_refused_before_any_write() -> Non
             store, "strategy", command, "--account", NAME, "--strategy", "other", "--reason", "r"
         )
         assert code == ithildin.REFUSED and "table names no strategy 'other'" in err
-        assert f"ithildin switch pull --account {NAME}" in err and "stops nothing" not in err
+        # Only a stop points at the kill switch, never a person resuming a strategy.
+        pull = f"ithildin switch pull --account {NAME}"
+        assert (pull in err) == (command == "off") and "stops nothing" not in err
     assert off_switch_key(NAME, "other") not in store.blobs and persons(store) == []
 
 
@@ -1456,7 +1458,8 @@ def test_a_stop_whose_reread_after_an_unanswered_append_halts_says_it_does_not_k
     store.landed = True
     unreadable_after_the_entry(monkeypatch)
     code, _, err = run(store, *argv)
-    assert code == ithildin.UNREACHABLE and key in store.blobs
+    # The store answered, and a rerun meets the same halt, so it refuses.
+    assert code == ithildin.REFUSED and key in store.blobs
     assert f"{stands}, but whether it is journaled is not known" in err
     assert "update the checkout" in err
 
@@ -1640,11 +1643,17 @@ def test_a_stop_tries_its_write_eight_times_and_no_more(kind) -> None:
 def test_a_pull_on_an_account_with_a_broker_whose_write_is_unsure_names_the_console(
     broker,
 ) -> None:
-    store = Unsure(ready(PAPER.name).blobs)
-    store.key = kill_switch_key(PAPER.name)
-    code, out = run_on(store, _no_sleep, now=AT)
-    assert code == ithildin.UNSERVED
-    assert "cancel each order still open at the broker's own console" in out
+    # Exit 4 means a pull stands, so a write that may not have landed keeps its own code, and
+    # a refused write that left nothing standing keeps its refusal.
+    for answer, code in (
+        ("503 no answer", ithildin.UNREACHABLE),
+        ("403 AccessDenied", ithildin.REFUSED),
+    ):
+        store = Unsure(ready(PAPER.name).blobs)
+        store.key, store.answer = kill_switch_key(PAPER.name), answer
+        got, out = run_on(store, _no_sleep, now=AT)
+        assert got == code and got != ithildin.UNSERVED
+        assert "cancel each order still open at the broker's own console" in out
 
 
 @pytest.mark.parametrize(
@@ -1674,3 +1683,52 @@ def test_a_stops_tag_read_that_is_refused_says_it_was_the_read() -> None:
     code, _, err = run(pulled_store, "switch", "pull", "--account", NAME)
     assert code == ithildin.REFUSED and "refused this login's read of the tag" in err
     assert f"a read of {SWITCH} refused (403 AccessDenied)" in err
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_whose_tag_read_meets_a_clear_writes_again(kind) -> None:
+    argv, key, _ = STOPS[kind]
+
+    class Cleared(Memory):
+        armed = False
+
+        def head(self, at):
+            if self.armed and at == key:
+                # A release deletes the version between this run's create and its tag read.
+                self.armed = False
+                del self.blobs[at]
+                self._keys.remove(at)
+            return super().head(at)
+
+    store = Cleared(ready().blobs)
+    run(store, *argv)
+    store.armed = True
+    assert run(store, *argv)[0] == ithildin.DONE
+    stands = store.head(key)
+    last = persons(store)[-1]
+    named = (last.switch, last.pulled_at) if kind == "pull" else (last.off, last.stored_at)
+    assert named == (stands.etag, stands.stored_at)
+
+
+def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_fallback(
+    broker,
+) -> None:
+    store = Unsure(ready().blobs)
+    store.key, store.then = OFF, "unread"
+    code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
+    assert code == ithildin.UNREACHABLE
+    assert f"ithildin switch pull --account {NAME}" in err and "broker's own console" in err
+
+
+def test_a_stop_whose_unanswered_write_finds_a_version_says_nothing_is_journaled() -> None:
+    class LandedSilent(Memory):
+        def create(self, key, data, sha256):
+            tag = super().create(key, data, sha256)
+            if key == SWITCH:
+                raise StoreUnavailable(key, "503 no answer")
+            return tag
+
+    store = LandedSilent(ready().blobs)
+    code, _, err = run(store, "switch", "pull", "--account", NAME)
+    assert code == ithildin.UNREACHABLE and SWITCH in store.blobs and persons(store) == []
+    assert "so the switch is pulled, but this run cannot tell it wrote that version" in err
