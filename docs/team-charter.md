@@ -178,9 +178,8 @@ actions are the owner's alone in live trading: releasing a loss stop or the
 kill switch once it has fired, apart from the kill switch pull a live drill
 the owner approved makes and clears, and switching a strategy back on. In shadow
 and paper the operator may release a fired loss stop or kill switch too.
-That the operator may also switch a strategy
-back on there is the design's proposal, read from those rules, which waits on
-a ruling in [Proposals awaiting a ruling](architecture/09-decisions.md#proposals-awaiting-a-ruling). On a live
+The operator may also switch a strategy
+back on there. On a live
 account the owner alone releases any halt and alone returns a
 tightened limit. On every account the
 owner alone confirms a trade as the broker's own, which can start the close after
@@ -544,7 +543,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
 - **Protects:** the system stops safely and says so.
 - **Does:** owns the deploys to shadow and paper, monitoring, alerts, the dead-man check, runbooks,
   startup order, and incident reviews. Runs the shadow and paper environments day to day.
-  Rolls shadow and paper back with `ithildin pin set`, recorded with who and why. Clears a paper or shadow account's halt, kill switch and lease, journaled,
+  Rolls shadow and paper back with `ithildin pin set`, recorded with who and why. Clears a paper or shadow account's halt, kill switch and lease, and switches a strategy there back on, journaled,
   which the owner can do too, and may pull any account's kill switch and switch a live strategy off. Only
   the owner clears a live account's halt, kill switch or lease, or writes a
   live account's override, apart from a live drill's run the owner approved, which
