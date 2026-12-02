@@ -466,7 +466,14 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     # resource they do not name, so a second inline policy, or a managed policy other than
     # the apply role's VM grants and the two boundaries, is refused here, where the
     # configuration is read as text.
-    text = "\n".join(p.read_text() for p in sorted((INFRA / "bootstrap").glob("*.tf")))
+    # OpenTofu also reads .tofu and .json files and a module's own folder, so the
+    # configuration is these three files and calls no module.
+    folder = INFRA / "bootstrap"
+    suffixes = (".tf", ".tofu", ".tf.json", ".tofu.json")
+    read = sorted(p.name for p in folder.iterdir() if p.name.endswith(suffixes))
+    assert read == ["main.tf", "roles.tf", "variables.tf"]
+    text = "\n".join(p.read_text() for p in sorted(folder.glob("*.tf")))
+    assert not re.search(r"^\s*module\s", text, re.MULTILINE)
     resources = re.findall(
         r'^resource\s+"(aws_iam_[a-z_]+)"\s+"([A-Za-z0-9_-]+)"', text, re.MULTILINE
     )
