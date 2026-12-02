@@ -89,6 +89,7 @@ def test_a_pull_writes_the_switch_journals_it_with_the_default_reason_and_says_n
     assert json.loads(store.blobs[SWITCH])["reason"] == STOP_REASON
     assert f"entry 2 journals the pull, by {WHO}" in out
     assert "shadow builds no broker yet, so no order rests there" in out
+    assert "beside a pull already set" not in out
 
 
 def test_a_second_pull_writes_a_new_version_and_journals_a_pull_of_its_own() -> None:
@@ -685,6 +686,8 @@ class Raced(Memory):
         if race == "pull":
             self.blobs[key] = b'{"other":true}'
             raise StaleTag(key, "the blob carries another tag")
+        if race is not None:
+            raise StoreUnavailable(key, race)
         return super().replace_if_match(key, data, sha256, etag)
 
 
@@ -984,3 +987,98 @@ def test_a_switch_off_another_person_journaled_first_names_that_person() -> None
     code, out, _ = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
     assert code == ithildin.DONE and [p.reason for p in persons(store)] == ["theirs"]
     assert "already journals the switch-off, by assumed-role/other/session" in out
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [("503 SlowDown", ithildin.UNREACHABLE), ("403 AccessDenied", ithildin.REFUSED)],
+)
+def test_a_pull_whose_rewrite_meets_a_store_error_says_a_pull_already_stands(answer, code) -> None:
+    store = Raced(ready().blobs)
+    pulled(store)
+    before = store.blobs[SWITCH]
+    store.race = answer
+    got, _, err = run(store, "switch", "pull", "--account", NAME, "--reason", "again")
+    assert got == code and store.blobs[SWITCH] == before
+    assert f"a pull already stands at {SWITCH}, so the switch is pulled" in err
+
+
+def test_a_stop_reason_exactly_at_the_limit_is_journaled_whole() -> None:
+    at = "x" * REASON_LIMIT
+    for argv in (
+        ("switch", "pull", "--account", NAME),
+        ("strategy", "off", "--account", NAME, "--strategy", CHAN),
+    ):
+        store = ready()
+        assert run(store, *argv, "--reason", at)[0] == ithildin.DONE
+        assert [p.reason for p in persons(store)] == [at]
+
+
+STOPS = {
+    "pull": (("switch", "pull", "--account", NAME), SWITCH, "stays pulled"),
+    "off": (("strategy", "off", "--account", NAME, "--strategy", CHAN), OFF, "stays off"),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+@pytest.mark.parametrize(
+    ("failure", "code", "said"),
+    [
+        (StoreUnavailable("journal/x", "503 SlowDown"), ithildin.UNREACHABLE, "may not have been"),
+        (StoreUnavailable("journal/x", "403 AccessDenied"), ithildin.REFUSED, "was not journaled"),
+        (Halt("the fold refuses the entry"), ithildin.REFUSED, "the journal refuses"),
+    ],
+)
+def test_a_stop_whose_own_append_fails_stands_unjournaled(kind, failure, code, said) -> None:
+    argv, key, stands = STOPS[kind]
+    store = Journaling(ready().blobs)
+    store.fail = failure
+    got, _, err = run(store, *argv)
+    assert got == code and key in store.blobs and persons(store) == []
+    assert f"{stands}, but it is not journaled" in err and said in err
+    rerun = "writes and journals a pull of its own" if kind == "pull" else "journals the stop"
+    assert rerun in err
+    # A store that did not answer gets the stop's own rerun rule, and no other.
+    assert "journals each entry at most once" not in err
+
+
+def test_a_pull_whose_append_fails_still_reads_for_its_cancels(broker) -> None:
+    store = Journaling(ready(PAPER.name).blobs)
+    store.fail = StoreUnavailable("journal/x", "503 SlowDown")
+    slept: list[float] = []
+    code, out = run_on(store, served_by_execution(store, slept), now=AT)
+    # The cancels were done, so the pull's own failure is what the run ends on.
+    assert code == ithildin.UNREACHABLE and slept == [120.0]
+    assert "says execution's cancels for this pull are done" in out
+    assert "stays pulled, but it is not journaled" in out
+
+
+class Broken(Memory):
+    """A store whose journal cannot be read once the person's wait is over."""
+
+    broken: Exception | None = None
+
+    def get(self, key):
+        if self.broken is not None and key.startswith("journal/"):
+            raise self.broken
+        return super().get(key)
+
+
+@pytest.mark.parametrize(
+    "failure", [StoreUnavailable("journal/x", "503 SlowDown"), Halt("the fold refuses it")]
+)
+def test_a_pull_whose_journal_cannot_be_read_at_its_deadline_names_the_console(
+    broker, failure
+) -> None:
+    store = Broken(ready(PAPER.name).blobs)
+    slept: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        store.broken = failure
+
+    code, out = run_on(store, sleep, now=AT)
+    assert code == ithildin.UNSERVED and slept == [120.0]
+    assert kill_switch_key(PAPER.name) in store.blobs
+    assert "the journal could not be read for execution's entry" in out
+    assert "cancel each order still open at the broker's own console" in out

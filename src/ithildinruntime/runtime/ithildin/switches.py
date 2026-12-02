@@ -447,9 +447,12 @@ def _journal(
         except Halt as halt:
             raise Refused(f"the journal refuses {what}: {halt.reason}") from None
         except StoreError as error:
-            raise _store_said(
-                error, f"{what} may not have been journaled", f"{what} was not journaled"
-            ) from None
+            if error.answer.startswith("403"):
+                raise _store_said(
+                    error, f"{what} was not journaled", f"{what} was not journaled"
+                ) from None
+            # The stop's own rerun rule follows in `_unjournaled`, so this says none of its own.
+            raise Unreachable(f"{what} may not have been journaled ({error.answer})") from None
         return ack.seq, record
     raise Unreachable(f"other writers took the number of {what} {_VIEWS} times in a row")
 
