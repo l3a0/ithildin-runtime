@@ -1118,12 +1118,16 @@ def test_the_install_places_each_file_and_makes_the_users_and_directories(
             assert placed.read_bytes() == unit.read_bytes(), unit.name
     for kind in ("sysusers.d", "tmpfiles.d"):
         assert (root / "etc" / kind / "ithildin.conf").exists()
-    ran = [argv[0] for argv, _ in commands.ran]
-    assert ran[:2] == ["systemd-sysusers", "systemd-tmpfiles"]
-    assert ran[-1] == "systemctl" and commands.ran[-1][0] == ["systemctl", "daemon-reload"]
     # The image had no persistent journal, which the forwarder mounts, so it is made.
     assert (root / "var/log/journal").is_dir()
-    assert ["systemctl", "restart", "systemd-journald"] in [argv for argv, _ in commands.ran]
+    assert [argv for argv, _ in commands.ran] == [
+        ["systemd-sysusers", str(root / "etc/sysusers.d/ithildin.conf")],
+        ["systemd-tmpfiles", "--create", str(root / "etc/tmpfiles.d/ithildin.conf")],
+        ["systemd-tmpfiles", "--create", "--prefix", "/var/log/journal"],
+        ["systemctl", "restart", "systemd-journald"],
+        ["journalctl", "--flush"],
+        ["systemctl", "daemon-reload"],
+    ]
 
 
 def test_the_install_keeps_a_journal_the_image_has_and_fails_on_a_failed_step(
@@ -1133,7 +1137,12 @@ def test_the_install_keeps_a_journal_the_image_has_and_fails_on_a_failed_step(
     (root / "var/log/journal").mkdir(parents=True)
     commands = Commands()
     provision.install(ROOT / "host", "ci", root, commands)
-    assert ["systemctl", "restart", "systemd-journald"] not in [a for a, _ in commands.ran]
+    assert [argv for argv, _ in commands.ran] == [
+        ["systemd-sysusers", str(root / "etc/sysusers.d/ithildin.conf")],
+        ["systemd-tmpfiles", "--create", str(root / "etc/tmpfiles.d/ithildin.conf")],
+        ["journalctl", "--flush"],
+        ["systemctl", "daemon-reload"],
+    ]
     # CI's row has no machine values.
     assert not (root / "usr/lib/ithildin/machine.toml").exists()
     with pytest.raises(provision.Failed, match="systemd-sysusers failed while installing"):
@@ -1162,3 +1171,19 @@ def test_an_image_with_no_digest_is_never_removed(tmp_path: Path) -> None:
     provision.write_pin(MACHINE, aws(Fake()), commands, root)
     removed = [c[2] for c in docker_calls(commands) if c[:2] == ["image", "rm"]]
     assert removed == [f"{provision.IMAGE}@{OTHER}"]
+
+
+def test_the_install_command_installs_the_environment_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = []
+    monkeypatch.setattr(provision, "install", lambda host, env, runner: seen.append((host, env)))
+    assert provision.main(["install", str(ROOT / "host"), "shadow"], runner=Commands()) == 0
+    assert seen == [(ROOT / "host", "shadow")]
+
+
+def test_the_install_command_refuses_a_missing_environment(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert provision.main(["install", str(ROOT / "host")], runner=Commands()) == 1
+    assert "install takes the host folder and the environment" in capsys.readouterr().out

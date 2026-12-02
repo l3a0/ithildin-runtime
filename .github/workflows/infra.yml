@@ -303,8 +303,11 @@ jobs:
       - name: Read what the plan does to the VM
         id: vm
         run: |
-          read -r rollout before < <(tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
-            | python3 infra/ci/vm_rollout.py classify)
+          # A command substitution keeps pipefail, so a failed show or a refused plan fails
+          # the step rather than reading as no change.
+          line="$(tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
+            | python3 infra/ci/vm_rollout.py classify)"
+          read -r rollout before <<< "$line"
           echo "rollout=$rollout" >> "$GITHUB_OUTPUT"
           echo "before=$before" >> "$GITHUB_OUTPUT"
           echo "The VM's rollout: $rollout" >> "$GITHUB_STEP_SUMMARY"

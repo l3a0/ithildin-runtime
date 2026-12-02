@@ -162,6 +162,24 @@ def test_the_start_up_data_writes_the_keys_the_provisioning_step_reads() -> None
     assert keys == provision.FROM_MACHINE
 
 
+def test_the_apt_source_names_the_booted_images_codename(tmp_path: Path) -> None:
+    """The source is written from the image's os-release, so it moves with the image."""
+    stanza = START[START.index("codename=") : START.index("apt-get -o")]
+    stanza = stanza[stanza.index("cat >") :]
+    os_release = tmp_path / "os-release"
+    os_release.write_text('NAME="Ubuntu"\nVERSION_CODENAME=resolute\n')
+    sources = tmp_path / "ithildin.sources"
+    script = (
+        f'codename=$(. {os_release} && echo "$VERSION_CODENAME")\n'
+        + stanza.replace("/etc/apt/sources.list.d/ithildin.sources", str(sources))
+    ).replace("${apt_snapshot}", "20261130T000000Z")
+    done = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "Suites: resolute resolute-updates resolute-security\n" in sources.read_text()
+    # The script reads the same file this test stands in for.
+    assert 'codename=$(. /etc/os-release && echo "$VERSION_CODENAME")' in START
+
+
 def test_the_start_up_data_stops_at_its_first_failure() -> None:
     first = [line for line in START.splitlines() if line and not line.startswith("#")][0]
     assert first == "set -euo pipefail"

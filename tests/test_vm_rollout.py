@@ -433,3 +433,74 @@ def test_a_refused_aws_call_names_the_call_and_never_the_account(monkeypatch) ->
     assert (
         str(error.value) == "aws autoscaling describe-auto-scaling-groups failed with exit code 255"
     )
+
+
+def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple[int, str]:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    code = 1 if show_fails else 0
+    (bin_ / "tofu").write_text(f"#!/bin/bash\necho '{json.dumps(plan)}'\nexit {code}\n")
+    (bin_ / "tofu").chmod(0o755)
+    output = tmp_path / "output"
+    output.touch()
+    env = {
+        "PATH": f"{bin_}:{Path(sys.executable).parent}:/usr/bin:/bin",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step("Read what the plan does to the VM")["run"]],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return done.returncode, output.read_text()
+
+
+def test_the_read_step_hands_the_rollout_and_the_version_before_on(tmp_path: Path) -> None:
+    code, output = run_read_step(tmp_path, plan(before=3, group=["no-op"], template=["update"]))
+    assert code == 0
+    assert output.splitlines() == ["rollout=refresh", "before=3"]
+    assert step("Roll the VM out")["env"]["BEFORE"] == "${{ steps.vm.outputs.before }}"
+
+
+def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
+    code, output = run_read_step(tmp_path, plan(group=["delete", "create"]))
+    assert code != 0 and output == ""
+
+
+def test_the_read_step_stops_when_the_plan_cannot_be_shown(tmp_path: Path) -> None:
+    code, output = run_read_step(tmp_path, plan(template=["update"]), show_fails=True)
+    assert code != 0 and output == ""
+
+
+def test_the_step_passes_an_apply_that_leaves_the_vm_as_it_runs(tmp_path: Path) -> None:
+    code, calls = run_step(tmp_path, "none", "7", "7", "7")
+    assert code == 0
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"AutoScalingGroups": []},
+        {"AutoScalingGroups": [{"DesiredCapacity": 1, "Instances": []}]},
+    ],
+)
+def test_a_group_that_cannot_be_read_fails_the_check(answer, capsys) -> None:
+    aws = Aws(
+        {
+            "describe-auto-scaling-groups": [answer],
+            "describe-launch-templates": [{"LaunchTemplates": [{"LatestVersionNumber": 5}]}],
+        }
+    )
+    assert rollout.check("g", "lt-1", aws) == 1
+    assert "could not be read" in capsys.readouterr().err
+
+
+def test_a_template_that_cannot_be_read_fails_the_check() -> None:
+    aws = described("5", "5")
+    aws.answers["describe-launch-templates"] = [{"LaunchTemplates": []}]
+    assert rollout.check("g", "lt-1", aws) == 1
