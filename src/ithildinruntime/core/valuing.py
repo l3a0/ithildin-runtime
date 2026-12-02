@@ -300,9 +300,9 @@ def fall_from_peak(series: Iterable[tuple[date, Decimal]]) -> Fall:
     if peak is None or last is None:
         raise Halt("there is no value, so there is no peak to fall from")
     if peak[1] <= 0:
+        # The value is left out, since a reason can reach a page.
         raise Halt(
-            f"the peak of {peak[0].isoformat()} is {peak[1]}, not above zero, so no fall "
-            "from it is a share"
+            f"the peak of {peak[0].isoformat()} is not above zero, so no fall from it is a share"
         )
     fall = exact_total("the fall from the peak", (peak[1], -last[1]))
     return Fall(peak[1], peak[0], last[1], last[0], fall)

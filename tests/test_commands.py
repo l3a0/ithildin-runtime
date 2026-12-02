@@ -1431,6 +1431,8 @@ def test_monitorings_command_hands_its_own_state_down_to_its_pages(
                 ("mode", "storage", "store", "alerts", "timer", "deployment", "table", "boot")
             ),
             load="load",
+            account="shadow1",
+            stress_moves="moves",
         ),
         clock=None,
         servers=None,
@@ -1441,3 +1443,5 @@ def test_monitorings_command_hands_its_own_state_down_to_its_pages(
     assert built["recall"]() == at  # type: ignore[operator]
     # It is handed the release's load, the host's reader and the VM's boot.
     assert (built["load"], built["host"], built["boot"]) == ("load", "host", None)
+    # And the account whose journal the daily report reads, with the stress records.
+    assert (built["account"], built["stress_moves"]) == ("shadow1", "moves")

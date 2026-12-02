@@ -139,7 +139,7 @@ def measure(
         return reading
 
     for leg, start in starts.items():
-        read((leg,), start, STRESS_WINDOW)
+        read((leg,), start, 2)
     bars: dict[InstrumentId, list[Bar]] = {leg: [] for leg in starts}
     flagged: list[FlaggedBar] = []
     for first, last in spans:
@@ -180,7 +180,9 @@ def measure(
         splits=record_of_splits.sha256,
         split_rows=known,
     )
-    counted = {m[1:] for own in bars.values() for n in (1, 2) for m in moves(own, n).kept}
+    counted = {
+        m[1:] for own in bars.values() for n in (1, STRESS_WINDOW) for m in moves(own, n).kept
+    }
     return _beside(record, records, counted) + _toml(record)
 
 

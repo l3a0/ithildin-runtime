@@ -237,7 +237,10 @@ RECORDS = gates.fitting(LIMITS, CAPS)
 class Session:
     """One shadow session's run: the plan, and what each stage stored at its one decision."""
 
-    def __init__(self, world: World, day: date, mode: Mode = Mode.SHADOW) -> None:
+    def __init__(
+        self, world: World, day: date, mode: Mode = Mode.SHADOW, records: tuple = RECORDS
+    ) -> None:
+        self.records = records
         self.world = world
         self.day = day
         self.runs = Day(world, day)
@@ -247,7 +250,7 @@ class Session:
 
     def stage(self):  # noqa: ANN201
         made = self.runs.stage(mode=self.mode)
-        made._records = RECORDS  # noqa: SLF001
+        made._records = self.records  # noqa: SLF001
         return made
 
     def output(self, stage: str, name: str, kind: type, *entries: object) -> BlobRef:
@@ -375,11 +378,11 @@ def test_a_closed_result_below_minus_one_r_is_named_once(world: World) -> None:
     (below,) = tuesday.closed_results or ()
     assert (below.strategy, below.result, below.r) == (CHAN, D("-500.0000"), D("-1.25000000"))
     assert tuesday.closed_after is not None
-    # Bought at 200 and sold at 190: -100 is -0.25R, above -1R.
+    # Bought at 200 and sold at 160: -400 on a risk of 400 is -1R exactly, which is not below it.
     account.traded(WED, 10, "200")
     assert Session(world, WED).stored().report().closed_results == ()
-    account.traded(THU, -10, "190")
-    # Thursday's report lists neither Tuesday's closure again nor one above -1R.
+    account.traded(THU, -10, "160")
+    # Thursday's report lists neither Tuesday's closure again nor one at -1R.
     assert Session(world, THU).stored().report().closed_results == ()
     assert world.channel.alarms == []
 
@@ -522,8 +525,11 @@ def test_on_shadow_an_empty_journal_shows_each_figure_missing_and_pages_nobody(
     assert world.channel.alarms == []
 
 
-def test_on_paper_an_empty_journal_pages_each_figure(world: World) -> None:
-    session = Session(world, MON, Mode.PAPER)
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.LIVE])
+def test_off_backtest_and_shadow_an_empty_journal_pages_each_figure(
+    world: World, mode: Mode
+) -> None:
+    session = Session(world, MON, mode)
     session.runs.store_plan()
     session.runs.close(session.at)
     report = session.report()
@@ -536,7 +542,12 @@ def test_on_shadow_recovers_no_broker_halt_pages_nobody(world: World) -> None:
     (buy,) = account.decide(MON, (GLD, 1))
     account.send(MON, buy)
     account.fill(MON, buy, 1, "200")
-    halt = f"{SHADOW_NO_BROKER} until #150 is closed"
+    # The halt the execution worker builds on shadow, as recover stores it.
+    from ithildinruntime.runtime.execution_worker import _brokers
+
+    built = _brokers(Mode.SHADOW, *[None] * 7)  # type: ignore[arg-type]
+    assert isinstance(built, Halt) and built.reason.startswith(SHADOW_NO_BROKER)
+    halt = built.reason
     Session(world, MON).stored(recover_halt=halt).report()
     report = Session(world, TUE).stored(recover_halt=halt).report()
     assert missing(report) == {WORST_LOSS: False, FALL: False}
@@ -576,3 +587,88 @@ def test_a_page_names_the_figure_and_the_session_and_no_value(world: World) -> N
     (alarm,) = world.channel.alarms
     assert "987654" not in alarm.reason and "987,654" not in alarm.reason
     assert alarm.reason.startswith(f"the daily report of {TUE.isoformat()} shows its {FALL}")
+
+
+def test_a_closure_is_listed_again_after_a_report_whose_closed_results_were_missing(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.monitoring import report as module
+
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    Session(world, MON).stored().report()
+    account.traded(TUE, -10, "150")
+
+    def broken(journal: Journal) -> tuple:
+        raise Halt("the positions could not be read")
+
+    # Tuesday's report reads the journal through the closure, and its closed results go missing.
+    with monkeypatch.context() as patched:
+        patched.setattr(module, "positions", broken)
+        tuesday = Session(world, TUE).stored().report()
+    assert missing(tuesday) == {PAST_WINDOW: True, CLOSED: True}
+    # So Wednesday lists the closure Tuesday could not.
+    wednesday = Session(world, WED).stored().report()
+    (closed,) = wednesday.closed_results or ()
+    assert wednesday.closed_after is None and closed.r == D("-1.25000000")
+
+
+def test_a_journal_the_store_does_not_answer_still_writes_the_report_and_pages(
+    world: World,
+) -> None:
+    Account.in_world(world)
+    session = Session(world, MON).stored()
+    (first,) = (world.root / "journal" / ACCOUNT).iterdir()
+    world.store.unread = f"journal/{ACCOUNT}/{first.name}"
+    assert session.runs.report(session.at, session.stage()).halt is None
+    report = session.runs.written(session.at)
+    assert missing(report) == dict.fromkeys(
+        (LONE_LEGS, WORST_LOSS, FALL, PAST_WINDOW, CLOSED), True
+    )
+    assert "could not be read: StoreUnavailable" in report.missing[0].why
+    assert len(figure_pages(world)) == 5
+
+
+def test_the_worst_loss_reads_the_stress_move_held_to_the_records_and_rounds_up(
+    world: World,
+) -> None:
+    # A second record of the strategy measured a larger move, 0.30000001, which the hold reads.
+    larger = gates.stress_record(
+        strategy=CHAN, vintage="c" * 64, stress_move=D("0.30000001"), leg=USO
+    )
+    account = Account.in_world(world)
+    (buy,) = account.decide(MON, (GLD, 1))
+    account.send(MON, buy)
+    account.fill(MON, buy, 1, "200")
+    report = Session(world, MON, records=(*RECORDS, larger)).stored().report()
+    # 1 GLD at 210 moving 0.30000001 is 63.0000021, rounded up at four places as the gate does.
+    (loss,) = report.worst_losses or ()
+    assert loss.loss == D("63.0001")
+
+
+def test_a_working_order_with_no_fill_shows_a_worst_loss(world: World) -> None:
+    account = Account.in_world(world)
+    (buy,) = account.decide(MON, (GLD, 5))
+    account.send(MON, buy)
+    (loss,) = Session(world, MON).stored().report().worst_losses or ()
+    # 5 GLD the order could reach, at 210, moving 0.2.
+    assert (loss.strategy, loss.loss) == (CHAN, D("210.0000"))
+
+
+def test_on_a_backtest_an_empty_journal_pages_nobody(world: World) -> None:
+    report = Session(world, MON, Mode.BACKTEST).stored().report()
+    assert set(missing(report).values()) == {False} and len(report.missing) == 5
+    assert world.channel.alarms == []
+
+
+def test_on_shadow_a_recover_result_it_cannot_read_still_pages(world: World) -> None:
+    account = Account.in_world(world)
+    (buy,) = account.decide(MON, (GLD, 1))
+    account.send(MON, buy)
+    account.fill(MON, buy, 1, "200")
+    session = Session(world, MON).stored()
+    world.store.unread = result_key(
+        session.runs.plan.deployment, session.runs.run, session.at, RECOVER_STAGE
+    )
+    report = session.report()
+    assert missing(report) == {WORST_LOSS: True, FALL: True}

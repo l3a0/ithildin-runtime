@@ -97,8 +97,10 @@ from ithildinruntime.core import (
     StageKind,
     StageRun,
     Storage,
+    StoreError,
     StressRecords,
     Valuation,
+    code_of,
     decode,
     encode,
     fall_from_peak,
@@ -539,6 +541,13 @@ class ReportStage:
         )
 
 
+def _unread(account: str, error: Halt | StoreError) -> str:
+    """Why the journal could not be read: a halt's reason, or a store's error as a code names it."""
+    if isinstance(error, Halt):
+        return error.reason
+    return f"journal {account} could not be read: {code_of(error)}"
+
+
 class _Figures:
     """The five figures one report reads from the journal, and the ones it shows missing."""
 
@@ -574,9 +583,9 @@ class _Figures:
         try:
             journal = Journal(stage._store, account)  # noqa: SLF001
             view = journal.view()
-        except Halt as halt:
+        except (Halt, StoreError) as error:
             for figure in _JOURNAL_FIGURES:
-                self._gap(figure, halt.reason, by_construction=False)
+                self._gap(figure, _unread(account, error), by_construction=False)
             return
         if view.opened_at is None:
             why = (
@@ -714,9 +723,10 @@ class _Figures:
         """The positions past the window and the closed results, from one read of the positions."""
         try:
             found = [p for p in positions(journal) if p.opened <= through]
-        except Halt as halt:
-            self._gap(PAST_WINDOW, halt.reason, by_construction=False)
-            self._gap(CLOSED, halt.reason, by_construction=False)
+        except (Halt, StoreError) as error:
+            why = _unread(view.account, error)
+            self._gap(PAST_WINDOW, why, by_construction=False)
+            self._gap(CLOSED, why, by_construction=False)
             return
         is_open = [p for p in found if p.closed is None or p.closed > through]
         closed = [p for p in found if p.closed is not None and p.closed <= through]
@@ -726,7 +736,13 @@ class _Figures:
             )
         except Halt as halt:
             self._gap(PAST_WINDOW, halt.reason, by_construction=False)
-        after = previous.report.read_through if previous.report is not None else None
+        # A previous report whose closed results are missing listed none, so its entry counts for
+        # nothing here, and every closure is listed again rather than one dropped.
+        listed_by = previous.report
+        if listed_by is None or listed_by.closed_results is None:
+            after = None
+        else:
+            after = listed_by.read_through
         try:
             listed = []
             for p in closed:
@@ -735,7 +751,8 @@ class _Figures:
                 result = result_before_cost(view, p)
                 risk = p.initial_risk
                 r = None if risk is None else quotient("the R multiple", result, risk, _RATE)
-                if r is None or r < -1:
+                # Compared exactly, so a loss just past -1R never rounds back onto it.
+                if risk is None or result < -risk:
                     assert p.closed is not None
                     money = rounded("the result before cost", result, _MONEY)
                     listed.append(ClosedResult(p.strategy, p.opened, p.closed, money, r))
