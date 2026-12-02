@@ -2,20 +2,25 @@
 
 infra/shadow's group never writes its launch template, because hashicorp/aws 6.73.0 would
 change the group's template before it starts the refresh, and a refresh rolls back only to
-the version the group named before it started. So the shadow apply job does three things.
+the version the group named before it started. So the shadow apply job does four things.
 
-1. `classify` reads the job's saved plan, as `tofu show -json` prints it, and says what
-   the apply will do to the VM: `create` where it creates the group, `refresh` where it
-   changes the launch template of a group that exists, which makes a new numbered
-   version, and `none` otherwise. It refuses a plan that deletes or replaces the group or
-   the template. It reads the plan, never the template's newest version against the
-   group's, because after a refresh rolls back the newest version is the failed one, and
-   comparing would start it again on the next apply.
-2. `wait-create` waits, after the apply that created the group, until the group's VM is
-   in service, which it is only once the VM completed its launch hook.
-3. `refresh` starts an instance refresh with the version the apply made as its desired
-   configuration, with automatic rollback and a maximum healthy percentage of 200, and
-   waits for it to end. It fails unless AWS reports it `Successful`.
+1. `classify` reads the job's saved plan, as `tofu show -json` prints it, and prints what
+   the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
+   version before the apply. `create` is a plan that creates the group, and `refresh` one
+   that changes the launch template of a group that exists. It refuses a plan that deletes
+   or replaces the group or the template, which the apply role could not carry out.
+2. `wait-create` waits, after the apply that created the group, until the group's VM is in
+   service, which it is only once the VM completed its launch hook.
+3. `refresh` starts an instance refresh when the apply made a newer template version than
+   the plan saw, with that version as its desired configuration, automatic rollback and a
+   maximum healthy percentage of 200, and waits for it to end. It fails unless AWS reports
+   it `Successful`. A change to the template's tags alone makes no version, and then it
+   only checks, as `check` does.
+4. `check`, after every other apply, fails where the template's newest version is not the
+   group's and no refresh has ever named it, which is a version an earlier apply made and
+   never rolled out, such as one whose job died before its refresh. A version a refresh
+   named and rolled back is never started again on its own, because the next apply would
+   start the failed version again. The owner rolls such a version out by hand.
 
 Each wait fails at its limit, past the launch hook's heartbeat, so a VM that never comes
 up fails the job, which GitHub emails to the owner. Until #11 routes Auto Scaling's events
@@ -52,20 +57,60 @@ def aws(args: Sequence[str]) -> dict:
     return json.loads(done.stdout or "{}")
 
 
-def classify(plan: dict) -> str:
-    actions = {
-        change["address"]: change["change"]["actions"]
+def classify(plan: dict) -> tuple[str, int]:
+    """What the plan does to the VM, and the template's newest version before it."""
+    changes = {
+        change["address"]: change["change"]
         for change in plan.get("resource_changes", [])
         if change["address"] in (GROUP, TEMPLATE)
     }
-    for address, did in actions.items():
-        if "delete" in did:
+    for address, change in changes.items():
+        if "delete" in change["actions"]:
             raise SystemExit(f"the plan deletes or replaces {address}, which no apply may do")
-    if "create" in actions.get(GROUP, []):
-        return "create"
-    if actions.get(TEMPLATE) == ["update"]:
-        return "refresh"
-    return "none"
+    before = (changes.get(TEMPLATE, {}).get("before") or {}).get("latest_version") or 0
+    if "create" in changes.get(GROUP, {}).get("actions", []):
+        return "create", int(before)
+    if changes.get(TEMPLATE, {}).get("actions") == ["update"]:
+        return "refresh", int(before)
+    return "none", int(before)
+
+
+def versions(group: str, template: str, call: Aws) -> tuple[str, str, set[str]]:
+    """The version the group names, the template's newest, and every version a refresh named."""
+    groups = call(
+        ["autoscaling", "describe-auto-scaling-groups", "--auto-scaling-group-names", group]
+    ).get("AutoScalingGroups", [])
+    named = str(groups[0].get("LaunchTemplate", {}).get("Version", "")) if groups else ""
+    found = call(["ec2", "describe-launch-templates", "--launch-template-ids", template])
+    templates = found.get("LaunchTemplates", [])
+    newest = str(templates[0].get("LatestVersionNumber", "")) if templates else ""
+    refreshes = call(
+        ["autoscaling", "describe-instance-refreshes", "--auto-scaling-group-name", group]
+    ).get("InstanceRefreshes", [])
+    tried = {
+        str(r.get("DesiredConfiguration", {}).get("LaunchTemplate", {}).get("Version", ""))
+        for r in refreshes
+    }
+    return named, newest, tried
+
+
+def check(group: str, template: str, call: Aws = aws) -> int:
+    named, newest, tried = versions(group, template, call)
+    if not named or not newest:
+        print(f"{group}: the group's or the template's version could not be read", file=sys.stderr)
+        return 1
+    if named == newest:
+        print(f"{group}: runs the template's newest version, {newest}")
+        return 0
+    if newest in tried:
+        print(f"{group}: runs version {named}; a refresh already tried {newest} and it rolled back")
+        return 0
+    print(
+        f"{group}: runs version {named}, and version {newest} was never rolled out. "
+        "docs/what-a-person-runs.md's 'Roll out a template version by hand' says what to do",
+        file=sys.stderr,
+    )
+    return 1
 
 
 def in_service(group: str, call: Aws) -> bool:
@@ -104,9 +149,13 @@ def refresh(
     call: Aws = aws,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    before: int | None = None,
 ) -> int:
     if not version.isdigit():
         raise SystemExit(f"the refresh names no numbered template version: {version!r}")
+    if before is not None and int(version) <= before:
+        print(f"{group}: the apply made no new template version, so no refresh starts")
+        return check(group, template, call)
     desired = {"LaunchTemplate": {"LaunchTemplateId": template, "Version": version}}
     preferences = {"AutoRollback": True, "MinHealthyPercentage": 100, "MaxHealthyPercentage": 200}
     started = call(
@@ -163,13 +212,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     rolling.add_argument("--template", required=True)
     rolling.add_argument("--version", required=True)
     rolling.add_argument("--limit", type=float, required=True)
+    rolling.add_argument("--before", type=int, default=None)
+    checking = sub.add_parser("check")
+    checking.add_argument("--group", required=True)
+    checking.add_argument("--template", required=True)
     args = parser.parse_args(argv)
     if args.command == "classify":
-        print(classify(json.load(sys.stdin)))
+        print(*classify(json.load(sys.stdin)))
         return 0
     if args.command == "wait-create":
         return wait_create(args.group, args.limit)
-    return refresh(args.group, args.template, args.version, args.limit)
+    if args.command == "check":
+        return check(args.group, args.template)
+    return refresh(args.group, args.template, args.version, args.limit, before=args.before)
 
 
 if __name__ == "__main__":

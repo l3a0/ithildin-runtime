@@ -1,7 +1,7 @@
 # One deployment's session-ready check: an alarm due each weekday morning that pages its
 # environment's push topic when the supervisor has not reported, as 07-deployment.md's
 # "What the session-ready check catches" says. Each environment's apply instantiates it in that
-# account, once for each deployment there, which #202 provides on shadow.
+# account, once for each deployment there, as infra/shadow/session_ready.tf does on shadow.
 #
 # A metric alarm follows UTC and knows no weekday, so it cannot be due at a New York time on
 # its own. Three pieces make it due:

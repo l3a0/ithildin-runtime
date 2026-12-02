@@ -50,6 +50,10 @@ SHA-256, and installs it.
    in service only once its release is verified and pulled. A boot that is no launch has no hook to
    complete, which passes.
 
+6. `install <host> <environment>`, run once by the start-up data after it has checked each
+   file, installs the environment's units, users, directories and the two scripts. CI's
+   units check runs the same function on host/ci.
+
 Nothing it prints names a credential, an address or an account, so no AWS answer's
 message is printed, only its code. Each failure ends with 1 and one line saying why,
 and the unit's `OnFailure` handler pages it with that line, except the settings step's
@@ -67,6 +71,7 @@ import hmac
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -952,6 +957,50 @@ def write_firewall(runner: Run = run) -> None:
     say("only root reaches the instance metadata service, and no container does")
 
 
+# -- 6. the install ---------------------------------------------------------------------
+
+
+def install(host: Path, environment: str, root: Path = Path("/"), runner: Run = run) -> None:
+    """Install one environment's units, users, directories and scripts from `host`.
+
+    `host` holds what host/ holds: the two scripts and a folder per environment. The VM's
+    start-up data calls this once it has checked each file's SHA-256, and CI's units check
+    calls it on host/ci, so both install the same way. It ends by making the users and
+    directories, making the persistent journal where the image has none, because the
+    forwarder mounts it, and reloading systemd.
+    """
+    units = host / environment
+    shutil.copytree(units / "systemd", root / "etc/systemd/system", dirs_exist_ok=True)
+    for kind in ("sysusers.d", "tmpfiles.d"):
+        (root / "etc" / kind).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(units / kind / "ithildin.conf", root / "etc" / kind / "ithildin.conf")
+    lib = root / "usr/lib/ithildin"
+    lib.mkdir(parents=True, exist_ok=True)
+    for script in ("ithildin_host.py", "ithildin_provision.py"):
+        shutil.copyfile(host / script, lib / script)
+        (lib / script).chmod(0o755)
+    if (units / "machine.toml").exists():
+        shutil.copyfile(units / "machine.toml", lib / "machine.toml")
+        (lib / "machine.toml").chmod(0o644)
+    steps = [
+        ["systemd-sysusers", str(root / "etc/sysusers.d/ithildin.conf")],
+        ["systemd-tmpfiles", "--create", str(root / "etc/tmpfiles.d/ithildin.conf")],
+    ]
+    journal = root / "var/log/journal"
+    if not journal.is_dir():
+        journal.mkdir(parents=True)
+        steps += [
+            ["systemd-tmpfiles", "--create", "--prefix", "/var/log/journal"],
+            ["systemctl", "restart", "systemd-journald"],
+        ]
+    steps += [["journalctl", "--flush"], ["systemctl", "daemon-reload"]]
+    for step in steps:
+        done = runner(step, None, 120)
+        if done.returncode != 0:
+            raise Failed(f"{step[0]} failed while installing: {last_line(done.stderr)}")
+    say(f"installed the {environment} units, users, directories and scripts")
+
+
 # -- the commands -----------------------------------------------------------------------
 
 
@@ -963,9 +1012,19 @@ def main(
     pause: Callable[[float], None] = time.sleep,
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("command", choices=("settings", "credentials", "pin", "firewall", "hook"))
-    command = parser.parse_args(argv).command
+    parser.add_argument(
+        "command", choices=("settings", "credentials", "pin", "firewall", "hook", "install")
+    )
+    parser.add_argument("host", nargs="?", type=Path, help="install: the folder holding host/")
+    parser.add_argument("environment", nargs="?", help="install: the environment's folder")
+    args = parser.parse_args(argv)
+    command = args.command
     try:
+        if command == "install":
+            if args.host is None or args.environment is None:
+                raise Failed("install takes the host folder and the environment")
+            install(args.host, args.environment, runner=runner)
+            return 0
         if command == "firewall":
             write_firewall(runner)
             return 0

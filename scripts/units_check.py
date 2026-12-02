@@ -60,6 +60,7 @@ Usage: sudo python3 scripts/units_check.py
 from __future__ import annotations
 
 import http.server
+import importlib.util
 import json
 import os
 import shutil
@@ -300,23 +301,15 @@ def certificate(folder: Path) -> tuple[Path, Path]:
 
 
 def install() -> None:
-    """Install host/ci and the host script as the provisioning step would, and make the users."""
-    units = ROOT / "host" / "ci"
-    shutil.copytree(units / "systemd", "/etc/systemd/system", dirs_exist_ok=True)
-    for folder in ("/etc/sysusers.d", "/etc/tmpfiles.d"):
-        Path(folder).mkdir(parents=True, exist_ok=True)
-    shutil.copy(units / "sysusers.d" / "ithildin.conf", "/etc/sysusers.d/ithildin.conf")
-    shutil.copy(units / "tmpfiles.d" / "ithildin.conf", "/etc/tmpfiles.d/ithildin.conf")
-    Path("/usr/lib/ithildin").mkdir(parents=True, exist_ok=True)
-    shutil.copy(ROOT / "host" / "ithildin_host.py", "/usr/lib/ithildin/ithildin_host.py")
-    sh("systemd-sysusers", "/etc/sysusers.d/ithildin.conf")
-    sh("systemd-tmpfiles", "--create", "/etc/tmpfiles.d/ithildin.conf")
-    if not Path("/var/log/journal").is_dir():
-        Path("/var/log/journal").mkdir()
-        sh("systemd-tmpfiles", "--create", "--prefix", "/var/log/journal")
-        sh("systemctl", "restart", "systemd-journald")
-    sh("journalctl", "--flush")
-    sh("systemctl", "daemon-reload")
+    """Install host/ci as the VM's start-up data installs host/shadow, through the same code."""
+    spec = importlib.util.spec_from_file_location(
+        "ithildin_provision", ROOT / "host" / "ithildin_provision.py"
+    )
+    assert spec is not None and spec.loader is not None
+    provision = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = provision
+    spec.loader.exec_module(provision)
+    provision.install(ROOT / "host", "ci")
 
 
 def write(path: Path, text: str, owner: int, mode: int = 0o400) -> None:

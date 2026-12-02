@@ -303,9 +303,10 @@ jobs:
       - name: Read what the plan does to the VM
         id: vm
         run: |
-          rollout="$(tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
-            | python3 infra/ci/vm_rollout.py classify)"
+          read -r rollout before < <(tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
+            | python3 infra/ci/vm_rollout.py classify)
           echo "rollout=$rollout" >> "$GITHUB_OUTPUT"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
           echo "The VM's rollout: $rollout" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Apply
@@ -314,11 +315,12 @@ jobs:
             "$RUNNER_TEMP/shadow.tfplan" > /dev/null
 
       # The wait outlasts the launch hook's heartbeat by 15 minutes, and fails the job, which
-      # GitHub emails the owner, unless the VM is in service or the refresh succeeded.
+      # GitHub emails the owner, unless the VM is in service or the refresh succeeded. An apply
+      # that changes nothing of the VM still checks that no template version waits unrolled.
       - name: Roll the VM out
-        if: steps.vm.outputs.rollout != 'none'
         env:
           ROLLOUT: ${{ steps.vm.outputs.rollout }}
+          BEFORE: ${{ steps.vm.outputs.before }}
         run: |
           tofu -chdir=infra/shadow output -json vm > "$RUNNER_TEMP/vm.json"
           read -r group template version limit < <(python3 -c '
@@ -328,7 +330,9 @@ jobs:
           ' "$RUNNER_TEMP/vm.json")
           if [ "$ROLLOUT" = create ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit"
-          else
+          elif [ "$ROLLOUT" = refresh ]; then
             python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
-              --version "$version" --limit "$limit"
+              --version "$version" --limit "$limit" --before "$BEFORE"
+          else
+            python3 infra/ci/vm_rollout.py check --group "$group" --template "$template"
           fi

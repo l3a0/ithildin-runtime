@@ -350,7 +350,7 @@ A failure at any step leaves the launch hook uncompleted, so the group abandons 
 2. A machine image baked per change adds a build pipeline.
 3. The start-up data alone is too small.
 
-The price is that a boot needs GitHub, which pulling the image needs too.
+The price is that a first boot needs four outside services: Ubuntu's snapshot archive, GitHub's releases, GitHub's file server, and the trust roots `gh attestation trusted-root` reads. Pulling the image needs GitHub too. The trusted root is written once, at first boot, so a VM keeps it until the next refresh, and a root that changes before then makes every pin check refuse, which pages.
 
 The `ci` row of the release's table, which only CI's units check runs, names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from `host/shadow/` in three things alone, and `tests/test_host_units.py` fails when it differs in anything else.
 
@@ -975,7 +975,7 @@ The apply then waits for the next window and runs again from its first step, as 
 | The cluster of three | Keeps at least 66 percent of the group healthy | The refresh replaces one of the three VMs at a time, so two stay up throughout |
 | Slice 1's group of one | Sets a maximum healthy percentage of 200 | The group starts the new VM beside the old one, and terminates the old one only once the new one completes its hook |
 
-Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions.
+Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow the apply job starts the refresh right after its apply, whatever the time, which the first rule of [Item 6](#item-6-how-a-new-vm-image-rolls-out) does not allow, and whether shadow may until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window is a question for the owner on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
 
 ##### How a new VM proves itself before it serves
 

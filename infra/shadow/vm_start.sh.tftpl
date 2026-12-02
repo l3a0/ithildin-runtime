@@ -12,23 +12,31 @@ fi
 
 say() { echo "ithildin-start: $*" | systemd-cat -t ithildin-start -p info; echo "ithildin-start: $*"; }
 trap 'say "failed at line $LINENO"' ERR
+trap 'say "ran past its limit of ${install_limit} seconds"; exit 124' TERM
 
-# 1. Nothing upgrades in place. An OS patch or a Docker upgrade rolls out by refresh.
+# 1. Nothing upgrades in place. An OS patch or a Docker upgrade rolls out by refresh. A
+#    first boot may already be running apt's daily jobs, and snapd may still be seeding.
 systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer || true
+systemctl stop apt-daily.service apt-daily-upgrade.service || true
+snap wait system seed.loaded
 snap refresh --hold
 say "automatic upgrades are off and every snap is held"
 
 # 2. Docker from Ubuntu's archive at one snapshot, over HTTPS, the one way out the VM has.
+#    The release's codename comes from the booted image, which the launch template holds
+#    to .ubuntu-version.
+codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
 rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list
-cat > /etc/apt/sources.list.d/ithildin.sources <<'SOURCES'
+cat > /etc/apt/sources.list.d/ithildin.sources <<SOURCES
 Types: deb
 URIs: https://snapshot.ubuntu.com/ubuntu/${apt_snapshot}
-Suites: resolute resolute-updates resolute-security
+Suites: $codename $codename-updates $codename-security
 Components: main universe
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 SOURCES
-apt-get -o Acquire::Retries=3 update
-DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends docker.io
+apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 update
+DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 \
+  install -y --no-install-recommends docker.io
 say "installed $(docker --version)"
 
 # 3. gh from GitHub's release, checked against the SHA-256 this template carries.
@@ -52,13 +60,11 @@ ${sha} ${path}
 %{ endfor ~}
 FILES
 
-install -d -m 0755 /usr/lib/ithildin /etc/ithildin
-install -m 0755 "$fetched/ithildin_host.py" "$fetched/ithildin_provision.py" /usr/lib/ithildin/
-install -m 0644 "$fetched/shadow/machine.toml" /usr/lib/ithildin/machine.toml
-cp -R "$fetched/shadow/systemd/." /etc/systemd/system/
-install -D -m 0644 "$fetched/shadow/sysusers.d/ithildin.conf" /etc/sysusers.d/ithildin.conf
-install -D -m 0644 "$fetched/shadow/tmpfiles.d/ithildin.conf" /etc/tmpfiles.d/ithildin.conf
+# The provisioning step's own install, which CI's units check runs on host/ci, installs the
+# scripts, machine.toml, the units, the users and the directories, and reloads systemd.
+python3 "$fetched/ithildin_provision.py" install "$fetched" shadow
 rm -rf "$fetched"
+install -d -m 0755 /etc/ithildin
 cat > /etc/ithildin/provision.toml <<'MACHINE'
 lake_bucket = "${lake_bucket}"
 lake_prefix = "${lake_prefix}"
@@ -70,10 +76,7 @@ say "installed the host's files from ${commit}"
 GH_TOKEN=none GH_CONFIG_DIR=$(mktemp -d) gh attestation trusted-root > /usr/lib/ithildin/trusted_root.jsonl
 chmod 0644 /usr/lib/ithildin/trusted_root.jsonl
 
-# 6. The users and directories, then the units a boot starts.
-systemd-sysusers /etc/sysusers.d/ithildin.conf
-systemd-tmpfiles --create /etc/tmpfiles.d/ithildin.conf
-systemctl daemon-reload
+# 6. The units a boot starts.
 systemctl enable ithildin-settings.service ithildin-firewall.service ithildin-hook.service \
   ithildin-boot.service ithildin-credentials.timer ithildin-start.timer ithildin-stop.timer
 systemctl restart docker.service

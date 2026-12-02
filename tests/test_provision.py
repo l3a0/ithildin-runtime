@@ -1085,3 +1085,46 @@ def test_a_list_that_fails_removes_nothing_and_fails_nothing(tmp_path: Path) -> 
 )
 def test_the_release_is_read_from_version_id(text: str, release: str | None) -> None:
     assert provision.os_release(text) == release
+
+
+# -- the install the start-up data and CI's units check share -----------------------------
+
+
+def test_the_install_places_each_file_and_makes_the_users_and_directories(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    commands = Commands()
+    provision.install(ROOT / "host", "shadow", root, commands)
+    lib = root / "usr/lib/ithildin"
+    assert (lib / "ithildin_provision.py").read_bytes() == (
+        ROOT / "host" / "ithildin_provision.py"
+    ).read_bytes()
+    assert (lib / "ithildin_host.py").stat().st_mode & 0o777 == 0o755
+    assert (lib / "machine.toml").read_text() == (ROOT / "host/shadow/machine.toml").read_text()
+    for unit in (ROOT / "host/shadow/systemd").rglob("*"):
+        if unit.is_file():
+            placed = root / "etc/systemd/system" / unit.relative_to(ROOT / "host/shadow/systemd")
+            assert placed.read_bytes() == unit.read_bytes(), unit.name
+    for kind in ("sysusers.d", "tmpfiles.d"):
+        assert (root / "etc" / kind / "ithildin.conf").exists()
+    ran = [argv[0] for argv, _ in commands.ran]
+    assert ran[:2] == ["systemd-sysusers", "systemd-tmpfiles"]
+    assert ran[-1] == "systemctl" and commands.ran[-1][0] == ["systemctl", "daemon-reload"]
+    # The image had no persistent journal, which the forwarder mounts, so it is made.
+    assert (root / "var/log/journal").is_dir()
+    assert ["systemctl", "restart", "systemd-journald"] in [argv for argv, _ in commands.ran]
+
+
+def test_the_install_keeps_a_journal_the_image_has_and_fails_on_a_failed_step(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    (root / "var/log/journal").mkdir(parents=True)
+    commands = Commands()
+    provision.install(ROOT / "host", "ci", root, commands)
+    assert ["systemctl", "restart", "systemd-journald"] not in [a for a, _ in commands.ran]
+    # CI's row has no machine values.
+    assert not (root / "usr/lib/ithildin/machine.toml").exists()
+    with pytest.raises(provision.Failed, match="systemd-sysusers failed while installing"):
+        provision.install(ROOT / "host", "ci", root, Commands(failing=("systemd-sysusers",)))

@@ -24,13 +24,15 @@ WORKFLOW = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_te
 JOB = WORKFLOW["jobs"]["apply-shadow"]
 
 
-def plan(**changes: list[str]) -> dict:
+def plan(before: int | None = None, **changes: list[str]) -> dict:
     names = {"group": rollout.GROUP, "template": rollout.TEMPLATE, "queue": "module.routes.x"}
-    return {
-        "resource_changes": [
-            {"address": names[k], "change": {"actions": v}} for k, v in changes.items()
-        ]
-    }
+    rows = []
+    for k, v in changes.items():
+        change: dict = {"actions": v}
+        if k == "template" and before is not None:
+            change["before"] = {"latest_version": before}
+        rows.append({"address": names[k], "change": change})
+    return {"resource_changes": rows}
 
 
 @pytest.mark.parametrize(
@@ -44,7 +46,11 @@ def plan(**changes: list[str]) -> dict:
     ],
 )
 def test_the_plan_alone_says_whether_a_refresh_starts(changes, expected) -> None:
-    assert rollout.classify(plan(**changes)) == expected
+    assert rollout.classify(plan(**changes)) == (expected, 0)
+
+
+def test_the_plan_gives_the_templates_newest_version_before_the_apply() -> None:
+    assert rollout.classify(plan(before=4, group=["no-op"], template=["update"])) == ("refresh", 4)
 
 
 @pytest.mark.parametrize("target", ["group", "template"])
@@ -148,6 +154,52 @@ def test_a_refresh_still_running_at_the_limit_fails_the_job() -> None:
     assert rollout.refresh("g", "lt-1", "7", 300, refreshing("InProgress"), clock, clock.sleep) == 1
 
 
+def described(named: str, newest: str, tried: tuple[str, ...]) -> Aws:
+    return Aws(
+        {
+            "describe-auto-scaling-groups": [
+                {"AutoScalingGroups": [{"LaunchTemplate": {"Version": named}, "Instances": []}]}
+            ],
+            "describe-launch-templates": [
+                {"LaunchTemplates": [{"LatestVersionNumber": int(newest)}]}
+            ],
+            "describe-instance-refreshes": [
+                {
+                    "InstanceRefreshes": [
+                        {"DesiredConfiguration": {"LaunchTemplate": {"Version": v}}} for v in tried
+                    ]
+                }
+            ],
+        }
+    )
+
+
+def test_an_apply_that_changes_nothing_passes_while_the_group_runs_the_newest_version() -> None:
+    assert rollout.check("g", "lt-1", described("5", "5", ())) == 0
+
+
+def test_a_version_an_earlier_apply_made_and_never_rolled_out_fails_the_job() -> None:
+    """A job that died between its apply and its refresh leaves this, and a re-run's plan
+    sees no change, so only this check stops the re-run from passing."""
+    assert rollout.check("g", "lt-1", described("5", "6", ("5",))) == 1
+
+
+def test_a_version_a_refresh_tried_and_rolled_back_is_not_started_again() -> None:
+    aws = described("5", "6", ("5", "6"))
+    assert rollout.check("g", "lt-1", aws) == 0
+    assert not [c for c in aws.calls if c[1] == "start-instance-refresh"]
+
+
+def test_a_template_change_that_makes_no_version_starts_no_refresh_and_checks() -> None:
+    """A change to the template's tags alone updates it without a new version."""
+    aws = described("6", "6", ("6",))
+    assert rollout.refresh("g", "lt-1", "6", 300, aws, before=6) == 0
+    assert not [c for c in aws.calls if c[1] == "start-instance-refresh"]
+    rolled_back = described("5", "6", ("6",))
+    assert rollout.refresh("g", "lt-1", "6", 300, rolled_back, before=6) == 0
+    assert not [c for c in rolled_back.calls if c[1] == "start-instance-refresh"]
+
+
 @pytest.mark.parametrize("version", ["$Latest", "$Default", ""])
 def test_a_refresh_to_no_numbered_version_is_refused(version) -> None:
     with pytest.raises(SystemExit, match="no numbered template version"):
@@ -175,7 +227,12 @@ def test_the_plan_is_read_before_the_apply_and_the_rollout_after() -> None:
     read = names.index("Read what the plan does to the VM")
     assert names.index("Plan") < read < names.index("Apply") < names.index("Roll the VM out")
     assert "vm_rollout.py classify" in step("Read what the plan does to the VM")["run"]
-    assert step("Roll the VM out")["if"] == "steps.vm.outputs.rollout != 'none'"
+    roll = step("Roll the VM out")
+    # It runs after every apply, so a version left unrolled fails the next job too.
+    assert "if" not in roll
+    for command in ("wait-create", "refresh", "check"):
+        assert f"vm_rollout.py {command}" in roll["run"]
+    assert '--before "$BEFORE"' in roll["run"]
 
 
 def test_the_job_outlasts_the_rollouts_wait() -> None:

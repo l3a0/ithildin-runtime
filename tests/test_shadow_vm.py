@@ -15,7 +15,7 @@ from ithildinruntime.runtime.deployment import ready_schedule
 
 ROOT = Path(__file__).resolve().parents[1]
 VM = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
-MAIN = (ROOT / "infra" / "shadow" / "main.tf").read_text()
+READY = (ROOT / "infra" / "shadow" / "session_ready.tf").read_text()
 START = (ROOT / "infra" / "shadow" / "vm_start.sh.tftpl").read_text()
 MACHINE = tomllib.loads((ROOT / "host" / "shadow" / "machine.toml").read_text())
 
@@ -52,9 +52,9 @@ def test_the_hooks_heartbeat_outlasts_the_install_and_every_unit_the_hook_waits_
 
 def test_the_session_ready_check_is_due_when_the_release_says() -> None:
     expression, zone = ready_schedule()
-    assert f'due_expression       = "{expression}"' in MAIN
-    assert f'due_timezone         = "{zone}"' in MAIN
-    assert 'first_command        = "ithildin status"' in MAIN
+    assert f'due_expression       = "{expression}"' in READY
+    assert f'due_timezone         = "{zone}"' in READY
+    assert 'first_command        = "ithildin status"' in READY
 
 
 def test_the_start_up_data_installs_every_host_file_the_vm_reads() -> None:
@@ -66,19 +66,23 @@ def test_the_start_up_data_installs_every_host_file_the_vm_reads() -> None:
     assert shadow, "host/shadow holds no files"
     assert 'concat(["ithildin_host.py", "ithildin_provision.py"]' in VM
     assert 'fileset("${local.host_root}/shadow", "**")' in VM
-    # Each file is checked against its SHA-256 before anything is installed.
+    # Each file is checked against its SHA-256 before anything is installed, and the
+    # install is the provisioning step's own, which CI's units check runs on host/ci.
     assert 'echo "$sha  $fetched/$path" | sha256sum -c --quiet' in START
-    assert START.index("sha256sum -c") < START.index("install -d -m 0755 /usr/lib/ithildin")
-    for installed in (
-        "/usr/lib/ithildin/",
-        "/usr/lib/ithildin/machine.toml",
-        "/etc/systemd/system/",
-        "/etc/sysusers.d/ithildin.conf",
-        "/etc/tmpfiles.d/ithildin.conf",
-        "/etc/ithildin/provision.toml",
-        "/usr/lib/ithildin/trusted_root.jsonl",
-    ):
-        assert installed in START, installed
+    install = 'python3 "$fetched/ithildin_provision.py" install "$fetched" shadow'
+    assert START.count(install) == 1
+    assert START.index("sha256sum -c --quiet\ndone") < START.index(install)
+    units_check = (ROOT / "scripts" / "units_check.py").read_text()
+    assert 'provision.install(ROOT / "host", "ci")' in units_check
+    for written in ("/etc/ithildin/provision.toml", "/usr/lib/ithildin/trusted_root.jsonl"):
+        assert written in START, written
+
+
+def test_the_archive_is_read_for_the_booted_images_release() -> None:
+    """No codename is written here, so a move of .ubuntu-version moves the archive too."""
+    assert 'codename=$(. /etc/os-release && echo "$VERSION_CODENAME")' in START
+    suites = [line for line in START.splitlines() if line.startswith("Suites:")]
+    assert suites == ["Suites: $codename $codename-updates $codename-security"]
 
 
 def test_the_start_up_data_starts_every_unit_a_boot_wants() -> None:
@@ -96,8 +100,9 @@ def test_the_start_up_data_starts_every_unit_a_boot_wants() -> None:
     assert sorted(w for w in started[0].split()[2:] if not w.startswith("--")) == wanted
 
 
-def test_gh_has_the_attestation_command_and_the_anchored_signer_match() -> None:
-    """gh 2.49.0 added `gh attestation`. The release pinned here is newer."""
+def test_gh_has_the_attestation_command() -> None:
+    """gh 2.49.0 added `gh attestation`. The release pinned here is newer, and anchors the
+    signer's workflow address, read from cli/cli at its tag when it was pinned."""
     version = tuple(int(n) for n in local("gh_version").split("."))
     assert version >= (2, 49, 0)
     assert re.fullmatch(r"[0-9a-f]{64}", local("gh_sha256"))

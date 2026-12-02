@@ -27,6 +27,11 @@ locals {
   vm_hook = "ithildin-shadow-launch"
   vm_tags = { "ithildin:environment" = "shadow" }
 
+  # How many VMs the group keeps. 1 runs shadow. 0 takes the VM down without removing the
+  # group, which is the rollback the apply role can carry out, since it deletes nothing.
+  # docs/what-a-person-runs.md's "Roll back a bad apply on shadow" says when to set it.
+  vm_capacity = 1
+
   # The machine, by the owner's ruling of 2026-12-02: 4 GiB on two arm64 vCPUs, in
   # unlimited CPU credit mode, so a new VM runs at full speed from its first minute.
   instance_type  = "t4g.medium"
@@ -76,6 +81,8 @@ locals {
 
 # -- the network --------------------------------------------------------------------
 
+data "aws_region" "current" {}
+
 # The zones that offer the machine, by zone id, which names one zone in every account.
 data "aws_ec2_instance_type_offerings" "vm" {
   location_type = "availability-zone-id"
@@ -123,7 +130,7 @@ resource "aws_route_table_association" "vm" {
 # internet.
 resource "aws_vpc_endpoint" "s3" {
   vpc_id            = aws_vpc.vm.id
-  service_name      = "com.amazonaws.us-east-1.s3"
+  service_name      = "com.amazonaws.${data.aws_region.current.region}.s3"
   vpc_endpoint_type = "Gateway"
   route_table_ids   = [aws_route_table.vm.id]
   tags              = merge(local.vm_tags, { Name = local.vm_name })
@@ -252,8 +259,8 @@ resource "aws_launch_template" "vm" {
 resource "aws_autoscaling_group" "vm" {
   name                = local.vm_name
   vpc_zone_identifier = [aws_subnet.vm.id]
-  min_size            = 1
-  desired_capacity    = 1
+  min_size            = local.vm_capacity
+  desired_capacity    = local.vm_capacity
   # Room for a refresh's new VM beside the old one, at a maximum healthy percentage of
   # 200. Nothing here scales the group.
   max_size          = 2
