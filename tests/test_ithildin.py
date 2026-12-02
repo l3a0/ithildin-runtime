@@ -451,6 +451,26 @@ def test_a_hold_no_pause_names_clears_once_a_match_has_run_since_it_was_written(
     assert (code, err) == (ithildin.DONE, "")
 
 
+def test_a_pause_of_another_run_or_strategy_does_not_hold_the_clear_back() -> None:
+    # The record judged only through entry 1, before both pauses, and still the clear passes,
+    # since neither pause is this hold's.
+    store = store_with_halt()
+    pauses = (("chan_bollinger", "2026-11-20"), ("other", "2026-11-30"))
+    firing = _held(store, pauses=pauses, through=1)
+    code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
+    assert (code, err) == (ithildin.DONE, "")
+
+
+def test_a_decision_made_after_the_hold_does_not_hold_the_clear_back() -> None:
+    store = store_with_halt()
+    journal = Journal(store, NAME, WRITER)
+    add(journal, read())
+    add(journal, decision(at=WRITTEN + timedelta(minutes=30)))
+    firing = _held(store, pauses=(), through=0)
+    code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
+    assert (code, err) == (ithildin.DONE, "")
+
+
 BEFORE = WRITTEN - timedelta(minutes=1)
 
 
@@ -468,7 +488,7 @@ def test_a_hold_waits_for_the_match_to_judge_every_decision_made_before_it() -> 
 @pytest.mark.parametrize(
     ("held", "said"),
     [
-        ({"blob": False, "through": 9}, "cannot be read as a strategy's halt"),
+        ({"blob": False, "through": 9}, "is no strategy's halt this release reads"),
         ({"pauses": ()}, "has stored no record"),
         # A record from after the key's time and before the hold was written does not count.
         ({"pauses": (), "through": 9, "ran_at": BEFORE}, "when the hold was written"),
@@ -481,15 +501,6 @@ def test_a_hold_waits_for_the_match_to_judge_every_decision_made_before_it() -> 
         (
             {"pauses": (("chan_bollinger", "2026-11-30"),) * 2, "through": 2},
             "the hold's pause at entry 3",
-        ),
-        # A pause of another run, or of another strategy, is not this hold's.
-        (
-            {
-                "pauses": (("chan_bollinger", "2026-11-20"), ("other", "2026-11-30")),
-                "through": 9,
-                "ran_at": BEFORE,
-            },
-            "when the hold was written",
         ),
     ],
 )

@@ -33,6 +33,7 @@ from ithildinruntime.core import (
     StrategyHalt,
     account_halts_prefix,
     caps_key,
+    code_of,
     decode,
     encode,
     find_in,
@@ -101,7 +102,9 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
 
     It refuses a decision's result key, a firing no list of the account's open
     firings shows, a halt over a capture not yet stored or whose blob it cannot
-    read, and an account whose hard caps are missing or unreadable. On an
+    read, an account whose hard caps are missing or unreadable, and the hold
+    after an unclean stop until the outcome match has run since the hold was
+    written and judged past it, as `_matched_past_hold` says. On an
     account whose caps set `release_needs_blob` it writes the owner's release
     blob first.
     """
@@ -196,10 +199,14 @@ def _matched_past_hold(
     try:
         data = None if key is None else tools.store.get(key)
         hold = decode(data, StrategyHalt) if data is not None else None
-    except (StoreError, CodecError) as error:
+    except StoreError as error:
+        raise Unreachable(f"{firing}'s blob could not be read: {code_of(error)}") from None
+    except CodecError as error:
         raise Refused(
-            f"{firing}'s blob cannot be read as a strategy's halt ({type(error).__name__}), so no "
-            "run of the outcome match can be shown to have come after it. The owner reads it"
+            f"{firing}'s blob is no strategy's halt this release reads ({error}), so no run of "
+            "the outcome match can be shown to have come after it. Roll forward to the release "
+            "that wrote it, or the owner reads it, since removing a blob from a halts folder "
+            "waits on #11"
         ) from None
     if hold is None:
         raise Refused(f"{firing} names no blob, so no run of the outcome match can follow it")
@@ -227,9 +234,9 @@ def _matched_past_hold(
         + (f" and the hold's pause at entry {max(pauses)}" if pauses else "")
     )
     raise Refused(
-        f"{firing} is the hold after a stop with no clean-shutdown record, and the outcome match "
+        f"{firing} is a hold the supervisor wrote ({hold.reason}), and the outcome match "
         f"of deployment {account.deployment} {reached}. The clear waits for {waits}, so {strategy} "
-        "trades only once each request of the stopped run is judged. The match stops below a "
+        "trades only once each request made before the hold is judged. The match stops below a "
         "request still in flight, an order in doubt or a cancel not settled, and below "
         "everything where it could not run, which its own alarm names. Run the clear again "
         "once a later run of the supervisor's match has passed it"
