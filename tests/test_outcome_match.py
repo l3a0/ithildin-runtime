@@ -678,6 +678,10 @@ def test_a_key_deeper_under_match_is_no_record_the_start_or_monitoring_reads() -
     forged = MatchRecord(RUN_RECORD_FORMAT, "paper", RUN, 10**9, 0, 0, RETIRING, AT)
     deep = f"{match_prefix('paper', RUN)}zz/execution/x.json"
     case.store.create(deep, encode(forged), "")
+    # Two more that a looser match of the name would take: one ending in a record's name, and
+    # one starting with it.
+    for other in ("x/execution/29991231T000000.000000Z.json", "20261201T000000.000000Z.json/x"):
+        case.store.create(f"{match_prefix('paper', RUN)}{other}", encode(forged), "")
     assert newest_match(case.store, "paper", Mode.PAPER, TODAY).through == 2
     case.match().run()
     assert len(case.halts()) == 1

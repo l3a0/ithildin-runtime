@@ -19,6 +19,7 @@ import re
 import shutil
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,7 @@ from ithildinruntime.core import (
     StoreUnavailable,
     StrategyHalt,
     SupervisorStart,
+    TargetPortfolio,
     caps_key,
     decode,
     encode,
@@ -51,6 +53,7 @@ from ithildinruntime.core import (
     journal_entry_key,
     kill_switch_key,
     load_sessions,
+    match_key,
     match_prefix,
     ping_entry_key,
     plan_key,
@@ -69,6 +72,7 @@ from ithildinruntime.core.broker_step import pair_step
 from ithildinruntime.core.strategy import STRATEGIES
 from ithildinruntime.execution.controls import Controls
 from ithildinruntime.journal import (
+    DecisionEntry,
     Journal,
     PauseEntry,
     RowCancelAnswerEntry,
@@ -1616,6 +1620,37 @@ def test_a_start_runs_the_outcome_match_before_it_releases_any_worker(world: Wor
         Supervisor._write_release_file = real
     assert outcome.code == EXIT_STOPPED, outcome.line
     assert release.exists() and seen and all(seen)
+
+
+def test_a_start_judges_an_entry_naming_no_file_against_every_strategy_of_the_table(
+    world: World,
+) -> None:
+    # The entry copies only another strategy's target and names no file portfolio wrote, so
+    # chan_bollinger, which the table runs and the entry leaves out, is unmatched too.
+    add(world.journal, opening())
+    add(world.journal, read())
+    entry = DecisionEntry(
+        "paper",
+        YESTERDAY.isoformat(),
+        AT,
+        (TargetPortfolio(AT, OTHER, {GLD: Decimal(1)}),),
+        (),
+        (),
+        {},
+        2,
+        2,
+    )
+    add(world.journal, entry)
+    run = YESTERDAY.isoformat()
+    made = MatchRecord(RUN_RECORD_FORMAT, DEPLOYMENT, run, 2, 0, 0, "nothing", AT)
+    world.put(match_key(DEPLOYMENT, run, AT), encode(made))
+    world.ran()
+    world.results()
+    assert world.supervisor().run(TODAY).code == EXIT_STOPPED
+    assert any("outcome_match" in name for name in world.held(CHAN))
+    assert any("outcome_match" in name for name in world.held(OTHER))
+    pages = [a for a in world.raised() if a.cause.startswith("supervisor.outcome-mismatch")]
+    assert len(pages) == 2 and len({a.cause for a in pages}) == 2
 
 
 def test_a_match_that_cannot_run_alarms_once_and_leaves_the_stop_to_the_stall(

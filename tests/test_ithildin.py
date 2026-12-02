@@ -445,7 +445,8 @@ def test_a_strategy_halts_clear_names_its_strategy() -> None:
 
 def test_a_hold_no_pause_names_clears_once_a_match_has_run_since_it_was_written() -> None:
     store = store_with_halt()
-    firing = _held(store, pauses=(), through=0)
+    # A record at exactly the time the hold was written counts.
+    firing = _held(store, pauses=(), through=0, ran_at=WRITTEN)
     code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
     assert (code, err) == (ithildin.DONE, "")
 
@@ -471,6 +472,10 @@ def test_a_hold_waits_for_the_match_to_judge_every_decision_made_before_it() -> 
         ({"pauses": ()}, "has stored no record"),
         # A record from after the key's time and before the hold was written does not count.
         ({"pauses": (), "through": 9, "ran_at": BEFORE}, "when the hold was written"),
+        (
+            {"pauses": (), "through": 9, "ran_at": WRITTEN - timedelta(seconds=1)},
+            "when the hold was written",
+        ),
         ({"through": 1}, "the hold's pause at entry 2"),
         # With two pauses of the hold's run, the newer decides.
         (
