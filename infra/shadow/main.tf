@@ -61,7 +61,7 @@ module "routes" {
   # and none from Friday reaches Monday's. A dead-letter queue keeps one for SQS's
   # longest, 14 days, so a dead letter outlasts a weekend and the alarm on its depth that
   # #11 holds.
-  message_retention_seconds     = 86400
+  message_retention_seconds     = 86401
   dead_letter_retention_seconds = 1209600
 }
 
