@@ -897,6 +897,9 @@ def test_each_unit_gives_its_step_longer_than_its_worst_case() -> None:
         "pin": pin,
         "hook": pin + call,
     }
+    # The run's pin is checked and pulled before the session-ready check is due.
+    margin = deployment.SESSION_READY_MARGIN.total_seconds()
+    assert units.PROVISION_TIMEOUTS["pin"] < margin
     for name, seconds in worst.items():
         unit = (ROOT / "host" / "shadow" / "systemd" / f"ithildin-{name}.service").read_text()
         assert f"TimeoutStartSec={units.PROVISION_TIMEOUTS[name]}s" in unit.splitlines()

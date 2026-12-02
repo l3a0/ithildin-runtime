@@ -1213,3 +1213,9 @@ def test_the_credential_writer_pages_once_an_hour_while_its_timer_keeps_failing(
     # The timer's next run, 15 minutes on, is the same cause, held.
     assert provisioning_page(tmp_path, unit, "", now=1000.0 + 900) == []
     assert len(provisioning_page(tmp_path, unit, "", now=1000.0 + host.REPEAT)) == 1
+    # A run that writes every file clears the hold, so the next failure pages at once.
+    service = (ROOT / "host" / "shadow" / "systemd" / unit).read_text().splitlines()
+    (cleared,) = [line for line in service if line.startswith("ExecStartPost=")]
+    assert cleared == f"ExecStartPost=/bin/rm -f {host.ALARMS}/{unit}.json"
+    (tmp_path / "alarms" / f"{unit}.json").unlink()
+    assert len(provisioning_page(tmp_path, unit, "", now=1000.0 + host.REPEAT + 900)) == 1

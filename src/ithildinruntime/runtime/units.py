@@ -546,8 +546,8 @@ PROVISION_TIMEOUTS: Mapping[str, int] = {
     "settings": 300,
     "firewall": 600,
     "credentials": 900,
-    "pin": 2700,
-    "hook": 2700,
+    "pin": 1500,
+    "hook": 1500,
 }
 
 
@@ -598,7 +598,12 @@ def _provisioning() -> dict[str, str]:
             "StartLimitIntervalSec=1h",
             "StartLimitBurst=8",
         ),
-        (timeout["credentials"],),
+        (
+            timeout["credentials"],
+            # A run that writes every file clears the record that holds a repeat page, so
+            # the next failure pages at once rather than an hour after the last one.
+            f"ExecStartPost=/bin/rm -f {_HOST}/alarms/ithildin-credentials.service.json",
+        ),
     )
     pin = _oneshot(
         "check the run's release pin and pull its image",

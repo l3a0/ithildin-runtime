@@ -117,7 +117,9 @@ PAUSE = 10.0
 TIMEOUT = 10.0
 # The longest a verify or a pull may take.
 VERIFY_TIMEOUT = 120
-PULL_TIMEOUT = 600
+# A pull's tries all fit before the session-ready check is due, half an hour after the
+# start timer, which tests/test_provision.py holds.
+PULL_TIMEOUT = 300
 
 # The longest one iptables call may take, past its own 30-second wait for the table's lock.
 FIREWALL_TIMEOUT = 40
