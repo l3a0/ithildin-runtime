@@ -172,8 +172,7 @@ def _failed(out: str) -> tuple[int, str, str]:
     number, total, needs, why = found.groups()
     names = [name for name, _ in _script().Deploy(REPO, COMMIT, DIGEST, "1-1").steps()]
     assert int(total) == len(names)
-    # The requirement is the step's own name, so the table in what-a-person-runs.md
-    # that matches on it still finds it.
+    # The requirement is the step's own name, as steps() writes it.
     assert needs == names[int(number) - 1], line
     # The count after it says how many steps before this one passed.
     assert f"\n{int(number) - 1} of {total} steps passed. " in out, out
@@ -294,10 +293,26 @@ def test_a_re_run_reads_its_own_record_back_and_still_writes_the_pin(capsys) -> 
 @pytest.mark.parametrize(
     ("put", "kept", "said"),
     [
-        (_done(254, err="An error occurred (AccessDenied)"), None, "could not be created"),
-        (_done(254, err="An error occurred (PreconditionFailed)"), None, "could not be read"),
-        (_done(254, err="(PreconditionFailed)"), {"digest": "sha256:" + "f" * 64}, "another"),
-        (_done(254, err="(PreconditionFailed)"), [], "another digest"),
+        (
+            _done(254, err="An error occurred (AccessDenied)"),
+            None,
+            "the deploy record could not be created",
+        ),
+        (
+            _done(254, err="An error occurred (PreconditionFailed)"),
+            None,
+            "the record already kept for this digest could not be read back",
+        ),
+        (
+            _done(254, err="(PreconditionFailed)"),
+            {"digest": "sha256:" + "f" * 64},
+            "the record already kept for this digest names another digest",
+        ),
+        (
+            _done(254, err="(PreconditionFailed)"),
+            [],
+            "the record already kept for this digest names another digest",
+        ),
     ],
 )
 def test_a_record_that_cannot_be_created_or_read_back_stops_the_pin(
@@ -305,7 +320,13 @@ def test_a_record_that_cannot_be_created_or_read_back_stops_the_pin(
 ) -> None:
     stand = Stand()
     stand.put_record, stand.kept = put, kept
-    _refuse(stand, said, capsys)
+    assert _deploy(stand) == 1
+    out = capsys.readouterr().out
+    number, needs, why = _failed(out)
+    assert (number, needs) == (8, "the deploy record exists")
+    # The whole reason, so one that restates the requirement it contradicts fails.
+    assert why == said
+    assert keys.release_pin_key() not in stand.written
 
 
 def test_a_pin_that_cannot_be_written_fails_the_run(capsys) -> None:
@@ -399,14 +420,25 @@ def test_the_script_s_keys_and_bucket_are_the_runtime_s() -> None:
     assert f"{module.BLOCKED}/{DIGEST}.json" == keys.blocked_record_key(DIGEST)
 
 
+_NOT_A_DIGEST = "::error::The digest is not a sha256 digest. publish passed on none."
+
+
 @pytest.mark.parametrize(
     ("argv", "env", "said"),
     [
-        ([REPO, COMMIT, ""], {"RUN": "1-1"}, "not a sha256 digest"),
-        ([REPO, COMMIT, "sha256:" + "d" * 63], {"RUN": "1-1"}, "not a sha256 digest"),
-        ([REPO, "c" * 39, DIGEST], {"RUN": "1-1"}, "not a full commit hash"),
-        ([REPO, COMMIT, DIGEST], {"RUN": ""}, "RUN"),
-        ([REPO, COMMIT], {"RUN": "1-1"}, "Usage"),
+        ([REPO, COMMIT, ""], {"RUN": "1-1"}, _NOT_A_DIGEST),
+        ([REPO, COMMIT, "sha256:" + "d" * 63], {"RUN": "1-1"}, _NOT_A_DIGEST),
+        (
+            [REPO, "c" * 39, DIGEST],
+            {"RUN": "1-1"},
+            "::error::The commit is not a full commit hash.",
+        ),
+        ([REPO, COMMIT, DIGEST], {"RUN": ""}, "::error::RUN, the run's id and attempt, is empty."),
+        (
+            [REPO, COMMIT],
+            {"RUN": "1-1"},
+            "::error::Usage: deploy_shadow.py <owner/repo> <commit> <digest>",
+        ),
     ],
 )
 def test_bad_arguments_are_refused_before_any_call(monkeypatch, capsys, argv, env, said) -> None:
@@ -414,7 +446,8 @@ def test_bad_arguments_are_refused_before_any_call(monkeypatch, capsys, argv, en
         monkeypatch.setenv(name, value)
     stand = Stand()
     assert _script().main(argv, run=stand) == 1
-    assert said in capsys.readouterr().out
+    # The whole line, which names no step, so it carries no step's "failed" form.
+    assert capsys.readouterr().out.splitlines() == [said]
     assert stand.calls == []
 
 

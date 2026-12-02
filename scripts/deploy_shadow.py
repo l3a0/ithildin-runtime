@@ -254,13 +254,13 @@ class Deploy:
             kept = Path(folder) / "kept.json"
             done = self._s3("get-object", "--key", key, str(kept))
             if done.returncode != 0:
-                raise Refused("the record already at this key could not be read back")
+                raise Refused("the record already kept for this digest could not be read back")
             try:
                 found = json.loads(kept.read_text(encoding="utf-8")).get("digest")
             except (ValueError, AttributeError):
                 found = None
             if found != self.digest:
-                raise Refused("the record already at this key names another digest")
+                raise Refused("the record already kept for this digest names another digest")
             print("pass: the deploy record a run of this commit created names this digest")
 
     def pin(self) -> None:

@@ -1071,7 +1071,7 @@ A failed deploy pages nobody, and shadow keeps its earlier pin, so the next sess
 | the digest is not blocked, or is still not blocked, with "blocked by a rollback's block record" | A rollback blocked this digest | Nothing, unless the block was a mistake, which `ithildin pin unblock` frees once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it |
 | the digest is not blocked, or is still not blocked, with "could not be read" | S3 refused or failed the read | Re-run once. A second failure means the role's grant or the bucket changed |
 | the digest is attested | `gh attestation verify` refused the digest | Re-run once. A second failure means the digest was not signed by `sign.yml` on `main` for this commit, so tell the owner and do not pin it by hand |
-| the deploy record exists | S3 refused the record, or a record already there names another digest | Re-run once. A record naming another digest cannot come from this job, so tell the owner |
+| the deploy record exists | S3 refused the record, or could not read back the record already there, or that record names another digest | Re-run once. A record naming another digest cannot come from this job, so tell the owner |
 | shadow's pin names the digest | The pin write did not succeed, so the pin may still name the earlier digest, or may name this one where S3 took the write and its answer was lost | Re-run, which writes the same digest |
 | No `failed` line, and the job hit its 45-minute limit or was cancelled | The job waited for the push's `tofu apply (shadow)` past its limit, or a newer merge's deploy replaced it while it waited for its turn | Where a newer merge has reached `main`, nothing. Otherwise re-run once that apply has ended |
 
