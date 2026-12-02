@@ -30,6 +30,7 @@ from ithildinruntime.core import (
     MatchRecord,
     Mode,
     StopBlob,
+    StoreUnavailable,
     StrategyHalt,
     SupervisorStart,
     account,
@@ -471,6 +472,44 @@ def test_a_decision_made_after_the_hold_does_not_hold_the_clear_back() -> None:
     assert (code, err) == (ithildin.DONE, "")
 
 
+@pytest.mark.parametrize(("after", "done"), [(timedelta(0), False), (timedelta(seconds=1), True)])
+def test_a_decision_at_the_holds_own_time_holds_the_clear_back(
+    after: timedelta, done: bool
+) -> None:
+    store = store_with_halt()
+    journal = Journal(store, NAME, WRITER)
+    add(journal, read())
+    add(journal, decision(at=WRITTEN + after))
+    firing = _held(store, pauses=(), through=0)
+    code, _, _ = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
+    assert code == (ithildin.DONE if done else ithildin.REFUSED)
+
+
+def test_a_store_fault_on_the_holds_blob_is_unreachable_not_refused() -> None:
+    store = store_with_halt()
+    firing = _held(store, pauses=(), through=0)
+    held = strategy_halt_key(
+        NAME,
+        "chan_bollinger",
+        "supervisor",
+        "unclean_stop",
+        datetime(2026, 12, 1, 14, 30, tzinfo=UTC),
+        1,
+    )
+    real = store.get
+
+    def get(key: str) -> bytes:
+        if key == held:
+            raise StoreUnavailable(key, "503: no answer")
+        return real(key)
+
+    store.get = get  # type: ignore[method-assign]
+    code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
+    # The first read of the blob, of the captures it names, already reports the outage.
+    assert code == ithildin.UNREACHABLE and "not reached" in err
+
+
+BEFORE = WRITTEN - timedelta(minutes=1)
 BEFORE = WRITTEN - timedelta(minutes=1)
 
 

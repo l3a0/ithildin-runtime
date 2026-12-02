@@ -365,6 +365,23 @@ def test_each_strategys_page_has_a_cause_of_its_own_so_no_pager_holds_it(case: C
     assert all(cause.startswith("supervisor.outcome-mismatch:paper:") for cause in causes)
 
 
+def test_one_strategys_mismatches_at_two_decisions_share_one_page_cause(case: Case) -> None:
+    # Both decisions name no file, so the pager repeats the strategy's cause at its interval
+    # rather than paging once a decision, and each decision still writes a halt of its own.
+    case.decide(targets=(_target(),), ref=None)
+    later = AT + timedelta(minutes=5)
+    add(
+        case.journal,
+        DecisionEntry(
+            "paper", RUN, later, (replace(_target(), decision_at=later),), (), (), {}, 2, 2
+        ),
+    )
+    case.match().run()
+    chan = [page.cause for page in case.raised if "chan_bollinger's request" in page.reason]
+    assert len(chan) == 2 and len(set(chan)) == 1
+    assert len(case.halts()) == 2
+
+
 def test_a_target_file_of_another_decision_is_unmatched(case: Case) -> None:
     header = BlobHeader(
         1,
