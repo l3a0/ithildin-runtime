@@ -100,8 +100,8 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         lambda: _blob(account, reason),
         _Stop(
             "the switch is pulled",
+            "the switch is not pulled",
             "the switch may not be pulled",
-            "this run pulled nothing",
             f"`ithildin status --account {account.name}`",
         ),
     )
@@ -196,9 +196,9 @@ def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
             say,
             what="the kill switch",
             later=(
-                "a pull landed after this run's read, so the switch stays pulled. Run "
-                f"`ithildin switch clear --account {account.name} --reason <why>` again to clear "
-                "that pull"
+                "a pull landed after this run's read, so the switch stays pulled. Read why that "
+                "pull was made, from its `switch_pull` entry, before you run `ithildin switch "
+                f"clear --account {account.name} --reason <why>` again"
             ),
             who="switch_clearer_arns",
         )
@@ -225,8 +225,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
         lambda: _blob(account, reason, strategy=strategy),
         _Stop(
             f"{strategy} is off",
+            f"{strategy} is not off",
             f"{strategy} may not be off",
-            f"this run did not switch {strategy} off",
             f"`ithildin status --account {account.name}`",
         ),
     )
@@ -269,9 +269,15 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             "the switch-off",
         )
         say(_journaled(seq, entry, by, "the switch-off"))
-        view = _stop_view(journal)
     except (Refused, Unreachable) as error:
         raise _unjournaled(error, stays, _OFF_RERUN) from None
+    try:
+        view = _stop_view(journal)
+    except (Refused, Unreachable) as error:
+        raise type(error)(
+            f"{stays}, and entry {seq} journals it, but its open orders could not be listed: "
+            f"{error}. Run `ithildin status --account {account.name}` to read them"
+        ) from None
     say(_resting(view, strategy))
 
 
@@ -344,11 +350,11 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
 
 @dataclass(frozen=True)
 class _Stop:
-    """What a stop's write says: in force, maybe not, not at all, and the read that settles it."""
+    """What a stop's write says: in force, not in force, maybe, and the read that settles it."""
 
     on: str
+    off: str
     maybe: str
-    none: str
     status: str
 
 
@@ -357,8 +363,9 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
 
     It creates first, so an absent blob is written by one call that asks
     nothing first. Only where one already stands does it read that version's
-    tag, and rewrite it on that tag. Where other writers win every try, it
-    reads the key once, and says the stop is in force only where a blob stands.
+    tag, and rewrite it on that tag. Every way it can end without a write it
+    knows landed goes through `_unsure`, which reads the key before saying
+    whether the stop is in force.
     """
     for _ in range(_VIEWS):
         body = data()
@@ -370,11 +377,7 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
             # S3's 409: a conditional write raced this one, and this one did not land.
             continue
         except StoreError as error:
-            raise _said(
-                error,
-                f"{key} may not have been written, so {said.maybe}",
-                f"{key} was not written, so {said.none}",
-            ) from None
+            raise _unsure(store, key, said, error) from None
         try:
             was = store.head(key)
             return store.replace_if_match(key, body, sha256_of(body), was.etag), True
@@ -383,22 +386,45 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
             # version of this run's own over whatever stands.
             continue
         except StoreError as error:
-            raise _said(
-                error,
-                f"a version already stands at {key}, so {said.on}, but this run's new version "
-                "may not have been written",
-                f"a version already stands at {key}, so {said.on}, but this run's new version "
-                "was not written",
-            ) from None
-    raced = f"other writers changed {key} {_VIEWS} times in a row"
+            raise _unsure(store, key, said, error) from None
+    raise _unsure(store, key, said, None)
+
+
+def _unsure(
+    store: BlobStore, key: str, said: _Stop, error: StoreError | None
+) -> Refused | Unreachable:
+    """A stop's write that may not have landed: read the key once, then say what stands.
+
+    The stop is said to be in force only where that read shows a version. A
+    refusal by policy, 403, answers the same on every rerun, so it refuses.
+    Anything else, other writers winning every try included, may answer on a
+    rerun, which writes a version of its own.
+    """
+    if error is None:
+        why = (
+            f"other writers changed {key} {_VIEWS} times in a row, so this run's write did not land"
+        )
+    elif error.answer.startswith("403"):
+        why = (
+            f"the store refused this login's write of {key} ({error.answer}), and a rerun under "
+            "it gets the same answer"
+        )
+    else:
+        why = f"this run's write of {key} may not have landed ({error.answer})"
     try:
         store.head(key)
-    except StoreError:
-        raise Unreachable(
-            f"{raced}, and no write of this run's landed, so {said.maybe}. Run {said.status} to "
-            "read whether it stands"
-        ) from None
-    raise Unreachable(f"{raced}, and a version of theirs stands, so {said.on}")
+    except BlobMissing:
+        what = f"{why}. A read shows no version at {key}, so {said.off}"
+    except StoreError as again:
+        what = (
+            f"{why}, and a read of {key} got no answer ({again.answer}), so {said.maybe}. Run "
+            f"{said.status} to read whether it stands"
+        )
+    else:
+        what = f"{why}. A read shows a version standing at {key}, so {said.on}"
+    if error is not None and error.answer.startswith("403"):
+        return Refused(what)
+    return Unreachable(f"{what}. Run the command again once the store answers")
 
 
 def _blob(account: Account, reason: str, strategy: str | None = None) -> bytes:
@@ -433,12 +459,20 @@ _OFF_RERUN = (
 )
 
 
+class _Unknown(Unreachable):
+    """An append with no answer that a read of the journal could not settle."""
+
+
 def _unjournaled(error: Refused | Unreachable, stands: str, rerun: str) -> Refused | Unreachable:
     """A failure after a stop's blob landed, saying the stop stands unjournaled and what to do.
 
     Every step after the blob goes through here: STS, the release check, the
-    entry's bounds, and each read and append of the journal.
+    entry's bounds, and each read and append of the journal. Where an append
+    got no answer and the journal could not be read again, it says whether the
+    stop is journaled is not known.
     """
+    if isinstance(error, _Unknown):
+        return Unreachable(f"{stands}, but whether it is journaled is not known: {error}")
     return type(error)(f"{stands}, but it is not journaled: {error}. {rerun}")
 
 
@@ -472,10 +506,23 @@ def _journal(
         except Halt as halt:
             raise Refused(f"the journal refuses {what}: {halt.reason}") from None
         except StoreError as error:
-            # The stop's own rerun rule follows in `_unjournaled`, so this says none of its own.
-            raise _said(
-                error, f"{what} may not have been journaled", f"{what} was not journaled"
-            ) from None
+            if error.answer.startswith("403"):
+                raise _said(
+                    error, f"{what} was not journaled", f"{what} was not journaled"
+                ) from None
+            # An append with no answer may have landed, so read the journal once to settle it.
+            try:
+                view = journal.view()
+            except (StoreError, Halt):
+                raise _Unknown(
+                    f"{what} may have been journaled ({error.answer}), and the journal could not "
+                    f"be read again to tell. Run `ithildin status --account {account.name}` once "
+                    "the store answers"
+                ) from None
+            found = next(((n, e) for n, e in view.persons.items() if same(e)), None)
+            if found is not None:
+                return found
+            raise Unreachable(f"{what} was not journaled ({error.answer})") from None
         return ack.seq, record
     raise Unreachable(f"other writers took the number of {what} {_VIEWS} times in a row")
 

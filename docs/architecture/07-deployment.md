@@ -207,7 +207,7 @@ Pulling the switch needs no deploy.
 | Blob | Who may create it | Who may delete it |
 | --- | --- | --- |
 | A fired loss stop's blob, which takes the same grants as the switch | Execution's role, which may never delete it | The principals who may clear the switch, the owner alone on live, never the approved drill role, and the operator too on shadow and paper |
-| A strategy's off switch, which sits beside a fired loss stop's blob | Any person's credential | The principals who may clear the switch, the owner alone on live, never the approved drill role, and the operator too on shadow and paper |
+| A strategy's off switch, which sits beside a fired loss stop's blob | Any person's credential, which may also write a new version over one that stands, on the tag it read, as a pull rewrites the switch | The principals who may clear the switch, the owner alone on live, never the approved drill role, and the operator too on shadow and paper |
 
 #### Who may write the hard caps and the releases
 
@@ -1163,7 +1163,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    A deploy role may only put its own environment's pin, create its deploy record under `release/deploys/`, read its own deploy records back, which a re-run does, and read `release/blocked/`.
 
-   The operator may put shadow's and paper's pin, and create-only block records and pin changes, and none of live's. Those are plain S3 writes, so the operator could write a pin without `ithildin pin set`, which is why the VM and the promotion job check every pin themselves. On the live bucket the operator may pull the switch, create a strategy's off switch, and read the log and state stores, as hard limit 1's one exception allows, and nothing else.
+   The operator may put shadow's and paper's pin, and create-only block records and pin changes, and none of live's. Those are plain S3 writes, so the operator could write a pin without `ithildin pin set`, which is why the VM and the promotion job check every pin themselves. On the live bucket the operator may pull the switch, write a strategy's off switch, a new version over one that stands included, and read the log and state stores, as hard limit 1's one exception allows, and nothing else.
 
    The promotion role may only do three things.
 

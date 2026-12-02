@@ -1081,7 +1081,7 @@ def test_a_pull_whose_rewrite_meets_a_store_error_says_a_pull_already_stands(ans
     store.race = answer
     got, _, err = run(store, "switch", "pull", "--account", NAME, "--reason", "again")
     assert got == code and store.blobs[SWITCH] == before
-    assert f"a version already stands at {SWITCH}, so the switch is pulled" in err
+    assert f"A read shows a version standing at {SWITCH}, so the switch is pulled" in err
 
 
 def test_a_stop_reason_exactly_at_the_limit_is_journaled_whole() -> None:
@@ -1099,7 +1099,11 @@ def test_a_stop_reason_exactly_at_the_limit_is_journaled_whole() -> None:
 @pytest.mark.parametrize(
     ("failure", "code", "said"),
     [
-        (StoreUnavailable("journal/x", "503 SlowDown"), ithildin.UNREACHABLE, "may not have been"),
+        (
+            StoreUnavailable("journal/x", "503 SlowDown"),
+            ithildin.UNREACHABLE,
+            "was not journaled (",
+        ),
         (StoreUnavailable("journal/x", "403 AccessDenied"), ithildin.REFUSED, "was not journaled"),
         (Halt("the fold refuses the entry"), ithildin.REFUSED, "the journal refuses"),
     ],
@@ -1179,19 +1183,18 @@ class AlwaysRaced(Memory):
 def test_a_stop_whose_every_write_loses_says_whether_a_version_stands(kind) -> None:
     argv, key, _ = STOPS[kind]
     on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
-    maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
+    off = "the switch is not pulled" if kind == "pull" else f"{CHAN} is not off"
     store = AlwaysRaced(ready().blobs)
     store.key = key
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key not in store.blobs and persons(store) == []
-    assert f"no write of this run's landed, so {maybe}" in err and on not in err
-    assert f"ithildin status --account {NAME}" in err
+    assert f"A read shows no version at {key}, so {off}" in err and on not in err
     store = AlwaysRaced(ready().blobs)
     put(store, key, b"{}")
     store.key = key
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and persons(store) == []
-    assert f"a version of theirs stands, so {on}" in err
+    assert f"A read shows a version standing at {key}, so {on}" in err
 
 
 def test_no_line_of_the_four_commands_names_the_callers_aws_account() -> None:
@@ -1301,3 +1304,185 @@ def test_a_switch_done_for_this_tag_at_another_stored_time_is_not_this_pulls(bro
 
     code, out = run_on(store, sleep, now=AT)
     assert code == ithildin.UNSERVED and "no entry says this pull's cancels are done" in out
+
+
+class Unsure(Memory):
+    """A store where a stop's write of `key` gets no answer, after `then` acts on the store."""
+
+    key: str | None = None
+    then: str = "nothing"
+    answer: str = "503 no answer"
+
+    def _fail(self, key: str) -> None:
+        if key != self.key:
+            return
+        self.key = None
+        if self.then == "deleted" and key in self.blobs:
+            del self.blobs[key]
+            self._keys.remove(key)
+        if self.then == "unread":
+            self.unread = key
+        raise StoreUnavailable(key, self.answer)
+
+    unread: str | None = None
+
+    def create(self, key, data, sha256):
+        self._fail(key)
+        return super().create(key, data, sha256)
+
+    def replace_if_match(self, key, data, sha256, etag):
+        self._fail(key)
+        return super().replace_if_match(key, data, sha256, etag)
+
+    def head(self, key):
+        if key == self.unread:
+            raise StoreUnavailable(key, "503 SlowDown")
+        return super().head(key)
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_says_it_is_in_force_only_where_a_read_shows_a_version(kind) -> None:
+    argv, key, _ = STOPS[kind]
+    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    off = "the switch is not pulled" if kind == "pull" else f"{CHAN} is not off"
+    maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
+    # A release deletes the version this run read while the rewrite gets no answer.
+    store = Unsure(ready().blobs)
+    run(store, *argv)
+    store.key, store.then = key, "deleted"
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and key not in store.blobs
+    assert f"may not have landed (503 no answer). A read shows no version at {key}, so {off}" in err
+    assert on not in err
+    # The first write gets no answer, and the read of the key gets none either.
+    store = Unsure(ready().blobs)
+    store.key, store.then = key, "unread"
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and f"so {maybe}. Run `ithildin status" in err
+    # The first write is refused by policy, and nothing stands.
+    store = Unsure(ready().blobs)
+    store.key, store.answer = key, "403 AccessDenied"
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and key not in store.blobs
+    assert "refused this login's write" in err and f"so {off}" in err
+
+
+class Landed(Journaling):
+    """A store whose next journal append lands and then answers 503."""
+
+    landed = False
+
+    def create(self, key, data, sha256):
+        if key.startswith("journal/") and self.landed:
+            self.landed = False
+            super().create(key, data, sha256)
+            raise StoreUnavailable(key, "503 SlowDown")
+        return super().create(key, data, sha256)
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_whose_append_landed_without_an_answer_reads_the_journal_to_say_so(kind) -> None:
+    argv, _, _ = STOPS[kind]
+    store = Landed(ready().blobs)
+    store.landed = True
+    code, out, _ = run(store, *argv)
+    assert code == ithildin.DONE and len(persons(store)) == 1
+    assert "entry 2 journals" in out
+
+
+class Afterwards(Memory):
+    """A store whose journal reads fail once a stop's entry is appended."""
+
+    def get(self, key):
+        stored = any(k.startswith("journal/") and k.endswith("0000002.json") for k in self.blobs)
+        if key.startswith("journal/") and stored:
+            raise StoreUnavailable(key, "503 SlowDown")
+        return super().get(key)
+
+
+def test_a_stop_whose_append_got_no_answer_and_cannot_be_read_says_it_does_not_know() -> None:
+    class Silent(Afterwards):
+        def create(self, key, data, sha256):
+            tag = super().create(key, data, sha256)
+            if key.startswith("journal/"):
+                raise StoreUnavailable(key, "503 SlowDown")
+            return tag
+
+    store = Silent(ready().blobs)
+    code, _, err = run(store, "switch", "pull", "--account", NAME)
+    assert code == ithildin.UNREACHABLE and SWITCH in store.blobs
+    assert "whether it is journaled is not known" in err and "is not journaled:" not in err
+
+
+def test_a_switch_off_journaled_before_its_orders_cannot_be_listed_says_it_is_journaled() -> None:
+    store = Afterwards(ready().blobs)
+    code, out, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
+    assert code == ithildin.UNREACHABLE and "entry 2 journals the switch-off" in out
+    assert f"{CHAN} is off and stays off, and entry 2 journals it, but its open orders" in err
+    assert "not journaled" not in err
+
+
+def test_a_switch_off_a_later_switch_off_replaced_before_its_read_journals_nothing() -> None:
+    class ReplacedOff(Memory):
+        def create(self, key, data, sha256):
+            tag = super().create(key, data, sha256)
+            if key == OFF:
+                self.blobs[key] = b'{"later":true}'
+            return tag
+
+    store = ReplacedOff(ready().blobs)
+    code, out, _ = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
+    assert code == ithildin.DONE and persons(store) == []
+    assert "a later switch-off replaced this run's version" in out
+
+
+class Settling(Memory):
+    """A store whose next delete gets no answer, then whose lookup is unread or races a stop."""
+
+    then: str | None = None
+
+    def delete_if_match(self, key, etag):
+        then, self.then = self.then, None
+        if then == "unread":
+            self.unread = key
+            raise StoreUnavailable(key, "503 Slow Down")
+        if then == "raced":
+            self.race = key
+            raise StoreUnavailable(key, "503 Slow Down")
+        if getattr(self, "race", None) == key:
+            self.race = None
+            self.blobs[key] = b'{"later":true}'
+            raise StaleTag(key, "the blob carries another tag")
+        return super().delete_if_match(key, etag)
+
+    unread: str | None = None
+
+    def head(self, key):
+        if key == self.unread:
+            raise StoreUnavailable(key, "503 SlowDown")
+        return super().head(key)
+
+
+@pytest.mark.parametrize("kind", sorted(RELEASES))
+def test_a_release_whose_lookup_cannot_settle_its_delete_never_says_it_is_done(kind) -> None:
+    argv, key = RELEASES[kind]
+    store = Settling(ready().blobs)
+    pulled(store) if kind == "switch" else off(store)
+    store.then = "unread"
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and key in store.blobs
+    assert "may not have been deleted" in err and "run `ithildin status` first" in err
+    store = Settling(ready().blobs)
+    pulled(store) if kind == "switch" else off(store)
+    store.then = "raced"
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and store.blobs[key] == b'{"later":true}'
+    assert "now holds a later version" in err
+
+
+def test_a_clear_that_loses_to_a_later_pull_says_to_read_why_it_was_made() -> None:
+    store = NoDelete(ready().blobs)
+    pulled(store)
+    store.answer, store.later = None, b'{"later":true}'
+    code, _, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert code == ithildin.REFUSED and "Read why that pull was made" in err
