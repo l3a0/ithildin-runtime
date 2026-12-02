@@ -44,7 +44,8 @@ One start runs in this order.
    only once execution's read after the close, `execution/close`, a stage of
    the table, has a result at the session's last decision, a read that halted
    included, as design.md's `## Decisions` entry 13 of 2026-12-01 rules, and
-   the daily report, `monitoring/report`, has one too. Outside a backtest it
+   the daily report, `monitoring/report`, and the comparison with a replay of
+   the same day, `monitoring/replay`, have one too. Outside a backtest it
    first reads the run's halt, and stores the stop only where the store answers
    that there is none. Where the run's halt could not be stored, a
    halt of each strategy stands in for it, and where none of those can be

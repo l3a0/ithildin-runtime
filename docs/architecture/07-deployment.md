@@ -1148,6 +1148,10 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    A marked decision never counts toward M.
 
+   The replay reads each decision's own recorded inputs, matched by checksum, and never marketlake's sealed day, so a difference always means a difference in code. A difference a journaled record explains, such as a halt, a switch pull or a drill, counts as a match. A difference nothing explains blocks that digest's promotion and pages the owner once per session, and switches no strategy off. A comparison that cannot read an input never reads as a match.
+
+   Monitoring's stage `monitoring/replay` records the comparison, in a row after the send stage, once per session at its last decision, as [The comparison with a replay of the same day](06-runtime.md#the-comparison-with-a-replay-of-the-same-day) says. Its result names the release digest the run's plan names, and the promotion job finds it through the run's `plan.json`. Today it compares only a decision where the send stage and one of its inputs halted, which plans no order on either side, and that is every shadow decision until [#207](https://github.com/l3a0/ithildin-runtime/issues/207) gives shadow a broker. The replay that runs a decision's stages again is [#390](https://github.com/l3a0/ithildin-runtime/issues/390)'s, and until it lands every other decision reads as not compared.
+
    For slice 1, N is one session and M is one decision. Health is counted per digest, so a larger N would stall paper while merges come faster than every N sessions, and a bad promotion costs a halted paper session and no money. N rises once merges come less often than weekly, or the first time a defect gets past shadow.
 
    The promotion fires once per digest, and writes a promotion record holding the counts beside paper's pin. It refuses while paper has any of the following, and alarms with that reason.
