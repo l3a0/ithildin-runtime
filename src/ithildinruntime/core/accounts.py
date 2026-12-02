@@ -18,7 +18,8 @@ second is a rule for whoever edits the table.
 3. **One copy.** Each environment on AWS in `runtime/deployment.py` takes its
    bucket, region and deployment's account from here, and its deployment's
    strategies equal the account's. A row that names `OnOneMachine`, as `ci`
-   does, runs with no AWS and holds no account here, so the tool cannot reach it.
+   does, runs with no AWS and names an alias, `ci1`, that this table holds no
+   row for, so the tool cannot reach it.
 """
 
 from __future__ import annotations

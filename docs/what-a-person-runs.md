@@ -713,7 +713,7 @@ A command reads one environment variable, `ITHILDIN_SETTINGS`, which names a TOM
 
 #### What each exit code means
 
-After any boot, inside 09:00 to 17:30 or outside it, take the four reads in [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) before the supervisor's first start, or at once where the boot already started it, because a reboot drops each withhold. After a boot, every row below that starts the supervisor's unit again comes after those reads. A restart inside the same boot needs none of them.
+After any boot, inside 09:00 to 17:30 or outside it, take the four reads in [What each reason of a withheld ping asks](halts-and-drills.md#what-each-reason-of-a-withheld-ping-asks) before the supervisor's first start, or at once where the boot already started it, because a reboot drops each withhold. After a boot, every row below that starts the supervisor's unit again comes after those reads.
 
 **Table:** Each exit code of a command, and what a person does about it
 
