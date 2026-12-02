@@ -178,14 +178,17 @@
       ],
       "Condition": {
         "StringEquals": {
-          "ec2:Owner": "099720109477"
+          "ec2:Owner": [
+            "099720109477",
+            "amazon"
+          ]
         }
       },
       "Effect": "Allow",
       "Resource": [
         "arn:aws:ec2:us-east-1::image/*"
       ],
-      "Sid": "LaunchOnlyCanonicalsImages"
+      "Sid": "LaunchOnlyImagesAWSOrCanonicalPublish"
     },
     {
       "Action": [
