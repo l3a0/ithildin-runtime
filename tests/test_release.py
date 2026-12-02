@@ -857,6 +857,11 @@ READERS = {
     # `strategy on` reads the strategy's halts through `core.open_firings`, which goes through the
     # test, and builds the folder's prefix only to pick that strategy's firings from the list.
     ("runtime/ithildin/switches.py", "_no_halt"): False,
+    # `ithildin halt explain` lists the account's folder only to name the hold a result's fault
+    # wrote, and reads one halt by the id a person gives. Neither asks what stands, and whether a
+    # clear released the halt goes through `ReleaseTest.why_held`, as `halt clear` asks it.
+    ("runtime/ithildin/reads.py", "_result"): False,
+    ("runtime/ithildin/reads.py", "_halt"): False,
 }
 # Each function that builds a halt's own key to write it, and whether it reuses a firing only
 # where `ReleaseTest.proves_held` says so. The absent lease's halt counts by the journal's entry

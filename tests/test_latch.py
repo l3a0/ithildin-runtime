@@ -926,3 +926,17 @@ def test_a_release_holds_the_lock_so_a_firing_on_another_thread_keeps_its_blob()
     for thread in threads:
         thread.join(5)
     assert threads and [ref.key for ref in storage.unstored()] == [KEY]
+
+
+def test_a_stop_blob_read_that_raises_any_error_reads_as_unreadable() -> None:
+    """`journal.stop.read_stop`, which the latch and `ithildin status` share, holds the close."""
+    from ithildinruntime.core import StopState
+    from ithildinruntime.journal import read_stop
+    from ithildinruntime.journal.stop import Latched
+
+    error = RuntimeError("x")
+
+    def read() -> bytes:
+        raise error
+
+    assert read_stop(Latched(), read) == (StopState.UNREADABLE, error)

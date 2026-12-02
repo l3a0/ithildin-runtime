@@ -1,5 +1,7 @@
 """The `ithildin` tool: the commands a person runs against an account, from a laptop.
 
+    uv run --locked --extra ithildin ithildin status [--account <a>]
+    uv run --locked --extra ithildin ithildin halt explain [--account <a> [<haltid>]]
     uv run --locked --extra ithildin ithildin halt clear --account <a> <haltid> --reason <why>
     uv run --locked --extra ithildin ithildin stop clear --account <a> --fired <entry> \
         --reason <why>
@@ -11,10 +13,11 @@
         --reason <why>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
-and who may run it. This package holds the tool, its two clears in `clears`
-and its four switch commands in `switches`, and the commands #353 to #356 add
-join it here. The two stops in `switches` write their blob before anything
-else, so a stop never waits on STS, GitHub or the journal.
+and who may run it. This package holds the tool, its two reading commands in
+`reads.py`, its two clears in `clears.py` and its four switch commands in
+`switches.py`, and the commands #354 to #356 add join it here. The two stops in
+`switches.py` write their blob before anything else, so a stop never waits on
+STS, GitHub or the journal.
 
 1. **One tool, off the VM.** It runs under the person's own AWS login, as
    `runtime.save_answer` does, and reaches an account's bucket through
@@ -32,7 +35,9 @@ else, so a stop never waits on STS, GitHub or the journal.
    holds the pull request `core.READERS` names for the kind.
 4. **Only it deletes.** The store's `delete_if_match` is for this package alone,
    and tests/test_ithildin.py fails any other module under `src` that calls it.
-5. **It answers in one line.** Each refusal, each answer the store refuses and
+5. **It answers in one line.** A reading command prints one line an item, and
+   says each item it could not read in a line of its own while the rest still
+   prints. Each refusal, each answer the store refuses and
    each store, STS or GitHub it cannot reach prints one line on stderr naming
    what it found and what it wrote before it stopped, never a trace, and ends
    with one of the exit codes below. They are the tool's own, apart from
@@ -47,9 +52,10 @@ from collections.abc import Callable, Sequence
 from typing import NoReturn, TextIO
 
 from ithildinruntime.adapters import AwsClients, S3Store, SystemTimer
-from ithildinruntime.core import Account, StoreError, account
+from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .clears import Tools, halt_clear, stop_clear
+from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
 from .switches import STOP_REASON, Unserved, strategy_off, strategy_on, switch_clear, switch_pull
 
@@ -80,7 +86,12 @@ class _Parser(argparse.ArgumentParser):
 def _parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="ithildin", allow_abbrev=False)
     groups = parser.add_subparsers(dest="group", required=True, parser_class=_Parser)
+    shown = groups.add_parser("status", allow_abbrev=False)
+    shown.add_argument("--account")
     halt = groups.add_parser("halt").add_subparsers(dest="command", required=True)
+    explain = halt.add_parser("explain", allow_abbrev=False)
+    explain.add_argument("--account")
+    explain.add_argument("haltid", nargs="?")
     clear = halt.add_parser("clear", allow_abbrev=False)
     clear.add_argument("--account", required=True)
     clear.add_argument("--reason", required=True)
@@ -122,7 +133,20 @@ def _entry(text: str) -> int:
 def _tools(place: Account) -> Tools:
     """The tools a command runs with on a laptop: the person's AWS login, and `gh`."""
     clients = AwsClients(place.region)
-    if clients.method() is None:
+    try:
+        method = clients.method()
+    except Exception as error:
+        # botocore raises here, before any request, for a login whose session it cannot load.
+        # Only the error's type is said, since its text can name the AWS account.
+        name = type(error).__name__
+        cure = (
+            "Run the tool with uv run --locked --extra ithildin, which installs what an aws login "
+            "needs"
+            if name == "MissingDependencyException"
+            else "Sign in with aws login and run it again"
+        )
+        raise Unreachable(f"the AWS login could not be loaded ({name}). {cure}") from None
+    if method is None:
         raise Unreachable("no AWS login was found. Sign in with aws login and run it again")
     return Tools(S3Store(clients.s3(), place.bucket), clients.caller, GhCli(), SystemTimer().now)
 
@@ -142,10 +166,26 @@ def main(
 
     try:
         given = _parser().parse_args(argv)
-        try:
-            place = account(given.account)
-        except KeyError as error:
-            raise Refused(str(error.args[0])) from None
+        if given.group == "status":
+            places = [_place(given.account)] if given.account else list(ACCOUNTS.values())
+            return _each(
+                places, tools, lambda made, place: status(made.store, place, made.now(), say), err
+            )
+        if given.group == "halt" and given.command == "explain":
+            if given.haltid is not None and not given.account:
+                raise _Usage(
+                    "a halt's id names no account, so give --account with it. With no id, "
+                    "`ithildin halt explain` lists every account's open halts and each recent "
+                    "run's halt"
+                )
+            places = [_place(given.account)] if given.account else list(ACCOUNTS.values())
+            haltid = given.haltid
+
+            def explain(made: Tools, place: Account) -> int:
+                return halt_explain(made.store, place, haltid, made.now(), say)
+
+            return _each(places, tools, explain, err)
+        place = _place(given.account)
         reason = given.reason.strip()
         if not reason and (given.group, given.command) in _STOPS:
             # A stop never waits on its reason, so a blank one reads as none given.
@@ -188,8 +228,52 @@ def main(
     return DONE
 
 
+def _each(
+    places: Sequence[Account],
+    tools: Callable[[Account], Tools],
+    command: Callable[[Tools, Account], int],
+    err: TextIO,
+) -> int:
+    """Run a reading command on each account, so a fault on one hides none of the others.
+
+    It returns the worst exit code of them all, and says each fault in one line
+    naming its account.
+    """
+    worst = DONE
+    for place in places:
+        try:
+            worst = max(worst, command(tools(place), place))
+        except Refused as error:
+            print(f"ithildin: {place.name}: refused: {_one_line(str(error))}", file=err)
+            worst = max(worst, REFUSED)
+        except Unreachable as error:
+            print(f"ithildin: {place.name}: not reached: {_one_line(str(error))}", file=err)
+            worst = max(worst, UNREACHABLE)
+        except StoreError as error:
+            said = _one_line(f"{error.key}: {error.answer}")
+            print(f"ithildin: {place.name}: not reached: {said}", file=err)
+            worst = max(worst, UNREACHABLE)
+        except Exception as error:
+            said = _one_line(f"{type(error).__name__}: {error}")
+            print(f"ithildin: {place.name}: failed: {said}", file=err)
+            worst = max(worst, REFUSED)
+    return worst
+
+
+def _place(name: str) -> Account:
+    try:
+        return account(name)
+    except KeyError as error:
+        raise Refused(str(error.args[0])) from None
+
+
 def _one_line(said: str) -> str:
-    return " ".join(said.split())
+    """One line, with each control character shown as its escape, so stored text moves no cursor."""
+    shown = "".join(
+        c if c.isprintable() or c.isspace() else c.encode("unicode_escape").decode("ascii")
+        for c in said
+    )
+    return " ".join(shown.split())
 
 
 def run() -> None:

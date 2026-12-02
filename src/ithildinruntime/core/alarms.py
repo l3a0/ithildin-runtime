@@ -44,7 +44,7 @@ __all__ = [
 
 ALARM_FORMAT = 1
 # The two commands an alarm's second line names, which the `ithildin` tool in runtime/ithildin
-# runs once #353 builds them.
+# runs. Each answers bare, since a page names no account and no halt's id.
 STATUS = "ithildin status"
 EXPLAIN = "ithildin halt explain"
 _PREFIX = "ALARM "
