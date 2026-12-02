@@ -1,0 +1,17 @@
+[Unit]
+Description=ithildin: write each unit's settings and the host's from the machine's values
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=300s
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py settings
+
+[Install]
+WantedBy=multi-user.target

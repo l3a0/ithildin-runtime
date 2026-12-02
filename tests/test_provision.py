@@ -1,0 +1,972 @@
+"""The VM's provisioning step, `host/ithildin_provision.py`, against a stand-in AWS.
+
+The VM runs the script with the system's Python and no package, so these tests load
+it from its file, as tests/test_host_script.py loads the host's own script. Every AWS
+answer comes from `Fake`, which records each request it is asked, and every command
+the script runs comes from `Commands`. The script's Signature Version 4 is held to
+botocore's own signer, and the files it writes to what runtime/settings.py reads.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.parse
+import urllib.request
+from collections.abc import Mapping
+from pathlib import Path
+
+import pytest
+from botocore.auth import S3SigV4Auth, SigV4Auth
+from botocore.awsrequest import AWSRequest
+from botocore.credentials import Credentials
+
+from ithildinruntime.adapters import clients
+from ithildinruntime.core import Mode, Plan, PlanDecision, keys
+from ithildinruntime.core.codec import encode
+from ithildinruntime.runtime import deployment, entry, settings, units
+
+ROOT = Path(__file__).resolve().parent.parent
+_SPEC = importlib.util.spec_from_file_location(
+    "ithildin_provision", ROOT / "host" / "ithildin_provision.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+provision = importlib.util.module_from_spec(_SPEC)
+# Its dataclasses read their own module's names, so it is registered before it runs.
+sys.modules[_SPEC.name] = provision
+_SPEC.loader.exec_module(provision)
+
+NOW = dt.datetime(2026, 12, 2, 14, 5, tzinfo=dt.UTC)
+PLAN = keys.plan_key("shadow-a", "2026-12-02")
+DIGEST = "sha256:" + "a" * 64
+OTHER = "sha256:" + "b" * 64
+ACCOUNT = "123456789012"
+INSTANCE = "i-0123456789abcdef0"
+# A deployment named apart from its environment, so a step that read one for the other fails.
+MACHINE = provision.Machine(
+    environment="shadow",
+    deployment="shadow-a",
+    bucket="ithildin-runtime-shadow",
+    lake_bucket="lake-bucket",
+    lake_prefix="lake",
+    group="ithildin-shadow-vm",
+    hook="ithildin-shadow-launch",
+    parameters="/ithildin/shadow/heartbeat",
+)
+OWN = provision.Credential("AKIDVM", "vm-secret", "vm-token", NOW + dt.timedelta(hours=6))
+USERS = dict(units.USERS)
+
+
+def xml(tag: str, body: str) -> bytes:
+    return f'<{tag} xmlns="https://example.amazonaws.com/doc/">{body}</{tag}>'.encode()
+
+
+class Fake:
+    """A stand-in for the instance metadata service, S3, SSM, STS and Auto Scaling."""
+
+    def __init__(self) -> None:
+        self.objects: dict[str, tuple[int, bytes]] = {
+            "release/pin.json": (200, json.dumps({"digest": DIGEST}).encode()),
+            f"release/deploys/{DIGEST}.json": (200, json.dumps({"digest": DIGEST}).encode()),
+        }
+        self.parameters = {
+            "/ithildin/shadow/heartbeat/push_topic": "https://ntfy.example/topic\n",
+            "/ithildin/shadow/heartbeat/dead_man": "https://hc-ping.example/uuid",
+        }
+        self.lasts = dt.timedelta(hours=1)
+        self.refused: set[str] = set()
+        self.hook: tuple[int, bytes] = (200, xml("CompleteLifecycleActionResponse", ""))
+        # Statuses a service answers first, before its usual answer, such as a 503.
+        self.first: dict[str, list[int]] = {}
+        self.asked: list[urllib.request.Request] = []
+
+    def __call__(self, request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        self.asked.append(request)
+        parts = urllib.parse.urlsplit(request.full_url)
+        host, path = parts.netloc, parts.path
+        if host == "169.254.169.254":
+            return self.metadata(request, path)
+        assert request.get_header("Authorization", "").startswith("AWS4-HMAC-SHA256 Credential=")
+        waiting = self.first.get(host.split(".")[0], [])
+        if waiting:
+            return waiting.pop(0), b"<Error><Code>ServiceUnavailable</Code></Error>"
+        if host == "ithildin-runtime-shadow.s3.us-east-1.amazonaws.com":
+            # S3 reads the key encoded once, so a colon reaches it as %3A.
+            assert ":" not in path, path
+            return self.objects.get(
+                urllib.parse.unquote(path[1:]), (404, b"<Error><Code>NoSuchKey</Code></Error>")
+            )
+        form = dict(urllib.parse.parse_qsl((request.data or b"").decode()))
+        if host == "ssm.us-east-1.amazonaws.com":
+            asked = json.loads(request.data or b"{}")
+            assert asked["WithDecryption"] is True
+            names = asked["Names"]
+            found = [
+                {"Name": n, "Value": self.parameters[n]} for n in names if n in self.parameters
+            ]
+            return 200, json.dumps({"Parameters": found, "InvalidParameters": []}).encode()
+        if host == "sts.us-east-1.amazonaws.com":
+            role = form["RoleArn"].rsplit("/", 1)[-1]
+            if role in self.refused:
+                return (
+                    403,
+                    b"<ErrorResponse><Error><Code>AccessDenied</Code><Message>User: arn:aws:sts::"
+                    + ACCOUNT.encode()
+                    + b":assumed-role/ithildin-shadow-vm/i-0 is not authorized</Message>"
+                    b"</Error></ErrorResponse>",
+                )
+            expires = (NOW + self.lasts).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return 200, xml(
+                "AssumeRoleResponse",
+                f"<AssumeRoleResult><Credentials><AccessKeyId>AKID{role}</AccessKeyId>"
+                f"<SecretAccessKey>secret-{role}</SecretAccessKey>"
+                f"<SessionToken>token-{role}</SessionToken>"
+                f"<Expiration>{expires}</Expiration></Credentials></AssumeRoleResult>",
+            )
+        if host == "autoscaling.us-east-1.amazonaws.com":
+            assert form["Action"] == "CompleteLifecycleAction"
+            return self.hook
+        raise AssertionError(f"no stand-in for {host}")
+
+    def metadata(self, request: urllib.request.Request, path: str) -> tuple[int, bytes]:
+        if path == "/latest/api/token":
+            assert request.get_method() == "PUT"
+            return 200, b"session-token"
+        assert request.get_header("X-aws-ec2-metadata-token") == "session-token"
+        answers = {
+            "/latest/dynamic/instance-identity/document": json.dumps(
+                {"accountId": ACCOUNT, "region": "us-east-1", "instanceId": INSTANCE}
+            ),
+            "/latest/meta-data/iam/security-credentials/": "ithildin-shadow-vm",
+            "/latest/meta-data/iam/security-credentials/ithildin-shadow-vm": json.dumps(
+                {
+                    "AccessKeyId": OWN.access_key,
+                    "SecretAccessKey": OWN.secret_key,
+                    "Token": OWN.token,
+                    "Expiration": "2026-12-02T20:05:00Z",
+                }
+            ),
+        }
+        return 200, answers[path].encode()
+
+    def keys(self) -> list[str]:
+        return [
+            urllib.parse.unquote(urllib.parse.urlsplit(r.full_url).path[1:])
+            for r in self.asked
+            if ".s3." in r.full_url
+        ]
+
+
+class Commands:
+    """A stand-in for every command the script runs, answering each by its first words."""
+
+    def __init__(self, failing: tuple[str, ...] = (), code: int = 1) -> None:
+        self.failing = failing
+        self.code = code
+        self.ran: list[tuple[list[str], Mapping[str, str] | None]] = []
+
+    def __call__(
+        self, argv: list[str], env: Mapping[str, str] | None = None, timeout: int = 60
+    ) -> subprocess.CompletedProcess[str]:
+        self.ran.append((argv, env))
+        said = " ".join(argv)
+        failed = any(said.startswith(start) for start in self.failing)
+        return subprocess.CompletedProcess(
+            argv, self.code if failed else 0, "", "Error: refused\n" if failed else ""
+        )
+
+
+def aws(fake: Fake, pauses: list[float] | None = None) -> object:
+    waits = pauses if pauses is not None else []
+    return provision.Aws("us-east-1", OWN, opener=fake, clock=lambda: NOW, pause=waits.append)
+
+
+# -- what the script shares with the rest of the repository -----------------------------
+
+
+def test_what_it_trusts_and_pulls_is_what_the_deploy_verifies() -> None:
+    deploy = (ROOT / "scripts" / "deploy_shadow.py").read_text()
+    assert provision.IMAGE == deployment.IMAGE
+    assert f'SIGNER = "{provision.SIGNER}"' in deploy
+    assert f'"--source-ref", "{provision.REF}"' in deploy
+    assert provision.REPOSITORY == "l3a0/ithildin-runtime"
+
+
+def test_the_paths_it_writes_are_the_ones_each_container_sees() -> None:
+    for key, inside in provision.INSIDE.items():
+        assert units.CONTAINER_PATHS[key] == inside, key
+    assert provision.OWN == str(Path(units.CONTAINER_PATHS["settings"]).parent)
+
+
+def test_each_role_it_assumes_is_one_the_bootstrap_creates() -> None:
+    roles = (ROOT / "infra" / "shadow" / "bootstrap" / "roles.tf").read_text()
+    listed = re.search(r"\n  components = \[([^\]]+)\]", roles)
+    assert listed is not None
+    created = re.findall(r'"([a-z]+)"', listed.group(1))
+    users = provision.components(ROOT / "host" / "shadow" / "sysusers.d" / "ithildin.conf")
+    assert users == USERS
+    assert [c for c in users if c not in provision.NO_ROLE] == created
+    assert f"max_session_duration = {int(provision.SESSION.total_seconds())}" in roles
+
+
+def test_a_file_is_written_again_well_before_the_credential_it_holds_expires() -> None:
+    """A client signs with what it read for up to REREAD plus ADVISORY, never knowing the
+    real expiry, so after one failed run of the writer the file must still hold that long."""
+    assert provision.REREAD == clients.REREAD
+    assert provision.ADVISORY == clients._ADVISORY
+    assert provision.INTERVAL == dt.timedelta(minutes=units.CREDENTIAL_INTERVAL)
+    assert provision.SESSION - 2 * provision.INTERVAL >= provision.REREAD + provision.ADVISORY
+    timer = (ROOT / "host" / "shadow" / "systemd" / "ithildin-credentials.timer").read_text()
+    assert f"OnUnitActiveSec={units.CREDENTIAL_INTERVAL}min" in timer.splitlines()
+
+
+# -- the signature -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("service", "method", "url", "body", "headers"),
+    [
+        (
+            "sts",
+            "POST",
+            "https://sts.us-east-1.amazonaws.com/",
+            b"Action=AssumeRole&Version=2011-06-15&RoleArn=arn%3Aaws%3Aiam%3A%3A1%3Arole%2Fx",
+            {"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
+        ),
+        (
+            "ssm",
+            "POST",
+            "https://ssm.us-east-1.amazonaws.com/",
+            b'{"Names": ["/ithildin/shadow/heartbeat/dead_man"], "WithDecryption": true}',
+            {
+                "Content-Type": "application/x-amz-json-1.1",
+                "X-Amz-Target": "AmazonSSM.GetParameters",
+            },
+        ),
+        (
+            "s3",
+            "GET",
+            "http://ithildin-runtime-shadow.s3.us-east-1.amazonaws.com/release/deploys/"
+            + urllib.parse.quote(DIGEST, safe="")
+            + ".json",
+            b"",
+            {},
+        ),
+    ],
+)
+def test_its_signature_is_botocores(
+    service: str, method: str, url: str, body: bytes, headers: dict[str, str]
+) -> None:
+    signed = provision.sign(
+        method,
+        url,
+        service=service,
+        region="us-east-1",
+        credential=OWN,
+        body=body,
+        headers=headers,
+        now=NOW,
+    )
+    request = AWSRequest(method=method, url=url, data=body, headers=dict(headers))
+    request.context["timestamp"] = NOW.strftime("%Y%m%dT%H%M%SZ")
+    auth = (S3SigV4Auth if service == "s3" else SigV4Auth)(
+        Credentials(OWN.access_key, OWN.secret_key, OWN.token), service, "us-east-1"
+    )
+    auth._modify_request_before_signing(request)
+    canonical = auth.canonical_request(request)
+    expected = auth.signature(auth.string_to_sign(request, canonical), request)
+    names = auth.signed_headers(auth.headers_to_sign(request))
+    assert signed["authorization"].endswith(f"SignedHeaders={names}, Signature={expected}")
+    assert signed["x-amz-security-token"] == OWN.token
+
+
+# -- 1. settings -------------------------------------------------------------------------
+
+
+def provisioned(tmp_path: Path) -> Path:
+    root = tmp_path / "run"
+    (root / "host").mkdir(parents=True)
+    for component in USERS:
+        (root / "own" / component).mkdir(parents=True)
+    return root
+
+
+def test_every_worker_and_the_forwarder_name_a_heartbeat_and_the_supervisor_none(
+    tmp_path: Path,
+) -> None:
+    root = provisioned(tmp_path)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    for component in USERS:
+        written = (root / "own" / component / "settings.toml").read_text()
+        beats = 'heartbeat = "/run/ithildin/beat/heartbeat"' in written.splitlines()
+        assert beats == (component != "supervisor"), component
+
+
+@pytest.mark.parametrize("component", [c for c in USERS if c not in ("forwarder", "monitoring")])
+def test_a_workers_file_is_one_runtime_settings_reads(tmp_path: Path, component: str) -> None:
+    root = provisioned(tmp_path)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    boot = tmp_path / "boot_id"
+    boot.write_text("boot-1\n")
+    path = root / "own" / component / "settings.toml"
+    read = settings.read_settings({settings.SETTINGS_VARIABLE: str(path)}, boot_id=boot)
+    assert read.environment.name == "shadow"
+    assert read.credentials == Path("/run/ithildin/own/credentials")
+    assert (read.lake_bucket, read.lake_prefix) == ("lake-bucket", "lake")
+    assert path.stat().st_mode & 0o777 == 0o400
+
+
+def test_monitorings_and_the_forwarders_files_hold_the_keys_their_readers_read(
+    tmp_path: Path,
+) -> None:
+    root = provisioned(tmp_path)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+
+    def keys(component: str) -> set[str]:
+        text = (root / "own" / component / "settings.toml").read_text()
+        return {line.split(" = ")[0] for line in text.splitlines()}
+
+    worker = {*settings._REQUIRED, *settings._ON_AWS, *settings._OPTIONAL}
+    assert keys("monitoring") == worker | set(settings._MONITORING_REQUIRED)
+    assert keys("forwarder") == {*settings._FORWARDER_REQUIRED, *settings._FORWARDER_OPTIONAL}
+    own = root / "own"
+    assert (own / "monitoring" / "dead_man").read_text() == "https://hc-ping.example/uuid\n"
+    assert (own / "forwarder" / "push_topic").read_text() == "https://ntfy.example/topic\n"
+    assert not (own / "data" / "push_topic").exists()
+    host = (root / "host" / "settings.toml").read_text()
+    assert host == f'environment = "shadow"\npush_topic = "{root / "host" / "push_topic"}"\n'
+
+
+def test_an_address_that_is_not_one_https_address_writes_nothing(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    fake.parameters["/ithildin/shadow/heartbeat/dead_man"] = "http://hc-ping.example/uuid"
+    with pytest.raises(provision.Failed, match="dead_man holds no one https address"):
+        provision.write_settings(MACHINE, aws(fake), USERS, root)
+    assert not list(root.rglob("*.toml"))
+
+
+def test_a_parameter_the_store_lacks_fails(tmp_path: Path) -> None:
+    fake = Fake()
+    del fake.parameters["/ithildin/shadow/heartbeat/push_topic"]
+    with pytest.raises(provision.Failed, match="holds no /ithildin/shadow/heartbeat/push_topic"):
+        provision.write_settings(MACHINE, aws(fake), USERS, provisioned(tmp_path))
+
+
+# -- 2. credentials ----------------------------------------------------------------------
+
+IDENTITY = provision.Identity(ACCOUNT, "us-east-1", INSTANCE)
+
+
+def test_each_process_but_the_forwarder_gets_its_own_roles_credential(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == []
+    for component in USERS:
+        path = root / "own" / component / "credentials"
+        if component == "forwarder":
+            assert not path.exists()
+            continue
+        role = f"ithildin-shadow-{component}"
+        read = clients.read_credential_file(path)
+        assert (read["access_key"], read["secret_key"], read["token"]) == (
+            f"AKID{role}",
+            f"secret-{role}",
+            f"token-{role}",
+        )
+        assert path.stat().st_mode & 0o777 == 0o400
+    asked = [
+        dict(urllib.parse.parse_qsl(r.data.decode()))
+        for r in fake.asked
+        if r.full_url.startswith("https://sts.")
+    ]
+    assert [a["RoleArn"] for a in asked] == [
+        f"arn:aws:iam::{ACCOUNT}:role/ithildin-shadow-{c}" for c in USERS if c != "forwarder"
+    ]
+    assert {a["DurationSeconds"] for a in asked} == {"3600"}
+
+
+def test_a_credential_too_short_lived_for_the_clients_hold_is_refused(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    fake.lasts = 2 * provision.INTERVAL + provision.REREAD + provision.ADVISORY
+    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == []
+    fake.lasts -= dt.timedelta(seconds=1)
+    for path in root.glob("own/*/credentials"):
+        path.unlink()
+    assert len(provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root)) == 8
+    assert not list(root.glob("own/*/credentials"))
+
+
+def test_one_refused_role_still_writes_the_others_and_fails(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    fake = Fake()
+    fake.refused = {"ithildin-shadow-execution"}
+    assert provision.write_credentials(MACHINE, IDENTITY, aws(fake), USERS, root) == [
+        "execution: sts refused AssumeRole with 403 AccessDenied"
+    ]
+    assert not (root / "own" / "execution" / "credentials").exists()
+    assert (root / "own" / "data" / "credentials").exists()
+
+
+def test_a_link_where_the_file_goes_is_replaced_and_never_followed(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    target = tmp_path / "elsewhere"
+    target.write_text("kept\n")
+    (root / "own" / "data" / "credentials.part").symlink_to(target)
+    (root / "own" / "data" / "credentials").symlink_to(target)
+    provision.write_credentials(MACHINE, IDENTITY, aws(Fake()), USERS, root)
+    assert target.read_text() == "kept\n"
+    assert not (root / "own" / "data" / "credentials").is_symlink()
+
+
+# -- 3. the pin --------------------------------------------------------------------------
+
+
+def plan_of(release: str) -> bytes:
+    plan = Plan(
+        format=1,
+        deployment="shadow-a",
+        run="2026-12-02",
+        mode=Mode.SHADOW,
+        release=release,
+        decisions=(PlanDecision(NOW, ("s",)),),
+        pings=(),
+    )
+    return encode(plan)
+
+
+def test_with_no_plan_today_the_run_starts_on_the_pin(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    fake, commands = Fake(), Commands()
+    assert provision.write_pin(MACHINE, aws(fake), commands, root) == DIGEST
+    assert (root / "pin" / "pin").read_text() == DIGEST + "\n"
+    # The pin is read by every user, since each container reads it as its own.
+    assert (root / "pin" / "pin").stat().st_mode & 0o777 == 0o444
+    assert fake.keys() == [
+        PLAN,
+        keys.release_pin_key(),
+        keys.blocked_record_key(DIGEST),
+        keys.deploy_record_key(DIGEST),
+    ]
+    verify, env = commands.ran[0]
+    assert verify == [
+        "/usr/bin/gh",
+        "attestation",
+        "verify",
+        f"oci://{deployment.IMAGE}@{DIGEST}",
+        "--bundle-from-oci",
+        "--repo",
+        "l3a0/ithildin-runtime",
+        "--signer-workflow",
+        "l3a0/ithildin-runtime/.github/workflows/sign.yml",
+        "--source-ref",
+        "refs/heads/main",
+        "--custom-trusted-root",
+        "/usr/lib/ithildin/trusted_root.jsonl",
+    ]
+    assert env is not None and env["GH_TOKEN"] == "none"
+    assert commands.ran[1][0][-1] == f"{deployment.IMAGE}@{DIGEST}"
+
+
+def test_with_a_plan_today_the_run_starts_on_the_plans_release_checked_the_same_way(
+    tmp_path: Path,
+) -> None:
+    """A VM that boots mid-session after a merge moved the pin joins the run on its release."""
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    fake, commands = Fake(), Commands()
+    fake.objects["release/pin.json"] = (200, json.dumps({"digest": OTHER}).encode())
+    fake.objects[PLAN] = (200, plan_of(DIGEST))
+    assert provision.write_pin(MACHINE, aws(fake), commands, root) == DIGEST
+    assert "release/pin.json" not in fake.keys()
+    assert commands.ran[0][0][3] == f"oci://{deployment.IMAGE}@{DIGEST}"
+
+
+def test_the_session_date_is_the_exchanges() -> None:
+    late = dt.datetime(2026, 12, 3, 3, 0, tzinfo=dt.UTC)
+    assert provision.session_date(late) == "2026-12-02"
+
+
+def test_a_plans_release_with_no_record_is_not_trusted(tmp_path: Path) -> None:
+    fake = Fake()
+    fake.objects[PLAN] = (200, plan_of(OTHER))
+    with pytest.raises(provision.Untrusted, match="release pin not trusted: .* no deploy or"):
+        provision.write_pin(MACHINE, aws(fake), Commands(), provisioned(tmp_path))
+
+
+def test_a_promotion_record_admits_a_digest(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    fake = Fake()
+    del fake.objects[f"release/deploys/{DIGEST}.json"]
+    fake.objects[f"release/promotions/{DIGEST}.json"] = (
+        200,
+        json.dumps({"digest": DIGEST}).encode(),
+    )
+    assert provision.write_pin(MACHINE, aws(fake), Commands(), root) == DIGEST
+
+
+def test_a_record_naming_another_digest_admits_nothing(tmp_path: Path) -> None:
+    fake = Fake()
+    fake.objects[f"release/deploys/{DIGEST}.json"] = (200, json.dumps({"digest": OTHER}).encode())
+    with pytest.raises(provision.Untrusted, match="names another digest"):
+        provision.write_pin(MACHINE, aws(fake), Commands(), provisioned(tmp_path))
+
+
+def test_an_attestation_that_fails_writes_no_pin_and_pulls_nothing(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    commands = Commands(failing=("/usr/bin/gh",))
+    with pytest.raises(provision.Untrusted, match="release pin not trusted"):
+        provision.write_pin(MACHINE, aws(Fake()), commands, root)
+    assert not (root / "pin" / "pin").exists()
+    assert len(commands.ran) == 1
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        None,
+        (200, b"{}"),
+        (200, b"not json"),
+        (200, json.dumps({"digest": "sha256:short"}).encode()),
+    ],
+)
+def test_a_pin_missing_or_unreadable_is_said_so(tmp_path: Path, stored: object) -> None:
+    fake = Fake()
+    if stored is None:
+        del fake.objects["release/pin.json"]
+    else:
+        fake.objects["release/pin.json"] = stored  # type: ignore[assignment]
+    with pytest.raises(provision.Unread, match="^release pin missing or unreadable"):
+        provision.write_pin(MACHINE, aws(fake), Commands(), provisioned(tmp_path))
+
+
+@pytest.mark.parametrize("key", [PLAN, keys.release_pin_key(), keys.blocked_record_key(DIGEST)])
+def test_a_read_the_bucket_refuses_is_unreadable_never_absent(tmp_path: Path, key: str) -> None:
+    fake = Fake()
+    fake.objects[key] = (403, b"<Error><Code>AccessDenied</Code></Error>")
+    # A refused block record is no proof of no block, so it refuses the digest.
+    kind = provision.Untrusted if "blocked" in key else provision.Unread
+    with pytest.raises(kind, match="AccessDenied"):
+        provision.write_pin(MACHINE, aws(fake), Commands(), provisioned(tmp_path))
+
+
+def test_the_pin_unit_is_part_of_the_run_and_its_starts_require_it() -> None:
+    systemd = ROOT / "host" / "shadow" / "systemd"
+    pin = (systemd / "ithildin-pin.service").read_text().splitlines()
+    assert "PartOf=ithildin.target" in pin and "RemainAfterExit=yes" in pin
+    for name in ("supervisor", "forwarder"):
+        lines = (systemd / f"ithildin-{name}.service").read_text().splitlines()
+        assert "Requires=ithildin-pin.service" in lines
+        assert "After=docker.service ithildin-pin.service" in lines
+
+
+@pytest.mark.parametrize("name", ["settings", "firewall", "credentials", "pin", "hook"])
+def test_each_provisioning_unit_pages_on_failure_and_has_a_start_limit(name: str) -> None:
+    lines = (ROOT / "host" / "shadow" / "systemd" / f"ithildin-{name}.service").read_text()
+    assert "OnFailure=ithildin-alarm@%n.service" in lines.splitlines()
+    assert re.search(r"^StartLimitIntervalSec=\d+[dh]$", lines, re.M)
+    assert re.search(r"^StartLimitBurst=\d+$", lines, re.M)
+    assert f"ExecStart=/usr/bin/python3 {units.PROVISION_SCRIPT} {name}" in lines.splitlines()
+
+
+# -- 4. the firewall ---------------------------------------------------------------------
+
+
+def test_only_root_reaches_the_metadata_service_and_no_container_does() -> None:
+    commands = Commands(failing=("iptables -w 30 -C", "ip6tables -w 30 -C"))
+    provision.write_firewall(commands)
+    inserted = [argv for argv, _ in commands.ran if "-I" in argv]
+    v4, v6 = "169.254.169.254/32", "fd00:ec2::254/128"
+    owner = ["-m", "owner", "!", "--uid-owner", "0", "-j", "REJECT"]
+    assert inserted == [
+        ["iptables", "-w", "30", "-I", "OUTPUT", "1", "-d", v4, *owner],
+        ["iptables", "-w", "30", "-I", "DOCKER-USER", "1", "-d", v4, "-j", "DROP"],
+        ["ip6tables", "-w", "30", "-I", "OUTPUT", "1", "-d", v6, *owner],
+        ["ip6tables", "-w", "30", "-I", "DOCKER-USER", "1", "-d", v6, "-j", "DROP"],
+    ]
+    # The time server beside it stays reachable from every container.
+    assert not any("169.254.0.0" in word for argv, _ in commands.ran for word in argv)
+
+
+def test_a_rule_already_held_is_not_added_twice() -> None:
+    commands = Commands()
+    provision.write_firewall(commands)
+    assert all("-C" in argv for argv, _ in commands.ran)
+
+
+def test_a_rule_refused_fails_the_step() -> None:
+    commands = Commands(failing=("iptables -w", "ip6tables -w"))
+    with pytest.raises(provision.Failed, match="iptables refused the rule on OUTPUT"):
+        provision.write_firewall(commands)
+
+
+# -- 5. the hook and the commands --------------------------------------------------------
+
+
+def test_the_hook_completes_once_the_release_is_verified_and_pulled() -> None:
+    fake, commands = Fake(), Commands()
+    provision.checked(MACHINE, aws(fake), commands)
+    assert aws(fake).complete_hook(MACHINE.group, MACHINE.hook, INSTANCE)  # type: ignore[attr-defined]
+    form = dict(urllib.parse.parse_qsl(fake.asked[-1].data.decode()))
+    assert form == {
+        "Action": "CompleteLifecycleAction",
+        "Version": "2011-01-01",
+        "AutoScalingGroupName": "ithildin-shadow-vm",
+        "LifecycleHookName": "ithildin-shadow-launch",
+        "InstanceId": INSTANCE,
+        "LifecycleActionResult": "CONTINUE",
+    }
+
+
+def test_a_boot_with_no_hook_waiting_passes_and_another_refusal_fails() -> None:
+    fake = Fake()
+    fake.hook = (
+        400,
+        b"<ErrorResponse><Error><Code>ValidationError</Code><Message>No active Lifecycle "
+        b"Action found with instance ID i-0123456789abcdef0</Message></Error></ErrorResponse>",
+    )
+    assert not aws(fake).complete_hook("g", "h", INSTANCE)  # type: ignore[attr-defined]
+    fake.hook = (400, b"<ErrorResponse><Error><Code>ValidationError</Code></Error></ErrorResponse>")
+    with pytest.raises(provision.Failed, match="refused CompleteLifecycleAction with 400"):
+        aws(fake).complete_hook("g", "h", INSTANCE)  # type: ignore[attr-defined]
+
+
+def test_a_command_says_why_it_failed_in_one_line_that_names_no_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine_files(tmp_path, monkeypatch)
+    fake = Fake()
+    del fake.objects["release/pin.json"]
+    assert provision.main(["pin"], opener=fake, runner=Commands(), pause=lambda _: None) == 1
+    said = capsys.readouterr().out
+    assert said.strip().splitlines() == [
+        "ithildin-provision: release pin missing or unreadable: the bucket holds no pin"
+    ]
+    assert ACCOUNT not in said
+
+
+def machine_files(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    """Both files the step reads its values from, and the run's folders, under `tmp_path`."""
+    values = vars(MACHINE)
+    release, config = tmp_path / "machine.toml", tmp_path / "provision.toml"
+    release.write_text(provision.toml({k: values[k] for k in provision.FROM_RELEASE}))
+    config.write_text(provision.toml({k: values[k] for k in provision.FROM_MACHINE}))
+    monkeypatch.setattr(provision, "RELEASE_VALUES", release)
+    monkeypatch.setattr(provision, "CONFIG", config)
+    monkeypatch.setattr(provision, "RUN", provisioned(tmp_path))
+    (provision.RUN / "pin").mkdir()
+    monkeypatch.setattr(
+        provision, "SYSUSERS", ROOT / "host" / "shadow" / "sysusers.d" / "ithildin.conf"
+    )
+    return release, config
+
+
+def test_each_machine_file_names_its_values_and_nothing_else(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    release, config = machine_files(tmp_path, monkeypatch)
+    assert provision.read_machine() == MACHINE
+    config.write_text(config.read_text() + 'bucket = "ithildin-runtime-shadow"\n')
+    with pytest.raises(provision.Failed, match=r"names keys \['bucket'\]"):
+        provision.read_machine()
+    config.write_text(provision.toml({"lake_bucket": "../etc", "lake_prefix": "lake"}))
+    with pytest.raises(provision.Failed, match="lake_bucket is not a name"):
+        provision.read_machine()
+
+
+@pytest.mark.parametrize("name", ["shadow"])
+def test_the_environments_values_come_from_the_releases_table(name: str) -> None:
+    """The committed file holds what the table, the bootstrap and the parameters' path say."""
+    place = deployment.ENVIRONMENTS[name]
+    committed = (ROOT / "host" / name / "machine.toml").read_text()
+    read = provision._keys(ROOT / "host" / name / "machine.toml", provision.FROM_RELEASE)
+    assert committed == units.host_files(place)["machine.toml"]
+    assert (read["environment"], read["deployment"], read["bucket"]) == (
+        place.name,
+        place.deployment.name,
+        place.bucket,
+    )
+    roles = (ROOT / "infra" / name / "bootstrap" / "roles.tf").read_text()
+    assert f'vm_group = "{read["group"]}"' in roles
+    assert f"parameter{read['parameters']}/*" in roles
+    assert "ci" not in {p.name for p in (ROOT / "host").iterdir() if (p / "machine.toml").exists()}
+
+
+# -- round 1 of the review: what each command does end to end ----------------------------
+
+
+def ran_hook(fake: Fake) -> bool:
+    return any(r.full_url.startswith("https://autoscaling.") for r in fake.asked)
+
+
+@pytest.mark.parametrize("failing", ["/usr/bin/gh", "/usr/bin/docker"])
+def test_the_hook_completes_nothing_unless_the_release_is_verified_and_pulled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    machine_files(tmp_path, monkeypatch)
+    fake = Fake()
+    assert (
+        provision.main(["hook"], opener=fake, runner=Commands((failing,)), pause=lambda _: None)
+        == 1
+    )
+    assert not ran_hook(fake)
+    fake = Fake()
+    assert provision.main(["hook"], opener=fake, runner=Commands(), pause=lambda _: None) == 0
+    assert ran_hook(fake)
+
+
+def test_a_pull_that_keeps_failing_writes_no_pin_after_every_try(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    commands, pauses = Commands(("/usr/bin/docker",)), []
+    with pytest.raises(provision.Failed, match="could not be pulled after 3 tries: Error: refused"):
+        provision.write_pin(MACHINE, aws(Fake(), pauses), commands, root)
+    pulls = [argv for argv, _ in commands.ran if argv[0] == "/usr/bin/docker"]
+    assert len(pulls) == provision.TRIES and pauses == [provision.PAUSE] * (provision.TRIES - 1)
+    assert not (root / "pin" / "pin").exists()
+
+
+def test_a_refused_role_fails_the_command_and_its_line_names_no_account(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine_files(tmp_path, monkeypatch)
+    fake = Fake()
+    fake.refused = {"ithildin-shadow-execution", "ithildin-shadow-monitoring"}
+    assert provision.main(["credentials"], opener=fake, runner=Commands()) == 1
+    said = capsys.readouterr().out
+    assert (
+        "no credential written for execution: sts refused AssumeRole with 403 AccessDenied" in said
+    )
+    # The last line, which a page quotes, carries the first reason.
+    assert said.splitlines()[-1] == (
+        "ithildin-provision: 2 processes have no fresh credential, the first execution: "
+        "sts refused AssumeRole with 403 AccessDenied"
+    )
+    assert ACCOUNT not in said
+    assert provision.main(["credentials"], opener=Fake(), runner=Commands()) == 0
+
+
+def test_the_settings_command_writes_the_hosts_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine_files(tmp_path, monkeypatch)
+    assert provision.main(["settings"], opener=Fake(), runner=Commands()) == 0
+    host = provision.RUN / "host" / "settings.toml"
+    assert host.read_text().startswith('environment = "shadow"\n')
+
+
+def test_a_fault_outside_the_steps_own_ends_in_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine_files(tmp_path, monkeypatch)
+    monkeypatch.setattr(provision, "SYSUSERS", tmp_path / "absent.conf")
+    assert provision.main(["settings"], opener=Fake(), runner=Commands()) == 1
+    assert capsys.readouterr().out == "ithildin-provision: settings failed: FileNotFoundError\n"
+
+
+def test_each_file_belongs_to_its_own_user_and_the_hosts_to_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owners: dict[str, int] = {}
+    real = os.open
+
+    def opened(path: object, *args: object, **named: object) -> int:
+        fd = real(path, *args, **named)  # type: ignore[arg-type]
+        if Path(str(path)).is_relative_to(root):
+            names[fd] = Path(str(path)).relative_to(root).as_posix().removesuffix(".part")
+        return fd
+
+    names: dict[int, str] = {}
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    monkeypatch.setattr(provision.os, "open", opened)
+    monkeypatch.setattr(provision.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(
+        provision.os, "fchown", lambda fd, uid, gid: owners.update({names[fd]: uid})
+    )
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    provision.write_credentials(MACHINE, IDENTITY, aws(Fake()), USERS, root)
+    provision.write_pin(MACHINE, aws(Fake()), Commands(), root)
+    for component, uid in USERS.items():
+        assert owners[f"own/{component}/settings.toml"] == uid
+        if component != "forwarder":
+            assert owners[f"own/{component}/credentials"] == uid
+    assert owners["host/settings.toml"] == owners["host/push_topic"] == owners["pin/pin"] == 0
+
+
+def test_each_folder_holds_exactly_its_own_files(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    provision.write_settings(MACHINE, aws(Fake()), USERS, root)
+    provision.write_credentials(MACHINE, IDENTITY, aws(Fake()), USERS, root)
+    held = {c: sorted(p.name for p in (root / "own" / c).iterdir()) for c in USERS}
+    for component, names in held.items():
+        expected = {"settings.toml"} | ({"credentials"} if component != "forwarder" else set())
+        expected |= {"push_topic"} if component in ("forwarder", "monitoring") else set()
+        expected |= {"dead_man"} if component == "monitoring" else set()
+        assert names == sorted(expected), component
+
+
+def test_a_server_error_is_tried_again_and_a_lasting_one_fails() -> None:
+    fake, pauses = Fake(), []
+    fake.first["ssm"] = [503, 503]
+    found = aws(fake, pauses).parameters(["/ithildin/shadow/heartbeat/dead_man"])  # type: ignore[attr-defined]
+    assert found and pauses == [provision.PAUSE, provision.PAUSE]
+    fake.first["ssm"] = [503, 503, 503]
+    with pytest.raises(
+        provision.Failed, match="ssm did not answer after 3 tries, the last with 503"
+    ):
+        aws(fake).parameters(["/ithildin/shadow/heartbeat/dead_man"])  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize("digest", ["sha256:" + "a" * 63, "sha256:" + "a" * 65, " " + DIGEST])
+def test_a_digest_of_any_other_length_is_unreadable(tmp_path: Path, digest: str) -> None:
+    fake = Fake()
+    fake.objects["release/pin.json"] = (200, json.dumps({"digest": digest}).encode())
+    with pytest.raises(provision.Unread, match="names no one sha256 digest"):
+        provision.write_pin(MACHINE, aws(fake), Commands(), provisioned(tmp_path))
+
+
+@pytest.mark.parametrize("named_by", ["pin", "plan"])
+def test_a_digest_a_rollback_blocked_is_never_trusted(tmp_path: Path, named_by: str) -> None:
+    fake = Fake()
+    if named_by == "plan":
+        fake.objects[PLAN] = (200, plan_of(DIGEST))
+    fake.objects[keys.blocked_record_key(DIGEST)] = (200, b"{}")
+    with pytest.raises(provision.Untrusted, match="a rollback blocked it"):
+        provision.write_pin(MACHINE, aws(fake), Commands(), provisioned(tmp_path))
+
+
+@pytest.mark.parametrize("code", [124, 127])
+def test_a_verifier_that_never_answered_says_so_rather_than_distrust(
+    tmp_path: Path, code: int
+) -> None:
+    with pytest.raises(provision.Failed, match="did not run to an answer") as raised:
+        provision.write_pin(
+            MACHINE, aws(Fake()), Commands(("/usr/bin/gh",), code), provisioned(tmp_path)
+        )
+    assert not isinstance(raised.value, provision.Untrusted)
+
+
+def test_a_refused_attestation_says_what_the_verifier_said(tmp_path: Path) -> None:
+    with pytest.raises(provision.Untrusted, match="was verified: Error: refused$"):
+        provision.write_pin(MACHINE, aws(Fake()), Commands(("/usr/bin/gh",)), provisioned(tmp_path))
+
+
+@pytest.mark.parametrize(
+    "at",
+    [
+        dt.datetime(2026, 12, 3, 4, 59, tzinfo=dt.UTC),
+        dt.datetime(2026, 12, 3, 5, 0, tzinfo=dt.UTC),
+        dt.datetime(2026, 3, 8, 6, 59, tzinfo=dt.UTC),
+        dt.datetime(2026, 3, 8, 7, 0, tzinfo=dt.UTC),
+        dt.datetime(2026, 11, 1, 3, 59, tzinfo=dt.UTC),
+        dt.datetime(2026, 11, 1, 4, 0, tzinfo=dt.UTC),
+    ],
+)
+def test_the_run_is_named_by_the_entry_points_trading_day(at: dt.datetime) -> None:
+    assert provision.session_date(at) == entry.trading_day(at).isoformat()
+
+
+def test_two_roles_from_the_metadata_service_are_refused() -> None:
+    fake = Fake()
+    answer = fake.metadata
+
+    def two(request: urllib.request.Request, path: str) -> tuple[int, bytes]:
+        if path == "/latest/meta-data/iam/security-credentials/":
+            return 200, b"one\ntwo"
+        return answer(request, path)
+
+    fake.metadata = two  # type: ignore[method-assign]
+    with pytest.raises(provision.Failed, match="names no one role"):
+        provision.metadata(fake)
+
+
+def test_each_unit_gives_its_step_longer_than_its_worst_case() -> None:
+    """systemd kills a step at its unit's limit, which would hide the step's own last line."""
+    call = provision.TRIES * provision.TIMEOUT + (provision.TRIES - 1) * provision.PAUSE
+    metadata = 4 * provision.TIMEOUT
+    pull = provision.TRIES * provision.PULL_TIMEOUT + (provision.TRIES - 1) * provision.PAUSE
+    pin = metadata + 5 * call + provision.VERIFY_TIMEOUT + pull
+    worst = {
+        "settings": metadata + call,
+        "firewall": 2 * len(provision.firewall_rules()) * provision.FIREWALL_TIMEOUT,
+        "credentials": metadata + (len(USERS) - len(provision.NO_ROLE)) * call,
+        "pin": pin,
+        "hook": pin + call,
+    }
+    # The pin check waits for a credential run, and both end before the session-ready check
+    # is due, even where each runs to its unit's limit.
+    margin = deployment.SESSION_READY_MARGIN.total_seconds()
+    assert units.PROVISION_TIMEOUTS["credentials"] + units.PROVISION_TIMEOUTS["pin"] < margin
+    pin_unit = (ROOT / "host" / "shadow" / "systemd" / "ithildin-pin.service").read_text()
+    assert "ithildin-credentials.service" in setting_of(pin_unit, "After")
+    for name, seconds in worst.items():
+        unit = (ROOT / "host" / "shadow" / "systemd" / f"ithildin-{name}.service").read_text()
+        assert f"TimeoutStartSec={units.PROVISION_TIMEOUTS[name]}s" in unit.splitlines()
+        assert units.PROVISION_TIMEOUTS[name] > seconds, name
+
+
+def setting_of(unit: str, key: str) -> str:
+    return " ".join(
+        line.split("=", 1)[1] for line in unit.splitlines() if line.startswith(f"{key}=")
+    )
+
+
+# -- round 2 of the review ---------------------------------------------------------------
+
+
+def test_a_failure_quotes_the_tools_last_line_cut_short() -> None:
+    assert provision.last_line("first\n\n  second  \n\n") == "second"
+    assert provision.last_line("x" * 500) == "x" * 200
+    assert provision.last_line("\n\n") == "nothing"
+
+
+def test_a_command_that_cannot_start_or_finish_reads_as_no_answer() -> None:
+    assert provision.run(["/nonexistent/ithildin-verifier"]).returncode == 127
+    assert provision.run(["sleep", "5"], None, 1).returncode == 124
+
+
+def test_one_process_whose_file_cannot_be_written_leaves_the_others(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = provisioned(tmp_path)
+    real = provision.write_file
+
+    def refuse(path: Path, text: str, **kept: int) -> None:
+        if path.parent.name == "data":
+            raise PermissionError
+        real(path, text, **kept)
+
+    monkeypatch.setattr(provision, "write_file", refuse)
+    failed = provision.write_credentials(MACHINE, IDENTITY, aws(Fake()), USERS, root)
+    assert failed == ["data: PermissionError"]
+    assert (root / "own" / "monitoring" / "credentials").exists()
+
+
+def test_an_answer_that_is_not_the_services_form_fails_in_words() -> None:
+    fake = Fake()
+    fake.first["sts"] = []
+    broken = Fake()
+
+    def garbled(request: urllib.request.Request, timeout: float) -> tuple[int, bytes]:
+        host = urllib.parse.urlsplit(request.full_url).netloc
+        if host.startswith(("sts.", "ssm.")):
+            return 200, b"<<not xml or json"
+        return broken(request, timeout)
+
+    client = provision.Aws(
+        "us-east-1", OWN, opener=garbled, clock=lambda: NOW, pause=lambda _: None
+    )
+    with pytest.raises(provision.Failed, match="sts answered AssumeRole with no XML"):
+        client.assume_role("arn:aws:iam::1:role/x", "s")
+    with pytest.raises(provision.Failed, match="ssm answered GetParameters with no list"):
+        client.parameters(["/ithildin/shadow/heartbeat/dead_man"])

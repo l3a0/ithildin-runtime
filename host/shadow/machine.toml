@@ -1,0 +1,7 @@
+# The environment's values host/ithildin_provision.py reads, from the release's table.
+environment = "shadow"
+deployment = "shadow"
+bucket = "ithildin-runtime-shadow"
+group = "ithildin-shadow-vm"
+hook = "ithildin-shadow-launch"
+parameters = "/ithildin/shadow/heartbeat"
