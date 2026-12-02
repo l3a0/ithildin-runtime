@@ -33,7 +33,8 @@ writes, so the timers, the restart caps and the mounts have one source.
    number. `RESTARTS` holds each cap N, and `StartLimitBurst` is N + 1, because
    the burst counts the first start. Execution's units have no start limit,
    restart on any exit, and back off from 5 seconds to 5 minutes, so a crash
-   loop restarts about 12 times an hour, which the handler pages once an hour.
+   loop restarts about 12 times an hour, which the handler pages once an hour
+   while each read of its state gets the same answer.
 6. **The handlers.** Every unit and `docker.service` start
    `ithildin-alarm@<unit>.service` on each failure, a restarted one included,
    and each container's unit records why it stopped through its

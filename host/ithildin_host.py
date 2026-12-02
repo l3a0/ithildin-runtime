@@ -17,8 +17,10 @@ pages none of it.
    stays down, reached its start limit or could not be read, its result and its
    count of restarts.
    A unit that restarts, or whose state could not be read, pages once and again
-   each `REPEAT` while it goes on, so a crash loop cannot spend the push server's
-   daily limit. A unit that stays down or reached its limit pages each time. It
+   each `REPEAT` while it goes on, and any change of outcome pages at once. So a
+   crash loop cannot spend the push server's daily limit while each read of its
+   state gets the same answer, and pages on each switch where systemd answers only
+   some reads. A unit that stays down or reached its limit pages each time. It
    reads the topic's address from the file the host's settings name.
 3. `watchdog` watches each heartbeat file with the kernel's file change events,
    and kills the container of an active unit whose file is `--stale` seconds old.
