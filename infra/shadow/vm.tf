@@ -30,7 +30,7 @@ locals {
   # How many VMs the group keeps. 1 runs shadow. 0 takes the VM down without removing the
   # group, which is the rollback the apply role can carry out, since it deletes nothing.
   # docs/what-a-person-runs.md's "Roll back a bad apply on shadow" says when to set it.
-  vm_capacity = 1
+  vm_capacity = 0
 
   # The machine, by the owner's ruling of 2026-12-02: 4 GiB on two arm64 vCPUs, in
   # unlimited CPU credit mode, so a new VM runs at full speed from its first minute.
