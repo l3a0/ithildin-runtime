@@ -106,6 +106,14 @@ def entries(made: SendWorld) -> list[object]:
     return [record_of(entry) for entry in made.account._held().journal.read()]
 
 
+def passed(stage) -> bool | Halt:
+    """One pass's result, or the halt it raised, for a pass that may end either way."""
+    try:
+        return stage(lambda: None)
+    except Halt as halt:
+        return halt
+
+
 def done_entries(made: SendWorld) -> list[SwitchDoneEntry]:
     return [entry for entry in entries(made) if isinstance(entry, SwitchDoneEntry)]
 
@@ -602,6 +610,70 @@ def test_a_lost_cancel_goes_again_only_where_its_lookup_shows_the_order_working(
     assert order.cancel_at == made.clock.at
 
 
+def test_the_limit_is_the_owners_written_number() -> None:
+    """The owner ruled on 2026-11-30 that the kill switch sends one order at most 3 cancels a
+    pull, so a change to the number is a change to this test as well.
+
+    https://github.com/l3a0/ithildin-runtime/issues/310#issuecomment-7300413082
+    """
+    assert KILL_SWITCH_CANCELS == 3
+
+
+def test_a_repeat_the_journal_does_not_take_is_not_sent(monkeypatch) -> None:
+    """A lost cancel's repeat is journaled before it is sent, so one the store refuses never goes.
+
+    The first cancel went out, so the outage says so, and the journal holds one cancel.
+    """
+    from ithildinruntime.core import SWITCH_STAGE
+    from ithildinruntime.execution.order_path import Outage
+    from ithildinruntime.journal import CancelEntry
+
+    made = faulted(CancelFault.LOSE_REQUEST)
+    path = made.account.path(made.broker(), lambda: None)
+    keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
+    calls = watch_cancels(monkeypatch)
+
+    def before(number: int, op: str, key: str) -> None:
+        # The first cancel's lookup is stored and its read journaled, so the next entry is the
+        # repeat's cancel, which the store refuses on every try.
+        if op == "create" and key.startswith("journal/"):
+            if made.kinds()[-2:] == ["cancel_answer", "read"]:
+                raise StoreUnavailable(key, "the store's own text")
+
+    made.store.before = before
+    with pytest.raises(Outage) as out:
+        path.cancel(FIRST, made.view().through.seq, keep, SWITCH_STAGE, DECIDED, repeat=True)
+    made.store.before = lambda number, op, key: None
+    assert out.value.after_call is True
+    assert f"the repeat of the cancel of {FIRST} was not stored" in out.value.reason
+    assert calls == ["sim-o-1"]
+    mine = [e for e in entries(made) if isinstance(e, CancelEntry) and e.client_order_id == FIRST]
+    assert len(mine) == 1
+
+
+def test_a_lost_cancel_stops_at_the_limit_while_every_read_of_the_broker_fails(monkeypatch) -> None:
+    """Round 1 of PR #366's review: the limit binds a lost cancel's repeats with no read standing.
+
+    The first cancel names no read of the pull, so it counts for none, and each repeat names
+    the pull's own lookup, which counts. One call of the order path also sends no more than
+    the limit, so the pass ends with the order sent at most one cancel past it.
+    """
+
+    def failed(self):
+        raise BrokerUnavailable("open_orders", TimeoutError)
+
+    made = faulted(CancelFault.LOSE_REQUEST)
+    pull(made)
+    monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
+    calls = watch_cancels(monkeypatch)
+    stage = switch(made)
+    for _ in range(2):
+        with pytest.raises(Halt) as halted:
+            stage(lambda: None)
+        assert "the broker's open orders could not be read" in halted.value.reason
+    assert 1 < calls.count("sim-o-1") <= KILL_SWITCH_CANCELS + 1
+
+
 @pytest.mark.parametrize("step", [0, 1])
 def test_a_cancel_sent_near_the_cutoff_pages_at_the_cutoff(step) -> None:
     """The deadline is the earlier of 2 minutes and the cancel cutoff, 10 minutes before close."""
@@ -904,13 +976,20 @@ def test_a_refused_cancel_goes_out_up_to_the_limit_and_no_more_even_after_a_rest
     made = faulted(CancelFault.REFUSE)
     pull(made)
     calls = watch_cancels(monkeypatch)
-    for sent in range(1, KILL_SWITCH_CANCELS + 1):
-        with pytest.raises(Halt) as halted:
-            switch(made)(lambda: None)
+    # Below the limit a refusal is no fault, so nothing pages while the next pass sends it again.
+    for sent in range(1, KILL_SWITCH_CANCELS):
+        assert switch(made)(lambda: None) is False
         assert calls.count("sim-o-1") == sent
-        assert f"the cancel of {FIRST}, the broker's sim-o-1, was refused" in halted.value.reason
         assert made.view().orders[FIRST].state is OrderState.ACKNOWLEDGED
-        assert halted.value.reason.endswith("leave the kill switch pulled")
+    # The pass that spends the limit names the refusal, that no more go out, and the console.
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert calls.count("sim-o-1") == KILL_SWITCH_CANCELS
+    assert f"the cancel of {FIRST}, the broker's sim-o-1, was refused" in halted.value.reason
+    assert f"the kill switch has sent {KILL_SWITCH_CANCELS} cancels of {FIRST}" in (
+        halted.value.reason
+    )
+    assert halted.value.reason.endswith("leave the kill switch pulled")
     for stage in (switch(made), switch(made)):
         with pytest.raises(Halt) as again:
             stage(lambda: None)
@@ -931,16 +1010,12 @@ def test_a_refused_cancel_past_the_limit_halts_and_pages_no_late_cancel(monkeypa
     """
     made = faulted(CancelFault.REFUSE)
     pull(made)
-    with pytest.raises(Halt):
-        switch(made)(lambda: None)
+    assert switch(made)(lambda: None) is False
     order = made.view().orders[FIRST]
     assert order.state is OrderState.ACKNOWLEDGED and order.cancel_at is not None
     made.clock.at = order.cancel_at + CANCEL_LIMIT + timedelta(seconds=1)
-    with pytest.raises(Halt) as halted:
-        switch(made)(lambda: None)
-    assert not isinstance(halted.value, Overdue)
-    assert f"the cancel of {FIRST}, the broker's sim-o-1, was refused" in halted.value.reason
-    assert "pending since" not in halted.value.reason
+    # No cancel is pending, so no late page is raised, and the refusal sends it again.
+    assert switch(made)(lambda: None) is False
     # The repeat after a refusal starts its own clock, under the ruling of 2026-12-01 on #304.
     assert made.view().orders[FIRST].cancel_at == made.clock.at
 
@@ -1078,10 +1153,8 @@ def test_a_refused_pair_keeping_cancel_stops_none_of_the_switchs_own(monkeypatch
     calls = watch_cancels(monkeypatch)
     # The switch sends its own cancels, which the broker refuses too, up to the pull's limit.
     for sent in range(1, KILL_SWITCH_CANCELS + 1):
-        with pytest.raises(Halt) as halted:
-            switch(made)(lambda: None)
+        passed(switch(made))
         assert calls.count("sim-o-1") == sent
-        assert f"the cancel of {FIRST}, the broker's sim-o-1, was refused" in halted.value.reason
     with pytest.raises(Halt) as again:
         switch(made)(lambda: None)
     assert (
@@ -1109,8 +1182,8 @@ def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch, befor
     assert done.state is OrderState.ACKNOWLEDGED
     pull(made)
     calls = watch_cancels(monkeypatch)
-    with pytest.raises(Halt):
-        switch(made)(lambda: None)
+    # Below the limit a refusal is no fault, since the next pass sends the cancel again.
+    assert switch(made)(lambda: None) is False
     # The switch's refused cancel of one leg names the pull's read, and the other leg's
     # earlier refusal names the pair's entry, so each leg gets the pass's cancel.
     assert calls.count("sim-o-1") == 1
@@ -1122,8 +1195,7 @@ def test_each_orders_refusal_is_read_by_its_own_cancels_cause(monkeypatch, befor
 def test_an_earlier_pulls_refusal_stops_none_of_a_new_pulls_cancels(monkeypatch) -> None:
     made = faulted(CancelFault.REFUSE)
     pull(made, b'{"pulled": "first"}')
-    with pytest.raises(Halt):
-        switch(made)(lambda: None)
+    assert switch(made)(lambda: None) is False
     # The broker takes cancels again, and a second pull of other bytes is stored.
     made.faults = Faults()
     pull(made, b'{"pulled": "second"}')
@@ -1151,8 +1223,7 @@ def test_a_second_instance_that_read_before_the_limit_sends_none(monkeypatch) ->
     assert all(entry.kind != "cancel" for entry in stale.orders[FIRST].entries)
     first = switch(made)
     for _ in range(KILL_SWITCH_CANCELS):
-        with pytest.raises(Halt):
-            first(lambda: None)
+        passed(first)
     assert calls.count("sim-o-1") == KILL_SWITCH_CANCELS
     # The second instance's pass starts from a view read before the first one's cancels.
     seen: list[bool] = []
@@ -1180,8 +1251,7 @@ def test_passes_past_a_decisions_numbered_keys_each_store_their_read() -> None:
     pull(made)
     stage = switch(made)
     for _ in range(5):
-        with pytest.raises(Halt):
-            stage(lambda: None)
+        assert passed(stage) is not True
         made.clock.at += timedelta(seconds=10)
     reads = [e for e in entries(made) if isinstance(e, ReadEntry) and "-orders-" in e.ref.key]
     assert len({e.ref.key for e in reads}) == len(reads)
@@ -1392,8 +1462,7 @@ def test_an_earlier_pull_of_the_same_bytes_leaves_a_new_pull_its_cancel(
 
     made = faulted(CancelFault.REFUSE)
     pull(made, bodies[0])
-    with pytest.raises(Halt):
-        switch(made)(lambda: None)
+    assert switch(made)(lambda: None) is False
     made.faults = Faults()
     real = made.store.head
 
@@ -1428,8 +1497,7 @@ def test_a_cancel_refused_before_the_pulls_first_read_adds_one_past_the_limit(mo
     calls = watch_cancels(monkeypatch)
     stage = switch(made)
     for _ in range(KILL_SWITCH_CANCELS + 3):
-        with pytest.raises(Halt):
-            stage(lambda: None)
+        assert passed(stage) is not True
         made.clock.at += timedelta(seconds=10)
     assert calls.count("sim-o-1") == KILL_SWITCH_CANCELS + 1
 
@@ -1548,15 +1616,14 @@ def test_the_limit_reads_the_cause_the_view_holds_and_no_store(monkeypatch) -> N
     made = faulted(CancelFault.REFUSE)
     pull(made)
     for _ in range(KILL_SWITCH_CANCELS):
-        with pytest.raises(Halt):
-            switch(made)(lambda: None)
+        passed(switch(made))
     order = made.view().orders[FIRST]
     cancel_seq = next(e.seq for e in order.entries if e.kind == "cancel")
     assert made.view().causes[cancel_seq] in made.view().reads
     shared = made.account._held()
 
     def no_entry_reads(after: int = 0):
-        raise AssertionError("the refusal rule read a journal entry")
+        raise AssertionError("the limit read a journal entry")
 
     monkeypatch.setattr(shared.journal, "read", no_entry_reads)
     calls = watch_cancels(monkeypatch)

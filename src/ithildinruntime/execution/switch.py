@@ -35,7 +35,8 @@ sixth ends the pass early.
    that never reached its entry, such as one whose lease the store would not
    take, leaves the order as it was, so the next pass sends it. A cancel the
    broker refused leaves the order working, so the next pass, 10 seconds
-   later, sends it again, and a cancel whose answer was lost goes again in the
+   later, sends it again, and below the limit the refusal is no fault, so
+   nothing pages meanwhile. A cancel whose answer was lost goes again in the
    same call where its lookup's stored copy shows the order working with no
    cancel pending. The limit, which the order path asks on the journal it
    reads under the lease, so a restart or a second instance meets it too,
@@ -108,9 +109,9 @@ another holds, which the `core.Overdue` then carries so the loop wakes the pass
 as it wakes a wait. A fault that ends the pass before
 it reaches its end, such as a switch it cannot read, pages alone.
 
-Past the limit, the pass's halt names each order the pull has sent its
-cancels, and the broker's own site, and a lost cancel left `CancelSent` pages
-at its deadline.
+The pass whose refused cancel spends the limit halts, naming the refusal,
+that no more go out and the broker's own site, as does every later pass of the
+pull, and a lost cancel left `CancelSent` pages at its deadline.
 
 Where the journal's entries cannot be read, or the store cannot take a write,
 no cancel goes out, because `OrderPath.cancel` journals every cancel first and
@@ -328,11 +329,13 @@ class KillSwitch:
         # cancel by its client order id reaches it.
         view = self._doubts(path, view, keep, at, faults, report)
         try:
-            cancelled = self._cancel(path, view, cause_of, keep, at, faults, _limit(part))
+            cancelled = self._cancel(path, view, cause_of, keep, at, faults, _limit(part), report)
             if read is not None and seq is not None:
                 view = account.view(report)
                 cancelled = (
-                    self._cancel_rows(path, view, read, seq, cause_of, keep, at, faults, part)
+                    self._cancel_rows(
+                        path, view, read, seq, cause_of, keep, at, faults, part, report
+                    )
                     or cancelled
                 )
         except Waiting as waiting:
@@ -444,11 +447,14 @@ class KillSwitch:
         at: datetime,
         faults: list[str],
         ruled_out: Callable[[View, OrderRecord], str | None],
+        report: Callable[[], None],
     ) -> bool:
         """Cancel each order the journal holds acknowledged, whatever the broker's read listed.
 
         `ruled_out` is the limit the module docstring's step 4 states, which the
-        order path asks on the view it reads under the lease. A cancel
+        order path asks on the view it reads under the lease. A cancel the broker
+        refused while the limit allows another is no fault, since the next pass
+        sends it again, and the one that spends the limit names it. A cancel
         that never reached its entry, such as one whose lease could not be
         taken, leaves the order as it was, so the next pass sends it. It says
         whether any cancel was tried, and raises `core.Waiting` on a held lease.
@@ -488,7 +494,13 @@ class KillSwitch:
             tried = True
             if outcome.state in _ACCEPTED:
                 # The broker refused it, or the order's copy shows it working.
-                faults.append(outcome.said)
+                now = self._account.view(report)
+                held = now.orders.get(name)
+                why = None if held is None else ruled_out(now, held)
+                if why is None and held is not None and _refused_last(held):
+                    # The next pass sends it again, so the page waits for the limit.
+                    continue
+                faults.append(outcome.said if why is None else f"{outcome.said}. {why}")
         return tried
 
     def _settle(
@@ -583,6 +595,7 @@ class KillSwitch:
         at: datetime,
         faults: list[str],
         part: str,
+        report: Callable[[], None],
     ) -> bool:
         """Cancel by the broker's id each row the read lists that no other cancel can reach.
 
@@ -631,7 +644,12 @@ class KillSwitch:
                 continue
             tried = tried or outcome.sent
             if outcome.sent and not outcome.settled:
-                faults.append(outcome.said)
+                now = self._account.view(report)
+                why = _row_limit(row, part)(now)
+                if why is None and _row_refused_last(now, row.broker_order_id):
+                    # The next pass sends it again, so the page waits for the limit.
+                    continue
+                faults.append(outcome.said if why is None else f"{outcome.said}. {why}")
         return tried
 
     def _unserved(
@@ -684,10 +702,14 @@ class KillSwitch:
             if last.seq in view.rows_settled:
                 state = "settled"
             elif last.seq in view.rows_refused:
-                state = "refused by the broker"
                 sent = _spent(view, part, broker, in_doubt or _name(held))
-                if sent >= KILL_SWITCH_CANCELS:
-                    state = f"{state}, and the pull has sent the {sent} cancels it sends one order"
+                if sent < KILL_SWITCH_CANCELS:
+                    # The next pass sends it again, so the page waits for the limit.
+                    continue
+                state = (
+                    f"refused by the broker, and the pull has sent the {sent} cancels it sends "
+                    "one order"
+                )
             else:
                 state = "pending"
             faults.append(
@@ -796,6 +818,17 @@ def _reach(view: View, row: BrokerOrder, read: int) -> tuple[bool, str | None]:
     return False, None
 
 
+def _refused_last(order: OrderRecord) -> bool:
+    """Whether the order's newest entry is a refusal of its cancel."""
+    return bool(order.entries) and order.entries[-1].kind == "cancel_refused"
+
+
+def _row_refused_last(view: View, broker: str) -> bool:
+    """Whether the broker refused the newest cancel by the broker's id `broker`."""
+    mine = [seq for seq, row in view.row_cancels.items() if row.entry.broker_order_id == broker]
+    return bool(mine) and max(mine) in view.rows_refused
+
+
 def _name(order: OrderRecord | None) -> str | None:
     return None if order is None else order.intent.client_order_id
 
@@ -806,7 +839,9 @@ def _spent(view: View, part: str, broker: str | None, name: str | None) -> int:
 
     They are each `cancel` of it whose cause names a `read` stored in the pull's
     own folder, and each `row_cancel` of its broker id whose `read` is the pull's,
-    so the count is the journal's and survives a restart.
+    so the count is the journal's and survives a restart. A `row_cancel` naming
+    the order in doubt counts too, which matters only where a lookup later
+    acknowledges the order under another broker id than the row's.
     """
     held = view.acknowledged(broker) if broker is not None else None
     names = {one for one in (name, _name(held)) if one is not None}
@@ -816,9 +851,9 @@ def _spent(view: View, part: str, broker: str | None, name: str | None) -> int:
         if order is None:
             continue
         for entry in order.entries:
-            if entry.kind != "cancel":
-                continue
-            read = view.reads.get(view.causes.get(entry.seq, 0))
+            # The fold keeps a cause for each `cancel` entry alone.
+            cause = view.causes.get(entry.seq)
+            read = None if cause is None else view.reads.get(cause)
             if read is not None and _in_pull(read, part):
                 count += 1
     for row in view.row_cancels.values():
@@ -841,20 +876,22 @@ def _limit(part: str) -> Callable[[View, OrderRecord], str | None]:
 
     def rule(view: View, order: OrderRecord) -> str | None:
         name, broker = order.intent.client_order_id, order.broker_order_id
-        if _newest_read(view, part) is None:
-            if any(entry.kind == "cancel_refused" for entry in order.entries):
-                return (
-                    f"the broker refused a cancel of {name}, the broker's {broker}, and no read "
-                    "of the broker's open orders stands for this pull to tell whose, so this "
-                    "cancel is not sent"
-                )
-            return None
+        # Counted first, so a repeat of a lost cancel, which names the pull's own lookup, stops at
+        # the limit whether or not a read of the open orders stands.
         sent = _spent(view, part, broker, name)
         if sent >= KILL_SWITCH_CANCELS:
             return (
                 f"the kill switch has sent {sent} cancels of {name}, the broker's {broker}, for "
                 f"this pull, the most it sends one order, and the journal holds it "
                 f"{order.state}, so no more go out"
+            )
+        if _newest_read(view, part) is None and any(
+            entry.kind == "cancel_refused" for entry in order.entries
+        ):
+            return (
+                f"the broker refused a cancel of {name}, the broker's {broker}, and no read "
+                "of the broker's open orders stands for this pull to tell whose, so this "
+                "cancel is not sent"
             )
         return None
 

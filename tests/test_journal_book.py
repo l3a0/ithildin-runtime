@@ -407,6 +407,22 @@ def test_310_an_answer_to_an_older_cancel_moves_nothing(kind: str) -> None:
     assert view.orders[name] == before
 
 
+@pytest.mark.parametrize("kind", ["cancel_refused", "cancel_answer"])
+def test_310_a_late_answer_to_a_cancel_not_repeated_folds_as_before(kind: str) -> None:
+    """Round 1 of PR #366's review: only a cancel the switch repeated sets its answers aside.
+
+    A refused cancel, a second cancel, the broker's word that the order is cancelled, then a
+    late answer to the first cancel, which halts as it did before the repeat existed.
+    """
+    journal, name = at("Acknowledged")
+    first = add(journal, cancel(name))
+    add(journal, cancel_refused(name, first))
+    second = add(journal, cancel(name, attempt=2))
+    add(journal, cancelled(name, second))
+    late = cancel_refused(name, first) if kind == "cancel_refused" else cancel_answer(name, first)
+    refuses(journal, late, f"of the order {name}, which is Cancelled$")
+
+
 def test_310_a_cancelled_answer_to_an_older_cancel_still_ends_the_order() -> None:
     """Item 6: the broker's word that the order is cancelled ends it, whichever cancel did."""
     journal, name, first, looked = lost_and_looked_up()

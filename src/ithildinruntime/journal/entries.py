@@ -296,8 +296,9 @@ class CancelEntry:
     - `attempt` counts the `cancel` entries on the order, this one with them.
     - `cause` is the number of the entry that caused it, such as a pair's failing
       leg's newest entry, or for the kill switch's cancel the pull's read of the
-      broker's open orders, or the journal's newest entry where none stands, which
-      its refusal rule reads.
+      broker's open orders, or the journal's newest entry where none stands, or for
+      its repeat of a lost cancel the lookup that showed the order working, which
+      the kill switch's limit reads.
     """
 
     client_order_id: str

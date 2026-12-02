@@ -225,7 +225,7 @@ class _Shared:
         # Each entry the loss stop's state is worked out from, by its number.
         self.stops: _Kept[int, Record] = _Kept()
         self.pauses: _Kept[int, PauseEntry] = _Kept()
-        # Each `cancel` entry's cause, by the cancel's number, which a caller's refusal rule reads.
+        # Each `cancel` entry's cause, by the cancel's number, which the kill switch's limit reads.
         self.causes: _Kept[int, int] = _Kept()
         # Each `row_cancel` entry, by its number, and the number of the first answer that settled
         # it, and of the first that said the broker refused it, by the cancel's number.
@@ -660,7 +660,7 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             _cancelled(step, record)
         case CancelRefusedEntry():
             order = _answered(step, record.client_order_id, record.answers)
-            if record.answers != _newest_cancel(order):
+            if _repeated(order, record.answers):
                 # An answer to a cancel the kill switch has since repeated moves nothing, so it
                 # cannot return the order from `CancelSent` under the newer cancel.
                 return step
@@ -673,8 +673,8 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             step.order(kind, order, moved(seq, record.client_order_id, move, order.state))
         case CancelAnswerEntry():
             order = _answered(step, record.client_order_id, record.answers)
-            if record.answers != _newest_cancel(order):
-                # As a refusal of an older cancel, it moves nothing.
+            if _repeated(order, record.answers):
+                # As a refusal of a cancel since repeated, it moves nothing.
                 return step
             step.order(
                 kind, order, moved(seq, record.client_order_id, Move.CANCEL_ANSWER, order.state)
@@ -884,6 +884,22 @@ def _again(step: Step, record: CancelEntry, order: OrderRecord) -> None:
 def _newest_cancel(order: OrderRecord) -> int:
     """The number of the order's newest `cancel` entry."""
     return max(one.seq for one in order.entries if one.kind == "cancel")
+
+
+def _repeated(order: OrderRecord, cancel: int) -> bool:
+    """Whether the kill switch repeated the `cancel` entry numbered `cancel` while it was pending.
+
+    A later `cancel` with no `cancel_refused` between the two went out while the
+    order was still `CancelSent`, which only the kill switch's repeat does. An
+    answer to any other earlier cancel folds as it always has.
+    """
+    after = [one for one in order.entries if one.seq > cancel]
+    for one in after:
+        if one.kind == "cancel_refused":
+            return False
+        if one.kind == "cancel":
+            return True
+    return False
 
 
 def _row_cancel(step: Step, record: RowCancelEntry) -> None:

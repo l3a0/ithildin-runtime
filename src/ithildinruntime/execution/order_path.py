@@ -74,6 +74,7 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    KILL_SWITCH_CANCELS,
     QUOTE_AGED,
     QUOTE_FAULT,
     STORE_OUTAGE,
@@ -1518,10 +1519,15 @@ class OrderPath:
             raise Halt(f"other writers took {_NUMBERS} numbers in a row")
         said: list[str] = []
         seq = ack.seq
-        while True:
+        # One call sends at most the kill switch's limit, whatever `ruled_out` allows, so no rule
+        # a caller hands in can make it loop.
+        for sent in range(1, KILL_SWITCH_CANCELS + 1):
             state, told, read = self._cancel_sent(name, seq, view, keep, stage, at, repeat)
             said.append(told)
             if not repeat or read is None:
+                return CancelOutcome(state, ". ".join(said))
+            if sent == KILL_SWITCH_CANCELS:
+                said.append(f"this call has sent {sent} cancels of {name}, so it sends no more")
                 return CancelOutcome(state, ". ".join(said))
             try:
                 again = self._again(name, read, ruled_out)
@@ -1536,6 +1542,7 @@ class OrderPath:
                 said.append(again)
                 return CancelOutcome(state, ". ".join(said))
             seq, view = again
+        raise AssertionError("unreachable")
 
     def _cancel_sent(
         self,
@@ -1606,7 +1613,9 @@ class OrderPath:
 
         It is asked on a view read under the lease the cancel still holds, so the
         limit `ruled_out` keeps is the journal's, and the fold takes the repeat
-        only from that lookup.
+        only from that lookup. Its checks that the order is still `CancelSent` and
+        that no `row_cancel` of its broker id is pending guard what the lease
+        already keeps out, and the fold refuses both too.
         """
         for _ in range(_NUMBERS):
             view = self._view()
