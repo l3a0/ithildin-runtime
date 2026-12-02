@@ -36,6 +36,7 @@ from ithildinruntime.core import (
     Account,
     BlobMissing,
     BlobStore,
+    Conflict,
     Halt,
     KeyExists,
     Mode,
@@ -87,7 +88,6 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
     journal once for execution's `switch_done` of its version, as `_served`
     says.
     """
-    _reason_fits(reason)
     key = kill_switch_key(account.name)
     stands = "the kill switch is pulled and stays pulled"
     written, replaced = _pull(tools.store, key, reason, account)
@@ -102,10 +102,15 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
             "again to pull it"
         ) from None
     except StoreError as error:
-        raise _stands(
-            error,
-            f"{stands}, but {key} could not be read back, so this pull is not journaled. A rerun "
-            "writes and journals a pull of its own",
+        said = (
+            f"{stands}, but {key} could not be read back ({error.answer}), so this pull is not "
+            "journaled and its cancels cannot be read for. A rerun writes and journals a pull of "
+            "its own"
+        )
+        if account.mode in _NO_BROKER:
+            raise _stands(error, said) from None
+        raise Unserved(
+            f"{said}. Meanwhile, cancel each order still open at the broker's own console"
         ) from None
     if stored.etag != written:
         say(
@@ -116,21 +121,20 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
     pull = (stored.etag, stored.stored_at)
     failed: Refused | Unreachable | None = None
     try:
-        by = _caller_of_stop(tools, stands)
-        _unjournaled(tools, account, "switch_pull", stands, rerun=_PULL_RERUN)
+        by = _caller(tools)
+        check(tools.store, account, ["switch_pull"], tools.github, tools.now())
         record = SwitchPullEntry(stored.etag, stored.stored_at, reason, by)
         _bounds(record)
-        seq = _journal(
+        seq, entry = _journal(
             tools,
             account,
             record,
             lambda e: isinstance(e, SwitchPullEntry) and (e.switch, e.pulled_at) == pull,
             "the pull",
-            stands,
         )
-        say(f"entry {seq} journals the pull, by {_who(by)}")
+        say(_journaled(seq, entry, by, "the pull"))
     except (Refused, Unreachable) as error:
-        failed = error
+        failed = _unjournaled(error, stands, _PULL_RERUN)
     _served(tools, account, stored, say, failed)
 
 
@@ -199,23 +203,13 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     so it lists the orders the journal holds open for the strategy.
     """
     _named(account, strategy)
-    _reason_fits(reason)
     key = off_switch_key(account.name, strategy)
     stays = f"{strategy} is off and stays off"
-    data = _blob(account, reason, strategy=strategy)
-    try:
-        tools.store.create(key, data, sha256_of(data))
-        mine = True
+    mine = _create(tools.store, key, _blob(account, reason, strategy=strategy), strategy)
+    if mine:
         say(f"{strategy} is switched off on {account.name}: {key} is created")
-    except KeyExists:
-        mine = False
+    else:
         say(f"{strategy} was already off on {account.name}: {key} stands")
-    except StoreError as error:
-        raise _store_said(
-            error,
-            f"{key} may not have been created, so {strategy} may not be off",
-            f"{key} was not created, so {strategy} is not off",
-        ) from None
     try:
         stored = tools.store.head(key)
     except BlobMissing:
@@ -235,23 +229,26 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     def same(e: Record) -> bool:
         return isinstance(e, StrategyOffEntry) and (e.strategy, e.off, e.stored_at) == version
 
-    by = _caller_of_stop(tools, stays)
     journal = tools.journal(account)
-    view = _view(journal)
-    named = next(((n, e) for n, e in view.persons.items() if same(e)), None)
-    if named is not None:
-        seq, entry = named
-        say(f"nothing more to do: entry {seq} journals this switch-off, by {_who(entry.by)}")
-    else:
-        _unjournaled(tools, account, "strategy_off", stays)
-        record = StrategyOffEntry(strategy, stored.etag, stored.stored_at, reason, by)
-        _bounds(record)
-        seq = _journal(tools, account, record, same, "the switch-off", stays)
-        said = f"entry {seq} journals the switch-off, by {_who(by)}"
-        if not mine:
-            said += ", the caller of this run, which did not write the off switch"
-        say(said)
+    try:
+        by = _caller(tools)
         view = _view(journal)
+        named = next(((n, e) for n, e in view.persons.items() if same(e)), None)
+        if named is not None:
+            seq, entry = named
+            say(f"nothing more to do: entry {seq} journals this switch-off, by {_who(entry.by)}")
+        else:
+            check(tools.store, account, ["strategy_off"], tools.github, tools.now())
+            record = StrategyOffEntry(strategy, stored.etag, stored.stored_at, reason, by)
+            _bounds(record)
+            seq, entry = _journal(tools, account, record, same, "the switch-off")
+            said = _journaled(seq, entry, by, "the switch-off")
+            if not mine and entry.by == by:
+                said += ", the caller of this run, which did not write the off switch"
+            say(said)
+            view = _view(journal)
+    except (Refused, Unreachable) as error:
+        raise _unjournaled(error, stays, _OFF_RERUN) from None
     say(_resting(view, strategy))
 
 
@@ -335,6 +332,9 @@ def _pull(store: BlobStore, key: str, reason: str, account: Account) -> tuple[st
             return store.create(key, data, sha256_of(data)), False
         except KeyExists:
             pass
+        except Conflict:
+            # S3's 409: a conditional write raced this one, and this one did not land.
+            continue
         except StoreError as error:
             raise _store_said(
                 error,
@@ -344,9 +344,9 @@ def _pull(store: BlobStore, key: str, reason: str, account: Account) -> tuple[st
         try:
             was = store.head(key)
             return store.replace_if_match(key, data, sha256_of(data), was.etag), True
-        except (StaleTag, BlobMissing):
-            # Another pull or a clear landed after the read. Write a version of this run's own
-            # over whatever stands.
+        except (StaleTag, BlobMissing, Conflict):
+            # Another pull or a clear landed after the read, or raced this write. Write a
+            # version of this run's own over whatever stands.
             continue
         except StoreError as error:
             raise _store_said(
@@ -366,32 +366,38 @@ def _blob(account: Account, reason: str, strategy: str | None = None) -> bytes:
     bytes within one second, the stored time's grain, would read as one pull.
     Nothing reads the members, since the blob stops trading by standing. It
     names no caller, because the blob is written before STS is asked, and the
-    journal's entry names who.
+    journal's entry names who. A reason past what an entry holds is cut to that
+    length here, so the blob stays small, and the entry's own bound refuses it
+    once the blob stands.
     """
-    body = {"account": account.name, "reason": reason, "nonce": secrets.token_hex(16)}
+    body = {
+        "account": account.name,
+        "reason": reason[:REASON_LIMIT],
+        "nonce": secrets.token_hex(16),
+    }
     if strategy is not None:
         body["strategy"] = strategy
     return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
 
-def _reason_fits(reason: str) -> None:
-    """Refuse a stop's reason no entry could hold, before the blob is written."""
-    if len(reason) > REASON_LIMIT:
-        raise Refused(
-            f"the reason has {len(reason)} characters, more than the {REASON_LIMIT} an entry "
-            "holds, so nothing was written. Run the command again with a shorter reason"
-        )
-
-
-def _caller_of_stop(tools: Tools, stands: str) -> str:
-    """Who runs a stop, asked once its blob stands, so a refusal says the stop stands."""
-    try:
-        return _caller(tools)
-    except Unreachable as error:
-        raise Unreachable(
-            f"{stands}, but it is not journaled: STS did not name the caller ({error}). Run the "
-            "same command again once it answers"
-        ) from None
+def _create(store: BlobStore, key: str, data: bytes, strategy: str) -> bool:
+    """Create the off switch, and say whether this run created it rather than finding one."""
+    for _ in range(_VIEWS):
+        try:
+            store.create(key, data, sha256_of(data))
+            return True
+        except KeyExists:
+            return False
+        except Conflict:
+            # S3's 409: a conditional write raced this one, and this one did not land.
+            continue
+        except StoreError as error:
+            raise _store_said(
+                error,
+                f"{key} may not have been created, so {strategy} may not be off",
+                f"{key} was not created, so {strategy} is not off",
+            ) from None
+    raise Unreachable(f"other writers raced the create of {key} {_VIEWS} times in a row")
 
 
 # What a rerun of `switch pull` does, since each run is a pull of its own.
@@ -402,14 +408,21 @@ _PULL_RERUN = (
 _OFF_RERUN = "Run the same command again once that is fixed, and it journals the stop that stands"
 
 
-def _unjournaled(
-    tools: Tools, account: Account, kind: str, stands: str, rerun: str = _OFF_RERUN
-) -> None:
-    """Run the release check for a stop whose blob is written, naming the stop where it refuses."""
-    try:
-        check(tools.store, account, [kind], tools.github, tools.now())
-    except (Refused, Unreachable) as error:
-        raise type(error)(f"{stands}, but it is not journaled: {error}. {rerun}") from None
+def _unjournaled(error: Refused | Unreachable, stands: str, rerun: str) -> Refused | Unreachable:
+    """A failure after a stop's blob landed, saying the stop stands unjournaled and what to do.
+
+    Every step after the blob goes through here: STS, the release check, the
+    entry's bounds, and each read and append of the journal.
+    """
+    return type(error)(f"{stands}, but it is not journaled: {error}. {rerun}")
+
+
+def _journaled(seq: int, entry: Record, by: str, what: str) -> str:
+    """Say which entry journals the stop, and who wrote it where another run did."""
+    who = getattr(entry, "by", by)
+    if who == by:
+        return f"entry {seq} journals {what}, by {_who(by)}"
+    return f"entry {seq} already journals {what}, by {_who(who)}, so this run journals nothing more"
 
 
 def _journal(
@@ -418,13 +431,12 @@ def _journal(
     record: Record,
     same: Callable[[Record], bool],
     what: str,
-    stands: str,
-) -> int:
+) -> tuple[int, Record]:
     """Append a stop's entry once, finding one for the same version on every view it reads."""
     journal = tools.journal(account)
     view = _view(journal)
     for _ in range(_VIEWS):
-        found = next((n for n, e in view.persons.items() if same(e)), None)
+        found = next(((n, e) for n, e in view.persons.items() if same(e)), None)
         if found is not None:
             return found
         try:
@@ -433,15 +445,13 @@ def _journal(
             view = _view(journal)
             continue
         except Halt as halt:
-            raise Refused(f"{stands}, but the journal refuses {what}: {halt.reason}") from None
+            raise Refused(f"the journal refuses {what}: {halt.reason}") from None
         except StoreError as error:
             raise _store_said(
-                error,
-                f"{stands}, but {what} may not have been journaled",
-                f"{stands}, but {what} was not journaled",
+                error, f"{what} may not have been journaled", f"{what} was not journaled"
             ) from None
-        return ack.seq
-    raise Unreachable(f"{stands}, but other writers took the number of {what} {_VIEWS} times")
+        return ack.seq, record
+    raise Unreachable(f"other writers took the number of {what} {_VIEWS} times in a row")
 
 
 class Unserved(Exception):
@@ -484,12 +494,12 @@ def _served(
             failed,
             f"the session table cannot say when the cancel cutoff falls ({halt}), so {console}",
         )
-    now = tools.now()
-    if now >= cutoff:
+    if pull.stored_at >= cutoff:
         _end(
             failed,
             f"the pull is past its session's cancel cutoff, {cutoff.isoformat()}, so {console}",
         )
+    now = tools.now()
     deadline = min(pull.stored_at + CANCEL_LIMIT, cutoff)
     if now < deadline:
         say(
@@ -516,9 +526,13 @@ def _served(
 
 
 def _end(failed: Refused | Unreachable | None, said: str) -> NoReturn:
-    """End a pull whose cancels are not confirmed, with its own failure where one came first."""
+    """End a pull whose cancels are not confirmed, naming any failure of its own entry too.
+
+    The unconfirmed cancels win, so code 4 always sends the person to the
+    broker's console, and the line also says why the pull is unjournaled.
+    """
     if failed is not None:
-        raise type(failed)(f"{failed}. Also, {said}")
+        raise Unserved(f"{said}. Also, {failed}")
     raise Unserved(said)
 
 

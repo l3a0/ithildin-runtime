@@ -22,9 +22,10 @@ else, so a stop never waits on STS, GitHub or the journal.
    it reads the account's bucket and region from `core.ACCOUNTS`, and refuses
    an account that table does not name. The table names no live account, so
    no command reaches live.
-2. **Each clear names who wrote it.** Every entry of a kind only a person
+2. **Each entry names who wrote it.** Every entry of a kind only a person
    writes, `journal.PERSON_KINDS`, carries `by`, the ARN AWS's STS gives the
-   login, read before any write. The `stop_fired` and `stop_stored` that
+   login, read before any write but the two stops' blobs, which name no caller
+   and are written first. The `stop_fired` and `stop_stored` that
    complete a firing carry none, as the latch's do not.
 3. **It writes no kind the running release cannot read.** `release_check.check`
    refuses before an append unless every release still running, and the pin,
@@ -61,6 +62,10 @@ REFUSED = 1
 USAGE = 2
 UNREACHABLE = 3
 UNSERVED = 4
+
+
+# The two commands that stop trading, which take a default reason.
+_STOPS = {("switch", "pull"), ("strategy", "off")}
 
 
 class _Usage(Exception):
@@ -142,7 +147,10 @@ def main(
         except KeyError as error:
             raise Refused(str(error.args[0])) from None
         reason = given.reason.strip()
-        if not reason:
+        if not reason and (given.group, given.command) in _STOPS:
+            # A stop never waits on its reason, so a blank one reads as none given.
+            reason = STOP_REASON
+        elif not reason:
             raise _Usage("--reason gives no reason")
         made = tools(place)
         match given.group, given.command:

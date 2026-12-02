@@ -37,7 +37,7 @@ A person acts through one command line tool, `ithildin`. It runs from the owner'
 
 #### How a person's write is checked
 
-Its writes go through the same journal, in the `journal` package, and the same storage contract, in `core`, that the workers use. So a person's entry is checked, chained and refused on a stale number exactly as a worker's is. The tool fetches the journal's end before it writes, since every step fetches and syncs before changing state, as design.md's `## Processes and files` says.
+Its writes go through the same journal, in the `journal` package, and the same storage contract, in `core`, that the workers use. So a person's entry is checked, chained and refused on a stale number exactly as a worker's is. The tool fetches the journal's end before it journals, since every step fetches and syncs before changing state. The two stops' blobs are written before that, each by a write that settles its own race through the store's condition, as design.md's `## Processes and files` says.
 
 #### How a false name in an entry is caught
 
@@ -149,10 +149,10 @@ The tool has exit codes of its own, apart from the workers' in [What each exit c
 | Code | Meaning | What a person does |
 | --- | --- | --- |
 | 0 | Done, or nothing to do, with the entry that already did it named | Nothing |
-| 1 | Refused, with what the tool found and what it wrote before it stopped | Read the line, fix what it names, and run the command again |
+| 1 | Refused, with what the tool found and what it wrote before it stopped | Read the line, fix what it names, and run the command again. A rerun of `switch pull` writes and journals a pull of its own |
 | 2 | The arguments are wrong | Run the command with the arguments the line names |
-| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped | Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once |
-| 4 | The kill switch is pulled, and no entry says execution's cancels for the pull are done | Cancel each order still open at the broker's own console |
+| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped | Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once, apart from `switch pull`, whose rerun writes and journals a pull of its own |
+| 4 | The kill switch is pulled, and no entry says execution's cancels for the pull are done. The line also names any failure to journal the pull | Cancel each order still open at the broker's own console, then fix what else the line names |
 
 #### The commands that read
 
@@ -209,11 +209,11 @@ Writing commands take more friction the more they can resume trading, so they ar
 
 ##### Stop trading
 
-These two take a default reason and ask for no confirmation, because stopping should never be slow.
+These two take a default reason and ask for no confirmation, because stopping should never be slow. No reason a person gives, blank or long, keeps the blob from landing.
 
 ###### `ithildin switch pull --account <a>`
 
-This is one command with a default reason, because stopping should never be slow.
+This is one command with a default reason, because stopping should never be slow. A blank reason reads as the default, and a reason longer than an entry holds, 1,000 characters, is cut to that length in the blob, which still lands, while the entry is refused and the line says the pull stands unjournaled.
 
 1. The tool writes the kill switch blob as a new version, even where the switch is already set, so each run is a pull of its own. The blob holds the reason and a random value, so two pulls never share a tag, and names no caller, because it is written before STS is asked. Then it journals a `switch_pull` naming the version by its tag and stored time, with `by` and the reason, which defaults to one that says none was given. This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that on live the operator's credential creates no journal entry, so what journals an operator's pull there is open on that issue.
 2. The blob's own event wakes execution.
@@ -221,13 +221,13 @@ This is one command with a default reason, because stopping should never be slow
 4. The tool waits until two minutes after the pull's stored time, or the session's [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff) where that comes first, and reads the journal once for execution's `switch_done` naming this pull's version, so an entry left by an earlier pull never counts.
 5. If that entry is not there or cannot be read, the tool tells the person to cancel at the broker's own console, and exits with code 4. It reads for the entry even where the pull itself could not be journaled, and stopping the wait with Ctrl-C leaves the pull standing and names the console.
 
-A pull past the cutoff names the console at once. Shadow builds no broker yet, so on shadow the tool waits for nothing and says no order rests there. Its pass pages that the run has no broker each time it runs while the switch stays pulled, and on shadow that page means telling the owner.
+A pull stored past the cutoff names the console at once, and one the run reaches after its two minutes is read for without a wait. A pull that cannot be read back names the console too, since its version cannot be told apart. Shadow and paper build no broker yet, so there the tool waits for nothing and says no order rests there. Its pass pages that the run has no broker each time it runs while the switch stays pulled, and on shadow that page means telling the owner.
 
 The tool runs off the VM and raises no alarm itself. A page on a pull waits on monitoring's reader of `switch_pull`, and on its alarm on a late `switch_done`, both [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s. Until then, only the person who ran the command learns whether the pull was served.
 
 Where the tool cannot run, a person pulls the switch in two steps.
 
-1. Write the switch blob with your own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. `<bucket>` is the bucket of the account's environment and `<account>` is the account's alias, never the broker's number, both as `ACCOUNTS` in `src/ithildinruntime/core/accounts.py` names them, such as `ithildin-runtime-shadow` and `shadow1` on shadow, the one environment it lists today. Run `aws s3api put-object --bucket <bucket> --key accounts/<account>/switch.json --body "$(mktemp)"`, since any body counts. Then run `aws s3api head-object --bucket <bucket> --key accounts/<account>/switch.json` and check that the `VersionId` it prints is the one `put-object` printed, because a switch already pulled answers `head-object` even when the new write was refused. A write to another bucket or key pulls nothing, and nothing says so. Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. The write itself journals no pull and raises no alarm, so tell the owner. Execution's pass still journals each cancel, journals `switch_done` once its cancels are done, naming the pull by the blob's tag and stored time, and pages any fault it meets.
+1. Write the switch blob with your own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. `<bucket>` is the bucket of the account's environment and `<account>` is the account's alias, never the broker's number, both as `ACCOUNTS` in `src/ithildinruntime/core/accounts.py` names them, such as `ithildin-runtime-shadow` and `shadow1` on shadow, the one environment it lists today. Write a body of its own for each pull, such as `f=$(mktemp); uuidgen > "$f"`, then run `aws s3api put-object --bucket <bucket> --key accounts/<account>/switch.json --body "$f"`. Any body pulls the switch, but two pulls with the same bytes share a tag, and a clear deletes on the tag alone, so a clear meant for the first could delete the second. Then run `aws s3api head-object --bucket <bucket> --key accounts/<account>/switch.json` and check that the `VersionId` it prints is the one `put-object` printed, because a switch already pulled answers `head-object` even when the new write was refused. A write to another bucket or key pulls nothing, and nothing says so. Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. The write itself journals no pull and raises no alarm, so tell the owner. Execution's pass still journals each cancel, journals `switch_done` once its cancels are done, naming the pull by the blob's tag and stored time, and pages any fault it meets.
 2. On paper and live, then cancel any order still open at the broker's own site, because no page says whether the pull was served. On shadow, tell the owner, as above.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
@@ -250,7 +250,7 @@ As with the kill switch, this doc proposes that the blob's event wakes execution
 | It reduces a position | Keeps it |
 | It belongs to a pair with one leg of each kind | The pair stays whole. Execution cancels the adding leg first, and the reducing leg only once that cancel is confirmed with nothing filled |
 
-The command then reports in three steps.
+Once [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds the sort, this doc proposes that the command reports in three steps.
 
 1. It prints the orders resting and says execution's journaled sort decides which stay.
 2. It reads the journal once, at a deadline set before the cancel cutoff, for the `sort_done` entry.

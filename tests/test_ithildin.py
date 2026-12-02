@@ -739,7 +739,8 @@ def test_wrong_arguments_end_with_the_usage_code_on_one_line(argv: list[str]) ->
 
 
 def test_the_tools_codes_are_its_own() -> None:
-    assert (ithildin.DONE, ithildin.REFUSED, ithildin.USAGE, ithildin.UNREACHABLE) == (0, 1, 2, 3)
+    codes = (ithildin.DONE, ithildin.REFUSED, ithildin.USAGE, ithildin.UNREACHABLE)
+    assert (*codes, ithildin.UNSERVED) == (0, 1, 2, 3, 4)
 
 
 def test_the_console_script_names_the_tool() -> None:
