@@ -1054,12 +1054,18 @@ def test_an_image_of_another_ubuntu_release_writes_no_pin(tmp_path: Path) -> Non
 
 
 def test_the_hook_completes_nothing_for_an_image_of_another_release(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     machine_files(tmp_path, monkeypatch)
     fake = Fake()
     commands = Commands(release="24.04")
-    assert provision.main(["hook"], opener=fake, runner=commands, pause=lambda _: None) == 1
+    assert (
+        provision.main(
+            ["hook"], clock=lambda: NOW, opener=fake, runner=commands, pause=lambda _: None
+        )
+        == 1
+    )
+    assert "release image refused" in capsys.readouterr().out
     assert not ran_hook(fake)
 
 
