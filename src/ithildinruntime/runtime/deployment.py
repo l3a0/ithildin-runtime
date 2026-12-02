@@ -45,8 +45,8 @@ an alert channel and never the environment's name.
    caught before its session. The host's timer starts each weekday's run at
    `SESSION_TIMER`, and the session-ready check is due `SESSION_READY_MARGIN`
    after it. Each environment's timer unit and its apply of the session-ready
-   module, which #202 provides on shadow, read these through `timer_calendar`
-   and `ready_schedule`. The host's stop timer stops the run's units at
+   module, which infra/shadow/session_ready.tf instantiates on shadow, read these
+   through `timer_calendar` and `ready_schedule`. The host's stop timer stops the run's units at
    `SESSION_STOP`, through `stop_calendar`, and `runtime/units.py` writes both
    timers.
 5. **One row runs on one machine with no AWS.** The `ci` row names `OnOneMachine`,

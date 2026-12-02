@@ -270,3 +270,24 @@ run "the_budget_alarm_is_five_dollars_a_month_to_its_topic" {
     error_message = "The alarm topic's policy is attached to another topic."
   }
 }
+
+# IAM refuses a role whose inline policies pass 10,240 characters, white space aside, and
+# refuses it only at the owner's apply. So each policy is measured here with the longest
+# bucket name S3 allows, 63 characters, since the state bucket's name is the variable whose
+# length the owner chooses at the apply.
+# https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html gives the
+# limit and the rule on white space.
+run "every_policy_fits_iams_size_limit_with_the_longest_bucket_name" {
+  command = plan
+
+  variables {
+    state_bucket = "s123456789012345678901234567890123456789012345678901234567890ab"
+  }
+
+  assert {
+    condition = alltrue([for p in [aws_iam_role_policy.apply.policy, aws_iam_role_policy.test.policy] :
+      length(replace(p, "/\\s/", "")) <= 10240
+    ])
+    error_message = "A role's inline policy passes IAM's 10,240 characters."
+  }
+}

@@ -35,6 +35,13 @@ variable "adopt_existing" {
   nullable    = false
 }
 
+variable "adopt_autoscaling_role" {
+  description = "Import Auto Scaling's service-linked role, AWSServiceRoleForAutoScaling, where the account already holds it. A new account does not, so it defaults to false."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "lake_bucket" {
   description = "marketlake's bucket the data worker reads, the machine value runtime/settings.py's lake_bucket names. It has no default, so an apply without it fails rather than grant a read of another bucket."
   type        = string

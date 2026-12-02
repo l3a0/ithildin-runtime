@@ -43,6 +43,9 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 - [What the separate accounts cost](07-deployment.md#what-the-separate-accounts-cost)
 - [What the containers cost](07-deployment.md#what-the-containers-cost)
+- [Where the host's files come from](07-deployment.md#where-the-hosts-files-come-from)
+- [How many VMs a refresh replaces at a time](07-deployment.md#how-many-vms-a-refresh-replaces-at-a-time)
+- [The rules that keep the environments apart](07-deployment.md#the-rules-that-keep-the-environments-apart)
 - [What rolls back a VM image that fails after its refresh](07-deployment.md#what-rolls-back-a-vm-image-that-fails-after-its-refresh)
 - [Which other marketlake files the mirror holds](07-deployment.md#which-other-marketlake-files-the-mirror-holds)
 - [What else the build pins and keeps out](07-deployment.md#what-else-the-build-pins-and-keeps-out)
@@ -125,4 +128,5 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [2026-11-29](../design.md#2026-11-29)
 - [2026-11-30](../design.md#2026-11-30)
 - [2026-12-01](../design.md#2026-12-01)
+- [2026-12-02](../design.md#2026-12-02)
 - [Considered and rejected](../design.md#considered-and-rejected)

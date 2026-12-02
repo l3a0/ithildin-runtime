@@ -1,6 +1,7 @@
 # What shadow's account needs before a merge can apply or deploy to it: the OpenTofu state
-# bucket, GitHub's OIDC provider, every role shadow runs, the two permissions boundaries the
-# session-ready check's roles must take, and a budget alarm with the account's alarm topic.
+# bucket, GitHub's OIDC provider, every role shadow runs, Auto Scaling's service-linked role,
+# the two permissions boundaries the session-ready check's roles must take, and a budget
+# alarm with the account's alarm topic.
 # The owner applies this from the laptop, through OrganizationAccountAccessRole, because the
 # roles it creates cannot apply it. Every role but the session-ready check's two lives here,
 # so a change to any role's grant waits for that apply. docs/what-a-person-runs.md's "Set up

@@ -140,18 +140,38 @@
     },
     {
       "Action": [
-        "iam:PassRole"
+        "scheduler:CreateScheduleGroup",
+        "scheduler:GetScheduleGroup",
+        "scheduler:ListTagsForResource"
       ],
-      "Condition": {
-        "StringEquals": {
-          "iam:PassedToService": "ec2.amazonaws.com"
-        }
-      },
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:iam::000000000000:role/ithildin-shadow-vm"
+        "arn:aws:scheduler:us-east-1:000000000000:schedule-group/ithildin-shadow-session-ready-shadow"
       ],
-      "Sid": "PassTheVMsRoleToEC2"
+      "Sid": "ManageTheSessionReadySchedulesGroup"
+    },
+    {
+      "Action": [
+        "scheduler:CreateSchedule",
+        "scheduler:GetSchedule",
+        "scheduler:UpdateSchedule"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:scheduler:us-east-1:000000000000:schedule/ithildin-shadow-session-ready-shadow/*"
+      ],
+      "Sid": "ManageTheSessionReadySchedule"
+    },
+    {
+      "Action": [
+        "cloudwatch:PutMetricAlarm",
+        "cloudwatch:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-session-ready-shadow*"
+      ],
+      "Sid": "ManageTheSessionReadyAlarms"
     },
     {
       "Action": [
@@ -252,6 +272,36 @@
         "*"
       ],
       "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "ithildin:environment"
+          ]
+        },
+        "Null": {
+          "ec2:CreateAction": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheEnvironmentTag"
+    },
+    {
+      "Action": [
+        "ec2:DeleteTags"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemovingTags"
     },
     {
       "Action": [
