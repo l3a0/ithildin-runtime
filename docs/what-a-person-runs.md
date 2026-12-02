@@ -140,7 +140,7 @@ The tool runs on a laptop from a checkout of this repository, under the person's
 2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --fired <entry> --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
 3. Read the one line each step prints. Each entry a person's command journals, `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` and `strategy_on`, names the caller's ARN, which AWS's STS gives, as `by`, and the reason the person gave. The `stop_fired` and `stop_stored` it writes to complete a firing carry no `by`, as the latch's do not.
 
-Before it journals anything, the tool asks GitHub, through `gh`, whether every release still running, and the pin the next session takes, reads the kind it is about to write. It refuses while one does not, because the journal halts on a kind its release does not read, and it says which release and which commit. A GitHub it cannot reach refuses too, as [Each blob names what made it](design.md#rule-5-each-blob-names-what-made-it) asks of every writer. The two commands that stop trading, `switch pull` and `strategy off`, write their blob before they ask STS, GitHub or the journal anything, because the blob is what stops trading. Where any of them refuses or does not answer, the stop stands unjournaled, and the line says so and why. Running `strategy off` again once that is fixed journals the off switch that stands. Running `switch pull` again writes and journals a pull of its own, and the version it replaces stays unjournaled.
+Before it journals anything, the tool asks GitHub, through `gh`, whether every release still running, and the pin the next session takes, reads the kind it is about to write. It refuses while one does not, because the journal halts on a kind its release does not read, and it says which release and which commit. A GitHub it cannot reach refuses too, as [Each blob names what made it](design.md#rule-5-each-blob-names-what-made-it) asks of every writer. The two commands that stop trading, `switch pull` and `strategy off`, write their blob before they ask STS, GitHub or the journal anything, because the blob is what stops trading. Where any of them refuses or does not answer, the stop stands unjournaled, and the line says so and why. Running either again once that is fixed writes and journals a stop of its own, and the version it replaces stays unjournaled.
 
 The tool has exit codes of its own, apart from the workers' in [What each exit code means](#what-each-exit-code-means).
 
@@ -149,9 +149,9 @@ The tool has exit codes of its own, apart from the workers' in [What each exit c
 | Code | Meaning | What a person does |
 | --- | --- | --- |
 | 0 | Done, or nothing to do, with the entry that already did it named | Nothing |
-| 1 | Refused, with what the tool found and what it wrote before it stopped. A command that reads ends with 1 where the store gave an answer a rerun will not change, such as a refusal or a session token it rejects, or holds a blob this checkout cannot read, after printing everything else | Read the line, fix what it names, and run the command again. A rerun of `switch pull` writes and journals a pull of its own |
+| 1 | Refused, with what the tool found and what it wrote before it stopped. A command that reads ends with 1 where the store gave an answer a rerun will not change, such as a refusal or a session token it rejects, or holds a blob this checkout cannot read, after printing everything else | Read the line, fix what it names, and run the command again. A rerun of `switch pull` or `strategy off` writes and journals a stop of its own |
 | 2 | The arguments are wrong | Run the command with the arguments the line names |
-| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped. A command that reads ends with 3 where a read went unanswered or the store answered with a 5xx error, after printing everything else. A login the laptop cannot find or refresh sends no read at all, so it ends with 3 too, and each line says to sign in again | Sign in again with `aws login` where the line says so. Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once, apart from `switch pull`, whose rerun writes and journals a pull of its own |
+| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped. A command that reads ends with 3 where a read went unanswered or the store answered with a 5xx error, after printing everything else. A login the laptop cannot find or refresh sends no read at all, so it ends with 3 too, and each line says to sign in again | Sign in again with `aws login` where the line says so. Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once, apart from `switch pull` and `strategy off`, whose rerun writes and journals a stop of its own |
 | 4 | The kill switch is pulled, and no entry says execution's cancels for the pull are done. The line also names any failure to journal the pull | Cancel each order still open at the broker's own console, then fix what else the line names |
 
 #### The commands that read
@@ -197,7 +197,7 @@ Writing commands take more friction the more they can resume trading, so they ar
 | # | Group | Command | What it does |
 | --- | --- | --- | --- |
 | 1 | Stop trading | `ithildin switch pull` | Writes a new version of the kill switch blob |
-| 2 | Stop trading | `ithildin strategy off` | Creates a strategy's off switch |
+| 2 | Stop trading | `ithildin strategy off` | Writes a strategy's off switch |
 | 3 | Correct the record | `ithildin override` | Records a correction the book cannot work out alone |
 | 4 | Resume trading | `ithildin halt clear` | Records that a person has looked at a halt |
 | 5 | Resume trading | `ithildin strategy on` | Deletes a strategy's off switch |
@@ -232,11 +232,11 @@ Where the tool cannot run, a person pulls the switch in two steps.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
 
-This creates the strategy's off switch with a default reason and journals it, because stopping should never be slow. This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that on live the operator's credential creates no journal entry, so what journals an operator's switch-off there is open on that issue.
+This writes a new version of the strategy's off switch with a default reason and journals it, because stopping should never be slow. This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that on live the operator's credential creates no journal entry, so what journals an operator's switch-off there is open on that issue.
 
 A decision that finds the off switch already set plans no orders for the strategy, as [Prepare, once per decision](architecture/06-runtime.md#prepare-once-per-decision) says. For a switch set later, execution reads the off switch right before each of that strategy's orders, abandons them, and keeps sending the account's other strategies' orders. It never reads as a target of zero, so nothing is flattened. The strategy's cancels still go out.
 
-It refuses a strategy the account's `strategies` in `ACCOUNTS` does not name, because execution reads only those strategies' off switches. Where the off switch already stands and no `strategy_off` names its version, as after a run that died between its two writes or a blob written by hand, it journals the entry for that version. That entry names the person who ran the command, not whoever wrote the blob, and the line says so. It writes the blob before the release check, as [How to run the tool](#how-to-run-the-tool) says.
+It refuses a strategy the account's `strategies` in `ACCOUNTS` does not name, because execution reads only those strategies' off switches. Every run writes a version of its own, over any that stands, as `switch pull` does, and journals that version. So a `strategy on` that read an earlier version deletes nothing, and the switch-off it missed stays. A version an earlier run left unjournaled, after a run that died between its two writes or a blob written by hand, is replaced and stays unjournaled. It writes the blob before the release check, as [How to run the tool](#how-to-run-the-tool) says.
 
 No sort is built yet, since [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds it. So today the command prints the orders the journal holds open for the strategy and says none is cancelled. Execution abandons each new order of the strategy before it sends, and the kill switch or the broker's console cancels an order that rests.
 
@@ -315,7 +315,7 @@ A clear brings a held cash record into the book, as the case list in design.md's
 
 ###### `ithildin strategy on --account <a> --strategy <s> --reason <why>`
 
-This journals a `strategy_on` naming the version of the off switch it deletes, then deletes it with `If-Match` on that version's tag, so a switch-off that lands after its read keeps the strategy off. A run that finds a `strategy_on` already naming the version only deletes. It checks that every release still running reads `strategy_on` before it writes anything, and refuses a strategy the account's `strategies` in `ACCOUNTS` does not name. It refuses three kinds of strategy.
+This journals a `strategy_on` naming the version of the off switch it deletes, then deletes it with `If-Match` on that version's tag, so a switch-off that lands after its read keeps the strategy off. A run that finds a `strategy_on` already naming the version only deletes. A delete that gets no answer is settled by reading the off switch: gone means it landed, the same version means the run deletes it again, and a later version means a switch-off landed, which the run refuses to delete. It checks that every release still running reads `strategy_on` before it writes anything, and refuses a strategy the account's `strategies` in `ACCOUNTS` does not name. It refuses three kinds of strategy.
 
 1. A strategy with an unreleased firing of a strategy halt, naming each id. `ithildin halt clear --account <a> <haltid> --reason <why>` releases each firing, which ends its sort.
 2. A strategy retired under design.md's sample rules that has no new registration.
@@ -331,7 +331,7 @@ This journals the clear of a fired loss stop, then deletes its blob, so the gate
 
 ###### `ithildin switch clear --account <a> --reason <why>`
 
-This journals a `switch_clear` naming the pull that stands, by its version's tag and stored time, then deletes the switch with `If-Match` on that tag. So a pull that lands after its read keeps the switch set, and the command says to run it again. A run that finds a `switch_clear` already naming the pull only deletes. A switch written by hand is cleared the same way, by its version. It checks that every release still running reads `switch_clear` before it writes anything, and says whether execution journaled the pull's `switch_done`, since a clear before then leaves the broker's console to show what still rests. On a live account only the owner may, and on shadow and paper the operator may too.
+This journals a `switch_clear` naming the pull that stands, by its version's tag and stored time, then deletes the switch with `If-Match` on that tag. So a pull that lands after its read keeps the switch set, and the command says to run it again. A run that finds a `switch_clear` already naming the pull only deletes. A delete that gets no answer is settled by reading the switch: gone means it landed, the same version means the run deletes it again, and a later version means a pull landed, which the run refuses to delete. A switch written by hand is cleared the same way, by its version. It checks that every release still running reads `switch_clear` before it writes anything, and says whether execution journaled the pull's `switch_done`, since a clear before then leaves the broker's console to show what still rests. On a live account only the owner may, and on shadow and paper the operator may too.
 
 ##### Recover from a dead host
 
