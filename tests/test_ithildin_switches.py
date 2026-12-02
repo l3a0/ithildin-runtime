@@ -1086,7 +1086,10 @@ def test_a_pull_whose_rewrite_meets_a_store_error_says_a_pull_already_stands(ans
     got, _, err = run(store, "switch", "pull", "--account", NAME, "--reason", "again")
     assert got == code and store.blobs[SWITCH] == before
     # The version standing is the one this run meant to replace, which a release may hold.
-    assert "which a release may already hold, so the switch may not be pulled" in err
+    assert (
+        "a release may already hold one from before this run, so the switch may not be pulled"
+        in err
+    )
 
 
 def test_a_stop_reason_exactly_at_the_limit_is_journaled_whole() -> None:
@@ -1208,7 +1211,9 @@ def test_a_stop_whose_every_write_loses_says_whether_a_version_stands(kind) -> N
     store.key = key
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and persons(store) == []
-    assert f"A read shows a version standing at {key}, so {on}" in err
+    maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
+    assert f"A read shows a version standing at {key}, but this run cannot tell" in err
+    assert f"so {maybe}" in err and f"so {on}" not in err
 
 
 def test_no_line_of_the_four_commands_names_the_callers_aws_account() -> None:
@@ -1732,7 +1737,8 @@ def test_a_stop_whose_unanswered_write_finds_a_version_says_nothing_is_journaled
     store = LandedSilent(ready().blobs)
     code, _, err = run(store, "switch", "pull", "--account", NAME)
     assert code == ithildin.UNREACHABLE and SWITCH in store.blobs and persons(store) == []
-    assert "so the switch is pulled, but this run cannot tell it wrote that version" in err
+    assert "this run cannot tell it is its own" in err and "Nothing is journaled" in err
+    assert "so the switch may not be pulled" in err
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))
@@ -1745,7 +1751,10 @@ def test_a_lost_rewrite_that_finds_the_older_version_never_says_the_stop_is_in_f
     store.key = key
     store.then = "rewrite"
     code, _, err = run(store, *argv)
-    assert code == ithildin.UNREACHABLE and f"which a release may already hold, so {maybe}" in err
+    assert (
+        code == ithildin.UNREACHABLE
+        and f"may already hold one from before this run, so {maybe}" in err
+    )
     assert f"so {on}" not in err
 
 
@@ -1755,3 +1764,35 @@ def test_a_stops_append_that_meets_a_409_tries_again(kind) -> None:
     store = Journaling(ready().blobs)
     store.fail = Conflict("journal/x", "409 ConditionalRequestConflict")
     assert run(store, *argv)[0] == ithildin.DONE and len(persons(store)) == 1
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+@pytest.mark.parametrize("step", ["read of the tag", "create"])
+def test_a_stop_that_cannot_confirm_its_write_never_says_it_is_in_force(kind, step) -> None:
+    # The tag read gets no answer, or the create is refused, after a version from before this
+    # run stood. This run wrote nothing, so a release may hold what stands.
+    argv, key, _ = STOPS[kind]
+    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
+
+    class Unconfirmed(Memory):
+        armed = False
+
+        def head(self, at):
+            if self.armed and step == "read of the tag" and at == key:
+                self.armed = False
+                raise StoreUnavailable(at, "503 SlowDown")
+            return super().head(at)
+
+        def create(self, at, data, sha256):
+            if self.armed and step == "create" and at == key:
+                self.armed = False
+                raise StoreUnavailable(at, "403 AccessDenied")
+            return super().create(at, data, sha256)
+
+    store = Unconfirmed(ready().blobs)
+    run(store, *argv)
+    store.armed = True
+    code, _, err = run(store, *argv)
+    assert code in (ithildin.UNREACHABLE, ithildin.REFUSED) and f"so {maybe}" in err
+    assert f"so {on}" not in err and "journals a stop of its own" not in err

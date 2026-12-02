@@ -102,7 +102,6 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
             key,
             lambda: _blob(account, reason),
             _Stop(
-                "the switch is pulled",
                 "the switch is not pulled",
                 "the switch may not be pulled",
                 f"`ithildin status --account {account.name}`",
@@ -235,7 +234,6 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             key,
             lambda: _blob(account, reason, strategy=strategy),
             _Stop(
-                f"{strategy} is off",
                 f"{strategy} is not off",
                 f"{strategy} may not be off",
                 f"`ithildin status --account {account.name}`",
@@ -373,9 +371,8 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
 
 @dataclass(frozen=True)
 class _Stop:
-    """What a stop's write says: in force, not in force, maybe, and the read that settles it."""
+    """What an unconfirmed stop says: not in force, may not be, and the read that settles it."""
 
-    on: str
     off: str
     maybe: str
     status: str
@@ -406,7 +403,7 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
         except BlobMissing:
             continue
         except StoreError as error:
-            raise _unsure(store, key, said, error, "read of the tag", older=None) from None
+            raise _unsure(store, key, said, error, "read of the tag") from None
         try:
             return store.replace_if_match(key, body, sha256_of(body), was.etag), True
         except (StaleTag, BlobMissing, Conflict):
@@ -414,31 +411,24 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
             # version of this run's own over whatever stands.
             continue
         except StoreError as error:
-            raise _unsure(store, key, said, error, "rewrite", older=was.etag) from None
+            raise _unsure(store, key, said, error, "rewrite") from None
     raise _unsure(store, key, said, None)
 
 
 def _unsure(
-    store: BlobStore,
-    key: str,
-    said: _Stop,
-    error: StoreError | None,
-    step: str = "write",
-    *,
-    older: str | None = None,
+    store: BlobStore, key: str, said: _Stop, error: StoreError | None, step: str = "write"
 ) -> Refused | Unreachable:
-    """A stop's write that may not have landed: read the key once, then say what stands.
+    """A stop's write this run cannot confirm: read the key once, then say what stands.
 
-    The stop is said to be in force only where that read shows a version. A
-    create with no answer can still land after the read, so a read that shows
-    none says the stop may not be in force rather than that it is not. A
+    One rule holds: the tool says a stop is in force only where it knows its
+    own write landed, and never here. A version a read shows may be one from
+    before this run, which a release may already hold, so it says the stop may
+    not be in force. A read that shows none says the stop is not in force,
+    unless a create got no answer, which can still land after the read. A
     refusal by policy, 403, answers the same on every rerun, so it refuses.
     Anything else, other writers winning every try included, may answer on a
-    rerun, which writes a version of its own. `step` names what failed: the
-    write, or the read of the tag before a rewrite. `older` is the tag a
-    rewrite replaced: a read that still shows it shows a version from before
-    this run, which a release may already hold, so it says the stop may not be
-    in force.
+    rerun, which writes and journals a version of its own. `step` names what
+    failed.
     """
     late = False
     if error is None:
@@ -453,35 +443,26 @@ def _unsure(
     else:
         late = step == "create"
         why = f"this run's {step} of {key} got no answer ({error.answer})"
+    check = f"Run {said.status} to read whether it stands"
     try:
-        stands = store.head(key)
+        store.head(key)
     except BlobMissing:
         if late:
             what = (
                 f"{why}. A read shows no version at {key}, but the write may still land, so "
-                f"{said.maybe}. Run {said.status} to read whether it stands"
+                f"{said.maybe}. {check}"
             )
         else:
             what = f"{why}. A read shows no version at {key}, so {said.off}"
     except StoreError as again:
         answered = "refused" if again.answer.startswith("403") else "got no answer"
-        what = (
-            f"{why}, and a read of {key} {answered} ({again.answer}), so {said.maybe}. Run "
-            f"{said.status} to read whether it stands"
-        )
+        what = f"{why}, and a read of {key} {answered} ({again.answer}), so {said.maybe}. {check}"
     else:
-        if older is not None and stands.etag == older:
-            what = (
-                f"{why}. A read shows the version this run meant to replace, which a release may "
-                f"already hold, so {said.maybe}. Run {said.status} to read whether it stands"
-            )
-            return _ended(what, error)
-        what = f"{why}. A read shows a version standing at {key}, so {said.on}"
-        if error is not None:
-            what += (
-                ", but this run cannot tell it wrote that version, so nothing is journaled. A "
-                "rerun writes and journals a stop of its own"
-            )
+        what = (
+            f"{why}. A read shows a version standing at {key}, but this run cannot tell it is its "
+            f"own, and a release may already hold one from before this run, so {said.maybe}. "
+            f"{check}. Nothing is journaled"
+        )
     return _ended(what, error)
 
 
