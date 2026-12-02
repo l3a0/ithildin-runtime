@@ -219,7 +219,7 @@ The entities live in eight stores, one of them kept by marketlake, and each keep
 2. [Run records](#run-records) hold `SNAPSHOT`, `ACCOUNT_FILE`, `SIGNAL`, `DECISION_RESULT` and `OUTPUT_FILE`.
 3. [The security master](#the-security-master) holds `INSTRUMENT`.
 4. [The journal](#the-journal) holds `JOURNAL_ENTRY`.
-5. [Daily reports](#daily-reports) hold `RUN` and `REPORT`.
+5. [Daily reports](#daily-reports) hold `RUN` and `REPORT`, and beside them each session's comparison with a replay of the same day, which paper's promotion reads.
 6. [The simulated broker's account](#the-simulated-brokers-account) holds the simulator's orders and positions.
 7. [Account controls](#account-controls), the account's own blobs, hold `LEASE`, `OVERRIDE`, `RELEASE_BLOB`, `HALT_FILE`, the kill switch, the strategies' off switches, a fired loss stop and the hard caps.
 8. [Split records and saved broker statements](#split-records-and-saved-broker-statements) are recorded facts. Split records are a tracked file, and the place for saved broker statements is not yet written.
@@ -299,6 +299,8 @@ Before live, the live journal, every override, every release, every halt and eve
 #### Daily reports
 
 Daily reports hold `RUN` and `REPORT`. A `REPORT` is the daily report monitoring's stage `monitoring/report` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/report/`. A report of each decision is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred. A report is computed from what the read after the close stored, and [#374](https://github.com/l3a0/ithildin-runtime/issues/374) adds what it reads from the journal, so losing one costs nothing. The run writes it to S3 for the owner to read, not as a record.
+
+A comparison with a replay of the same day is the file `replay.json` that monitoring's stage `monitoring/replay` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. Paper's promotion job reads it, through the run's `plan.json`, which names that decision, and counts it only where the stage's result at that decision lists it by its SHA-256, so a file a halted attempt left counts for nothing. It is computed from the results the run stored, so losing one costs a session that counts toward no digest.
 
 #### The simulated broker's account
 
