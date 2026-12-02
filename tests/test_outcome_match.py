@@ -24,6 +24,7 @@ from ithildinruntime.core import (
     TARGET_OUTPUT,
     Alarm,
     BlobHeader,
+    BlobMissing,
     BlobRef,
     MatchRecord,
     Mode,
@@ -41,6 +42,7 @@ from ithildinruntime.core import (
     load_sessions,
     match_key,
     match_prefix,
+    newest_match,
     output_key,
     sha256_of,
     strategy_halts_prefix,
@@ -145,9 +147,10 @@ class Case:
             today=today,
             sessions=SESSIONS,
             now=self.now,
-            alarm=lambda kind, reason: self.raised.append(
-                raised(kind, reason, deployment="paper", live=False)
+            alarm=lambda kind, reason, scope="": self.raised.append(
+                raised(kind, reason, deployment="paper", live=False, within=scope)
             ),
+            strategies=(CHAN, OTHER),
         )
 
     def started_at(self, through: int, run: str = RUN) -> None:
@@ -300,7 +303,7 @@ def test_a_dropped_outcome_halts_that_strategy_alone_and_pages(case: Case) -> No
     assert page.row == OUTCOME_MISMATCH.row and page.section == OUTCOME_MISMATCH.section
     for said in (CHAN, AT.isoformat(), f"entry {DECIDED}", dropped.client_order_id):
         assert said in page.reason
-    assert "every other strategy trades on" in page.reason
+    assert "each strategy no mismatch halts trades on" in page.reason
     assert "Working orders that add to a position" in page.reason
     assert f"{dropped.client_order_id} (the broker's b1)" in page.reason
     assert "The operator clears it" in page.reason
@@ -332,6 +335,54 @@ def test_a_target_execution_did_not_read_from_portfolio_halts_every_strategy_of_
     case.match().run()
     assert len(case.halts()) == 1 and len(case.halts(OTHER)) == 1
     assert all(said in page.reason for page in case.raised)
+
+
+def test_an_entry_that_names_no_file_halts_every_strategy_of_the_table_it_left_out(
+    case: Case,
+) -> None:
+    # Portfolio wrote a target of chan_bollinger, and execution's entry names no file, copies
+    # no target and plans no order, so only the deployment's table names what was asked.
+    case.publish(_target())
+    case.decide(targets=(), ref=None)
+    case.match().run()
+    assert len(case.halts()) == 1 and len(case.halts(OTHER)) == 1
+    assert case.records()[0].unmatched == 2
+
+
+def test_an_entry_naming_another_file_halts_a_strategy_it_did_not_copy(case: Case) -> None:
+    ref = case.publish(_target(), _target(OTHER))
+    case.decide(targets=(_target(OTHER),), ref=BlobRef("runs/paper/elsewhere.json", ref.sha256))
+    case.match().run()
+    assert len(case.halts()) == 1 and len(case.halts(OTHER)) == 1
+
+
+def test_each_strategys_page_has_a_cause_of_its_own_so_no_pager_holds_it(case: Case) -> None:
+    targets = (_target(), _target(OTHER))
+    case.decide(targets=targets, ref=None)
+    case.match().run()
+    causes = [page.cause for page in case.raised]
+    assert len(causes) == 2 and len(set(causes)) == 2
+    assert all(cause.startswith("supervisor.outcome-mismatch:paper:") for cause in causes)
+
+
+def test_a_target_file_of_another_decision_is_unmatched(case: Case) -> None:
+    header = BlobHeader(
+        1,
+        "paper",
+        RUN,
+        PORTFOLIO_STAGE,
+        "decision",
+        AT - timedelta(days=1),
+        {},
+        "r",
+        {CHAN: "d" * 64},
+    )
+    data = encode_output(TargetPortfolio, OutputFile(header, (_target(),), False))
+    case.store.create(KEY, data, sha256_of(data))
+    case.decide(ref=BlobRef(KEY, sha256_of(data)))
+    case.match().run()
+    assert len(case.halts()) == 1
+    assert "is of the decision at" in case.raised[0].reason
 
 
 def test_a_copy_that_differs_from_portfolio_halts_that_strategy_alone(case: Case) -> None:
@@ -368,6 +419,70 @@ def test_a_second_end_entry_never_reaches_the_match_since_the_fold_refuses_it(ca
     assert case.halts() == [] and case.records() == []
 
 
+def test_a_strategy_portfolio_named_and_execution_left_out_is_unmatched(case: Case) -> None:
+    case.decide(targets=(_target(),), ref=case.publish(_target(), _target(OTHER)))
+    case.match().run()
+    assert len(case.halts(OTHER)) == 1 and case.halts() == []
+
+
+def test_a_cancel_sent_and_not_settled_stays_pending(case: Case) -> None:
+    order = planned(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("CancelSent", order)
+    case.at = AT + timedelta(days=1)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and match.through == DECIDED - 1
+
+
+def test_a_file_that_hashes_right_and_does_not_decode_is_unmatched(case: Case) -> None:
+    data = b"not a target file"
+    case.store.create(KEY, data, sha256_of(data))
+    case.decide(ref=BlobRef(KEY, sha256_of(data)))
+    case.match().run()
+    assert len(case.halts()) == 1 and "is no target file" in case.raised[0].reason
+
+
+def test_the_page_names_only_the_working_orders_that_add_to_a_position() -> None:
+    # Held long 5 shares of GLD from an earlier decision, with a working buy that adds and a
+    # working sell that reduces, both of today's dropped request.
+    case = Case()
+    earlier = AT - timedelta(days=1)
+    bought = planned(1, 5, at=earlier)
+    add(
+        case.journal,
+        DecisionEntry("paper", earlier.date().isoformat(), earlier, (), (bought,), (), {}, 2, 2),
+    )
+    for record in route("Filled", bought, decided=3):
+        add(case.journal, record)
+    adds, reduces = planned(1, 2), planned(2, -1)
+    seq = case.decide(adds, reduces, ref=case.publish())
+    for order in (adds, reduces):
+        for record in route("Acknowledged", order, decided=seq, broker=f"b{order.qty}"):
+            add(case.journal, record)
+    case.started_at(seq - 1)
+    case.match().run()
+    [page] = case.raised
+    assert "GLD +5" in page.reason
+    assert adds.client_order_id in page.reason
+    assert reduces.client_order_id not in page.reason.split("Working orders")[1]
+
+
+def test_a_run_adds_up_what_it_judged_across_decisions(case: Case) -> None:
+    case.decide(ref=case.publish())
+    later = AT + timedelta(minutes=5)
+    add(
+        case.journal,
+        DecisionEntry(
+            "paper", RUN, later, (replace(_target(), decision_at=later),), (), (), {}, 2, 2
+        ),
+    )
+    case.match().run()
+    [record] = case.records()
+    # One target at the first decision, and both of the table's at the second.
+    assert record.checked == 1 + 2 and record.unmatched == 2
+
+
 # Each request is judged once
 
 
@@ -381,6 +496,44 @@ def test_a_request_is_judged_once_by_this_process_and_by_the_next(case: Case) ->
     case.at += timedelta(minutes=1)
     case.match().run()
     assert len(case.halts()) == 1 and len(case.raised) == 1
+
+
+def test_a_later_entry_waits_behind_one_still_in_flight(case: Case) -> None:
+    first = planned(1, 5)
+    case.decide(first, ref=case.publish())
+    case.route("InDoubt", first)
+    later = AT + timedelta(minutes=5)
+    # It names no targets file, so judged alone it would halt every strategy.
+    add(
+        case.journal,
+        DecisionEntry(
+            "paper", RUN, later, (replace(_target(), decision_at=later),), (), (), {}, 2, 2
+        ),
+    )
+    case.at = AT + timedelta(hours=2)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and match.through == DECIDED - 1
+
+
+def test_a_record_is_written_as_soon_as_the_position_moves(case: Case) -> None:
+    match = case.match()
+    match.run()
+    case.decide(planned(1, 5), ref=case.publish())
+    case.at += timedelta(minutes=1)
+    match.run()
+    assert len(case.records()) == 2 and case.records()[-1].through == case.journal.head().seq
+
+
+def test_a_new_process_reads_the_newest_record_not_the_oldest(case: Case) -> None:
+    match = case.match()
+    match.run()
+    case.decide(planned(1, 5), ref=case.publish())
+    case.at += timedelta(minutes=1)
+    match.run(record=True)
+    case.at += timedelta(minutes=1)
+    case.match().run()
+    assert len(case.raised) == 1
 
 
 def test_a_crash_before_the_record_reuses_the_halt_rather_than_firing_again(case: Case) -> None:
@@ -481,6 +634,17 @@ def test_monitoring_pages_no_record_and_one_it_cannot_read_and_says_when_it_cann
     with pytest.raises(Unread, match="could not be listed"):
         MatchJob(_Unlisted(), deployment="paper", run=TODAY.isoformat()).late(at)
 
+    class _Gone(Memory):
+        def get(self, key: str) -> bytes:
+            if "/match/" in key:
+                raise BlobMissing(key, "no blob at the key")
+            return super().get(key)
+
+    gone = _Gone()
+    gone.create(match_key("paper", TODAY.isoformat(), at), b"{}", "")
+    with pytest.raises(Unread, match="was listed"):
+        MatchJob(gone, deployment="paper", run=TODAY.isoformat()).late(at)
+
 
 def test_monitoring_pages_a_stopped_match_once_in_a_run_and_still_pings() -> None:
     store = Memory()
@@ -503,3 +667,22 @@ def test_monitoring_pages_a_stopped_match_once_in_a_run_and_still_pings() -> Non
     checks.check(at)
     checks.check(at + timedelta(minutes=5))
     assert [a.row for a in alerts.alarms] == [MATCH_LATE.row]
+
+
+def test_a_key_deeper_under_match_is_no_record_the_start_or_monitoring_reads() -> None:
+    # Execution's grant on runs/*/execution/* reaches match/<x>/execution/<y>, so a key of
+    # any other form under the folder is read by nobody.
+    case = Case()
+    case.decide(planned(1, 5), ref=case.publish())
+    case.started_at(2)
+    forged = MatchRecord(RUN_RECORD_FORMAT, "paper", RUN, 10**9, 0, 0, RETIRING, AT)
+    deep = f"{match_prefix('paper', RUN)}zz/execution/x.json"
+    case.store.create(deep, encode(forged), "")
+    assert newest_match(case.store, "paper", Mode.PAPER, TODAY).through == 2
+    case.match().run()
+    assert len(case.halts()) == 1
+    # Monitoring reads the forged key as no record at all.
+    alone = Memory()
+    alone.create(deep, encode(forged), "")
+    late = MatchJob(alone, deployment="paper", run=RUN).late(AT)
+    assert late is not None and late.name == "none"

@@ -825,7 +825,7 @@ Portfolio's `target` file of each decision is the left side, because execution c
 
 | What it needs | Unmatched when |
 | --- | --- |
-| The entry names portfolio's file | Its `inputs["targets"]` is absent, names another key or other bytes than those stored, or the file is not stored. Every strategy of the decision is then unmatched |
+| The entry names portfolio's file | Its `inputs["targets"]` is absent, names another key or other bytes than those stored, or the file is not stored. Every strategy the deployment runs, and each the entry names, is then unmatched, since the entry is execution's and cannot vouch for what it left out |
 | The entry copies portfolio's target | The strategy's copy differs from the file, or the file holds no target of it |
 | Each order it planned ends | An order has no intent journaled, or has not ended once its request leaves flight |
 | Each order traces to a target | An order's strategy has no target in the file |
@@ -846,8 +846,8 @@ A request exactly at its time counts as unmatched. A decision whose orders have 
 The supervisor runs the match at its start, before it writes the release file that starts any worker, and again on each tick. One run takes five steps.
 
 1. It reads the journal and walks each `decision` entry past the position it last recorded, oldest first. A request still in flight stops the walk there.
-2. For each strategy with no outcome, it writes the strategy's halt with the cause `outcome_match`, at the decision's time. Execution's controls then refuse that strategy's new orders, and every other strategy trades on.
-3. It pages, naming the strategy, the decision, why, the strategy's open positions and each working order of it that adds to a position, for a person to cancel at the broker until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) cancels them.
+2. For each strategy with no outcome, it writes the strategy's halt with the cause `outcome_match`, at the decision's time. Execution's controls then refuse that strategy's new orders, and each strategy no mismatch halts trades on.
+3. It pages each strategy under a cause of its own, so the forwarder holds none as a repeat of another, naming the strategy, the decision, why, the strategy's open positions and each working order of it that adds to a position, for a person to cancel at the broker until [#306](https://github.com/l3a0/ithildin-runtime/issues/306) cancels them.
 4. It moves its position past every entry it judged, matched or not. So each request is judged once, and a halt a person cleared is not raised again for the same request.
 5. It stores a `MatchRecord` naming the position, how many targets it judged and what the retiring check measured, at `runs/<deployment>/<run>/match/<UTC time>.json`. It stores one each time the position moves, and at least every five minutes, `MATCH_EVERY`.
 
@@ -860,7 +860,7 @@ No strategy has a registration yet, which [#41](https://github.com/l3a0/ithildin
 #### When the match cannot run
 
 1. The supervisor alarms once as the fault starts, and tries again on each tick. While the match cannot run, a request lost without a record halts nothing.
-2. The run's stop waits for a match run at or after thirty minutes past the close. A match that has not run by an hour after the close stalls the run, so the next session's start holds every strategy.
+2. The run's stop waits for a match run at or after thirty minutes past the close. A match that has not run since then by an hour after the close stalls the run, so the next session's start holds every strategy. A run that finished counts even where a request still in flight held its position, since the supervisor's own deadlines bound that request and the next process goes on from the record.
 3. Monitoring reads the newest record's age at each decision and ping-only entry, in `monitoring/jobs.py`, and pages once a record is older than thirty minutes, `MATCH_BOUND`, or is missing or unreadable.
 
 The price of the stop's wait is a run that ends about twenty-five minutes later each session, while a lost request pages the same evening.
@@ -869,7 +869,7 @@ The stale halt, which stops a strategy's orders while its match is older than a 
 
 #### Clearing a hold waits for the match
 
-`ithildin halt clear` runs under a person's role and runs no match of its own, so the match keeps one writer. It refuses to clear the hold after a stop with no clean-shutdown record until the newest `MatchRecord` has judged past the `pause` entry that journaled the hold. The start that wrote the hold runs the match to the journal's head first, so the clear waits only where that match could not run.
+`ithildin halt clear` runs under a person's role and runs no match of its own, so the match keeps one writer. It refuses to clear the hold after a stop with no clean-shutdown record until the newest `MatchRecord` has judged past the `pause` entry that journaled the hold. The start that wrote the hold runs the match to the journal's head first. So the clear waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled or an order on the close before thirty minutes after the close, and while the match cannot run. A hold no pause names, which a hold check that could not finish writes, waits instead for a match run since the hold's own time.
 
 ### If an instance dies in the middle of a send
 

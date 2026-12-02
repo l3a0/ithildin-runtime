@@ -42,9 +42,9 @@ as unmatched. A decision whose orders have all ended is judged at once.
 2. For each strategy with no outcome, it writes the strategy's halt through
    `write_halts`, at the decision's time, so a run that crashes before its
    record reuses the unreleased key rather than raising a second firing. Then it
-   pages, naming the strategy, the decision, why, its open positions and its
-   working orders, each that adds to a position for a person to cancel at the
-   broker until #306 cancels them.
+   pages each strategy under a cause of its own, naming it, the decision, why,
+   its open positions and its working orders, each that adds to a position for
+   a person to cancel at the broker until #306 cancels them.
 3. It judges each request once. The position moves past every entry it judged,
    matched or not, so a halt a person cleared is never raised again for the
    same request.
@@ -88,6 +88,7 @@ from ithildinruntime.core import (
     Storage,
     TargetPortfolio,
     TimeInForce,
+    decision_part,
     decode_output,
     encode,
     match_key,
@@ -143,11 +144,14 @@ def judge(
     now: datetime,
     sessions: SessionTable,
     read: Callable[[str], bytes],
+    table: Sequence[str] = (),
 ) -> tuple[int, list[Unmatched]] | None:
     """How many strategy targets the `decision` entry `seq` holds, and each with no outcome.
 
-    It gives `None` while a request of the entry is in flight. `read` gets a
-    blob's bytes. Its `BlobMissing` reads as a file not stored, and any other
+    It gives `None` while a request of the entry is in flight. `table` names the
+    deployment's strategies, each judged where the entry names no file portfolio
+    wrote, since the entry is execution's and cannot vouch for what it left out.
+    `read` gets a blob's bytes. Its `BlobMissing` reads as a file not stored, and any other
     error is raised, since the match cannot judge what it cannot read.
     """
     for intent in entry.orders:
@@ -163,7 +167,9 @@ def judge(
     planned: dict[str, list[str]] = defaultdict(list)
     for intent in entry.orders:
         planned[intent.strategy].append(intent.client_order_id)
-    strategies = sorted(set(copied) | set(planned) | set(published or {}))
+    strategies = sorted(
+        set(copied) | set(planned) | set(published or {}) | (set(table) if everyone else set())
+    )
     found = []
     for strategy in strategies:
         why = everyone or _why(strategy, copied, planned[strategy], published or {}, view)
@@ -247,7 +253,8 @@ class Match:
         today: date,
         sessions: SessionTable,
         now: Callable[[], datetime],
-        alarm: Callable[[Kind, str], None],
+        alarm: Callable[[Kind, str, str], None],
+        strategies: Sequence[str] = (),
     ) -> None:
         self._store = store
         self._storage = storage
@@ -259,6 +266,7 @@ class Match:
         self._sessions = sessions
         self._now = now
         self._alarm = alarm
+        self._strategies = tuple(strategies)
         self._journal = Journal(store, account)
         # The journal position judged through, read once from the newest record.
         self._through: int | None = None
@@ -283,7 +291,8 @@ class Match:
         checked = 0
         found: list[Unmatched] = []
         for seq in sorted(s for s in view.decisions if s > self._through):
-            judged = judge(seq, view.decisions[seq], view, now, self._sessions, self._store.get)
+            entry = view.decisions[seq]
+            judged = judge(seq, entry, view, now, self._sessions, self._store.get, self._strategies)
             if judged is None:
                 through = seq - 1
                 break
@@ -341,12 +350,15 @@ class Match:
                 journal_clears=clears,
                 cause=MATCH_CAUSE,
             )
+            # Scoped by strategy and decision, so a pager holds no strategy's page as a repeat
+            # of another's, and each mismatch pages once, since it is judged once.
             self._alarm(
                 OUTCOME_MISMATCH,
                 f"{self._deployment}: {reason}. A halt holds {strategy}, so it sends no new "
-                f"order, and every other strategy trades on. {_held(view, strategy)}. "
+                f"order, and each strategy no mismatch halts trades on. {_held(view, strategy)}. "
                 f"{who(self._mode)}, with `ithildin halt clear` once the cause is found, and "
                 "`ithildin halt explain` names the halt",
+                f"{strategy}:{decision_part(first.decision_at)}",
             )
 
 

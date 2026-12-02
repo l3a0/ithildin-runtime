@@ -67,6 +67,7 @@ from ithildinruntime.core import (
     code_of,
     decode,
     load_sessions,
+    match_keys,
     match_prefix,
     output_key,
     page_claim_key,
@@ -244,7 +245,7 @@ class MatchJob:
     def late(self, at: datetime) -> Late | None:
         prefix = match_prefix(self._deployment, self._run)
         try:
-            keys = self._store.list(prefix, None)
+            keys = match_keys(self._store.list(prefix, None), prefix)
         except StoreError as error:
             raise Unread("records", f"{prefix} could not be listed: {code_of(error)}") from None
         if not keys:

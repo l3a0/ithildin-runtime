@@ -136,7 +136,9 @@ OUTCOME_MISMATCH = Kind(
 MATCH_STOPPED = Kind("supervisor.match-stopped", _SAMPLES, _STOPPED)
 
 
-def raised(kind: Kind, reason: str, *, deployment: str, live: bool) -> Alarm:
-    """`kind`'s alarm, scoped to `deployment`, with who clears read from the mode where it can."""
+def raised(kind: Kind, reason: str, *, deployment: str, live: bool, within: str = "") -> Alarm:
+    """`kind`'s alarm, scoped to `deployment` and to `within` where given, with who clears read
+    from the mode where it can."""
     clears = Clears.on(live) if kind.clears is Clears.BY_MODE else None
-    return kind(reason, scope=deployment, clears=clears)
+    scope = f"{deployment}:{within}" if within else deployment
+    return kind(reason, scope=scope, clears=clears)

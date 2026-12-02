@@ -59,7 +59,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from .codec import decode
-from .keys import match_prefix, run_part
+from .keys import match_keys, match_prefix, run_part
 from .ports import BlobStore
 from .records import Mode, _Record
 from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
@@ -191,7 +191,8 @@ def newest_match(store: BlobStore, deployment: str, mode: Mode, today: date) -> 
     """
     day = today
     while day >= today - MATCH_LOOK_BACK:
-        keys = store.list(match_prefix(deployment, run_part(mode, day, day)), None)
+        prefix = match_prefix(deployment, run_part(mode, day, day))
+        keys = match_keys(store.list(prefix, None), prefix)
         if keys:
             return decode(store.get(keys[-1]), MatchRecord)
         day -= timedelta(days=1)

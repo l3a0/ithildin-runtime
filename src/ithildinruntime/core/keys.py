@@ -57,6 +57,7 @@ __all__ = [
     "ping_entry_key",
     "plan_key",
     "match_key",
+    "match_keys",
     "match_prefix",
     "plan_lease_key",
     "promotion_record_key",
@@ -255,6 +256,20 @@ def match_prefix(deployment: str, run: str) -> str:
 def match_key(deployment: str, run: str, at: datetime) -> str:
     """The supervisor's record of one run of the outcome match, finished at `at`."""
     return f"{match_prefix(deployment, run)}{utc_time_part(at)}.json"
+
+
+# A match record's name under its run's `match/` folder, as `match_key` builds it.
+_MATCH_NAME = re.compile(r"[0-9]{8}T[0-9]{6}\.[0-9]{6}Z\.json")
+
+
+def match_keys(keys: list[str], prefix: str) -> list[str]:
+    """The keys under `prefix` that `match_key` builds, in order.
+
+    Another role's grant on a stage's folder can reach a deeper key under
+    `match/`, since a wildcard in a resource crosses `/`, so a reader takes only
+    a name of the record's own form directly under the folder.
+    """
+    return [key for key in keys if _MATCH_NAME.fullmatch(key.removeprefix(prefix))]
 
 
 def comparison_key(deployment: str, run: str) -> str:

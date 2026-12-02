@@ -404,18 +404,24 @@ def test_a_rerun_after_the_release_blob_finds_it_and_journals_once() -> None:
 HOLD = "supervisor-unclean_stop-20261201T143000Z-1"
 
 
-def _held(store: Memory, *, paused: bool = True, through: int | None = None) -> str:
-    """A hold of chan_bollinger, its pause where `paused`, and a match record at `through`."""
+def _held(
+    store: Memory,
+    *,
+    paused: bool = True,
+    through: int | None = None,
+    pauses: tuple[tuple[str, ...], ...] = (("chan_bollinger",),),
+) -> str:
+    """A hold of chan_bollinger, a pause naming each of `pauses` where `paused`, and a match
+    record at `through`."""
     at = datetime(2026, 12, 1, 14, 30, tzinfo=UTC)
     put(
         store, strategy_halt_key(NAME, "chan_bollinger", "supervisor", "unclean_stop", at, 1), b"{}"
     )
     if paused:
         journal = Journal(store, NAME, WRITER)
-        pause = PauseEntry(
-            SHADOW.deployment, "2026-11-30", None, ("chan_bollinger",), "unclean", (), True
-        )
-        journal.record(journal.view(), pause, NOW)
+        for named in pauses:
+            pause = PauseEntry(SHADOW.deployment, "2026-11-30", None, named, "unclean", (), True)
+            journal.record(journal.view(), pause, NOW)
     if through is not None:
         run = run_part(SHADOW.mode, NOW.date(), NOW.date())
         made = MatchRecord(1, SHADOW.deployment, run, through, 0, 0, "nothing", NOW)
@@ -428,26 +434,38 @@ def test_a_strategy_halts_clear_names_its_strategy() -> None:
     firing = _held(store, through=2)
     code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "confirmed")
     assert (code, err) == (ithildin.DONE, "")
-    assert entries(store)[-1] == ClearEntry(firing, None, "confirmed", BY)
+    assert entries(store) == [ClearEntry(firing, None, "confirmed", BY)]
+
+
+def test_a_hold_no_pause_names_clears_once_a_match_has_run_since_it() -> None:
+    store = store_with_halt()
+    # The hold's own time is 14:30 on 2026-12-01, and the record is at NOW, 20:00 that day.
+    firing = _held(store, paused=False, through=0)
+    code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
+    assert (code, err) == (ithildin.DONE, "")
 
 
 @pytest.mark.parametrize(
-    ("paused", "through", "said"),
+    ("paused", "through", "said", "pauses"),
     [
-        (False, None, "no pause entry names chan_bollinger yet"),
-        (True, None, "has stored no record"),
-        (True, 1, "has judged through entry 1"),
+        (False, None, "a hold no pause entry names", ()),
+        (True, None, "has stored no record", ()),
+        (True, 1, "has judged through entry 1", ()),
+        # Another strategy's pause does not count, and with two pauses the newer decides.
+        (True, None, "a hold no pause entry names", (("other",),)),
+        (True, 2, "pause at entry 3", (("chan_bollinger",), ("chan_bollinger",))),
     ],
 )
 def test_a_holds_clear_waits_for_the_outcome_match_to_pass_its_pause(
-    paused: bool, through: int | None, said: str
+    paused: bool, through: int | None, said: str, pauses: tuple
 ) -> None:
     store = store_with_halt()
-    firing = _held(store, paused=paused, through=through)
+    kept = {"pauses": pauses} if pauses else {}
+    firing = _held(store, paused=paused, through=through, **kept)
     before = dict(store.blobs)
     code, out, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "early")
     assert code == ithildin.REFUSED and out == ""
-    assert said in err and "Run the clear again once it has" in err
+    assert said in err and "Run the clear again once a later run" in err
     assert store.blobs == before
 
 

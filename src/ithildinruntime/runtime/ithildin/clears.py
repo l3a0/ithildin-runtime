@@ -17,7 +17,7 @@ import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 
 from ithildinruntime.core import (
     Account,
@@ -178,34 +178,45 @@ def _matched_past_hold(tools: Tools, account: Account, view: View, firing: str) 
     The supervisor's start runs the outcome match to the journal's head before it
     releases a worker, and the clear runs no match of its own, so the match keeps
     one writer. So a hold's clear waits for the newest match record to reach the
-    `pause` entry that journaled the hold, which a start writes after the halt.
+    `pause` entry that journaled the hold, which a start writes after the halt. A
+    hold no pause names, which a hold check that could not finish writes, waits
+    instead for a record written at or after the halt's own time.
     """
     strategy, _, name = firing.partition("/")
     if not name.startswith(_HOLD):
         return
     pauses = [seq for seq, pause in view.pauses.items() if strategy in pause.strategies]
-    if not pauses:
-        raise Refused(
-            f"{firing} is the hold after a stop with no clean-shutdown record, and no pause entry "
-            f"names {strategy} yet, so the outcome match cannot be shown to have judged every "
-            "request of the stopped run. The supervisor's next start journals the pause and runs "
-            "the match past it. Run the clear again once it has"
-        )
-    held = max(pauses)
     try:
         found = newest_match(tools.store, account.deployment, account.mode, tools.now().date())
     except (StoreError, CodecError) as error:
         raise Unreachable(f"the newest outcome match record could not be read: {error}") from None
     reached = (
-        "has stored no record" if found is None else f"has judged through entry {found.through}"
+        "has stored no record"
+        if found is None
+        else f"has judged through entry {found.through}, at {found.ran_at:%Y-%m-%dT%H:%M}Z"
     )
+    after = (
+        "The match stops below a request still in flight, an order in doubt or a cancel not "
+        "settled, and below everything where it could not run, which its own alarm names. Run "
+        "the clear again once a later run of the supervisor's match has passed it"
+    )
+    if not pauses:
+        halted_at = datetime.strptime(name.split("-")[2], "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+        if found is None or found.ran_at < halted_at:
+            raise Refused(
+                f"{firing} is a hold no pause entry names, such as one a hold check that could "
+                f"not finish wrote at {halted_at:%Y-%m-%dT%H:%M}Z, and the outcome match of "
+                f"deployment {account.deployment} {reached}, so no run of it since the hold has "
+                f"judged each request {strategy} made. {after}"
+            )
+        return
+    held = max(pauses)
     if found is None or found.through < held:
         raise Refused(
             f"{firing} is the hold after a stop with no clean-shutdown record, journaled by the "
             f"pause at entry {held}, and the outcome match of deployment {account.deployment} "
             f"{reached}. A clear now could let {strategy} trade before each request of the "
-            "stopped run is judged. It waits for the supervisor's next start or tick to run the "
-            f"match past entry {held}. Run the clear again once it has"
+            f"stopped run is judged. {after}"
         )
 
 

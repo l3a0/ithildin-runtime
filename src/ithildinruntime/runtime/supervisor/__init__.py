@@ -25,8 +25,8 @@ One start runs in this order.
    and alarms on each strategy a halt still holds from before. A hold check
    that cannot finish writes no plan and no release file.
    Then it runs the outcome match and the retiring check to the journal's head,
-   as `match` says, so a strategy is enabled only once both have run, and alarms
-   where they could not.
+   as `match` says. Where they could not run it alarms and still releases its
+   workers, and a clear of a held strategy waits for a match run past its hold.
 4. It records its own start, numbered one past the newest of its boot, only now
    that the hold has finished, so a start that died mid-hold leaves none.
 5. It stores the run's plan, create-only. An equal plan already stored is
@@ -60,7 +60,7 @@ One start runs in this order.
    read. The stop reads them again, and stores no stop and ends with 1 where it
    cannot.
 9. A result still missing `STALL_AFTER_CLOSE` past the close, an outcome match
-   that has not run past the session's last request by then, or a ping-only
+   that has not run since `IN_FLIGHT_AFTER_CLOSE` past the close, or a ping-only
    entry monitoring has not recorded that long past the entry's own time,
    alarms, naming each against its own time, and the start ends with no stop.
    Where this start's alarms named a strategy held, by its own hold, by a halt
@@ -93,7 +93,6 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Heartbeat,
-    Kind,
     Mode,
     OrderRecord,
     OrderState,
@@ -267,8 +266,8 @@ class Supervisor:
         self._alerts = alerts
         # Who clears each alarm is read from the mode here, once, and no call site passes it.
         live = self._mode is Mode.LIVE
-        self._raise: Callable[[Kind, str], None] = lambda kind, reason: alerts.alarm(
-            raised(kind, reason, deployment=deployment, live=live)
+        self._raise: Callable[..., None] = lambda kind, reason, scope="": alerts.alarm(
+            raised(kind, reason, deployment=deployment, live=live, within=scope)
         )
         self._release_file = release_file
         self._wait = wait
@@ -362,6 +361,7 @@ class Supervisor:
                 sessions=self._sessions,
                 now=self._timer.now,
                 alarm=self._raise,
+                strategies=[s.name for s in self._table.strategies],
             )
             self._check(record=True)
         # Recorded only once the hold has finished, so a start that died mid-hold, or whose
@@ -637,8 +637,8 @@ class Supervisor:
                     parts.append(f"{plan.run} has no result for {stages} an hour after the close")
                 if unmatched:
                     parts.append(
-                        f"the outcome match has not run past {plan.run}'s last request an hour "
-                        "after the close"
+                        f"the outcome match of {plan.run} has not run since thirty minutes after "
+                        "the close, an hour after it"
                     )
                 parts += [
                     f"monitoring has not recorded {plan.run}'s ping-only entry at "

@@ -274,7 +274,7 @@ def test_the_stop_waits_for_every_result_and_a_match_thirty_minutes_past_the_clo
 ) -> None:
     world.opened()
     world.ran()
-    world.timer.at = CLOSE - timedelta(minutes=30)
+    world.timer.at = CLOSE - timedelta(minutes=27)
     added = []
 
     def tick(w: World) -> None:
@@ -1636,7 +1636,24 @@ def test_a_match_that_cannot_run_alarms_once_and_leaves_the_stop_to_the_stall(
     hour = timedelta(minutes=60)
     assert hour <= world.timer.at - CLOSE < hour + timedelta(seconds=TICK)
     stall = [a for a in world.raised() if a.cause.startswith("supervisor.stall")]
-    assert len(stall) == 1 and "the outcome match has not run past" in stall[0].reason
+    assert len(stall) == 1 and "has not run since thirty minutes after the close" in stall[0].reason
+
+
+def test_a_match_fault_that_ends_and_starts_again_alarms_again(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.results()
+    world.timer.at = CLOSE
+
+    # The store refuses the match's record on the first tick, takes it on the next, and refuses
+    # it again five minutes later, when the next record is due.
+    def refused(call: str, key: str) -> bool:
+        return call == "create" and "/match/" in key and world.ticks in (0, 31)
+
+    _refusing(world, refused)
+    world.supervisor(boot="boot-b").run(TODAY)
+    stopped = [a for a in world.raised() if a.cause.startswith("supervisor.match-stopped")]
+    assert len(stopped) == 2
 
 
 def test_a_result_read_that_does_not_answer_waits_for_the_next_tick(world: World) -> None:
