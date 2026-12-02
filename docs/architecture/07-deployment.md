@@ -340,7 +340,7 @@ On shadow the files reach the VM through its start-up data, which `infra/shadow/
 1. It turns off apt's unattended upgrades and their daily timers, and holds every snap, so nothing on the VM changes in place.
 2. It installs Docker from Ubuntu's archive at a fixed snapshot, over HTTPS, so every boot of one template version installs the same version.
 3. It installs `gh` from GitHub's release, checked against a SHA-256, because the archive's `gh` has no `gh attestation`.
-4. It fetches each host file from GitHub at that commit, refuses any whose SHA-256 differs, and installs the scripts and `machine.toml` under `/usr/lib/ithildin/` and the units, users and directories where systemd reads them. It writes `/etc/ithildin/provision.toml`.
+4. It fetches each host file from GitHub at that commit, refuses any whose SHA-256 differs, and installs the scripts and `machine.toml` under `/usr/lib/ithildin/` and the units, users and directories where systemd reads them, through `install` in `host/ithildin_provision.py`, which CI's units check runs on `host/ci/` too. It writes `/etc/ithildin/provision.toml`.
 5. It writes `/usr/lib/ithildin/trusted_root.jsonl` with `gh attestation trusted-root`.
 6. It starts the units a boot starts.
 
@@ -958,7 +958,7 @@ The apply creates a numbered version of the launch template and passes it to the
 
 So until a refresh succeeds, the group names the version its VMs ran before the refresh started, and a VM lost outside a refresh is replaced from that version, as [Item 1](#item-1-how-a-lost-vm-is-replaced) says. A job that dies before its refresh starts leaves the group as it was, and a refresh that has started runs to its end in AWS without the job.
 
-After a rollback, the template's newest version holds the new image while the group still names the old one, so the next apply sees no change and starts no refresh. So the scheduled drift check compares the version the group names, and the version each VM runs, with the version the code makes, and reports any difference.
+After a rollback, the template's newest version holds the new image while the group still names the old one, so the next apply sees no change and starts no refresh. So the scheduled drift check compares the version the group names, and the version each VM runs, with the version the code makes, and reports any difference. On shadow today, `check` in `infra/ci/vm_rollout.py` fails every shadow apply while the group names an older version than the template's newest, and the drift check reuses or replaces it.
 
 ##### What a refused apply does
 
@@ -975,7 +975,7 @@ The apply then waits for the next window and runs again from its first step, as 
 | The cluster of three | Keeps at least 66 percent of the group healthy | The refresh replaces one of the three VMs at a time, so two stay up throughout |
 | Slice 1's group of one | Sets a maximum healthy percentage of 200 | The group starts the new VM beside the old one, and terminates the old one only once the new one completes its hook |
 
-Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow the apply job starts the refresh right after its apply, whatever the time, which the first rule of [Item 6](#item-6-how-a-new-vm-image-rolls-out) does not allow, and whether shadow may until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window is a question for the owner on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
+Though its new VM starts beside the old one, slice 1's group of one still refreshes only outside sessions on paper and live. On shadow alone, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window, the apply job starts the refresh right after its apply, whatever the time. The price is that a VM change merged during a session replaces shadow's VM mid-session, which halts that session's execution until the owner releases it, and costs no money, since shadow holds no broker key.
 
 ##### How a new VM proves itself before it serves
 

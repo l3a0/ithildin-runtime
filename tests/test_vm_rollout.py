@@ -46,7 +46,7 @@ def plan(before: int | None = None, **changes: list[str]) -> dict:
         ({}, "none"),
     ],
 )
-def test_the_plan_alone_says_whether_a_refresh_starts(changes, expected) -> None:
+def test_the_plan_says_what_the_apply_does_to_the_vm(changes, expected) -> None:
     assert rollout.classify(plan(**changes)) == (expected, 0)
 
 
@@ -159,50 +159,76 @@ def test_a_refresh_still_running_at_the_limit_fails_the_job() -> None:
     assert all(c[c.index("--instance-refresh-ids") + 1] == "r-1" for c in described)
 
 
-def described(named: str, newest: str, tried: tuple[str, ...]) -> Aws:
+def described(named: str, newest: str, capacity: int = 1, healthy: int = 1) -> Aws:
+    instances = [{"LifecycleState": "InService", "HealthStatus": "Healthy"}] * healthy
     return Aws(
         {
             "describe-auto-scaling-groups": [
-                {"AutoScalingGroups": [{"LaunchTemplate": {"Version": named}, "Instances": []}]}
+                {
+                    "AutoScalingGroups": [
+                        {
+                            "LaunchTemplate": {"Version": named},
+                            "DesiredCapacity": capacity,
+                            "Instances": instances,
+                        }
+                    ]
+                }
             ],
             "describe-launch-templates": [
                 {"LaunchTemplates": [{"LatestVersionNumber": int(newest)}]}
-            ],
-            "describe-instance-refreshes": [
-                {
-                    "InstanceRefreshes": [
-                        {"DesiredConfiguration": {"LaunchTemplate": {"Version": v}}} for v in tried
-                    ]
-                }
             ],
         }
     )
 
 
-def test_an_apply_that_changes_nothing_passes_while_the_group_runs_the_newest_version() -> None:
-    assert rollout.check("g", "lt-1", described("5", "5", ())) == 0
+def test_an_apply_passes_while_the_group_runs_the_newest_version_with_a_vm_in_service() -> None:
+    assert rollout.check("g", "lt-1", described("5", "5")) == 0
 
 
-def test_a_version_an_earlier_apply_made_and_never_rolled_out_fails_the_job() -> None:
-    """A job that died between its apply and its refresh leaves this, and a re-run's plan
-    sees no change, so only this check stops the re-run from passing."""
-    assert rollout.check("g", "lt-1", described("5", "6", ("5",))) == 1
-
-
-def test_a_version_a_refresh_tried_and_rolled_back_is_not_started_again() -> None:
-    aws = described("5", "6", ("5", "6"))
-    assert rollout.check("g", "lt-1", aws) == 0
+def test_an_apply_fails_while_the_group_runs_an_older_version_whatever_refreshes_did() -> None:
+    """A rollout that failed, rolled back, timed out or never started keeps the job red
+    until a newer version rolls out, so a re-run never passes on a refresh's word."""
+    aws = described("5", "6")
+    assert rollout.check("g", "lt-1", aws) == 1
     assert not [c for c in aws.calls if c[1] == "start-instance-refresh"]
+
+
+def test_an_apply_fails_while_no_vm_is_in_service() -> None:
+    """A re-run after a first VM that never came up, or after the capacity went back up."""
+    assert rollout.check("g", "lt-1", described("5", "5", capacity=1, healthy=0)) == 1
+
+
+def test_a_group_taken_down_on_purpose_passes() -> None:
+    assert rollout.check("g", "lt-1", described("5", "5", capacity=0, healthy=0)) == 0
+
+
+def test_raising_the_capacity_waits_for_the_vm_as_a_create_does() -> None:
+    capacity = {
+        "resource_changes": [
+            {
+                "address": rollout.GROUP,
+                "change": {
+                    "actions": ["update"],
+                    "before": {"desired_capacity": 0},
+                    "after": {"desired_capacity": 1},
+                },
+            }
+        ]
+    }
+    assert rollout.classify(capacity) == ("create", 0)
+    change = capacity["resource_changes"][0]["change"]
+    change["before"], change["after"] = change["after"], change["before"]
+    assert rollout.classify(capacity) == ("none", 0)
 
 
 def test_a_template_change_that_makes_no_version_starts_no_refresh_and_checks() -> None:
     """A change to the template's tags alone updates it without a new version."""
-    aws = described("6", "6", ("6",))
+    aws = described("6", "6")
     assert rollout.refresh("g", "lt-1", "6", 300, aws, before=6) == 0
     assert not [c for c in aws.calls if c[1] == "start-instance-refresh"]
-    rolled_back = described("5", "6", ("6",))
-    assert rollout.refresh("g", "lt-1", "6", 300, rolled_back, before=6) == 0
-    assert not [c for c in rolled_back.calls if c[1] == "start-instance-refresh"]
+    behind = described("5", "6")
+    assert rollout.refresh("g", "lt-1", "6", 300, behind, before=6) == 1
+    assert not [c for c in behind.calls if c[1] == "start-instance-refresh"]
 
 
 @pytest.mark.parametrize("version", ["$Latest", "$Default", ""])
@@ -267,14 +293,11 @@ with open(os.environ["CALLS"], "a") as log:
     log.write(json.dumps(args) + "\\n")
 group = {
     "LaunchTemplate": {"Version": os.environ["NAMED"]},
+    "DesiredCapacity": 1,
     "Instances": [{"LifecycleState": "InService", "HealthStatus": "Healthy"}],
 }
 newest = int(os.environ["NEWEST"])
-if "--instance-refresh-ids" in args:
-    refreshes = [{"Status": "Successful"}]
-else:
-    tried = [v for v in os.environ["TRIED"].split(",") if v]
-    refreshes = [{"DesiredConfiguration": {"LaunchTemplate": {"Version": v}}} for v in tried]
+refreshes = [{"Status": "Successful"}]
 answers = {
     "describe-auto-scaling-groups": {"AutoScalingGroups": [group]},
     "describe-launch-templates": {"LaunchTemplates": [{"LatestVersionNumber": newest}]},
@@ -300,7 +323,7 @@ def vm_output() -> dict:
 
 
 def run_step(
-    tmp_path: Path, rollout_kind: str, before: str, named: str, newest: str, tried: str = ""
+    tmp_path: Path, rollout_kind: str, before: str, named: str, newest: str
 ) -> tuple[int, list[list[str]]]:
     bin_ = tmp_path / "bin"
     bin_.mkdir()
@@ -318,7 +341,6 @@ def run_step(
         "CALLS": str(calls),
         "NAMED": named,
         "NEWEST": newest,
-        "TRIED": tried,
     }
     done = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", step("Roll the VM out")["run"]],

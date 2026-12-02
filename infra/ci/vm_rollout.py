@@ -6,21 +6,23 @@ the version the group named before it started. So the shadow apply job does four
 
 1. `classify` reads the job's saved plan, as `tofu show -json` prints it, and prints what
    the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
-   version before the apply. `create` is a plan that creates the group, and `refresh` one
-   that changes the launch template of a group that exists. It refuses a plan that deletes
-   or replaces the group or the template, which the apply role could not carry out.
-2. `wait-create` waits, after the apply that created the group, until the group's VM is in
-   service, which it is only once the VM completed its launch hook.
+   version before the apply. `create` is a plan that creates the group or raises its
+   capacity, and `refresh` one that changes the launch template of a group that exists.
+   It refuses a plan that deletes or replaces the group or the template, which the apply
+   role could not carry out.
+2. `wait-create` waits, after such an apply, until the group's VM is in service, which it
+   is only once the VM completed its launch hook.
 3. `refresh` starts an instance refresh when the apply made a newer template version than
    the plan saw, with that version as its desired configuration, automatic rollback and a
    maximum healthy percentage of 200, and waits for it to end. It fails unless AWS reports
    it `Successful`. A change to the template's tags alone makes no version, and then it
    only checks, as `check` does.
-4. `check`, after every other apply, fails where the template's newest version is not the
-   group's and no refresh has ever named it, which is a version an earlier apply made and
-   never rolled out, such as one whose job died before its refresh. A version a refresh
-   named and rolled back is never started again on its own, because the next apply would
-   start the failed version again. The owner rolls such a version out by hand.
+4. `check`, after every other apply, fails unless the group names the template's newest
+   version and, where its capacity is above 0, holds a healthy VM in service. So a
+   rollout that failed, rolled back, timed out or never started keeps failing every later
+   shadow apply until a merge makes a newer version that rolls out, or the owner rolls one
+   out by hand. It never starts a refresh itself, because the newest version may be one a
+   refresh already rolled back.
 
 Each wait fails at its limit, past the launch hook's heartbeat, so a VM that never comes
 up fails the job, which GitHub emails to the owner. Until #11 routes Auto Scaling's events
@@ -68,49 +70,42 @@ def classify(plan: dict) -> tuple[str, int]:
         if "delete" in change["actions"]:
             raise SystemExit(f"the plan deletes or replaces {address}, which no apply may do")
     before = (changes.get(TEMPLATE, {}).get("before") or {}).get("latest_version") or 0
-    if "create" in changes.get(GROUP, {}).get("actions", []):
+    group = changes.get(GROUP, {})
+    if "create" in group.get("actions", []):
+        return "create", int(before)
+    capacity = [(group.get(k) or {}).get("desired_capacity") or 0 for k in ("before", "after")]
+    if group.get("actions") == ["update"] and capacity[1] > capacity[0]:
         return "create", int(before)
     if changes.get(TEMPLATE, {}).get("actions") == ["update"]:
         return "refresh", int(before)
     return "none", int(before)
 
 
-def versions(group: str, template: str, call: Aws) -> tuple[str, str, set[str]]:
-    """The version the group names, the template's newest, and every version a refresh named."""
+def check(group: str, template: str, call: Aws = aws) -> int:
+    """Fail unless the group runs the template's newest version, with a VM in service."""
     groups = call(
         ["autoscaling", "describe-auto-scaling-groups", "--auto-scaling-group-names", group]
     ).get("AutoScalingGroups", [])
-    named = str(groups[0].get("LaunchTemplate", {}).get("Version", "")) if groups else ""
     found = call(["ec2", "describe-launch-templates", "--launch-template-ids", template])
     templates = found.get("LaunchTemplates", [])
+    named = str(groups[0].get("LaunchTemplate", {}).get("Version", "")) if groups else ""
     newest = str(templates[0].get("LatestVersionNumber", "")) if templates else ""
-    refreshes = call(
-        ["autoscaling", "describe-instance-refreshes", "--auto-scaling-group-name", group]
-    ).get("InstanceRefreshes", [])
-    tried = {
-        str(r.get("DesiredConfiguration", {}).get("LaunchTemplate", {}).get("Version", ""))
-        for r in refreshes
-    }
-    return named, newest, tried
-
-
-def check(group: str, template: str, call: Aws = aws) -> int:
-    named, newest, tried = versions(group, template, call)
     if not named or not newest:
         print(f"{group}: the group's or the template's version could not be read", file=sys.stderr)
         return 1
-    if named == newest:
-        print(f"{group}: runs the template's newest version, {newest}")
-        return 0
-    if newest in tried:
-        print(f"{group}: runs version {named}; a refresh already tried {newest} and it rolled back")
-        return 0
-    print(
-        f"{group}: runs version {named}, and version {newest} was never rolled out. "
-        "docs/what-a-person-runs.md's 'Roll out a template version by hand' says what to do",
-        file=sys.stderr,
-    )
-    return 1
+    if named != newest:
+        print(
+            f"{group}: runs version {named}, not the template's newest, {newest}. A refresh "
+            "to it failed, rolled back, is still running or never started. "
+            "docs/what-a-person-runs.md's 'Roll out a template version by hand' says what to do",
+            file=sys.stderr,
+        )
+        return 1
+    if groups[0].get("DesiredCapacity", 0) > 0 and not in_service(group, call):
+        print(f"{group}: runs version {newest}, and no VM is in service", file=sys.stderr)
+        return 1
+    print(f"{group}: runs the template's newest version, {newest}")
+    return 0
 
 
 def in_service(group: str, call: Aws) -> bool:

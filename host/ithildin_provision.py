@@ -1,4 +1,4 @@
-"""The VM's provisioning step: its settings, its credentials, its pin, its firewall and its hook.
+"""The VM's provisioning step: its settings, credentials, pin, firewall, hook and install.
 
 The units under host/<environment>/systemd run each command as root on a VM in AWS,
 never on CI's one machine, whose units check writes its own stand-ins. Like
@@ -15,7 +15,7 @@ runtime/units.py writes and a test holds. The VM's start-up data writes
 `/etc/ithildin/provision.toml`, which holds the two values no tracked file holds,
 marketlake's bucket and its prefix, and no secret. The start-up data infra/shadow/vm.tf
 writes fetches every host file from GitHub at one commit, checks each against its
-SHA-256, and installs it.
+SHA-256, and installs them with item 6.
 
 1. `settings` writes each unit's settings file, with the keys runtime/settings.py
    reads, the host's settings, and the files holding the push topic's address and the
@@ -52,7 +52,8 @@ SHA-256, and installs it.
 
 6. `install <host> <environment>`, run once by the start-up data after it has checked each
    file, installs the environment's units, users, directories and the two scripts. CI's
-   units check runs the same function on host/ci.
+   units check runs the same function on host/ci. No unit runs it, so its failure ends the
+   start-up data, which leaves the launch hook uncompleted, rather than paging.
 
 Nothing it prints names a credential, an address or an account, so no AWS answer's
 message is printed, only its code. Each failure ends with 1 and one line saying why,
