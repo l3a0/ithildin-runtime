@@ -1250,7 +1250,33 @@ def test_strategies_whose_names_meet_a_limits_name_page_apart(world: World) -> N
         ),
     )
     world.decide(FIRST, sized=named, holds=book({"a": held, "a-max_position": held}))
-    assert len(cuts(world)) == 2
+    assert [a.cause for a in cuts(world)] == [
+        f"{CUT_TARGET.cause}:a:max_position-max_gross:deep",
+        f"{CUT_TARGET.cause}:a-max_position:max_gross:deep",
+    ]
+    for name, limits in (("a", "max_position-max_gross"), ("a-max_position", "max_gross")):
+        claim = cut_claim(name, f"{limits}:deep")
+        assert world.store.get(page_claim_key(DEPLOYMENT, RUN, claim))
+
+
+DEPTHS = {
+    # Under half of 10 is deep, and 4 is one share under it.
+    "under-half": ({USO: 10}, {USO: 10}, {USO: 4}, "deep"),
+    # Half of the smaller count: 4 of 6 with no limit is light, though under half of 10 held.
+    "against-the-count-with-no-limit": ({USO: 10}, {USO: 6}, {USO: 4}, "light"),
+    "against-what-is-held": ({USO: 6}, {USO: 10}, {USO: 4}, "light"),
+    # One deep leg makes the cut deep.
+    "one-leg-deep": ({GLD: 4, USO: 10}, {GLD: 4, USO: 10}, {GLD: 3, USO: 1}, "deep"),
+}
+
+
+@pytest.mark.parametrize("case", DEPTHS)
+def test_a_cut_is_deep_where_a_leg_is_under_half_of_the_smaller_count(world: World, case) -> None:
+    held, wanted, targeted, depth = DEPTHS[case]
+    targets, sizings, holds = cut(FIRST, held, wanted, targeted)
+    world.decide(FIRST, sized=(targets, sizings), holds=holds)
+    (alarm,) = cuts(world)
+    assert alarm.cause == f"{CUT_TARGET.cause}:chan:max_net:{depth}"
 
 
 def test_a_page_names_only_the_legs_cut_below_what_is_held(world: World) -> None:

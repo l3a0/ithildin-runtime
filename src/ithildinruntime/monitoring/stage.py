@@ -30,7 +30,8 @@ six steps, in order.
    the caps, so a file it lists that monitoring cannot read halts monitoring,
    and that halt pages. A strategy's cut pages once in a run for each set of
    limits that cut it and each depth, light or deep, where deep leaves a leg
-   under half of what is held or what no limit gives. So a cap that holds all
+   under half of the smaller of what is held and what no limit gives. So a cap
+   that holds all
    session pages once that session, and a deeper cut by the same limits pages
    again. It is an alert and no halt, and the gate decides each order.
 5. **Store its status**: whether this decision succeeded, and the last one that did.
