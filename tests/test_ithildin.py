@@ -167,8 +167,14 @@ def test_the_account_table_names_no_live_account_and_deployment_reads_it() -> No
     assert ACCOUNTS and all(a.mode is not Mode.LIVE for a in ACCOUNTS.values())
     with pytest.raises(ValueError, match="no live account"):
         Account("live1", "live", Mode.LIVE, "live", "us-east-1", "b", ("chan_bollinger",))
-    # The `ci` row runs on one machine with no AWS, so it holds no account.
-    for place in (p for p in ENVIRONMENTS.values() if p.machine is None):
+    # Every row on AWS reads the table, and every account has such a row. The `ci` row runs on
+    # one machine with no AWS, so it holds no account, and the tool cannot reach it.
+    on_aws = [p for p in ENVIRONMENTS.values() if p.machine is None]
+    assert {p.deployment.account for p in on_aws} == set(ACCOUNTS)
+    assert all(
+        p.deployment.account not in ACCOUNTS for p in ENVIRONMENTS.values() if p.machine is not None
+    )
+    for place in on_aws:
         held = ACCOUNTS[place.deployment.account]
         assert (place.name, place.mode, place.bucket, place.region) == (
             held.environment,

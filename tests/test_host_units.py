@@ -112,7 +112,7 @@ def test_each_unit_restarts_up_to_its_cap_and_pages_each_failure(component: str)
     assert setting(text, "OnFailure") == ["ithildin-alarm@%n.service"]
     if component == "execution":
         # No start limit, a restart on any exit, and a back-off to five minutes, so a crash
-        # loop pages 3600 / 300 = 12 times an hour at most.
+        # loop restarts at most 3600 / 300 = 12 times an hour once the delay reaches its top.
         assert setting(text, "StartLimitIntervalSec") == ["0"]
         assert setting(text, "StartLimitBurst") == []
         assert setting(text, "Restart") == ["always"]

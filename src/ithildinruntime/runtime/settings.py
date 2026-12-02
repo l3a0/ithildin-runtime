@@ -18,7 +18,8 @@ The file is TOML with these keys, each a machine value no tracked file holds.
    the workers through the host's path unit.
 6. `credentials`, the AWS credential file of this unit's user, which is the one
    credential the unit's clients read, as `adapters/clients.py` says. Every
-   environment the release's table names runs on a VM, so it is required.
+   environment on AWS runs on a VM, so it is required there, and a row on one
+   machine holds none, as below.
 7. `heartbeat`, the local file a worker touches while it is healthy, which the
    host's watchdog reads. Optional, and nothing is touched without it.
 
