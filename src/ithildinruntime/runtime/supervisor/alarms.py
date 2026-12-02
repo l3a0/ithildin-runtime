@@ -16,6 +16,8 @@ from ithildinruntime.core import EXPLAIN, STATUS, Alarm, Clears, Kind
 __all__ = [
     "HALT_STANDS",
     "HOLD_UNFINISHED",
+    "MATCH_STOPPED",
+    "OUTCOME_MISMATCH",
     "PLAN_UNSTORED",
     "RELEASE_UNWRITTEN",
     "RUN_HALTED",
@@ -36,6 +38,10 @@ __all__ = [
 _SUPERVISOR = "Alarms of the supervisor and the commands"
 _ORDER = "Alarms on the order path"
 _START = "A start that could not be recorded"
+_SAMPLES = "Alarms on strategy samples"
+_STOPPED = (
+    "A retiring check, an outcome match, or the check of orders back to their causes has stopped"
+)
 
 # The start records' read failing holds every strategy, which the hold's own alarm names.
 STARTS_UNREAD = Kind("supervisor.starts-unread", _SUPERVISOR, _START, clears=Clears.BY_MODE)
@@ -117,6 +123,17 @@ RUN_HALT_UNREAD = Kind(
     "A run's halt that could not be read",
     clears=Clears.BY_MODE,
 )
+
+OUTCOME_MISMATCH = Kind(
+    "supervisor.outcome-mismatch",
+    _SAMPLES,
+    "A strategy's outcome match found a dropped or duplicated outcome",
+    EXPLAIN,
+    Clears.BY_MODE,
+)
+# The match could not run, at a start or once a fault begins on the tick. Monitoring's own alarm
+# on the newest record's age pages under the same row where the supervisor cannot.
+MATCH_STOPPED = Kind("supervisor.match-stopped", _SAMPLES, _STOPPED)
 
 
 def raised(kind: Kind, reason: str, *, deployment: str, live: bool) -> Alarm:

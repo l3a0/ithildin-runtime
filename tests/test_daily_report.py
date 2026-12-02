@@ -46,6 +46,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core import OutputFile as File
 from ithildinruntime.monitoring import (
     JOB_UNREAD,
+    MATCH_LATE,
     REPORT_FIGURE,
     REPORT_HALT,
     REPORT_LATE,
@@ -584,7 +585,8 @@ def test_a_shadow_worker_runs_the_report_and_pages_a_late_one(world: World) -> N
     world.stage = lambda *args, **kwargs: made.handlers[MONITORING_STAGE]  # type: ignore[method-assign]
     result = world.decide(plan.decisions[-1].at)
     assert result.halt is None and world.channel.pings == 1
-    assert [a.row for a in world.channel.alarms] == [REPORT_LATE.row]
+    # No supervisor stored a match record of this run either, so the outcome match pages too.
+    assert [a.row for a in world.channel.alarms] == [REPORT_LATE.row, MATCH_LATE.row]
 
 
 def test_a_shadow_workers_ping_only_entry_pages_a_late_report(world: World) -> None:
@@ -607,7 +609,7 @@ def test_a_shadow_workers_ping_only_entry_pages_a_late_report(world: World) -> N
     )
     assert made.watch is not None
     made.watch._ping_only.take(world.timer.now())  # noqa: SLF001
-    assert [a.row for a in world.channel.alarms] == [REPORT_LATE.row]
+    assert [a.row for a in world.channel.alarms] == [REPORT_LATE.row, MATCH_LATE.row]
     assert world.channel.pings == 1
 
 

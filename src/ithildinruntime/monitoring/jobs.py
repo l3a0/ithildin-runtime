@@ -4,8 +4,8 @@ docs/design.md's `### Faults are expected, and the platform checks itself while
 it runs` asks monitoring to read the age of each such job and page one past its
 bound, because a ping says only that a decision finished. `JobAges` runs each
 job's check at every decision and every ping-only entry, before the ping, and
-pages what it finds. The daily report is the first job, and the running match
-and the retiring check of #373 come next, each as one more `Job`.
+pages what it finds. The daily report is the first job, and the outcome match
+with the retiring check the second, as `MatchJob` says.
 
 1. **A job says what it owes at an entry's time.** Its `late` gives `None`
    where nothing is owed or what is owed has run, a `Late` where it has not,
@@ -34,6 +34,13 @@ The daily report's check takes four steps.
 4. **What counts as written.** A result with no halt that lists the report once,
    and a report whose bytes match what the result lists. A report that cannot be
    read, or whose read the store does not answer, reads as missing.
+
+The outcome match's check reads the newest record the supervisor stored under
+the entry's own run, which it writes at its start, each time the match's
+position moves and at least every `MATCH_EVERY`. A record older than
+`MATCH_BOUND` at the entry's time, none at all, or one that is no record this
+release reads, is late. The retiring check runs in the same pass and the same
+record, so the one job watches both.
 """
 
 from __future__ import annotations
@@ -43,6 +50,7 @@ from datetime import date, datetime
 from typing import NamedTuple, Protocol
 
 from ithildinruntime.core import (
+    MATCH_BOUND,
     REPORT_OUTPUT,
     REPORT_STAGE,
     BlobMissing,
@@ -51,6 +59,7 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Kind,
+    MatchRecord,
     Mode,
     Plan,
     SessionTable,
@@ -58,6 +67,7 @@ from ithildinruntime.core import (
     code_of,
     decode,
     load_sessions,
+    match_prefix,
     output_key,
     page_claim_key,
     plan_key,
@@ -66,10 +76,10 @@ from ithildinruntime.core import (
     sha256_of,
 )
 
-from .alarms import JOB_UNREAD, REPORT_LATE
+from .alarms import JOB_UNREAD, MATCH_LATE, REPORT_LATE
 from .pages import Pages
 
-__all__ = ["Job", "JobAges", "Late", "ReportJob", "Unread"]
+__all__ = ["Job", "JobAges", "Late", "MatchJob", "ReportJob", "Unread"]
 
 
 class Late(NamedTuple):
@@ -218,3 +228,49 @@ class ReportJob:
         if sha256_of(data) != listed[0].sha256:
             return f"{want} does not hold the bytes {key} lists"
         return None
+
+
+class MatchJob:
+    """The outcome match and the retiring check, whose newest record of the run is owed."""
+
+    name = "match"
+    kind = MATCH_LATE
+
+    def __init__(self, store: BlobStore, *, deployment: str, run: str) -> None:
+        self._store = store
+        self._deployment = deployment
+        self._run = run
+
+    def late(self, at: datetime) -> Late | None:
+        prefix = match_prefix(self._deployment, self._run)
+        try:
+            keys = self._store.list(prefix, None)
+        except StoreError as error:
+            raise Unread("records", f"{prefix} could not be listed: {code_of(error)}") from None
+        if not keys:
+            return Late(
+                "none",
+                f"the outcome match has stored no record of {self._run} by the entry of "
+                f"{at:%Y-%m-%dT%H:%M}Z, so nothing judges whether each request ended in an "
+                "outcome, and the retiring check has not run",
+            )
+        key = keys[-1]
+        try:
+            record = decode(self._store.get(key), MatchRecord)
+        except BlobMissing:
+            # A listed record no read finds is gone or not yet readable, which the next entry reads.
+            raise Unread("record", f"{key} was listed and could not be read") from None
+        except StoreError as error:
+            raise Unread("record", f"{key} could not be read: {code_of(error)}") from None
+        except CodecError as error:
+            return Late("unreadable", f"{key} is no match record this release reads: {error}")
+        if at - record.ran_at <= MATCH_BOUND:
+            return None
+        minutes = int((at - record.ran_at).total_seconds() // 60)
+        return Late(
+            record.ran_at.strftime("%Y%m%dT%H%M%SZ"),
+            f"the outcome match and the retiring check last ran at "
+            f"{record.ran_at:%Y-%m-%dT%H:%M}Z, {minutes} minutes before the entry of "
+            f"{at:%Y-%m-%dT%H:%M}Z, past their bound of {int(MATCH_BOUND.total_seconds() // 60)} "
+            f"minutes, having judged through journal entry {record.through}",
+        )

@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     Account,
     BlobMissing,
     BlobStore,
+    CodecError,
     Halt,
     KeyExists,
     ReleaseTest,
@@ -34,6 +35,7 @@ from ithildinruntime.core import (
     find_in,
     is_firing,
     loss_stop_key,
+    newest_match,
     open_firings,
     parse_release_needs_blob,
     release_key,
@@ -63,6 +65,9 @@ __all__ = ["Tools", "halt_clear", "stop_clear"]
 _VIEWS = 8
 # A decision's result key, `<deployment>/<run>/<decision>/<stage>`, which names no firing.
 _RESULT = re.compile(r"([^/]+)/([0-9]{4}-[0-9]{2}-[0-9]{2})/([0-9]{8}T[0-9]{6}Z)/([^/]+)")
+# The name a strategy's hold after an unclean stop starts with, as `runtime/supervisor/hold.py`
+# writes it.
+_HOLD = "supervisor-unclean_stop-"
 _SETUP = "step 7 of `### Set up the shadow environment` in docs/what-a-person-runs.md writes them"
 
 
@@ -130,6 +135,7 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
     key = standing[firing].key
     if key is not None:
         _stored_captures(tools.store, key)
+    _matched_past_hold(tools, account, view, firing)
     caps = _find(find, caps_key(account.name))
     if caps is None:
         raise Refused(
@@ -164,6 +170,43 @@ def halt_clear(tools: Tools, account: Account, given: str, reason: str, say: Say
         _after(tools, account, journal, firing, say)
         return
     raise Unreachable(f"other writers took the clear's number {_VIEWS} times in a row")
+
+
+def _matched_past_hold(tools: Tools, account: Account, view: View, firing: str) -> None:
+    """Refuse a clear of the hold after an unclean stop until the outcome match has passed it.
+
+    The supervisor's start runs the outcome match to the journal's head before it
+    releases a worker, and the clear runs no match of its own, so the match keeps
+    one writer. So a hold's clear waits for the newest match record to reach the
+    `pause` entry that journaled the hold, which a start writes after the halt.
+    """
+    strategy, _, name = firing.partition("/")
+    if not name.startswith(_HOLD):
+        return
+    pauses = [seq for seq, pause in view.pauses.items() if strategy in pause.strategies]
+    if not pauses:
+        raise Refused(
+            f"{firing} is the hold after a stop with no clean-shutdown record, and no pause entry "
+            f"names {strategy} yet, so the outcome match cannot be shown to have judged every "
+            "request of the stopped run. The supervisor's next start journals the pause and runs "
+            "the match past it. Run the clear again once it has"
+        )
+    held = max(pauses)
+    try:
+        found = newest_match(tools.store, account.deployment, account.mode, tools.now().date())
+    except (StoreError, CodecError) as error:
+        raise Unreachable(f"the newest outcome match record could not be read: {error}") from None
+    reached = (
+        "has stored no record" if found is None else f"has judged through entry {found.through}"
+    )
+    if found is None or found.through < held:
+        raise Refused(
+            f"{firing} is the hold after a stop with no clean-shutdown record, journaled by the "
+            f"pause at entry {held}, and the outcome match of deployment {account.deployment} "
+            f"{reached}. A clear now could let {strategy} trade before each request of the "
+            "stopped run is judged. It waits for the supervisor's next start or tick to run the "
+            f"match past entry {held}. Run the clear again once it has"
+        )
 
 
 def stop_clear(tools: Tools, account: Account, fired: int, reason: str, say: Say) -> None:

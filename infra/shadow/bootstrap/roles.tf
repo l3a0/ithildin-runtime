@@ -187,8 +187,8 @@ locals {
       local.refuse_broker_pages,
       local.refuse_monitoring_pages,
       {
-        # A run's start records, plan, halt and stop, and the halt it writes at every
-        # result key a halted run leaves.
+        # A run's start records, plan, halt and stop, the halt it writes at every result
+        # key a halted run leaves, and the records of its outcome match.
         Sid    = "CreateARunsOwnBlobs"
         Effect = "Allow"
         Action = ["s3:PutObject"]
@@ -198,6 +198,7 @@ locals {
           "${local.runs}/*/halt.json",
           "${local.runs}/*/stop.json",
           "${local.runs}/*/result.json",
+          "${local.runs}/*/match/*",
         ]
       },
       {

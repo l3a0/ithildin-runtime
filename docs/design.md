@@ -752,7 +752,7 @@ A supervisor instance stores the run's stop once three things hold.
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close and monitoring's daily report each have a result at the session's last decision, a halted one included.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close and monitoring's daily report each have a result at the session's last decision, a halted one included. The outcome match has also run at or after thirty minutes past the close, once each of the session's requests has left flight.
 
 Then the run ends in three steps.
 
@@ -760,7 +760,7 @@ Then the run ends in three steps.
 2. The stop's event reaches each worker and every other supervisor instance.
 3. Each of them exits cleanly, and the stop ends the run.
 
-That timing lets execution serve a pull until the last moment a cancel could land, and reconciles the closing auction's fills the same evening.
+That timing lets execution serve a pull until the last moment a cancel could land, reconciles the closing auction's fills the same evening, and judges each request of the session the same evening too.
 
 #### What execution reads after the close
 
@@ -3335,7 +3335,7 @@ Mark Douglas's book *Trading in the Zone* (Prentice Hall Press, 2000) supplies t
    2. A close order counts as traced only when its close entry passes the close entry's check in [A fill is measured from the decision, and a position depends on a market it does not control](#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control).
    3. An outside entry counts as traced only as [Faults are expected](#faults-are-expected-and-the-platform-checks-itself-while-it-runs) allows, which, apart from a split or an assignment, takes the broker's own record of a trade it made or the owner's confirmation for an order or a cancel.
 
-   **How the running platform checks the match.** The running platform checks both directions at a set interval, and shows under the halt-state monitor how many it checked. A request counts as unmatched only once a written time has passed since the strategy published it, shorter than the time to the strategy's next decision. Until then it is in flight, and an order in doubt stays pending under the clock of [Every fact has one writer](#every-fact-has-one-writer). [#33](https://github.com/l3a0/ithildin-runtime/issues/33) holds the outcome records, the running match and their tests, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11).
+   **How the running platform checks the match.** The running platform checks both directions at a set interval, and shows under the halt-state monitor how many it checked. A request counts as unmatched only once a written time has passed since the strategy published it, shorter than the time to the strategy's next decision. Until then it is in flight, and an order in doubt stays pending under the clock of [Every fact has one writer](#every-fact-has-one-writer). The supervisor runs the match at its start and on each tick, as 06-runtime.md's [The outcome match and the retiring check](architecture/06-runtime.md#the-outcome-match-and-the-retiring-check) says. [#33](https://github.com/l3a0/ithildin-runtime/issues/33) holds the rest: the check of orders back to their causes and the stale halt, for [#10](https://github.com/l3a0/ithildin-runtime/issues/10) and [#11](https://github.com/l3a0/ithildin-runtime/issues/11).
 
    **What a failed match halts.** The table below says what each kind of failed match halts.
 

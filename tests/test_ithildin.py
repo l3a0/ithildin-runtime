@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     BlobRef,
     HaltRecord,
     LossReading,
+    MatchRecord,
     Mode,
     StopBlob,
     SupervisorStart,
@@ -37,8 +38,10 @@ from ithildinruntime.core import (
     deploy_record_key,
     encode,
     loss_stop_key,
+    match_key,
     release_key,
     release_pin_key,
+    run_part,
     run_stop_key,
     sha256_of,
     strategy_halt_key,
@@ -50,6 +53,7 @@ from ithildinruntime.journal import (
     HoldEntry,
     IntentEntry,
     Journal,
+    PauseEntry,
     StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
@@ -397,17 +401,54 @@ def test_a_rerun_after_the_release_blob_finds_it_and_journals_once() -> None:
     assert len(entries(store)) == 1
 
 
-def test_a_strategy_halts_clear_names_its_strategy() -> None:
-    store = store_with_halt()
-    name = "supervisor-unclean_stop-20261201T143000Z-1"
+HOLD = "supervisor-unclean_stop-20261201T143000Z-1"
+
+
+def _held(store: Memory, *, paused: bool = True, through: int | None = None) -> str:
+    """A hold of chan_bollinger, its pause where `paused`, and a match record at `through`."""
     at = datetime(2026, 12, 1, 14, 30, tzinfo=UTC)
     put(
         store, strategy_halt_key(NAME, "chan_bollinger", "supervisor", "unclean_stop", at, 1), b"{}"
     )
-    firing = f"chan_bollinger/{name}"
+    if paused:
+        journal = Journal(store, NAME, WRITER)
+        pause = PauseEntry(
+            SHADOW.deployment, "2026-11-30", None, ("chan_bollinger",), "unclean", (), True
+        )
+        journal.record(journal.view(), pause, NOW)
+    if through is not None:
+        run = run_part(SHADOW.mode, NOW.date(), NOW.date())
+        made = MatchRecord(1, SHADOW.deployment, run, through, 0, 0, "nothing", NOW)
+        put(store, match_key(SHADOW.deployment, run, NOW), encode(made))
+    return f"chan_bollinger/{HOLD}"
+
+
+def test_a_strategy_halts_clear_names_its_strategy() -> None:
+    store = store_with_halt()
+    firing = _held(store, through=2)
     code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "confirmed")
     assert (code, err) == (ithildin.DONE, "")
-    assert entries(store) == [ClearEntry(firing, None, "confirmed", BY)]
+    assert entries(store)[-1] == ClearEntry(firing, None, "confirmed", BY)
+
+
+@pytest.mark.parametrize(
+    ("paused", "through", "said"),
+    [
+        (False, None, "no pause entry names chan_bollinger yet"),
+        (True, None, "has stored no record"),
+        (True, 1, "has judged through entry 1"),
+    ],
+)
+def test_a_holds_clear_waits_for_the_outcome_match_to_pass_its_pause(
+    paused: bool, through: int | None, said: str
+) -> None:
+    store = store_with_halt()
+    firing = _held(store, paused=paused, through=through)
+    before = dict(store.blobs)
+    code, out, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "early")
+    assert code == ithildin.REFUSED and out == ""
+    assert said in err and "Run the clear again once it has" in err
+    assert store.blobs == before
 
 
 def test_an_unmatched_entrys_clear_counts_from_after_it() -> None:

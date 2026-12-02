@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     Clears,
     Halt,
     Heartbeat,
+    MatchRecord,
     Mode,
     OrderIntent,
     Plan,
@@ -50,6 +51,7 @@ from ithildinruntime.core import (
     journal_entry_key,
     kill_switch_key,
     load_sessions,
+    match_prefix,
     ping_entry_key,
     plan_key,
     result_key,
@@ -88,6 +90,7 @@ from ithildinruntime.runtime.supervisor.deadline import (
     CANCEL_LIMIT,
     HEARTBEAT_GRACE,
     IN_DOUBT_LIMIT,
+    IN_FLIGHT_AFTER_CLOSE,
     STALL_AFTER_CLOSE,
     STOP_AFTER_CLOSE,
     past_deadline,
@@ -266,7 +269,9 @@ def _stop_of(world: World, day: date = TODAY) -> RunStop | None:
 # The run's stop
 
 
-def test_the_stop_waits_for_every_result_and_five_minutes_past_the_close(world: World) -> None:
+def test_the_stop_waits_for_every_result_and_a_match_thirty_minutes_past_the_close(
+    world: World,
+) -> None:
     world.opened()
     world.ran()
     world.timer.at = CLOSE - timedelta(minutes=30)
@@ -286,9 +291,12 @@ def test_the_stop_waits_for_every_result_and_five_minutes_past_the_close(world: 
     assert outcome.code == EXIT_STOPPED, outcome.line
     stop = _stop_of(world)
     assert stop is not None and stop.run == TODAY.isoformat() and stop.release == RELEASE
-    # No earlier than five minutes past the close, and within one tick of it.
-    five = timedelta(minutes=5)
-    assert CLOSE + five <= stop.stopped_at < CLOSE + five + timedelta(seconds=TICK)
+    # No earlier than the match's run thirty minutes past the close, and within one tick of it.
+    last = CLOSE + IN_FLIGHT_AFTER_CLOSE
+    assert last <= stop.stopped_at < last + timedelta(seconds=TICK)
+    records = world.store.list(match_prefix(DEPLOYMENT, TODAY.isoformat()), None)
+    newest = decode(world.store.get(records[-1]), MatchRecord)
+    assert last <= newest.ran_at <= stop.stopped_at
     assert world.alarms() == []
 
 
@@ -1585,10 +1593,57 @@ def _refusing(world: World, refused: Callable[[str, str], bool]) -> None:
     )
 
 
+def test_a_start_runs_the_outcome_match_before_it_releases_any_worker(world: World) -> None:
+    world.opened()
+    world.ran()
+    world.results()
+    seen: list[bool] = []
+    world.on_tick = lambda w: seen.append(
+        bool(w.store.list(match_prefix(DEPLOYMENT, "2026-10-02"), None))
+    )
+    release = world.root / "local" / "release"
+    real = Supervisor._write_release_file
+
+    def written(self, release_name: str, run: str) -> None:
+        # The start's own record is stored before the release file names a worker's release.
+        seen.append(bool(world.store.list(match_prefix(DEPLOYMENT, run), None)))
+        real(self, release_name, run)
+
+    Supervisor._write_release_file = written
+    try:
+        outcome = world.supervisor().run(TODAY)
+    finally:
+        Supervisor._write_release_file = real
+    assert outcome.code == EXIT_STOPPED, outcome.line
+    assert release.exists() and seen and all(seen)
+
+
+def test_a_match_that_cannot_run_alarms_once_and_leaves_the_stop_to_the_stall(
+    world: World,
+) -> None:
+    world.opened()
+    world.ran()
+    world.results()
+    world.timer.at = CLOSE
+    _refusing(world, lambda call, key: call == "list" and "/match/" in key)
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_STALLED, outcome.line
+    assert _stop_of(world) is None
+    stopped = [a for a in world.raised() if a.cause.startswith("supervisor.match-stopped")]
+    assert len(stopped) == 1
+    assert "the run's stop waits" in stopped[0].reason
+    # The stall comes an hour after the close, and names the match.
+    hour = timedelta(minutes=60)
+    assert hour <= world.timer.at - CLOSE < hour + timedelta(seconds=TICK)
+    stall = [a for a in world.raised() if a.cause.startswith("supervisor.stall")]
+    assert len(stall) == 1 and "the outcome match has not run past" in stall[0].reason
+
+
 def test_a_result_read_that_does_not_answer_waits_for_the_next_tick(world: World) -> None:
     world.opened()
     world.ran()
     world.results()
+    world.timer.at = CLOSE + IN_FLIGHT_AFTER_CLOSE
     send = result_key(DEPLOYMENT, TODAY.isoformat(), DECIDED[TODAY], "execution/send")
     # Refused past Storage's own retries until the supervisor's first tick.
     _refusing(world, lambda call, key: call == "get" and key == send and world.ticks == 0)
@@ -2729,8 +2784,9 @@ def test_the_supervisor_reports_ready_each_minute_once_its_plan_is_stored(world:
     # The first tick reports, and each later report comes a minute after the one before.
     assert reports[0] == 0.0
     assert all(b - a == 60.0 for a, b in zip(reports, reports[1:], strict=False))
-    # The run ends at the close plus five minutes, 35 minutes on, so 35 reports and the first.
-    assert len(reports) == 36
+    # The run ends at the close plus thirty minutes, once the outcome match has run past every
+    # request of the session, an hour on, so 60 reports and the first.
+    assert len(reports) == 61
 
 
 def test_a_failing_report_is_dropped_and_named_once_per_fault(world: World, capsys) -> None:

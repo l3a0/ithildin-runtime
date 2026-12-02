@@ -287,12 +287,13 @@ These run from the narrowest reach to the widest in the usual case: one halt, on
 
 ###### `ithildin halt clear --account <a> <haltid> --reason <why>`
 
-This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses four things, each with a line naming what it found.
+This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses five things, each with a line naming what it found.
 
 1. A firing that no list of the account's open firings shows, such as a mistyped name or one nothing has raised yet, because a `clear` of a name written early would release the halt that takes the name later.
 2. A halt whose record names a capture that no key holds yet.
 3. An account whose hard caps are missing or cannot be read, because the release test then releases nothing. Step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) writes them.
 4. A `clear` that a release still running cannot read, as [How to run the tool](#how-to-run-the-tool) says.
+5. The hold after a stop with no clean-shutdown record, until the outcome match's newest record has judged past the `pause` entry that journaled the hold. The start that wrote the hold runs the match first, so this waits only where that match could not run, and the line names the pause's entry and how far the match has judged. [The outcome match and the retiring check](architecture/06-runtime.md#the-outcome-match-and-the-retiring-check) says why.
 
 A firing already released journals nothing, and the line names the `clear` that released it and who wrote it.
 
