@@ -1085,7 +1085,8 @@ def test_a_pull_whose_rewrite_meets_a_store_error_says_a_pull_already_stands(ans
     store.race = answer
     got, _, err = run(store, "switch", "pull", "--account", NAME, "--reason", "again")
     assert got == code and store.blobs[SWITCH] == before
-    assert f"A read shows a version standing at {SWITCH}, so the switch is pulled" in err
+    # The version standing is the one this run meant to replace, which a release may hold.
+    assert "which a release may already hold, so the switch may not be pulled" in err
 
 
 def test_a_stop_reason_exactly_at_the_limit_is_journaled_whole() -> None:
@@ -1340,7 +1341,7 @@ class Unsure(Memory):
     unread: str | None = None
 
     def create(self, key, data, sha256):
-        if self.then != "deleted":
+        if self.then not in ("deleted", "rewrite"):
             self._fail(key)
         return super().create(key, data, sha256)
 
@@ -1732,3 +1733,25 @@ def test_a_stop_whose_unanswered_write_finds_a_version_says_nothing_is_journaled
     code, _, err = run(store, "switch", "pull", "--account", NAME)
     assert code == ithildin.UNREACHABLE and SWITCH in store.blobs and persons(store) == []
     assert "so the switch is pulled, but this run cannot tell it wrote that version" in err
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_lost_rewrite_that_finds_the_older_version_never_says_the_stop_is_in_force(kind) -> None:
+    argv, key, _ = STOPS[kind]
+    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
+    store = Unsure(ready().blobs)
+    run(store, *argv)
+    store.key = key
+    store.then = "rewrite"
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and f"which a release may already hold, so {maybe}" in err
+    assert f"so {on}" not in err
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stops_append_that_meets_a_409_tries_again(kind) -> None:
+    argv, key, _ = STOPS[kind]
+    store = Journaling(ready().blobs)
+    store.fail = Conflict("journal/x", "409 ConditionalRequestConflict")
+    assert run(store, *argv)[0] == ithildin.DONE and len(persons(store)) == 1

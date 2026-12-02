@@ -406,7 +406,7 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
         except BlobMissing:
             continue
         except StoreError as error:
-            raise _unsure(store, key, said, error, "read of the tag") from None
+            raise _unsure(store, key, said, error, "read of the tag", older=None) from None
         try:
             return store.replace_if_match(key, body, sha256_of(body), was.etag), True
         except (StaleTag, BlobMissing, Conflict):
@@ -414,12 +414,18 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
             # version of this run's own over whatever stands.
             continue
         except StoreError as error:
-            raise _unsure(store, key, said, error, "rewrite") from None
+            raise _unsure(store, key, said, error, "rewrite", older=was.etag) from None
     raise _unsure(store, key, said, None)
 
 
 def _unsure(
-    store: BlobStore, key: str, said: _Stop, error: StoreError | None, step: str = "write"
+    store: BlobStore,
+    key: str,
+    said: _Stop,
+    error: StoreError | None,
+    step: str = "write",
+    *,
+    older: str | None = None,
 ) -> Refused | Unreachable:
     """A stop's write that may not have landed: read the key once, then say what stands.
 
@@ -429,7 +435,10 @@ def _unsure(
     refusal by policy, 403, answers the same on every rerun, so it refuses.
     Anything else, other writers winning every try included, may answer on a
     rerun, which writes a version of its own. `step` names what failed: the
-    write, or the read of the tag before a rewrite.
+    write, or the read of the tag before a rewrite. `older` is the tag a
+    rewrite replaced: a read that still shows it shows a version from before
+    this run, which a release may already hold, so it says the stop may not be
+    in force.
     """
     late = False
     if error is None:
@@ -445,7 +454,7 @@ def _unsure(
         late = step == "create"
         why = f"this run's {step} of {key} got no answer ({error.answer})"
     try:
-        store.head(key)
+        stands = store.head(key)
     except BlobMissing:
         if late:
             what = (
@@ -461,12 +470,23 @@ def _unsure(
             f"{said.status} to read whether it stands"
         )
     else:
+        if older is not None and stands.etag == older:
+            what = (
+                f"{why}. A read shows the version this run meant to replace, which a release may "
+                f"already hold, so {said.maybe}. Run {said.status} to read whether it stands"
+            )
+            return _ended(what, error)
         what = f"{why}. A read shows a version standing at {key}, so {said.on}"
         if error is not None:
             what += (
                 ", but this run cannot tell it wrote that version, so nothing is journaled. A "
                 "rerun writes and journals a stop of its own"
             )
+    return _ended(what, error)
+
+
+def _ended(what: str, error: StoreError | None) -> Refused | Unreachable:
+    """`_unsure`'s line as the error its store answer calls for."""
     if error is not None and error.answer.startswith("403"):
         return Refused(what)
     if error is None:
@@ -552,7 +572,8 @@ def _journal(
             return found
         try:
             ack, _ = journal.record(view, record, tools.now())
-        except NumberTaken:
+        except (NumberTaken, Conflict):
+            # S3's 409 means nothing landed, as another writer's number does.
             view = _stop_view(journal)
             continue
         except Halt as halt:
