@@ -114,6 +114,8 @@
         "ec2:CreateLaunchTemplateVersion",
         "ec2:ModifyLaunchTemplate",
         "ec2:ModifyInstanceAttribute",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:CreateReplaceRootVolumeTask",
         "ec2:RunInstances",
         "autoscaling:CreateAutoScalingGroup",
         "autoscaling:UpdateAutoScalingGroup",
@@ -185,11 +187,10 @@
     },
     {
       "Action": [
-        "ec2:CreateTags",
-        "ec2:DeleteTags"
+        "ec2:CreateTags"
       ],
       "Condition": {
-        "ForAnyValue:StringEquals": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
             "ithildin:environment"
           ]
@@ -203,6 +204,16 @@
         "*"
       ],
       "Sid": "RefuseChangingTheEnvironmentTag"
+    },
+    {
+      "Action": [
+        "ec2:DeleteTags"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemovingTags"
     },
     {
       "Action": [

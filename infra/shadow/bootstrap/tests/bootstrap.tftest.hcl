@@ -167,6 +167,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
         "RefuseParameterWrites",
         "RefuseRemoteSessionsAndCommands",
         "RefuseChangingTheEnvironmentTag",
+        "RefuseRemovingTags",
         "RefuseOtherAccountsRoles",
     ], [for s in jsondecode(p).Statement : s.Sid if s.Effect == "Deny"])) == 0])
     error_message = "A role lacks one of the refusals every shadow role carries."

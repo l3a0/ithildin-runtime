@@ -126,16 +126,24 @@ locals {
     },
     {
       # The tag naming the environment goes on an EC2 resource only in the call that creates
-      # it. Once made, no role adds it, changes it or removes it, so no resource can be
-      # tagged into the apply role's grants, or out of them.
+      # it. Once made, no role adds it or changes it, in any case of its key, because IAM
+      # matches a ResourceTag key without regard to case. So no resource can be tagged
+      # into the apply role's grants.
       Sid      = "RefuseChangingTheEnvironmentTag"
       Effect   = "Deny"
-      Action   = ["ec2:CreateTags", "ec2:DeleteTags"]
+      Action   = ["ec2:CreateTags"]
       Resource = ["*"]
       Condition = {
-        Null                       = { "ec2:CreateAction" = "true" }
-        "ForAnyValue:StringEquals" = { "aws:TagKeys" = [local.vm_tag_key] }
+        Null                                 = { "ec2:CreateAction" = "true" }
+        "ForAnyValue:StringEqualsIgnoreCase" = { "aws:TagKeys" = [local.vm_tag_key] }
       }
+    },
+    {
+      # No role removes a tag, which a call naming no keys does to every tag at once.
+      Sid      = "RefuseRemovingTags"
+      Effect   = "Deny"
+      Action   = ["ec2:DeleteTags"]
+      Resource = ["*"]
     },
     {
       Sid         = "RefuseOtherAccountsRoles"
@@ -153,9 +161,10 @@ locals {
     Resource = ["*"]
   }
 
-  # Every role but the apply role is refused each change that runs code on the VM: a launch
-  # template or a version of one, an instance's user data, a group, its refresh, and a VM
-  # launched outside the group. On shadow the apply role is the VM change credential.
+  # Every role but the apply role is refused each change that runs code on the VM, or that
+  # opens its metadata service to its containers: a launch template or a version of one, an
+  # instance's user data or metadata options, a new root volume, a group, its refresh, and
+  # a VM launched outside the group. On shadow the apply role is the VM change credential.
   refuse_vm_changes = {
     Sid    = "RefuseChangingTheVM"
     Effect = "Deny"
@@ -164,6 +173,8 @@ locals {
       "ec2:CreateLaunchTemplateVersion",
       "ec2:ModifyLaunchTemplate",
       "ec2:ModifyInstanceAttribute",
+      "ec2:ModifyInstanceMetadataOptions",
+      "ec2:CreateReplaceRootVolumeTask",
       "ec2:RunInstances",
       "autoscaling:CreateAutoScalingGroup",
       "autoscaling:UpdateAutoScalingGroup",
@@ -584,6 +595,7 @@ resource "aws_iam_role_policy" "apply" {
           "ec2:DescribeLaunchTemplateVersions",
           "ec2:DescribeImages",
           "ec2:DescribeInstanceTypes",
+          "ec2:DescribeInstanceTypeOfferings",
           "ec2:DescribeTags",
           "autoscaling:DescribeAutoScalingGroups",
           "autoscaling:DescribeLifecycleHooks",

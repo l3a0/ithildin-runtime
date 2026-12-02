@@ -326,6 +326,8 @@ ROWS = [
     ("apply", "scheduler:CreateSchedule", schedule(f"schedule/{READY}/{READY}-due"), True),
     ("apply", "scheduler:CreateScheduleGroup", schedule(f"schedule-group/{READY}"), True),
     ("apply", "scheduler:CreateScheduleGroup", schedule("schedule-group/other"), False),
+    ("apply", "scheduler:CreateSchedule", schedule("schedule/other/x"), False),
+    ("apply", "scheduler:UpdateSchedule", schedule("schedule/other/x"), False),
     # The VM's role and the processes' change nothing of the VM's network or group.
     *[
         (role, action, resource, False)
@@ -472,6 +474,8 @@ VM_CHANGES = (
     "ec2:CreateLaunchTemplateVersion",
     "ec2:ModifyLaunchTemplate",
     "ec2:ModifyInstanceAttribute",
+    "ec2:ModifyInstanceMetadataOptions",
+    "ec2:CreateReplaceRootVolumeTask",
     "ec2:RunInstances",
     "autoscaling:CreateAutoScalingGroup",
     "autoscaling:UpdateAutoScalingGroup",
@@ -609,9 +613,13 @@ def test_every_key_the_pin_check_reads_falls_under_the_vm_roles_read(tmp_path: P
 def test_no_role_changes_the_environment_tag_once_a_resource_exists(role) -> None:
     refusal = _statement(role, "RefuseChangingTheEnvironmentTag")
     assert refusal["Effect"] == "Deny"
-    assert set(refusal["Action"]) == {"ec2:CreateTags", "ec2:DeleteTags"}
+    assert refusal["Action"] == ["ec2:CreateTags"]
     assert refusal["Resource"] == ["*"]
+    # IAM reads a ResourceTag key without regard to case, so the refusal does too.
     assert refusal["Condition"] == {
         "Null": {"ec2:CreateAction": "true"},
-        "ForAnyValue:StringEquals": {"aws:TagKeys": ["ithildin:environment"]},
+        "ForAnyValue:StringEqualsIgnoreCase": {"aws:TagKeys": ["ithildin:environment"]},
     }
+    # A removal names no key, or every key, so it is refused whole.
+    for resource in (ec2("vpc/vpc-1"), ec2("launch-template/lt-1"), ec2("instance/i-1")):
+        assert [s for s in _policy(role) if _refuses(s, "ec2:DeleteTags", resource)]

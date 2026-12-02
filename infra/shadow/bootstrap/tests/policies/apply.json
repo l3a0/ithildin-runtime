@@ -170,6 +170,7 @@
         "ec2:DescribeLaunchTemplateVersions",
         "ec2:DescribeImages",
         "ec2:DescribeInstanceTypes",
+        "ec2:DescribeInstanceTypeOfferings",
         "ec2:DescribeTags",
         "autoscaling:DescribeAutoScalingGroups",
         "autoscaling:DescribeLifecycleHooks",
@@ -491,11 +492,10 @@
     },
     {
       "Action": [
-        "ec2:CreateTags",
-        "ec2:DeleteTags"
+        "ec2:CreateTags"
       ],
       "Condition": {
-        "ForAnyValue:StringEquals": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
           "aws:TagKeys": [
             "ithildin:environment"
           ]
@@ -509,6 +509,16 @@
         "*"
       ],
       "Sid": "RefuseChangingTheEnvironmentTag"
+    },
+    {
+      "Action": [
+        "ec2:DeleteTags"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemovingTags"
     },
     {
       "Action": [
