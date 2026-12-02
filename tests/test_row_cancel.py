@@ -759,6 +759,7 @@ def test_a_journal_read_that_fails_after_a_row_refusal_leaves_the_next_row_going
     assert failed
     assert all(calls.count(row) == 1 for row in rows)
     assert "the journal could not be read: a probe" in halted.value.reason
+    assert "by its id was refused" in halted.value.reason
     assert "raised" not in halted.value.reason
 
 

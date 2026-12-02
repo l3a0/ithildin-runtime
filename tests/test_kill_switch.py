@@ -112,10 +112,7 @@ def spends(stage) -> Halt:
     with pytest.raises(Halt) as spent:
         stage(lambda: None)
     assert not isinstance(spent.value, Overdue)
-    assert (
-        "its lookup still shows the order working, so no more go out" in (spent.value.reason)
-        or "so no more go out" in spent.value.reason
-    )
+    assert "so no more go out" in spent.value.reason
     assert spent.value.reason.endswith("leave the kill switch pulled")
     return spent.value
 
@@ -766,6 +763,21 @@ def test_a_lost_cancel_the_pulls_count_stops_pages_at_once(monkeypatch) -> None:
     spent = spends(switch(made))
     assert calls.count("sim-o-1") == KILL_SWITCH_CANCELS
     assert f"the kill switch has sent {KILL_SWITCH_CANCELS} cancels of {FIRST}" in spent.reason
+
+
+def test_a_repeat_stopped_by_anything_but_the_limit_pages_nothing_at_once(monkeypatch) -> None:
+    """Round 3 of PR #366's review: an order that ended, or a cancel of its id still pending,
+    between the lookup and the repeat is no spent limit, so the pass pages nothing at once."""
+    made = faulted(CancelFault.LOSE_REQUEST)
+    pull(made)
+
+    def ended(path, name, read, ruled_out):
+        return f"the order {name} is Filled, so its cancel is not sent again", False
+
+    monkeypatch.setattr(OrderPath, "_again", ended)
+    calls = watch_cancels(monkeypatch)
+    assert switch(made)(lambda: None) is False
+    assert calls.count("sim-o-1") == 1
 
 
 def test_a_journal_read_that_fails_after_a_refusal_leaves_the_next_cancel_going(
