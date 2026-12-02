@@ -10,18 +10,32 @@ per order` gives the steps.
 2. The `intent` entry.
 3. The controls, apart from the order's last moment and the loss stop.
 4. The inputs the gate is handed, and the order's last moment.
-5. A second view, the loss stop's state from `Latch`, and the gate, whose quotes
-   can end the order's last moment sooner.
+5. A second view, the loss stop's state from `Latch`, one judged reading of the
+   clock, which is both the time the order's last moment is checked at and the
+   gate's `now`, and the gate, whose quotes can end the order's last moment
+   sooner.
 6. The `verdict` entry, and the loss stop's firing where it read the day's loss
    past its stop.
-7. The order's last moment again, and the `sending` entry.
+7. The order's last moment again, on a judged reading, and the `sending` entry.
 8. The private submit, which takes that entry's acknowledgement and nothing
    else. It views the journal again, refuses an order the journal does not show
    as just approved and just sending, reads the hard caps, the loss stop and
-   every control again, and calls the broker. A firing this process holds, and
-   the count of its firings since the checks began, are read last, under the
-   lock the call is marked under.
+   every control again, checks the order's last moment on a judged reading, and
+   calls the broker. A firing this process holds, and the count of its firings
+   since the checks began, are read last, under the lock the call is marked
+   under.
 9. The entry that says what the broker answered.
+
+**Every time read here that a quote's age or an order's last moment is judged
+by comes from a judged reading of the clock.** `judged` reads the clock once
+and hands the reading to `core.clock_faults` before its time is used. A
+reading past the clock's bound raises `ClockFault`, which journals the order
+`abandoned` with the reason at a submit and halts the decision. It writes no
+`quote_aged` hold, unlike a quote that aged past the order's last moment,
+because a clock gone wrong says nothing about the quote. On shadow and paper
+the next decision on a good clock goes on, and on live the hold that every
+halt waits on from #11 applies to it as to any other. A cancel and the kill
+switch judge no reading, because they read the clock only to stamp an entry.
 
 The account's lease, which `execution/lease.py` holds, wraps those steps. `send`
 reads the journal, then takes the lease, and journals a takeover where one is
@@ -93,6 +107,7 @@ from ithildinruntime.core import (
     CashRead,
     Clears,
     Clock,
+    ClockReading,
     FillsRead,
     FoundOrder,
     GateInputs,
@@ -124,6 +139,7 @@ from ithildinruntime.core import (
     Verdict,
     account_halt_key,
     caps_key,
+    clock_faults,
     encode,
     error_name,
     held,
@@ -214,6 +230,7 @@ __all__ = [
     "OVERLAP",
     "Asked",
     "CancelOutcome",
+    "ClockFault",
     "Judged",
     "RowOutcome",
     "OrderPath",
@@ -224,6 +241,7 @@ __all__ = [
     "Unstored",
     "cancel_entry",
     "copy_differs",
+    "judged",
     "quietly",
     "read_loss",
     "row_answer",
@@ -724,6 +742,9 @@ class Shared:
     lease: AccountLease
     # Who takes the account's lease. Each take names a handler of its own under this one.
     holder: Holder
+    # Whether the clock is measured against the time servers, so a reading with no answers
+    # faults. It is false for a backtest alone, whose clock is history's.
+    measured: bool
     # Each `sending` entry's acknowledgement that no submit has taken, by its number, with
     # the order's name, its last moment and the caps the gate was handed.
     cleared: dict[int, _Cleared] = field(default_factory=dict)
@@ -753,6 +774,10 @@ class Shared:
             reason,
             tries,
         )
+
+    def judged(self) -> datetime:
+        """The clock's time from one reading judged first: `judged`."""
+        return judged(self.clock, self.measured)
 
     def outage(self, reason: str) -> Outage:
         """A store that did not answer, alarmed here, since no halt blob could be stored either."""
@@ -1110,7 +1135,7 @@ class OrderPath:
                 handed = GateInputs(
                     caps=caps, valuation=inputs.valuation, stop=state, close_entry=None
                 )
-                now = shared.clock.now()
+                now = shared.judged()
                 verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
             except Outage:
                 # It paged, and is no refusal, so the stage asks and journals nothing more.
@@ -2362,11 +2387,12 @@ class OrderPath:
             inputs = self._inputs(planned)
             limits = inputs.limits(order.strategy)
             last = _last(planned, tighten(limits, caps, inputs.valuation).moc_cutoff)
-            self._before(name, last)
             view = self._view(last.at)
             state, error = shared.latch.state(view, shared.patience.tries(self._report, last.at))
             handed = GateInputs(caps=caps, valuation=inputs.valuation, stop=state, close_entry=None)
-            now, book = shared.clock.now(), view.book
+            # One judged reading is both the time the order's last moment is checked at and the
+            # gate's `now`, so a fault that flickers between two reads cannot pass both.
+            now, book = self._before(name, last), view.book
             verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
             # The gate read each quote's age once, and the call comes after two appends. The
             # verdict is no send, so its own append is not cut short.
@@ -2472,12 +2498,18 @@ class OrderPath:
             raise Halt(f"the hard caps read again are not whole: {halt.reason}") from None
 
     def _before(self, name: str, last: _Last) -> datetime:
-        """The clock's time, which halts past the order's last moment."""
-        now = self._shared.clock.now()
+        """The clock's time from a judged reading, which halts past the order's last moment.
+
+        A reading past the clock's bound raises `ClockFault` before the moment is
+        compared, so a caller holds the account on a halt here only where it is
+        no `ClockFault`.
+        """
+        now = self._shared.judged()
         if now > last.at:
-            raise Halt(
+            raise _Late(
                 f"the order {name} may go out until {last.at.isoformat()}, {last.what}, and it is "
-                f"{now.isoformat()}"
+                f"{now.isoformat()}",
+                now,
             )
         return now
 
@@ -2488,6 +2520,9 @@ class OrderPath:
         try:
             # The verdict may have waited past it, and a `sending` on its own reads as in doubt.
             self._before(name, approved.last)
+        except ClockFault as fault:
+            # The clock, not the quote, is at fault, so the account is not held.
+            raise self._ended(name, fault.reason) from None
         except Halt as halt:
             reason = halt.reason
             if approved.last.aged:
@@ -2592,8 +2627,13 @@ class OrderPath:
                 if not tries.waited and shared.clock.monotonic() - began <= _PASS:
                     try:
                         return order, self._before(name, cleared.last), fired
-                    except Halt as halt:
-                        raise self._aged_out(cleared.last, planned, halt.reason) from None
+                    except ClockFault:
+                        # The clock, not the quote, is at fault, so it writes no `quote_aged`
+                        # hold. `_sent` journals the order `abandoned` with its reason.
+                        raise
+                    except _Late as late:
+                        # The judged reading that found the moment passed decides the hold.
+                        raise self._aged_out(cleared.last, planned, late.reason, late.now) from None
             if tries.over:
                 # The deadline is the order's last moment, which a quote's age can set.
                 raise self._aged_out(
@@ -2603,18 +2643,31 @@ class OrderPath:
                     f"pass a read was tried again, or the pass took longer than {_PASS:g} seconds",
                 )
 
-    def _aged_out(self, last: _Last, planned: _Planned, reason: str) -> Halt:
+    def _aged_out(
+        self, last: _Last, planned: _Planned, reason: str, now: datetime | None = None
+    ) -> Halt:
         """The halt on an order past its last moment, which holds the account where a quote set it.
 
         The 2026-11-26 ruling on #206 holds the account on a quote that ages
         after the gate and before the broker call wherever every cause holds,
         so it takes the cause `quote_aged`, which no draft for shadow or paper
         lists. A moment a quote did not set holds nothing, and neither does a
-        deadline that ran out on the store's patience before the quote aged. A
+        deadline that ran out on the store's patience before the quote aged,
+        nor a reading of the clock past its bound. `now` is the judged time
+        that found the moment passed, and only a deadline that ran out, which
+        read no time, takes a reading here. A
         store that does not answer up to the quote's last moment pages as an
         outage and holds nothing, and its order is not sent.
         """
-        if last.aged and self._shared.clock.now() > last.at:
+        if not last.aged:
+            return Halt(reason)
+        if now is None:
+            try:
+                now = self._shared.judged()
+            except ClockFault as fault:
+                # A clock past its bound cannot say the quote aged, so it writes no hold.
+                return Halt(f"{reason}. {fault.reason}")
+        if now > last.at:
             reason += self._shared.hold(QUOTE_AGED, planned.entry.decision_at, reason, self._report)
         return Halt(reason)
 
@@ -2877,6 +2930,70 @@ class Unread(Halt):
     """A halt on an input of the day's loss, so the loss was not read at all."""
 
 
+class ClockFault(Halt):
+    """A halt on a reading of the clock past its bound, which writes no `quote_aged` hold.
+
+    It is a kind of its own because a halt on an order's last moment holds the
+    account under `quote_aged` where a quote set that moment. A clock gone
+    wrong says nothing about the quote, so it must not read as one that aged.
+    """
+
+
+class _Late(Halt):
+    """A halt on an order past its last moment, carrying the judged time that found it so."""
+
+    def __init__(self, reason: str, now: datetime) -> None:
+        super().__init__(reason)
+        self.now = now
+
+
+def judged(clock: Clock, measured: bool) -> datetime:
+    """The clock's time, from one reading that `core.clock_faults` judges before it is used.
+
+    The time is the reading's own `read_at`, so the judgement and the time
+    come from one read. A fault raises `ClockFault`, whose reason names each
+    fault and each server's offset, error and age, which is how a submit's
+    `abandoned` entry records the reading. A history clock that holds no
+    reading for the decision raises `ClockFault` too. `measured` has no default,
+    because `core.clock_faults` reads only `False` as a clock nothing measures.
+    """
+    try:
+        reading = clock.reading()
+    except Halt as halt:
+        raise ClockFault(f"the clock could not be read: {halt.reason}") from None
+    faults = clock_faults(reading, measured=measured)
+    if faults:
+        raise ClockFault(
+            f"the clock read at {reading.read_at.isoformat()} is past its bound, so nothing that "
+            f"reads its time goes on: {'; '.join(faults)}{_answers(reading)}"
+        )
+    return reading.read_at
+
+
+def _answers(reading: ClockReading) -> str:
+    """Each server's answer in a reading, as a fault's reason records it."""
+    if reading.answers is None:
+        return ""
+    said = []
+    for answer in reading.answers:
+        offset, error, age = answer.offset_us, answer.error_us, answer.age_us
+        if offset is None or error is None or age is None:
+            said.append(f"{answer.server} has given no answer")
+        else:
+            said.append(
+                f"{answer.server} is {_us(offset, signed=True)} seconds off, give or take "
+                f"{_us(error)}, on an answer {_us(age)} seconds old"
+            )
+    return f". The servers read: {'; '.join(said)}"
+
+
+def _us(us: int, signed: bool = False) -> str:
+    """Whole microseconds as seconds, to the microsecond."""
+    sign = "-" if us < 0 else "+" if signed else ""
+    us = abs(us)
+    return f"{sign}{us // 10**6}.{us % 10**6:06d}"
+
+
 def read_loss(
     shared: Shared,
     report: Callable[[], None],
@@ -2893,8 +3010,8 @@ def read_loss(
     section's `loss_stop` and the caps blob's, each read alone, so no output of
     the risk stage and no field the loss never uses can stop it. The loss is
     read twice: at the decision's own time, from data's snapshot and recover's
-    V, and then at the clock's time. A reading past its stop at either pages,
-    fires the stop and halts, and so does a loss stop that stands or cannot be
+    V, and then at the clock's time, from a judged reading. A reading past its
+    stop at either pages, fires the stop and halts, and so does a loss stop that stands or cannot be
     read. A rerun after the close so fires on the decision's own loss, where the
     gate's check of the clock against the session's close halts the second read.
 
@@ -2948,8 +3065,9 @@ def read_loss(
     for reading in decided:
         if reading.past:
             raise _fired(shared, reading, where, _because(_DECIDED, after), report)
-    now = shared.clock.now()
     try:
+        # A slow clock would mark the book on a stale quote, in a decision that may send nothing.
+        now = shared.judged()
         readings = tuple(
             shared.gate.loss_against(book, snapshot, stop, valuation, state, now) for stop in stops
         )

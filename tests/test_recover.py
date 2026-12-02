@@ -607,6 +607,7 @@ def test_2_an_account_whose_alias_keeps_no_journal_halts() -> None:
         alerts=world.alarms,
         retry=world.account._shared.patience._retry,
         pause=world.clock.wait,
+        measured=False,
     )
     result = world.attempt(world.stage(account))
     halts(world, "'a/b' is no alias a journal is kept under", [], [], DATA_KEYS, result)

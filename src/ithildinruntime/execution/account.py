@@ -5,7 +5,9 @@ view of a long journal is slow and because the account keeps each answer the
 journal has not taken. `path` gives the `OrderPath` for one decision's broker.
 
 A stage reads the journal through `view`, and reads the day's loss of a
-decision that has halted through `loss`, with no broker. It adds what the
+decision that has halted through `loss`, with no broker. It reads the clock's
+time for a quote's judge through `judged`, so every judged read in execution
+follows one rule and `measured` is held in one place. It adds what the
 broker said of an order, the send stage its plan, a record the broker booked or
 what the platform did not send through `record`, which takes the eleven kinds a
 stage may write and no entry of the path's own.
@@ -56,7 +58,7 @@ from .controls import Controls
 from .holds import holding_keys, journal_holds
 from .latch import Latch
 from .lease import AccountLease, Holder
-from .order_path import Named, OrderPath, Shared, Unread, Unstored, quietly, read_loss
+from .order_path import Named, OrderPath, Shared, Unread, Unstored, judged, quietly, read_loss
 from .patience import Patience, Tries, code_of
 
 __all__ = ["Account", "StageRecord"]
@@ -84,8 +86,10 @@ class Account:
     `account` is the platform's alias, never the broker's number. `writer` is
     drawn afresh for this `Account`, as `Journal` says, and names every handler
     that takes the account's lease. `gate` is the one risk gate, and `pause`
-    waits between two tries of a store. `release` and `run` are what the lease's
-    holder records of the process.
+    waits between two tries of a store. `measured` is whether the clock is
+    measured against the time servers, false for a backtest alone, and has no
+    default, as `order_path.judged` says. `release` and `run` are what the
+    lease's holder records of the process.
     """
 
     def __init__(
@@ -99,10 +103,13 @@ class Account:
         alerts: Alerts,
         retry: Retry,
         pause: Callable[[float], None],
+        measured: bool,
         release: str | None = None,
         run: str | None = None,
     ) -> None:
         self.alias = account
+        self._clock = clock
+        self._measured = measured
         self._shared: Shared | Halt
         patience = Patience(clock, retry, pause)
         try:
@@ -127,6 +134,7 @@ class Account:
                 latch=Latch(account, journal, store, storage, patience, clock, lock),
                 lease=lease,
                 holder=Holder(writer, release=release, run=run),
+                measured=measured,
                 lock=lock,
             )
 
@@ -154,6 +162,18 @@ class Account:
         return read_loss(
             self._shared, quietly(report), where, strategies, after=after, unread=unread
         )
+
+    def judged(self) -> datetime:
+        """The clock's time from one reading judged first, or `ClockFault`: `order_path.judged`.
+
+        It reads through the paths' `Shared` where the account can be used, so
+        `measured` is read from one place. An account that cannot be used still
+        judges, so a decision on it halts on the clock where the clock is at
+        fault.
+        """
+        if isinstance(self._shared, Halt):
+            return judged(self._clock, self._measured)
+        return self._shared.judged()
 
     def view(self, report: Callable[[], None]) -> View:
         """One consistent reading of the journal, which halts and alarms on a store that is down."""

@@ -119,7 +119,9 @@ class ExecutionWorker:
 
     Nothing here raises while it is built but a table with no row of its own.
     `account` is the platform's alias, never the broker's number, and has no
-    default. Two of these for one run draw two writers.
+    default. Two of these for one run draw two writers. `measured` says whether
+    the clock is judged against the time servers, and `wait` waits for their
+    first answers before each decision of the send stage. Neither has a default.
     """
 
     def __init__(
@@ -138,6 +140,8 @@ class ExecutionWorker:
         release: str,
         table: Table,
         stress_moves: Path,
+        measured: bool,
+        wait: Callable[[], object],
         faults: Faults | None = None,
         decisions: tuple[datetime, ...] = (),
         closed: bool = False,
@@ -155,9 +159,11 @@ class ExecutionWorker:
             alerts=alerts,
             retry=retry,
             pause=pause,
+            measured=measured,
             release=release,
             run=run,
         )
+        self._wait = wait
         made = (store, storage, account, clock, deployment, run, faults or Faults())
         self._brokers = _brokers(mode, *made)
         stage = table.stage(RECOVER_STAGE)
@@ -273,6 +279,7 @@ class ExecutionWorker:
             run=run,
             release=release,
             config_hashes=table.hashes_for(stage.name),
+            wait=self._wait,
         )
 
     @property

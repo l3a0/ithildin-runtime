@@ -147,6 +147,7 @@ class SimWorld:
             alerts=self.alarms,
             retry=Retry(timedelta(seconds=10), 1.0, 4.0),
             pause=self.clock.wait,
+            measured=False,
         )
 
     def storage(self) -> Storage:

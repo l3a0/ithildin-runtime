@@ -190,7 +190,10 @@ class Run:
             "risk": lambda: entry.run_risk(self.worker("risk")),
             "portfolio": lambda: entry.run_portfolio(self.worker("portfolio")),
             "execution": lambda: entry.run_execution(
-                self.worker("execution"), clock=HistoryClock(readings=None), servers=None
+                self.worker("execution"),
+                clock=HistoryClock(readings=None),
+                measured=False,
+                servers=None,
             ),
             # A backtest's monitoring runs its stage alone, with no watch and no ping.
             "monitoring": lambda: entry.run_monitoring(
@@ -375,7 +378,9 @@ def test_execution_builds_its_loop_with_the_kill_switch_kept(tmp_path, monkeypat
             pass
 
     monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
-    entry.run_execution(run.worker("execution"), clock=HistoryClock(readings=None), servers=None)
+    entry.run_execution(
+        run.worker("execution"), clock=HistoryClock(readings=None), measured=False, servers=None
+    )
     kept = seen["kept"]
     assert isinstance(kept.handler, KillSwitch)
     # The pass builds its broker for the plan's decisions, and with none it would halt.
@@ -416,7 +421,9 @@ def test_execution_tells_its_kill_switch_a_holidays_run_holds_no_session(
             pass
 
     monkeypatch.setattr(entry, "ReceiveLoop", Recorder)
-    entry.run_execution(run.worker("execution"), clock=HistoryClock(readings=None), servers=None)
+    entry.run_execution(
+        run.worker("execution"), clock=HistoryClock(readings=None), measured=False, servers=None
+    )
     assert seen["kept"].handler._closed is True
 
 
@@ -467,7 +474,9 @@ def test_execution_on_a_day_the_session_table_cannot_place_pages_and_builds_noth
 
     monkeypatch.setattr(entry, "ReceiveLoop", no_loop)
     worker = run.worker("execution")
-    code = entry.run_execution(worker, clock=HistoryClock(readings=None), servers=None)
+    code = entry.run_execution(
+        worker, clock=HistoryClock(readings=None), measured=False, servers=None
+    )
     assert code == entry.EXIT_PLAN
     (alarm,) = worker.alerts.reasons  # type: ignore[attr-defined]
     assert "2026-11-28 is a weekend" in alarm
