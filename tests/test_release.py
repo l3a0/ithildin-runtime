@@ -854,6 +854,11 @@ READERS = {
     # A result key's halt ended with its decision, so `halt clear` lists the account's folder only
     # to name the hold its fault wrote, and releases nothing by what it finds.
     ("runtime/ithildin/clears.py", "_result"): False,
+    # `ithildin halt explain` lists the account's folder only to name the hold a result's fault
+    # wrote, and reads one halt by the id a person gives. Neither asks what stands, and whether a
+    # clear released the halt goes through `ReleaseTest.why_held`, as `halt clear` asks it.
+    ("runtime/ithildin/reads.py", "_result"): False,
+    ("runtime/ithildin/reads.py", "_halt"): False,
 }
 # Each function that builds a halt's own key to write it, and whether it reuses a firing only
 # where `ReleaseTest.proves_held` says so. The absent lease's halt counts by the journal's entry

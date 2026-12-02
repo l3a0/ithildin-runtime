@@ -48,7 +48,6 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Heartbeat,
-    JournalEntry,
     Lease,
     OpenFiring,
     Outage,
@@ -66,7 +65,6 @@ from ithildinruntime.core import (
     heartbeat_key,
     heartbeats_prefix,
     is_firing,
-    journal_entry_key,
     load_prefix,
     loss_stop_key,
     off_switch_key,
@@ -810,15 +808,19 @@ def _released(read: _Reader, account: Account, view: View | None, firing: str) -
 
 
 def _entry_time(read: _Reader, account: Account, seq: int, now: datetime) -> str:
-    key = journal_entry_key(account.name, seq)
-    data = read.get(key, f"entry {seq}")
-    if not isinstance(data, bytes):
-        return "at an unknown time"
+    """When entry `seq` was built, read through the journal's own walk, which checks its link."""
     try:
-        return _when(decode(data, JournalEntry).built_at, now)
-    except CodecError as error:
+        entry = next(Journal(read.store, account.name).read(seq - 1), None)
+    except StoreError as error:
         read.failed(f"entry {seq}", error)
         return "at an unknown time"
+    except Halt as halt:
+        read.code = max(read.code, _REFUSED)
+        read.say(f"entry {seq} could not be read: {halt.reason}")
+        return "at an unknown time"
+    if entry is None or entry.seq != seq:
+        return "at an unknown time"
+    return _when(entry.built_at, now)
 
 
 def _reason(body: Mapping[str, object]) -> str:
