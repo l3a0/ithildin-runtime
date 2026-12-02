@@ -16,9 +16,13 @@ __all__ = [
     "CLOCK_FAULT",
     "CLOCK_NEAR",
     "HALT_STORED",
+    "JOB_UNREAD",
     "LOAD_NEAR",
     "LOAD_PLANNING",
     "MOVE_FLAG",
+    "REPORT_FIGURE",
+    "REPORT_HALT",
+    "REPORT_LATE",
     "SUPERVISOR_STALE",
     "WATCH_SILENT",
 ]
@@ -26,6 +30,8 @@ __all__ = [
 _MONITORING = "Alarms of monitoring"
 _DATA = "Alarms on data"
 _OPERATIONS = "Alarms on operations"
+_SAMPLES = "Alarms on strategy samples"
+_FILLS = "Alarms on a fill and a quote"
 
 HALT_STORED = Kind(
     "monitoring.halt",
@@ -67,3 +73,10 @@ CLAIM_UNREAD = Kind(
     clears=Clears.OWNER,
 )
 WATCH_SILENT = Kind("monitoring.watch-silent", _MONITORING, "Monitoring's watch has gone silent")
+# Nothing waits on the report's halt, so it needs no clear.
+REPORT_HALT = Kind("monitoring.report", _MONITORING, "The daily report halts", first=EXPLAIN)
+REPORT_FIGURE = Kind("monitoring.report-figure", _FILLS, "A report figure is missing")
+REPORT_LATE = Kind(
+    "monitoring.report-late", _SAMPLES, "The daily report's last run is past its bound"
+)
+JOB_UNREAD = Kind("monitoring.job-unread", _MONITORING, "Monitoring cannot tell whether a job ran")

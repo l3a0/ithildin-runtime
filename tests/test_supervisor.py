@@ -124,7 +124,7 @@ OPEN = SESSIONS.session(TODAY).open
 TICK = 10.0
 TABLE = deployment_table(Deployment(DEPLOYMENT, ACCOUNT, {CHAN: (BeforeClose(20),)}))
 STAGES = [stage.name for stage in TABLE.stages]
-# Every stage but execution's send, which monitoring's, the last row, reads.
+# Every stage but execution's send, which monitoring's row reads.
 BUT_SEND = [stage for stage in STAGES if stage != "execution/send"]
 
 

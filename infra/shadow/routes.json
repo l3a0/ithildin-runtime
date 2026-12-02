@@ -454,6 +454,32 @@
       }
     },
     {
+      "name": "monitoring-044f637edc8e",
+      "reader": "monitoring",
+      "pattern": {
+        "source": [
+          "aws.s3"
+        ],
+        "detail-type": [
+          "Object Created"
+        ],
+        "detail": {
+          "bucket": {
+            "name": [
+              "ithildin-runtime-shadow"
+            ]
+          },
+          "object": {
+            "key": [
+              {
+                "suffix": "/execution/close/result.json"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
       "name": "monitoring-06eebe18f900",
       "reader": "monitoring",
       "pattern": {

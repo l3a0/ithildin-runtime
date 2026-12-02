@@ -391,7 +391,7 @@ Each line of an alarm has one job.
 
 A cause that lasts pages once, then again every 15 minutes for its first hour and every hour after that, and a repeat says how many alarms of the cause arrived since it began. A second cause pages at once. A cause with no alarm for an hour has ended, and where it ended with alarms held, its own next alarm names how many were held and never paged, if it comes within two hours of the cause's last alarm. The host's journal holds every alarm line until it rotates the line out. A page longer than ntfy's 4,096 bytes is cut in its first line, so the second and third stay whole.
 
-Monitoring's report after each decision ends with the same summary `ithildin status` prints.
+Monitoring's report after each decision, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds and has not built, is to end with the same summary `ithildin status` prints.
 
 #### When a writing command is needed
 

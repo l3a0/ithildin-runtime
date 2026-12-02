@@ -4,7 +4,7 @@ On a weekday market holiday the plan holds no decision, and on an early close
 its decisions come before the dead-man check's time, so the plan carries a
 ping-only entry at each time the check expects a ping that no decision falls
 at, as `core/plan.py` says. Monitoring's watch takes each entry once its time
-has come, in four steps.
+has come, in five steps.
 
 1. **It reads the entry's record**, at `ping_entry_key`. One already stored
    means an earlier start or another instance took the entry, so it pings
@@ -17,12 +17,14 @@ has come, in four steps.
    nothing. A decision that hangs therefore sends no ping from the entry either,
    so the dead-man check pages it as it would on a full day, and one that is
    only slow lets the entry ping late, once its result lands.
-3. **It pings, or withholds**, through `ping_last`, the step a decision ends
+3. **It reads the age of each job** that runs apart from a decision, as
+   `monitoring/jobs.py` says, and pages one past its bound.
+4. **It pings, or withholds**, through `ping_last`, the step a decision ends
    with, so a page owed or a refused push holds this ping back too, and a
    withheld or failed ping is one `MONITORING` line of the host's journal. It
    pings once in a process, so a record that will not store is written again on
    each tick and the ping is not sent again.
-4. **It records the entry**, create-only, as a `PingEntry` naming whether the
+5. **It records the entry**, create-only, as a `PingEntry` naming whether the
    ping went and why not where it did not. The supervisor's stop waits for this
    record, as it waits for each decision's results. A store that refuses or does
    not answer the record leaves it for the next tick, and writes a
@@ -55,6 +57,7 @@ from ithildinruntime.core import (
     sha256_of,
 )
 
+from .jobs import JobAges
 from .pages import Pages
 from .ping import DeadMan, Pinged
 
@@ -99,7 +102,9 @@ class PingOnly:
         instance: str,
         now: Callable[[], datetime],
         record: Callable[[str], None],
+        jobs: JobAges | None = None,
     ) -> None:
+        self._jobs = jobs
         self._store = store
         self._storage = storage
         self._decisions = tuple(sorted(decisions))
@@ -142,6 +147,9 @@ class PingOnly:
                     continue
                 if not self._decided_by(at):
                     continue
+                if self._jobs is not None:
+                    # A late job pages here, as at a decision, and withholds no ping.
+                    self._jobs.check(at)
                 self._pinged[at] = ping_last(
                     self._dead_man, self._pages, self._record, at, "ping_only"
                 )
