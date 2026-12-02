@@ -1570,6 +1570,7 @@ def test_a_stop_whose_first_write_gets_no_answer_says_it_may_still_land(kind) ->
     assert code == ithildin.UNREACHABLE and key not in store.blobs and persons(store) == []
     assert f"create of {key} got no answer (503 no answer). A read shows no version at {key}" in err
     assert f"but the write may still land, so {maybe}" in err and on not in err
+    assert f"Run `ithildin status --account {NAME}` to read whether it stands" in err
 
 
 @pytest.mark.parametrize("kind", sorted(RELEASES))
@@ -1658,13 +1659,13 @@ def test_a_pull_on_an_account_with_a_broker_whose_write_is_unsure_names_the_cons
 
 
 @pytest.mark.parametrize(
-    ("mode", "where"),
-    [(Mode.SHADOW, "no order rests there"), (Mode.PAPER, "the broker's own console")],
+    ("broker_built", "where"),
+    [(False, "no order rests there"), (True, "the broker's own console")],
 )
 def test_a_journaled_switch_off_whose_orders_cannot_be_listed_says_where_they_are(
-    mode, where, monkeypatch
+    broker_built, where, monkeypatch
 ) -> None:
-    if mode is Mode.PAPER:
+    if broker_built:
         monkeypatch.setattr(switches, "_NO_BROKER", frozenset())
     store = Afterwards(ready().blobs)
     code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
@@ -1679,9 +1680,8 @@ def test_a_stops_tag_read_that_is_refused_says_it_was_the_read() -> None:
             return super().head(key)
 
     store = Unreadable(ready().blobs)
-    pulled_store = store
     store.create(SWITCH, b"{}", "")
-    code, _, err = run(pulled_store, "switch", "pull", "--account", NAME)
+    code, _, err = run(store, "switch", "pull", "--account", NAME)
     assert code == ithildin.REFUSED and "refused this login's read of the tag" in err
     assert f"a read of {SWITCH} refused (403 AccessDenied)" in err
 
