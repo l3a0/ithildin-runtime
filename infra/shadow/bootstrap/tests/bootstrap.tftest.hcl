@@ -411,6 +411,8 @@ run "auto_scaling_gets_its_service_linked_role_here_since_the_apply_role_may_not
 # measured here with the longest bucket names S3 allows, 63 characters, since the two bucket
 # names are the variables whose length the owner chooses at the apply. lake_prefix keeps the
 # default the apply uses.
+# https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html gives both
+# limits and the rule on white space.
 run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
   command = plan
 

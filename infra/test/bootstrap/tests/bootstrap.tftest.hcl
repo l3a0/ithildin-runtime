@@ -275,6 +275,8 @@ run "the_budget_alarm_is_five_dollars_a_month_to_its_topic" {
 # refuses it only at the owner's apply. So each policy is measured here with the longest
 # bucket name S3 allows, 63 characters, since the state bucket's name is the variable whose
 # length the owner chooses at the apply.
+# https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html gives the
+# limit and the rule on white space.
 run "every_policy_fits_iams_size_limit_with_the_longest_bucket_name" {
   command = plan
 
