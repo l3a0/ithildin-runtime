@@ -302,21 +302,20 @@ def post(address: str, title: str, body: str, timeout: float = 10.0) -> int:
 
 
 def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
-    """Whether an outcome pages: the first of a restart or an unread state, or one `REPEAT` on.
+    """Whether an outcome pages: any but a repeat of a restart or unread state, or one an hour on.
 
-    A unit that restarts can fail again on its own, and so can one whose state could not
-    be read, since nothing shows it does not restart. So those two outcomes are held as
-    one, a switch between them included, which bounds a crash loop whether systemd
-    answers each read, none or only some. A unit that
-    stays down or reached its limit fails again only after a person or the timer starts
-    it, and each such failure is news. This
-    is the host's own rule, beside `adapters/ntfy.Pager`, because the handler must page
-    when the image or the forwarder is what failed, so it runs without the package. It
-    times on the monotonic clock, which a reboot restarts along with `/run`, so a step
-    of the wall clock holds no page.
+    Only an exact repeat of the last page is held, so any change of outcome pages and a
+    failure always reaches the owner. A unit that restarts can fail again on its own, and
+    so can one whose state could not be read, since nothing shows it does not restart, so
+    a repeat of either is held for `REPEAT`, which bounds a crash loop. A unit that stays
+    down or reached its limit fails again only after a person or the timer starts it, and
+    each such failure is news. This is the host's own rule, beside `adapters/ntfy.Pager`,
+    because the handler must page when the image or the forwarder is what failed, so it
+    runs without the package. It times on the monotonic clock, which a reboot restarts
+    along with `/run`, so a step of the wall clock holds no page.
     """
     held = ("restarts", "unread")
-    if happened not in held or record is None or record.get("outcome") not in held:
+    if happened not in held or record is None or record.get("outcome") != happened:
         return True
     at = record.get("at")
     return not isinstance(at, (int, float)) or now - at >= REPEAT

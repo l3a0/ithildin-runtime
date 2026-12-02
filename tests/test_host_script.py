@@ -584,10 +584,11 @@ def test_only_a_restart_or_an_unread_state_is_held_and_only_within_the_hour() ->
     # A unit whose state could not be read may be restarting, so it is held the same way.
     assert not host.due({"outcome": "unread", "at": 0}, "unread", host.REPEAT - 1)
     assert host.due({"outcome": "unread", "at": 0}, "unread", host.REPEAT)
-    # A switch between the two is held too, as when systemd answers one read and not the next.
-    assert not host.due({"outcome": "restarts", "at": 0}, "unread", 1)
-    assert not host.due({"outcome": "unread", "at": 0}, "restarts", 1)
-    assert host.due({"outcome": "unread", "at": 0}, "limit", 1)
+    # Any change of outcome pages, so a failure always reaches the owner.
+    assert host.due({"outcome": "restarts", "at": 0}, "unread", 1)
+    assert host.due({"outcome": "unread", "at": 0}, "restarts", 1)
+    assert host.due({"outcome": "down", "at": 0}, "restarts", 1)
+    assert host.due({"outcome": "limit", "at": 0}, "unread", 1)
     # A unit down or at its limit fails again only after a person or the timer starts it.
     assert host.due({"outcome": "down", "at": 0}, "down", 1)
     assert host.due({"outcome": "limit", "at": 0}, "limit", 1)
@@ -1126,3 +1127,31 @@ def test_a_held_page_names_its_outcome_in_the_journal(
     assert "held the page for ithildin-data@1.service, whose outcome is unread" in (
         captured.out + captured.err
     )
+
+
+def test_a_limit_whose_state_could_not_be_read_after_a_restart_page_still_pages(
+    tmp_path: Path,
+) -> None:
+    """The last failure of a capped unit may come while systemd does not answer."""
+    titles: list[str] = []
+    answered = (0, "ActiveState=activating\nNRestarts=1\nStartLimitBurst=4\n")
+    # The first run reads its state twice, and the next run reads none.
+    answers = iter([answered, answered])
+
+    def show(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        code, out = next(answers, (1, ""))
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    for now in (100.0, 700.0):
+        host.alarm(
+            "ithildin-data@1.service",
+            runner=show,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: titles.append(title) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda now=now: now,
+        )
+    assert titles == [
+        "ithildin shadow: ithildin-data@1.service failed and restarts",
+        "ithildin shadow: ithildin-data@1.service failed, and its state could not be read",
+    ]
