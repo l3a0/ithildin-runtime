@@ -219,7 +219,7 @@ The entities live in eight stores, one of them kept by marketlake, and each keep
 2. [Run records](#run-records) hold `SNAPSHOT`, `ACCOUNT_FILE`, `SIGNAL`, `DECISION_RESULT` and `OUTPUT_FILE`.
 3. [The security master](#the-security-master) holds `INSTRUMENT`.
 4. [The journal](#the-journal) holds `JOURNAL_ENTRY`.
-5. [Decision reports](#decision-reports) hold `RUN` and `REPORT`.
+5. [Daily reports](#daily-reports) hold `RUN` and `REPORT`.
 6. [The simulated broker's account](#the-simulated-brokers-account) holds the simulator's orders and positions.
 7. [Account controls](#account-controls), the account's own blobs, hold `LEASE`, `OVERRIDE`, `RELEASE_BLOB`, `HALT_FILE`, the kill switch, the strategies' off switches, a fired loss stop and the hard caps.
 8. [Split records and saved broker statements](#split-records-and-saved-broker-statements) are recorded facts. Split records are a tracked file, and the place for saved broker statements is not yet written.
@@ -296,9 +296,9 @@ Changing an entry would break the link from the entry after it. Beside that link
 
 Before live, the live journal, every override, every release, every halt and every recorded capture are replicated to a bucket in a second AWS account, as [The replica before live](../design.md#rule-1-the-replica-before-live) says.
 
-#### Decision reports
+#### Daily reports
 
-Decision reports hold `RUN` and `REPORT`. A `REPORT` is the report monitoring writes for each decision. A report is computed from the journal and the snapshot, so losing one costs nothing. The run writes it to S3 for the owner to read, not as a record.
+Daily reports hold `RUN` and `REPORT`. A `REPORT` is the daily report monitoring's stage `monitoring/report` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/report/`. A report of each decision is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred, since nothing reads one. A report is computed from what the read after the close stored, and [#374](https://github.com/l3a0/ithildin-runtime/issues/374) adds what it reads from the journal, so losing one costs nothing. The run writes it to S3 for the owner to read, not as a record.
 
 #### The simulated broker's account
 

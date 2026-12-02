@@ -23,6 +23,7 @@ from ithildinruntime.core import (
     CLOSE_STAGE,
     DATA_STAGE,
     MONITORING_STAGE,
+    REPORT_STAGE,
     SEND_STAGE,
     SNAPSHOT_OUTPUT,
     STRATEGIES,
@@ -133,9 +134,15 @@ class Channel:
 
 
 class Refusing(FolderStore):
-    """A folder store whose creates under one prefix get no answer."""
+    """A folder store whose creates under one prefix get no answer, and reads of one key."""
 
     refused: str | None = None
+    unread: str | None = None
+
+    def get(self, key: str) -> bytes:
+        if self.unread is not None and key == self.unread:
+            raise StoreUnavailable(key, "no answer")
+        return super().get(key)
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         if self.refused is not None and key.startswith(self.refused):
@@ -276,10 +283,11 @@ def world(tmp_path: Path) -> World:
 
 def test_monitoring_reads_every_other_stage_but_the_close_and_keeps_the_plans_order() -> None:
     row = TABLE.stage(MONITORING_STAGE)
-    # The read after the close pages its own halt, so no decision's report waits for the close.
-    others = {s.name for s in TABLE.stages} - {MONITORING_STAGE, CLOSE_STAGE}
+    # The read after the close and the daily report page their own halts, and run after it.
+    others = {s.name for s in TABLE.stages} - {MONITORING_STAGE, CLOSE_STAGE, REPORT_STAGE}
     assert set(row.inputs) == others and row.keeps_order
-    assert TABLE.stages[-2] is row and TABLE.stages[-1].name == CLOSE_STAGE
+    assert TABLE.stages[-3] is row
+    assert [s.name for s in TABLE.stages[-2:]] == [CLOSE_STAGE, REPORT_STAGE]
 
 
 def test_a_missing_bar_pages_once_and_the_halts_passed_on_from_it_do_not(world: World) -> None:

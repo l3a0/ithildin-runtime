@@ -29,17 +29,20 @@ steps, in order.
    `MONITORING` line of the host's journal with its reason. A watch gone silent pages here
    first, once per silence, since the watch cannot page its own.
 
-The decision's report, which 08-crosscutting-concepts.md's `#### Decision
-reports` says monitoring writes before the ping, is #204's, and goes between
-steps 4 and 5. A halt of monitoring's own, such as a result it cannot read,
-pages with its reason, once per reason in a run and again after a decision
-succeeds as step 2's halts do, becomes its result and sends no ping, so the
-dead-man check pages too. A halt whose last success cannot be read pages once in
-a run. A store outage pages once in each `OUTAGE_PAGE_EVERY` window it halts a
-decision in, once for each process where the store will not take the claim and
-again after a push the server refused or did not answer, because the store's own outage alarm holds
-a repeat and the dead-man check waits out its grace. The ping goes before the loop
-stores the result.
+Before step 1 it reads the age of each job that runs apart from a decision,
+such as the daily report, through `monitoring/jobs.py`, which pages a job past
+its bound and never halts this stage. The daily report itself is its own stage,
+`monitoring/report.py`, since it runs after the read after the close. A report
+of each decision is #11's, deferred, since nothing reads one. A halt of
+monitoring's own, such as a result it cannot read, pages with its reason, once
+per reason in a run and again after a decision succeeds as step 2's halts do,
+becomes its result and sends no ping, so the dead-man check pages too. A halt
+whose last success cannot be read pages once in a run. A store outage pages
+once in each `OUTAGE_PAGE_EVERY` window it halts a decision in, once for each
+process where the store will not take the claim and again after a push the
+server refused or did not answer, because the store's own outage alarm holds a
+repeat and the dead-man check waits out its grace. The ping goes before the
+loop stores the result.
 """
 
 from __future__ import annotations
@@ -78,6 +81,7 @@ from ithildinruntime.core import (
 
 from .alarms import BELOW_LOW_FLAG, HALT_STORED, MOVE_FLAG, WATCH_SILENT
 from .entries import ping_last
+from .jobs import JobAges
 from .pages import NOT_KEPT, Paged, Pages
 from .ping import DeadMan
 
@@ -191,8 +195,10 @@ class MonitoringStage:
         dead_man: DeadMan | None = None,
         watch_silence: Callable[[], tuple[float, datetime] | None] = lambda: None,
         record: Callable[[str], None] = lambda line: None,
+        jobs: JobAges | None = None,
     ) -> None:
         self._storage = storage
+        self._jobs = jobs
         self._pages = pages
         self._stage = stage
         self._reads = tuple(reads)
@@ -216,6 +222,9 @@ class MonitoringStage:
 
     def __call__(self, item: _Item, report: Callable[[], None]) -> DecisionResult:
         at = item.decision_at
+        if self._jobs is not None:
+            # Its pages never halt this stage, and a late job withholds no ping.
+            self._jobs.check(at)
         decision = self._run.decision(at, report)
         since: datetime | None = None
         known = False

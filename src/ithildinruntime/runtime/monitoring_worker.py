@@ -9,6 +9,11 @@ holiday's run pings with no decision. A backtest runs the stage alone, with no
 watch and no ping, because its clock is history's and no dead-man check
 watches it. So a backtest judges no load either: the watch pages the load the
 release fixes and reads the VM's own, as `monitoring/watch.py` says.
+
+The worker also runs the daily report's row, `REPORT_ROW`, where the table holds
+it, after the read after the close. In shadow, paper and live its stage and its
+ping-only entries read the age of the report, through one `JobAges`. A backtest
+reads none, since its one run spans many sessions.
 """
 
 from __future__ import annotations
@@ -18,7 +23,9 @@ from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
 
 from ithildinruntime.core import (
+    CLOSE_STAGE,
     MONITORING_STAGE,
+    REPORT_STAGE,
     BlobStore,
     Clock,
     Host,
@@ -30,17 +37,23 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.monitoring import (
     DeadMan,
+    JobAges,
     LoadFinding,
     MonitoringStage,
     Pages,
     PingOnly,
     Pushes,
+    ReportJob,
+    ReportStage,
     Watch,
 )
 
 from .loop import Stage, Table
 
-__all__ = ["MonitoringWorker", "monitoring_row"]
+__all__ = ["REPORT_ROW", "MonitoringWorker", "monitoring_row"]
+
+# The daily report, after the read after the close, which it reads, halted or not.
+REPORT_ROW = Stage(REPORT_STAGE, StageKind.DETERMINISTIC, inputs=(CLOSE_STAGE,))
 
 
 def monitoring_row(rows: Sequence[Stage]) -> Stage:
@@ -102,6 +115,17 @@ class MonitoringWorker:
             if trading
             else None
         )
+        # The daily report is the first job whose age monitoring reads, at each entry.
+        jobs = (
+            JobAges(
+                [ReportJob(store, deployment=deployment, mode=mode)],
+                pages=self.pages,
+                deployment=deployment,
+                run=plan.run,
+            )
+            if trading
+            else None
+        )
         ping_only = (
             PingOnly(
                 store=store,
@@ -115,6 +139,7 @@ class MonitoringWorker:
                 instance=instance,
                 now=timer.now,
                 record=record,
+                jobs=jobs,
             )
             if dead_man is not None and plan.pings
             else None
@@ -158,8 +183,23 @@ class MonitoringWorker:
                 dead_man=dead_man,
                 watch_silence=watch.silence if watch is not None else lambda: None,
                 record=record,
+                jobs=jobs,
             )
         }
+        if REPORT_STAGE in {stage.name for stage in table.stages}:
+            reported = table.stage(REPORT_STAGE)
+            self.handlers[REPORT_STAGE] = ReportStage(
+                storage,
+                pages=self.pages,
+                stage=reported.name,
+                kind=reported.kind,
+                decisions=[d.at for d in plan.decisions],
+                deployment=deployment,
+                run=plan.run,
+                release=plan.release,
+                config_hashes=table.hashes_for(reported.name),
+                live=Mode(mode) is Mode.LIVE,
+            )
 
 
 def _guarded(record: Callable[[str], None]) -> Callable[[str], None]:

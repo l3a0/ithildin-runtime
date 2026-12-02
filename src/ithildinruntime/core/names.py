@@ -39,6 +39,8 @@ __all__ = [
     "FORECAST_OUTPUT",
     "MONITORING_STAGE",
     "PORTFOLIO_STAGE",
+    "REPORT_OUTPUT",
+    "REPORT_STAGE",
     "RECOVER_STAGE",
     "RISK_STAGE",
     "SCHEDULE_OUTPUT",
@@ -81,6 +83,9 @@ PORTFOLIO_STAGE = "portfolio"
 TARGET_OUTPUT = "target"
 SIZING_OUTPUT = "sizing"
 MONITORING_STAGE = "monitoring"
+# The daily report, which monitoring writes once a session, after the read after the close.
+REPORT_STAGE = "monitoring/report"
+REPORT_OUTPUT = "report"
 
 DAILY = "1d"
 UNSTATED = "unstated"

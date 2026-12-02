@@ -772,7 +772,7 @@ After the close execution takes five steps, in its stage `execution/close` at a 
 4. It reconciles.
 5. It stores a result naming each order of the session's decisions as settled or still open.
 
-The supervisor waits for that result before it stores the stop. The stage is a row of the table, so the supervisor waits for it as for every stage. A read that fails or finds a difference halts and pages, and the stop is still stored, because the next recover reads the same fills before any order.
+Monitoring's stage `monitoring/report` then reads that result, a halt included, and writes the session's daily report. The supervisor waits for both results before it stores the stop. Each stage is a row of the table, so the supervisor waits for it as for every stage. A read that fails or finds a difference halts and pages, and the stop is still stored, because the next recover reads the same fills before any order.
 
 #### A clean stop in shadow, paper and live
 
@@ -864,7 +864,7 @@ cleanly, which its unit does not restart.
 ### Rule 7: monitoring tells the owner once
 
 **Monitoring tells the owner once.** Monitoring, the one worker that reads
-every component's results, apart from execution's read after the close, which pages its own halt so that no decision's report waits for the close, and holds the alert channel, journals every
+every component's results, apart from execution's read after the close, which pages its own halt so that no decision's ping waits for the close, and holds the alert channel, journals every
 halt with its reason and raises an alarm on the halt that names no
 earlier one. Within one run, a run of halts with the same reason alarms
 once, and again only after a decision succeeds, so a fault that persists

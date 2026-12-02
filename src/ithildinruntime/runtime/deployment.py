@@ -87,7 +87,7 @@ from .cost_worker import cost_rows
 from .data_worker import DATA_ROW
 from .execution_worker import CLOSE_ROW, RECOVER_ROW, SEND_ROW
 from .loop import Hears, Table
-from .monitoring_worker import monitoring_row
+from .monitoring_worker import REPORT_ROW, monitoring_row
 from .portfolio_worker import portfolio_row
 from .risk_worker import RISK_ROW
 
@@ -315,8 +315,9 @@ def stage_table(strategies: Iterable[StrategyConfig]) -> Table:
         RECOVER_ROW,
         SEND_ROW,
     )
-    # The read after the close comes after monitoring's row, which reads none of its results.
-    rows = (*rows, monitoring_row(rows), CLOSE_ROW)
+    # The read after the close comes after monitoring's row, which reads none of its results,
+    # and the daily report after the close, which it reads.
+    rows = (*rows, monitoring_row(rows), CLOSE_ROW, REPORT_ROW)
     hears = tuple(Hears(component, EventKind.CREATED, STOP_ROUTE) for component in WORKERS)
     # Execution hears its account's kill switch, whose pass the loop's kept handler runs.
     hears += (Hears("execution", EventKind.CREATED, SWITCH_ROUTE),)
