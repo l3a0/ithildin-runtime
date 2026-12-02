@@ -778,7 +778,7 @@ resource "aws_iam_policy" "apply_vm" {
       },
       {
         # The group, its launch hook and its tags, by its name. A group created with a hook
-        # puts the hook in a second call.
+        # puts the hook in a second call and sets the group's size in a third, an update.
         Sid    = "ManageTheVMsGroupAndRefresh"
         Effect = "Allow"
         Action = [
