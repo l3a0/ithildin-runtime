@@ -42,7 +42,8 @@ The five figures each show on the report and page nothing of their own.
    `sending`.
 5. **Each closed result below -1R before cost** that closed after the journal
    entry the previous report read through, or every one where that report
-   cannot be read, which may repeat one and never drops one. A result whose
+   cannot be read, read another account's journal or shows its closed results
+   missing, which may repeat one and never drops one. A result whose
    initial risk is missing shows with its R multiple missing.
 
 A figure it cannot compute shows as missing, with why, on a report that still
@@ -61,7 +62,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import ROUND_CEILING, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from typing import Protocol
 
 from ithildinruntime.core import (
@@ -263,6 +264,9 @@ class DailyReport:
     """One session's report.
 
     - `session` is the session it reports.
+    - `account` is the account whose journal the figures read, or `None` where
+      the worker named none. A next report reads this one's entry and peak only
+      where it reads the same account.
     - `close_halt` is the reason the read after the close halted, or `None`
       where it did not. Where it halted, the journal the figures read may lack
       the closing auction's fills.
@@ -270,19 +274,22 @@ class DailyReport:
       where it halted or its file could not be read.
     - `missing` names each figure the report could not compute.
     - `read_through` is the number of the journal entry the figures read
-      through, which the next report lists closed results after, or `None`
-      where the journal could not be read.
+      through, which the next report lists closed results after where this
+      one's closed results are shown, or `None` where the journal could not be
+      read.
     - `peak` is the highest stored valuation, which the next report carries, or
       `None` where it could not be read.
     - `value` is the account's value at the session's last decision's marks, as
       at that decision, which is shown and never carried.
     - `closed_after` is the entry the closed results are listed after, or
-      `None` where the previous report could not be read, so every closed
+      `None` where the previous report could not be read, read another
+      account's journal or shows its closed results missing, so every closed
       result the journal holds is listed.
     - Each figure is `None` where `missing` names it.
     """
 
     session: date
+    account: str | None
     close_halt: str | None
     after_close: AfterClose | None
     missing: tuple[Missing, ...]
@@ -410,6 +417,7 @@ class ReportStage:
         figures = _Figures(self, decision, sessions, day, at)
         return DailyReport(
             session=day,
+            account=self._account,
             close_halt=close_halt,
             after_close=after_close,
             missing=(*missing, *figures.missing),
@@ -493,7 +501,11 @@ class ReportStage:
         if len(file.entries) != 1:
             return _Previous(None, f"{want} holds {len(file.entries)} entries, not one")
         decision.names(listed[0])
-        return _Previous(file.entries[0], None)
+        found = file.entries[0]
+        if found.account != self._account:
+            # Another journal's entry numbers and peak say nothing of this one's.
+            return _Previous(None, f"{want} read the journal of another account")
+        return _Previous(found, None)
 
     def _valuation(
         self, decision: StageDecision, sessions: SessionTable, day: date
@@ -750,7 +762,12 @@ class _Figures:
                     continue
                 result = result_before_cost(view, p)
                 risk = p.initial_risk
-                r = None if risk is None else quotient("the R multiple", result, risk, _RATE)
+                # Rounded down, so a result listed below -1R never reads as -1R.
+                r = (
+                    None
+                    if risk is None
+                    else quotient("the R multiple", result, risk, _RATE, ROUND_FLOOR)
+                )
                 # Compared exactly, so a loss just past -1R never rounds back onto it.
                 if risk is None or result < -risk:
                     assert p.closed is not None

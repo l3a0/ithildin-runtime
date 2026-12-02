@@ -136,6 +136,13 @@ def test_the_fall_halts_where_it_says_nothing(series: list, said: str) -> None:
         fall_from_peak(series)
 
 
+def test_a_peak_not_above_zero_halts_without_its_value() -> None:
+    # A reason can reach a page, so it names the session and never the value.
+    with pytest.raises(Halt) as halted:
+        fall_from_peak([(MON, D("-7123"))])
+    assert "not above zero" in halted.value.reason and "7123" not in halted.value.reason
+
+
 def test_the_window_is_the_two_sessions_the_stress_move_spans() -> None:
     assert STRESS_WINDOW == 2
 
@@ -160,10 +167,10 @@ def test_a_closed_result_sums_its_fills_with_a_sale_adding() -> None:
 class Account:
     """An account's journal, written as execution writes it, each entry at its own time."""
 
-    def __init__(self, journal: Journal, opened: datetime) -> None:
+    def __init__(self, journal: Journal, opened: datetime, name: str = ACCOUNT) -> None:
         self.journal = journal
         self.reading = 0
-        self.put(opening(100_000), opened)
+        self.put(opening(100_000, name), opened)
 
     @classmethod
     def in_memory(cls) -> Account:
@@ -773,3 +780,72 @@ def test_a_run_whose_recover_stored_no_result_is_a_gap(world: World) -> None:
     assert tuesday.fall is not None
     assert [(g.session, "is not stored" in g.why) for g in tuesday.fall.gaps] == [(MON, True)]
     assert figure_pages(world) == []
+
+
+def test_a_loss_one_tick_past_minus_one_r_is_named_though_its_r_rounds_to_minus_one(
+    world: World,
+) -> None:
+    account = Account.in_world(world)
+    account.traded(MON, 10, "50000", risk="400000")
+    Session(world, MON).stored().report()
+    # Sold at 9999.9999: -500,000 + 99,999.999 is -400,000.001 on a risk of 400,000, which is
+    # -1.0000000025R, which rounds to -1 at eight places, yet lies past -1R.
+    account.traded(TUE, -10, "9999.9999")
+    (closed,) = Session(world, TUE).stored().report().closed_results or ()
+    # Its R is shown rounded down, so a listed result never reads as -1R.
+    assert (closed.result, closed.r) == (D("-400000.0010"), D("-1.00000001"))
+
+
+def test_a_read_of_the_positions_the_store_does_not_answer_still_writes_the_report(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.core import StoreUnavailable
+    from ithildinruntime.monitoring import report as module
+
+    Account.in_world(world)
+
+    def down(journal: Journal) -> tuple:
+        raise StoreUnavailable(f"journal/{ACCOUNT}/000000000001.json", "503 SlowDown: try later")
+
+    monkeypatch.setattr(module, "positions", down)
+    session = Session(world, MON).stored()
+    assert session.runs.report(session.at, session.stage()).halt is None
+    report = session.runs.written(session.at)
+    assert missing(report) == {PAST_WINDOW: True, CLOSED: True}
+    # The reason names the store's code and leaves out its own text.
+    assert report.missing[0].why.endswith("could not be read: StoreUnavailable 503 SlowDown")
+
+
+def test_a_previous_report_of_another_account_counts_for_nothing(world: World) -> None:
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    Session(world, MON).stored().report()
+    account.traded(TUE, -10, "150")
+    Session(world, TUE).stored().report()
+    # Another account's journal, read from Wednesday, holds the same closure at its own numbers.
+    other = Account(Journal(world.store, "other-1", WRITER), at_open(MON), "other-1")
+    other.traded(MON, 10, "200")
+    other.traded(TUE, -10, "150")
+    wednesday = Session(world, WED).stored()
+    stage = wednesday.stage()
+    stage._account = "other-1"  # noqa: SLF001
+    wednesday.runs.report(wednesday.at, stage)
+    report = wednesday.runs.written(wednesday.at)
+    assert report.account == "other-1" and report.closed_after is None
+    assert len(report.closed_results or ()) == 1
+    assert report.fall is not None and "another account" in (report.fall.rebuilt or "")
+
+
+def test_a_closure_on_the_first_entry_after_the_previous_report_is_listed(world: World) -> None:
+    account = Account.in_world(world)
+    account.traded(MON, 10, "200")
+    Session(world, MON).stored().report()
+    # Tuesday's report reads through the sale's sending, and its fill is the next entry.
+    (sale,) = account.decide(TUE, (GLD, -10), adding=False)
+    account.send(TUE, sale)
+    tuesday = Session(world, TUE).stored().report()
+    assert tuesday.closed_results == ()
+    closing = account.fill(WED, sale, -10, "150")
+    assert closing == tuesday.read_through + 1  # type: ignore[operator]
+    (closed,) = Session(world, WED).stored().report().closed_results or ()
+    assert closed.closed == closing
