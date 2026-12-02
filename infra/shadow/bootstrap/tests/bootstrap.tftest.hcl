@@ -40,6 +40,11 @@ override_resource {
 }
 
 override_resource {
+  target = aws_iam_policy.apply_vm
+  values = { arn = "arn:aws:iam::000000000000:policy/ithildin-shadow-apply-vm" }
+}
+
+override_resource {
   target = aws_iam_role.vm
   values = { arn = "arn:aws:iam::000000000000:role/ithildin-shadow-vm" }
 }
@@ -135,6 +140,11 @@ run "each_role_holds_exactly_its_reviewed_policy" {
   }
 
   assert {
+    condition     = jsondecode(aws_iam_policy.apply_vm.policy) == jsondecode(file("${path.module}/tests/policies/apply-vm.json"))
+    error_message = "The apply role's managed policy differs from tests/policies/apply-vm.json."
+  }
+
+  assert {
     condition     = jsondecode(aws_iam_role_policy.deploy.policy) == jsondecode(file("${path.module}/tests/policies/deploy.json"))
     error_message = "The deploy role's policy differs from tests/policies/deploy.json."
   }
@@ -175,7 +185,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_policy.apply_vm.policy, aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : alltrue([for s in jsondecode(p).Statement :
         alltrue([for a in s.Action : a != "*" && a != "ssm:StartSession" && a != "ssm:SendCommand" && a != "ssm:GetParametersByPath" && !startswith(a, "iam:Attach")]) if s.Effect == "Allow"
@@ -350,7 +360,7 @@ run "a_deploy_workflow_with_a_wildcard_is_refused" {
   expect_failures = [var.deploy_workflow]
 }
 
-run "each_role_holds_its_one_inline_policy_and_no_attached_one" {
+run "each_role_holds_its_one_inline_policy_and_only_the_apply_role_a_managed_one" {
   command = plan
 
   assert {
@@ -368,9 +378,14 @@ run "each_role_holds_its_one_inline_policy_and_no_attached_one" {
 
   assert {
     condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
-      v.role_name == "ithildin-shadow-${k}" && length(v.policy_arns) == 0
+      v.role_name == "ithildin-shadow-${k}" && length(v.policy_arns) == (k == "apply" ? 1 : 0)
     ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 11
-    error_message = "A role may hold an attached managed policy."
+    error_message = "A role other than the apply role may hold an attached managed policy, or the apply role holds more or fewer than one."
+  }
+
+  assert {
+    condition     = jsonencode(aws_iam_role_policy_attachments_exclusive.each["apply"].policy_arns) == jsonencode(["arn:aws:iam::000000000000:policy/ithildin-shadow-apply-vm"])
+    error_message = "The apply role's one attached policy is not its VM grants."
   }
 }
 
@@ -383,9 +398,39 @@ run "auto_scaling_gets_its_service_linked_role_here_since_the_apply_role_may_not
   }
 
   assert {
-    condition = alltrue([for s in jsondecode(aws_iam_role_policy.apply.policy).Statement :
-      alltrue([for a in s.Action : a != "iam:CreateServiceLinkedRole"]) if s.Effect == "Allow"
-    ])
+    condition = alltrue([for p in [aws_iam_role_policy.apply.policy, aws_iam_policy.apply_vm.policy] :
+      alltrue([for s in jsondecode(p).Statement :
+        alltrue([for a in s.Action : a != "iam:CreateServiceLinkedRole"]) if s.Effect == "Allow"
+    ])])
     error_message = "The apply role may create a service-linked role."
+  }
+}
+
+# IAM refuses a role whose inline policies pass 10,240 characters and a managed policy past
+# 6,144, white space aside, and refuses it only at the owner's apply. So every policy is
+# measured here with the longest bucket names S3 allows, 63 characters, since the two bucket
+# names are the variables whose length the owner chooses at the apply. lake_prefix keeps the
+# default the apply uses.
+run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
+  command = plan
+
+  variables {
+    state_bucket = "s123456789012345678901234567890123456789012345678901234567890ab"
+    lake_bucket  = "l123456789012345678901234567890123456789012345678901234567890ab"
+  }
+
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [for v in values(aws_iam_role_policy.process) : v.policy],
+    ) : length(replace(p, "/\\s/", "")) <= 10240])
+    error_message = "A role's inline policy passes IAM's 10,240 characters."
+  }
+
+  assert {
+    condition = alltrue([for p in [aws_iam_policy.apply_vm.policy, aws_iam_policy.schedule_boundary.policy, aws_iam_policy.route_boundary.policy] :
+      length(replace(p, "/\\s/", "")) <= 6144
+    ])
+    error_message = "A managed policy passes IAM's 6,144 characters."
   }
 }
