@@ -13,9 +13,10 @@ in this order.
    comparison as it waits for the report.
 2. At the session's last decision it compares every decision of that session,
    from the results the run stored.
-   - A decision where an input of the send stage stored a halt is a match. The
-     send stage halts at its inputs before it plans, so neither the run nor a
-     replay of it holds an order, and that halt explains the decision.
+   - A decision where the send stage halted and an input of it stored a halt
+     is a match. The send stage plans only once it has read every input, and
+     reading a halted one halts it, so neither the run nor a replay of it holds
+     an order, and that input's halt explains the decision.
    - Every other decision is not compared, and neither is one whose results it
      cannot read. The replay that runs a decision's stages again on its recorded
      inputs is #390's, so a decision whose send stage read every input may have
@@ -27,12 +28,14 @@ in this order.
    slower than its bound, and its own halt, since monitoring's stage never
    reads this row's result.
 
-A backtest is its own replay, so there the row stores an empty result at every
-decision and compares nothing.
+Only shadow compares. A backtest is its own replay, and paper's comparison,
+whose found error switches a strategy off, is #57's, so in every other mode the
+row stores an empty result at every decision and compares nothing.
 """
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -96,8 +99,10 @@ class ReplayResult:
     - `session` is the session it compares.
     - `release` is the release digest the run's plan names, so paper's
       promotion counts the result toward that digest alone.
-    - `started_at` and `ended_at` bound the comparison, and `replayed` counts
-      the decisions the replay ran again, which are its load.
+    - `started_at` and `ended_at` stamp the comparison on the wall clock, and
+      `seconds` is how long it took, rounded up to a whole second on the
+      monotonic clock, which a stepped wall clock cannot shorten. `replayed`
+      counts the decisions the replay ran again, which are its load.
     - `decisions` holds each decision of the session in the plan's order.
     """
 
@@ -105,6 +110,7 @@ class ReplayResult:
     release: str
     started_at: datetime
     ended_at: datetime
+    seconds: int
     replayed: int
     decisions: tuple[DecisionCompared, ...]
 
@@ -120,8 +126,9 @@ class ReplayStage:
     `decisions` is every decision time of the plan, which tells a session's last
     decision from the others. An empty one makes every decision its session's
     last. `send` is the send stage's name and `send_inputs` the stages its row
-    reads. `slow_after` is how long a comparison may take before it pages, and
-    `now` reads the time. `compares` is false in a backtest.
+    reads. `slow_after` is how long a comparison may take before it pages, `now`
+    reads the wall clock and `monotonic` the clock its time is measured on.
+    `compares` is true on shadow alone.
     """
 
     def __init__(
@@ -139,6 +146,7 @@ class ReplayStage:
         release: str,
         config_hashes: Mapping[str, str],
         now: Callable[[], datetime],
+        monotonic: Callable[[], float],
         slow_after: timedelta,
         compares: bool,
     ) -> None:
@@ -151,6 +159,7 @@ class ReplayStage:
         self._plan_run = run
         self._release = release
         self._now = now
+        self._monotonic = monotonic
         self._slow_after = slow_after
         self._compares = compares
         self._run = StageRun(
@@ -175,10 +184,13 @@ class ReplayStage:
             if any(d > at and sessions.opened_by(d) == session for d in self._decisions):
                 # The session's last decision compares the session, so this one writes nothing.
                 return decision.done()
-            started = self._now()
+            started, began = self._now(), self._monotonic()
             mine = [d for d in self._decisions if d <= at and sessions.opened_by(d) == session]
             compared = tuple(self._compared(decision, d) for d in (mine or [at]))
-            found = ReplayResult(session.day, self._release, started, self._now(), 0, compared)
+            seconds = math.ceil(self._monotonic() - began)
+            found = ReplayResult(
+                session.day, self._release, started, self._now(), seconds, 0, compared
+            )
             # A result an earlier attempt stored stands, and its findings are the ones paged.
             kept = decision.keep(REPLAY_OUTPUT, ReplayResult, found)
             written, ref = kept.entry, kept.ref
@@ -209,10 +221,10 @@ class ReplayStage:
             )
             claim = page_claim_key(self._deployment, self._plan_run, f"replay-uncompared-{day}")
             self._pages.page(alarm, claim)
-        took = written.ended_at - written.started_at
-        if took > self._slow_after:
+        # A whole-second bound, so a time rounded up passes it exactly when the time does.
+        if written.seconds > int(self._slow_after.total_seconds()):
             alarm = REPLAY_SLOW(
-                f"the comparison with the replay of {day} took {took.total_seconds():.0f} "
+                f"the comparison with the replay of {day} took {written.seconds} "
                 f"seconds over {written.replayed} decisions replayed, past its bound of "
                 f"{self._slow_after.total_seconds():.0f}, half the time from the close to the "
                 "supervisor's stall, so plan replaying each decision in a row of its own",

@@ -772,7 +772,7 @@ After the close execution takes five steps, in its stage `execution/close` at a 
 4. It reconciles.
 5. It stores a result naming each order of the session's decisions as settled or still open.
 
-Monitoring's stage `monitoring/report` then reads that result, a halt included, and writes the session's daily report, and its stage `monitoring/replay` compares the session's orders with a replay of the same day. The supervisor waits for all three results before it stores the stop. Each stage is a row of the table, so the supervisor waits for it as for every stage. A read that fails or finds a difference halts and pages, and the stop is still stored, because the next recover reads the same fills before any order.
+Monitoring's stage `monitoring/report` then reads that result, a halt included, and writes the session's daily report, and its stage `monitoring/replay` records the session's comparison with a replay of the same day, as [The comparison with a replay of the same day](architecture/06-runtime.md#the-comparison-with-a-replay-of-the-same-day) says. The replay itself is [#390](https://github.com/l3a0/ithildin-runtime/issues/390)'s, so until it lands only a decision whose send stage met a halted input is compared. The supervisor waits for all three results before it stores the stop. Each stage is a row of the table, so the supervisor waits for it as for every stage. A read that fails or finds a difference halts and pages, and the stop is still stored, because the next recover reads the same fills before any order.
 
 #### A clean stop in shadow, paper and live
 
@@ -797,7 +797,8 @@ sequenceDiagram
     E->>F: stores a result saying whether each order of the session is settled or still open
     Note over E: execution's last result is stored, so its decision loop finishes
     M->>F: reads that result and stores the session's daily report and its result
-    S->>F: finds both results stored
+    Note over M: the comparison with a replay of the same day<br/>stored its result after the last send
+    S->>F: finds all three results stored
     S->>F: stores the run's stop
     F-->>W: the stop's event reaches every other worker
     F-->>E: the stop's event reaches execution
@@ -867,8 +868,8 @@ cleanly, which its unit does not restart.
 
 ### Rule 7: monitoring tells the owner once
 
-**Monitoring tells the owner once.** Execution's read after the close and the daily report page
-their own halts, so no decision's ping waits for the close. Monitoring, the one worker that reads
+**Monitoring tells the owner once.** Execution's read after the close, the daily report and the
+comparison with a replay of the same day page their own halts, so no decision's ping waits for them. Monitoring, the one worker that reads
 every other component's results and holds the alert channel, journals every
 halt with its reason and raises an alarm on the halt that names no
 earlier one. Within one run, a run of halts with the same reason alarms
@@ -3966,7 +3967,7 @@ glossing it.
 | **worker** | One component, meaning one module of the charter's module table, run as its own process, which the host keeps running. It listens on its queue through its receive loop, which hands each item to a handler in its pool, reads its input blobs, writes its output blobs, and reaches the outside world only through the adapter at its edge. [Processes and files](#processes-and-files) gives its rules |
 | **blob** | One object in storage, written once and never replaced, except a lease, which its holder rewrites only by a condition on the tag it last got |
 | **output file** | A blob holding one thing a stage produced for one decision, at a key fixed by the run, the stage, the decision and the output's name |
-| **stage** | One step a component takes in a decision. Execution's are recover, send and the read after the close, and monitoring's are reconcile and report. Every other component has one |
+| **stage** | One step a component takes in a decision. Execution's are recover, send and the read after the close, and monitoring's are its stage of each decision, the daily report and the comparison with a replay of the same day. Every other component has one |
 | **decision result** | The blob a stage writes last for a decision, at a key fixed by the run, the stage and the decision, listing its output files by key and SHA-256 or saying the decision halted. One key, so a stage ends each decision exactly once |
 | **receive loop** | The one event loop in each worker, and in the supervisor, that reads its queue and hands each item, a stage and a decision, to a free handler. [How a component learns of a change](#how-a-component-learns-of-a-change) gives its rules |
 | **handler** | One thread of a worker's pool, which works on one item at a time, independently of the worker's other handlers |
@@ -4625,7 +4626,7 @@ This section lists every decision made on the project, oldest first, one heading
 ### 2026-12-02
 
 1. The owner ruled that [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s drill gate binds only the pull request that adds shadow's VM group, whose merge starts shadow's sessions, and not [PR #379](https://github.com/l3a0/ithildin-runtime/pull/379), which builds the VM's provisioning step and creates nothing in AWS. The owner answered "Yes, VM group only" to the recommendation in [round 1 of PR #379's review](https://github.com/l3a0/ithildin-runtime/pull/379#issuecomment-7332165170), relayed from the owner's chat. The metric was whether a merge can start a session. [#323](https://github.com/l3a0/ithildin-runtime/issues/323#issuecomment-7332583466) Governs: the Shadow row under `##### When each environment runs its drills` in `docs/architecture/07-deployment.md`, the rows "Shadow's rollback" and "Shadow's release rollback" in `docs/halts-and-drills.md`, `### How a drill counts toward a gate` in `docs/halts-and-drills.md`, and `#### Drill shadow's rollback`, `#### Drill the release's rollback on shadow` and `#### Delete shadow's wildcard rules` in `docs/what-a-person-runs.md`.
-2. The owner ruled two things about comparing each shadow session's orders with a replay of the same day, which [#372](https://github.com/l3a0/ithildin-runtime/issues/372) builds. The replay reads each decision's own recorded inputs, matched by checksum, never marketlake's sealed day, so a difference always means a difference in code. On shadow, paper's outcome table applies: a difference a journaled record explains, such as a halt, a switch pull or a drill, counts as a match, and a difference nothing explains blocks that digest's promotion to paper and pages the owner once per session, with no strategy switched off. The owner answered "Accept both recommendations on #372", relayed from the owner's chat, as [the ruling on #372](https://github.com/l3a0/ithildin-runtime/issues/372#issuecomment-7331196167) records. The metric was whether a difference the comparison finds can be read as a fault in code. Turned down: replaying marketlake's sealed day, whose bars can differ from what a decision read, and blocking the digest on any difference, explained or not. It governs [The rules that keep the environments apart](architecture/07-deployment.md#the-rules-that-keep-the-environments-apart) and the Release table's Shadow row in [team-charter.md](team-charter.md).
+2. The owner ruled two things about comparing each shadow session's orders with a replay of the same day, which [#372](https://github.com/l3a0/ithildin-runtime/issues/372) and [#390](https://github.com/l3a0/ithildin-runtime/issues/390) build. The replay reads each decision's own recorded inputs, matched by checksum, never marketlake's sealed day, so a difference always means a difference in code. On shadow, paper's outcome table applies: a difference a journaled record explains, such as a halt, a switch pull or a drill, counts as a match, and a difference nothing explains blocks that digest's promotion to paper and pages the owner once per session, with no strategy switched off. The owner answered "Accept both recommendations on #372", relayed from the owner's chat, as [the ruling on #372](https://github.com/l3a0/ithildin-runtime/issues/372#issuecomment-7331196167) records. The metric was whether a difference the comparison finds can be read as a fault in code. Turned down: replaying marketlake's sealed day, whose bars can differ from what a decision read, and blocking the digest on any difference, explained or not. It governs [The rules that keep the environments apart](architecture/07-deployment.md#the-rules-that-keep-the-environments-apart) and the Release table's Shadow row in [team-charter.md](team-charter.md).
 
 ## Considered and rejected
 

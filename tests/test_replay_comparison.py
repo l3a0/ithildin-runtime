@@ -10,7 +10,6 @@ as not compared.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -32,6 +31,7 @@ from ithildinruntime.core import (
     decode_output,
     output_key,
     result_key,
+    sha256_of,
 )
 from ithildinruntime.monitoring import (
     REPLAY_HALT,
@@ -43,31 +43,36 @@ from ithildinruntime.monitoring import (
 )
 from ithildinruntime.runtime.monitoring_worker import REPLAY_ROW, REPLAY_SLOW_AFTER
 from tests.test_daily_report import TABLE
-from tests.test_monitoring import DEPLOYMENT, RELEASE, World, _Item
+from tests.test_monitoring import DEPLOYMENT, RELEASE, Timer, World, _Item
 
 # A full Monday, and the stages the send stage reads, in its row's order.
 MONDAY = date(2026, 11, 30)
 INPUTS = TABLE.stage(SEND_STAGE).inputs
 RECOVER_HALT = "no broker is built on shadow until #150 is closed"
+# What shadow's send stage stores: it halts on its own missing broker before it reads an input.
+SEND_HALT = RECOVER_HALT
 
 
 class Day:
     """One session's run: its plan, the results its stages stored, and the comparison's."""
 
-    def __init__(self, world: World, day: date = MONDAY) -> None:
+    def __init__(
+        self, world: World, day: date = MONDAY, times: tuple[BeforeClose, ...] = (BeforeClose(20),)
+    ) -> None:
         self.world = world
         self.plan = build_plan(
             deployment=DEPLOYMENT,
             mode=Mode.SHADOW,
             release=RELEASE,
-            schedules={"chan_bollinger": (BeforeClose(20),)},
+            schedules={"chan_bollinger": times},
             first=day,
             last=day,
         ).plan
         self.run = self.plan.run
-        (self.last,) = (d.at for d in self.plan.decisions)
-        # A second decision earlier in the same session, which a test adds where it needs two.
-        self.early = self.last - timedelta(minutes=5)
+        self.last = self.plan.decisions[-1].at
+        # A decision earlier in the same session: the plan's, or one a test adds where it needs two.
+        planned = [d.at for d in self.plan.decisions]
+        self.early = planned[0] if len(planned) > 1 else self.last - timedelta(minutes=5)
 
     def header(self, stage: str, at: datetime) -> BlobHeader:
         return BlobHeader(
@@ -91,7 +96,7 @@ class Day:
         """What shadow stores today: recover halts with no broker, and send passes it on."""
         for stage in INPUTS:
             self.store(stage, at, RECOVER_HALT if stage == RECOVER_STAGE else None)
-        self.store(SEND_STAGE, at, f"{RECOVER_STAGE} halted: {RECOVER_HALT}")
+        self.store(SEND_STAGE, at, SEND_HALT)
 
     def read_everything(self, at: datetime, send_halt: str | None = None) -> None:
         """Every input stored a result, so the send stage may have planned orders."""
@@ -106,6 +111,7 @@ class Day:
         took: timedelta = timedelta(seconds=3),
         compares: bool = True,
     ) -> ReplayStage:
+        clock = _Clock(self.last, took)
         return ReplayStage(
             self.world.storage,
             pages=self.world.pages,
@@ -118,7 +124,8 @@ class Day:
             run=self.run,
             release=RELEASE,
             config_hashes=TABLE.hashes_for(REPLAY_STAGE),
-            now=_times(self.last, took),
+            now=clock.now,
+            monotonic=clock.monotonic,
             slow_after=REPLAY_SLOW_AFTER,
             compares=compares,
         )
@@ -133,10 +140,22 @@ class Day:
         return file.entries[0]
 
 
-def _times(at: datetime, took: timedelta) -> Callable[[], datetime]:
-    """A clock that reads `at` and then `took` later, as one comparison's start and end."""
-    readings = iter((at, at + took))
-    return lambda: next(readings)
+class _Clock:
+    """Each clock reads its start and then `took` later, as one comparison's start and end.
+
+    The wall clock steps back an hour in between, as a time service can step it, so only
+    the monotonic clock says how long the comparison took.
+    """
+
+    def __init__(self, at: datetime, took: timedelta) -> None:
+        self._walls = iter((at, at - timedelta(hours=1)))
+        self._ticks = iter((100.0, 100.0 + took.total_seconds()))
+
+    def now(self) -> datetime:
+        return next(self._walls)
+
+    def monotonic(self) -> float:
+        return next(self._ticks)
 
 
 @pytest.fixture
@@ -181,12 +200,19 @@ def test_a_session_shadow_halted_at_recover_matches_with_no_orders_on_either_sid
     assert result.halt is None and len(result.outputs) == 1
     written = day.written(day.last)
     assert written.session == MONDAY and written.release == RELEASE
-    assert written.replayed == 0 and written.ended_at - written.started_at == timedelta(seconds=3)
+    assert written.replayed == 0 and written.seconds == 3
     assert [d.decision_at for d in written.decisions] == [day.early, day.last]
     assert all(d.end is Compared.MATCHED for d in written.decisions) and written.matched
     assert f"{RECOVER_STAGE} stored a halt" in written.decisions[0].why
     assert RECOVER_HALT in written.decisions[0].why
     assert pages(world) == []
+    # The file names each result it was judged from, by its key and the SHA-256 of its bytes.
+    key = output_key(DEPLOYMENT, day.run, day.last, REPLAY_STAGE, REPLAY_OUTPUT)
+    named = decode_output(world.store.get(key), ReplayResult).header.inputs
+    for at in (day.early, day.last):
+        for stage in (SEND_STAGE, DATA_STAGE, RECOVER_STAGE):
+            read = result_key(DEPLOYMENT, day.run, at, stage)
+            assert named[read] == sha256_of(world.store.get(read))
 
 
 @pytest.mark.parametrize("stage", INPUTS)
@@ -220,6 +246,19 @@ def test_a_send_stage_that_read_every_input_is_not_compared_and_pages_once(
     assert len(world.channel.alarms) == 1
 
 
+def test_a_send_stage_with_no_halt_beside_a_halted_input_is_not_compared(world: World) -> None:
+    # The send stage passes each input's halt on, so this needs a store no run leaves, and a
+    # send stage that may have sent orders must still never read as a match.
+    day = Day(world)
+    for stage in INPUTS:
+        day.store(stage, day.last, RECOVER_HALT if stage == RECOVER_STAGE else None)
+    day.store(SEND_STAGE, day.last)
+    day.compare(day.last)
+    (only,) = day.written(day.last).decisions
+    assert only.end is Compared.UNCOMPARED
+    assert pages(world) == [REPLAY_UNCOMPARED.row]
+
+
 def test_a_send_stage_that_halted_after_reading_every_input_is_not_compared(
     world: World,
 ) -> None:
@@ -239,7 +278,21 @@ def test_one_decision_not_compared_spoils_a_session_whose_others_match(world: Wo
     written = day.written(day.last)
     assert [d.end for d in written.decisions] == [Compared.MATCHED, Compared.UNCOMPARED]
     assert not written.matched
-    assert "did not compare 1 of 2 decisions" in world.channel.alarms[0].reason
+    reason = world.channel.alarms[0].reason
+    assert "did not compare 1 of 2 decisions" in reason
+    assert f"{day.last:%Y-%m-%dT%H:%M}Z: {written.decisions[1].why}" in reason
+
+
+def test_the_page_names_the_first_decision_not_compared(world: World) -> None:
+    day = Day(world)
+    day.read_everything(day.early)
+    day.read_everything(day.last, send_halt="the claim is another call's")
+    (world.root / result_key(DEPLOYMENT, day.run, day.early, DATA_STAGE)).unlink()
+    day.compare(day.last, day.stage((day.early, day.last)))
+    first, _ = day.written(day.last).decisions
+    reason = world.channel.alarms[0].reason
+    assert "did not compare 2 of 2 decisions" in reason
+    assert f"The first, at {day.early:%Y-%m-%dT%H:%M}Z: {first.why}" in reason
 
 
 def test_a_send_result_that_is_not_stored_is_not_compared(world: World) -> None:
@@ -284,7 +337,12 @@ def test_a_comparison_that_cannot_be_stored_halts_and_pages(world: World) -> Non
     result = day.compare(day.last)
     assert result.halt is not None
     assert pages(world) == [REPLAY_HALT.row]
-    assert "no comparison of that session is written" in world.channel.alarms[0].reason
+    reason = world.channel.alarms[0].reason
+    assert "no comparison of that session is written" in reason
+    assert reason.endswith(result.halt.reason)
+    # A redelivered event halts the same way and pages nothing more.
+    assert day.compare(day.last).halt is not None
+    assert pages(world) == [REPLAY_HALT.row]
 
 
 def test_a_comparison_past_its_bound_pages_once_and_one_at_it_does_not(world: World) -> None:
@@ -296,10 +354,19 @@ def test_a_comparison_past_its_bound_pages_once_and_one_at_it_does_not(world: Wo
     later.halted_at_recover(later.last)
     later.compare(later.last, later.stage(took=REPLAY_SLOW_AFTER + timedelta(seconds=1)))
     assert pages(world) == [REPLAY_SLOW.row]
-    assert "took 1801 seconds over 0 decisions replayed" in world.channel.alarms[0].reason
+    reason = world.channel.alarms[0].reason
+    assert "replay of 2026-12-01 took 1801 seconds over 0 decisions replayed" in reason
+    # A part of a second past the bound rounds up past it, so it pages too.
+    edge = Day(world, date(2026, 12, 2))
+    edge.halted_at_recover(edge.last)
+    edge.compare(edge.last, edge.stage(took=REPLAY_SLOW_AFTER + timedelta(milliseconds=500)))
+    assert pages(world) == [REPLAY_SLOW.row] * 2
+    # A redelivered event reads the stored result and pages nothing more.
+    later.compare(later.last, later.stage(took=REPLAY_SLOW_AFTER + timedelta(seconds=1)))
+    assert pages(world) == [REPLAY_SLOW.row] * 2
 
 
-def test_a_backtest_compares_nothing(world: World) -> None:
+def test_a_stage_that_does_not_compare_stores_an_empty_result(world: World) -> None:
     day = Day(world)
     result = day.compare(day.last, day.stage(compares=False))
     assert result.halt is None and result.outputs == ()
@@ -308,26 +375,38 @@ def test_a_backtest_compares_nothing(world: World) -> None:
 
 def test_a_session_of_no_decisions_never_reads_as_matched() -> None:
     at = datetime(2026, 11, 30, 20, 40, tzinfo=UTC)
-    empty = ReplayResult(MONDAY, RELEASE, at, at, 0, ())
+    empty = ReplayResult(MONDAY, RELEASE, at, at, 0, 0, ())
     assert not empty.matched
 
 
 # The worker's wiring
 
 
-@pytest.mark.parametrize(("mode", "compares"), [(Mode.SHADOW, True), (Mode.BACKTEST, False)])
-def test_the_worker_runs_the_comparison_and_compares_outside_a_backtest(
+class _SlowTimer(Timer):
+    """The monitoring world's timer, whose monotonic clock moves 29 minutes at each reading."""
+
+    def monotonic(self) -> float:
+        self.elapsed += 29 * 60
+        return self.elapsed
+
+
+@pytest.mark.parametrize(
+    ("mode", "compares"),
+    [(Mode.SHADOW, True), (Mode.BACKTEST, False), (Mode.PAPER, False), (Mode.LIVE, False)],
+)
+def test_the_worker_runs_the_comparison_on_shadow_alone(
     world: World, mode: Mode, compares: bool
 ) -> None:
     from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
 
-    day = Day(world)
+    day = Day(world, times=(BeforeClose(25), BeforeClose(20)))
+    assert day.early < day.last
     made = MonitoringWorker(
         mode=mode,
         storage=world.storage,
         store=world.store,
         alerts=world.channel,
-        timer=world.timer,
+        timer=_SlowTimer(world.timer.at),
         clock=None,
         plan=day.plan,
         deployment=DEPLOYMENT,
@@ -336,7 +415,18 @@ def test_the_worker_runs_the_comparison_and_compares_outside_a_backtest(
     )
     handler = made.handlers[REPLAY_STAGE]
     assert isinstance(handler, ReplayStage)
+    day.halted_at_recover(day.early)
     day.read_everything(day.last)
+    early = handler(_Item(day.early), lambda: None)
+    assert early.outputs == ()
     result = handler(_Item(day.last), lambda: None)
-    assert (len(result.outputs) == 1) is compares
-    assert (pages(world) == [REPLAY_UNCOMPARED.row]) is compares
+    if not compares:
+        assert result.halt is None and result.outputs == () and pages(world) == []
+        return
+    # The worker hands the stage the plan's decisions, the send stage's inputs, the plan's
+    # release and the 30-minute bound, which 29 minutes does not pass.
+    written = day.written(day.last)
+    assert [d.decision_at for d in written.decisions] == [day.early, day.last]
+    assert [d.end for d in written.decisions] == [Compared.MATCHED, Compared.UNCOMPARED]
+    assert written.release == day.plan.release and written.seconds == 29 * 60
+    assert pages(world) == [REPLAY_UNCOMPARED.row]

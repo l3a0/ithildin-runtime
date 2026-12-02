@@ -1,10 +1,11 @@
 """Monitoring's row in the stage table and its handler and watch, which `runtime.entry` starts.
 
 Monitoring's stage reads every other stage's result but the read after the
-close and the daily report, which page their own halts so no decision's ping
-waits for the close, so its row is built from the rows before them, and it
-keeps the plan's order. The worker builds one `Pages`, which its stage and its
-watch share, so a page the watch owes withholds the stage's ping too. The watch
+close, the daily report and the comparison with a replay of the same day, which
+page their own halts so no decision's ping waits for them, so its row is built
+from the rows before them, and it keeps the plan's order. The worker builds one
+`Pages`, which its stage and its watch share, so a page the watch owes
+withholds the stage's ping too. The watch
 also takes the plan's ping-only entries, so a holiday's run pings with no
 decision. A backtest runs the stage alone, with no watch and no ping, because
 its clock is history's and no dead-man check watches it. So a backtest judges
@@ -18,7 +19,8 @@ reads none, since its one run spans many sessions.
 
 It runs the comparison with a replay of the same day, `REPLAY_ROW`, where the
 table holds it, after the send stage. Its bound is half of the supervisor's
-`STALL_AFTER_CLOSE`, and a backtest, which is its own replay, compares nothing.
+`STALL_AFTER_CLOSE`. Only shadow compares: a backtest is its own replay, and
+paper's comparison is #57's.
 """
 
 from __future__ import annotations
@@ -229,8 +231,9 @@ class MonitoringWorker:
                 release=plan.release,
                 config_hashes=table.hashes_for(replayed.name),
                 now=timer.now,
+                monotonic=timer.monotonic,
                 slow_after=REPLAY_SLOW_AFTER,
-                compares=trading,
+                compares=Mode(mode) is Mode.SHADOW,
             )
 
 
