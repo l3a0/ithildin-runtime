@@ -18,6 +18,7 @@ are plain text in IAM, so they are matched as written.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import re
 import sys
@@ -109,6 +110,26 @@ def rule(name: str) -> str:
 
 def parameter(path: str) -> str:
     return f"arn:aws:ssm:{REGION_ACCOUNT}:parameter{path}"
+
+
+def ec2(resource: str) -> str:
+    return f"arn:aws:ec2:{REGION_ACCOUNT}:{resource}"
+
+
+def group(name: str) -> str:
+    return f"arn:aws:autoscaling:{REGION_ACCOUNT}:autoScalingGroup:u-1:autoScalingGroupName/{name}"
+
+
+def schedule(name: str) -> str:
+    return f"arn:aws:scheduler:{REGION_ACCOUNT}:{name}"
+
+
+def alarm(name: str) -> str:
+    return f"arn:aws:cloudwatch:{REGION_ACCOUNT}:alarm:{name}"
+
+
+VM_GROUP = group("ithildin-shadow-vm")
+READY = f"{SHADOW.queue_prefix}-session-ready-{DEPLOYMENT}"
 
 
 def stage(stage_name: str, name: str = "result") -> str:
@@ -205,6 +226,8 @@ ROWS = [
         for role in ("apply", "vm", *PROCESSES)
     ],
     ("vm", "s3:GetObject", obj(keys.release_pin_key()), True),
+    ("vm", "s3:GetObject", obj(keys.blocked_record_key("sha256:" + SHA)), True),
+    ("vm", "s3:PutObject", obj(keys.blocked_record_key("sha256:" + SHA)), False),
     ("vm", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, RUN)), True),
     ("vm", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False),
     # Nothing deletes a blob in shadow's bucket.
@@ -270,6 +293,49 @@ ROWS = [
         queue("data"),
         False,
     ),
+    # The apply role starts the VM group's refresh, on that group alone, and deletes
+    # nothing it creates for the VM or the session-ready check.
+    ("apply", "autoscaling:StartInstanceRefresh", VM_GROUP, True),
+    ("apply", "autoscaling:PutLifecycleHook", VM_GROUP, True),
+    ("apply", "autoscaling:StartInstanceRefresh", group("ithildin-paper-vm"), False),
+    ("apply", "autoscaling:CompleteLifecycleAction", VM_GROUP, False),
+    *[
+        ("apply", action, resource, False)
+        for action, resource in (
+            ("autoscaling:DeleteAutoScalingGroup", VM_GROUP),
+            ("autoscaling:DeleteLifecycleHook", VM_GROUP),
+            ("autoscaling:CancelInstanceRefresh", VM_GROUP),
+            ("ec2:TerminateInstances", ec2("instance/i-1")),
+            ("ec2:DeleteLaunchTemplate", ec2("launch-template/lt-1")),
+            ("ec2:ModifyLaunchTemplate", ec2("launch-template/lt-1")),
+            ("ec2:DeleteVpc", ec2("vpc/vpc-1")),
+            ("ec2:DeleteSecurityGroup", ec2("security-group/sg-1")),
+            ("ec2:AuthorizeSecurityGroupIngress", ec2("security-group/sg-1")),
+            ("ec2:DeleteRoute", ec2("route-table/rtb-1")),
+            ("ec2:DeleteVpcEndpoints", ec2("vpc-endpoint/vpce-1")),
+            ("ec2:ModifyInstanceAttribute", ec2("instance/i-1")),
+            ("iam:CreateServiceLinkedRole", "*"),
+            ("scheduler:DeleteSchedule", schedule(f"schedule/{READY}/{READY}-due")),
+            ("scheduler:DeleteScheduleGroup", schedule(f"schedule-group/{READY}")),
+            ("cloudwatch:DeleteAlarms", alarm(READY)),
+            ("cloudwatch:PutMetricAlarm", alarm("ithildin-shadow-other")),
+        )
+    ],
+    ("apply", "cloudwatch:PutMetricAlarm", alarm(READY), True),
+    ("apply", "cloudwatch:PutMetricAlarm", alarm(f"{READY}-schedule"), True),
+    ("apply", "scheduler:CreateSchedule", schedule(f"schedule/{READY}/{READY}-due"), True),
+    ("apply", "scheduler:CreateScheduleGroup", schedule(f"schedule-group/{READY}"), True),
+    ("apply", "scheduler:CreateScheduleGroup", schedule("schedule-group/other"), False),
+    # The VM's role and the processes' change nothing of the VM's network or group.
+    *[
+        (role, action, resource, False)
+        for role in ("deploy", "vm", *PROCESSES)
+        for action, resource in (
+            ("ec2:CreateVpc", ec2("vpc/vpc-1")),
+            ("ec2:AuthorizeSecurityGroupEgress", ec2("security-group/sg-1")),
+            ("autoscaling:PutLifecycleHook", VM_GROUP),
+        )
+    ],
 ]
 
 # Every way into the VM that every role refuses, whatever a later grant says.
@@ -397,3 +463,155 @@ def test_each_role_holds_one_inline_policy_and_no_attached_one() -> None:
     assert not [r for r in resources if r[0] in attached]
     assert ("aws_iam_role_policies_exclusive", "each") in resources
     assert ("aws_iam_role_policy_attachments_exclusive", "each") in resources
+
+
+# The VM's own changes: what runs code on it is the apply role's alone.
+
+VM_CHANGES = (
+    "ec2:CreateLaunchTemplate",
+    "ec2:CreateLaunchTemplateVersion",
+    "ec2:ModifyLaunchTemplate",
+    "ec2:ModifyInstanceAttribute",
+    "ec2:RunInstances",
+    "autoscaling:CreateAutoScalingGroup",
+    "autoscaling:UpdateAutoScalingGroup",
+    "autoscaling:CreateLaunchConfiguration",
+    "autoscaling:StartInstanceRefresh",
+    "autoscaling:RollbackInstanceRefresh",
+)
+
+
+@pytest.mark.parametrize("role", ("deploy", "vm", *PROCESSES))
+@pytest.mark.parametrize("action", VM_CHANGES)
+def test_every_role_but_the_apply_role_refuses_each_change_that_runs_code_on_the_vm(role, action):
+    for resource in (VM_GROUP, ec2("launch-template/lt-1"), ec2("instance/i-1")):
+        assert [s for s in _policy(role) if _refuses(s, action, resource)], (role, action)
+
+
+@pytest.mark.parametrize("action", VM_CHANGES)
+def test_the_apply_role_refuses_no_change_to_the_vm(action) -> None:
+    for resource in (VM_GROUP, ec2("launch-template/lt-1"), ec2("instance/i-1")):
+        assert not [s for s in _policy("apply") if _refuses(s, action, resource)]
+
+
+def _statement(role: str, sid: str) -> dict:
+    found = [s for s in _policy(role) if s.get("Sid") == sid]
+    assert len(found) == 1, f"{role} holds {len(found)} statements named {sid}"
+    return found[0]
+
+
+def test_each_ec2_resource_the_apply_role_creates_carries_shadows_tag_from_its_create() -> None:
+    # Every create of a resource that may carry a tag asks for shadow's tag in the request,
+    # and the tag may go on only in that create, so nothing made by hand can be tagged into
+    # the grants that change tagged resources.
+    tag = "aws:RequestTag/ithildin:environment"
+    creates = [
+        s
+        for s in _policy("apply")
+        if s["Effect"] == "Allow" and s.get("Condition", {}).get("StringEquals", {}).get(tag)
+    ]
+    assert {s["Condition"]["StringEquals"][tag] for s in creates} == {SHADOW.name}
+    created = {a.removeprefix("ec2:") for s in creates for a in _listed(s["Action"])}
+    tagging = _statement("apply", "TagOnlyWhileCreating")
+    assert tagging["Action"] == ["ec2:CreateTags"]
+    assert set(tagging["Condition"]["StringEquals"]["ec2:CreateAction"]) == created | {
+        "RunInstances"
+    }
+    changed = _statement("apply", "ChangeTheVMsNetworkAndTemplateWhereTagged")
+    assert changed["Condition"] == {
+        "StringEquals": {"aws:ResourceTag/ithildin:environment": SHADOW.name}
+    }
+    # A create inside a VPC names that VPC too, and only the tagged grant lets it.
+    vpc = ec2("vpc/vpc-1")
+    for s in creates:
+        if "ec2:CreateVpc" not in s["Action"]:
+            assert not _covers(s, "ec2:CreateSubnet", vpc)
+    assert _covers(changed, "ec2:CreateSubnet", vpc)
+
+
+def test_the_apply_role_launches_only_canonicals_images_from_a_launch_template() -> None:
+    image = _statement("apply", "LaunchOnlyCanonicalsImages")
+    assert image["Condition"] == {"StringEquals": {"ec2:Owner": "099720109477"}}
+    launched = _statement("apply", "LaunchFromALaunchTemplate")
+    assert launched["Condition"] == {
+        "ArnLike": {"ec2:LaunchTemplate": f"arn:aws:ec2:{REGION_ACCOUNT}:launch-template/*"}
+    }
+    # No statement lets RunInstances without one of those conditions or a tagged template.
+    for s in _policy("apply"):
+        if s["Effect"] == "Allow" and "ec2:RunInstances" in s["Action"]:
+            assert "Condition" in s, s["Sid"]
+
+
+def test_the_apply_role_refuses_a_group_on_the_latest_or_default_template() -> None:
+    refusal = _statement("apply", "RefuseAGroupOnTheLatestOrDefaultTemplate")
+    assert refusal["Effect"] == "Deny"
+    assert refusal["Condition"] == {"Bool": {"autoscaling:LaunchTemplateVersionSpecified": "false"}}
+    assert set(refusal["Action"]) == {
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:UpdateAutoScalingGroup",
+    }
+
+
+def test_every_key_the_pin_check_reads_falls_under_the_vm_roles_read(tmp_path: Path) -> None:
+    # The pin check reads the day's plan, then the pin when there is none, then the block
+    # record, the deploy record and the promotion record of the digest it found. A read the
+    # VM's role lacks answers 403, which the check reads as a store that does not answer, so
+    # every pin check and every launch hook would refuse.
+    spec = importlib.util.spec_from_file_location(
+        "ithildin_provision_keys", Path(__file__).parents[1] / "host" / "ithildin_provision.py"
+    )
+    provision = importlib.util.module_from_spec(spec)
+    # A dataclass looks its module up by name while the module runs.
+    sys.modules[spec.name] = provision
+    spec.loader.exec_module(provision)
+    config = tmp_path / "provision.toml"
+    config.write_text('lake_bucket = "lake"\nlake_prefix = "lake"\n')
+    machine = provision.read_machine(
+        Path(__file__).parents[1] / "host" / "shadow" / "machine.toml", config
+    )
+    digest = "sha256:" + SHA
+    body = json.dumps({"digest": digest, "release": digest}).encode()
+
+    class Recorder:
+        def __init__(self, held: set[str]) -> None:
+            self.held = held
+            self.read: list[tuple[str, str]] = []
+
+        def clock(self) -> datetime:
+            return AT
+
+        def get_object(self, bucket: str, key: str) -> bytes | None:
+            self.read.append((bucket, key))
+            return body if any(key.startswith(h) for h in self.held) else None
+
+    read = []
+    for held in ({"release/pin.json", "release/promotions/"}, {"runs/", "release/deploys/"}):
+        aws = Recorder(held)
+        found, _ = provision.resolve(machine, aws)
+        provision.recorded(machine, aws, found)
+        read += aws.read
+    keys_read = {key for _, key in read}
+    assert {b for b, _ in read} == {SHADOW.bucket}
+    assert {k.split("/")[1] for k in keys_read if k.startswith("release/")} == {
+        "pin.json",
+        "blocked",
+        "deploys",
+        "promotions",
+    }
+    assert any(k.endswith("/plan.json") for k in keys_read)
+    statement = _statement("vm", "ReadThePinItsRecordsAndEachRunsPlan")
+    for key in keys_read:
+        assert _covers(statement, "s3:GetObject", obj(key)), key
+        assert allowed("vm", "s3:GetObject", obj(key)), key
+
+
+@pytest.mark.parametrize("role", EVERY_ROLE)
+def test_no_role_changes_the_environment_tag_once_a_resource_exists(role) -> None:
+    refusal = _statement(role, "RefuseChangingTheEnvironmentTag")
+    assert refusal["Effect"] == "Deny"
+    assert set(refusal["Action"]) == {"ec2:CreateTags", "ec2:DeleteTags"}
+    assert refusal["Resource"] == ["*"]
+    assert refusal["Condition"] == {
+        "Null": {"ec2:CreateAction": "true"},
+        "ForAnyValue:StringEquals": {"aws:TagKeys": ["ithildin:environment"]},
+    }

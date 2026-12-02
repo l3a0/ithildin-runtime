@@ -46,7 +46,28 @@ locals {
   }
   vm_role = "${local.role_arn}/ithildin-shadow-vm"
   # The Auto Scaling group #323 creates, whose launch hook the VM completes.
-  vm_group = "ithildin-shadow-vm"
+  vm_group     = "ithildin-shadow-vm"
+  vm_group_arn = "arn:aws:autoscaling:us-east-1:${local.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.vm_group}"
+
+  # infra/shadow tags every EC2 resource it creates for the VM with this tag, at creation. The
+  # apply role may tag a resource only while creating it, so it can change no resource that
+  # infra/shadow did not create.
+  vm_tag_key   = "ithildin:environment"
+  vm_tag_value = local.environment
+
+  # The EC2 resources infra/shadow creates for the VM: its network and its launch template.
+  ec2           = "arn:aws:ec2:us-east-1:${local.account_id}"
+  vm_network    = [for t in ["vpc", "internet-gateway", "subnet", "route-table", "security-group", "vpc-endpoint"] : "${local.ec2}:${t}/*"]
+  vm_template   = "${local.ec2}:launch-template/*"
+  vm_tagged     = concat(local.vm_network, [local.vm_template])
+  vm_launched   = [for t in ["instance", "volume", "network-interface"] : "${local.ec2}:${t}/*"]
+  vm_ec2_create = ["CreateVpc", "CreateInternetGateway", "CreateSubnet", "CreateRouteTable", "CreateSecurityGroup", "CreateVpcEndpoint", "CreateLaunchTemplate", "RunInstances"]
+
+  # Canonical's account, which publishes the Ubuntu images the VM boots from.
+  canonical = "099720109477"
+
+  # The session-ready check's schedule group and alarms, infra/modules/session_ready's names.
+  session_ready = "${local.queue_prefix}-session-ready-${local.deployment}"
 
   # The processes that call AWS. runtime/deployment.py's WORKERS, and the supervisor.
   components = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"]
@@ -85,8 +106,8 @@ locals {
     },
     {
       # The owner's role alone opens a session on shadow's VM. A command, an association and
-      # an Instance Connect key are refused too. A change to the VM's user data or launch
-      # template also runs code on it, so #323, which adds those grants, must refuse them to
+      # an Instance Connect key are refused too. A change to the VM's user data, its launch
+      # template or its group also runs code on it, which refuse_vm_changes below refuses to
       # every role but the apply role.
       Sid    = "RefuseRemoteSessionsAndCommands"
       Effect = "Deny"
@@ -104,6 +125,19 @@ locals {
       Resource = ["*"]
     },
     {
+      # The tag naming the environment goes on an EC2 resource only in the call that creates
+      # it. Once made, no role adds it, changes it or removes it, so no resource can be
+      # tagged into the apply role's grants, or out of them.
+      Sid      = "RefuseChangingTheEnvironmentTag"
+      Effect   = "Deny"
+      Action   = ["ec2:CreateTags", "ec2:DeleteTags"]
+      Resource = ["*"]
+      Condition = {
+        Null                       = { "ec2:CreateAction" = "true" }
+        "ForAnyValue:StringEquals" = { "aws:TagKeys" = [local.vm_tag_key] }
+      }
+    },
+    {
       Sid         = "RefuseOtherAccountsRoles"
       Effect      = "Deny"
       Action      = ["sts:AssumeRole"]
@@ -116,6 +150,27 @@ locals {
     Sid      = "RefusePassingRoles"
     Effect   = "Deny"
     Action   = ["iam:PassRole"]
+    Resource = ["*"]
+  }
+
+  # Every role but the apply role is refused each change that runs code on the VM: a launch
+  # template or a version of one, an instance's user data, a group, its refresh, and a VM
+  # launched outside the group. On shadow the apply role is the VM change credential.
+  refuse_vm_changes = {
+    Sid    = "RefuseChangingTheVM"
+    Effect = "Deny"
+    Action = [
+      "ec2:CreateLaunchTemplate",
+      "ec2:CreateLaunchTemplateVersion",
+      "ec2:ModifyLaunchTemplate",
+      "ec2:ModifyInstanceAttribute",
+      "ec2:RunInstances",
+      "autoscaling:CreateAutoScalingGroup",
+      "autoscaling:UpdateAutoScalingGroup",
+      "autoscaling:CreateLaunchConfiguration",
+      "autoscaling:StartInstanceRefresh",
+      "autoscaling:RollbackInstanceRefresh",
+    ]
     Resource = ["*"]
   }
 
@@ -401,8 +456,14 @@ resource "aws_iam_role" "apply" {
 
 # It carries the plan credential's limits, as test's does: no ReadOnlyAccess and no
 # ssm:Get*, with every read listed. It holds no grant on shadow's bucket, whose settings and
-# objects are the owner's and the runtime's. #323 adds what the VM's group and the
-# session-ready check need of EC2, Auto Scaling, Scheduler and CloudWatch.
+# objects are the owner's and the runtime's. It creates, reads and changes the VM's group,
+# its network, its launch template and its refresh, and the session-ready check, each named
+# by shadow's own names, or tagged at creation with shadow's tag where EC2 gives the name
+# only after the create, and it deletes none of them. The calls are those hashicorp/aws
+# 6.73.0, which infra/shadow/.terraform.lock.hcl pins, makes for each resource #323 adds, read
+# from the provider's source at that tag, and those the shadow apply job makes to start and
+# watch a refresh. On shadow it is the VM change credential: every other role carries
+# refuse_vm_changes.
 resource "aws_iam_role_policy" "apply" {
   name = "apply-infra-shadow"
   role = aws_iam_role.apply.name
@@ -504,6 +565,164 @@ resource "aws_iam_role_policy" "apply" {
         Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }
       },
       {
+        # Reads EC2 and Auto Scaling give no narrower resource for, and the alarms' state.
+        Sid    = "ReadTheVMsNetworkTemplateImagesAndGroup"
+        Effect = "Allow"
+        Action = [
+          "ec2:DescribeVpcs",
+          "ec2:DescribeVpcAttribute",
+          "ec2:DescribeSubnets",
+          "ec2:DescribeInternetGateways",
+          "ec2:DescribeRouteTables",
+          "ec2:DescribeNetworkAcls",
+          "ec2:DescribeNetworkInterfaces",
+          "ec2:DescribeSecurityGroups",
+          "ec2:DescribeSecurityGroupRules",
+          "ec2:DescribeVpcEndpoints",
+          "ec2:DescribePrefixLists",
+          "ec2:DescribeLaunchTemplates",
+          "ec2:DescribeLaunchTemplateVersions",
+          "ec2:DescribeImages",
+          "ec2:DescribeInstanceTypes",
+          "ec2:DescribeTags",
+          "autoscaling:DescribeAutoScalingGroups",
+          "autoscaling:DescribeLifecycleHooks",
+          "autoscaling:DescribeInstanceRefreshes",
+          "autoscaling:DescribeScalingActivities",
+          "autoscaling:DescribeTags",
+          "cloudwatch:DescribeAlarms",
+        ]
+        Resource = ["*"]
+      },
+      {
+        # Each resource a create makes must carry shadow's tag from the start. The VPC has a
+        # statement of its own, so a create inside a VPC that carries no tag, which names
+        # that VPC too, finds no grant here.
+        Sid       = "CreateTheVMsVPCWithShadowsTag"
+        Effect    = "Allow"
+        Action    = ["ec2:CreateVpc"]
+        Resource  = ["${local.ec2}:vpc/*"]
+        Condition = { StringEquals = { "aws:RequestTag/${local.vm_tag_key}" = local.vm_tag_value } }
+      },
+      {
+        Sid    = "CreateTheVMsNetworkAndTemplateWithShadowsTag"
+        Effect = "Allow"
+        Action = [
+          "ec2:CreateInternetGateway",
+          "ec2:CreateSubnet",
+          "ec2:CreateRouteTable",
+          "ec2:CreateSecurityGroup",
+          "ec2:CreateVpcEndpoint",
+          "ec2:CreateLaunchTemplate",
+        ]
+        Resource = [
+          "${local.ec2}:internet-gateway/*",
+          "${local.ec2}:subnet/*",
+          "${local.ec2}:route-table/*",
+          "${local.ec2}:security-group/*",
+          "${local.ec2}:vpc-endpoint/*",
+          local.vm_template,
+        ]
+        Condition = { StringEquals = { "aws:RequestTag/${local.vm_tag_key}" = local.vm_tag_value } }
+      },
+      {
+        # Each change to a resource already made, and each create inside one, names
+        # resources that carry shadow's tag. A launch from the template names the template,
+        # the subnet and the security group here.
+        Sid    = "ChangeTheVMsNetworkAndTemplateWhereTagged"
+        Effect = "Allow"
+        Action = [
+          "ec2:AttachInternetGateway",
+          "ec2:CreateSubnet",
+          "ec2:CreateRouteTable",
+          "ec2:CreateSecurityGroup",
+          "ec2:CreateVpcEndpoint",
+          "ec2:ModifyVpcAttribute",
+          "ec2:ModifySubnetAttribute",
+          "ec2:CreateRoute",
+          "ec2:ReplaceRoute",
+          "ec2:AssociateRouteTable",
+          "ec2:AuthorizeSecurityGroupEgress",
+          "ec2:RevokeSecurityGroupEgress",
+          "ec2:ModifyVpcEndpoint",
+          "ec2:CreateLaunchTemplateVersion",
+          "ec2:RunInstances",
+        ]
+        Resource  = local.vm_tagged
+        Condition = { StringEquals = { "aws:ResourceTag/${local.vm_tag_key}" = local.vm_tag_value } }
+      },
+      {
+        # The tag goes on only in the call that creates the resource, so no other resource
+        # in the account can be tagged into the statements above.
+        Sid       = "TagOnlyWhileCreating"
+        Effect    = "Allow"
+        Action    = ["ec2:CreateTags"]
+        Resource  = concat(local.vm_tagged, local.vm_launched)
+        Condition = { StringEquals = { "ec2:CreateAction" = local.vm_ec2_create } }
+      },
+      {
+        # Auto Scaling checks that whoever creates the group, changes it or starts its
+        # refresh may launch from its template. The instance, its volume and its network
+        # interface come from a launch template in this account.
+        Sid       = "LaunchFromALaunchTemplate"
+        Effect    = "Allow"
+        Action    = ["ec2:RunInstances"]
+        Resource  = local.vm_launched
+        Condition = { ArnLike = { "ec2:LaunchTemplate" = "${local.ec2}:launch-template/*" } }
+      },
+      {
+        Sid       = "LaunchOnlyCanonicalsImages"
+        Effect    = "Allow"
+        Action    = ["ec2:RunInstances"]
+        Resource  = ["arn:aws:ec2:us-east-1::image/*"]
+        Condition = { StringEquals = { "ec2:Owner" = local.canonical } }
+      },
+      {
+        # The group, its launch hook and its tags, by its name. A group created with a hook
+        # puts the hook in a second call.
+        Sid    = "ManageTheVMsGroupAndRefresh"
+        Effect = "Allow"
+        Action = [
+          "autoscaling:CreateAutoScalingGroup",
+          "autoscaling:UpdateAutoScalingGroup",
+          "autoscaling:PutLifecycleHook",
+          "autoscaling:CreateOrUpdateTags",
+          "autoscaling:StartInstanceRefresh",
+        ]
+        Resource = [local.vm_group_arn]
+      },
+      {
+        # The group names a numbered version of its launch template, never $Latest or
+        # $Default, because AWS rolls a refresh back only to a numbered version.
+        Sid       = "RefuseAGroupOnTheLatestOrDefaultTemplate"
+        Effect    = "Deny"
+        Action    = ["autoscaling:CreateAutoScalingGroup", "autoscaling:UpdateAutoScalingGroup"]
+        Resource  = ["*"]
+        Condition = { Bool = { "autoscaling:LaunchTemplateVersionSpecified" = "false" } }
+      },
+      {
+        Sid    = "ManageTheSessionReadySchedulesGroup"
+        Effect = "Allow"
+        Action = [
+          "scheduler:CreateScheduleGroup",
+          "scheduler:GetScheduleGroup",
+          "scheduler:ListTagsForResource",
+        ]
+        Resource = ["arn:aws:scheduler:us-east-1:${local.account_id}:schedule-group/${local.session_ready}"]
+      },
+      {
+        Sid      = "ManageTheSessionReadySchedule"
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateSchedule", "scheduler:GetSchedule", "scheduler:UpdateSchedule"]
+        Resource = ["arn:aws:scheduler:us-east-1:${local.account_id}:schedule/${local.session_ready}/*"]
+      },
+      {
+        Sid      = "ManageTheSessionReadyAlarms"
+        Effect   = "Allow"
+        Action   = ["cloudwatch:PutMetricAlarm", "cloudwatch:ListTagsForResource"]
+        Resource = ["arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}*"]
+      },
+      {
         # No write or removal of a boundary, no managed policy attached, and no edit of the
         # two boundaries themselves.
         Sid    = "RefuseBoundaryAndManagedPolicyChanges"
@@ -603,6 +822,7 @@ resource "aws_iam_role_policy" "deploy" {
         ]
       },
       local.refuse_passing,
+      local.refuse_vm_changes,
     ], local.refusals)
   })
 }
@@ -641,8 +861,8 @@ resource "aws_iam_role_policy" "vm" {
     Statement = concat([
       local.list_the_bucket,
       {
-        # The pin check: the pin, the records that admit a digest, and the day's plan,
-        # whose release a VM that boots mid-session runs.
+        # The pin check: the pin, the records that admit a digest, the block records that
+        # refuse one, and the day's plan, whose release a VM that boots mid-session runs.
         Sid    = "ReadThePinItsRecordsAndEachRunsPlan"
         Effect = "Allow"
         Action = ["s3:GetObject"]
@@ -650,6 +870,7 @@ resource "aws_iam_role_policy" "vm" {
           "${local.bucket}/release/pin.json",
           "${local.bucket}/release/deploys/*",
           "${local.bucket}/release/promotions/*",
+          "${local.bucket}/release/blocked/*",
           "${local.runs}/*/plan.json",
         ]
       },
@@ -689,8 +910,25 @@ resource "aws_iam_role_policy" "vm" {
         Resource = ["*"]
       },
       local.refuse_passing,
+      local.refuse_vm_changes,
     ], local.refusals)
   })
+}
+
+# -- Auto Scaling's service-linked role ---------------------------------------------
+
+# Auto Scaling launches and replaces the VM under its service-linked role, which AWS makes on
+# an account's first group only for a caller that may create it. The apply role may not, so it
+# is made here. An account that already holds it, from a group made by hand, adopts it with
+# adopt_autoscaling_role. AWS writes its one managed policy, so it takes no grant from here.
+import {
+  for_each = var.adopt_autoscaling_role ? toset(["arn:aws:iam::${local.account_id}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"]) : toset([])
+  to       = aws_iam_service_linked_role.autoscaling
+  id       = each.value
+}
+
+resource "aws_iam_service_linked_role" "autoscaling" {
+  aws_service_name = "autoscaling.amazonaws.com"
 }
 
 # -- each process's role ------------------------------------------------------------
@@ -725,7 +963,7 @@ resource "aws_iam_role_policy" "process" {
 
   policy = jsonencode({
     Version   = "2012-10-17"
-    Statement = concat(local.grants[each.key], [local.refuse_passing], local.refusals)
+    Statement = concat(local.grants[each.key], [local.refuse_passing, local.refuse_vm_changes], local.refusals)
   })
 }
 

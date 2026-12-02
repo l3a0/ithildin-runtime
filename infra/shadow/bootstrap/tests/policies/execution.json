@@ -102,6 +102,25 @@
     },
     {
       "Action": [
+        "ec2:CreateLaunchTemplate",
+        "ec2:CreateLaunchTemplateVersion",
+        "ec2:ModifyLaunchTemplate",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:RunInstances",
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:UpdateAutoScalingGroup",
+        "autoscaling:CreateLaunchConfiguration",
+        "autoscaling:StartInstanceRefresh",
+        "autoscaling:RollbackInstanceRefresh"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheVM"
+    },
+    {
+      "Action": [
         "ssm:GetParameter",
         "ssm:GetParameters",
         "ssm:GetParameterHistory"
@@ -155,6 +174,27 @@
         "*"
       ],
       "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "ec2:CreateTags",
+        "ec2:DeleteTags"
+      ],
+      "Condition": {
+        "ForAnyValue:StringEquals": {
+          "aws:TagKeys": [
+            "ithildin:environment"
+          ]
+        },
+        "Null": {
+          "ec2:CreateAction": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheEnvironmentTag"
     },
     {
       "Action": [

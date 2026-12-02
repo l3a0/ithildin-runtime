@@ -1177,7 +1177,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    The owner or the operator runs `ithildin pin set` on shadow and paper, and only the owner on live.
 
-5. **Each role reaches only its own environment's resources, by ARN and path, never by tag.** Each bucket's policy refuses every principal but that environment's own runtime, deploy, promotion, plan, apply and VM change roles, the owner's and the operator's, and on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn`, as [The runtime's credential does only what the rules need](#rule-5-the-runtimes-credential-does-only-what-the-rules-need) says.
+5. **Each role reaches only its own environment's resources, by ARN and path, and by tag only where EC2 names a resource after creating it.** Each bucket's policy refuses every principal but that environment's own runtime, deploy, promotion, plan, apply and VM change roles, the owner's and the operator's, and on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn`, as [The runtime's credential does only what the rules need](#rule-5-the-runtimes-credential-does-only-what-the-rules-need) says.
 
    A deploy role may only put its own environment's pin, create its deploy record under `release/deploys/`, read its own deploy records back, which a re-run does, and read `release/blocked/`.
 
@@ -1197,6 +1197,8 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
    2. `sts:AssumeRole` on another environment's roles.
 
    Every VM and volume carries a tag naming its environment, and every principal but the owner's refuses to add, change or remove it.
+
+   EC2 gives a VPC, a subnet, a security group or a launch template its id only once it exists, so no grant can name one before the apply creates it. On shadow, `infra/shadow/bootstrap` lets the apply role change only EC2 resources that carry the tag `ithildin:environment` set to `shadow`. It may set that tag only in the call that creates a resource, and every shadow role refuses to add, change or remove it afterwards. So nothing made by hand can be tagged into the apply role's reach.
 
    The test role acts on the test bucket and test queues alone, with no SSM, EC2, IAM or EventBridge action, and carries the refusals of [The broker key lives in a secret store](#rule-3-the-broker-key-lives-in-a-secret-store), which keep it from reading a broker key. [#78](https://github.com/l3a0/ithildin-runtime/issues/78) builds the test bucket, the test queues and the test role.
 

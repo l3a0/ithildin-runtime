@@ -696,7 +696,7 @@ def test_the_environments_values_come_from_the_releases_table(name: str) -> None
         place.bucket,
     )
     roles = (ROOT / "infra" / name / "bootstrap" / "roles.tf").read_text()
-    assert f'vm_group = "{read["group"]}"' in roles
+    assert re.search(rf'^\s*vm_group\s*=\s*"{re.escape(read["group"])}"$', roles, re.MULTILINE)
     assert f"parameter{read['parameters']}/*" in roles
     assert "ci" not in {p.name for p in (ROOT / "host").iterdir() if (p / "machine.toml").exists()}
 

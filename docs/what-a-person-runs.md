@@ -889,7 +889,7 @@ Shadow is the first environment a merge deploys to, so nothing it runs can start
 2. `infra/shadow/bucket/` holds shadow's bucket, from `infra/modules/bucket`. Its settings are the owner's alone, so the owner applies it and no workflow does.
 3. `infra/shadow/` holds the queues and rules `infra/shadow/routes.json` lists. `.github/workflows/infra.yml` applies it after each merge that changes `infra/` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
 
-Each role's grant, and why each role holds it, sits in `infra/shadow/bootstrap/roles.tf`. Every role refuses the broker path, a recursive read of parameters, a write of any parameter under `/ithildin/`, a remote session or command on the VM, and any role in another account. The owner's role alone may open a Session Manager session on shadow's VM.
+Each role's grant, and why each role holds it, sits in `infra/shadow/bootstrap/roles.tf`. Every role refuses the broker path, a recursive read of parameters, a write of any parameter under `/ithildin/`, a remote session or command on the VM, a change to the tag naming the environment on an EC2 resource that already exists, and any role in another account. Every role but the apply role also refuses each change that runs code on the VM: its launch template, its user data, its group and the group's refresh. The owner's role alone may open a Session Manager session on shadow's VM.
 
 #### Reach the shadow account
 
@@ -909,8 +909,9 @@ The order matters. Each step needs the one before it.
 2. **Create the state bucket.** Run `aws s3api create-bucket --bucket <state bucket>` under a name of the owner's choosing, then `printf 'bucket = "%s"\n' <state bucket> > ~/.config/ithildin-runtime/shadow.tfbackend`.
 3. **Apply the bootstrap**, from the build's branch.
    1. Run `tofu -chdir=infra/shadow/bootstrap init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend`.
-   2. Run `tofu -chdir=infra/shadow/bootstrap apply -var state_bucket=<state bucket> -var lake_bucket=<marketlake's bucket>`, where `<marketlake's bucket>` is the bucket the data worker's `lake_bucket` setting names. The apply prints the apply, deploy and data roles' ARNs, the two boundaries' ARNs and the alarm topic's ARN.
-   3. Subscribe an address to the alarm topic and confirm it, by the steps in [Confirm an alarm email subscription](#confirm-an-alarm-email-subscription), with `<region>` `us-east-1`.
+   2. Run `aws iam get-role --role-name AWSServiceRoleForAutoScaling --query Role.Arn --output text`. It answers `NoSuchEntity` in an account that has never held an Auto Scaling group, and the bootstrap then creates the role. Where it prints an ARN, add `-var adopt_autoscaling_role=true` to every `apply` and `plan` of the bootstrap below, so the bootstrap adopts the role rather than fail to create it.
+   3. Run `tofu -chdir=infra/shadow/bootstrap apply -var state_bucket=<state bucket> -var lake_bucket=<marketlake's bucket>`, where `<marketlake's bucket>` is the bucket the data worker's `lake_bucket` setting names. The apply prints the apply, deploy and data roles' ARNs, the two boundaries' ARNs and the alarm topic's ARN.
+   4. Subscribe an address to the alarm topic and confirm it, by the steps in [Confirm an alarm email subscription](#confirm-an-alarm-email-subscription), with `<region>` `us-east-1`.
 4. **Apply the bucket**, from the same branch, with `tofu -chdir=infra/shadow/bucket init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow/bucket apply`.
 5. **Write the ping and push addresses.** Create shadow's ntfy topic under a name nobody can guess. Then create shadow's dead-man check on healthchecks.io, in marketlake's project, and write each address as a `SecureString` under `/ithildin/shadow/heartbeat/`, reading it without echoing it, so it stays out of the shell's history.
    1. Name the check `ithildin-shadow-shadow`, and give it the schedule and the grace [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives.
