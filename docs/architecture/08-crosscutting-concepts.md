@@ -300,6 +300,8 @@ Before live, the live journal, every override, every release, every halt and eve
 
 Daily reports hold `RUN` and `REPORT`. A `REPORT` is the daily report monitoring's stage `monitoring/report` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/report/`. A report of each decision is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred. A report is computed from what the read after the close stored, and [#374](https://github.com/l3a0/ithildin-runtime/issues/374) adds what it reads from the journal, so losing one costs nothing. The run writes it to S3 for the owner to read, not as a record.
 
+A comparison with a replay of the same day is the file `replay.json` that monitoring's stage `monitoring/replay` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. Paper's promotion job reads it, through the run's `plan.json`, which names that decision. It is computed from the results the run stored, so losing one costs a session that counts toward no digest.
+
 #### The simulated broker's account
 
 A simulated account is a log of calls. Each call that changed the account stores one blob before it returns, outside every run, and a read that changed nothing stores none. The calls are numbered, and they are not an event log of the platform's, which [Processes and files](../design.md#processes-and-files) rules out beside the journal. They stand where a broker's own records stand: only the simulated broker's adapter reads them, and no book is replayed from them.

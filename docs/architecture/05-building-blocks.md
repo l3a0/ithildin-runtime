@@ -140,12 +140,12 @@ A decision result reaches the workers that read it in three steps.
 
 Every
 worker reads the plan, which the diagram draws only into the two that start
-the day, and monitoring reads every component's results but the read after the close and the daily report, which the diagram
+the day, and monitoring reads every component's results but the read after the close, the daily report and the comparison with a replay of the same day, which the diagram
 leaves out to stay legible. Each dotted arrow from an adapter is a port,
 labelled with its name, and each mode is one choice of adapter for each port. The diagram leaves out two kinds of port read to stay legible: each worker's heartbeat, and the `Clock` read that stamps a record's own time, such as a journal entry's `built_at`, which every writer makes.
 Execution appears twice, for two of its three stages, each in one
 process, and each stage writes its own decision result. Execution recovers first and then, once the target portfolio
-exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring pages what the decision's stages stored and pings last. Execution has a third stage the diagram leaves out, the read after the close, `execution/close`. It reads the send stage's result, reads the broker only at a session's last decision once the close has passed, and the supervisor waits for its result before it stores the run's stop. Monitoring has a stage the diagram leaves out too, the daily report, `monitoring/report`, the one stage that reads the close's files. At a session's last decision it writes the session's report from them, a halted read included.
+exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring pages what the decision's stages stored and pings last. Execution has a third stage the diagram leaves out, the read after the close, `execution/close`. It reads the send stage's result, reads the broker only at a session's last decision once the close has passed, and the supervisor waits for its result before it stores the run's stop. Monitoring has a stage the diagram leaves out too, the daily report, `monitoring/report`, the one stage that reads the close's files. At a session's last decision it writes the session's report from them, a halted read included. A third stage of monitoring's, `monitoring/replay`, reads the send stage's result and its inputs' at a session's last decision, and compares the session's orders with a replay of the same day.
 
 Two groups of workers run at the same time.
 

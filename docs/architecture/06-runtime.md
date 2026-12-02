@@ -775,7 +775,7 @@ Once the send stage has a result for a session's last decision, the day ends in 
 
 2. Execution stores `after_close.json`, naming each order of the session's decisions as settled or still open, and then the stage's result.
 3. Monitoring reads that result, a halt included, and writes the session's daily report once, under `monitoring/report/`. It shows the reconciliation the read found, or the reason the read halted. A part it cannot read shows as missing and pages, and its own halt pages too, since monitoring's stage never reads this row's result. Each later entry reads whether the report was written, as [What a missing daily report pages](#what-a-missing-daily-report-pages) says.
-4. The supervisor stores the run's stop once every stage, these two included, has a result for every decision, the run's end has passed and monitoring has recorded each ping-only entry, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
+4. The supervisor stores the run's stop once every stage, these two and the comparison with a replay of the same day included, has a result for every decision, the run's end has passed and monitoring has recorded each ping-only entry, as design.md's [Who stores the stop, and when](../design.md#who-stores-the-stop-and-when) says.
 
 At a session's other decisions the stage reads nothing and stores its result at once, since the session's last decision reads. Recover's row follows this stage within a plan, so in a backtest a later session's first read of the broker comes after it. In shadow, paper and live a run is one session, and the next one starts the next morning, after this run's stop or its stall an hour after the close. Monitoring's own stage reads none of its results, so no decision's ping waits for the close, and the daily report reads them in a row of its own. A read that halts still lets the stop be stored, as [When the read after the close goes wrong](#when-the-read-after-the-close-goes-wrong) says.
 
@@ -791,6 +791,21 @@ Monitoring reads whether the daily report was written at each decision and each 
 A backtest reads none of this, since its one run spans many sessions. The first session after a release that adds the report pages once for the session before, whose run wrote none. The running match and the retiring check of [#373](https://github.com/l3a0/ithildin-runtime/issues/373) are the next jobs monitoring's age check reads.
 
 The price of the report's row is that the supervisor's stop waits for it as for every stage. A report that hangs, or a halt the store will not take, leaves the run with no stop, so the stall alarm pages an hour after the close and the next session's start holds every strategy, which on live only the owner clears.
+
+### The comparison with a replay of the same day
+
+Paper's promotion counts a shadow session toward a digest only where each decision's orders matched what a replay of the same day emits, as [The rules that keep the environments apart](07-deployment.md#the-rules-that-keep-the-environments-apart) says. Monitoring's stage `monitoring/replay`, in `monitoring/replay.py`, records that comparison in a row after the send stage, which it reads. It works in four steps.
+
+1. **It waits for the session's last decision.** At every other decision it stores an empty result at once, so the supervisor's stop waits for it as for every stage.
+2. **It compares each decision of the session** from the results the run stored.
+   1. A decision where an input of the send stage, data, recover, risk or portfolio construction, stored a halt is a match. The send stage halts at its inputs before it plans, so neither the run nor a replay holds an order, and that halt explains the decision.
+   2. Every other decision is not compared, and so is one whose results it cannot read. Its send stage read every input and may have planned orders, and the replay that runs its stages again on its recorded inputs is [#390](https://github.com/l3a0/ithildin-runtime/issues/390)'s.
+3. **It writes the result once**, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. The result names the session, the release digest the plan names, when the comparison started and ended, how many decisions it replayed, and each decision's comparison with its reason. A redelivered event finds the first attempt's result and writes nothing new.
+4. **It pages**, once per session, the decisions it did not compare, and a comparison that took longer than half the hour from the close to the supervisor's stall, `REPLAY_SLOW_AFTER`. It also pages its own halt, since monitoring's stage never reads this row's result. It switches no strategy off.
+
+A backtest is its own replay, so its row compares nothing and stores an empty result at every decision.
+
+Shadow builds no broker until [#207](https://github.com/l3a0/ithildin-runtime/issues/207), so recover halts every shadow decision and each one is a match with no orders on either side. The price is that once [#207](https://github.com/l3a0/ithildin-runtime/issues/207) lands and before [#390](https://github.com/l3a0/ithildin-runtime/issues/390) does, every shadow decision that plans reads as not compared, so the row pages each session and paper's promotion stays blocked. A comparison that hangs, or a halt the store will not take, leaves the run with no stop, as a daily report's does.
 
 ### If an instance dies in the middle of a send
 
