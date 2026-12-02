@@ -507,6 +507,14 @@ def test_a_group_that_cannot_be_read_fails_the_check(answer, capsys) -> None:
     assert "could not be read" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("named", ["$Latest", "$Default"])
+def test_a_group_on_latest_or_default_fails_the_check(named, capsys) -> None:
+    # The apply role refuses those two only at the group's create, so this check is what
+    # stops a group that an update moved onto one of them.
+    assert rollout.check("g", "lt-1", described(named, "5")) == 1
+    assert "not the template's newest" in capsys.readouterr().err
+
+
 def test_a_template_that_cannot_be_read_fails_the_check(capsys) -> None:
     aws = described("5", "5")
     aws.answers["describe-launch-templates"] = [{"LaunchTemplates": []}]
