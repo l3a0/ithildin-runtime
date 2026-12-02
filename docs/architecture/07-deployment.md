@@ -304,7 +304,7 @@ The release writes every blob with one single-part upload, never a multipart one
 
 ### Rule 6: a rollback is a pin to an earlier digest
 
-**A rollback is a pin to an earlier digest.** Every blob carries a format version, and each release writes only formats the release before it can read, so the old release reads what the new one left. The header's map from each strategy to its hash is one of five exceptions: no release from before it runs a worker, and one that read a map would halt, as [Rule 5](../design.md#rule-5-each-blob-names-what-made-it) says. Data's snapshot file is the second, at every format before the first release that runs a worker in an environment, for the same reason: no such release has run, so no environment holds a snapshot of an earlier format. It is at format 5. Execution's recover files and its send stage's files at format 2, whose broker reads hold the broker's records, and the journal's four kinds for a broker's record and what the platform did not send, with its kind for an order given up as lost, its kind for a takeover of the account's lease with the takeover's stored order list and an absent lease's halt, each at format 1, the loss stop's three kinds, the four kinds of a cancel and its answer, `cancel`, `cancelled`, `cancel_refused` and `cancel_answer`, the two of a cancel by the broker's id, `row_cancel` and `row_cancel_answer`, the kill switch's `switch_done` with the switch's stored order list, and the account's `hold` with the hold's halt blob at format 1, are the third: no release runs a worker in an environment, and none builds a broker there outside a backtest over a folder, so none holds a recover or send file of format 1 or a journal entry of those kinds. That holds until shadow builds a broker, once [#150](https://github.com/l3a0/ithildin-runtime/issues/150) closes. A pin back past the release that brought them halts on a broker read of format 2 and on any entry of those kinds. The journal's `pause` kind is the fourth, for the same reason: the release that first writes it is the first that runs a worker in an environment, and a pin back past it halts on a `pause` entry. The fifth is the release of [#351](https://github.com/l3a0/ithildin-runtime/issues/351). A pin back past the release of [#351](https://github.com/l3a0/ithildin-runtime/issues/351) halts on any entry the `ithildin` tool wrote, `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` or `strategy_on`, because that release added `by` to the first two and first reads the other four, so once the tool has written one, that release is the earliest a rollback may target, and a revert of its pull request is no rollback route either. The VM keeps the session's digest until the session ends and takes the pin at the next one, so nobody needs to reach the VM. A rollback during a session therefore first stops sending, by pulling the kill switch of every account in the environment or by waiting past the cancel cutoff, so nothing is left half sent. Then `ithildin pin set` writes the earlier digest, as `### Four environments` says, and the earlier release takes the next session. A switch pulled for the rollback stays set, so no session trades until it is cleared, and it stays set until the next session runs the earlier digest. [Roll a release back during a session](../what-a-person-runs.md#roll-a-release-back-during-a-session) gives the steps a person runs.
+**A rollback is a pin to an earlier digest.** Every blob carries a format version, and each release writes only formats the release before it can read, so the old release reads what the new one left. The header's map from each strategy to its hash is one of five exceptions: no release from before it runs a worker, and one that read a map would halt, as [Rule 5](../design.md#rule-5-each-blob-names-what-made-it) says. Data's snapshot file is the second, at every format before the first release that runs a worker in an environment, for the same reason: no such release has run, so no environment holds a snapshot of an earlier format. It is at format 5. Execution's recover files and its send stage's files at format 2, whose broker reads hold the broker's records, and the journal's four kinds for a broker's record and what the platform did not send, with its kind for an order given up as lost, its kind for a takeover of the account's lease with the takeover's stored order list and an absent lease's halt, each at format 1, the loss stop's three kinds, the four kinds of a cancel and its answer, `cancel`, `cancelled`, `cancel_refused` and `cancel_answer`, the two of a cancel by the broker's id, `row_cancel` and `row_cancel_answer`, the kill switch's `switch_done` with the switch's stored order list, and the account's `hold` with the hold's halt blob at format 1, are the third: no release runs a worker in an environment, and none builds a broker there outside a backtest over a folder, so none holds a recover or send file of format 1 or a journal entry of those kinds. That holds until shadow builds a broker, once [#150](https://github.com/l3a0/ithildin-runtime/issues/150) closes. A pin back past the release that brought them halts on a broker read of format 2 and on any entry of those kinds, and a pin back past [PR #366](https://github.com/l3a0/ithildin-runtime/pull/366) halts on a `cancel` the kill switch journaled while the order was already `CancelSent`, its repeat of a lost cancel. The journal's `pause` kind is the fourth, for the same reason: the release that first writes it is the first that runs a worker in an environment, and a pin back past it halts on a `pause` entry. The fifth is the release of [#351](https://github.com/l3a0/ithildin-runtime/issues/351). A pin back past the release of [#351](https://github.com/l3a0/ithildin-runtime/issues/351) halts on any entry the `ithildin` tool wrote, `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` or `strategy_on`, because that release added `by` to the first two and first reads the other four, so once the tool has written one, that release is the earliest a rollback may target, and a revert of its pull request is no rollback route either. The VM keeps the session's digest until the session ends and takes the pin at the next one, so nobody needs to reach the VM. A rollback during a session therefore first stops sending, by pulling the kill switch of every account in the environment or by waiting past the cancel cutoff, so nothing is left half sent. Then `ithildin pin set` writes the earlier digest, as `### Four environments` says, and the earlier release takes the next session. A switch pulled for the rollback stays set, so no session trades until it is cleared, and it stays set until the next session runs the earlier digest. [Roll a release back during a session](../what-a-person-runs.md#roll-a-release-back-during-a-session) gives the steps a person runs.
 
 ### Rule 7: systemd keeps every process running, up to a limit
 
@@ -314,28 +314,85 @@ The release writes every blob with one single-part upload, never a multipart one
 
 Each worker instance, two of each component per deployment on slice 1's one VM and three across the cluster, has a unit of its own, the instances of each from one template unit, all part of one `ithildin.target`. So does each supervisor instance. A deployment runs one supervisor instance until [#210](https://github.com/l3a0/ithildin-runtime/issues/210) builds the plan's lease, and as many as each component after it, as [the 2026-11-27 decisions](../design.md#2026-11-27) record. One is safe because each write it makes is create-only.
 
-The local release file the supervisor writes holds three lines: the release, the run and the boot, as `runtime.supervisor.read_release_file` reads them. A unit reads the first with `head -n1`, never through `EnvironmentFile=`, and a worker starts only once all three name its plan's release, its run and its boot.
+The local release file the supervisor writes holds three lines: the release, the run and the boot, as `runtime.supervisor.read_release_file` reads them. A worker's unit reads the digest on the first line as root, through the host script's `digest`, never through `EnvironmentFile=`, and a worker starts only once all three name its plan's release, its run and its boot.
+
+**Table:** The host's units and what each runs
+
+| Unit | What it runs |
+| --- | --- |
+| `ithildin.target` | Wants the supervisor, the forwarder, the watchdog and the release file's path unit. Every unit but the handler, the boot service, the two timers and their services is part of it, so stopping it stops them all |
+| `ithildin-supervisor.service` | The supervisor's container, on the digest in the pin file |
+| `ithildin-<component>@1.service` and `@2` | Each worker's two containers, on the digest the local release file's first line names |
+| `ithildin-forwarder.service` | The forwarder's container, on the digest in the pin file |
+| `ithildin-watchdog.service` | The host's watchdog, a process on the host rather than a container |
+| `ithildin-release.path` | Starts `ithildin-workers.target`, which wants every worker instance, once the local release file exists |
+| `ithildin-alarm@.service` | The `OnFailure` handler of every unit above and of `docker.service` |
+| `ithildin-start.timer` | Each weekday at 09:00 New York time, `timer_calendar()`'s line, clears every unit's failures, removes the last run's release file and starts `ithildin.target`. A target or any unit of the run already running, such as one started by hand after the last stop, fails the start, which pages, because it may run on the last run's release, and so does a list of the run's units systemd cannot give |
+| `ithildin-stop.timer` | Each weekday at 17:30 New York time, `stop_calendar()`'s line, stops `ithildin.target`, waits until each of its units has stopped, for a bound past the longest unit's own stop, then removes the run's release file, and fails and pages where a unit is still running, or keeps that file and fails where systemd cannot say which units run, so no worker started by hand before the next run starts on the last run's release |
+| `ithildin-boot.service` | At a boot on a weekday between those two times, starts the run as the start timer does, and at any other boot starts nothing |
+
+#### Where the host's files come from
+
+`runtime/units.py` writes every unit, the users and the directories from the release's table in `runtime/deployment.py`, one set per environment. `scripts/write_host_units.py` commits each set under `host/<environment>/`, with its units in `systemd/`, its users in `sysusers.d/` and its directories in `tmpfiles.d/`. The host's own commands, which the handlers, the watchdog, the boot and the start timer run, are `host/ithildin_host.py`, which uses the system's Python and its standard library alone, because the VM holds no copy of the runtime's package. The provisioning step that [#323](https://github.com/l3a0/ithildin-runtime/issues/323) builds installs them, and writes the files they read. The handler reads the environment's name and the path of the push topic's address file from `/run/ithildin/host/settings.toml`, as `host_settings` in `host/ithildin_host.py` says. Each container reads its settings file at the paths `CONTAINER_PATHS` in `runtime/units.py` names, and each unit reads the pin. No container starts until that step has written all three, and [#323](https://github.com/l3a0/ithildin-runtime/issues/323) says how. `tests/test_host_units.py` fails when a committed file differs from what the table writes.
+
+The `ci` row of the release's table, which only CI's units check runs, names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from `host/shadow/` in two things alone, and `tests/test_host_units.py` fails when it differs in anything else.
+
+1. Its units mount those folders.
+2. They pull from the check's own registry.
+
+#### What each container may reach
+
+Each container runs as its component's own user, with every capability dropped, a read-only root, no way to gain privileges and `--init`, so a signal reaches its process. None shares the host's network, process ids or IPC. Each user has a fixed id from `host/<environment>/sysusers.d/`, from 60101 for the supervisor to 60109 for the forwarder, because `docker run --user` resolves a name inside the image, not on the host. Two instances of a component share its user, because they share one role and one credential file. Every `docker run` passes `--pull never`, so a unit runs only an image the host has already pulled and verified, and a supervisor that writes a release file can name no image the host lacks. It can still name an earlier digest the host keeps for a rollback, which each worker's check of its own release against the plan's catches. The unit reads that file as root, through the host script's `digest`, in one open that refuses a link, never waits on a pipe and reads only a regular file, at most 100 bytes, holding `sha256:` and 64 lowercase hex digits. On anything else it ends with 2, which no unit restarts. A check by name before a read by name would leave the supervisor a moment to swap another file in.
+
+**Table:** What each container mounts, and how
+
+| On the host | In the container | Which containers | How |
+| --- | --- | --- | --- |
+| `/run/ithildin/own/<component>` | `/run/ithildin/own` | Each its own component's, which holds its settings file and its credential | Read-only |
+| `/run/ithildin/beat/<unit>` | `/run/ithildin/beat` | Each worker instance and the forwarder | Read-write, by that user alone |
+| `/run/ithildin/pin` | The same | Every container | Read-only |
+| `/run/ithildin/release` | The same | The supervisor, which alone writes it, and every worker, which reads it | Read-write for the supervisor, read-only for the workers |
+| `/var/lib/ithildin/mirror` | The same | Data's instances | Read-write |
+| `/run/ithildin/state/ithildin-monitoring@<n>` | `/run/ithildin/state` | Each monitoring instance its own | Read-write, so it outlives a restart and not a reboot |
+| `/run/ithildin/forwarder` | The same | The forwarder, and monitoring through the forwarder's group, which holds monitoring's user alone | Read-write for the forwarder, read-only for monitoring |
+| `/var/log/journal` | `/run/ithildin/journal` | The forwarder, through the journal's own group, so it can read every line on the host and keeps a runtime unit's alone. A journal of the runtime's own, with `LogNamespace=`, would narrow that, and is a follow-up | Read-only |
+| `/srv/ithildin/store` and `/srv/ithildin/pipes` | The same | Every container but the forwarder, on the `ci` row alone | Read-write |
+| `/srv/ithildin/lake` and `/srv/ithildin/lake-live` | The same | Data's instances, on the `ci` row alone | Read-only |
+
+Each container runs attached in its unit's process, so its standard error reaches the journal under its own unit, and `--log-driver none` keeps a second copy out of Docker's own log. Docker's journald driver would instead record every line under `docker.service`, and the forwarder would page none of them. Each unit names its container, removes a leftover of that name before it starts, and stops it by name, because a `docker run` client that systemd kills leaves its container running, and the restarted unit would start a second copy beside it.
 
 #### What limits a unit's restarts
 
 Each unit carries four of systemd's restart settings.
 
-1. `Restart=on-failure`.
-2. A `StartLimitBurst`.
-3. A `StartLimitIntervalSec` of a whole trading day, since systemd's default of ten seconds would never reach the limit for a process that crashes once a minute.
-4. A `RestartSec` long enough to ride out a short restart of the Docker daemon, rather than spending the whole burst in a second.
+1. `Restart=on-failure`, which restarts an exit by a signal too, since `docker run` then ends with 128 and the signal's number.
+2. A `StartLimitBurst` of N + 1 for a cap of N restarts, because the burst counts the first start.
+3. A `StartLimitIntervalSec` of a whole day, since systemd's default of ten seconds would never reach the limit for a process that crashes once a minute.
+4. A `RestartSec` of 15 seconds, long enough to ride out a short restart of the Docker daemon rather than spending the whole burst in a second.
+
+The supervisor's unit also carries `RestartPreventExitStatus=2 3 4 5 6`, each worker's but execution's `RestartPreventExitStatus=2 6`, and the forwarder's `RestartPreventExitStatus=2`, because a restart into the same setting, halt, stall, failed hold or plan raises the same alarm again and spends the day's restarts. The forwarder's unit carries `Restart=always` in place of the first setting, so a SIGTERM systemd did not send, such as `docker stop`, which its 143 counts as a clean end, still restarts it, with no page, and spends one of its restarts. systemd restarts no unit it stopped itself, so the evening's stop leaves it down.
+
+**Table:** Each unit's cap of restarts a day
+
+| Unit | Cap N | Why |
+| --- | --- | --- |
+| The supervisor, data, alpha, cost, risk, portfolio construction, the forwarder and the watchdog | 3 | A process that crashes three times in a day has a fault a restart does not fix, and three restarts ride out one restart of the Docker daemon |
+| Monitoring | 2 | Each start of monitoring is a new instance whose store outage pages up to 27 times a session, the row on pages a day's figure. Two instances of three starts each page at most 162 times, under the push server's 75% warning of about 187 a day, as [the row on pages a day](../halts-and-drills.md#alarms-of-the-alert-channel) says. The host's handler pages from the same address, as [How a failure reaches the owner](#how-a-failure-reaches-the-owner) bounds |
+| Execution | None | It keeps on past any cap, as the next subsection says |
+
+A cap reached late never refuses the next morning, because the start timer's service first runs `systemctl reset-failed` on every `ithildin-*` unit, which also clears its count of starts.
 
 #### Which units have no start limit
 
-Execution's units, and capture's once this platform runs it, are the exception under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault): they have no start limit and use a growing delay. Execution's also come up halted past the count and restart on any exit while a session is open, a clean one included, so something always serves a cancel. Capture never halts.
+Execution's units, and capture's once this platform runs it, are the exception under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault): they have no start limit and use a growing delay. Execution's also come up halted past the count and restart on any exit until the stop timer stops the run's units, a clean one included, so something always serves a cancel. Capture never halts. Execution's units carry `Restart=always`, `StartLimitIntervalSec=0`, and a delay that starts at `RestartSec=5s` and grows over `RestartSteps=6` to `RestartMaxDelaySec=5min`, so a crash loop restarts 17 times in its first hour and 12 an hour after that. The handler pages it once and again each hour while each read of its state gets the same answer, as [How a failure reaches the owner](#how-a-failure-reaches-the-owner) says. The two back-off settings need systemd 254 or later, and the VM's Ubuntu 26.04 and CI's `ubuntu-26.04-arm` runner both carry 259. `Restart=always` also restarts a clean exit, such as execution's once the run's stop is stored, every 5 minutes at most and with no page, until the stop timer stops the target. design.md asks that this maximum delay, plus the time from a start to serving a cancel, sit below monitoring's kill switch deadline, and writing that bound is [#32](https://github.com/l3a0/ithildin-runtime/issues/32)'s.
 
 #### How the host catches a frozen worker
 
-A watchdog on the host watches each worker's local heartbeat file with the kernel's file change events and kills a worker's container whose file is thirty seconds stale, because systemd's own watchdog cannot see a process inside a container. The worker's receive loop touches that file only while every busy handler is making progress. A worker that holds a halt or a capture S3 has not stored, whether it is still receiving or has stopped, touches it whatever its handlers do, as [How a component learns of a change](../design.md#how-a-component-learns-of-a-change) says, so a hung handler there is not killed until S3 stores what it holds.
+A watchdog on the host watches each worker's local heartbeat file with the kernel's file change events and kills a worker's container whose file is thirty seconds stale, because systemd's own watchdog cannot see a process inside a container. A heartbeat file exists only while its unit runs: the unit's start writes a fresh one, which starts the count, and its stop handler removes it. The watchdog kills only a unit systemd reports as active, so it never kills one that is stopping, and counts its kill as a beat, so it kills again only after another thirty seconds. It runs as a unit with its own cap and `OnFailure` handler, and tells systemd it is alive each second, so systemd's own watchdog kills and restarts a watchdog that froze, which pages. A kill ends the container with status 137, which the page names as one cause, since an out-of-memory kill gives it too, and `journalctl -u ithildin-watchdog` names each container the watchdog killed. The worker's receive loop touches that file only while every busy handler is making progress. A worker that holds a halt or a capture S3 has not stored, whether it is still receiving or has stopped, touches it whatever its handlers do, as [How a component learns of a change](../design.md#how-a-component-learns-of-a-change) says, so a hung handler there is not killed until S3 stores what it holds.
 
 #### What happens when a container fails or is killed
 
-The flowchart below draws a unit that has a start limit. Each unit's stop handler, `ExecStopPost`, runs on the host and records why the container stopped, for the restart record [Each blob names what made it](../design.md#rule-5-each-blob-names-what-made-it) describes. The flowchart leaves out the alarm a restarted supervisor sends, which [How a failure reaches the owner](#how-a-failure-reaches-the-owner) names.
+The flowchart below draws a unit that has a start limit. Each unit's stop handler, `ExecStopPost`, runs on the host and records why the container stopped, for the restart record [Each blob names what made it](../design.md#rule-5-each-blob-names-what-made-it) describes. It writes the unit's result, its exit code, its count of restarts and the last 40 lines of that start's journal, which hold the end of the container's error output, to `/run/ithildin/stops/<unit>/`. Root owns that folder and each record, and only the component's group reads them, and the handler writes through no link, so nothing the component's user plants there can turn root's write onto another file. Uploading that as the restart record under `restarts/` has no reader yet, so it stays with [#11](https://github.com/l3a0/ithildin-runtime/issues/11). The flowchart leaves out the alarm a restarted supervisor sends, which [How a failure reaches the owner](#how-a-failure-reaches-the-owner) names.
 
 The figure below is a C4 dynamic diagram.
 
@@ -346,21 +403,34 @@ flowchart TB
     record["The stop handler, ExecStopPost,<br/>records on the host why the container stopped"]
     limit{"Has the unit<br/>reached its limit?"}
     restart["systemd restarts the unit<br/>after RestartSec"]
-    alarm["The OnFailure handler sends its alarm,<br/>with the reason, to the environment's push topic"]
+    alarm["The OnFailure handler pages that the unit<br/>reached its start limit, with the reason"]
     fails --> record
     stale --> record
     record --> limit
-    limit -->|"no"| restart
+    pages["The OnFailure handler pages that the unit restarts,<br/>once, and again each hour it goes on<br/>while each read gets the same answer"]
+    limit -->|"no"| pages
+    pages --> restart
     limit -->|"yes, so the unit fails"| alarm
 ```
 
 #### How a failure reaches the owner
 
-An `OnFailure` handler on the host sends its alarm, with the reason, to the environment's push topic when any unit, or the Docker daemon itself, reaches its limit or fails, so a failure no container can see still reaches the owner, and each one arrives. A restarted supervisor alarms that it restarted, and the dead-man check covers systemd stopping too.
+An `OnFailure` handler on the host sends its alarm, with the reason, to the environment's push topic when any unit, or the Docker daemon itself, fails or reaches its limit, so a failure no container can see still reaches the owner. systemd starts the handler on every failure, a restarted one included, because no unit sets `RestartMode=direct`. The page's title says which of four outcomes it is: the unit failed and restarts, failed and stays down, reached its start limit, or failed and its state could not be read.
+
+A crash loop pages once an hour while each read of its state gets the same answer, by the host's own rule, so it cannot spend the push server's daily limit. The rule is the host's own, beside the forwarder's pager, because the handler must page when the image or the forwarder is what failed, and it times on the monotonic clock.
+
+1. The first failure of a unit in a run pages.
+2. A unit that fails and restarts again pages again only an hour after its last page, so execution's crash loop pages once an hour for each instance rather than once a restart. A unit whose state could not be read is held the same way, since it may be restarting. Only an exact repeat of the last page is held, so a unit whose reads switch between answered and unread pages on each switch. A unit that stays down or reached its limit is never held, because it fails again only after a person or the timer starts it, and each such failure is news.
+3. A new outcome pages at once, such as a unit that restarted and then reached its start limit. The handler reads the unit's state again after each page and pages once more where it changed meanwhile, because systemd merges a failure that comes while the handler still runs into the run already going.
+4. The morning start clears what was paged, so the next run's first failure of each unit pages again.
+
+So, while systemd gives its state, a unit with a cap of N pages at most N + 1 times a run without a start by a person, once for each restart an hour or more after its last page and once at its limit, and once more for each start by a person that fails again, beside the forwarder's and monitoring's pages, which share its address. None of the three counts the others, so the push server's 75% warning counts only the forwarder's and monitoring's pages. The handler reads the push topic's address from the file the host's settings name and tries three times. A page all three tries fail is written only to the handler's own journal, where the forwarder pages nothing, since the handler is not a runtime unit, so the dead-man check and the next failure's page are what remain. Counting the handler's pages with the others, and marking its refusals as the forwarder does, are a follow-up. A host unit pages only through this handler, so the watchdog's unit, the timers' services, the boot's and the provisioning step's units each name it. One restart of the Docker daemon fails every container's unit at once, so it pages once for each unit.
 
 #### What stops the units after the run's end
 
-A timer stops `ithildin.target` after the run's end, behind the supervisor's own stop, and a unit stopped that way stays down until the next day's timer starts the target. The run's end is the later of the close and the plan's last ping-only entry, so on an early close the units run until after the full day's ping, and on a weekday market holiday until after its ping. [#202](https://github.com/l3a0/ithildin-runtime/issues/202) builds the timer on shadow.
+A timer stops `ithildin.target` after the run's end, behind the supervisor's own stop, waits until each of its units has stopped, then removes the run's local release file, and fails and pages where a unit still runs past its bound, or keeps that file and fails where systemd cannot say which units run, and a unit stopped that way stays down until the next day's timer starts the target. The forwarder takes no SIGTERM of its own, so its unit counts the 143 that `--init` reports for a stop as a clean end, and the stop pages nothing. The run's end is the later of the close and the plan's last ping-only entry, so on an early close the units run until after the full day's ping, and on a weekday market holiday until after its ping. The supervisor stalls the run an hour after that, by `STALL_AFTER_CLOSE`, so 17:00 on a full day, and the stop timer runs at 17:30, half an hour later, which `tests/test_host_units.py` holds against every day of the session table.
+
+A VM that boots, such as a replacement the group starts, starts `ithildin.target` when the time falls on a weekday between 09:00 and 17:30 New York time, so its supervisor reads the run's plan, and starts nothing outside that window. Which release it starts is the pin step's, which [#323](https://github.com/l3a0/ithildin-runtime/issues/323) builds.
 
 ### Rule 8: the runtime has a VM of its own
 
@@ -494,8 +564,9 @@ Five things follow.
    refreshes inside that directory before the credentials expire, so a
    mounted directory sees each new file. Only execution's credential
    reads the broker key, which is fetched into memory and never mounted.
-   Each worker's error output goes to a directory of its own, readable by
-   its own user alone.
+   Each container's error output reaches the journal under its own unit,
+   and the stop handler keeps the end of it in a directory of the
+   container's user, readable by that user alone.
 
    Each component's SQS queue refuses every send unless `aws:SourceArn` is one of that environment's own rule ARNs, so no person's role sends to any queue. A refusal written on `aws:PrincipalArn` instead would also refuse EventBridge, which delivers as a service.
 
@@ -520,11 +591,11 @@ Five things follow.
    Stopping the Docker daemon stops every container, so a daemon restart
    is a failure of the run, which the host's `OnFailure` handler alarms
    on, and the daemon is never upgraded during a session.
-5. **CI runs the same containers under their real unit files.** CI's second required check starts each worker's container and the supervisor's from its systemd unit, under the runner's own systemd and with the host's watchdog. So the restart path runs in what is tested, and the drills that crash, freeze or restart a worker run there as well as on the VM. A local backtest has no restart behaviour at all, so a crash fails it, and no second host that reimplements systemd gets written.
+5. **CI runs the same containers under their real unit files.** CI's required `units` check starts each worker's container and the supervisor's from its systemd unit, under the runner's own systemd and with the host's watchdog. So the restart path runs in what is tested, and the drills that crash, freeze or restart a worker run there as well as on the VM. A local backtest has no restart behaviour at all, so a crash fails it, and no second host that reimplements systemd gets written.
 
 #### What CI runs on a pull request
 
-CI builds the image on every pull request, in `ci.yml`'s `image` job, through the same reusable workflow, `.github/workflows/image.yml`, that publishing calls. That job checks the runtime image from inside it with no network, with `scripts/image_check.py`, whose docstring lists what it checks, and collects the `aws` suite in the test image. It is not yet a required check. Today the required `test` check runs the suite on the runner, on the same Python release the image holds. The required check that runs the units in the image under systemd, which [How CI runs them](10-quality.md#how-ci-runs-them) describes, is [#320](https://github.com/l3a0/ithildin-runtime/issues/320)'s and is not built yet.
+CI builds the image on every pull request, in `ci.yml`'s `image` job, through the same reusable workflow, `.github/workflows/image.yml`, that publishing calls. That job checks the runtime image from inside it with no network, with `scripts/image_check.py`, whose docstring lists what it checks, and collects the `aws` suite in the test image. The ruleset requires both of its jobs, `image / wheels` and `image / image`, because the required `units` job needs them, and a required check that a failed `needs` skips reports as skipped, which GitHub counts as passing. The required `test` check runs the suite on the runner, on the same Python release the image holds. The `units` check loads the image that job saved and runs the units in it under the runner's systemd, as [How CI runs them](10-quality.md#how-ci-runs-them) describes, with `scripts/units_check.py`, whose docstring lists what it checks.
 
 #### Why the guard on publishing is provenance
 

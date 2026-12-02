@@ -32,6 +32,11 @@ left pending both read these, so the two fire at one deadline. They live here
 and not in a caps blob, so a caps blob that is missing or unreadable cannot
 move them. #153 measures the 2 minutes against Alpaca's own time to confirm a
 cancel.
+
+`KILL_SWITCH_CANCELS` is how many cancels the kill switch's pass sends one order
+in one pull, a cancel the broker refused counting as one, before it leaves the
+order to a person at the broker's own site. A change to it is a change to a
+limit.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from .sessions import BeforeClose, SessionTable, load_sessions, to_utc
 __all__ = [
     "CANCEL_CUTOFF",
     "CANCEL_LIMIT",
+    "KILL_SWITCH_CANCELS",
     "RUN_RECORD_FORMAT",
     "RunHalt",
     "RunStop",
@@ -57,6 +63,7 @@ __all__ = [
 RUN_RECORD_FORMAT = 1
 CANCEL_CUTOFF = 10
 CANCEL_LIMIT = timedelta(minutes=2)
+KILL_SWITCH_CANCELS = 3
 
 
 def cancel_cutoff(at: datetime, sessions: SessionTable | None = None) -> datetime:

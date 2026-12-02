@@ -278,11 +278,13 @@ def test_journalctl_is_asked_to_follow_this_boot_from_the_cursor() -> None:
         "--no-tail",
         "--no-pager",
         "--boot",
-        "--unit=ithildin-*",
         "--directory=/var/log/journal",
         "--after-cursor=s=1",
     ]
     assert "--after-cursor" not in " ".join(Journalctl().arguments(None))
+    # A unit pattern is matched once, at the start, so a worker that first writes after the
+    # forwarder starts would never be read. `handle` filters by the unit journald records.
+    assert not any(a.startswith(("--unit", "-u", "_SYSTEMD_UNIT")) for a in reader.arguments(None))
 
 
 def test_a_journal_that_ends_ends_the_forwarder(tmp_path) -> None:

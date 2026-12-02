@@ -31,6 +31,7 @@ from ithildinruntime.core import (
     BlobHeader,
     BlobMissing,
     BlobRef,
+    ClockReading,
     Constraints,
     DecisionResult,
     GateInputs,
@@ -199,16 +200,31 @@ class Wired(Memory):
 
 
 class Clock:
-    """A clock a test sets. Waiting moves its elapsed reading and, where asked, its time."""
+    """A clock a test sets. Waiting moves its elapsed reading and, where asked, its time.
+
+    Its reading holds no answers, which faults only on an account built with
+    `measured=True`. A test that judges the clock sets `read`, which gives each
+    reading in turn, and every reading taken is kept in `readings`.
+    """
 
     def __init__(self, at: datetime) -> None:
         self.at = at
         self.elapsed = 0.0
         self.waits: list[float] = []
         self.moves = False
+        self.read: Callable[[datetime], ClockReading] | None = None
+        self.readings: list[ClockReading] = []
 
     def now(self) -> datetime:
         return self.at
+
+    def reading(self) -> ClockReading:
+        # Read through `now`, as a wall clock's sampler reads its timer, so a test that breaks
+        # `now` breaks the reading too.
+        at = self.now()
+        made = ClockReading(at, None) if self.read is None else self.read(at)
+        self.readings.append(made)
+        return made
 
     def monotonic(self) -> float:
         return self.elapsed
@@ -461,6 +477,7 @@ class World:
             "alerts": self.alarms,
             "retry": self.retry,
             "pause": self.clock.wait,
+            "measured": False,
         }
         return Account(**given | changes)  # type: ignore[arg-type]
 

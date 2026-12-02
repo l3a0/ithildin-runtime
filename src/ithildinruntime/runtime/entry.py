@@ -6,7 +6,10 @@ says, builds the adapters the environment's row in `runtime/deployment.py`
 names, and hands plain values to a core, `run_<worker>` or `run_supervisor`.
 CI starts the same cores with a folder, named pipes and stand-in time servers,
 and a backtest runs through them with a folder, pipes and the history clock, so
-what CI tests is what a VM runs.
+what CI tests is what a VM runs. Where the environment's row names
+`OnOneMachine`, as CI's units check's does, a `main` builds those same folder,
+pipes and stand-in time servers from the settings' paths and the row, so the
+real unit files run each command in CI.
 
 How a worker runs, in order.
 
@@ -21,8 +24,9 @@ How a worker runs, in order.
    monitoring's entry points start the time servers first and stop them after,
    and data's measures its clock outside a backtest, so no trading decision
    halts on "no time server was asked". Data and monitoring wait up to
-   `SERVERS_WAIT` for both servers' first answers, and execution, which serves
-   a cancel from its start, does not.
+   `SERVERS_WAIT` for both servers' first answers before they serve. Execution
+   serves a cancel and the kill switch from its start, so its send stage waits
+   up to `SERVERS_WAIT` at the start of each decision instead.
 3. **It runs the loop to the run's stop.** SIGTERM asks the loop to stop, and
    the process exits once the loop has drained.
 
@@ -96,7 +100,9 @@ from ithildinruntime.adapters import (
     AwsClients,
     CloudWatchReady,
     CredentialFileError,
+    FolderStore,
     LogAlerts,
+    PipeQueue,
     ProcHost,
     S3Store,
     SqsQueue,
@@ -150,7 +156,7 @@ from .data_worker import DataBuckets, data_buckets, data_handler
 from .deployment import deployment_table, release_load
 from .execution_worker import ExecutionWorker
 from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
-from .loop import Handler, Kept, ReceiveLoop, Table
+from .loop import Handler, Kept, ReceiveLoop, Table, routes
 from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
 from .risk_worker import risk_handler
@@ -215,7 +221,8 @@ PLAN_EVERY = 5.0
 RETRY = Retry(timedelta(seconds=20), 0.5, 4.0)
 OWNER_STEP = "check the account's orders and positions on the broker's own site"
 # How long a process that judges its clock waits for both time servers' first answers
-# before its first decision, so the first decision does not halt on "no answer yet".
+# before its first decision, or execution's send stage before each decision, so the first
+# decision does not halt on "no answer yet".
 SERVERS_WAIT = 5.0
 _NEW_YORK = ZoneInfo("America/New_York")
 
@@ -451,9 +458,21 @@ def closed_day(plan: Plan) -> bool:
     return day not in table.sessions
 
 
-def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) -> int:
-    """Execution's worker, which settles its account once the loop has ended."""
+def run_execution(
+    worker: Worker, *, clock: Clock, measured: bool, servers: TimeServers | None
+) -> int:
+    """Execution's worker, which settles its account once the loop has ended.
+
+    `measured` says whether the clock is judged, and the send stage waits up to
+    `SERVERS_WAIT` for `servers`' first answers before each decision where it
+    is. `servers` is started before the loop and stopped after it.
+    """
     made: list[ExecutionWorker] = []
+
+    def wait() -> None:
+        if measured and servers is not None:
+            servers.wait(SERVERS_WAIT)
+
     # Whether the run's day holds no session, which the plan's check in `_serve` reads first.
     closed: dict[str, bool] = {}
 
@@ -473,6 +492,8 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
                 release=plan.release,
                 table=worker.table,
                 stress_moves=worker.stress_moves,
+                measured=measured,
+                wait=wait,
                 decisions=tuple(decision.at for decision in plan.decisions),
                 closed=closed[plan.run],
             )
@@ -601,8 +622,8 @@ def _with_servers(servers: TimeServers | None, serve: Callable[[], int], wait: b
     A first decision before both servers answer would halt on "no answer yet", so data
     and monitoring, which judge the clock, wait up to `SERVERS_WAIT`. One that still has
     none then halts on it, as it should. Execution passes no wait, because it serves a
-    cancel and the kill switch from its start and judges no reading yet, and no cancel
-    waits on a first answer.
+    cancel and the kill switch from its start, and no cancel waits on a first answer. Its
+    send stage waits instead, at the start of each decision, before it judges a reading.
     """
     if servers is None:
         return serve()
@@ -650,7 +671,7 @@ def _settings(component: str = "ithildin") -> Settings:
 def _clients(settings: Settings, component: str = "ithildin") -> AwsClients:
     """The clients over the settings' credential file, which must be readable at the start."""
     try:
-        return AwsClients(settings.environment.region, settings.credentials)
+        return AwsClients(settings.environment.region, _path(settings.credentials, "credentials"))
     except CredentialFileError as error:
         _refuse(component, error)
 
@@ -732,16 +753,22 @@ def parts_for(
     `alerts`, the push topic's, and every other component writes to the journal.
     """
     place = settings.environment
-    clients = clients or _clients(settings, component)
     timer = timer or SystemTimer()
     alerts = alerts or LogAlerts(component)
-    store = S3Store(clients.s3(), place.bucket)
-    sqs = clients.sqs()
-    queue = SqsQueue(
-        sqs,
-        clients.queue_url(sqs, place.queue_name(component)),
-        visibility_timeout=place.visibility,
-    )
+    table = deployment_table(place.deployment)
+    queue: Queue
+    if place.machine is not None:
+        store: BlobStore = _folder(settings, table)
+        queue = PipeQueue(_path(settings.pipes, "pipes"), component)
+    else:
+        clients = clients or _clients(settings, component)
+        store = S3Store(clients.s3(), place.bucket)
+        sqs = clients.sqs()
+        queue = SqsQueue(
+            sqs,
+            clients.queue_url(sqs, place.queue_name(component)),
+            visibility_timeout=place.visibility,
+        )
     storage = Storage(
         store, timer=timer, pause=time.sleep, retry=RETRY, alerts=alerts, owner_step=OWNER_STEP
     )
@@ -755,7 +782,7 @@ def parts_for(
         storage=storage,
         queue=queue,
         bucket=place.bucket,
-        table=deployment_table(place.deployment),
+        table=table,
         timer=timer,
         alerts=alerts,
         beat=_beat(settings.heartbeat),
@@ -764,10 +791,14 @@ def parts_for(
         boot=settings.boot,
         load=partial(release_load, place) if component == "monitoring" else None,
     )
-    servers = TimeServers(TIME_SERVERS, now=timer.now) if component in _TIMED else None
+    asked = place.machine.time_servers if place.machine is not None else TIME_SERVERS
+    servers = TimeServers(asked, now=timer.now) if component in _TIMED else None
     clock = WallClock(timer, servers=servers) if servers is not None else None
     lake = None
-    if component == "data":
+    if component == "data" and place.machine is not None:
+        lake = data_buckets(place.mode, folder=_path(settings.lake, "lake"), on_one_machine=True)
+    elif component == "data":
+        assert clients is not None
         lake = data_buckets(
             place.mode,
             client=clients.s3(),
@@ -786,10 +817,18 @@ def supervisor_for(
 ) -> Supervisor:
     """The supervisor of the environment `settings` names, reading its release from the pin."""
     place = settings.environment
-    clients = clients or _clients(settings, "supervisor")
     timer = timer or SystemTimer()
     alerts = LogAlerts("supervisor")
-    store = S3Store(clients.s3(), place.bucket)
+    table = deployment_table(place.deployment)
+    ready: Callable[[], None]
+    if place.machine is not None:
+        # The session-ready check is a CloudWatch alarm, which one machine with no AWS has none of.
+        store: BlobStore = _folder(settings, table)
+        ready = _no_ready
+    else:
+        clients = clients or _clients(settings, "supervisor")
+        store = S3Store(clients.s3(), place.bucket)
+        ready = CloudWatchReady(clients.cloudwatch(), place.deployment.name)
     storage = Storage(
         store, timer=timer, pause=time.sleep, retry=RETRY, alerts=alerts, owner_step=OWNER_STEP
     )
@@ -799,7 +838,7 @@ def supervisor_for(
         account=place.deployment.account,
         store=store,
         storage=storage,
-        table=deployment_table(place.deployment),
+        table=table,
         schedules=place.deployment.schedules,
         release=settings.release(),
         boot=settings.boot,
@@ -807,7 +846,29 @@ def supervisor_for(
         alerts=alerts,
         release_file=settings.release_file,
         wait=stop.wait,
-        ready=CloudWatchReady(clients.cloudwatch(), place.deployment.name),
+        ready=ready,
+    )
+
+
+def _no_ready() -> None:
+    """The session-ready report of an environment with no CloudWatch, which sends nothing."""
+
+
+def _path(value: Path | None, key: str) -> Path:
+    """A folder the settings of an environment on one machine must name, which they checked."""
+    if value is None:
+        raise SettingError(f"the settings name no {key}")
+    return value
+
+
+def _folder(settings: Settings, table: Table) -> FolderStore:
+    """The folder that plays an environment's bucket, announcing each write down its pipes."""
+    place = settings.environment
+    return FolderStore(
+        _path(settings.store, "store"),
+        bucket=place.bucket,
+        routes=routes(table, place.deployment.name),
+        pipes=_path(settings.pipes, "pipes"),
     )
 
 
@@ -847,7 +908,9 @@ def serve(
     if component == "execution":
         if parts.clock is None:
             raise RuntimeError("execution's parts hold no clock")
-        return run_execution(worker, clock=parts.clock, servers=parts.servers)
+        return run_execution(
+            worker, clock=parts.clock, measured=parts.measured, servers=parts.servers
+        )
     cores = {"alpha": run_alpha, "cost": run_cost, "risk": run_risk, "portfolio": run_portfolio}
     return cores[component](worker)
 

@@ -135,6 +135,12 @@ class SendWorld(RecoverWorld):
     strategies: tuple[StrategyConfig, ...] = field(default_factory=lambda: (strategy(),))
     # The constraints of each strategy but the first, which `constraints` holds, in risk's file.
     others: tuple[Constraints, ...] = ()
+    # Whether each account built here judges its clock, and each time the send stage waited
+    # for the time servers' first answers, by the clock's time.
+    measured: bool = False
+    waited: list[datetime] = field(default_factory=list)
+    # What the send stage's wait does beyond counting, such as the servers' first answers.
+    on_wait: Callable[[], None] | None = None
 
     def __post_init__(self) -> None:
         super().__post_init__()
@@ -155,6 +161,7 @@ class SendWorld(RecoverWorld):
             alerts=self.alarms,
             retry=self.retry,
             pause=self.clock.wait,
+            measured=self.measured,
         )
         return made
 
@@ -290,7 +297,13 @@ class SendWorld(RecoverWorld):
             run=self.run,
             release=self.release,
             config_hashes=self.hashes,
+            wait=self._waited,
         )
+
+    def _waited(self) -> None:
+        self.waited.append(self.clock.at)
+        if self.on_wait is not None:
+            self.on_wait()
 
     def send_attempt(self, stage: SendStage | None = None) -> DecisionResult:
         """One attempt of the send stage at the newest decision, unstored."""

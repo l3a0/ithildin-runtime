@@ -1,6 +1,6 @@
 """Each account the release knows: its environment, deployment, bucket, region and strategies.
 
-`runtime/deployment.py` builds each environment from this table, and the
+`runtime/deployment.py` builds each environment on AWS from this table, and the
 `ithildin` tool in `runtime.ithildin` reads it to find an account's bucket.
 The tool may import only `core`, `adapters` and `journal`, as
 docs/architecture/05-building-blocks.md's import rule draws, so the table lives
@@ -15,9 +15,11 @@ second is a rule for whoever edits the table.
 2. **Names, never secrets.** The account is the platform's alias, and the
    broker account behind it stays under the environment's parameter path,
    because this repository and the image are public.
-3. **One copy.** Each environment in `runtime/deployment.py` takes its bucket,
-   region and deployment's account from here, and its deployment's strategies
-   equal the account's.
+3. **One copy.** Each environment on AWS in `runtime/deployment.py` takes its
+   bucket, region and deployment's account from here, and its deployment's
+   strategies equal the account's. A row that names `OnOneMachine`, as `ci`
+   does, runs with no AWS and names an alias, `ci1`, that this table holds no
+   row for, so the tool cannot reach it.
 """
 
 from __future__ import annotations

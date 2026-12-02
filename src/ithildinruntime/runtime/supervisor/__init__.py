@@ -189,9 +189,9 @@ _COMPONENT = "supervisor"
 def read_release_file(path: Path) -> tuple[str, str, str] | None:
     """The release, the run and the boot a local release file names, or `None`.
 
-    The supervisor writes the file as those three lines, and the host's path unit
-    reads the first with `head -n1`. A file that cannot be read or decoded, or
-    holds another form, names nothing.
+    The supervisor writes the file as those three lines, and each worker's unit reads
+    the digest on the first through the host script's `digest`. A file that cannot be
+    read or decoded, or holds another form, names nothing.
     """
     try:
         lines = path.read_text().split("\n")

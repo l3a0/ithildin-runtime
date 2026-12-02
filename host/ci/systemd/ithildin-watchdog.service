@@ -1,0 +1,18 @@
+[Unit]
+Description=ithildin: the host's watchdog of each container's heartbeat file
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+PartOf=ithildin.target
+Wants=docker.service
+After=docker.service
+OnFailure=ithildin-alarm@%n.service
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=30s
+TimeoutAbortSec=10s
+Restart=on-failure
+RestartSec=15s
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py watchdog --beats /run/ithildin/beat --stale 30

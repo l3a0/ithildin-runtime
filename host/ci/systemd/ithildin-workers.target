@@ -1,0 +1,5 @@
+[Unit]
+Description=ithildin: the workers, once the supervisor writes the release file
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+PartOf=ithildin.target
+Wants=ithildin-data@1.service ithildin-data@2.service ithildin-alpha@1.service ithildin-alpha@2.service ithildin-cost@1.service ithildin-cost@2.service ithildin-risk@1.service ithildin-risk@2.service ithildin-portfolio@1.service ithildin-portfolio@2.service ithildin-execution@1.service ithildin-execution@2.service ithildin-monitoring@1.service ithildin-monitoring@2.service

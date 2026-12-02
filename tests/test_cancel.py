@@ -387,6 +387,25 @@ CASES = {
 }
 
 
+# What a lookup must show for the kill switch to send a lost cancel again, #310 item 4.
+WORKING = {"accepted, a working copy"}
+
+
+@pytest.mark.parametrize("case", CASES)
+def test_only_an_accepted_working_copy_lets_a_lost_cancel_go_again(case: str) -> None:
+    """A pending copy, a refusal, no copy and every other answer send no repeat.
+
+    The lookup halts first on an answer that contradicts the journal, as `_lookup` does,
+    so only an answer that neither halts nor is lost is asked.
+    """
+    from ithildinruntime.execution.order_path import _working
+
+    ack = CASES[case][0]
+    judged = cancel_entry(FIRST, ORDER, 9, ack, None, AT, lookup=True)
+    goes = judged.halt is None and not judged.lost and _working(ack)
+    assert goes is (case in WORKING)
+
+
 @pytest.mark.parametrize("case", CASES)
 def test_each_answer_to_a_cancel_writes_one_entry(case: str) -> None:
     ack, kind, halts, lost = CASES[case]
