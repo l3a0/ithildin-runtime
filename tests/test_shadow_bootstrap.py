@@ -577,10 +577,9 @@ def test_the_apply_role_refuses_a_group_on_the_latest_or_default_template() -> N
     refusal = _statement("apply", "RefuseAGroupOnTheLatestOrDefaultTemplate")
     assert refusal["Effect"] == "Deny"
     assert refusal["Condition"] == {"Bool": {"autoscaling:LaunchTemplateVersionSpecified": "false"}}
-    assert set(refusal["Action"]) == {
-        "autoscaling:CreateAutoScalingGroup",
-        "autoscaling:UpdateAutoScalingGroup",
-    }
+    # The create alone, because the provider's create ends with an update that names no
+    # template, and AWS does not document what the key holds then.
+    assert refusal["Action"] == ["autoscaling:CreateAutoScalingGroup"]
 
 
 def test_every_key_the_pin_check_reads_falls_under_the_vm_roles_read(tmp_path: Path) -> None:

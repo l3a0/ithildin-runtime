@@ -792,10 +792,14 @@ resource "aws_iam_policy" "apply_vm" {
       },
       {
         # The group names a numbered version of its launch template, never $Latest or
-        # $Default, because AWS rolls a refresh back only to a numbered version.
+        # $Default, because AWS rolls a refresh back only to a numbered version. The refusal
+        # covers the create alone. The provider's create ends with an update that names no
+        # template, and AWS does not document what this key holds then, so refusing updates
+        # could leave the group half made. No apply updates the group's template, which the
+        # group ignores, and infra/ci/vm_rollout.py's check fails any group off a numbered one.
         Sid       = "RefuseAGroupOnTheLatestOrDefaultTemplate"
         Effect    = "Deny"
-        Action    = ["autoscaling:CreateAutoScalingGroup", "autoscaling:UpdateAutoScalingGroup"]
+        Action    = ["autoscaling:CreateAutoScalingGroup"]
         Resource  = ["*"]
         Condition = { Bool = { "autoscaling:LaunchTemplateVersionSpecified" = "false" } }
       },

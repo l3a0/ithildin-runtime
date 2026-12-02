@@ -206,8 +206,7 @@
     },
     {
       "Action": [
-        "autoscaling:CreateAutoScalingGroup",
-        "autoscaling:UpdateAutoScalingGroup"
+        "autoscaling:CreateAutoScalingGroup"
       ],
       "Condition": {
         "Bool": {
