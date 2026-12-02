@@ -103,7 +103,8 @@ or the cancel cutoff where that comes first. A cancel by the broker's id left
 unsettled pages the same way, 2 minutes from its own `row_cancel` entry, or the
 cutoff of the session its read was made for. So a cancel the broker answered as
 pending, or whose answer was lost while the broker still lists the order, pages
-once it is late, and never before. The loop pages each order under a scope of
+once it is late, and before that only once, where the pass spent its repeats on an
+order its lookups show working. The loop pages each order under a scope of
 its own, so one late cancel is never hidden behind another, or behind a fault
 the pass collects that is already paging, or behind a wait on the lease
 another holds, which the `core.Overdue` then carries so the loop wakes the pass

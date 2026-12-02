@@ -112,7 +112,10 @@ def spends(stage) -> Halt:
     with pytest.raises(Halt) as spent:
         stage(lambda: None)
     assert not isinstance(spent.value, Overdue)
-    assert "so it sends no more" in spent.value.reason
+    assert (
+        "its lookup still shows the order working, so no more go out" in (spent.value.reason)
+        or "so no more go out" in spent.value.reason
+    )
     assert spent.value.reason.endswith("leave the kill switch pulled")
     return spent.value
 
@@ -539,10 +542,10 @@ def test_the_switch_and_a_sync_look_up_one_order_and_journal_one_end(monkeypatch
 
 
 @pytest.mark.parametrize("step", [0, 1])
-def test_a_cancel_left_pending_is_owed_again_and_pages_only_past_its_deadline(
+def test_a_cancel_left_pending_pages_once_spent_and_again_only_past_its_deadline(
     monkeypatch, step
 ) -> None:
-    """#304 item 1: a pending cancel is the normal answer, so it pages only once it is late."""
+    """#304 item 1, with #310: a lost cancel pages once its repeats are spent, then only late."""
     made = faulted(CancelFault.LOSE_REQUEST)
     pull(made)
     stage = switch(made)
@@ -555,7 +558,7 @@ def test_a_cancel_left_pending_is_owed_again_and_pages_only_past_its_deadline(
     assert done_entries(made) == []
     made.clock.at = sent + CANCEL_LIMIT + timedelta(microseconds=step)
     if not step:
-        # At the deadline itself the pass is still owed again, with no fault and no page.
+        # At the deadline itself the pass is still owed again, with no new fault and no page.
         assert stage(lambda: None) is False
     else:
         with pytest.raises(Overdue) as late:
@@ -606,7 +609,7 @@ def test_a_lost_cancel_goes_again_only_where_its_lookup_shows_the_order_working(
     result = passed(switch(made))
     # Repeats spent on a working order page at once, and any other answer is left to the deadline.
     if shows == "working":
-        assert isinstance(result, Halt) and "so it sends no more" in result.reason
+        assert isinstance(result, Halt) and "so no more go out" in result.reason
     else:
         assert result is False
     view = made.view()
@@ -743,7 +746,82 @@ def test_one_call_sends_no_more_than_the_limit_whatever_its_rule_allows(monkeypa
     )
     assert calls == ["sim-o-1"] * KILL_SWITCH_CANCELS
     assert outcome.spent is True
-    assert f"this call has sent {KILL_SWITCH_CANCELS} cancels of {FIRST}" in outcome.said
+    assert f"the kill switch has sent {KILL_SWITCH_CANCELS} cancels of {FIRST} in one call" in (
+        outcome.said
+    )
+
+
+def test_a_lost_cancel_the_pulls_count_stops_pages_at_once(monkeypatch) -> None:
+    """Round 3 of PR #366's review: the count, not the call's own bound, can spend the repeats.
+
+    Two refusals count toward the pull, so the third cancel's answer is lost, its lookup shows
+    the order working, and the count stops the repeat, which pages at once.
+    """
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    calls = watch_cancels(monkeypatch)
+    for _ in range(KILL_SWITCH_CANCELS - 1):
+        assert switch(made)(lambda: None) is False
+    made.faults = Faults(cancels={FIRST: CancelFault.LOSE_REQUEST})
+    spent = spends(switch(made))
+    assert calls.count("sim-o-1") == KILL_SWITCH_CANCELS
+    assert f"the kill switch has sent {KILL_SWITCH_CANCELS} cancels of {FIRST}" in spent.reason
+
+
+def test_a_journal_read_that_fails_after_a_refusal_leaves_the_next_cancel_going(
+    monkeypatch, pass_order
+) -> None:
+    """Round 3 of PR #366's review: the read that decides whether a refusal pages joins the
+    pass's faults, so the other leg is still cancelled in the same pass."""
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    real = made.account.view
+    failed: list[bool] = []
+
+    def view(report):
+        if not failed and made.kinds()[-1:] == ["cancel_refused"]:
+            failed.append(True)
+            raise Halt("the journal could not be read: a probe")
+        return real(report)
+
+    monkeypatch.setattr(made.account, "view", view)
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert failed
+    assert sorted(calls) == ["sim-o-1", "sim-o-2"]
+    assert made.states()[SECOND] == "Cancelled"
+    assert f"the cancel of {FIRST}, the broker's sim-o-1, was refused" in halted.value.reason
+    assert "the journal could not be read: a probe" in halted.value.reason
+    assert "raised" not in halted.value.reason
+
+
+def test_a_refusal_below_the_limit_still_names_what_its_call_joined(monkeypatch) -> None:
+    """Round 3 of PR #366's review: a settle that fails inside the refused cancel's call pages,
+    though the refusal itself waits for the next pass."""
+    from ithildinruntime.execution.order_path import Shared
+
+    made = faulted(CancelFault.REFUSE)
+    pull(made)
+    real_cancel, real_settle = OrderPath.cancel, Shared.settle
+    armed: list[bool] = []
+
+    def cancel(path, name, *args, **kwargs):
+        if name == FIRST:
+            armed.append(True)
+        return real_cancel(path, name, *args, **kwargs)
+
+    def settle(shared, report):
+        if armed and armed.pop():
+            raise Halt("the journal still does not take a probe's entry")
+        return real_settle(shared, report)
+
+    monkeypatch.setattr(OrderPath, "cancel", cancel)
+    monkeypatch.setattr(Shared, "settle", settle)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert "the journal still does not take a probe's entry" in halted.value.reason
+    assert "was refused" not in halted.value.reason
 
 
 def test_a_fill_after_a_refusal_leaves_it_the_newest_move() -> None:

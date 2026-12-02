@@ -1541,7 +1541,10 @@ class OrderPath:
             if not repeat or read is None:
                 return CancelOutcome(state, ". ".join(said))
             if sent == KILL_SWITCH_CANCELS:
-                said.append(f"this call has sent {sent} cancels of {name}, so it sends no more")
+                said.append(
+                    f"the kill switch has sent {sent} cancels of {name} in one call, the most it "
+                    "sends, and its lookup still shows the order working, so no more go out"
+                )
                 return CancelOutcome(state, ". ".join(said), spent=True)
             try:
                 again = self._again(name, read, ruled_out)
@@ -1552,9 +1555,11 @@ class OrderPath:
                 raise again from None
             except Halt as halt:
                 raise Halt(". ".join([*said, halt.reason])) from None
-            if isinstance(again, str):
-                said.append(again)
-                return CancelOutcome(state, ". ".join(said), spent=True)
+            if isinstance(again, tuple) and isinstance(again[0], str):
+                # Only the caller's rule, its limit, leaves the order working with no more to go.
+                why, limited = again
+                said.append(why)
+                return CancelOutcome(state, ". ".join(said), spent=limited)
             seq, view = again
         raise AssertionError("unreachable")
 
@@ -1621,9 +1626,10 @@ class OrderPath:
 
     def _again(
         self, name: str, read: int, ruled_out: Callable[[View, OrderRecord], str | None] | None
-    ) -> tuple[int, View] | str:
+    ) -> tuple[int, View] | tuple[str, bool]:
         """Journal the repeat of a lost cancel whose lookup, the `read` numbered `read`, shows the
-        order working, and give its number and view, or say why none goes out.
+        order working, and give its number and view, or say why none goes out and whether the
+        caller's rule was what stopped it.
 
         It is asked on a view read under the lease the cancel still holds, so the
         limit `ruled_out` keeps is the journal's, and the fold takes the repeat
@@ -1636,15 +1642,15 @@ class OrderPath:
             order = view.orders[name]
             broker = order.broker_order_id
             if order.state is not OrderState.CANCEL_SENT or broker is None:
-                return f"the order {name} is {order.state}, so its cancel is not sent again"
+                return f"the order {name} is {order.state}, so its cancel is not sent again", False
             if (pending := view.pending_row(broker)) is not None:
                 return (
                     f"the cancel of {name}'s broker id {broker} at entry {pending.seq} is "
                     "pending, so its cancel is not sent again"
-                )
+                ), False
             why = None if ruled_out is None else ruled_out(view, order)
             if why is not None:
-                return why
+                return why, True
             attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
             try:
                 ack, view = self._record(view, CancelEntry(name, broker, attempt, read))

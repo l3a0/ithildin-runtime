@@ -417,6 +417,24 @@ def test_310_the_fold_takes_a_repeat_only_from_the_switchs_lookup(why: str) -> N
     refuses(journal, cancel(name, attempt=2, cause=cause), match)
 
 
+def test_310_a_view_before_the_answer_takes_no_repeat() -> None:
+    """Round 3 of PR #366's review: the fold reads each cancel's answer only up to its own entry.
+
+    The views of one fold share what grows with the journal, so a view taken before the
+    answer, folded on after a later view has taken the answer, must still refuse the repeat.
+    """
+    journal, name = at("CancelSent")
+    first = newest_cancel(journal, name)
+    looked = add(journal, LOOKED)
+    before = journal.view()
+    add(journal, cancel_answer(name, first))
+    assert journal.view().through.seq > before.through.seq
+    repeat = cancel(name, attempt=2, cause=looked)
+    entry = journal._build(body_of(repeat, WRITER), AT, before.through)
+    with pytest.raises(Halt, match="again before an answer to its cancel"):
+        after(before, entry)
+
+
 @pytest.mark.parametrize("kind", ["cancel_refused", "cancel_answer"])
 def test_310_an_answer_to_a_cancel_since_repeated_moves_nothing(kind: str) -> None:
     """Item 6: a late answer to the cancel a repeat followed cannot undo the repeat."""
