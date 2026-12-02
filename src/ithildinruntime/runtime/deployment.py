@@ -7,8 +7,8 @@ VM's provisioning step names only which environment it is in, and the entry
 points read everything else here, so a module is handed a store, a queue and
 an alert channel and never the environment's name.
 
-1. **What the table holds.** Names, and no secret. Each environment's bucket,
-   region and account come from `core.ACCOUNTS`, the one copy the `ithildin`
+1. **What the table holds.** Names, and no secret. Each environment on AWS takes
+   its bucket, region and account from `core.ACCOUNTS`, the one copy the `ithildin`
    tool reads too. The account alias is the
    platform's own, and the broker account behind it stays under the
    environment's parameter path, because the image and this repository are
@@ -44,7 +44,16 @@ an alert channel and never the environment's name.
    `SESSION_TIMER`, and the session-ready check is due `SESSION_READY_MARGIN`
    after it. Each environment's timer unit and its apply of the session-ready
    module, which #202 provides on shadow, read these through `timer_calendar`
-   and `ready_schedule`.
+   and `ready_schedule`. The host's stop timer stops the run's units at
+   `SESSION_STOP`, through `stop_calendar`, and `runtime/units.py` writes both
+   timers.
+5. **One row runs on one machine with no AWS.** The `ci` row names `OnOneMachine`,
+   so its store is a folder, its queues are named pipes and its lake is a folder,
+   each at a path its settings name, and its time servers are the stand-ins CI's
+   units check starts. Its mode is shadow, and it names the alias `ci1`, which
+   `core.ACCOUNTS` holds no row for, so the `ithildin` tool cannot reach it. It
+   exists so the real unit files can run in CI, as #320 asks, and the choice
+   lives in this table rather than in a mode check in a command.
 """
 
 from __future__ import annotations
@@ -55,6 +64,7 @@ from datetime import datetime, time, timedelta
 from pathlib import Path
 from types import MappingProxyType
 
+from ithildinruntime.adapters.time_servers import TimeServer
 from ithildinruntime.core import (
     ACCOUNTS,
     STRATEGIES,
@@ -85,19 +95,23 @@ __all__ = [
     "DECISIONS_A_MINUTE",
     "ENVIRONMENTS",
     "GROUP_LIMIT",
+    "IMAGE",
     "PLANNING_LEVEL",
     "SESSION_READY_MARGIN",
+    "SESSION_STOP",
     "SESSION_TIMER",
     "STOP_ROUTE",
     "SWITCH_ROUTE",
     "WORKERS",
     "Deployment",
     "Environment",
+    "OnOneMachine",
     "deployment_table",
     "environment",
     "ready_schedule",
     "release_load",
     "stage_table",
+    "stop_calendar",
     "timer_calendar",
 ]
 
@@ -115,6 +129,14 @@ WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitorin
 SESSION_TIMER = ExchangeTime(time(9, 0))
 # How long after the timer the session-ready check is due, before close−20 on the shortest day.
 SESSION_READY_MARGIN = timedelta(minutes=30)
+# When the host's stop timer stops every unit of the run, on the exchange's clock. The run ends at
+# the later of the close and its last ping-only entry, and the supervisor stalls the run
+# `STALL_AFTER_CLOSE`, an hour, after that, so 17:00 on a full day. Half an hour past that lets
+# the supervisor store its stop, or its stall, first. `tests/test_host_units.py` holds it past
+# that bound on every day the session table holds.
+SESSION_STOP = ExchangeTime(time(17, 30))
+# The repository every environment on AWS pulls the release's image from, by digest.
+IMAGE = "ghcr.io/l3a0/ithildin-runtime"
 # The exchange's zone, which both schedules below name, as healthchecks.io's check does.
 _ZONE = "America/New_York"
 
@@ -155,6 +177,20 @@ class Deployment:
 
 
 @dataclass(frozen=True)
+class OnOneMachine:
+    """An environment that runs on one machine with no AWS, which only CI's units check does.
+
+    Its store, its queues' folder and its lake are folders, at the paths the settings name
+    as `store`, `pipes` and `lake`. Its time servers are the stand-ins the check starts, and
+    its image comes from the registry the check starts, so the units the check runs differ
+    from shadow's only in the folders they mount and the repository they pull from.
+    """
+
+    time_servers: tuple[TimeServer, ...]
+    image: str
+
+
+@dataclass(frozen=True)
 class Environment:
     """One environment: its mode, its bucket, its queues' prefix and its one deployment."""
 
@@ -166,6 +202,13 @@ class Environment:
     deployment: Deployment
     # Seconds a received message stays hidden before SQS hands it out again.
     visibility: int = field(default=60)
+    # Set only for the row that runs on one machine with no AWS.
+    machine: OnOneMachine | None = None
+
+    @property
+    def image(self) -> str:
+        """The repository the host pulls this environment's image from, by digest."""
+        return self.machine.image if self.machine is not None else IMAGE
 
     @property
     def deployments(self) -> tuple[Deployment, ...]:
@@ -196,6 +239,25 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
                 check_cron="40 15 * * 1-5",
             ),
         ),
+        # CI's units check: the real unit files over a folder, named pipes and a lake folder,
+        # with stand-in time servers on two documentation addresses the check gives the runner.
+        "ci": Environment(
+            name="ci",
+            mode=Mode.SHADOW,
+            region="us-east-1",
+            bucket="ithildin-runtime-ci",
+            queue_prefix="ithildin-ci",
+            deployment=Deployment(
+                "ci",
+                "ci1",
+                {"chan_bollinger": (BeforeClose(20),)},
+                check_cron="40 15 * * 1-5",
+            ),
+            machine=OnOneMachine(
+                time_servers=(TimeServer("192.0.2.1", 16), TimeServer("192.0.2.2", 64)),
+                image="localhost:5000/ithildin-runtime",
+            ),
+        ),
     }
 )
 
@@ -216,6 +278,11 @@ def timer_calendar(start: ExchangeTime = SESSION_TIMER) -> str:
     entries, so the timer does not skip one.
     """
     return f"Mon..Fri *-*-* {start.local:%H:%M:%S} {_ZONE}"
+
+
+def stop_calendar(stop: ExchangeTime = SESSION_STOP) -> str:
+    """The host's stop timer's `OnCalendar` line: every weekday at `stop`, in New York time."""
+    return f"Mon..Fri *-*-* {stop.local:%H:%M:%S} {_ZONE}"
 
 
 def ready_schedule(

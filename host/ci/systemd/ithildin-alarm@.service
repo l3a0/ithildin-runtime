@@ -1,0 +1,8 @@
+[Unit]
+Description=ithildin: page the push topic that %i failed
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+
+[Service]
+Type=oneshot
+TimeoutStartSec=90s
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py alarm %i

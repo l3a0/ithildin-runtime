@@ -1,0 +1,533 @@
+"""The host's units, users and directories under host/, as runtime/units.py writes them, for #320.
+
+CI's `units` job runs the `ci` set under the runner's systemd. These tests hold
+what that job cannot reach on every pull request in a second: that each
+committed file is what the release's table writes, the restart rules each unit
+carries, the stop timer's bound against every day of the session table, the
+fence on every container, and that `ci`'s units differ from `shadow`'s only in
+the folders they mount and the registry they pull from.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+from datetime import datetime, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from ithildinruntime.core import check_times, load_sessions
+from ithildinruntime.runtime import units
+from ithildinruntime.runtime.deployment import (
+    ENVIRONMENTS,
+    SESSION_STOP,
+    WORKERS,
+    stop_calendar,
+    timer_calendar,
+)
+from ithildinruntime.runtime.forwarder import RUNTIME_UNIT
+from ithildinruntime.runtime.supervisor.deadline import PAGE_AGAIN_LATER, STALL_AFTER_CLOSE
+from ithildinruntime.runtime.units import (
+    BEATS,
+    CONTAINER_PATHS,
+    INSTANCES,
+    RESTARTS,
+    STALE_AFTER,
+    STOP_TIMEOUTS,
+    STOP_WAITS,
+    USERS,
+    _digest_check,
+    host_files,
+)
+
+ROOT = Path(__file__).resolve().parent.parent
+HOST = ROOT / "host"
+NEW_YORK = ZoneInfo("America/New_York")
+SHADOW = host_files(ENVIRONMENTS["shadow"])
+CI = host_files(ENVIRONMENTS["ci"])
+CONTAINERS = ("supervisor", *WORKERS, "forwarder")
+
+
+def unit_file(component: str, files: dict[str, str] = SHADOW) -> str:
+    templated = component in WORKERS
+    return files[f"systemd/ithildin-{component}{'@' if templated else ''}.service"]
+
+
+def setting(text: str, key: str) -> list[str]:
+    return [line.split("=", 1)[1] for line in text.splitlines() if line.startswith(f"{key}=")]
+
+
+@pytest.mark.parametrize("name", sorted(ENVIRONMENTS))
+def test_every_committed_host_file_is_what_the_release_table_writes(name: str) -> None:
+    written = host_files(ENVIRONMENTS[name])
+    folder = HOST / name
+    committed = {
+        path.relative_to(folder).as_posix(): path.read_text()
+        for path in sorted(folder.rglob("*"))
+        if path.is_file()
+    }
+    # `uv run python scripts/write_host_units.py` writes them again.
+    assert committed == written
+
+
+def test_every_container_unit_is_one_the_forwarder_reads_and_no_host_unit_is() -> None:
+    for component in CONTAINERS:
+        name = f"ithildin-{component}{'@1' if component in WORKERS else ''}.service"
+        assert bool(RUNTIME_UNIT.fullmatch(name)) is (component != "forwarder"), name
+    for name in ("ithildin-watchdog.service", "ithildin-alarm@x.service", "ithildin-start.service"):
+        assert not RUNTIME_UNIT.fullmatch(name)
+
+
+def test_the_target_holds_every_unit_and_the_workers_start_on_the_release_file() -> None:
+    wanted = setting(SHADOW["systemd/ithildin.target"], "Wants")[0].split()
+    assert wanted == [
+        "ithildin-supervisor.service",
+        "ithildin-forwarder.service",
+        "ithildin-watchdog.service",
+        "ithildin-release.path",
+    ]
+    workers = setting(SHADOW["systemd/ithildin-workers.target"], "Wants")[0].split()
+    assert workers == [f"ithildin-{c}@{n}.service" for c in WORKERS for n in INSTANCES]
+    path = SHADOW["systemd/ithildin-release.path"]
+    assert setting(path, "PathExists") == ["/run/ithildin/release/release"]
+    assert setting(path, "Unit") == ["ithildin-workers.target"]
+    for name, text in SHADOW.items():
+        if name.startswith("systemd/ithildin-") and not name.endswith(
+            ("alarm@.service", "start.service", "stop.service", "boot.service", ".timer")
+        ):
+            assert setting(text, "PartOf") == ["ithildin.target"], name
+
+
+@pytest.mark.parametrize("component", [*CONTAINERS, "watchdog"])
+def test_each_unit_restarts_up_to_its_cap_and_pages_each_failure(component: str) -> None:
+    text = SHADOW[f"systemd/ithildin-{component}.service"] if component == "watchdog" else None
+    text = text or unit_file(component)
+    assert setting(text, "OnFailure") == ["ithildin-alarm@%n.service"]
+    if component == "execution":
+        # No start limit, a restart on any exit, and a back-off to five minutes, so a crash
+        # loop restarts at most 3600 / 300 = 12 times an hour once the delay reaches its top.
+        assert setting(text, "StartLimitIntervalSec") == ["0"]
+        assert setting(text, "StartLimitBurst") == []
+        assert setting(text, "Restart") == ["always"]
+        assert setting(text, "RestartSec") == ["5s"]
+        assert setting(text, "RestartSteps") == ["6"]
+        assert setting(text, "RestartMaxDelaySec") == ["5min"]
+        assert setting(text, "RestartPreventExitStatus") == []
+        return
+    # The burst counts the first start, so a cap of N restarts is a burst of N + 1.
+    assert setting(text, "StartLimitBurst") == [str(RESTARTS[component] + 1)]
+    assert setting(text, "StartLimitIntervalSec") == ["1d"]
+    # The forwarder restarts a SIGTERM systemd did not send, which its 143 makes a clean end.
+    restart = "always" if component == "forwarder" else "on-failure"
+    assert setting(text, "Restart") == [restart]
+    assert setting(text, "RestartSec") == ["15s"]
+    prevent = {"supervisor": ["2 3 4 5 6"], "forwarder": ["2"], "watchdog": []}
+    assert setting(text, "RestartPreventExitStatus") == prevent.get(component, ["2 6"])
+
+
+def test_every_unit_but_execution_has_a_cap_and_monitorings_keeps_its_pages_under_the_warning():
+    assert set(RESTARTS) == {*CONTAINERS, "watchdog"} - {"execution"}
+    # Each start of monitoring is an instance whose store outage pages up to 27 times a
+    # session. Two instances of 1 + N starts each stay under 75% of about 250 a day.
+    assert len(INSTANCES) * (1 + RESTARTS["monitoring"]) * 27 < 0.75 * 250
+
+
+def test_the_docker_daemon_pages_through_the_same_handler() -> None:
+    assert SHADOW["systemd/docker.service.d/ithildin.conf"] == (
+        "[Unit]\nOnFailure=ithildin-alarm@%n.service\n"
+    )
+    alarm = SHADOW["systemd/ithildin-alarm@.service"]
+    assert setting(alarm, "ExecStart") == [
+        "/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py alarm %i"
+    ]
+    assert setting(alarm, "OnFailure") == []
+
+
+def test_the_supervisors_stop_outlasts_a_halt_for_every_strategy_with_the_store_down() -> None:
+    most = max(len(place.deployment.strategies) for place in ENVIRONMENTS.values())
+    text = unit_file("supervisor")
+    (timeout,) = setting(text, "TimeoutStopSec")
+    assert int(timeout.removesuffix("s")) > 24 * (1 + most)
+    # Ten strategies, the most the design promises a deployment, fit too.
+    assert int(timeout.removesuffix("s")) > 24 * (1 + 10)
+    for component in CONTAINERS:
+        text = unit_file(component)
+        (timeout,) = setting(text, "TimeoutStopSec")
+        (stop,) = setting(text, "ExecStop")
+        waits = int(re.search(r"--timeout (\d+)", stop).group(1))  # type: ignore[union-attr]
+        assert 0 < waits < int(timeout.removesuffix("s")), component
+    assert STOP_TIMEOUTS["supervisor"] == 600
+
+
+def test_the_timers_read_the_release_tables_calendars() -> None:
+    assert setting(SHADOW["systemd/ithildin-start.timer"], "OnCalendar") == [timer_calendar()]
+    assert setting(SHADOW["systemd/ithildin-stop.timer"], "OnCalendar") == [stop_calendar()]
+    assert stop_calendar() == "Mon..Fri *-*-* 17:30:00 America/New_York"
+    start = SHADOW["systemd/ithildin-start.service"]
+    assert setting(start, "ExecStart") == [
+        "/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py start"
+    ]
+    boot = SHADOW["systemd/ithildin-boot.service"]
+    assert setting(boot, "ExecStart") == [
+        "/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py boot --start 09:00:00 "
+        "--stop 17:30:00 --zone America/New_York"
+    ]
+    assert setting(boot, "WantedBy") == ["multi-user.target"]
+    # Each timer starts its own service, to the second, and the stop removes the release file.
+    for name in ("start", "stop"):
+        timer = SHADOW[f"systemd/ithildin-{name}.timer"]
+        assert setting(timer, "Unit") == [f"ithildin-{name}.service"]
+        assert setting(timer, "AccuracySec") == ["1s"]
+        assert setting(timer, "WantedBy") == ["timers.target"]
+    assert setting(SHADOW["systemd/ithildin-stop.service"], "ExecStart") == [
+        f"/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stop --within {STOP_WAITS}"
+    ]
+    # The stop waits for every unit, so it outlasts the longest stop of any.
+    (waits,) = setting(SHADOW["systemd/ithildin-stop.service"], "TimeoutStartSec")
+    # It waits past the longest stop of any unit, and systemd's timeout comes after that,
+    # so the stop removes the release file before systemd would kill it.
+    assert max(STOP_TIMEOUTS.values()) < STOP_WAITS < int(waits.removesuffix("s"))
+    # The service's timeout leaves two minutes past the wait for the stop's own calls and
+    # last look, and the wait a minute past the longest unit stop, for systemd to finish the
+    # stop it kills, as units.py says.
+    assert int(waits.removesuffix("s")) - STOP_WAITS == 120
+    assert STOP_WAITS - max(STOP_TIMEOUTS.values()) == 60
+
+
+def test_systemd_kills_and_restarts_a_watchdog_that_froze() -> None:
+    watchdog = SHADOW["systemd/ithildin-watchdog.service"]
+    assert setting(watchdog, "Type") == ["notify"]
+    assert setting(watchdog, "NotifyAccess") == ["main"]
+    assert setting(watchdog, "WatchdogSec") == [f"{STALE_AFTER}s"]
+    assert setting(watchdog, "TimeoutAbortSec") == ["10s"]
+    assert setting(watchdog, "ExecStart") == [
+        f"/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py watchdog --beats {BEATS} "
+        f"--stale {STALE_AFTER}"
+    ]
+    assert STALE_AFTER == 30
+
+
+def test_the_forwarder_ends_cleanly_at_a_stop_and_no_other_unit_takes_a_signal_as_success() -> None:
+    """The forwarder takes no SIGTERM of its own, so `--init` reports a stop's signal as 143."""
+    for component in CONTAINERS:
+        wanted = ["143"] if component == "forwarder" else []
+        assert ("Restart=always" in unit_file(component)) is (
+            component in ("forwarder", "execution")
+        ), component
+        assert setting(unit_file(component), "SuccessExitStatus") == wanted, component
+
+
+def test_the_stop_timer_falls_after_every_runs_end_and_stall_in_the_session_table() -> None:
+    """The run ends at the later of the close and its last ping, and stalls an hour after."""
+    table = load_sessions()
+    schedules = ENVIRONMENTS["shadow"].deployment.schedules
+    pings = check_times(schedules, table)
+    day = table.first
+    while day <= table.last:
+        if day.weekday() < 5:
+            stop = datetime.combine(day, SESSION_STOP.local, NEW_YORK)
+            ends = [datetime.combine(day, ping, NEW_YORK) for ping in pings]
+            if day in table.sessions:
+                ends.append(table.sessions[day].close.astimezone(NEW_YORK))
+            for end in ends:
+                assert end + STALL_AFTER_CLOSE < stop, day
+        day += timedelta(days=1)
+
+
+@pytest.mark.parametrize("component", CONTAINERS)
+def test_each_container_is_fenced_and_mounts_only_its_own(component: str) -> None:
+    text = unit_file(component)
+    (start,) = setting(text, "ExecStart")
+    uid = USERS[component]
+    for flag in (
+        "--rm",
+        "--init",
+        "--pull never",
+        "--log-driver none",
+        f"--user {uid}:{uid}",
+        "--cap-drop ALL",
+        "--security-opt no-new-privileges",
+        "--read-only",
+        "--network bridge",
+        "--ipc private",
+    ):
+        assert f" {flag} " in start, flag
+    for shared in (
+        "--privileged",
+        "--network host",
+        "--pid",
+        "--ipc host",
+        "--cap-add",
+        "docker.sock",
+    ):
+        assert shared not in start
+    owns = re.findall(r"source=/run/ithildin/own/([a-z]+),target=/run/ithildin/own,readonly", start)
+    assert owns == [component]
+    assert start.count("source=/run/ithildin/own/") == 1
+    instance = "ithildin-" + component + ("-%i" if component in WORKERS else "")
+    assert f"--name {instance} " in start
+    assert setting(text, "ExecStartPre")[0] == f"-/usr/bin/docker rm --force {instance}"
+    assert setting(text, "ExecStop")[0].startswith("-/usr/bin/docker stop --timeout ")
+    assert setting(text, "ExecStop")[0].endswith(f" {instance}")
+    assert setting(text, "ExecStopPost") == [
+        "-/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stopped %n"
+    ]
+    # Each worker runs the release file's digest, and the supervisor and forwarder the pin's,
+    # each read and checked before `docker run`.
+    source = "release/release" if component in WORKERS else "pin/pin"
+    assert start.startswith(
+        "/bin/sh -c 'd=$$(/usr/bin/timeout 10 /usr/bin/python3 "
+        "/usr/lib/ithildin/ithildin_host.py digest "
+        f'/run/ithildin/{source}) || {{ echo "ithildin: no one sha256 digest was read '
+        f'from /run/ithildin/{source} in time" >&2; exit 2; }}; exec /usr/bin/docker run '
+    )
+    assert ' "ghcr.io/l3a0/ithildin-runtime@$$d" ' in start
+    assert "--tmpfs /tmp:rw,noexec,nosuid,nodev,size=16m" in start
+    assert start.endswith(f" ithildin-{component}'")
+
+
+def test_the_release_file_is_the_supervisors_to_write_and_every_workers_to_read() -> None:
+    for component in CONTAINERS:
+        start = setting(unit_file(component), "ExecStart")[0]
+        mount = "source=/run/ithildin/release,target=/run/ithildin/release"
+        if component == "supervisor":
+            assert f"{mount} " in start
+        elif component == "forwarder":
+            assert mount not in start
+        else:
+            assert f"{mount},readonly " in start
+    tmpfiles = SHADOW["tmpfiles.d/ithildin.conf"].splitlines()
+    assert "d /run/ithildin/release 0755 ithildin-supervisor ithildin-supervisor -" in tmpfiles
+
+
+def test_monitoring_reads_the_forwarders_state_through_its_group_alone() -> None:
+    monitoring = setting(unit_file("monitoring"), "ExecStart")[0]
+    assert f'--group-add "{USERS["forwarder"]}"' in monitoring
+    assert "source=/run/ithildin/forwarder,target=/run/ithildin/forwarder,readonly" in monitoring
+    assert (
+        "source=/run/ithildin/state/ithildin-monitoring@%i,target=/run/ithildin/state "
+        in monitoring
+    )
+    forwarder = setting(unit_file("forwarder"), "ExecStart")[0]
+    assert "source=/run/ithildin/forwarder,target=/run/ithildin/forwarder " in forwarder
+    assert "source=/var/log/journal,target=/run/ithildin/journal,readonly" in forwarder
+    tmpfiles = SHADOW["tmpfiles.d/ithildin.conf"].splitlines()
+    assert "d /run/ithildin/forwarder 0750 ithildin-forwarder ithildin-forwarder -" in tmpfiles
+    users = SHADOW["sysusers.d/ithildin.conf"].splitlines()
+    members = [line for line in users if line.startswith("m ")]
+    assert members == ["m ithildin-monitoring ithildin-forwarder"]
+    for n in INSTANCES:
+        assert (
+            f"d /run/ithildin/state/ithildin-monitoring@{n} 0700 "
+            "ithildin-monitoring ithildin-monitoring -"
+        ) in tmpfiles
+
+
+def test_every_heartbeat_and_stop_record_directory_is_its_users_alone() -> None:
+    tmpfiles = SHADOW["tmpfiles.d/ithildin.conf"].splitlines()
+    for component in WORKERS:
+        for n in INSTANCES:
+            owner = f"ithildin-{component} ithildin-{component}"
+            assert f"d /run/ithildin/beat/ithildin-{component}@{n} 0700 {owner} -" in tmpfiles
+            # Root writes a stop record, and only the component's group reads it.
+            group = f"ithildin-{component}"
+            assert (
+                f"d /run/ithildin/stops/ithildin-{component}@{n} 0750 root {group} 7d" in tmpfiles
+            )
+    for single in ("supervisor", "forwarder"):
+        stops = f"d /run/ithildin/stops/ithildin-{single} 0750 root ithildin-{single} 7d"
+        assert stops in tmpfiles
+    assert len(set(USERS.values())) == len(USERS)
+    assert all(60000 < uid < 61184 for uid in USERS.values())
+
+
+def test_ci_differs_from_shadow_only_in_its_folders_and_registry() -> None:
+    assert set(CI) == set(SHADOW)
+    for name, text in CI.items():
+        if name == "tmpfiles.d/ithildin.conf":
+            kept = [line for line in text.splitlines() if "/srv/ithildin" not in line]
+            assert [line for line in kept if not line.startswith("# The folders")] == (
+                SHADOW[name].splitlines()
+            )
+            continue
+        plain = re.sub(r" --mount type=bind,source=/srv/ithildin/[a-z-]+,target=[^ ]+", "", text)
+        plain = plain.replace("localhost:5000/ithildin-runtime@", "ghcr.io/l3a0/ithildin-runtime@")
+        assert plain == SHADOW[name], name
+    folders = {
+        component: re.findall(r"source=/srv/ithildin/([a-z-]+)", unit_file(component, CI))
+        for component in CONTAINERS
+    }
+    assert folders["data"] == ["lake", "lake-live", "store", "pipes"]
+    assert folders["forwarder"] == []
+    assert all(
+        folders[c] == ["store", "pipes"] for c in CONTAINERS if c not in ("data", "forwarder")
+    )
+
+
+@pytest.mark.parametrize("name", sorted(ENVIRONMENTS))
+def test_every_tmpfiles_line_names_a_path_a_mode_and_an_owner(name: str) -> None:
+    """systemd-tmpfiles refuses a whole file for one line out of its six fields' order."""
+    for line in host_files(ENVIRONMENTS[name])["tmpfiles.d/ithildin.conf"].splitlines():
+        if line.startswith("#"):
+            continue
+        kind, path, mode, user, group, age, *argument = line.split(" ")
+        assert kind in ("d", "A+") and path.startswith("/") and " " not in path, line
+        if kind == "d":
+            assert re.fullmatch(r"0[0-7]{3}", mode) and not argument, line
+            names = {"root", *(f"ithildin-{c}" for c in USERS)}
+            assert user in names and group in names, line
+            assert user == group or (user == "root" and path.startswith("/run/ithildin/stops/"))
+            assert age in ("-", "7d"), line
+        else:
+            assert (mode, user, group, age) == ("-", "-", "-", "-") and len(argument) == 1, line
+    assert (
+        "d /run/ithildin/host 0700 root root -"
+        in host_files(ENVIRONMENTS[name])["tmpfiles.d/ithildin.conf"].splitlines()
+    )
+
+
+def test_ci_lets_every_container_user_but_the_forwarders_into_the_folder_and_the_pipes() -> None:
+    lines = CI["tmpfiles.d/ithildin.conf"].splitlines()
+    users = [uid for name, uid in USERS.items() if name != "forwarder"]
+    entries = ",".join(f"u:{uid}:rwx" for uid in users)
+    defaults = ",".join(f"d:u:{uid}:rwx" for uid in users)
+    for folder in ("store", "pipes"):
+        assert f"A+ /srv/ithildin/{folder} - - - - {entries},{defaults}" in lines
+    assert str(USERS["forwarder"]) not in " ".join(line for line in lines if line.startswith("A+"))
+
+
+@pytest.mark.parametrize(
+    ("written", "runs"),
+    [
+        (f"sha256:{'a' * 64}\nrun\nboot\n", True),
+        (f"sha256:{'a' * 64}", True),
+        (f"sha256:{'A' * 64}\n", False),
+        (f"sha256:{'a' * 63}\n", False),
+        (f"sha256:{'a' * 65}\n", False),
+        (f"sha512:{'a' * 64}\n", False),
+        ('sha256:aaaa"; echo pwned; "\n', False),
+        ("", False),
+        (None, False),
+        ("link", False),
+        ("pipe", False),
+        ("folder", False),
+        ("a" * 71, False),
+        ("a" * 64, False),
+    ],
+    ids=[
+        "three lines",
+        "no newline",
+        "upper",
+        "short",
+        "long",
+        "other",
+        "quote",
+        "empty",
+        "missing",
+        "a link",
+        "a pipe",
+        "a folder",
+        "no prefix",
+        "bare digits",
+    ],
+)
+def test_a_unit_runs_only_a_digest_read_from_a_regular_file(
+    tmp_path: Path, written: str | None, runs: bool
+) -> None:
+    """The supervisor's container writes the release file, which root's shell then reads.
+
+    The shell runs the repository's own host script, as the unit runs the installed one.
+    A pipe with no writer would hang a read that waits on it, so the run has a bound.
+    """
+    path = tmp_path / "release"
+    if written == "link":
+        target = tmp_path / "target"
+        target.write_text(f"sha256:{'a' * 64}\n")
+        path.symlink_to(target)
+    elif written == "pipe":
+        os.mkfifo(path)
+    elif written == "folder":
+        path.mkdir()
+    elif written is not None:
+        path.write_text(written)
+    command = f"{sys.executable} {HOST / 'ithildin_host.py'}"
+    # The units' own bound, where this machine has `timeout`, as CI's runner does.
+    found = shutil.which("timeout")
+    bound = f"{found} 10" if found else ""
+    script = " ".join(_digest_check(str(path), command, bound)) + ' echo "ran $d"'
+    # Its own session, so a bound that ends the shell ends whatever it started too.
+    with subprocess.Popen(
+        ["/bin/sh", "-c", script],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        start_new_session=True,
+    ) as shell:
+        try:
+            out, err = shell.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            os.killpg(shell.pid, signal.SIGKILL)
+            raise
+    done = subprocess.CompletedProcess(shell.args, shell.returncode, out, err)
+    assert (done.returncode == 0) is runs, done.stderr
+    if runs:
+        assert done.stdout == f"ran sha256:{'a' * 64}\n"
+    else:
+        assert done.returncode == 2 and done.stderr.startswith("ithildin: ")
+        # The unit's own line says why it ends, on standard error, which reaches the journal.
+        said = "ithildin: no one sha256 digest was read from"
+        assert said in done.stderr and said not in done.stdout
+        assert "pwned" not in done.stdout and "ran" not in done.stdout
+
+
+def _load(path: Path):  # type: ignore[no-untyped-def]
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    assert spec is not None and spec.loader is not None
+    made = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(made)
+    return made
+
+
+def test_the_host_script_reads_the_paths_and_names_the_units_write() -> None:
+    host = _load(HOST / "ithildin_host.py")
+    assert str(host.BEATS) == BEATS
+    assert str(host.STOPS) == units._STOPS
+    assert str(host.RELEASE_FILE) == CONTAINER_PATHS["release_file"]
+    assert str(host.HOST_SETTINGS.parent) == units._HOST
+    assert str(host.ALARMS) == f"{units._HOST}/alarms"
+    assert host.REPEAT == PAGE_AGAIN_LATER.total_seconds()
+    for box in units._containers(ENVIRONMENTS["shadow"]):
+        unit = box.unit.replace("@", "@1") if box.templated else box.unit
+        assert host.container_of(unit) == box.container.replace("%i", "1")
+
+
+def test_the_units_check_reads_the_release_tables_names() -> None:
+    check = _load(ROOT / "scripts" / "units_check.py")
+    place = ENVIRONMENTS["ci"]
+    assert place.machine is not None
+    assert check.WORKERS == WORKERS and check.INSTANCES == INSTANCES
+    assert check.USERS == dict(USERS)
+    assert check.TIME_SERVERS == tuple(server.name for server in place.machine.time_servers)
+    assert check.REPOSITORY == place.image
+    assert check.RUN == Path(units.RUN)
+    keys = ("mirror", "pin", "release_file", "store", "pipes", "lake")
+    assert check.worker_settings() == {"environment": "ci", **{k: CONTAINER_PATHS[k] for k in keys}}
+
+
+def test_the_runbooks_start_after_the_evening_stop_names_the_targets_own_units() -> None:
+    """The units a person starts after 17:30, with the supervisor, are those the target wants."""
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    section = runbook.split("#### After the stop timer's 17:30", 1)[1].split("\n#### ", 1)[0]
+    (line,) = [
+        line for line in section.splitlines() if line.startswith("sudo systemctl start ithildin-f")
+    ]
+    started = set(line.removeprefix("sudo systemctl start ").split())
+    wanted = set(setting(SHADOW["systemd/ithildin.target"], "Wants")[0].split())
+    assert started | {"ithildin-supervisor.service"} == wanted

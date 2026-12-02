@@ -25,8 +25,10 @@ from ithildinruntime.core import BeforeClose, ExchangeTime, Halt, Mode
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
     SESSION_READY_MARGIN,
+    SESSION_STOP,
     SESSION_TIMER,
     ready_schedule,
+    stop_calendar,
     timer_calendar,
 )
 
@@ -220,6 +222,34 @@ def test_systemd_fires_the_timer_at_cores_times(first: date) -> None:
         datetime.fromisoformat(found).replace(tzinfo=UTC) for found in _ELAPSE.findall(run.stdout)
     ]
     assert fired == [_timer_utc(day) for day in days], run.stdout
+
+
+@pytest.mark.skipif(
+    shutil.which("systemd-analyze") is None and not os.environ.get("CI"),
+    reason="systemd-analyze reads the timer's line on Linux, as CI's runner does",
+)
+@pytest.mark.parametrize("first", [first for first, _ in SPANS], ids=str)
+def test_systemd_fires_the_stop_timer_at_1730_new_york_each_weekday(first: date) -> None:
+    base = datetime.combine(first, time(0), UTC) - timedelta(days=1)
+    days = [d for d in _weekdays() if first <= d <= first + timedelta(days=13)]
+    run = subprocess.run(
+        [
+            "systemd-analyze",
+            "calendar",
+            f"--iterations={len(days)}",
+            f"--base-time={base:%Y-%m-%d %H:%M:%S} UTC",
+            stop_calendar(),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+        env={**os.environ, "TZ": "UTC", "SYSTEMD_COLORS": "0"},
+    )
+    fired = [
+        datetime.fromisoformat(found).replace(tzinfo=UTC) for found in _ELAPSE.findall(run.stdout)
+    ]
+    expected = [datetime.combine(d, SESSION_STOP.local, NEW_YORK).astimezone(UTC) for d in days]
+    assert fired == expected, run.stdout
 
 
 def test_the_session_ready_check_is_due_at_0930_new_york_time() -> None:

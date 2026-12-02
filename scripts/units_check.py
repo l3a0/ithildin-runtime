@@ -1,0 +1,770 @@
+"""Run the real unit files under the runner's own systemd, and check how they start and restart.
+
+ci.yml's `units` job runs this as root on GitHub's ubuntu-26.04-arm runner, the
+VM's own release, with the runtime image its `image` job built loaded as
+`ithildin-runtime:build`. It
+installs `host/ci/`, which runtime/units.py writes from the release's `ci` row and
+which differs from `host/shadow/` only in the folders the units mount and the
+registry they pull from, and `host/ithildin_host.py`. It uses the standard
+library alone, as the host does.
+
+It stands in for three things the VM has and the runner lacks.
+
+1. **The provisioning step**, #323's, which writes each component's settings
+   file, the host's settings and the pin. Here they name the `ci` row's folder,
+   pipes and lake.
+2. **The registry and the pin check.** A local registry holds the image, so each
+   unit runs it by digest with `--pull never`, as the VM does.
+3. **The time servers and the push topic.** Two stand-in time servers answer
+   from the runner's clock on two documentation addresses the runner gives
+   itself, and a stand-in push server takes the host's pages over HTTPS, with a
+   certificate the runner's own store trusts and the image's does not. So the
+   host's `OnFailure` handler is heard, and the forwarder's push is refused,
+   which writes its marker.
+
+The supervisor writes a run only on a session day, and stalls an hour after the
+close. So the check sets the runner's clock to half an hour after the open of the
+latest session on or before today, by the session table in the image, before any
+unit starts.
+
+Then it checks, in order, and stops at the first that fails.
+
+1. Every unit starts from its real file: the supervisor, the forwarder, the
+   watchdog and, once the supervisor writes the release file, every worker.
+2. Each container is fenced as runtime/units.py says.
+3. Data started and asked both stand-in time servers.
+4. The watchdog kills a frozen worker, and its unit restarts it.
+5. A worker with a cap of N is crashed N + 1 times. Restart N runs, the crash
+   after it fails the unit, and the `OnFailure` handler pages once as it
+   restarts and once at its limit. A stop record is written for each stop, root's
+   and readable by the worker's group alone.
+6. Execution, which has no start limit, is crashed as many times and still runs.
+7. A supervised restart: the supervisor is crashed, its unit restarts it under
+   its cap, and the store holds two start records of one boot.
+8. A worker whose settings are broken ends with 2, is not restarted, and its
+   handler pages that it stays down. The forwarder reads that unit's alarm line
+   from the journal through its mount and pages it, which the stand-in refuses,
+   so its marker names the line's cause.
+9. systemd kills the host watchdog when it freezes, and its unit restarts it.
+10. Each timer starts its own service.
+11. A `docker stop` of the forwarder restarts it. Then the stop timer's service
+    stops every unit, keeps the release file until each has stopped, leaves no
+    container and no release file, and pages nothing but the supervisor stopped
+    before its run's stop. The next morning's start then runs every unit again, those at their
+    cap or down included.
+
+Usage: sudo python3 scripts/units_check.py
+"""
+
+from __future__ import annotations
+
+import http.server
+import json
+import os
+import shutil
+import socket
+import ssl
+import struct
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+BUILT = "ithildin-runtime:build"
+# The registry, pinned by the digest of its multi-platform index.
+REGISTRY = "registry:3@sha256:82f6ff4a7f982960c8aa51617fea3aabc485df6e55cce80d22deb1de36f1bc3c"
+REPOSITORY = "localhost:5000/ithildin-runtime"
+# The release table's `ci` row asks these two, and the host's pages go to the third.
+TIME_SERVERS = ("192.0.2.1", "192.0.2.2")
+PUSH = "192.0.2.3"
+WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
+INSTANCES = (1, 2)
+USERS = {
+    "supervisor": 60101,
+    "data": 60102,
+    "alpha": 60103,
+    "cost": 60104,
+    "risk": 60105,
+    "portfolio": 60106,
+    "execution": 60107,
+    "monitoring": 60108,
+    "forwarder": 60109,
+}
+RUN = Path("/run/ithildin")
+STORE = Path("/srv/ithildin/store")
+NTP_FROM_1900 = 2_208_988_800
+
+
+class CheckFailed(Exception):
+    pass
+
+
+def sh(*argv: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    done = subprocess.run(argv, capture_output=True, text=True, check=False)
+    if check and done.returncode != 0:
+        raise CheckFailed(f"{' '.join(argv)} ended with {done.returncode}: {done.stderr.strip()}")
+    return done
+
+
+def say(line: str) -> None:
+    print(line, flush=True)
+
+
+def wait(what: str, test: Callable[[], bool], seconds: float) -> None:
+    ends = time.monotonic() + seconds
+    while time.monotonic() < ends:
+        if test():
+            return
+        time.sleep(1)
+    raise CheckFailed(f"waited {seconds:g} seconds for {what}")
+
+
+def state(unit: str) -> dict[str, str]:
+    names = ("ActiveState", "SubState", "Result", "NRestarts", "ExecMainStatus", "StartLimitBurst")
+    shown = sh("systemctl", "show", unit, *(f"--property={n}" for n in names)).stdout
+    return dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
+
+
+def active(unit: str) -> bool:
+    return sh("systemctl", "is-active", "--quiet", unit, check=False).returncode == 0
+
+
+def running(container: str) -> bool:
+    shown = sh("docker", "inspect", "--format", "{{.State.Running}}", container, check=False)
+    return shown.stdout.strip() == "true"
+
+
+# The stand-ins
+
+
+def ntp_reply(request: bytes, now: float) -> bytes:
+    """A server's answer to `request` at `now`, stratum 2, returning the request's own bytes."""
+    seconds = int(now) + NTP_FROM_1900
+    fraction = int((now % 1) * 2**32)
+    stamp = struct.pack("!II", seconds % 2**32, fraction)
+    return (
+        bytes([0 << 6 | 4 << 3 | 4, 2, 4, 0xEC])
+        + (1).to_bytes(4, "big")
+        + (1).to_bytes(4, "big")
+        + bytes([192, 0, 2, 9])
+        + stamp
+        + request[40:48]
+        + stamp
+        + stamp
+    )
+
+
+class TimeServer(threading.Thread):
+    """Answers each NTP request on one address from the runner's clock, and counts who asked."""
+
+    def __init__(self, address: str) -> None:
+        super().__init__(daemon=True)
+        self.asked: dict[str, int] = {}
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind((address, 123))
+
+    def run(self) -> None:
+        while True:
+            request, client = self.sock.recvfrom(512)
+            if len(request) >= 48:
+                self.sock.sendto(ntp_reply(request, time.time()), client)
+                self.asked[client[0]] = self.asked.get(client[0], 0) + 1
+
+
+class PushServer(threading.Thread):
+    """Takes each page over HTTPS, and counts each client whose handshake failed."""
+
+    def __init__(self, certificate: Path, key: Path) -> None:
+        super().__init__(daemon=True)
+        self.pages: list[dict[str, str]] = []
+        self.refused: dict[str, int] = {}
+        pages, refused = self.pages, self.refused
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0"))
+                pages.append(
+                    {
+                        "title": self.headers.get("Title", ""),
+                        "body": self.rfile.read(length).decode(errors="replace"),
+                    }
+                )
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *_: object) -> None:
+                pass
+
+        class Server(http.server.ThreadingHTTPServer):
+            def handle_error(self, request: object, client: tuple[str, int]) -> None:
+                refused[client[0]] = refused.get(client[0], 0) + 1
+
+        self.server = Server((PUSH, 443), Handler)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
+        context.load_cert_chain(certificate, key)
+        self.server.socket = context.wrap_socket(
+            self.server.socket, server_side=True, do_handshake_on_connect=False
+        )
+        original = self.server.finish_request
+
+        def finish(request: ssl.SSLSocket, client: tuple[str, int]) -> None:
+            try:
+                request.do_handshake()
+            except (ssl.SSLError, OSError):
+                refused[client[0]] = refused.get(client[0], 0) + 1
+                return
+            original(request, client)
+
+        self.server.finish_request = finish  # type: ignore[method-assign]
+
+    def run(self) -> None:
+        self.server.serve_forever()
+
+
+# Setting the runner up as the VM's provisioning step would
+
+
+def registry_release() -> str:
+    """Push the built image to a local registry, and return the digest it has there."""
+    sh(
+        "docker",
+        "run",
+        "--detach",
+        "--name",
+        "registry",
+        "--publish",
+        "127.0.0.1:5000:5000",
+        REGISTRY,
+    )
+    wait(
+        "the registry",
+        lambda: sh("curl", "-fs", "http://127.0.0.1:5000/v2/", check=False).returncode == 0,
+        60,
+    )
+    sh("docker", "tag", BUILT, f"{REPOSITORY}:ci")
+    sh("docker", "push", f"{REPOSITORY}:ci")
+    digests = json.loads(
+        sh(
+            "docker", "image", "inspect", "--format", "{{json .RepoDigests}}", f"{REPOSITORY}:ci"
+        ).stdout
+    )
+    found = [d.split("@", 1)[1] for d in digests if d.startswith(REPOSITORY + "@")]
+    if len(found) != 1:
+        raise CheckFailed(f"the pushed image has no one digest in {REPOSITORY}: {digests}")
+    return found[0]
+
+
+_MORNING = """
+from datetime import UTC, datetime, timedelta
+from ithildinruntime.core import load_sessions
+table = load_sessions()
+today = datetime.now(UTC).date()
+day = max(d for d in table.sessions if d <= today)
+print(int((table.sessions[day].open + timedelta(minutes=30)).timestamp()))
+"""
+
+
+def set_clock() -> None:
+    """Move the runner's clock to half an hour after the open of the latest session so far."""
+    at = sh("docker", "run", "--rm", "--network", "none", BUILT, "python", "-c", _MORNING).stdout
+    # The host's own time service would steer the clock back while the check runs.
+    sh("timedatectl", "set-ntp", "false")
+    sh("systemctl", "stop", "chrony.service", "systemd-timesyncd.service", check=False)
+    sh("date", "--utc", "--set", f"@{int(at)}")
+    say(f"the runner's clock now reads {sh('date', '--utc', '--iso-8601=seconds').stdout.strip()}")
+
+
+def addresses() -> None:
+    sh("ip", "link", "add", "ithildin0", "type", "dummy")
+    for address in (*TIME_SERVERS, PUSH):
+        sh("ip", "address", "add", f"{address}/32", "dev", "ithildin0")
+    sh("ip", "link", "set", "ithildin0", "up")
+
+
+def certificate(folder: Path) -> tuple[Path, Path]:
+    """A certificate for the push stand-in, which the runner trusts and the image does not."""
+    cert, key = folder / "push.crt", folder / "push.key"
+    sh(
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "30",
+        "-subj", "/CN=ithildin-ci-push", "-addext", f"subjectAltName=IP:{PUSH}",
+        "-keyout", str(key), "-out", str(cert),
+    )  # fmt: skip
+    shutil.copy(cert, "/usr/local/share/ca-certificates/ithildin-ci-push.crt")
+    sh("update-ca-certificates")
+    return cert, key
+
+
+def install() -> None:
+    """Install host/ci and the host script as the provisioning step would, and make the users."""
+    units = ROOT / "host" / "ci"
+    shutil.copytree(units / "systemd", "/etc/systemd/system", dirs_exist_ok=True)
+    for folder in ("/etc/sysusers.d", "/etc/tmpfiles.d"):
+        Path(folder).mkdir(parents=True, exist_ok=True)
+    shutil.copy(units / "sysusers.d" / "ithildin.conf", "/etc/sysusers.d/ithildin.conf")
+    shutil.copy(units / "tmpfiles.d" / "ithildin.conf", "/etc/tmpfiles.d/ithildin.conf")
+    Path("/usr/lib/ithildin").mkdir(parents=True, exist_ok=True)
+    shutil.copy(ROOT / "host" / "ithildin_host.py", "/usr/lib/ithildin/ithildin_host.py")
+    sh("systemd-sysusers", "/etc/sysusers.d/ithildin.conf")
+    sh("systemd-tmpfiles", "--create", "/etc/tmpfiles.d/ithildin.conf")
+    if not Path("/var/log/journal").is_dir():
+        Path("/var/log/journal").mkdir()
+        sh("systemd-tmpfiles", "--create", "--prefix", "/var/log/journal")
+        sh("systemctl", "restart", "systemd-journald")
+    sh("journalctl", "--flush")
+    sh("systemctl", "daemon-reload")
+
+
+def write(path: Path, text: str, owner: int, mode: int = 0o400) -> None:
+    path.write_text(text)
+    os.chown(path, owner, owner)
+    path.chmod(mode)
+
+
+def toml(values: dict[str, str]) -> str:
+    return "".join(f"{key} = {json.dumps(value)}\n" for key, value in values.items())
+
+
+def worker_settings() -> dict[str, str]:
+    return {
+        "environment": "ci",
+        "mirror": "/var/lib/ithildin/mirror",
+        "pin": "/run/ithildin/pin/pin",
+        "release_file": "/run/ithildin/release/release",
+        "store": "/srv/ithildin/store",
+        "pipes": "/srv/ithildin/pipes",
+        "lake": "/srv/ithildin/lake",
+    }
+
+
+def provision(release: str) -> None:
+    """Write each settings file, the host's settings and the pin, as #323's step would."""
+    topic = f"https://{PUSH}/ithildin-ci"
+    host = RUN / "host"
+    (host / "push_topic").write_text(topic + "\n")
+    (host / "settings.toml").write_text(
+        toml({"environment": "ci", "push_topic": str(host / "push_topic")})
+    )
+    (RUN / "pin" / "pin").write_text(release + "\n")
+    for component, uid in USERS.items():
+        own = RUN / "own" / component
+        if component == "forwarder":
+            values = {
+                "environment": "ci",
+                "push_topic": "/run/ithildin/own/push_topic",
+                "state": "/run/ithildin/forwarder",
+                "journal": "/run/ithildin/journal",
+                "heartbeat": "/run/ithildin/beat/heartbeat",
+            }
+            write(own / "push_topic", topic + "\n", uid)
+        else:
+            values = worker_settings()
+            if component != "supervisor":
+                values["heartbeat"] = "/run/ithildin/beat/heartbeat"
+            if component == "monitoring":
+                values |= {
+                    "push_topic": "/run/ithildin/own/push_topic",
+                    "dead_man": "/run/ithildin/own/dead_man",
+                    "state": "/run/ithildin/state",
+                    "forwarder_state": "/run/ithildin/forwarder",
+                }
+                write(own / "push_topic", topic + "\n", uid)
+                write(own / "dead_man", f"https://{PUSH}/dead-man\n", uid)
+        write(own / "settings.toml", toml(values), uid)
+
+
+# The checks
+
+
+def every_unit_starts() -> None:
+    sh("systemctl", "start", "ithildin-start.service")
+    wait("the supervisor's release file", lambda: (RUN / "release" / "release").exists(), 120)
+    units = [
+        "ithildin-supervisor.service",
+        "ithildin-forwarder.service",
+        "ithildin-watchdog.service",
+        *(f"ithildin-{c}@{n}.service" for c in WORKERS for n in INSTANCES),
+    ]
+    wait("every unit to be active", lambda: all(active(u) for u in units), 120)
+    wait(
+        "every container to run",
+        lambda: all(
+            running(u.removesuffix(".service").replace("@", "-"))
+            for u in units
+            if "watchdog" not in u
+        ),
+        120,
+    )
+    say(f"1. every unit started from its real file: {len(units)} units")
+
+
+def fenced() -> None:
+    names = [
+        "ithildin-supervisor",
+        "ithildin-forwarder",
+        *(f"ithildin-{c}-{n}" for c in WORKERS for n in INSTANCES),
+    ]
+    for name in names:
+        component = (
+            name.removeprefix("ithildin-").rsplit("-", 1)[0]
+            if name[-1].isdigit()
+            else name.removeprefix("ithildin-")
+        )
+        got = json.loads(sh("docker", "inspect", name).stdout)[0]
+        config, host = got["Config"], got["HostConfig"]
+        uid = USERS[component]
+        problems = []
+        if config["User"] != f"{uid}:{uid}":
+            problems.append(f"user {config['User']}")
+        if host["CapDrop"] != ["ALL"] or host.get("CapAdd"):
+            problems.append(f"capabilities {host['CapDrop']} {host.get('CapAdd')}")
+        if not host["ReadonlyRootfs"] or host["Privileged"]:
+            problems.append("a writable root or privileged")
+        if "no-new-privileges" not in (host.get("SecurityOpt") or []):
+            problems.append("privileges may be gained")
+        if host["NetworkMode"] != "bridge" or host["PidMode"] or host["IpcMode"] != "private":
+            problems.append(f"shares {host['NetworkMode']} {host['PidMode']} {host['IpcMode']}")
+        if host["LogConfig"]["Type"] != "none" or not host.get("Init"):
+            problems.append("a log driver, or no init")
+        for mount in got["Mounts"]:
+            source = mount["Source"]
+            if (
+                source.startswith("/run/ithildin/own/")
+                and source != f"/run/ithildin/own/{component}"
+            ):
+                problems.append(f"mounts another's directory {source}")
+            if source.startswith("/run/ithildin/own/") and mount["RW"]:
+                problems.append(f"writes its own credential directory {source}")
+        if problems:
+            raise CheckFailed(f"{name} is not fenced: {problems}")
+    say(f"2. every container is fenced: {len(names)} containers")
+
+
+def ip_of(container: str) -> str:
+    each = "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"
+    return sh("docker", "inspect", "--format", each, container).stdout.strip()
+
+
+def data_asks_the_time(servers: list[TimeServer]) -> None:
+    data = [ip_of(f"ithildin-data-{n}") for n in INSTANCES]
+    wait(
+        "both data instances to ask both stand-in time servers",
+        lambda: all(server.asked.get(ip, 0) > 0 for server in servers for ip in data),
+        90,
+    )
+    said = sh("journalctl", "--unit=ithildin-data@*", "--no-pager", "--output=cat").stdout
+    if "no time server" in said:
+        raise CheckFailed("data says no time server was asked")
+    say(f"3. data started and asked both stand-in time servers: {[s.asked for s in servers]}")
+
+
+def watchdog_kills_a_frozen_worker() -> None:
+    unit, container = "ithildin-risk@1.service", "ithildin-risk-1"
+    sh("docker", "pause", container)
+    wait("the watchdog to kill the frozen risk@1", lambda: state(unit)["NRestarts"] == "1", 90)
+    wait("risk@1 to run again", lambda: active(unit) and running(container), 60)
+    said = sh("journalctl", "--unit=ithildin-watchdog.service", "--no-pager", "--output=cat").stdout
+    if f"killed {container}" not in said:
+        raise CheckFailed("the watchdog's journal names no kill of the frozen container")
+    say("4. the watchdog killed a frozen worker, and its unit restarted it")
+
+
+def crash(container: str) -> None:
+    wait(f"{container} to run", lambda: running(container), 90)
+    sh("docker", "kill", "--signal", "KILL", container)
+
+
+def stop_records(unit: str) -> list[dict[str, object]]:
+    folder = RUN / "stops" / unit.removesuffix(".service")
+    return [json.loads(path.read_text()) for path in sorted(folder.glob("*.json"))]
+
+
+def cap_fails_the_unit(push: PushServer) -> None:
+    unit, container, cap = "ithildin-alpha@1.service", "ithildin-alpha-1", 3
+    for crashed in range(1, cap + 2):
+        crash(container)
+        if crashed <= cap:
+            wait(
+                f"restart {crashed} of alpha@1",
+                lambda n=crashed: state(unit)["NRestarts"] == str(n) and active(unit),
+                90,
+            )
+        else:
+            wait(
+                "alpha@1 to reach its start limit",
+                # systemd 259 keeps the last exit's result on a restart the limit refused.
+                lambda: state(unit)["ActiveState"] == "failed",
+                90,
+            )
+    got = state(unit)
+    said = sh("journalctl", f"--unit={unit}", "--no-pager", "--output=cat").stdout
+    # systemd 259 counts the restart the limit refused, so the count reads cap + 1.
+    if got["NRestarts"] != str(cap + 1) or "Start request repeated too quickly" not in said:
+        raise CheckFailed(f"alpha@1 after {cap + 1} crashes failed short of its limit: {got}")
+    wait(
+        "the OnFailure handler's page that alpha@1 reached its start limit",
+        lambda: any(unit in p["title"] and "start limit" in p["title"] for p in push.pages),
+        60,
+    )
+    # One page as it restarts, held while it goes on restarting, and one at the limit.
+    titles = [p["title"].removeprefix(f"ithildin ci: {unit} ") for p in push.pages]
+    titles = [t for t, p in zip(titles, push.pages, strict=True) if unit in p["title"]]
+    if titles != ["failed and restarts", "reached its start limit"]:
+        raise CheckFailed(
+            f"alpha@1's pages are not one as it restarts and one at its limit: {titles}"
+        )
+    records = stop_records(unit)
+    if len(records) < cap + 1 or any(r["exit_status"] != "137" for r in records[-cap - 1 :]):
+        raise CheckFailed(f"alpha@1's stop records do not show {cap + 1} kills: {records}")
+    folder = RUN / "stops" / "ithildin-alpha@1"
+    for path in folder.glob("*.json"):
+        got = path.stat()
+        if (got.st_uid, got.st_gid, got.st_mode & 0o777) != (0, USERS["alpha"], 0o640):
+            raise CheckFailed(f"{path} is not root's, readable by alpha's group alone: {got}")
+    say(f"5. restart {cap} of alpha@1 ran, crash {cap + 1} failed it, and its handler paged twice")
+
+
+def execution_keeps_on() -> None:
+    unit, container = "ithildin-execution@1.service", "ithildin-execution-1"
+    for crashed in range(1, 5):
+        crash(container)
+        wait(
+            f"restart {crashed} of execution@1",
+            lambda n=crashed: state(unit)["NRestarts"] == str(n),
+            120,
+        )
+        if state(unit)["ActiveState"] == "failed":
+            raise CheckFailed(f"execution@1 failed after {crashed} crashes")
+    wait("execution@1 to run again", lambda: active(unit) and running(container), 120)
+    say("6. execution@1 crashed 4 times, past every other unit's cap, and still runs")
+
+
+def supervised_restart() -> None:
+    unit, container = "ithildin-supervisor.service", "ithildin-supervisor"
+    crash(container)
+    wait("the supervisor's restart", lambda: state(unit)["NRestarts"] == "1" and active(unit), 90)
+    wait(
+        "two start records of this boot",
+        lambda: any(len(list(p.glob("*.json"))) >= 2 for p in STORE.glob("runs/ci/*/starts/*")),
+        90,
+    )
+    counts = {p.name: len(list(p.glob("*.json"))) for p in STORE.glob("runs/ci/*/starts/*")}
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if counts.get(boot, 0) < 2:
+        raise CheckFailed(f"the start records name no restart on this boot {boot}: {counts}")
+    say(f"7. the supervisor restarted under its cap, and its start records name one boot: {counts}")
+
+
+def a_setting_stops_a_worker_and_pages(push: PushServer) -> None:
+    unit = "ithildin-cost@2.service"
+    settings = RUN / "own" / "cost" / "settings.toml"
+    kept = settings.read_text()
+    broken = "".join(
+        line for line in kept.splitlines(keepends=True) if not line.startswith("mirror")
+    )
+    write(settings, broken, USERS["cost"])
+    try:
+        sh("systemctl", "restart", unit)
+        wait("cost@2 to fail on its setting", lambda: state(unit)["ActiveState"] == "failed", 90)
+    finally:
+        write(settings, kept, USERS["cost"])
+    got = state(unit)
+    if got["ExecMainStatus"] != "2" or got["NRestarts"] != "0":
+        raise CheckFailed(f"cost@2 on a bad setting should end with 2 and not restart: {got}")
+    wait(
+        "the OnFailure handler's page that cost@2 failed",
+        lambda: any(p["title"] == f"ithildin ci: {unit} failed and stays down" for p in push.pages),
+        60,
+    )
+    marker = RUN / "forwarder" / "refused.json"
+
+    def forwarded() -> bool:
+        try:
+            return "command.setting:cost" in json.loads(marker.read_text())["cause"]
+        except (OSError, ValueError, KeyError):
+            return False
+
+    try:
+        wait("the forwarder's marker of a refused page of cost@2's alarm line", forwarded, 90)
+    except CheckFailed:
+        # What the forwarder's own journalctl, the image's, reads of the mounted journal.
+        read = sh(
+            "docker", "exec", "ithildin-forwarder", "journalctl",
+            "--directory=/run/ithildin/journal", "--boot", "--unit=ithildin-cost@2.service",
+            "--lines=5", "--no-pager", "--output=cat",
+            check=False,
+        )  # fmt: skip
+        version = sh("docker", "exec", "ithildin-forwarder", "journalctl", "--version", check=False)
+        say(f"the image's {version.stdout.splitlines()[:1]} read, ending {read.returncode}:")
+        say(read.stdout + read.stderr)
+        cursor = RUN / "forwarder" / "cursor"
+        say(cursor.read_text()[:300] if cursor.exists() else "no cursor file")
+        raise
+    forwarder = ip_of("ithildin-forwarder")
+    if not push.refused.get(forwarder):
+        raise CheckFailed(
+            f"the push stand-in saw no refused handshake from the forwarder {forwarder}"
+        )
+    say(
+        "8. a bad setting ended cost@2 with 2 and no restart, its handler paged, and the "
+        "forwarder paged its line"
+    )
+
+
+UNITS = (
+    "ithildin-supervisor.service",
+    "ithildin-forwarder.service",
+    "ithildin-watchdog.service",
+    *(f"ithildin-{c}@{n}.service" for c in WORKERS for n in INSTANCES),
+)
+
+
+def systemd_restarts_a_frozen_watchdog() -> None:
+    unit = "ithildin-watchdog.service"
+    pid = state_of(unit, "MainPID")
+    sh("kill", "-STOP", pid)
+    wait(
+        "systemd to kill and restart the frozen watchdog",
+        lambda: state(unit)["NRestarts"] == "1",
+        120,
+    )
+    wait("the watchdog to run again", lambda: active(unit), 60)
+    say("9. systemd killed the frozen watchdog, and its unit restarted it")
+
+
+def state_of(unit: str, name: str) -> str:
+    return sh("systemctl", "show", unit, f"--property={name}", "--value").stdout.strip()
+
+
+def each_timer_starts_its_own_service() -> None:
+    for name in ("start", "stop"):
+        triggers = state_of(f"ithildin-{name}.timer", "Triggers")
+        if triggers != f"ithildin-{name}.service":
+            raise CheckFailed(f"ithildin-{name}.timer triggers {triggers!r}")
+    say("10. each timer starts its own service")
+
+
+def the_stop_leaves_nothing_and_the_next_morning_starts_again(push: PushServer) -> None:
+    # A SIGTERM systemd did not send ends the forwarder with 143, a clean end, and its
+    # unit restarts it all the same.
+    forwarder = "ithildin-forwarder.service"
+    restarts = int(state(forwarder)["NRestarts"])
+    sh("docker", "stop", "ithildin-forwarder")
+    wait(
+        "the forwarder's restart after a docker stop",
+        lambda: int(state(forwarder)["NRestarts"]) == restarts + 1 and active(forwarder),
+        90,
+    )
+    wait("the forwarder to run again", lambda: running("ithildin-forwarder"), 60)
+    before = len(push.pages)
+    records = len(stop_records(forwarder))
+    release = RUN / "release" / "release"
+    stopped = ("inactive", "failed")
+    sh("systemctl", "start", "--no-block", "ithildin-stop.service")
+    # The release file stays while any unit is still stopping, since the supervisor writes
+    # it, and goes once every unit has stopped.
+    ends = time.monotonic() + 900
+    seen = 0
+    while time.monotonic() < ends:
+        # The file is read before the states, so a unit seen stopping was stopping when it was.
+        kept = release.exists()
+        states = [state(u)["ActiveState"] for u in UNITS]
+        if any(s == "deactivating" for s in states):
+            if not kept:
+                raise CheckFailed("the stop removed the release file while units were stopping")
+            seen += 1
+        if state("ithildin-stop.service")["ActiveState"] in stopped:
+            break
+        time.sleep(1)
+    # The supervisor takes seconds to stop, so the first look alone, taken before the stop
+    # service could remove anything, shows no order. A second look a second later does.
+    if seen < 2:
+        raise CheckFailed(f"{seen} looks saw a unit stopping, too few to check the file's order")
+    say(f"   {seen} looks saw a unit stopping with the release file still there")
+    got = state("ithildin-stop.service")
+    if got["ActiveState"] != "inactive" or got["Result"] != "success":
+        raise CheckFailed(f"the stop service did not end cleanly: {got}")
+    if not all(state(u)["ActiveState"] in stopped for u in UNITS):
+        raise CheckFailed("the stop service ended with units still running")
+
+    def containers() -> list[str]:
+        named = sh("docker", "ps", "--all", "--filter", "name=ithildin-", "--format", "{{.Names}}")
+        return named.stdout.split()
+
+    try:
+        wait("every container to go", lambda: not containers(), 60)
+    except CheckFailed:
+        raise CheckFailed(f"the stop left containers: {containers()}") from None
+    if release.exists():
+        raise CheckFailed("the stop left the run's release file")
+    if state("ithildin-forwarder.service")["ActiveState"] == "failed":
+        raise CheckFailed("the forwarder's unit failed at the stop, which pages each evening")
+    # It ended by the stop's signal, 143, which its unit counts as a clean end, in the one
+    # record this stop wrote.
+    written = stop_records(forwarder)[records:]
+    if len(written) != 1:
+        raise CheckFailed(f"the stop wrote {len(written)} forwarder stop records")
+    (ended,) = written
+    if ended["exit_status"] != "143" or ended["result"] != "success":
+        raise CheckFailed(f"the forwarder did not end cleanly on the stop's signal: {ended}")
+    # A supervisor stopped before its run's stop ends with 7 and pages, as it should.
+    others = [p["title"] for p in push.pages[before:] if "ithildin-supervisor" not in p["title"]]
+    if others:
+        raise CheckFailed(f"the stop paged: {others}")
+    sh("systemctl", "start", "ithildin-start.service")
+    wait("the supervisor's new release file", lambda: (RUN / "release" / "release").exists(), 120)
+    # alpha@1 reached its cap and cost@2 stayed down, and the morning clears both.
+    wait("every unit to run again", lambda: all(active(u) for u in UNITS), 180)
+    say("11. the stop left nothing running, and the next morning started every unit again")
+
+
+def main() -> int:
+    if os.geteuid() != 0:
+        raise SystemExit("run it as root, as ci.yml's units job does")
+    folder = Path("/tmp/ithildin-units-check")
+    folder.mkdir(exist_ok=True)
+    release = registry_release()
+    say(f"the image is {REPOSITORY}@{release}")
+    set_clock()
+    addresses()
+    servers = [TimeServer(address) for address in TIME_SERVERS]
+    for server in servers:
+        server.start()
+    push = PushServer(*certificate(folder))
+    push.start()
+    install()
+    provision(release)
+    checks = [
+        every_unit_starts,
+        fenced,
+        lambda: data_asks_the_time(servers),
+        watchdog_kills_a_frozen_worker,
+        lambda: cap_fails_the_unit(push),
+        execution_keeps_on,
+        supervised_restart,
+        lambda: a_setting_stops_a_worker_and_pages(push),
+        systemd_restarts_a_frozen_watchdog,
+        each_timer_starts_its_own_service,
+        lambda: the_stop_leaves_nothing_and_the_next_morning_starts_again(push),
+    ]
+    try:
+        for check in checks:
+            check()
+    except CheckFailed as failed:
+        say(f"::error::{failed}")
+        print(
+            sh("journalctl", "--unit=ithildin-*", "--no-pager", "--lines=400", check=False).stdout
+        )
+        print(f"pages: {push.pages}\nrefused handshakes: {push.refused}")
+        return 1
+    finally:
+        sh("timedatectl", "set-ntp", "true", check=False)
+    say(f"every check passed. Pages the handler sent: {[p['title'] for p in push.pages]}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
