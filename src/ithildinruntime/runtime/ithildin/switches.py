@@ -397,6 +397,8 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
             # S3's 409: a conditional write raced this one, and this one did not land.
             continue
         except StoreError as error:
+            if (mine := _own(store, key, body)) is not None:
+                return mine, False
             raise _unsure(store, key, said, error, "create") from None
         try:
             was = store.head(key)
@@ -411,8 +413,24 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
             # version of this run's own over whatever stands.
             continue
         except StoreError as error:
+            if (mine := _own(store, key, body)) is not None:
+                return mine, True
             raise _unsure(store, key, said, error, "rewrite") from None
     raise _unsure(store, key, said, None)
+
+
+def _own(store: BlobStore, key: str, body: bytes) -> str | None:
+    """The tag of this run's own write that got no answer, where a read proves it landed.
+
+    Each body holds a random value, so a version whose stored checksum is this
+    body's is this run's and no other. A read that fails or shows another body
+    proves nothing, which is all a refused write can leave.
+    """
+    try:
+        stands = store.head(key)
+    except StoreError:
+        return None
+    return stands.etag if stands.ref.sha256 == sha256_of(body) else None
 
 
 def _unsure(
@@ -421,7 +439,8 @@ def _unsure(
     """A stop's write this run cannot confirm: read the key once, then say what stands.
 
     One rule holds: the tool says a stop is in force only where it knows its
-    own write landed, and never here. A version a read shows may be one from
+    own write landed, which `_own` settles first, and never here. So a version
+    a read shows here is another writer's, or one from
     before this run, which a release may already hold, so it says the stop may
     not be in force. A read that shows none says the stop is not in force,
     unless a create got no answer, which can still land after the read. A

@@ -1726,19 +1726,43 @@ def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_
     assert f"ithildin switch pull --account {NAME}" in err and "broker's own console" in err
 
 
-def test_a_stop_whose_unanswered_write_finds_a_version_says_nothing_is_journaled() -> None:
+@pytest.mark.parametrize("kind", sorted(STOPS))
+@pytest.mark.parametrize("first", [True, False])
+def test_a_stop_whose_unanswered_write_landed_proves_it_by_its_checksum_and_journals_it(
+    kind, first
+) -> None:
+    # The write lands and then answers 503. The stored checksum is this run's body's, whose
+    # random value no other run shares, so the run knows the write is its own.
+    argv, key, _ = STOPS[kind]
+
     class LandedSilent(Memory):
-        def create(self, key, data, sha256):
-            tag = super().create(key, data, sha256)
-            if key == SWITCH:
-                raise StoreUnavailable(key, "503 no answer")
+        armed = False
+
+        def create(self, at, data, sha256):
+            tag = super().create(at, data, sha256)
+            if self.armed and at == key:
+                self.armed = False
+                raise StoreUnavailable(at, "503 no answer")
+            return tag
+
+        def replace_if_match(self, at, data, sha256, etag):
+            tag = super().replace_if_match(at, data, sha256, etag)
+            if self.armed and at == key:
+                self.armed = False
+                raise StoreUnavailable(at, "503 no answer")
             return tag
 
     store = LandedSilent(ready().blobs)
-    code, _, err = run(store, "switch", "pull", "--account", NAME)
-    assert code == ithildin.UNREACHABLE and SWITCH in store.blobs and persons(store) == []
-    assert "this run cannot tell it is its own" in err and "Nothing is journaled" in err
-    assert "so the switch may not be pulled" in err
+    if not first:
+        run(store, *argv)
+    store.armed = True
+    code, out, _ = run(store, *argv)
+    stands = store.head(key)
+    last = persons(store)[-1]
+    named = (last.switch, last.pulled_at) if kind == "pull" else (last.off, last.stored_at)
+    assert code == ithildin.DONE and named == (stands.etag, stands.stored_at)
+    assert len(persons(store)) == (1 if first else 2)
+    assert ("already set" in out) == (not first)
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))
@@ -1796,3 +1820,23 @@ def test_a_stop_that_cannot_confirm_its_write_never_says_it_is_in_force(kind, st
     code, _, err = run(store, *argv)
     assert code in (ithildin.UNREACHABLE, ithildin.REFUSED) and f"so {maybe}" in err
     assert f"so {on}" not in err and "journals a stop of its own" not in err
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_whose_reread_after_an_unanswered_append_is_refused_refuses(kind) -> None:
+    argv, key, stands = STOPS[kind]
+
+    class RefusedRead(Landed):
+        def get(self, at):
+            if at.startswith("journal/") and any(
+                k.startswith("journal/") and k.endswith("0000002.json") for k in self.blobs
+            ):
+                raise StoreUnavailable(at, "403 AccessDenied")
+            return super().get(at)
+
+    store = RefusedRead(ready().blobs)
+    store.landed = True
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and key in store.blobs
+    assert f"{stands}, but whether it is journaled is not known" in err
+    assert "refused the read of the journal" in err
