@@ -132,7 +132,7 @@ def test_the_close_row_reads_send_and_recover_follows_it() -> None:
 def test_every_deployments_table_holds_the_close_and_monitoring_reads_none_of_it() -> None:
     table = stage_table([CHAN])
     assert table.stage(CLOSE_STAGE) == CLOSE_ROW
-    # So a decision's report and its ping never wait for the close, and the supervisor, which
+    # So a decision's ping never waits for the close, and the supervisor, which
     # waits for every stage of the table, waits for it before it stores the run's stop.
     assert CLOSE_STAGE not in table.stage(MONITORING_STAGE).inputs
     assert RECOVER_STAGE in table.stage(MONITORING_STAGE).inputs

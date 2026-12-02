@@ -15,9 +15,10 @@ an alert channel and never the environment's name.
    public. marketlake's bucket and prefix are machine values the provisioning
    step writes, as `runtime/settings.py` says.
 2. **The one stage table.** `stage_table` puts every worker's rows together for
-   the strategies a deployment names, monitoring's after every row it reads, and
+   the strategies a deployment names, monitoring's after every row it reads,
    execution's read after the close after monitoring's, which reads none of its
-   results so no decision's report waits for the close, with a `Hears` row of
+   results so no decision's ping waits for the close, and the daily report last,
+   which reads the close's result, with a `Hears` row of
    the run's stop for each worker and one of the account's kill switch for
    execution. Every worker builds its table here, and #202 generates a
    deployment's routes file from the same one, so no second table drifts.

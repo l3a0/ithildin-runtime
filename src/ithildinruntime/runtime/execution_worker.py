@@ -101,7 +101,8 @@ SEND_ROW = Stage(
 )
 
 # The read after the close, which runs once the send stage has a result and keeps the plan's
-# order. Monitoring reads none of its results, so a decision's report never waits for the close.
+# order. Monitoring's stage reads none of its results, so a decision's ping never waits for the
+# close. The daily report, `monitoring/report`, reads them after it.
 CLOSE_ROW = Stage(CLOSE_STAGE, StageKind.CAPTURING, inputs=(SEND_STAGE,), keeps_order=True)
 
 # How long the account's lease may be held while the kill switch's cancels wait on it, before

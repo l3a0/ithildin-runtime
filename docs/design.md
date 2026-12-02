@@ -752,7 +752,7 @@ A supervisor instance stores the run's stop once three things hold.
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close has a result at the session's last decision, a read that halted included.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close and monitoring's daily report each have a result at the session's last decision, a halted one included.
 
 Then the run ends in three steps.
 
@@ -782,6 +782,7 @@ The figure below is a C4 dynamic diagram of a clean stop in shadow, paper and li
 sequenceDiagram
     participant W as Every other worker
     participant E as Execution
+    participant M as Monitoring's daily report
     participant B as Broker
     participant J as Journal
     participant F as Blob store
@@ -795,7 +796,8 @@ sequenceDiagram
     E->>E: reconciles
     E->>F: stores a result saying whether each order of the session is settled or still open
     Note over E: execution's last result is stored, so its decision loop finishes
-    S->>F: finds that result stored
+    M->>F: reads that result and stores the session's daily report and its result
+    S->>F: finds both results stored
     S->>F: stores the run's stop
     F-->>W: the stop's event reaches every other worker
     F-->>E: the stop's event reaches execution
@@ -864,7 +866,7 @@ cleanly, which its unit does not restart.
 ### Rule 7: monitoring tells the owner once
 
 **Monitoring tells the owner once.** Monitoring, the one worker that reads
-every component's results, apart from execution's read after the close, which pages its own halt so that no decision's ping waits for the close, and holds the alert channel, journals every
+every component's results, apart from execution's read after the close and the daily report, which page their own halts so that no decision's ping waits for the close, and holds the alert channel, journals every
 halt with its reason and raises an alarm on the halt that names no
 earlier one. Within one run, a run of halts with the same reason alarms
 once, and again only after a decision succeeds, so a fault that persists
@@ -1372,8 +1374,8 @@ right before a broker call](#rule-9-fourth-item-what-is-checked-right-before-a-b
 Monitoring alarms a second time if that entry has not appeared within a
 deadline of the pull, naming the broker's own console as the next step.
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds that alarm, and nothing under `monitoring/` builds it yet. The page on a late cancel does not stand in for it, because that page fires only while execution runs the pass, and the cases below are the times it does not run.
-No worker sends an order with the switch set. Monitoring writes the decision's report and says the
-switch is set.
+No worker sends an order with the switch set. Monitoring's report of each decision, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
+builds, says the switch is set.
 
 **How long a pull waits when the instance that heard it stops serving it.** The instance that received the pull's event holds its message while the pass is owed, and extends it, so no other instance receives it meanwhile. Four numbers set the wait.
 
@@ -1900,7 +1902,7 @@ The price is seven things.
    through about five steps, so a slow day that delays each by two minutes
    can push the close−20 decision past the cutoff, close−12 as this doc proposes, where execution
    journals its orders `Abandoned` rather than sending them late.
-   Monitoring records each step's delay in the decision's report, alarms
+   Monitoring records each step's delay in the decision's report, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds, alarms
    when a decision's total passes a share of the eight minutes, and the
    paper gate names the measured delay.
 4. Deadlines and heartbeat limits long enough to cover delivery's slow tail,
@@ -2155,8 +2157,8 @@ Five rules keep a day of decisions safe.
       which a market-on-close order stays as sent.
    An open order still wanted as it stands is left resting, so it is
    neither sent again nor left out of a limit.
-4. **The dead-man check follows the schedule.** Monitoring pings after each
-   decision's report, and the heartbeat service's check runs on the
+4. **The dead-man check follows the schedule.** Monitoring pings last at each
+   decision, and the heartbeat service's check runs on the
    deployment's schedule, a check by cron expression on the exchange's clock, one of the rules stated on the exchange's clock, as architecture/08-crosscutting-concepts.md's `### File formats and keys` says, with a grace period, `HEARTBEAT_GRACE`, that exceeds the longest chain of worker deadlines and stays under monitoring's one-hour withhold after a refused push. On a
    market holiday the supervisor writes a plan with no decisions, and
    monitoring pings anyway, at or after the check's scheduled time, from a

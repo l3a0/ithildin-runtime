@@ -1,14 +1,15 @@
 """Monitoring's row in the stage table and its handler and watch, which `runtime.entry` starts.
 
 Monitoring's stage reads every other stage's result but the read after the
-close, which pages its own halt so no decision's report waits for the close,
-so its row is built from the rest of the table, and it keeps the plan's order. The worker builds one
-`Pages`, which its stage and its watch share, so a page the watch owes withholds
-the stage's ping too. The watch also takes the plan's ping-only entries, so a
-holiday's run pings with no decision. A backtest runs the stage alone, with no
-watch and no ping, because its clock is history's and no dead-man check
-watches it. So a backtest judges no load either: the watch pages the load the
-release fixes and reads the VM's own, as `monitoring/watch.py` says.
+close and the daily report, which page their own halts so no decision's ping
+waits for the close, so its row is built from the rows before them, and it
+keeps the plan's order. The worker builds one `Pages`, which its stage and its
+watch share, so a page the watch owes withholds the stage's ping too. The watch
+also takes the plan's ping-only entries, so a holiday's run pings with no
+decision. A backtest runs the stage alone, with no watch and no ping, because
+its clock is history's and no dead-man check watches it. So a backtest judges
+no load either: the watch pages the load the release fixes and reads the VM's
+own, as `monitoring/watch.py` says.
 
 The worker also runs the daily report's row, `REPORT_ROW`, where the table holds
 it, after the read after the close. In shadow, paper and live its stage and its

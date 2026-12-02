@@ -55,6 +55,7 @@ from ithildinruntime.core import (
     Plan,
     SessionTable,
     StoreError,
+    code_of,
     decode,
     load_sessions,
     output_key,
@@ -171,9 +172,7 @@ class ReportJob:
             # The deployment's first session, or one that never started, which other checks page.
             return None
         except StoreError as error:
-            raise Unread(
-                f"plan-{run}", f"{key} could not be read: {type(error).__name__}"
-            ) from None
+            raise Unread(f"plan-{run}", f"{key} could not be read: {code_of(error)}") from None
         try:
             plan = decode(data, Plan)
         except CodecError as error:
@@ -199,9 +198,11 @@ class ReportJob:
         except BlobMissing:
             return f"{key} is not stored"
         except StoreError as error:
-            return f"{key} could not be read: {type(error).__name__}"
+            return f"{key} could not be read: {code_of(error)}"
         except CodecError as error:
             return f"{key} is no decision result: {error}"
+        if found.header.decision_at != last:
+            return f"{key} names the decision at {found.header.decision_at.isoformat()}"
         if found.halt is not None:
             return f"{key} holds a halt: {found.halt.reason}"
         want = output_key(self._deployment, run, last, REPORT_STAGE, REPORT_OUTPUT)
@@ -213,7 +214,7 @@ class ReportJob:
         except BlobMissing:
             return f"{want} is not stored"
         except StoreError as error:
-            return f"{want} could not be read: {type(error).__name__}"
+            return f"{want} could not be read: {code_of(error)}"
         if sha256_of(data) != listed[0].sha256:
             return f"{want} does not hold the bytes {key} lists"
         return None

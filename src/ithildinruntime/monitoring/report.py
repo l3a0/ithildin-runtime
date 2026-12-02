@@ -14,9 +14,10 @@ handler works in this order.
    included, and the `after_close.json` that result lists.
 3. It writes the report, created once, so a redelivered event or a second
    attempt finds the first one's and writes nothing new.
-4. It pages each figure it could not compute, which the report shows as
-   missing, and its own halt, since monitoring's stage never reads this row's
-   result. Only a store that refuses the write leaves no report.
+4. It pages each figure the stored report shows as missing, which is an earlier
+   attempt's where one stood, and its own halt, since monitoring's stage never
+   reads this row's result. Only a store that refuses the write leaves no
+   report.
 
 The report shows the day's reconciliation. The lone leg and the four figures of
 that rule read the journal, which #374 adds.
@@ -140,8 +141,11 @@ class ReportStage:
             if any(d > at and sessions.opened_by(d) == session for d in self._decisions):
                 # The session's last decision writes the report, so this one writes nothing.
                 return decision.done()
-            written = self._report(decision, session.day, at)
-            ref = decision.keep(REPORT_OUTPUT, DailyReport, written).ref
+            # A report an earlier attempt stored stands, and its figures are the ones paged.
+            kept = decision.keep(
+                REPORT_OUTPUT, DailyReport, self._report(decision, session.day, at)
+            )
+            written, ref = kept.entry, kept.ref
         except Halt as halt:
             # Monitoring's stage never reads this row's result, so its halt pages here.
             alarm = REPORT_HALT(

@@ -298,7 +298,7 @@ Before live, the live journal, every override, every release, every halt and eve
 
 #### Daily reports
 
-Daily reports hold `RUN` and `REPORT`. A `REPORT` is the daily report monitoring's stage `monitoring/report` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/report/`. A report of each decision is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred, since nothing reads one. A report is computed from what the read after the close stored, and [#374](https://github.com/l3a0/ithildin-runtime/issues/374) adds what it reads from the journal, so losing one costs nothing. The run writes it to S3 for the owner to read, not as a record.
+Daily reports hold `RUN` and `REPORT`. A `REPORT` is the daily report monitoring's stage `monitoring/report` writes once a session, at its last decision, under `runs/<deployment>/<run>/<decision>/monitoring/report/`. A report of each decision is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred. A report is computed from what the read after the close stored, and [#374](https://github.com/l3a0/ithildin-runtime/issues/374) adds what it reads from the journal, so losing one costs nothing. The run writes it to S3 for the owner to read, not as a record.
 
 #### The simulated broker's account
 

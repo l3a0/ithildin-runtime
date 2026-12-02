@@ -64,13 +64,12 @@ flowchart TB
         direction TB
         data["Data"]
         exec_recover["Execution, first<br/>settles orders in doubt, reads positions,<br/>open orders, cash, the broker's records<br/>and fills, then reconciles"]
-        mon_recon["Monitoring<br/>reconciles again,<br/>and no decision waits on it"]
         alpha["Alpha model<br/>Bollinger band"]
         risk["Risk model"]
         cost["Cost model"]
         pc["Portfolio construction<br/>equal risk weight"]
         exec_send["Execution, then<br/>runs the order manager, risk gate,<br/>journal and order path"]
-        mon_report["Monitoring, last<br/>writes the report, pings the heartbeat"]
+        mon_report["Monitoring, last<br/>pages what the stages stored,<br/>pings the heartbeat"]
     end
 
     snap[("snapshot")]
@@ -86,7 +85,7 @@ flowchart TB
     plan --> exec_recover
     snap --> exec_recover
     data --> snap
-    exec_recover --> acct --> mon_recon
+    exec_recover --> acct
     exec_recover --> book
     snap --> alpha --> fc
     snap --> risk
@@ -141,10 +140,10 @@ A decision result reaches the workers that read it in three steps.
 
 Every
 worker reads the plan, which the diagram draws only into the two that start
-the day, and monitoring reads every component's results but the read after the close, which the diagram
+the day, and monitoring reads every component's results but the read after the close and the daily report, which the diagram
 leaves out to stay legible. Each dotted arrow from an adapter is a port,
 labelled with its name, and each mode is one choice of adapter for each port. The diagram leaves out two kinds of port read to stay legible: each worker's heartbeat, and the `Clock` read that stamps a record's own time, such as a journal entry's `built_at`, which every writer makes.
-Execution and monitoring each appear twice, for two of execution's three stages and monitoring's two, each in one
+Execution appears twice, for two of its three stages, each in one
 process, and each stage writes its own decision result. Execution recovers first and then, once the target portfolio
 exists, sends. Execution's recover stage reconciles the book with the broker, and monitoring pages what the decision's stages stored and pings last. Execution has a third stage the diagram leaves out, the read after the close, `execution/close`. It reads the send stage's result, reads the broker only at a session's last decision once the close has passed, and the supervisor waits for its result before it stores the run's stop. Monitoring has a stage the diagram leaves out too, the daily report, `monitoring/report`, the one stage that reads the close's files. At a session's last decision it writes the session's report from them, a halted read included.
 
@@ -152,7 +151,7 @@ Two groups of workers run at the same time.
 
 1. Execution's recovery for a decision waits for data's snapshot and for its
    own send result and read after the close for the decision before, so it reads the broker at the
-   decision's own time, and reconciles the book with the broker itself, halting on a difference. Monitoring's reconcile repeats the check for its report and alarm, and no decision waits on it.
+   decision's own time, and reconciles the book with the broker itself, halting on a difference. A monitoring stage that repeats the check is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred.
 2. Alpha and cost need only the snapshot, and risk also needs the reconciled
    book, the hard caps as recover read them and the session's valuation, so the
    three models overlap. Portfolio construction reads those three files and the

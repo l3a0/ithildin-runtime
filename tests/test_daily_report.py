@@ -10,6 +10,7 @@ ping-only entry and read what was pushed and pinged.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -25,10 +26,12 @@ from ithildinruntime.core import (
     AfterClose,
     BeforeClose,
     BlobHeader,
+    Clears,
     DecisionResult,
     Halt,
     HaltRecord,
     Mode,
+    PlanDecision,
     build_plan,
     decode_output,
     encode,
@@ -254,33 +257,37 @@ def late_pages(world: World) -> list[str]:
     return [a.reason for a in world.channel.alarms if a.row == REPORT_LATE.row]
 
 
-def test_the_report_owed_is_the_session_before_or_its_own_once_closed() -> None:
-    table = load_sessions()
-    owed: dict[datetime, date] = {}
-    for at in (
-        datetime(2026, 11, 30, 20, 40, tzinfo=UTC),  # Monday, owed by the half day before it
-        datetime(2026, 11, 26, 20, 40, tzinfo=UTC),  # Thanksgiving's ping-only entry
-        datetime(2026, 11, 27, 20, 40, tzinfo=UTC),  # the half day's entry after its close
-        datetime(2026, 11, 27, 17, 40, tzinfo=UTC),  # the half day's own decision
-    ):
-        now = table.opened_by(at)
-        owed[at] = (now if at > now.close else table.before(now.day)).day
-    assert list(owed.values()) == [FRIDAY, WEDNESDAY, FRIDAY, WEDNESDAY]
+def test_the_report_owed_turns_at_the_close_not_before(world: World) -> None:
+    wednesday, friday = Day(world, WEDNESDAY), Day(world, FRIDAY)
+    wednesday.finished()
+    friday.store_plan()
+    close = load_sessions().session(FRIDAY).close
+    checks = jobs(world, friday.run)
+    # Up to the half day's close the session before owes, and Wednesday's report is written.
+    checks.check(close - timedelta(minutes=1))
+    checks.check(close)
+    assert world.channel.alarms == []
+    # Once the close has passed, Friday owes its own report, which is missing.
+    checks.check(close + timedelta(minutes=1))
+    assert [p.split(" is missing")[0] for p in late_pages(world)] == [
+        "the daily report of the session of 2026-11-27"
+    ]
 
 
 def test_the_alarm_pages_only_after_a_missing_report_and_once(world: World) -> None:
     wednesday, friday, monday = Day(world, WEDNESDAY), Day(world, FRIDAY), Day(world, MONDAY)
-    # Wednesday is the deployment's first session: Tuesday holds no plan, so nothing is owed.
+    # Nothing is owed at a deployment's first session, since Tuesday has no run.
     jobs(world, wednesday.run).check(wednesday.decisions[-1])
+    assert world.channel.alarms == []
     wednesday.finished()
     # Thanksgiving's ping-only entry reads Wednesday's report, and Friday's decision too.
     thursday = plan_of(THURSDAY)
     assert thursday.decisions == () and thursday.pings
     jobs(world, thursday.run).check(thursday.pings[0])
     jobs(world, friday.run).check(friday.decisions[-1])
-    assert late_pages(world) == []
+    assert world.channel.alarms == []
     # Friday's plan is stored and its report is not, so Friday's own entry after its close,
-    # and Monday's decisions, page once in each run.
+    # and Monday's entries, page once in each run.
     friday.store_plan()
     after_close = [p for p in friday.plan.pings if p > friday.decisions[-1]]
     assert after_close
@@ -289,8 +296,8 @@ def test_the_alarm_pages_only_after_a_missing_report_and_once(world: World) -> N
     friday_jobs.check(after_close[0])
     assert len(late_pages(world)) == 1
     monday_jobs = jobs(world, monday.run)
-    monday_jobs.check(monday.decisions[0])
     monday_jobs.check(monday.decisions[-1])
+    monday_jobs.check(monday.decisions[-1] + timedelta(minutes=5))
     pages = late_pages(world)
     assert len(pages) == 2
     assert pages[1].startswith("the daily report of the session of 2026-11-27 is missing")
@@ -298,6 +305,47 @@ def test_the_alarm_pages_only_after_a_missing_report_and_once(world: World) -> N
         f"{result_key(DEPLOYMENT, friday.run, friday.decisions[-1], REPORT_STAGE)} is not "
         in (pages[1])
     )
+
+
+def test_monday_after_a_written_friday_report_pages_nothing(world: World) -> None:
+    friday, monday = Day(world, FRIDAY), Day(world, MONDAY)
+    friday.finished()
+    jobs(world, monday.run).check(monday.decisions[-1])
+    assert world.channel.alarms == []
+
+
+def test_two_missing_reports_in_one_run_page_twice(world: World) -> None:
+    wednesday, friday = Day(world, WEDNESDAY), Day(world, FRIDAY)
+    wednesday.store_plan()
+    friday.store_plan()
+    checks = jobs(world, friday.run)
+    # Friday's decision owes Wednesday's report, and its entry after the close its own.
+    checks.check(friday.decisions[-1])
+    checks.check(load_sessions().session(FRIDAY).close + timedelta(hours=2))
+    assert [p.split(" is missing")[0][-10:] for p in late_pages(world)] == [
+        "2026-11-25",
+        "2026-11-27",
+    ]
+
+
+def test_the_owed_report_is_read_at_the_sessions_last_decision(world: World) -> None:
+    wednesday, friday = Day(world, WEDNESDAY), Day(world, FRIDAY)
+    # A plan with two decisions in the session, of which only the last writes the report.
+    last = wednesday.decisions[-1]
+    early = last - timedelta(minutes=30)
+    wednesday.decisions = (early, last)
+    wednesday.plan = replace(
+        wednesday.plan,
+        decisions=(PlanDecision(early, ("chan_bollinger",)), *wednesday.plan.decisions),
+    )
+    wednesday.store_plan()
+    stage = wednesday.stage()
+    wednesday.close(early, file=False)
+    wednesday.report(early, stage)
+    wednesday.close(last)
+    wednesday.report(last, stage)
+    jobs(world, friday.run).check(friday.decisions[-1])
+    assert world.channel.alarms == []
 
 
 def test_a_report_that_cannot_be_read_reads_as_missing(world: World) -> None:
@@ -396,3 +444,180 @@ def test_a_ping_only_entry_pages_a_late_report_and_still_pings(world: World) -> 
 def test_a_backtest_owes_no_report_by_date(world: World) -> None:
     with pytest.raises(ValueError, match="no report is owed by date"):
         ReportJob(world.store, deployment=DEPLOYMENT, mode=Mode.BACKTEST)
+
+
+# More of the report
+
+
+@pytest.mark.parametrize("fault", ["not stored", "unread", "listed twice", "two entries"])
+def test_each_other_way_the_reconciliation_reads_as_missing(world: World, fault: str) -> None:
+    day = Day(world, MONDAY)
+    at = day.decisions[-1]
+    key = result_key(DEPLOYMENT, day.run, at, CLOSE_STAGE)
+    if fault == "unread":
+        day.close(at)
+        world.store.unread = key
+    elif fault == "listed twice":
+        day.close(at)
+        found = world.storage.read_result(key, at)
+        assert found is not None
+        doubled = DecisionResult(found.header, (*found.outputs, *found.outputs), None)
+        (world.root / key).unlink()
+        world.storage.put_result(key, doubled)
+    elif fault == "two entries":
+        entry = AfterClose(session=MONDAY, read=7, settled=(), open=())
+        file = output_key(DEPLOYMENT, day.run, at, CLOSE_STAGE, AFTER_CLOSE_OUTPUT)
+        data = encode_output(AfterClose, File(day.header(CLOSE_STAGE, at), (entry, entry), False))
+        ref = world.storage.put(TABLE.stage(CLOSE_STAGE).kind, file, data).ref
+        result = DecisionResult(day.header(CLOSE_STAGE, at), (ref,), None)
+        world.storage.put_result(key, result)
+    result = day.report(at)
+    assert result.halt is None
+    report = day.written(at)
+    assert [m.figure for m in report.missing] == ["reconciliation"]
+    assert [a.row for a in world.channel.alarms] == [REPORT_FIGURE.row]
+
+
+def test_a_backtest_writes_one_report_per_session_and_pages_each(world: World) -> None:
+    day = Day(world, WEDNESDAY)
+    day.run = "2026-11-25_2026-11-27"
+    wednesday, friday = day.decisions[-1], Day(world, FRIDAY).decisions[-1]
+    day.decisions = (wednesday, friday)
+    for at in day.decisions:
+        day.close(at, file=False)
+    stage = day.stage()
+    for at in day.decisions:
+        assert day.report(at, stage).halt is None
+    assert [day.written(at).session for at in day.decisions] == [WEDNESDAY, FRIDAY]
+    # Each session's figure pages under its own claim.
+    assert [a.row for a in world.channel.alarms] == [REPORT_FIGURE.row] * 2
+
+
+def test_a_retry_pages_the_figures_of_the_report_already_stored(world: World) -> None:
+    day = Day(world, MONDAY)
+    at = day.decisions[-1]
+    day.close(at)
+    file = output_key(DEPLOYMENT, day.run, at, CLOSE_STAGE, AFTER_CLOSE_OUTPUT)
+    held = (world.root / file).read_bytes()
+    # The first attempt stores a report with its reconciliation missing, and dies before it pages.
+    (world.root / file).write_bytes(b"torn")
+
+    class Dead:
+        def page(self, alarm: object, claim: str) -> None:
+            raise SystemExit("the process died before it paged")
+
+    first = day.stage()
+    first._pages = Dead()  # type: ignore[assignment]  # noqa: SLF001
+    with pytest.raises(SystemExit):
+        first(_Item(at), lambda: None)
+    # The file is whole again, and the retry pages what the stored report shows.
+    (world.root / file).write_bytes(held)
+    day.stage()(_Item(at), lambda: None)
+    assert day.written(at).missing and [a.row for a in world.channel.alarms] == [REPORT_FIGURE.row]
+
+
+def test_two_halts_of_the_report_in_one_run_page_twice(world: World) -> None:
+    day = Day(world, MONDAY)
+    at = day.decisions[-1]
+    day.close(at)
+    world.store.refused = output_key(DEPLOYMENT, day.run, at, REPORT_STAGE, REPORT_OUTPUT)
+    assert day.stage()(_Item(at), lambda: None).halt is not None
+    outside = datetime(2100, 1, 4, 20, 40, tzinfo=UTC)
+    assert day.stage((outside,))(_Item(outside), lambda: None).halt is not None
+    assert [a.row for a in world.channel.alarms] == [REPORT_HALT.row] * 2
+
+
+def test_the_reports_halt_on_a_live_account_is_the_owners_to_clear(world: World) -> None:
+    day = Day(world, MONDAY)
+    at = day.decisions[-1]
+    day.close(at)
+    world.store.refused = output_key(DEPLOYMENT, day.run, at, REPORT_STAGE, REPORT_OUTPUT)
+    stage = day.stage()
+    stage._live = True  # noqa: SLF001
+    stage(_Item(at), lambda: None)
+    assert [a.clears for a in world.channel.alarms] == [Clears.OWNER]
+
+
+def test_an_unexpected_error_in_a_check_pages_and_halts_nothing(world: World) -> None:
+    class Broken:
+        name = "report"
+        kind = REPORT_LATE
+
+        def late(self, at: datetime) -> None:
+            raise RuntimeError("a bug")
+
+    JobAges([Broken()], pages=world.pages, deployment=DEPLOYMENT, run="2026-11-30").check(
+        datetime(2026, 11, 30, 20, 40, tzinfo=UTC)
+    )
+    assert [(a.row, a.cause) for a in world.channel.alarms] == [
+        (JOB_UNREAD.row, f"{JOB_UNREAD.cause}:report:error")
+    ]
+
+
+def test_a_report_result_that_does_not_decode_reads_as_missing(world: World) -> None:
+    wednesday, friday = Day(world, WEDNESDAY), Day(world, FRIDAY)
+    wednesday.store_plan()
+    key = result_key(DEPLOYMENT, wednesday.run, wednesday.decisions[-1], REPORT_STAGE)
+    world.store.create(key, b"not a result", sha256_of(b"not a result"))
+    jobs(world, friday.run).check(friday.decisions[-1])
+    assert len(late_pages(world)) == 1 and "is no decision result" in late_pages(world)[0]
+
+
+# The worker's wiring
+
+
+def test_a_shadow_worker_runs_the_report_and_pages_a_late_one(world: World) -> None:
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    Day(world, FRIDAY).store_plan()
+    plan = plan_of(MONDAY)
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+    )
+    assert isinstance(made.handlers[REPORT_STAGE], ReportStage)
+    world.stage = lambda *args, **kwargs: made.handlers[MONITORING_STAGE]  # type: ignore[method-assign]
+    result = world.decide(plan.decisions[-1].at)
+    assert result.halt is None and world.channel.pings == 1
+    assert [a.row for a in world.channel.alarms] == [REPORT_LATE.row]
+
+
+def test_a_shadow_workers_ping_only_entry_pages_a_late_report(world: World) -> None:
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    Day(world, WEDNESDAY).store_plan()
+    plan = plan_of(THURSDAY)
+    world.timer.at = plan.pings[0] + timedelta(seconds=1)
+    made = MonitoringWorker(
+        mode=Mode.SHADOW,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=plan,
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+    )
+    assert made.watch is not None
+    made.watch._ping_only.take(world.timer.now())  # noqa: SLF001
+    assert [a.row for a in world.channel.alarms] == [REPORT_LATE.row]
+    assert world.channel.pings == 1
+
+
+def test_a_listed_report_that_is_gone_reads_as_missing(world: World) -> None:
+    wednesday, friday = Day(world, WEDNESDAY), Day(world, FRIDAY)
+    wednesday.finished()
+    at = wednesday.decisions[-1]
+    (world.root / output_key(DEPLOYMENT, wednesday.run, at, REPORT_STAGE, REPORT_OUTPUT)).unlink()
+    jobs(world, friday.run).check(friday.decisions[-1])
+    assert len(late_pages(world)) == 1 and "report.json is not stored" in late_pages(world)[0]

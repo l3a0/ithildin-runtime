@@ -44,7 +44,7 @@ flowchart LR
     models --> pc["Portfolio construction<br/>writes the target portfolio"]
     pc --> send["Execution, then<br/>runs each order through the order manager,<br/>risk gate and journal to the broker"]
     send --> broker[("Simulated broker in shadow,<br/>Alpaca on paper")]
-    send --> mon["Monitoring<br/>writes the report, pings the heartbeat"]
+    send --> mon["Monitoring<br/>pages what the stages stored,<br/>pings the heartbeat"]
 ```
 
 It shows the order of the work, condensed from the diagram in

@@ -1,10 +1,10 @@
 """Monitoring's stage, the last of each decision: page what the others stored, then ping.
 
 Monitoring's row in the stage table reads every other stage's result for the
-decision but execution's read after the close, which pages its own halt, so it
-starts only once each is stored, a halt included, and it keeps the plan's order,
-so it reads its own result for the decision before. Its handler takes five
-steps, in order.
+decision but execution's read after the close and the daily report, which page
+their own halts, so it starts only once each is stored, a halt included, and it
+keeps the plan's order, so it reads its own result for the decision before. Its
+handler takes five steps, in order.
 
 1. **Read every stage's result** for the decision, and its own last status.
 2. **Page each stored halt that names no earlier one.** A result's `cause` is
