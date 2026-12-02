@@ -28,8 +28,9 @@ answer from being written over.
    write and the delivery leaves the blob unannounced, as a restarted writer
    finds.
 
-Nothing here deletes a blob, and a writer killed partway leaves only a
-temporary file, which no listing shows. Any error the file system raises
+Nothing here deletes a blob but `delete_if_match`, which only the `ithildin`
+tool calls, and a writer killed partway leaves only a temporary file, which no
+listing shows. Any error the file system raises
 beyond the refusals `core` names is `StoreUnavailable`, as S3's are.
 
 Two limits differ from S3. The folder must sit on a case-sensitive file
@@ -215,6 +216,21 @@ class FolderStore:
             raise StoreUnavailable(key, f"{type(error).__name__}: {error}") from None
         self._deliver(key, tag)
         return tag
+
+    def delete_if_match(self, key: str, etag: str) -> None:
+        """Delete the blob only while it carries `etag`, under the lock a rewrite takes."""
+        path = self._path(key)
+        try:
+            with self._locked(key):
+                try:
+                    info = path.stat()
+                except _NOT_A_BLOB:
+                    raise BlobMissing(key, "no blob at the key to delete") from None
+                if _tag(info) != etag:
+                    raise StaleTag(key, f"the blob's tag is {_tag(info)}, not {etag}")
+                path.unlink()
+        except OSError as error:
+            raise StoreUnavailable(key, f"{type(error).__name__}: {error}") from None
 
     def announce(self, key: str) -> None:
         """Send a stored blob's event again to each reader its routes name."""

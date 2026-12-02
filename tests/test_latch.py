@@ -1,9 +1,9 @@
 """The loss stop's latch: the fold of its entries, its firing, its completion and its state.
 
 docs/architecture/06-runtime.md's `#### What happens when the stop fires` gives
-the rules, and #156 the cases. A clear is made by hand here in the three steps
-#203's command will take: complete the firing, journal `stop_cleared`, and
-delete the blob on its tag.
+the rules, and #156 the cases. A clear is made by hand here in the steps
+`ithildin stop clear` takes, which tests/test_ithildin.py runs: complete the
+firing, journal `stop_cleared`, and delete the blob on its tag.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from ithildinruntime.journal import (
 )
 from ithildinruntime.risk import Gate
 from tests.support import gates
-from tests.support.journals import AT, planned, verdict
+from tests.support.journals import AT, BY, planned, verdict
 from tests.support.journals import started as journal_started
 from tests.support.order_world import ACCOUNT, CASH, DEPLOYMENT, RUN, World, halted, order
 
@@ -98,7 +98,7 @@ def test_a_firing_stands_until_a_clear_of_its_stored_blob() -> None:
     assert made.stop.fired and made.stop.standing.seq == seq
     made.add(StopStoredEntry(seq, "t-1"))
     assert made.stop.standing.stored == StopStoredEntry(seq, "t-1")
-    clear = made.add(StopClearedEntry(seq))
+    clear = made.add(StopClearedEntry(seq, "a person looked at the stop", BY))
     stop = made.stop
     assert not stop.fired and stop.covered == {"t-1"} and stop.tags == {"t-1": seq}
     assert stop.entries == {seq, seq + 1, clear}
@@ -114,7 +114,7 @@ def test_a_firing_under_an_id_an_entry_took_is_refused() -> None:
     made = Folded()
     seq = made.add(fired())
     made.add(StopStoredEntry(seq, "t-1"))
-    made.add(StopClearedEntry(seq))
+    made.add(StopClearedEntry(seq, "a person looked at the stop", BY))
     made.refused(fired(), f"the id entry {seq} took")
 
 
@@ -133,21 +133,25 @@ def test_a_store_or_a_clear_that_names_anything_but_the_standing_firing_is_refus
     seq = made.add(fired())
     made.refused(StopStoredEntry(named(seq), "t-1"), match)
     made.add(StopStoredEntry(seq, "t-1"))
-    made.refused(StopClearedEntry(named(seq)), match)
+    made.refused(StopClearedEntry(named(seq), "a person looked at the stop", BY), match)
 
 
 def test_a_clear_of_a_firing_whose_blob_was_never_stored_is_refused() -> None:
     made = Folded()
     seq = made.add(fired())
-    made.refused(StopClearedEntry(seq), "whose blob was never stored")
+    made.refused(
+        StopClearedEntry(seq, "a person looked at the stop", BY), "whose blob was never stored"
+    )
 
 
 def test_a_clear_of_a_covered_firing_is_refused() -> None:
     made = Folded()
     seq = made.add(fired())
     made.add(StopStoredEntry(seq, "t-1"))
-    made.add(StopClearedEntry(seq))
-    made.refused(StopClearedEntry(seq), "which is no firing that stands")
+    made.add(StopClearedEntry(seq, "a person looked at the stop", BY))
+    made.refused(
+        StopClearedEntry(seq, "a person looked at the stop", BY), "which is no firing that stands"
+    )
     made.refused(StopStoredEntry(seq, "t-2"), "which is no firing that stands")
 
 
@@ -156,7 +160,7 @@ def test_a_second_store_and_a_covered_tag_are_refused() -> None:
     seq = made.add(fired())
     made.add(StopStoredEntry(seq, "t-1"))
     made.refused(StopStoredEntry(seq, "t-2"), "is stored already")
-    made.add(StopClearedEntry(seq))
+    made.add(StopClearedEntry(seq, "a person looked at the stop", BY))
     again = made.add(fired("b" * 32))
     made.refused(StopStoredEntry(again, "t-1"), "a covered firing's blob had")
 
@@ -170,7 +174,7 @@ def test_a_past_verdict_stands_alone_until_a_firing_comes_and_then_belongs_to_it
     two = made.add(past_verdict(NAMES[1]))
     assert made.stop.standing.verdicts == (one, two)
     made.add(StopStoredEntry(seq, "t-1"))
-    made.add(StopClearedEntry(seq))
+    made.add(StopClearedEntry(seq, "a person looked at the stop", BY))
     assert not made.stop.fired
 
 
@@ -180,8 +184,8 @@ def test_a_verdict_inside_its_stop_is_not_kept_for_the_stop() -> None:
     assert not made.stop.fired and made.stop.entries == frozenset()
 
 
-def test_no_module_but_the_journal_builds_a_clear() -> None:
-    """Only #203's command clears a firing, so no worker builds the entry."""
+def test_no_module_but_the_tools_clear_builds_a_clear() -> None:
+    """Only `ithildin stop clear` clears a firing, so no worker builds the entry."""
     found = {
         str(path.relative_to(SRC))
         for path in SRC.rglob("*.py")
@@ -189,7 +193,7 @@ def test_no_module_but_the_journal_builds_a_clear() -> None:
         if isinstance(node, ast.Call)
         and "StopClearedEntry" in (getattr(node.func, "id", None), getattr(node.func, "attr", None))
     }
-    assert found == set()
+    assert found == {"runtime/ithildin/clears.py"}
 
 
 # Firing, through the order path
@@ -250,7 +254,8 @@ def test_the_order_after_a_firing_is_refused_with_the_firing_named_once_the_pric
     reason = halted(world, "loss stop stands")
     assert (
         f"entry {seq} fired it, on a day's loss of 100.0001 past its stop of 100.0000, measured "
-        "from the valuation of 2026-09-30. `ithildin stop clear --account paper-1` clears it"
+        f"from the valuation of 2026-09-30. `ithildin stop clear --account paper-1 --fired {seq} "
+        "--reason <why>` clears it"
     ) in reason
     assert world.state() is OrderState.REFUSED
     halted(
@@ -415,14 +420,14 @@ def test_a_store_that_refuses_the_stored_entry_leaves_the_firing_unstored_until_
     assert stop_kinds(world) == ["stop_fired", "stop_stored"]
 
 
-# Clearing by hand, in #203's three steps
+# Clearing by hand, in the steps `ithildin stop clear` takes
 
 
 def clear(world: World) -> None:
     """Complete the firing, journal its clear, and delete its blob on its tag."""
     world.account()._shared.latch.complete(world.report)
     stop = standing(world)
-    world.record(StopClearedEntry(stop.standing.seq))
+    world.record(StopClearedEntry(stop.standing.seq, "a person looked at the stop", BY))
     world.store.delete_if_match(KEY, stop.standing.stored.etag)
 
 
@@ -449,10 +454,11 @@ def test_a_clear_on_a_firing_with_one_record(refused: str) -> None:
 def test_a_clear_that_died_before_its_delete_holds_until_the_blob_goes() -> None:
     world = recovered()
     stop = standing(world)
-    world.record(StopClearedEntry(stop.standing.seq))
+    world.record(StopClearedEntry(stop.standing.seq, "a person looked at the stop", BY))
     assert not standing(world).fired
     reason = halted(world, "loss stop stands")
     assert "the journal holds no firing of it yet" in reason
+    assert "or it is a cleared firing's blob a clear's delete did not remove" in reason
     # A settle leaves a covered firing's blob alone, for the command's first step to delete.
     assert stop_kinds(world) == ["stop_fired", "stop_stored", "stop_cleared"]
     world.store.delete_if_match(KEY, stop.standing.stored.etag)
@@ -462,7 +468,7 @@ def test_a_clear_that_died_before_its_delete_holds_until_the_blob_goes() -> None
 def test_a_reading_inside_a_clear_is_a_new_firing_that_outlives_the_delete() -> None:
     world = recovered()
     stop = standing(world)
-    world.record(StopClearedEntry(stop.standing.seq))
+    world.record(StopClearedEntry(stop.standing.seq, "a person looked at the stop", BY))
     account = world.account()
     assert fire_in(world, account) == "" and not account._shared.latch.held()
     # The old blob is there, so the new firing is journaled and left unstored.
@@ -633,7 +639,7 @@ def test_an_orphan_blob_that_names_no_firing_this_account_can_take(taken: bool) 
     if taken:
         seq = world.record(fired())
         world.record(StopStoredEntry(seq, "t-old"))
-        world.record(StopClearedEntry(seq))
+        world.record(StopClearedEntry(seq, "a person looked at the stop", BY))
         made = StopBlob("a" * 32, ACCOUNT, None, None, None, PAST, "a copy", None)
     else:
         made = StopBlob("a" * 32, "paper-2", None, None, None, PAST, "another's", None)
@@ -706,7 +712,7 @@ def test_a_held_copy_is_let_go_once_the_journal_has_a_blob_for_the_firing() -> N
     # The firing stands with its blob stored, so the held copy is let go before any clear.
     account._shared.latch.complete(world.report)
     assert storage.unstored() == ()
-    world.record(StopClearedEntry(stop.standing.seq))
+    world.record(StopClearedEntry(stop.standing.seq, "a person looked at the stop", BY))
     world.store.delete_if_match(KEY, world.store.tags[KEY])
     account._shared.latch.complete(world.report)
     assert storage.unstored() == ()

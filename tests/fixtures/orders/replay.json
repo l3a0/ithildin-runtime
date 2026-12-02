@@ -97,7 +97,7 @@
   "newest_sent_at": "2026-10-01T19:40:42+00:00",
   "stop_alone": [45],
   "afterwards": {
-    "through": 76,
+    "through": 80,
     "rows": [[75, "x-1", 76]],
     "clears": {
       "51": [null],

@@ -46,6 +46,7 @@ from ithildinruntime.core import (
     is_broker_id,
     is_firing,
     is_halt_firing,
+    is_name,
     is_sha256,
     shows_instrument,
 )
@@ -53,7 +54,9 @@ from ithildinruntime.core import (
 __all__ = [
     "EXPLAINING",
     "KINDS",
+    "PERSON_KINDS",
     "RAW_LIMIT",
+    "REASON_LIMIT",
     "ROW_OUTCOMES",
     "AbandonedEntry",
     "AckEntry",
@@ -82,7 +85,11 @@ __all__ = [
     "StopClearedEntry",
     "StopFiredEntry",
     "StopStoredEntry",
+    "StrategyOffEntry",
+    "StrategyOnEntry",
+    "SwitchClearEntry",
     "SwitchDoneEntry",
+    "SwitchPullEntry",
     "TakeoverEntry",
     "UnmatchedFillEntry",
     "UnmatchedOrderEntry",
@@ -101,6 +108,9 @@ RAW_LIMIT = 65_536
 _WRITER = re.compile(r"[0-9a-f]{32}")
 # A firing's id, drawn at random when the firing is first held.
 _FIRING = re.compile(r"[0-9a-f]{32}")
+# The most characters a person's reason keeps, and the form of the ARN STS gives a caller.
+REASON_LIMIT = 1_000
+_ARN = re.compile(r"arn:aws[a-z-]*:(iam|sts)::[0-9]{12}:[A-Za-z0-9+=,.@_/:-]{1,1900}")
 # How much of a value from outside a halt shows, since its reason is stored and sent.
 _SHOWN = 80
 # What an answer to a `row_cancel` comes to. Only `open` leaves the cancel pending.
@@ -477,9 +487,15 @@ class StopStoredEntry:
 
 @dataclass(frozen=True)
 class StopClearedEntry:
-    """A person cleared the firing at entry `fired`, whose blob is then deleted."""
+    """A person cleared the firing at entry `fired`, whose blob is then deleted.
+
+    `reason` is the person's account of why the stop may be left behind, and
+    `by` is the ARN AWS's STS gave for the login that ran `ithildin stop clear`.
+    """
 
     fired: int
+    reason: str
+    by: str
 
 
 @dataclass(frozen=True)
@@ -573,18 +589,87 @@ class ClearEntry:
     - `release` is the SHA-256 of the release blob under the account's
       `releases/` prefix, or `None` where the clear names none.
     - `reason` is the person's account of why the halt may be left behind.
+    - `by` is the ARN AWS's STS gave for the login that ran `ithildin halt clear`.
 
     The fold keeps every `clear`, so a second one that names the same firing
     and release blob changes nothing the test reads, and one naming another
     release blob stands beside the first. It keeps one for a firing it knows
     nothing of, which releases nothing that does not stand, and an unmatched
-    entry counts only the clears journaled after it. No writer outside the tests writes one in this
-    release, because the kind must be read one release before any is written.
+    entry counts only the clears journaled after it. Only `runtime.ithildin`'s
+    `halt clear` builds one.
     """
 
     firing: str
     release: str | None
     reason: str
+    by: str
+
+
+@dataclass(frozen=True)
+class SwitchPullEntry:
+    """A person pulled the account's kill switch, the pull its blob's tag and stored time name.
+
+    It moves nothing in the book, because the blob is what stops trading, and
+    the entry only records it. The fold reads it one release before #352's
+    `switch pull` writes it.
+
+    - `switch` and `pulled_at` name the pull as `switch_done` names it: the
+      tag of the blob the command wrote, and when the store says it stored it.
+    - `reason` is the person's account of why, and `by` the ARN STS gave for
+      the login that ran the command.
+    """
+
+    switch: str
+    pulled_at: datetime
+    reason: str
+    by: str
+
+
+@dataclass(frozen=True)
+class SwitchClearEntry:
+    """A person cleared the kill switch's pull that `switch` and `pulled_at` name.
+
+    The command journals it before it deletes the blob on that tag, so a pull
+    that lands after the command's read keeps the switch set. It moves nothing
+    in the book.
+    """
+
+    switch: str
+    pulled_at: datetime
+    reason: str
+    by: str
+
+
+@dataclass(frozen=True)
+class StrategyOffEntry:
+    """A person switched one strategy off, by the `off.json` its tag and stored time name.
+
+    The storage port names a blob by its tag and stored time and names no S3
+    version, so the firing a sort keys on is named that way, as a pull is. It
+    moves nothing in the book, because the send reads the blob before each
+    order.
+    """
+
+    strategy: str
+    off: str
+    stored_at: datetime
+    reason: str
+    by: str
+
+
+@dataclass(frozen=True)
+class StrategyOnEntry:
+    """A person switched one strategy back on, naming the `off.json` it then deletes.
+
+    The command journals it before the delete, which carries `If-Match` on
+    `off`, so a switch-off that lands after its read keeps the strategy off.
+    """
+
+    strategy: str
+    off: str
+    stored_at: datetime
+    reason: str
+    by: str
 
 
 @dataclass(frozen=True)
@@ -642,6 +727,10 @@ Record = (
     | SwitchDoneEntry
     | ClearEntry
     | HoldEntry
+    | SwitchPullEntry
+    | SwitchClearEntry
+    | StrategyOffEntry
+    | StrategyOnEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -678,7 +767,22 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "switch_done": SwitchDoneEntry,
         "clear": ClearEntry,
         "hold": HoldEntry,
+        "switch_pull": SwitchPullEntry,
+        "switch_clear": SwitchClearEntry,
+        "strategy_off": StrategyOffEntry,
+        "strategy_on": StrategyOnEntry,
     }
+)
+# The kinds only a person writes, through `runtime.ithildin`, and the one list of them. None moves
+# a book recover stored, so the fold keeps each in `View.persons`, which the send's check for
+# another writer lets through, and each carries `by`. `core.READERS` names the same kinds.
+PERSON_KINDS: tuple[type, ...] = (
+    ClearEntry,
+    StopClearedEntry,
+    SwitchPullEntry,
+    SwitchClearEntry,
+    StrategyOffEntry,
+    StrategyOnEntry,
 )
 _NAMES: Mapping[type, str] = MappingProxyType({kind: name for name, kind in KINDS.items()})
 
@@ -824,6 +928,8 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield f"it names entry {record.fired}, which no journal holds"
             if isinstance(record, StopStoredEntry) and not record.etag:
                 yield "it names no tag"
+            if isinstance(record, StopClearedEntry):
+                yield from _person(record.reason, record.by)
         case SwitchDoneEntry():
             # The codec already refuses a `pulled_at` that is not a UTC time.
             if not record.switch:
@@ -835,8 +941,17 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield "it names no firing's id"
             if record.release is not None and not is_sha256(record.release):
                 yield "its release blob's SHA-256 is none"
-            if not record.reason:
-                yield "it gives no reason"
+            yield from _person(record.reason, record.by)
+        case SwitchPullEntry() | SwitchClearEntry():
+            if not record.switch:
+                yield "it names no tag"
+            yield from _person(record.reason, record.by)
+        case StrategyOffEntry() | StrategyOnEntry():
+            if not is_name(record.strategy):
+                yield "it names no strategy"
+            if not record.off:
+                yield "it names no tag"
+            yield from _person(record.reason, record.by)
         case HoldEntry():
             if not is_halt_firing(record.firing) or "/" in record.firing:
                 yield "it names no account halt's firing"
@@ -854,6 +969,16 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield "it names a holder and no expiry, or an expiry and no holder"
         case _:
             pass
+
+
+def _person(reason: str, by: str) -> Iterator[str]:
+    """The bounds of what a person's entry says: a reason, and the caller's ARN."""
+    if not reason:
+        yield "it gives no reason"
+    elif len(reason) > REASON_LIMIT:
+        yield f"its reason has {len(reason)} characters, more than {REASON_LIMIT}"
+    if _ARN.fullmatch(by) is None:
+        yield "it names no caller's ARN"
 
 
 def _fill_ids(fill: Fill) -> Iterator[str]:
