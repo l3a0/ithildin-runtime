@@ -7,8 +7,10 @@ say what each does for a person. Four rules hold for all four.
    their blob first, before STS names the caller, before `release_check.check`
    and before the journal is read, because the blob is what stops trading:
    execution reads `switch.json` and `off.json` before each order. Only the
-   entry waits on those, and where it refuses or cannot be made the
-   command says the stop stands unjournaled and why. `switch clear` and
+   entry waits on those. Where one refuses or does not answer, the command
+   says the stop stands unjournaled and why, and where an append of the entry
+   gets no answer, it reads the journal and says whether the entry is there,
+   or that it cannot tell. `switch clear` and
    `strategy on` resume trading, so they run the check before they write.
 2. **Only a strategy the table names.** `strategy off` and `strategy on` refuse
    a strategy `Account.strategies` does not name, since execution reads only
@@ -94,17 +96,24 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
     """
     key = kill_switch_key(account.name)
     stands = "the kill switch is pulled and stays pulled"
-    written, replaced = _stop(
-        tools.store,
-        key,
-        lambda: _blob(account, reason),
-        _Stop(
-            "the switch is pulled",
-            "the switch is not pulled",
-            "the switch may not be pulled",
-            f"`ithildin status --account {account.name}`",
-        ),
-    )
+    try:
+        written, replaced = _stop(
+            tools.store,
+            key,
+            lambda: _blob(account, reason),
+            _Stop(
+                "the switch is pulled",
+                "the switch is not pulled",
+                "the switch may not be pulled",
+                f"`ithildin status --account {account.name}`",
+            ),
+        )
+    except (Refused, Unreachable) as error:
+        if account.mode in _NO_BROKER:
+            raise
+        raise Unserved(
+            f"{error}. Meanwhile, cancel each order still open at the broker's own console"
+        ) from None
     pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
     say(f"{pulled}, beside a pull already set" if replaced else pulled)
     try:
@@ -274,9 +283,14 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     try:
         view = _stop_view(journal)
     except (Refused, Unreachable) as error:
+        where = (
+            f"{account.environment} builds no broker yet, so no order rests there"
+            if account.mode in _NO_BROKER
+            else "read and cancel what rests at the broker's own console"
+        )
         raise type(error)(
             f"{stays}, and entry {seq} journals it, but its open orders could not be listed: "
-            f"{error}. Run `ithildin status --account {account.name}` to read them"
+            f"{error}. Meanwhile, {where}"
         ) from None
     say(_resting(view, strategy))
 
@@ -377,53 +391,72 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
             # S3's 409: a conditional write raced this one, and this one did not land.
             continue
         except StoreError as error:
-            raise _unsure(store, key, said, error) from None
+            raise _unsure(store, key, said, error, "create") from None
         try:
             was = store.head(key)
+        except BlobMissing:
+            continue
+        except StoreError as error:
+            raise _unsure(store, key, said, error, "read of the tag") from None
+        try:
             return store.replace_if_match(key, body, sha256_of(body), was.etag), True
         except (StaleTag, BlobMissing, Conflict):
             # Another stop or a release landed after the read, or raced this write. Write a
             # version of this run's own over whatever stands.
             continue
         except StoreError as error:
-            raise _unsure(store, key, said, error) from None
+            raise _unsure(store, key, said, error, "rewrite") from None
     raise _unsure(store, key, said, None)
 
 
 def _unsure(
-    store: BlobStore, key: str, said: _Stop, error: StoreError | None
+    store: BlobStore, key: str, said: _Stop, error: StoreError | None, step: str = "write"
 ) -> Refused | Unreachable:
     """A stop's write that may not have landed: read the key once, then say what stands.
 
     The stop is said to be in force only where that read shows a version. A
+    create with no answer can still land after the read, so a read that shows
+    none says the stop may not be in force rather than that it is not. A
     refusal by policy, 403, answers the same on every rerun, so it refuses.
     Anything else, other writers winning every try included, may answer on a
-    rerun, which writes a version of its own.
+    rerun, which writes a version of its own. `step` names what failed: the
+    write, or the read of the tag before a rewrite.
     """
+    late = False
     if error is None:
         why = (
             f"other writers changed {key} {_VIEWS} times in a row, so this run's write did not land"
         )
     elif error.answer.startswith("403"):
         why = (
-            f"the store refused this login's write of {key} ({error.answer}), and a rerun under "
+            f"the store refused this login's {step} of {key} ({error.answer}), and a rerun under "
             "it gets the same answer"
         )
     else:
-        why = f"this run's write of {key} may not have landed ({error.answer})"
+        late = step == "create"
+        why = f"this run's {step} of {key} got no answer ({error.answer})"
     try:
         store.head(key)
     except BlobMissing:
-        what = f"{why}. A read shows no version at {key}, so {said.off}"
+        if late:
+            what = (
+                f"{why}. A read shows no version at {key}, but the write may still land, so "
+                f"{said.maybe}. Run {said.status} to read whether it stands"
+            )
+        else:
+            what = f"{why}. A read shows no version at {key}, so {said.off}"
     except StoreError as again:
+        answered = "refused" if again.answer.startswith("403") else "got no answer"
         what = (
-            f"{why}, and a read of {key} got no answer ({again.answer}), so {said.maybe}. Run "
+            f"{why}, and a read of {key} {answered} ({again.answer}), so {said.maybe}. Run "
             f"{said.status} to read whether it stands"
         )
     else:
         what = f"{why}. A read shows a version standing at {key}, so {said.on}"
     if error is not None and error.answer.startswith("403"):
         return Refused(what)
+    if error is None:
+        return Unreachable(f"{what}. Run the command again")
     return Unreachable(f"{what}. Run the command again once the store answers")
 
 
@@ -511,18 +544,32 @@ def _journal(
                     error, f"{what} was not journaled", f"{what} was not journaled"
                 ) from None
             # An append with no answer may have landed, so read the journal once to settle it.
+            # An entry the read does not show can still land after it, so only a found entry
+            # settles anything.
+            rerun = (
+                "Run the command again once the store answers, and it writes and journals a stop "
+                "of its own"
+            )
             try:
                 view = journal.view()
-            except (StoreError, Halt):
+            except Halt as halt:
                 raise _Unknown(
                     f"{what} may have been journaled ({error.answer}), and the journal could not "
-                    f"be read again to tell. Run `ithildin status --account {account.name}` once "
-                    "the store answers"
+                    f"be read again to tell: {halt.reason}. If it holds a kind this checkout does "
+                    "not read, update the checkout"
+                ) from None
+            except StoreError as again:
+                raise _Unknown(
+                    f"{what} may have been journaled ({error.answer}), and the journal could not "
+                    f"be read again to tell ({again.answer}). {rerun}"
                 ) from None
             found = next(((n, e) for n, e in view.persons.items() if same(e)), None)
             if found is not None:
                 return found
-            raise Unreachable(f"{what} was not journaled ({error.answer})") from None
+            raise _Unknown(
+                f"{what} got no answer ({error.answer}), and the journal does not show it yet, "
+                f"though it may still land. {rerun}"
+            ) from None
         return ack.seq, record
     raise Unreachable(f"other writers took the number of {what} {_VIEWS} times in a row")
 
@@ -754,8 +801,8 @@ def _look_up(
         raise Unreachable(
             f"the release is journaled, but {what} at {key} may not have been deleted "
             f"({error.answer}), and reading it again got no answer ({again.answer}). A rerun "
-            "only deletes this version, but journals and deletes any later one it finds, so run "
-            "`ithildin status` first and read why a version stands"
+            "only deletes this version, but journals and deletes any later one it finds, so "
+            "first read why a version stands from the journal entry that names it"
         ) from None
     if stands.etag != tag:
         raise Refused(f"the release is journaled, but {key} now holds a later version: {later}")
@@ -768,7 +815,7 @@ def _look_up(
         raise Unreachable(
             f"the release is journaled, but {what} at {key} may not have been deleted: two "
             f"deletes got no answer ({last.answer}). A rerun only deletes this version, but "
-            "journals and deletes any later one it finds, so run `ithildin status` first and "
-            "read why a version stands"
+            "journals and deletes any later one it finds, so first read why a version stands "
+            "from the journal entry that names it"
         ) from None
     say(f"deleted {what} at {key}")

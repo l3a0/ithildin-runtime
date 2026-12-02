@@ -1103,7 +1103,7 @@ def test_a_stop_reason_exactly_at_the_limit_is_journaled_whole() -> None:
         (
             StoreUnavailable("journal/x", "503 SlowDown"),
             ithildin.UNREACHABLE,
-            "was not journaled (",
+            "does not show it yet, though it may still land",
         ),
         (StoreUnavailable("journal/x", "403 AccessDenied"), ithildin.REFUSED, "was not journaled"),
         (Halt("the fold refuses the entry"), ithildin.REFUSED, "the journal refuses"),
@@ -1115,9 +1115,15 @@ def test_a_stop_whose_own_append_fails_stands_unjournaled(kind, failure, code, s
     store.fail = failure
     got, _, err = run(store, *argv)
     assert got == code and key in store.blobs and persons(store) == []
-    assert f"{stands}, but it is not journaled" in err and said in err
-    rerun = f"writes and journals a {'pull' if kind == 'pull' else 'switch-off'} of its own"
-    assert rerun in err
+    assert said in err
+    if failure.__class__ is StoreUnavailable and failure.answer.startswith("503"):
+        # An append with no answer can still land, so the line does not say it did not.
+        assert f"{stands}, but whether it is journaled is not known" in err
+        assert "writes and journals a stop of its own" in err and "is not journaled" not in err
+    else:
+        assert f"{stands}, but it is not journaled" in err
+        rerun = f"writes and journals a {'pull' if kind == 'pull' else 'switch-off'} of its own"
+        assert rerun in err
     # A store that did not answer gets the stop's own rerun rule, and no other.
     assert "journals each entry at most once" not in err
 
@@ -1130,7 +1136,7 @@ def test_a_pull_whose_append_fails_still_reads_for_its_cancels(broker) -> None:
     # The cancels were done, so the pull's own failure is what the run ends on.
     assert code == ithildin.UNREACHABLE and slept == [120.0]
     assert "says execution's cancels for this pull are done" in out
-    assert "stays pulled, but it is not journaled" in out
+    assert "stays pulled, but whether it is journaled is not known" in out
 
 
 class Broken(Memory):
@@ -1190,6 +1196,8 @@ def test_a_stop_whose_every_write_loses_says_whether_a_version_stands(kind) -> N
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key not in store.blobs and persons(store) == []
     assert f"A read shows no version at {key}, so {off}" in err and on not in err
+    # Other writers answered every try, so the line does not say to wait for the store.
+    assert err.rstrip().endswith("Run the command again")
     store = AlwaysRaced(ready().blobs)
     put(store, key, b"{}")
     store.key = key
@@ -1328,7 +1336,8 @@ class Unsure(Memory):
     unread: str | None = None
 
     def create(self, key, data, sha256):
-        self._fail(key)
+        if self.then != "deleted":
+            self._fail(key)
         return super().create(key, data, sha256)
 
     def replace_if_match(self, key, data, sha256, etag):
@@ -1353,7 +1362,8 @@ def test_a_stop_says_it_is_in_force_only_where_a_read_shows_a_version(kind) -> N
     store.key, store.then = key, "deleted"
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key not in store.blobs
-    assert f"may not have landed (503 no answer). A read shows no version at {key}, so {off}" in err
+    said = f"rewrite of {key} got no answer (503 no answer). A read shows no version at {key}"
+    assert f"{said}, so {off}" in err
     assert on not in err
     # The first write gets no answer, and the read of the key gets none either.
     store = Unsure(ready().blobs)
@@ -1365,7 +1375,7 @@ def test_a_stop_says_it_is_in_force_only_where_a_read_shows_a_version(kind) -> N
     store.key, store.answer = key, "403 AccessDenied"
     code, _, err = run(store, *argv)
     assert code == ithildin.REFUSED and key not in store.blobs
-    assert "refused this login's write" in err and f"so {off}" in err
+    assert "refused this login's create" in err and f"so {off}" in err
 
 
 class Landed(Journaling):
@@ -1472,7 +1482,8 @@ def test_a_release_whose_lookup_cannot_settle_its_delete_never_says_it_is_done(k
     store.then = "unread"
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key in store.blobs
-    assert "may not have been deleted" in err and "run `ithildin status` first" in err
+    assert "may not have been deleted" in err and "from the journal entry that names it" in err
+    assert "ithildin status" not in err
     store = Settling(ready().blobs)
     pulled(store) if kind == "switch" else off(store)
     store.then = "raced"
@@ -1490,16 +1501,16 @@ def test_a_clear_that_loses_to_a_later_pull_says_to_read_why_it_was_made() -> No
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))
-def test_a_stop_whose_first_write_gets_no_answer_and_landed_nothing_says_so(kind) -> None:
+def test_a_stop_whose_first_write_gets_no_answer_says_it_may_still_land(kind) -> None:
     argv, key, _ = STOPS[kind]
     on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
-    off = "the switch is not pulled" if kind == "pull" else f"{CHAN} is not off"
+    maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
     store = Unsure(ready().blobs)
     store.key = key
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key not in store.blobs and persons(store) == []
-    assert f"may not have landed (503 no answer). A read shows no version at {key}, so {off}" in err
-    assert on not in err
+    assert f"create of {key} got no answer (503 no answer). A read shows no version at {key}" in err
+    assert f"but the write may still land, so {maybe}" in err and on not in err
 
 
 @pytest.mark.parametrize("kind", sorted(RELEASES))
@@ -1569,3 +1580,42 @@ def test_a_stop_tries_its_write_eight_times_and_no_more(kind) -> None:
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and store.writes == 8 and key not in store.blobs
     assert "8 times in a row" in err
+
+
+def test_a_pull_on_an_account_with_a_broker_whose_write_is_unsure_names_the_console(
+    broker,
+) -> None:
+    store = Unsure(ready(PAPER.name).blobs)
+    store.key = kill_switch_key(PAPER.name)
+    code, out = run_on(store, _no_sleep, now=AT)
+    assert code == ithildin.UNSERVED
+    assert "cancel each order still open at the broker's own console" in out
+
+
+@pytest.mark.parametrize(
+    ("mode", "where"),
+    [(Mode.SHADOW, "no order rests there"), (Mode.PAPER, "the broker's own console")],
+)
+def test_a_journaled_switch_off_whose_orders_cannot_be_listed_says_where_they_are(
+    mode, where, monkeypatch
+) -> None:
+    if mode is Mode.PAPER:
+        monkeypatch.setattr(switches, "_NO_BROKER", frozenset())
+    store = Afterwards(ready().blobs)
+    code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
+    assert code == ithildin.UNREACHABLE and where in err and "ithildin status" not in err
+
+
+def test_a_stops_tag_read_that_is_refused_says_it_was_the_read() -> None:
+    class Unreadable(Memory):
+        def head(self, key):
+            if key == SWITCH and key in self.blobs:
+                raise StoreUnavailable(key, "403 AccessDenied")
+            return super().head(key)
+
+    store = Unreadable(ready().blobs)
+    pulled_store = store
+    store.create(SWITCH, b"{}", "")
+    code, _, err = run(pulled_store, "switch", "pull", "--account", NAME)
+    assert code == ithildin.REFUSED and "refused this login's read of the tag" in err
+    assert f"a read of {SWITCH} refused (403 AccessDenied)" in err
