@@ -444,7 +444,7 @@ def _unjournaled(error: Refused | Unreachable, stands: str, rerun: str) -> Refus
 
 def _journaled(seq: int, entry: Record, by: str, what: str) -> str:
     """Say which entry journals the stop, and who wrote it where another run did."""
-    who = getattr(entry, "by", by)
+    who = entry.by if isinstance(entry, SwitchPullEntry | StrategyOffEntry) else by
     if who == by:
         return f"entry {seq} journals {what}, by {_who(by)}"
     return f"entry {seq} already journals {what}, by {_who(who)}, so this run journals nothing more"
