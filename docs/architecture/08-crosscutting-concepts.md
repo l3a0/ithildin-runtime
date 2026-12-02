@@ -27,7 +27,7 @@ erDiagram
     RUN ||--o{ JOURNAL_ENTRY : "writes"
     JOURNAL_ENTRY }o--o| ORDER : "records a step of"
     ORDER ||--o{ FILL : "fills by"
-    RUN ||--o{ REPORT : "reports each decision"
+    RUN ||--o{ REPORT : "reports each session"
     RUN ||--o{ SIGNAL : "records"
     RUN ||--o{ DECISION_RESULT : "ends each stage's decision with"
     DECISION_RESULT ||--o{ OUTPUT_FILE : "lists"

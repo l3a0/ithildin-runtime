@@ -73,13 +73,8 @@ CLAIM_UNREAD = Kind(
     clears=Clears.OWNER,
 )
 WATCH_SILENT = Kind("monitoring.watch-silent", _MONITORING, "Monitoring's watch has gone silent")
-REPORT_HALT = Kind(
-    "monitoring.report",
-    _MONITORING,
-    "The daily report halts",
-    first=EXPLAIN,
-    clears=Clears.BY_MODE,
-)
+# Nothing waits on the report's halt, so it needs no clear.
+REPORT_HALT = Kind("monitoring.report", _MONITORING, "The daily report halts", first=EXPLAIN)
 REPORT_FIGURE = Kind("monitoring.report-figure", _FILLS, "A report figure is missing")
 REPORT_LATE = Kind(
     "monitoring.report-late", _SAMPLES, "The daily report's last run is past its bound"

@@ -780,9 +780,9 @@ The figure below is a C4 dynamic diagram of a clean stop in shadow, paper and li
 
 ```mermaid
 sequenceDiagram
-    participant W as Every other worker
+    participant W as Every worker but execution and monitoring
     participant E as Execution
-    participant M as Monitoring's daily report
+    participant M as Monitoring
     participant B as Broker
     participant J as Journal
     participant F as Blob store
@@ -801,9 +801,11 @@ sequenceDiagram
     S->>F: stores the run's stop
     F-->>W: the stop's event reaches every other worker
     F-->>E: the stop's event reaches execution
+    F-->>M: the stop's event reaches monitoring
     F-->>O: the stop's event reaches every other instance
     W->>W: exits cleanly
     E->>E: exits cleanly
+    M->>M: exits cleanly
     O->>O: exits cleanly
     Note over W,O: The stop ends the run
     T->>T: stops every unit later still, in case a stop is lost
@@ -865,8 +867,9 @@ cleanly, which its unit does not restart.
 
 ### Rule 7: monitoring tells the owner once
 
-**Monitoring tells the owner once.** Monitoring, the one worker that reads
-every component's results, apart from execution's read after the close and the daily report, which page their own halts so that no decision's ping waits for the close, and holds the alert channel, journals every
+**Monitoring tells the owner once.** Execution's read after the close and the daily report page
+their own halts, so no decision's ping waits for the close. Monitoring, the one worker that reads
+every other component's results and holds the alert channel, journals every
 halt with its reason and raises an alarm on the halt that names no
 earlier one. Within one run, a run of halts with the same reason alarms
 once, and again only after a decision succeeds, so a fault that persists
@@ -1375,7 +1378,7 @@ Monitoring alarms a second time if that entry has not appeared within a
 deadline of the pull, naming the broker's own console as the next step.
 [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds that alarm, and nothing under `monitoring/` builds it yet. The page on a late cancel does not stand in for it, because that page fires only while execution runs the pass, and the cases below are the times it does not run.
 No worker sends an order with the switch set. Monitoring's report of each decision, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
-builds, says the switch is set.
+holds and has not built, says the switch is set.
 
 **How long a pull waits when the instance that heard it stops serving it.** The instance that received the pull's event holds its message while the pass is owed, and extends it, so no other instance receives it meanwhile. Four numbers set the wait.
 
@@ -1902,7 +1905,7 @@ The price is seven things.
    through about five steps, so a slow day that delays each by two minutes
    can push the close−20 decision past the cutoff, close−12 as this doc proposes, where execution
    journals its orders `Abandoned` rather than sending them late.
-   Monitoring records each step's delay in the decision's report, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds, alarms
+   Monitoring is to record each step's delay in the decision's report, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds and has not built, and to alarm
    when a decision's total passes a share of the eight minutes, and the
    paper gate names the measured delay.
 4. Deadlines and heartbeat limits long enough to cover delivery's slow tail,
@@ -2157,7 +2160,7 @@ Five rules keep a day of decisions safe.
       which a market-on-close order stays as sent.
    An open order still wanted as it stands is left resting, so it is
    neither sent again nor left out of a limit.
-4. **The dead-man check follows the schedule.** Monitoring pings last at each
+4. **The dead-man check follows the schedule.** Monitoring pings as its stage's last step at each
    decision, and the heartbeat service's check runs on the
    deployment's schedule, a check by cron expression on the exchange's clock, one of the rules stated on the exchange's clock, as architecture/08-crosscutting-concepts.md's `### File formats and keys` says, with a grace period, `HEARTBEAT_GRACE`, that exceeds the longest chain of worker deadlines and stays under monitoring's one-hour withhold after a refused push. On a
    market holiday the supervisor writes a plan with no decisions, and

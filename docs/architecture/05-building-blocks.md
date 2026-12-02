@@ -151,7 +151,7 @@ Two groups of workers run at the same time.
 
 1. Execution's recovery for a decision waits for data's snapshot and for its
    own send result and read after the close for the decision before, so it reads the broker at the
-   decision's own time, and reconciles the book with the broker itself, halting on a difference. A monitoring stage that repeats the check is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred.
+   decision's own time, and reconciles the book with the broker itself, halting on a difference. A monitoring stage that repeats the check is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and not built yet.
 2. Alpha and cost need only the snapshot, and risk also needs the reconciled
    book, the hard caps as recover read them and the session's valuation, so the
    three models overlap. Portfolio construction reads those three files and the

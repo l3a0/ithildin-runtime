@@ -109,7 +109,6 @@ class Day:
             run=self.run,
             release=RELEASE,
             config_hashes=TABLE.hashes_for(REPORT_STAGE),
-            live=False,
         )
 
     def close(self, at: datetime, halt: str | None = None, file: bool = True) -> None:
@@ -527,15 +526,13 @@ def test_two_halts_of_the_report_in_one_run_page_twice(world: World) -> None:
     assert [a.row for a in world.channel.alarms] == [REPORT_HALT.row] * 2
 
 
-def test_the_reports_halt_on_a_live_account_is_the_owners_to_clear(world: World) -> None:
+def test_the_reports_halt_needs_no_clear(world: World) -> None:
     day = Day(world, MONDAY)
     at = day.decisions[-1]
     day.close(at)
     world.store.refused = output_key(DEPLOYMENT, day.run, at, REPORT_STAGE, REPORT_OUTPUT)
-    stage = day.stage()
-    stage._live = True  # noqa: SLF001
-    stage(_Item(at), lambda: None)
-    assert [a.clears for a in world.channel.alarms] == [Clears.OWNER]
+    day.stage()(_Item(at), lambda: None)
+    assert [a.clears for a in world.channel.alarms] == [Clears.NOBODY]
 
 
 def test_an_unexpected_error_in_a_check_pages_and_halts_nothing(world: World) -> None:
@@ -621,3 +618,30 @@ def test_a_listed_report_that_is_gone_reads_as_missing(world: World) -> None:
     (world.root / output_key(DEPLOYMENT, wednesday.run, at, REPORT_STAGE, REPORT_OUTPUT)).unlink()
     jobs(world, friday.run).check(friday.decisions[-1])
     assert len(late_pages(world)) == 1 and "report.json is not stored" in late_pages(world)[0]
+
+
+def test_a_report_result_naming_another_decision_reads_as_missing(world: World) -> None:
+    wednesday, friday = Day(world, WEDNESDAY), Day(world, FRIDAY)
+    wednesday.store_plan()
+    at = wednesday.decisions[-1]
+    other = DecisionResult(wednesday.header(REPORT_STAGE, at - timedelta(minutes=5)), (), None)
+    data = encode(other)
+    world.store.create(
+        result_key(DEPLOYMENT, wednesday.run, at, REPORT_STAGE), data, sha256_of(data)
+    )
+    jobs(world, friday.run).check(friday.decisions[-1])
+    assert len(late_pages(world)) == 1 and "names the decision at" in late_pages(world)[0]
+
+
+def test_a_read_the_store_refuses_names_its_code(world: World) -> None:
+    wednesday, friday = Day(world, WEDNESDAY), Day(world, FRIDAY)
+    wednesday.finished()
+    world.store.unread = plan_key(DEPLOYMENT, wednesday.run)
+    world.store.unread_answer = "403 AccessDenied: not this role"
+    jobs(world, friday.run).check(friday.decisions[-1])
+    assert "could not be read: StoreUnavailable 403 AccessDenied" in world.channel.alarms[0].reason
+    world.store.unread = result_key(
+        DEPLOYMENT, wednesday.run, wednesday.decisions[-1], REPORT_STAGE
+    )
+    jobs(world, "2026-11-30").check(datetime(2026, 11, 26, 20, 40, tzinfo=UTC))
+    assert "could not be read: StoreUnavailable 403 AccessDenied" in late_pages(world)[0]

@@ -36,7 +36,6 @@ from ithildinruntime.core import (
     REPORT_OUTPUT,
     AfterClose,
     BlobRef,
-    Clears,
     DecisionResult,
     Halt,
     Progress,
@@ -113,14 +112,12 @@ class ReportStage:
         run: str,
         release: str,
         config_hashes: Mapping[str, str],
-        live: bool,
     ) -> None:
         self._storage = storage
         self._pages = pages
         self._decisions = tuple(decisions)
         self._deployment = deployment
         self._plan_run = run
-        self._live = live
         self._run = StageRun(
             storage,
             format=_FORMAT,
@@ -152,7 +149,6 @@ class ReportStage:
                 f"the daily report stored a halt at the decision of {at:%Y-%m-%dT%H:%M}Z, so "
                 f"no report of that session is written: {halt.reason}",
                 scope=f"report:{halt_digest(halt.reason)}",
-                clears=Clears.on(self._live),
             )
             name = f"report-halt-{halt_digest(halt.reason)}"
             self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))

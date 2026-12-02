@@ -138,10 +138,11 @@ class Refusing(FolderStore):
 
     refused: str | None = None
     unread: str | None = None
+    unread_answer = "no answer"
 
     def get(self, key: str) -> bytes:
         if self.unread is not None and key == self.unread:
-            raise StoreUnavailable(key, "no answer")
+            raise StoreUnavailable(key, self.unread_answer)
         return super().get(key)
 
     def create(self, key: str, data: bytes, sha256: str) -> str:

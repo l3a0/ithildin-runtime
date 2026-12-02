@@ -779,14 +779,14 @@ At a session's other decisions the stage reads nothing and stores its result at 
 
 Monitoring reads whether the daily report was written at each decision and each ping-only entry, before the ping, in `monitoring/jobs.py`.
 
-1. **Which report is owed.** The latest session opened by the entry's time owes its report once its close has passed, as at an early close's ping-only entry. On a market holiday that is the session before the holiday. Otherwise the session before the entry's own owes. So the bound is one session, and a weekend, a holiday or a half day pages nothing.
+1. **Which report is owed.** The latest session opened by the entry's time owes its report once its close has passed, as at an early close's ping-only entry. On a market holiday that is the session before the holiday. Otherwise the session before the entry's own owes. So the bound is one session, or the same day's ping-only entry after an early close, and a weekend, a holiday or a half day pages nothing.
 2. **Where it looks.** In shadow, paper and live a run is one session keyed by its date, so monitoring reads that run's `plan.json` for its last decision and the report's result there, with no listing. A run with no `plan.json`, such as the day before a deployment's first session, owes nothing, since the dead-man check and the session-ready check already page a session that never started.
 3. **What reads as missing.** No result, a halted one, one that names another decision or does not list the report once, or a report that is gone, whose bytes differ from what the result lists, or whose read the store does not answer.
 4. **How it pages.** Once per cause in a run. A read of the plan or a question of the session table that fails pages as its own cause. Neither halts monitoring's stage or withholds the ping, apart from a push the channel refused, which withholds as every page does.
 
-A backtest reads none of this, since its one run spans many sessions. The first session after a release that adds the report pages once for the session before, whose run wrote none.
+A backtest reads none of this, since its one run spans many sessions. The first session after a release that adds the report pages once for the session before, whose run wrote none. The running match and the retiring check of [#373](https://github.com/l3a0/ithildin-runtime/issues/373) are the next jobs monitoring's age check reads.
 
-The price of the report's row is that the supervisor's stop waits for it as for every stage. A report that hangs, or a halt the store will not take, leaves the run with no stop, so the stall alarm pages an hour after the close and the next session's start holds every strategy, which on live only the owner clears. The running match and the retiring check of [#373](https://github.com/l3a0/ithildin-runtime/issues/373) are the next jobs it reads.
+The price of the report's row is that the supervisor's stop waits for it as for every stage. A report that hangs, or a halt the store will not take, leaves the run with no stop, so the stall alarm pages an hour after the close and the next session's start holds every strategy, which on live only the owner clears.
 
 ### If an instance dies in the middle of a send
 
@@ -863,7 +863,7 @@ Every halt takes the same route.
    read first, and its halt names that file.
 2. Every worker downstream finds that halt as its input's result, writes its
    own halt naming it, skips the decision and goes on to its next one.
-3. Monitoring, which reads every component's results but execution's read after the close and the daily report, which page their own halts so that no decision's ping waits for the close, journals every halt,
+3. Execution's read after the close and the daily report page their own halts, so no decision's ping waits for the close. Monitoring reads every other component's results, journals every halt,
    raises an alarm on the halt that names no earlier one, once per reason in
    a run until a decision succeeds, and pings the
    heartbeat service. Its own halt on a store outage pages about once in each
@@ -1172,12 +1172,9 @@ Execution trades the difference between a target and the book, so a book the bro
 
 #### Who compares the book with the broker
 
-Two workers compare the broker with the sum of the strategies' books.
+Execution's recover stage compares the broker with the sum of the strategies' books before a decision trades, through `core.reconcile`, which [One function lists the differences from the broker](05-building-blocks.md#one-function-lists-the-differences-from-the-broker) describes. A monitoring stage that compares them again, through the same function, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and not built yet.
 
-1. Execution's recover stage compares them before a decision trades, through `core.reconcile`, which [One function lists the differences from the broker](05-building-blocks.md#one-function-lists-the-differences-from-the-broker) describes.
-2. A monitoring stage that compares them again, through the same function, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and deferred.
-
-Both compare positions, open orders and cash, exactly and with no tolerance. So an order the broker holds and the journal marks lost or abandoned halts the day it appears, not the day it fills.
+The comparison covers positions, open orders and cash, exactly and with no tolerance. So an order the broker holds and the journal marks lost or abandoned halts the day it appears, not the day it fills.
 
 #### What each difference leads to
 
@@ -1291,7 +1288,7 @@ The kill switch is a command, not a running process. It creates a blob at one ke
 3. That instance cancels every resting order in the account, stamped or not, through the order path and by the broker's order id: the union of the orders the journal holds open and the orders the broker lists, so an empty or failed answer never reads as nothing to cancel. Each cancel is journaled before it is sent and checks the lease's tag just before its broker call. A cancel whose answer is lost is looked up first, and repeated only when the lookup shows the order still working and no cancel pending, at most a written number of times, as rule 6 of [Faults are expected](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs) says. An order in doubt is looked up first, and cancelled once the lookup acknowledges it. A row of one the lookup leaves in doubt is cancelled by the row's broker id alone, and the order stays in doubt. It reads the broker again, and cancels each order a later read lists that has no cancel pending or in doubt, until a successful read lists no open orders. It journals that the cancels are done only once that read lists none and a lookup has settled each journal order the broker no longer lists, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. If that entry is not journaled by the pull's deadline, monitoring raises its second alarm, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says.
 4. `ithildin switch pull` reads the journal once at a deadline before the cancel cutoff, and names the broker's own console when the done entry is not there or cannot be read, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says.
 
-Monitoring's report says the switch is set.
+Monitoring's report of each decision, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds and has not built, says the switch is set.
 
 ##### What is built of the pull
 

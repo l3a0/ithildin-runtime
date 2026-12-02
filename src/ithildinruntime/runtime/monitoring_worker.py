@@ -199,7 +199,6 @@ class MonitoringWorker:
                 run=plan.run,
                 release=plan.release,
                 config_hashes=table.hashes_for(reported.name),
-                live=Mode(mode) is Mode.LIVE,
             )
 
 
