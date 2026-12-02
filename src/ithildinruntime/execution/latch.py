@@ -49,6 +49,7 @@ from ithildinruntime.journal import (
     View,
     orphan_firing,
     owed,
+    read_stop,
     stop_blob,
     verdict_firing,
 )
@@ -162,18 +163,13 @@ class Latch:
         A blob that cannot be read reads as unreadable whatever else is found,
         because an unreadable stop holds the close too.
         """
-        try:
-            tries(lambda: self._store.get(self._key))
-            found = True
-        except BlobMissing:
-            found = False
-        except Exception as error:
-            return StopState.UNREADABLE, code_of(error)
+        # journal.stop.read_stop decides the state, and `ithildin status` reads it the same way.
+        state, error = read_stop(view.stop, lambda: tries(lambda: self._store.get(self._key)))
+        if error is not None:
+            return state, code_of(error)
         with self._lock:
             held = bool(self._pending)
-        if held or view.stop.fired or found:
-            return StopState.FIRED, ""
-        return StopState.ABSENT, ""
+        return (StopState.FIRED if held else state), ""
 
     def said(self, view: View, state: StopState, error: str) -> str:
         """A stop that stands, in words: what fired it, its reading, and what clears it."""

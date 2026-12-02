@@ -52,11 +52,20 @@ from ithildinruntime.core import (
     release_pin_key,
 )
 
-__all__ = ["GhCli", "GitHub", "Refused", "Unreachable", "check", "running"]
+__all__ = ["GhCli", "GitHub", "Refused", "Unreachable", "check", "is_run", "running"]
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def is_run(name: str) -> bool:
+    """Whether a folder under `runs/<deployment>/` is a run a session holds, named by its date.
+
+    `running` and the reading commands list runs by this one test, so the two agree
+    on what a run is. A backtest's span is no session's run, so it is left out.
+    """
+    return _RUN.fullmatch(name) is not None
 
 
 class Refused(Exception):
@@ -146,7 +155,7 @@ def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]
     stopped: set[str] = set()
     for key in keys:
         run, _, rest = key.removeprefix(prefix).partition("/")
-        if _RUN.fullmatch(run) is None or run < since.isoformat():
+        if not is_run(run) or run < since.isoformat():
             continue
         if rest == "stop.json":
             stopped.add(run)
