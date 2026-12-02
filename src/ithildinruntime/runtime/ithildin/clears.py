@@ -33,7 +33,6 @@ from ithildinruntime.core import (
     StrategyHalt,
     account_halts_prefix,
     caps_key,
-    code_of,
     decode,
     encode,
     find_in,
@@ -200,7 +199,7 @@ def _matched_past_hold(
         data = None if key is None else tools.store.get(key)
         hold = decode(data, StrategyHalt) if data is not None else None
     except StoreError as error:
-        raise Unreachable(f"{firing}'s blob could not be read: {code_of(error)}") from None
+        raise _store_said(error, f"{firing}'s blob could not be read") from None
     except CodecError as error:
         raise Refused(
             f"{firing}'s blob is no strategy's halt this release reads ({error}), so no run of "

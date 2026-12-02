@@ -760,7 +760,7 @@ Then the run ends in three steps.
 2. The stop's event reaches each worker and every other supervisor instance.
 3. Each of them exits cleanly, and the stop ends the run.
 
-That timing lets execution serve a pull until the last moment a cancel could land, reconciles the closing auction's fills the same evening, and judges each request whose orders have ended the same evening too.
+That timing lets execution serve a pull until the last moment a cancel could land, reconciles the closing auction's fills the same evening, and judges each request up to the first one still in flight the same evening too.
 
 #### What execution reads after the close
 

@@ -497,19 +497,20 @@ def test_a_store_fault_on_the_holds_blob_is_unreachable_not_refused() -> None:
         1,
     )
     real = store.get
+    reads: list[str] = []
 
     def get(key: str) -> bytes:
-        if key == held:
+        # The first read, of the captures the blob names, passes, and the clear's own fails.
+        reads.append(key)
+        if key == held and reads.count(held) == 2:
             raise StoreUnavailable(key, "503: no answer")
         return real(key)
 
     store.get = get  # type: ignore[method-assign]
     code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
-    # The first read of the blob, of the captures it names, already reports the outage.
-    assert code == ithildin.UNREACHABLE and "not reached" in err
+    assert code == ithildin.UNREACHABLE and "blob could not be read" in err
 
 
-BEFORE = WRITTEN - timedelta(minutes=1)
 BEFORE = WRITTEN - timedelta(minutes=1)
 
 
