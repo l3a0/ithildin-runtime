@@ -84,20 +84,16 @@ def test_a_routes_file_the_check_cannot_read_is_refused(tmp_path) -> None:
     routes = [
         Route("alpha", EventKind.CREATED, "/b.json"),
         Route("alpha", EventKind.REMOVED, "/c.json"),
-        # A rule of the earlier form, which shadow's bus still holds, reads back too.
-        Route("alpha", EventKind.CREATED, "w/*/x.json", wildcard=True),
     ]
     rules = json.loads(routes_file(routes, {"alpha": QueueSettings(30, 3)}, "bucket"))
     path = tmp_path / "routes-rules.json"
     path.write_text(json.dumps(rules))
-    assert sorted((r.kind, r.key, r.wildcard) for r in stores._routes(path)) == sorted(
-        (r.kind, r.key, r.wildcard) for r in routes
+    assert sorted((r.kind, r.key) for r in stores._routes(path)) == sorted(
+        (r.kind, r.key) for r in routes
     )
     # A delete route hears a key the bucket's expiry removes, so its keys are refused too.
     with pytest.raises(ValueError, match=r"/c\.json"):
         stores._unrouted("any/deployment/c.json", path)
-    with pytest.raises(ValueError, match=r"w/\*/x\.json"):
-        stores._unrouted("w/run/x.json", path)
     assert stores._unrouted("d/key.json", path) == "d/key.json"
     assert stores._unrouted("d/bc.json", path) == "d/bc.json"
 

@@ -78,18 +78,11 @@ class Route:
     exact key it builds from its plan, and deletes from its queue every event it
     does not own, of another deployment, another account or another blob that
     shares the ending, so a queue serves one deployment and one account.
-
-    `wildcard` marks a route of the earlier form, whose `key` is EventBridge's
-    `wildcard` pattern, where `*` matches any run of characters, `/` included.
-    EventBridge refuses a bus more than 30 rules that match by wildcard, so no
-    route is built this way. It stays only to read back the rules a bus already
-    holds, which rules only grow keeps.
     """
 
     reader: str
     kind: EventKind
     key: str
-    wildcard: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.reader, str) or not _READER.fullmatch(self.reader):
@@ -100,21 +93,12 @@ class Route:
         object.__setattr__(self, "kind", kind)
         if not isinstance(self.key, str) or not self.key or "\\" in self.key:
             raise ValueError(f"key pattern {self.key!r} is not one a route takes")
-        if type(self.wildcard) is not bool:
-            raise ValueError(f"wildcard {self.wildcard!r} is not true or false")
-        if self.wildcard:
-            if "**" in self.key or self.key.startswith("/"):
-                raise ValueError(f"key pattern {self.key!r} is not a wildcard a bus holds")
-        elif not self.key.startswith("/") or "*" in self.key or len(self.key) < 2:
+        if not self.key.startswith("/") or "*" in self.key or len(self.key) < 2:
             raise ValueError(f"key ending {self.key!r} must start with / and hold no *")
 
     def matches(self, kind: EventKind, key: str) -> bool:
         """Whether an event of `kind` on `key` reaches this route's reader."""
-        if kind is not self.kind:
-            return False
-        if self.wildcard:
-            return _pattern(self.key).fullmatch(key) is not None
-        return key.endswith(self.key)
+        return kind is self.kind and key.endswith(self.key)
 
     @property
     def name(self) -> str:
@@ -126,14 +110,8 @@ class Route:
         `runtime.loop`'s `event_pattern` builds, is outside this name, so a
         release that changes it renames its rules by another route.
         """
-        # A suffix starts with `/` and a wildcard pattern never does, so the two
-        # forms never share a key, and a rule a bus holds keeps its name.
         digest = hashlib.sha256(f"{self.reader}\n{self.kind}\n{self.key}".encode()).hexdigest()
         return f"{self.reader}-{digest[:12]}"
-
-
-def _pattern(wildcard: str) -> re.Pattern[str]:
-    return re.compile(".*".join(re.escape(part) for part in wildcard.split("*")), re.DOTALL)
 
 
 def event_body(bucket: str, key: str, kind: EventKind, etag: str, sequencer: str) -> bytes:

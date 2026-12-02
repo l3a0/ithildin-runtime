@@ -51,9 +51,9 @@ variables {
     { reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 },
   ]
   rules = [
-    { name = "book-000000000002", reader = "book", pattern = { source = ["aws.s3"], "detail-type" = ["Object Deleted"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "b/*" }] } } } },
-    { name = "book-000000000001", reader = "book", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "a/*" }] } } } },
-    { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } },
+    { name = "book-000000000002", reader = "book", pattern = { source = ["aws.s3"], "detail-type" = ["Object Deleted"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/b.json" }] } } } },
+    { name = "book-000000000001", reader = "book", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/a.json" }] } } } },
+    { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } },
   ]
 }
 
@@ -91,7 +91,7 @@ run "a_reader_with_several_rules_gets_one_queue_that_admits_each_of_them" {
     condition = jsonencode(output.rules["book-000000000002"].event_pattern) == jsonencode({
       source        = ["aws.s3"]
       "detail-type" = ["Object Deleted"]
-      detail        = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "b/*" }] } }
+      detail        = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/b.json" }] } }
     })
     error_message = "A rule does not carry its entry's pattern as written."
   }
@@ -108,8 +108,8 @@ run "a_rule_whose_reader_has_no_queue_is_refused" {
   variables {
     queues = [{ reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 }]
     rules = [
-      { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } },
-      { name = "risk-000000000000", reader = "risk", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "r/*" }] } } } },
+      { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } },
+      { name = "risk-000000000000", reader = "risk", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/r.json" }] } } } },
     ]
   }
 
@@ -122,7 +122,7 @@ run "a_rule_name_over_64_characters_is_refused" {
   # "example-" is 8 characters, so a name of 57 makes 65.
   variables {
     queues = [{ reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 }]
-    rules  = [{ name = "smoke-${join("", [for i in range(51) : "a"])}", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } }]
+    rules  = [{ name = "smoke-${join("", [for i in range(51) : "a"])}", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } }]
   }
 
   expect_failures = [var.rules]
@@ -133,7 +133,7 @@ run "a_rule_name_of_64_characters_is_taken" {
 
   variables {
     queues = [{ reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 }]
-    rules  = [{ name = "smoke-${join("", [for i in range(50) : "a"])}", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } }]
+    rules  = [{ name = "smoke-${join("", [for i in range(50) : "a"])}", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } }]
   }
 }
 
@@ -142,7 +142,7 @@ run "a_kind_no_route_hears_is_refused" {
 
   variables {
     queues = [{ reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 }]
-    rules  = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["other"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } }]
+    rules  = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["other"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } }]
   }
 
   expect_failures = [var.rules]
@@ -154,8 +154,8 @@ run "two_rules_with_one_name_are_refused" {
   variables {
     queues = [{ reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 }]
     rules = [
-      { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } },
-      { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "t/*" }] } } } },
+      { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } },
+      { name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/t.json" }] } } } },
     ]
   }
 
@@ -170,7 +170,7 @@ run "two_queues_with_one_reader_are_refused" {
       { reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 },
       { reader = "smoke", visibility_timeout_seconds = 31, max_receive_count = 3 },
     ]
-    rules = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } }]
+    rules = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } }]
   }
 
   expect_failures = [var.queues]
@@ -180,7 +180,7 @@ run "a_queue_no_rule_feeds_is_refused" {
   command = plan
 
   variables {
-    rules = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } }]
+    rules = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } }]
   }
 
   expect_failures = [var.rules]
@@ -191,7 +191,7 @@ run "a_rule_name_with_a_character_eventbridge_refuses_is_refused" {
 
   variables {
     queues = [{ reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 }]
-    rules  = [{ name = "smoke/000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } }]
+    rules  = [{ name = "smoke/000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } }]
   }
 
   expect_failures = [var.rules]
@@ -202,7 +202,7 @@ run "a_pattern_on_another_bucket_is_refused" {
 
   variables {
     queues = [{ reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 }]
-    rules  = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["other-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } }]
+    rules  = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["aws.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["other-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } }]
   }
 
   expect_failures = [var.rules]
@@ -213,7 +213,7 @@ run "a_pattern_on_another_source_is_refused" {
 
   variables {
     queues = [{ reader = "smoke", visibility_timeout_seconds = 30, max_receive_count = 3 }]
-    rules  = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["custom.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ wildcard = "s/*" }] } } } }]
+    rules  = [{ name = "smoke-000000000000", reader = "smoke", pattern = { source = ["custom.s3"], "detail-type" = ["Object Created"], detail = { bucket = { name = ["example-bucket"] }, object = { key = [{ suffix = "/s.json" }] } } } }]
   }
 
   expect_failures = [var.rules]

@@ -7,7 +7,7 @@
 # Shadow's bucket is not here. Its settings are the owner's alone, so it sits in
 # infra/shadow/bucket, which the owner applies from the laptop, as 07-deployment.md's
 # "Environment rule 10: how an environment's infrastructure is applied" says. On shadow,
-# paper and live a rule is never removed, as design.md's "Rules only grow, and a release
+# paper and live no apply removes a rule, as design.md's "Rules only grow, and a release
 # checks them" says, so the generator keeps every rule routes.json already holds when a
 # release drops its route. infra.yml's shadow apply job refuses a plan that removes or
 # disables a queue, rule, target or queue policy at any address. The apply role is refused
