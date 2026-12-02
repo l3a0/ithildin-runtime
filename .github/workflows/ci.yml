@@ -167,7 +167,8 @@ jobs:
 
   # The real unit files under the runner's own systemd, on the image the `image` job built, so
   # the image is built once. scripts/units_check.py installs host/ci, which differs from
-  # host/shadow only in the folders the units mount and the registry they pull from, and checks
+  # host/shadow only in the folders the units mount, the registry they pull from and the
+  # provisioning step's units, which it stands in for, and checks
   # that every unit starts, each container is fenced, data asks its time servers, the watchdog
   # kills a frozen worker, a worker crashed past its cap fails and pages, execution keeps on,
   # the supervisor restarts under its cap, and the forwarder pages a line it reads from the

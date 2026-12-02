@@ -184,7 +184,8 @@ class OnOneMachine:
     Its store, its queues' folder and its lake are folders, at the paths the settings name
     as `store`, `pipes` and `lake`. Its time servers are the stand-ins the check starts, and
     its image comes from the registry the check starts, so the units the check runs differ
-    from shadow's only in the folders they mount and the repository they pull from.
+    from shadow's only in the folders they mount, the repository they pull from, and the
+    provisioning step's units and pin check, which the check stands in for.
     """
 
     time_servers: tuple[TimeServer, ...]

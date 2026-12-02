@@ -4,8 +4,9 @@ ci.yml's `units` job runs this as root on GitHub's ubuntu-26.04-arm runner, the
 VM's own release, with the runtime image its `image` job built loaded as
 `ithildin-runtime:build`. It
 installs `host/ci/`, which runtime/units.py writes from the release's `ci` row and
-which differs from `host/shadow/` only in the folders the units mount and the
-registry they pull from, and `host/ithildin_host.py`. It uses the standard
+which differs from `host/shadow/` only in the folders the units mount, the
+registry they pull from and the provisioning step's units, which it stands in
+for, and `host/ithildin_host.py`. It uses the standard
 library alone, as the host does.
 
 It stands in for three things the VM has and the runner lacks.

@@ -130,9 +130,9 @@ The journal is one of the three things the premise says cannot be recovered, so 
 #### How the VM keeps other users from the key
 
 - The execution worker runs as a Unix user of its own, started by a systemd unit with that user, never by a process that keeps root.
-- Only root and one provisioning user can reach the VM's instance metadata service, because any process that can reach that service can fetch the VM's credentials. A firewall rule matched on the process's owner enforces that across reboots.
+- Only root can reach the VM's instance metadata service, because any process that can reach that service can fetch the VM's credentials. The provisioning step runs as root, so no other user needs it. A firewall rule matched on the process's owner enforces that across reboots, and a rule on Docker's bridges keeps every container from it.
 - Each VM has no inbound port, and Docker listens on its Unix socket alone. Outbound, the data, execution and monitoring containers ask the two [time servers](03-context-and-scope.md#the-time-servers) on UDP 123 and need DNS for the public one. AWS's [security groups](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html) and [network ACLs](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-network-acls.html) filter neither the link-local time server nor Amazon's DNS, so only the public server's traffic passes them, and [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds the rules that let it out. Every role is refused remote commands and remote sessions.
-- At boot the provisioning step writes each worker user a credential file only that user can read, never carried in the VM's start-up data.
+- At boot the provisioning step writes each worker user a credential file only that user can read, never carried in the VM's start-up data, and writes it again every 15 minutes.
 - Only the execution user's credential can read the secret store's broker path.
 
 #### How execution holds the key, and the drill that tries every route to it
@@ -333,12 +333,25 @@ The local release file the supervisor writes holds three lines: the release, the
 
 #### Where the host's files come from
 
-`runtime/units.py` writes every unit, the users and the directories from the release's table in `runtime/deployment.py`, one set per environment. `scripts/write_host_units.py` commits each set under `host/<environment>/`, with its units in `systemd/`, its users in `sysusers.d/` and its directories in `tmpfiles.d/`. The host's own commands, which the handlers, the watchdog, the boot and the start timer run, are `host/ithildin_host.py`, which uses the system's Python and its standard library alone, because the VM holds no copy of the runtime's package. The provisioning step that [#323](https://github.com/l3a0/ithildin-runtime/issues/323) builds installs them, and writes the files they read. The handler reads the environment's name and the path of the push topic's address file from `/run/ithildin/host/settings.toml`, as `host_settings` in `host/ithildin_host.py` says. Each container reads its settings file at the paths `CONTAINER_PATHS` in `runtime/units.py` names, and each unit reads the pin. No container starts until that step has written all three, and [#323](https://github.com/l3a0/ithildin-runtime/issues/323) says how. `tests/test_host_units.py` fails when a committed file differs from what the table writes.
+`runtime/units.py` writes every unit, the users and the directories from the release's table in `runtime/deployment.py`, one set per environment. `scripts/write_host_units.py` commits each set under `host/<environment>/`, with its units in `systemd/`, its users in `sysusers.d/`, its directories in `tmpfiles.d/` and, on AWS, the environment's values the provisioning step reads in `machine.toml`. The host's own commands, which the handlers, the watchdog, the boot and the start timer run, are `host/ithildin_host.py`, which uses the system's Python and its standard library alone, because the VM holds no copy of the runtime's package. The handler reads the environment's name and the path of the push topic's address file from `/run/ithildin/host/settings.toml`, as `host_settings` in `host/ithildin_host.py` says. Each container reads its settings file at the paths `CONTAINER_PATHS` in `runtime/units.py` names, and each unit reads the pin. `tests/test_host_units.py` fails when a committed file differs from what the table writes.
 
-The `ci` row of the release's table, which only CI's units check runs, names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from `host/shadow/` in two things alone, and `tests/test_host_units.py` fails when it differs in anything else.
+The `ci` row of the release's table, which only CI's units check runs, names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from `host/shadow/` in three things alone, and `tests/test_host_units.py` fails when it differs in anything else.
 
 1. Its units mount those folders.
 2. They pull from the check's own registry.
+3. It has none of the provisioning step's units or its `machine.toml`, and its supervisor and forwarder require no pin check, because `scripts/units_check.py` stands in for the step.
+
+#### What the provisioning step writes, and in what order
+
+The provisioning step is `host/ithildin_provision.py`, which also uses the standard library alone. It signs each AWS call itself under the VM's own role, read from the instance metadata service. It reads the environment's values, its name, deployment, bucket, group, launch hook and parameter path, from `/usr/lib/ithildin/machine.toml`, the file `runtime/units.py` writes from the release's table as `host/<environment>/machine.toml`. It reads marketlake's bucket and prefix, which no tracked file holds and which are no secret, from `/etc/ithildin/provision.toml`. How Docker, the verifier, both scripts and those files reach a VM built from Canonical's image is [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s to settle with the VM group. Five units run it on an environment on AWS, and none of them runs on CI's one machine.
+
+1. `ithildin-settings.service`, once a boot, writes each container's settings file, the host's settings, and the files holding the push topic's address and the dead-man check's ping address, which it reads from Parameter Store. Every worker's file and the forwarder's name `heartbeat`. The supervisor's names none, because its unit mounts no heartbeat folder.
+2. `ithildin-firewall.service`, once a boot after Docker starts, lets only root reach the instance metadata service, and drops traffic from Docker's bridges to the service's two addresses and to no other link-local address, because data, execution and monitoring ask `169.254.169.123` for the time.
+3. `ithildin-credentials.service` assumes each process's role and writes that process's user a credential file only that user reads. Its timer runs it every 15 minutes, against one-hour sessions. A failure that repeats each run pages once an hour, and a run that writes every file clears that hold, so the next failure pages at once. A client reads its file again every 5 minutes and trusts what it read for 15 more, so after one failed run a file still holds 30 minutes, past the 20 a client may sign with it. `tests/test_provision.py` holds those values together.
+4. `ithildin-pin.service` resolves the run's release into the pin file at each start of `ithildin.target`: the day's plan's release where the day's run has a plan, and the pin otherwise. It admits a digest only where its attestation names `.github/workflows/sign.yml` on `refs/heads/main`, the environment holds a deploy or a promotion record for it, and no block record names it, as the fourth of [The rules that keep the environments apart](#the-rules-that-keep-the-environments-apart) says, then pulls the image. It is part of `ithildin.target`, and the supervisor's and the forwarder's units require it, so no run starts on an unchecked digest, and a restart mid-session keeps the run's pin.
+5. `ithildin-hook.service`, once a boot, makes the same checks and the pull, writes no pin, and completes the group's launch hook. A boot that is no launch finds no hook waiting, which passes. A reboot whose release fails the checks pages from this unit too, beside the pin check's own page.
+
+Each but the settings step pages its own failure through the host's `OnFailure` handler, with the step's own last line in the run that failed, which says why, and each has a start limit. A failed pin check's page says to stop the run and start it again, because starting the pin check alone starts none of the units that require it. The settings step's failure cannot page, because the push topic's address is what it failed to write. So the session-ready check, which [#323](https://github.com/l3a0/ithildin-runtime/issues/323) adds with the VM group, catches a VM that never gets that far before a session, and the dead-man check catches one that reboots into that failure during one.
 
 #### What each container may reach
 
@@ -799,6 +812,8 @@ So a replacement needs no person to start, though mid-session its execution come
 
 A VM that started on another release stops its units and starts them again on the plan's, and writes the reason "release differs from plan" to the restart record and to the host's direct alarm route.
 
+The plan's release passes the same checks as a pin's, so one a rollback blocked during the session halts a replacement VM with "release pin not trusted" until the next session, while the VM already running keeps it until the stop. Whether a replacement should do otherwise is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s.
+
 #### Item 3: when a VM counts as gone, and when a VM fences itself
 
 This doc proposes both rules of this item for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), as its row in [Proposals awaiting a ruling](09-decisions.md#proposals-awaiting-a-ruling) says.
@@ -838,7 +853,7 @@ sequenceDiagram
     loop One VM at a time
         Group->>VM: launches it and holds it out of service at the launch lifecycle hook
         VM->>VM: verifies the pin's provenance and pulls the image
-        VM->>VM: waits for the read-only drill checks to pass
+        VM->>VM: waits for the read-only drill checks to pass, once #324 adds them
         VM->>Group: completes the hook
     end
     Group->>Group: names the new version once the refresh succeeds
@@ -952,6 +967,8 @@ A launch lifecycle hook holds each new VM out of service. The VM completes the h
 1. Its provisioning step has verified the pin's provenance. The pin names the release to run, as [The pin names the release](#rule-1-the-pin-names-the-release) says.
 2. That step has pulled the image.
 3. The read-only drill checks have passed.
+
+The third joins the hook with [#324](https://github.com/l3a0/ithildin-runtime/issues/324), which builds those checks. Until then the hook waits on the first two, as `ithildin-hook.service` under [What the provisioning step writes, and in what order](#what-the-provisioning-step-writes-and-in-what-order) runs them.
 
 The VM's role may complete the hook on its own group and nothing else in Auto Scaling.
 
@@ -1146,14 +1163,15 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
 4. **A pin is a bare digest, read once a session, and a rollback blocks the digest it replaced.** Each pin is a blob in its own environment's bucket holding only a `sha256:` digest in its `digest` field, and the VM builds `ghcr.io/l3a0/ithildin-runtime@` and the digest itself, refusing anything else.
 
-   Before every container start, whatever named the digest, a pin, a run's plan or a restart, the VM makes two checks on it.
+   Before the run's units start, whatever named the digest, a pin or a run's plan, the VM makes three checks on it.
 
    1. Its attestation names the publishing workflow's signer, `.github/workflows/sign.yml`, on `refs/heads/main`, verified from the bundle stored beside the image so the VM needs no GitHub credential, against a trusted root, an expected signer and a pinned verifier that ship in the VM's image rather than in the registry the image came from.
-   2. The environment holds a deploy record, a promotion record or an earlier run for it.
+   2. The environment holds a deploy record or a promotion record for it. A digest that has only run there, with neither record, is refused, and admitting one is deferred, as [#323's plan audit](https://github.com/l3a0/ithildin-runtime/issues/323#issuecomment-7331504915) says. No environment needs more today, because every pin shadow has held came with a deploy record, and none expires.
+   3. No block record in the environment's bucket names it. A block read that fails refuses, rather than reading as no block.
 
-   A digest that fails either check halts the session with "release pin not trusted" and alarms. The checks run here because a pin is a plain S3 write, so a check inside a tool can be skipped by writing the pin directly.
+   A digest that fails any check halts the session with "release pin not trusted" and alarms. The checks run here because a pin is a plain S3 write, so a check inside a tool can be skipped by writing the pin directly.
 
-   The VM then resolves the pin once into a release file in memory-backed storage, beside the bundle it verified, and every unit start and restart that session uses them, so a restart on the same VM reaches no outside service. A replacement VM that starts mid-session runs the release the run's plan names, so a pin moved since the session started waits for the next session, as [An environment scales out to a cluster of three VMs](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says. A VM that finds its pin missing or unreadable fails its unit with "release pin missing or unreadable", which the host's `OnFailure` handler sends.
+   The VM resolves the pin once at each start of the run into the pin file in memory-backed storage, and every unit start and restart that session uses it, so a restart on the same VM reaches no outside service. A replacement VM that starts mid-session runs the release the run's plan names, so a pin moved since the session started waits for the next session, as [An environment scales out to a cluster of three VMs](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says. A VM that finds its pin missing or unreadable fails its unit with "release pin missing or unreadable", which the host's `OnFailure` handler sends.
 
    A rollback is `ithildin pin set`, which writes an earlier digest the environment has run, and a block record for the digest it replaced, both in the bucket of the environment it rolls back. The promotion job reads the block records in shadow's bucket and in paper's, and refuses a digest blocked in either. A block read that fails refuses the promotion and alarms, rather than reading as no block. So no promotion puts the rolled-back digest back in either environment. A block covers that one digest only. The owner's next merge builds a new digest, which can carry the same faulty code, and once shadow is healthy on it, after one session in slice 1, the promotion job promotes it to paper that night. The promotion skips paper while paper is not clear, meaning an open halt, a set switch, a pending override or a held lease. So the one hold a person can choose today is paper's kill switch kept set, which also stops paper trading, and it lasts only while the switch stays set. A hold that outlasts the next merge is open on [#32](https://github.com/l3a0/ithildin-runtime/issues/32).
 
@@ -1375,7 +1393,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 | Environment | When its drills run |
 | --- | --- |
 | Test | Drills that depend only on code run once, in test, and the drills whose Gate is before [#78](https://github.com/l3a0/ithildin-runtime/issues/78) or [#98](https://github.com/l3a0/ithildin-runtime/issues/98) closes run once before that issue closes |
-| Shadow | Before paper's gate, and the rollback drill runs once before [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s pull request merges, which starts shadow's sessions, and the budget alarm's drill once before [#332](https://github.com/l3a0/ithildin-runtime/issues/332) closes |
+| Shadow | Before paper's gate, and the rollback drill runs once before the pull request under [#323](https://github.com/l3a0/ithildin-runtime/issues/323) that adds shadow's VM group merges, which starts shadow's sessions, and the budget alarm's drill once before [#332](https://github.com/l3a0/ithildin-runtime/issues/332) closes |
 | Paper | Before paper's gate |
 | Live | Before the owner switches, in a live session started with the kill switch already set. After the switch only while no live session is open: on a fixed schedule, and after any apply in the environment's account or any host patch |
 
