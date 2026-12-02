@@ -103,10 +103,15 @@ def _tools(place: Account) -> Tools:
         method = clients.method()
     except Exception as error:
         # botocore raises here, before any request, for a login whose session it cannot load.
-        raise Unreachable(
-            f"the AWS login could not be loaded ({type(error).__name__}). Sign in with aws login "
-            "and run it again"
-        ) from None
+        # Only the error's type is said, since its text can name the AWS account.
+        name = type(error).__name__
+        cure = (
+            "Run the tool with uv run --locked --extra ithildin, which installs what an aws login "
+            "needs"
+            if name == "MissingDependencyException"
+            else "Sign in with aws login and run it again"
+        )
+        raise Unreachable(f"the AWS login could not be loaded ({name}). {cure}") from None
     if method is None:
         raise Unreachable("no AWS login was found. Sign in with aws login and run it again")
     return Tools(S3Store(clients.s3(), place.bucket), clients.caller, GhCli(), SystemTimer().now)

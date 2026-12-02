@@ -1191,3 +1191,52 @@ def test_running_counts_only_a_folder_that_is_a_run() -> None:
     put(store, "runs/shadow/notes/starts/x", b"not a start")
     put(store, "runs/shadow/2026-11-30_2026-12-01/starts/b/000001.json", b"not a start")
     assert running(ReadOnly(store.blobs), SHADOW, NOW) == {DIGEST: "the pin"}
+
+
+# What round 4 of the review found: a stage whose latest result cannot be read hides no later
+# stage, and a login that needs an extra installed says so.
+
+
+@pytest.mark.parametrize(
+    ("failing", "code"), [(True, ithildin.UNREACHABLE), (False, ithildin.REFUSED)]
+)
+def test_a_stage_whose_result_cannot_be_read_hides_no_later_stage(failing: bool, code: int) -> None:
+    store, _ = base()
+    data = result_key("shadow", RUN, DECISION, "data")
+    put(store, data, result("data", None) if failing else b"{}")
+    put(store, result_key("shadow", RUN, DECISION, "monitoring"), result("monitoring", None))
+    gets = {data} if failing else set()
+    got, out, _ = run_on(Failing(store.blobs, "503 SlowDown", gets=gets), "status")
+    assert got == code
+    said = (
+        f"{NAME} run {RUN}'s result of data could not be read: {data}: 503 SlowDown"
+        if failing
+        else f"{NAME} result {data} is not one this checkout reads"
+    )
+    assert any(line.startswith(said) for line in out), out
+    assert lines_of(out, f"run {RUN} stage monitoring") == [
+        f"{NAME} run {RUN} stage monitoring: decision 20261201T194000Z succeeded"
+    ]
+
+
+def test_a_login_that_needs_the_extra_installed_says_to_run_with_it(monkeypatch) -> None:
+    import ithildinruntime.runtime.ithildin as tool
+
+    class MissingDependencyException(Exception):
+        pass
+
+    class Bare:
+        def __init__(self, region: str) -> None:
+            pass
+
+        def method(self):
+            raise MissingDependencyException("botocore[crt] is needed")
+
+    monkeypatch.setattr(tool, "AwsClients", Bare)
+    out, err = io.StringIO(), io.StringIO()
+    assert ithildin.main(["status"], out=out, err=err) == ithildin.UNREACHABLE
+    assert err.getvalue() == (
+        f"ithildin: {NAME}: not reached: the AWS login could not be loaded "
+        "(MissingDependencyException). Run the tool with uv run --locked --extra ithildin, which "
+        "installs what an aws login needs\n"
+    )
