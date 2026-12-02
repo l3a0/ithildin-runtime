@@ -1301,9 +1301,8 @@ sequenceDiagram
 
     P->>K: pulls the kill switch
     K->>F: writes a new version of the kill switch blob
-    K->>J: journals the halt, reason "kill switch"
-    Note over K,J: An operator's pull on live writes no entry here,<br/>which issue 11 settles
-    K->>A: raises the alarm
+    K->>J: journals a switch_pull naming the version
+    Note over K,J: An operator's pull on live writes no entry here,<br/>which issue 11 settles. The tool runs off the VM<br/>and raises no alarm itself
     par
         F-->>X: sends the blob's event
     and
@@ -1335,9 +1334,9 @@ sequenceDiagram
     Note over X: A pass that has not journaled the cancels done runs again<br/>10 seconds later, whether or not it paged, and 2 seconds<br/>later when it waited on the lease another holds
     M->>J: are the cancels done within the deadline of the pull?
     M->>A: raises a second alarm if not,<br/>naming the broker's own console
-    K->>J: reads once at its own deadline<br/>for the cancels-done entry
+    K->>J: reads once, two minutes after the pull<br/>or at the cancel cutoff, for the cancels-done entry
     K->>P: if it is missing or cannot be read,<br/>names the broker's own console
-    Note over M,K: The pull tool and monitoring's check of the deadline<br/>are issue 11's, and neither is built yet
+    Note over M,J: Monitoring's check of the deadline is issue 11's,<br/>and is not built yet
     Note over F,X: Every worker checks the switch when it starts and whenever an event wakes it,<br/>and execution right before every broker call
 
     Note over H,A: A decision that never finishes
@@ -1369,7 +1368,7 @@ The kill switch is a command, not a running process. It creates a blob at one ke
 1. The blob's S3 event reaches the queues of execution, the supervisor and monitoring.
 2. Whichever execution instance receives that event takes the account's lease. The lease is free after at most one order in flight, or the pass waits on it and the loop's ticker tries it again every 2 seconds, as [Who may send](../design.md#rule-9-who-may-send-the-accounts-lease) says.
 3. That instance cancels every resting order in the account, stamped or not, through the order path and by the broker's order id: the union of the orders the journal holds open and the orders the broker lists, so an empty or failed answer never reads as nothing to cancel. Each cancel is journaled before it is sent and checks the lease's tag just before its broker call. A cancel whose answer is lost is looked up first, and repeated only when the lookup shows the order still working and no cancel pending, and a refused cancel is sent again, at most 3 cancels an order in one pull, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. An order in doubt is looked up first, and cancelled once the lookup acknowledges it. A row of one the lookup leaves in doubt is cancelled by the row's broker id alone, and the order stays in doubt. It reads the broker again, and cancels each order a later read lists that has no cancel pending or in doubt, until a successful read lists no open orders. It journals that the cancels are done only once that read lists none and a lookup has settled each journal order the broker no longer lists, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. If that entry is not journaled by the pull's deadline, monitoring raises its second alarm, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says.
-4. `ithildin switch pull` reads the journal once at a deadline before the cancel cutoff, and names the broker's own console when the done entry is not there or cannot be read, once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds it, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says.
+4. `ithildin switch pull` reads the journal once, two minutes after the pull's stored time or at the session's cancel cutoff where that comes first, and names the broker's own console when the done entry is not there or cannot be read, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says.
 
 Monitoring's report of each decision, which [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds and has not built, says the switch is set.
 
@@ -1420,7 +1419,7 @@ A `row_cancel` no answer has settled or refused is pending. Where a later whole 
 
 ##### What happens when the journal cannot be read or take a write
 
-A pull sends no cancel the journal cannot hold, because an outside write with no record cannot be matched afterwards. Where the journal's entries cannot be read, or the store cannot take a write, execution sends no cancel and alarms, and once [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds them, monitoring's second alarm fires at the pull's deadline and `ithildin switch pull` names the broker's own console, where a person cancels by hand. Neither is built yet, as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. [Rule 10: the kill switch is a blob](../design.md#rule-10-the-kill-switch-is-a-blob) and the [2026-11-07](../design.md#2026-11-07) entries in design.md hold the rule.
+A pull sends no cancel the journal cannot hold, because an outside write with no record cannot be matched afterwards. Where the journal's entries cannot be read, or the store cannot take a write, execution sends no cancel and alarms, and `ithildin switch pull` names the broker's own console, where a person cancels by hand. Monitoring's second alarm at the pull's deadline waits on [#11](https://github.com/l3a0/ithildin-runtime/issues/11), as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. [Rule 10: the kill switch is a blob](../design.md#rule-10-the-kill-switch-is-a-blob) and the [2026-11-07](../design.md#2026-11-07) entries in design.md hold the rule.
 
 The same holds where the entries read and do not replay, because [every entry is recorded on a view](05-building-blocks.md#nothing-is-stored-that-a-replay-would-refuse) and there is none. Execution sends no cancel and alarms, and a person cancels at the broker's console, as entry 6 of [2026-11-25](../design.md#2026-11-25) says. `test_a_journal_that_does_not_replay_sends_no_cancel_and_names_the_console` in `tests/test_kill_switch.py` holds it for an entry of a kind this release does not know, for bytes that are not an entry, and for a store that refuses the read.
 
