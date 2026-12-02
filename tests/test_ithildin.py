@@ -485,7 +485,18 @@ def test_a_decision_at_the_holds_own_time_holds_the_clear_back(
     assert code == (ithildin.DONE if done else ithildin.REFUSED)
 
 
-def test_a_store_fault_on_the_holds_blob_is_unreachable_not_refused() -> None:
+@pytest.mark.parametrize(
+    ("failing", "answer", "code", "said"),
+    [
+        # The first read, of the captures the blob names, and the clear's own second read.
+        (1, "503: no answer", ithildin.UNREACHABLE, "could not be read"),
+        (2, "503: no answer", ithildin.UNREACHABLE, "blob could not be read"),
+        (2, "403 AccessDenied", ithildin.REFUSED, "blob could not be read: the store refused"),
+    ],
+)
+def test_a_store_fault_on_the_holds_blob_never_clears_it(
+    failing: int, answer: str, code: int, said: str
+) -> None:
     store = store_with_halt()
     firing = _held(store, pauses=(), through=0)
     held = strategy_halt_key(
@@ -500,15 +511,16 @@ def test_a_store_fault_on_the_holds_blob_is_unreachable_not_refused() -> None:
     reads: list[str] = []
 
     def get(key: str) -> bytes:
-        # The first read, of the captures the blob names, passes, and the clear's own fails.
         reads.append(key)
-        if key == held and reads.count(held) == 2:
-            raise StoreUnavailable(key, "503: no answer")
+        if key == held and reads.count(held) == failing:
+            raise StoreUnavailable(key, answer)
         return real(key)
 
     store.get = get  # type: ignore[method-assign]
-    code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
-    assert code == ithildin.UNREACHABLE and "blob could not be read" in err
+    got, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
+    assert got == code and said in err, err
+    assert "may write the journal" not in err
+    assert entries(store) == []
 
 
 BEFORE = WRITTEN - timedelta(minutes=1)
