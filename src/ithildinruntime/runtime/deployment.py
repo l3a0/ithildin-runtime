@@ -50,9 +50,10 @@ an alert channel and never the environment's name.
 5. **One row runs on one machine with no AWS.** The `ci` row names `OnOneMachine`,
    so its store is a folder, its queues are named pipes and its lake is a folder,
    each at a path its settings name, and its time servers are the stand-ins CI's
-   units check starts. Its mode is shadow, and it holds no account. It exists so
-   the real unit files can run in CI, as #320 asks, and the choice lives in this
-   table rather than in a mode check in a command.
+   units check starts. Its mode is shadow, and it names the alias `ci1`, which
+   `core.ACCOUNTS` holds no row for, so the `ithildin` tool cannot reach it. It
+   exists so the real unit files can run in CI, as #320 asks, and the choice
+   lives in this table rather than in a mode check in a command.
 """
 
 from __future__ import annotations
