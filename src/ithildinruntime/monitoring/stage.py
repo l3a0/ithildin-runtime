@@ -1,10 +1,11 @@
 """Monitoring's stage, the last of each decision: page what the others stored, then ping.
 
 Monitoring's row in the stage table reads every other stage's result for the
-decision but execution's read after the close and the daily report, which page
-their own halts, so it starts only once each is stored, a halt included, and it
-keeps the plan's order, so it reads its own result for the decision before. Its
-handler takes six steps, in order.
+decision but execution's read after the close, the daily report and the
+comparison with a replay of the same day, which page their own halts, so it
+starts only once each is stored, a halt included, and it keeps the plan's
+order, so it reads its own result for the decision before. Its handler takes
+six steps, in order.
 
 1. **Read every stage's result** for the decision, and its own last status.
 2. **Page each stored halt that names no earlier one.** A result's `cause` is
@@ -41,7 +42,9 @@ handler takes six steps, in order.
 Before step 1 it reads the age of each job that runs apart from a decision,
 such as the daily report, through `monitoring/jobs.py`, which pages a job past
 its bound and never halts this stage. The daily report itself is its own stage,
-`monitoring/report.py`, since it runs after the read after the close. A report
+`monitoring/report.py`, since it runs after the read after the close. The
+comparison with a replay of the same day is one too, `monitoring/replay.py`, so
+the replay never holds this stage's ping back. A report
 of each decision is #11's, and deferred. A halt of
 monitoring's own, such as a result it cannot read, pages with its reason, once
 per reason in a run and again after a decision succeeds as step 2's halts do,

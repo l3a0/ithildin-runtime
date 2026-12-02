@@ -21,6 +21,9 @@ __all__ = [
     "LOAD_NEAR",
     "LOAD_PLANNING",
     "MOVE_FLAG",
+    "REPLAY_HALT",
+    "REPLAY_SLOW",
+    "REPLAY_UNCOMPARED",
     "REPORT_FIGURE",
     "REPORT_HALT",
     "REPORT_LATE",
@@ -86,3 +89,16 @@ REPORT_LATE = Kind(
     "monitoring.report-late", _SAMPLES, "The daily report's last run is past its bound"
 )
 JOB_UNREAD = Kind("monitoring.job-unread", _MONITORING, "Monitoring cannot tell whether a job ran")
+# Nothing waits on the comparison's halt, so it needs no clear. Paper's promotion counts no
+# session whose comparison is missing.
+REPLAY_HALT = Kind(
+    "monitoring.replay", _MONITORING, "The comparison with the replay halts", first=EXPLAIN
+)
+REPLAY_UNCOMPARED = Kind(
+    "monitoring.replay-uncompared", _SAMPLES, "A decision is not compared with the replay"
+)
+REPLAY_SLOW = Kind(
+    "monitoring.replay-slow",
+    _OPERATIONS,
+    "The comparison with the replay passes half the time from the close to the stall",
+)

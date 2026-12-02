@@ -1,10 +1,11 @@
 """Monitoring's row in the stage table and its handler and watch, which `runtime.entry` starts.
 
 Monitoring's stage reads every other stage's result but the read after the
-close and the daily report, which page their own halts so no decision's ping
-waits for the close, so its row is built from the rows before them, and it
-keeps the plan's order. The worker builds one `Pages`, which its stage and its
-watch share, so a page the watch owes withholds the stage's ping too. The watch
+close, the daily report and the comparison with a replay of the same day, which
+page their own halts so no decision's ping waits for them, so its row is built
+from the rows before them, and it keeps the plan's order. The worker builds one
+`Pages`, which its stage and its watch share, so a page the watch owes
+withholds the stage's ping too. The watch
 also takes the plan's ping-only entries, so a holiday's run pings with no
 decision. A backtest runs the stage alone, with no watch and no ping, because
 its clock is history's and no dead-man check watches it. So a backtest judges
@@ -15,6 +16,11 @@ The worker also runs the daily report's row, `REPORT_ROW`, where the table holds
 it, after the read after the close. In shadow, paper and live its stage and its
 ping-only entries read the age of the report, through one `JobAges`. A backtest
 reads none, since its one run spans many sessions.
+
+It runs the comparison with a replay of the same day, `REPLAY_ROW`, where the
+table holds it, after the send stage. Its bound is half of the supervisor's
+`STALL_AFTER_CLOSE`. Only shadow compares: a backtest is its own replay, and
+paper's comparison is #57's.
 """
 
 from __future__ import annotations
@@ -26,7 +32,9 @@ from datetime import datetime
 from ithildinruntime.core import (
     CLOSE_STAGE,
     MONITORING_STAGE,
+    REPLAY_STAGE,
     REPORT_STAGE,
+    SEND_STAGE,
     BlobStore,
     Clock,
     Host,
@@ -44,17 +52,25 @@ from ithildinruntime.monitoring import (
     Pages,
     PingOnly,
     Pushes,
+    ReplayStage,
     ReportJob,
     ReportStage,
     Watch,
 )
 
 from .loop import Stage, Table
+from .supervisor.deadline import STALL_AFTER_CLOSE
 
-__all__ = ["REPORT_ROW", "MonitoringWorker", "monitoring_row"]
+__all__ = ["REPLAY_ROW", "REPLAY_SLOW_AFTER", "REPORT_ROW", "MonitoringWorker", "monitoring_row"]
 
 # The daily report, after the read after the close, which it reads, halted or not.
 REPORT_ROW = Stage(REPORT_STAGE, StageKind.DETERMINISTIC, inputs=(CLOSE_STAGE,))
+# The comparison with a replay of the same day, after the send stage, which it reads, halted or
+# not. Monitoring's stage reads none of its results.
+REPLAY_ROW = Stage(REPLAY_STAGE, StageKind.DETERMINISTIC, inputs=(SEND_STAGE,))
+# How long the comparison may take before it pages: half the time from the close to the
+# supervisor's stall, which is where planning a row per decision starts.
+REPLAY_SLOW_AFTER = STALL_AFTER_CLOSE / 2
 
 
 def monitoring_row(rows: Sequence[Stage]) -> Stage:
@@ -199,6 +215,25 @@ class MonitoringWorker:
                 run=plan.run,
                 release=plan.release,
                 config_hashes=table.hashes_for(reported.name),
+            )
+        if REPLAY_STAGE in {stage.name for stage in table.stages}:
+            replayed = table.stage(REPLAY_STAGE)
+            self.handlers[REPLAY_STAGE] = ReplayStage(
+                storage,
+                pages=self.pages,
+                stage=replayed.name,
+                kind=replayed.kind,
+                decisions=[d.at for d in plan.decisions],
+                send=SEND_STAGE,
+                send_inputs=table.stage(SEND_STAGE).inputs,
+                deployment=deployment,
+                run=plan.run,
+                release=plan.release,
+                config_hashes=table.hashes_for(replayed.name),
+                now=timer.now,
+                monotonic=timer.monotonic,
+                slow_after=REPLAY_SLOW_AFTER,
+                compares=Mode(mode) is Mode.SHADOW,
             )
 
 

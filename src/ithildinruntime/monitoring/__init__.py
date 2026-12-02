@@ -1,7 +1,8 @@
 """Monitoring: the last stage of each decision, its pages, its dead-man ping and its watch.
 
 `stage.py` holds the stage, `cut.py` its alert on a cut target, `report.py` the
-daily report's stage, `jobs.py` the alarm on a job that runs apart from a
+daily report's stage, `replay.py` the comparison of each session's orders with a
+replay of the same day, `jobs.py` the alarm on a job that runs apart from a
 decision and has not run, `pages.py` the
 claim in front of every page, `ping.py` the dead-man ping, `entries.py` its
 step at each ping-only entry, `watch.py` the timer that watches the clock, the
@@ -25,6 +26,8 @@ from .pages import *  # noqa: F403
 from .pages import __all__ as _pages
 from .ping import *  # noqa: F403
 from .ping import __all__ as _ping
+from .replay import *  # noqa: F403
+from .replay import __all__ as _replay
 from .report import *  # noqa: F403
 from .report import __all__ as _report
 from .stage import *  # noqa: F403
@@ -32,4 +35,16 @@ from .stage import __all__ as _stage
 from .watch import *  # noqa: F403
 from .watch import __all__ as _watch
 
-__all__ = [*_alarms, *_cut, *_entries, *_jobs, *_load, *_pages, *_ping, *_report, *_stage, *_watch]
+__all__ = [
+    *_alarms,
+    *_cut,
+    *_entries,
+    *_jobs,
+    *_load,
+    *_pages,
+    *_ping,
+    *_replay,
+    *_report,
+    *_stage,
+    *_watch,
+]
