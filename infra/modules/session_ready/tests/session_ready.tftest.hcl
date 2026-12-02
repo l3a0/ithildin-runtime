@@ -91,6 +91,31 @@ variables {
   due_timezone         = "America/New_York"
   push_destination_arn = "arn:aws:events:us-east-1:000000000000:api-destination/example-push/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
   first_command        = "ithildin status --account shadow1"
+
+  schedule_boundary_arn = "arn:aws:iam::000000000000:policy/example-session-ready-schedule-boundary"
+  route_boundary_arn    = "arn:aws:iam::000000000000:policy/example-session-ready-route-boundary"
+}
+
+run "each_role_is_created_with_its_boundary" {
+  command = plan
+
+  assert {
+    condition = output.check.boundaries == {
+      scheduler = "arn:aws:iam::000000000000:policy/example-session-ready-schedule-boundary"
+      route     = "arn:aws:iam::000000000000:policy/example-session-ready-route-boundary"
+    }
+    error_message = "A session-ready role is created without the boundary its environment's bootstrap holds."
+  }
+}
+
+run "a_boundary_that_is_no_policy_is_refused" {
+  command = plan
+
+  variables {
+    route_boundary_arn = ""
+  }
+
+  expect_failures = [var.route_boundary_arn]
 }
 
 run "the_alarm_fires_on_a_due_period_with_no_report_and_rests_on_no_data" {

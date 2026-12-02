@@ -1,0 +1,316 @@
+# Shadow's VM: an Auto Scaling group of one, its launch template, its launch hook and its
+# network. docs/architecture/07-deployment.md's "Where it runs" and Rule 11's item 6 say why
+# each piece is here, and #323 holds the plan it was built from.
+#
+# 1. The network is a VPC of the VM's own with one public subnet, a route to the internet
+#    and a gateway endpoint for S3. The VM has a public IPv4 address and no inbound rule.
+#    It lets out HTTPS and the public time server alone. AWS's security groups filter
+#    neither Amazon's DNS nor the link-local time server.
+# 2. The launch template boots Canonical's Ubuntu image, pinned by id. Its start-up data,
+#    vm_start.sh.tftpl, installs Docker and gh, fetches the host's files from GitHub at one
+#    commit, checks each against its SHA-256 and starts the units a boot starts.
+# 3. The group names a numbered version of the template and never changes it here, because
+#    a refresh rolls back only to the version the group named before it started. The shadow
+#    apply job starts the refresh itself, with the version its own plan made, as
+#    infra/ci/vm_rollout.py says.
+# 4. The launch hook holds each new VM out of service until ithildin-hook.service completes
+#    it, and abandons it when the hook's heartbeat runs out.
+#
+# Every EC2 resource here carries the tag `ithildin:environment` from the call that creates
+# it, because the apply role may change only resources that carry it, as
+# infra/shadow/bootstrap/roles.tf says.
+
+locals {
+  vm_name = "ithildin-shadow-vm"
+  # host/shadow/machine.toml names the group and the hook, and
+  # tests/test_shadow_vm.py holds the two equal.
+  vm_hook = "ithildin-shadow-launch"
+  vm_tags = { "ithildin:environment" = "shadow" }
+
+  # How many VMs the group keeps. 1 runs shadow. 0 takes the VM down without removing the
+  # group, which is the rollback the apply role can carry out, since it deletes nothing.
+  # docs/what-a-person-runs.md's "Roll back a bad apply on shadow" says when to set it.
+  vm_capacity = 1
+
+  # The machine, by the owner's ruling of 2026-12-02: 4 GiB on two arm64 vCPUs, in
+  # unlimited CPU credit mode, so a new VM runs at full speed from its first minute.
+  instance_type  = "t4g.medium"
+  root_volume_gb = 20
+
+  # Canonical's Ubuntu 26.04 LTS for arm64, gp3, serial 20261127, from Canonical's image
+  # locator. The precondition below holds its name to .ubuntu-version, the release the
+  # image's base and every CI runner use.
+  image_id       = "ami-031e7294c1e3c8a56"
+  canonical      = "099720109477"
+  ubuntu_release = trimspace(file("${path.module}/../../.ubuntu-version"))
+
+  # The start-up data's packages. Docker comes from Ubuntu's archive at a fixed snapshot,
+  # over HTTPS, so each boot of one template version installs the same version. gh comes
+  # from GitHub's release, because the archive's 2.46.0 has no `gh attestation`. Moving
+  # either is a template change, which rolls out by refresh.
+  apt_snapshot = "20261130T000000Z"
+  gh_version   = "2.106.0"
+  gh_sha256    = "8951c515bd53f48b5b98803441d88673651beac96cebbc07a04c3311867148e5"
+
+  # The host's files, each with its SHA-256 from this checkout, which is main's head. The
+  # commit that last changed host/ holds the same files, and the VM fetches them from there.
+  host_root   = "${path.module}/../../host"
+  host_files  = concat(["ithildin_host.py", "ithildin_provision.py"], [for f in sort(fileset("${local.host_root}/shadow", "**")) : "shadow/${f}"])
+  host_sha256 = { for f in local.host_files : f => filesha256("${local.host_root}/${f}") }
+
+  # The longest the start-up data may run, which it enforces on itself.
+  install_limit = 900
+  # The units the hook waits on run one after another, settings, firewall and hook, up to
+  # their TimeoutStartSec in runtime/units.py's PROVISION_TIMEOUTS: 300, 600 and 1500
+  # seconds, 2,400 in all. The heartbeat covers those and the install, with five minutes
+  # to spare, so a slow VM that would pass is not abandoned. tests/test_shadow_vm.py holds
+  # it above that sum.
+  hook_timeout = 3600
+
+  start_up = templatefile("${path.module}/vm_start.sh.tftpl", {
+    install_limit = local.install_limit
+    apt_snapshot  = local.apt_snapshot
+    gh_version    = local.gh_version
+    gh_sha256     = local.gh_sha256
+    commit        = var.host_commit
+    lake_bucket   = var.lake_bucket
+    lake_prefix   = var.lake_prefix
+    files         = local.host_sha256
+  })
+}
+
+# -- the network --------------------------------------------------------------------
+
+data "aws_region" "current" {}
+
+# The zones that offer the machine, by zone id, which names one zone in every account.
+data "aws_ec2_instance_type_offerings" "vm" {
+  location_type = "availability-zone-id"
+
+  filter {
+    name   = "instance-type"
+    values = [local.instance_type]
+  }
+}
+
+resource "aws_vpc" "vm" {
+  cidr_block = "10.42.0.0/24"
+  tags       = merge(local.vm_tags, { Name = local.vm_name })
+}
+
+resource "aws_internet_gateway" "vm" {
+  vpc_id = aws_vpc.vm.id
+  tags   = merge(local.vm_tags, { Name = local.vm_name })
+}
+
+resource "aws_subnet" "vm" {
+  vpc_id               = aws_vpc.vm.id
+  cidr_block           = "10.42.0.0/26"
+  availability_zone_id = sort(data.aws_ec2_instance_type_offerings.vm.locations)[0]
+  tags                 = merge(local.vm_tags, { Name = local.vm_name })
+}
+
+resource "aws_route_table" "vm" {
+  vpc_id = aws_vpc.vm.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.vm.id
+  }
+
+  tags = merge(local.vm_tags, { Name = local.vm_name })
+}
+
+resource "aws_route_table_association" "vm" {
+  subnet_id      = aws_subnet.vm.id
+  route_table_id = aws_route_table.vm.id
+}
+
+# S3 is reached inside AWS's network, so the bucket, the lake and the pin never cross the
+# internet.
+resource "aws_vpc_endpoint" "s3" {
+  vpc_id            = aws_vpc.vm.id
+  service_name      = "com.amazonaws.${data.aws_region.current.region}.s3"
+  vpc_endpoint_type = "Gateway"
+  route_table_ids   = [aws_route_table.vm.id]
+  tags              = merge(local.vm_tags, { Name = local.vm_name })
+}
+
+resource "aws_security_group" "vm" {
+  name        = local.vm_name
+  description = "Shadow's VM: no inbound rule, and out only HTTPS and the public time server"
+  vpc_id      = aws_vpc.vm.id
+
+  # GitHub's registry and releases, the archive's snapshot, AWS's APIs and Session Manager.
+  egress {
+    description = "HTTPS"
+    protocol    = "tcp"
+    from_port   = 443
+    to_port     = 443
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  # time.aws.com, whose addresses AWS moves, so no narrower range holds.
+  egress {
+    description = "NTP to the public time server"
+    protocol    = "udp"
+    from_port   = 123
+    to_port     = 123
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+
+  tags = merge(local.vm_tags, { Name = local.vm_name })
+}
+
+# -- the launch template ------------------------------------------------------------
+
+data "aws_ami" "vm" {
+  owners = [local.canonical]
+
+  filter {
+    name   = "image-id"
+    values = [local.image_id]
+  }
+}
+
+resource "aws_launch_template" "vm" {
+  name          = local.vm_name
+  image_id      = local.image_id
+  instance_type = local.instance_type
+  user_data     = base64encode(local.start_up)
+
+  # Each change makes a new numbered version and leaves the default where it is. The
+  # group names the version it runs.
+  update_default_version = false
+
+  credit_specification {
+    cpu_credits = "unlimited"
+  }
+
+  iam_instance_profile {
+    name = "ithildin-shadow-vm"
+  }
+
+  # IMDSv2 alone, one hop, so no container reaches the service through Docker's bridge.
+  metadata_options {
+    http_endpoint               = "enabled"
+    http_tokens                 = "required"
+    http_put_response_hop_limit = 1
+    instance_metadata_tags      = "disabled"
+  }
+
+  block_device_mappings {
+    device_name = "/dev/sda1"
+
+    ebs {
+      volume_size           = local.root_volume_gb
+      volume_type           = "gp3"
+      encrypted             = true
+      delete_on_termination = true
+    }
+  }
+
+  network_interfaces {
+    device_index                = 0
+    associate_public_ip_address = true
+    security_groups             = [aws_security_group.vm.id]
+    delete_on_termination       = true
+  }
+
+  tag_specifications {
+    resource_type = "instance"
+    tags          = merge(local.vm_tags, { Name = local.vm_name })
+  }
+
+  tag_specifications {
+    resource_type = "volume"
+    tags          = local.vm_tags
+  }
+
+  tag_specifications {
+    resource_type = "network-interface"
+    tags          = local.vm_tags
+  }
+
+  tags = local.vm_tags
+
+  lifecycle {
+    # The pinned image is Canonical's, for arm64, of the release .ubuntu-version names,
+    # because the forwarder reads the host's journal with the image's own journalctl.
+    precondition {
+      condition = (
+        data.aws_ami.vm.owner_id == local.canonical
+        && data.aws_ami.vm.architecture == "arm64"
+        && strcontains(data.aws_ami.vm.name, "-${local.ubuntu_release}-arm64-server-")
+      )
+      error_message = "The VM's image is not Canonical's Ubuntu ${local.ubuntu_release} for arm64, the release .ubuntu-version names."
+    }
+
+    # AWS takes at most 16 KB of start-up data, before its base64.
+    precondition {
+      condition     = length(local.start_up) <= 16384
+      error_message = "The VM's start-up data is longer than AWS's 16 KB."
+    }
+  }
+}
+
+# -- the group ----------------------------------------------------------------------
+
+resource "aws_autoscaling_group" "vm" {
+  name                = local.vm_name
+  vpc_zone_identifier = [aws_subnet.vm.id]
+  min_size            = local.vm_capacity
+  desired_capacity    = local.vm_capacity
+  # Room for a refresh's new VM beside the old one, at a maximum healthy percentage of
+  # 200. Nothing here scales the group.
+  max_size          = 2
+  health_check_type = "EC2"
+
+  # The provider would wait ten minutes for capacity, less than the hook's chain, and a
+  # create that timed out would leave the group to be replaced at the next apply. The
+  # apply job waits instead.
+  wait_for_capacity_timeout = "0"
+
+  launch_template {
+    id      = aws_launch_template.vm.id
+    version = tostring(aws_launch_template.vm.latest_version)
+  }
+
+  # Given at creation, so the first VM waits on it too. A hook added after the group
+  # exists misses the VM the group launches when it is created.
+  initial_lifecycle_hook {
+    name                 = local.vm_hook
+    lifecycle_transition = "autoscaling:EC2_INSTANCE_LAUNCHING"
+    default_result       = "ABANDON"
+    heartbeat_timeout    = local.hook_timeout
+  }
+
+  tag {
+    key                 = "ithildin:environment"
+    value               = "shadow"
+    propagate_at_launch = false
+  }
+
+  lifecycle {
+    # The group names a new version only once a refresh with it succeeds, so the apply
+    # never writes the template into the group. hashicorp/aws 6.73.0 would send it in
+    # UpdateAutoScalingGroup before StartInstanceRefresh.
+    ignore_changes = [launch_template]
+  }
+}
+
+output "vm" {
+  description = "What the apply job's refresh step reads: the group, the launch template and its newest version."
+  value = {
+    group            = aws_autoscaling_group.vm.name
+    launch_template  = aws_launch_template.vm.id
+    latest_version   = aws_launch_template.vm.latest_version
+    hook_timeout     = local.hook_timeout
+    start_up_bytes   = length(local.start_up)
+    host_files       = local.host_files
+    ubuntu_release   = local.ubuntu_release
+    zone_id          = aws_subnet.vm.availability_zone_id
+    group_hook       = one(aws_autoscaling_group.vm.initial_lifecycle_hook)
+    template_version = aws_autoscaling_group.vm.launch_template[0].version
+  }
+}

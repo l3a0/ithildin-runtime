@@ -68,7 +68,13 @@ APPLY_JOB = "tofu apply (shadow)"
 # glob: `**` matches any characters, `**/` no folder or any number of them, `*` any
 # characters but a slash, and the last pattern a path matches decides, so a `!` pattern
 # takes a path back out.
-APPLY_PATHS = ("infra/**", "!infra/**/*.md", ".github/workflows/infra.yml")
+APPLY_PATHS = (
+    "infra/**",
+    "!infra/**/*.md",
+    "host/**",
+    ".ubuntu-version",
+    ".github/workflows/infra.yml",
+)
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 COMMIT = re.compile(r"[0-9a-f]{40}")

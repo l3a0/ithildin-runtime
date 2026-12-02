@@ -466,18 +466,30 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     # resource they do not name, so a second inline policy, or a managed policy other than
     # the apply role's VM grants and the two boundaries, is refused here, where the
     # configuration is read as text.
-    text = "\n".join(p.read_text() for p in sorted((INFRA / "bootstrap").glob("*.tf")))
-    resources = re.findall(r'^resource\s+"(aws_iam_[a-z_]+)"\s+"([a-z_]+)"', text, re.MULTILINE)
+    # OpenTofu also reads .tofu and .json files and a module's own folder, so the
+    # configuration is these three files and calls no module.
+    folder = INFRA / "bootstrap"
+    suffixes = (".tf", ".tofu", ".tf.json", ".tofu.json")
+    read = sorted(p.name for p in folder.iterdir() if p.name.endswith(suffixes))
+    assert read == ["main.tf", "roles.tf", "variables.tf"]
+    text = "\n".join(p.read_text() for p in sorted(folder.glob("*.tf")))
+    assert not re.search(r"^\s*module\s", text, re.MULTILINE)
+    resources = re.findall(
+        r'^resource\s+"(aws_iam_[a-z_]+)"\s+"([A-Za-z0-9_-]+)"', text, re.MULTILINE
+    )
     policies = sorted(name for kind, name in resources if kind == "aws_iam_role_policy")
     assert policies == ["apply", "deploy", "process", "vm"]
     managed = sorted(name for kind, name in resources if kind == "aws_iam_policy")
     assert managed == ["apply_vm", "route_boundary", "schedule_boundary"]
-    assert text.count("aws_iam_policy.apply_vm.arn") == 1
-    assert 'each.key == "apply" ? [aws_iam_policy.apply_vm.arn] : []' in text
-    attached = {"aws_iam_role_policy_attachment", "aws_iam_policy_attachment"}
-    assert not [r for r in resources if r[0] in attached]
+    # Every attachment of a managed policy, to a role, a user or a group, goes through the
+    # one per-role exclusive list, which names the VM grants once, by reference or by name,
+    # so they reach no other principal.
+    exclusive = "aws_iam_role_policy_attachments_exclusive"
+    assert [r for r in resources if "attachment" in r[0]] == [(exclusive, "each")]
     assert ("aws_iam_role_policies_exclusive", "each") in resources
-    assert ("aws_iam_role_policy_attachments_exclusive", "each") in resources
+    assert len(re.findall(r"aws_iam_policy\.apply_vm\.", text)) == 1
+    assert text.count("ithildin-shadow-apply-vm") == 1
+    assert "managed_policy_arns" not in text
 
 
 # The VM's own changes: what runs code on it is the apply role's alone.

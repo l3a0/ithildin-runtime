@@ -1,0 +1,527 @@
+"""The shadow apply job's VM rollout, `infra/ci/vm_rollout.py`, against a stand-in AWS."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+_SPEC = importlib.util.spec_from_file_location(
+    "vm_rollout", ROOT / "infra" / "ci" / "vm_rollout.py"
+)
+assert _SPEC is not None and _SPEC.loader is not None
+rollout = importlib.util.module_from_spec(_SPEC)
+sys.modules[_SPEC.name] = rollout
+_SPEC.loader.exec_module(rollout)
+
+WORKFLOW = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_text())
+JOB = WORKFLOW["jobs"]["apply-shadow"]
+
+
+def plan(before: int | None = None, **changes: list[str]) -> dict:
+    names = {"group": rollout.GROUP, "template": rollout.TEMPLATE, "queue": "module.routes.x"}
+    rows = []
+    for k, v in changes.items():
+        change: dict = {"actions": v}
+        if k == "template" and before is not None:
+            change["before"] = {"latest_version": before}
+        rows.append({"address": names[k], "change": change})
+    return {"resource_changes": rows}
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({"group": ["create"], "template": ["create"]}, "create"),
+        ({"group": ["no-op"], "template": ["update"]}, "refresh"),
+        ({"group": ["update"], "template": ["no-op"]}, "none"),
+        ({"queue": ["create"]}, "none"),
+        ({}, "none"),
+    ],
+)
+def test_the_plan_says_what_the_apply_does_to_the_vm(changes, expected) -> None:
+    assert rollout.classify(plan(**changes)) == (expected, 0)
+
+
+def test_the_plan_gives_the_templates_newest_version_before_the_apply() -> None:
+    assert rollout.classify(plan(before=4, group=["no-op"], template=["update"])) == ("refresh", 4)
+
+
+@pytest.mark.parametrize("target", ["group", "template"])
+@pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
+def test_a_plan_that_deletes_or_replaces_the_vm_is_refused(target, actions) -> None:
+    with pytest.raises(SystemExit, match="deletes or replaces"):
+        rollout.classify(plan(**{target: actions}))
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class Aws:
+    """Answers each call from a list of answers by its operation, and records the calls."""
+
+    def __init__(self, answers: dict[str, list[dict]]) -> None:
+        self.answers = answers
+        self.calls: list[list[str]] = []
+
+    def __call__(self, args) -> dict:
+        self.calls.append(list(args))
+        queue = self.answers[args[1]]
+        return queue.pop(0) if len(queue) > 1 else queue[0]
+
+
+def group_with(*states: tuple[str, str]) -> dict:
+    instances = [{"LifecycleState": s, "HealthStatus": h} for s, h in states]
+    return {"AutoScalingGroups": [{"Instances": instances}]}
+
+
+def test_the_first_vm_counts_only_once_it_is_in_service() -> None:
+    clock = Clock()
+    aws = Aws(
+        {
+            "describe-auto-scaling-groups": [
+                group_with(),
+                group_with(("Pending:Wait", "Healthy")),
+                group_with(("InService", "Healthy")),
+            ]
+        }
+    )
+    assert rollout.wait_create("g", 3900, aws, clock, clock.sleep) == 0
+    assert clock.now == 2 * rollout.POLL
+
+
+def test_a_first_vm_that_never_comes_up_fails_the_job_at_the_limit() -> None:
+    clock = Clock()
+    aws = Aws({"describe-auto-scaling-groups": [group_with(("Pending:Wait", "Healthy"))]})
+    assert rollout.wait_create("g", 300, aws, clock, clock.sleep) == 1
+    assert clock.now > 300
+
+
+def refreshing(*statuses: str) -> Aws:
+    return Aws(
+        {
+            "start-instance-refresh": [{"InstanceRefreshId": "r-1"}],
+            "describe-instance-refreshes": [
+                {"InstanceRefreshes": [{"Status": s}]} for s in statuses
+            ],
+        }
+    )
+
+
+def test_a_refresh_names_the_version_the_apply_made_and_rolls_back_on_its_own() -> None:
+    clock = Clock()
+    aws = refreshing("Pending", "InProgress", "Successful")
+    assert rollout.refresh("g", "lt-1", "7", 3900, aws, clock, clock.sleep) == 0
+    start = aws.calls[0]
+    assert start[:2] == ["autoscaling", "start-instance-refresh"]
+    desired = json.loads(start[start.index("--desired-configuration") + 1])
+    assert desired == {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "7"}}
+    preferences = json.loads(start[start.index("--preferences") + 1])
+    assert preferences == {
+        "AutoRollback": True,
+        "MinHealthyPercentage": 100,
+        "MaxHealthyPercentage": 200,
+    }
+
+
+@pytest.mark.parametrize("status", ["RollbackSuccessful", "RollbackFailed", "Failed", "Cancelled"])
+def test_a_refresh_that_does_not_succeed_fails_the_job(status) -> None:
+    clock = Clock()
+    assert (
+        rollout.refresh(
+            "g", "lt-1", "7", 3900, refreshing("InProgress", status), clock, clock.sleep
+        )
+        == 1
+    )
+
+
+def test_a_refresh_still_running_at_the_limit_fails_the_job() -> None:
+    clock = Clock()
+    aws = refreshing("InProgress")
+    assert rollout.refresh("g", "lt-1", "7", 300, aws, clock, clock.sleep) == 1
+    assert clock.now > 300
+    described = [c for c in aws.calls if c[1] == "describe-instance-refreshes"]
+    assert all(c[c.index("--instance-refresh-ids") + 1] == "r-1" for c in described)
+
+
+def described(named: str, newest: str, capacity: int = 1, healthy: int = 1) -> Aws:
+    instances = [{"LifecycleState": "InService", "HealthStatus": "Healthy"}] * healthy
+    return Aws(
+        {
+            "describe-auto-scaling-groups": [
+                {
+                    "AutoScalingGroups": [
+                        {
+                            "LaunchTemplate": {"Version": named},
+                            "DesiredCapacity": capacity,
+                            "Instances": instances,
+                        }
+                    ]
+                }
+            ],
+            "describe-launch-templates": [
+                {"LaunchTemplates": [{"LatestVersionNumber": int(newest)}]}
+            ],
+        }
+    )
+
+
+def test_an_apply_passes_while_the_group_runs_the_newest_version_with_a_vm_in_service() -> None:
+    assert rollout.check("g", "lt-1", described("5", "5")) == 0
+
+
+def test_an_apply_fails_while_the_group_runs_an_older_version_whatever_refreshes_did() -> None:
+    """A rollout that failed, rolled back, timed out or never started keeps the job red
+    until a newer version rolls out, so a re-run never passes on a refresh's word."""
+    aws = described("5", "6")
+    assert rollout.check("g", "lt-1", aws) == 1
+    assert not [c for c in aws.calls if c[1] == "start-instance-refresh"]
+
+
+def test_an_apply_fails_while_no_vm_is_in_service() -> None:
+    """A re-run after a first VM that never came up, or after the capacity went back up."""
+    assert rollout.check("g", "lt-1", described("5", "5", capacity=1, healthy=0)) == 1
+
+
+def test_a_group_taken_down_on_purpose_passes() -> None:
+    assert rollout.check("g", "lt-1", described("5", "5", capacity=0, healthy=0)) == 0
+
+
+def test_raising_the_capacity_waits_for_the_vm_as_a_create_does() -> None:
+    capacity = {
+        "resource_changes": [
+            {
+                "address": rollout.GROUP,
+                "change": {
+                    "actions": ["update"],
+                    "before": {"desired_capacity": 0},
+                    "after": {"desired_capacity": 1},
+                },
+            }
+        ]
+    }
+    assert rollout.classify(capacity) == ("create", 0)
+    change = capacity["resource_changes"][0]["change"]
+    change["before"], change["after"] = change["after"], change["before"]
+    assert rollout.classify(capacity) == ("none", 0)
+
+
+def test_a_template_change_that_makes_no_version_starts_no_refresh_and_checks() -> None:
+    """A change to the template's tags alone updates it without a new version."""
+    aws = described("6", "6")
+    assert rollout.refresh("g", "lt-1", "6", 300, aws, before=6) == 0
+    assert not [c for c in aws.calls if c[1] == "start-instance-refresh"]
+    behind = described("5", "6")
+    assert rollout.refresh("g", "lt-1", "6", 300, behind, before=6) == 1
+    assert not [c for c in behind.calls if c[1] == "start-instance-refresh"]
+
+
+@pytest.mark.parametrize("version", ["$Latest", "$Default", ""])
+def test_a_refresh_to_no_numbered_version_is_refused(version) -> None:
+    with pytest.raises(SystemExit, match="no numbered template version"):
+        rollout.refresh("g", "lt-1", version, 300, refreshing("Successful"))
+
+
+# -- how the shadow apply job runs it ------------------------------------------------
+
+
+def step(name: str) -> dict:
+    found = [s for s in JOB["steps"] if s.get("name") == name]
+    assert len(found) == 1, name
+    return found[0]
+
+
+def test_a_merge_that_changes_only_the_host_or_its_release_reaches_the_vm() -> None:
+    # PyYAML reads the key `on` as true.
+    paths = WORKFLOW[True]["push"]["paths"]
+    assert "host/**" in paths
+    assert ".ubuntu-version" in paths
+
+
+def test_the_plan_is_read_before_the_apply_and_the_rollout_after() -> None:
+    names = [s.get("name") for s in JOB["steps"]]
+    read = names.index("Read what the plan does to the VM")
+    assert names.index("Plan") < read < names.index("Apply") < names.index("Roll the VM out")
+    assert "vm_rollout.py classify" in step("Read what the plan does to the VM")["run"]
+    roll = step("Roll the VM out")
+    # It runs after every apply, so a version left unrolled fails the next job too.
+    assert "if" not in roll
+    for command in ("wait-create", "refresh", "check"):
+        assert f"vm_rollout.py {command}" in roll["run"]
+    assert '--before "$BEFORE"' in roll["run"]
+
+
+def test_the_job_outlasts_the_rollouts_wait() -> None:
+    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
+    assert '"hook_timeout"] + 900' in step("Roll the VM out")["run"]
+    assert JOB["timeout-minutes"] * 60 > hook + 900 + 30 * 60
+
+
+def test_the_job_passes_the_host_commit_from_a_full_history() -> None:
+    checkout = JOB["steps"][0]
+    assert checkout["with"]["fetch-depth"] == 0
+    assert (
+        "git log -1 --format=%H -- host/" in step("Find the commit that last changed host/")["run"]
+    )
+    refuse = step("Refuse an empty secret")["run"]
+    for name in ("SHADOW_PUSH_DESTINATION_ARN", "SHADOW_LAKE_BUCKET"):
+        assert name in refuse
+
+
+# -- the workflow's own step, run under bash against stand-ins for tofu and AWS ------------
+
+AWS_STUB = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["CALLS"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+group = {
+    "LaunchTemplate": {"Version": os.environ["NAMED"]},
+    "DesiredCapacity": 1,
+    "Instances": [{"LifecycleState": "InService", "HealthStatus": "Healthy"}],
+}
+newest = int(os.environ["NEWEST"])
+refreshes = [{"Status": "Successful"}]
+answers = {
+    "describe-auto-scaling-groups": {"AutoScalingGroups": [group]},
+    "describe-launch-templates": {"LaunchTemplates": [{"LatestVersionNumber": newest}]},
+    "start-instance-refresh": {"InstanceRefreshId": "r-1"},
+    "describe-instance-refreshes": {"InstanceRefreshes": refreshes},
+}
+print(json.dumps(answers[args[1]]))
+"""
+
+
+def vm_output() -> dict:
+    """The keys the step reads from `tofu output -json vm`, which vm.tf's output must hold."""
+    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    output = vm[vm.index('output "vm" {') :]
+    for key in ("group", "launch_template", "latest_version", "hook_timeout"):
+        assert re.search(rf"^\s*{key}\s*=", output, re.MULTILINE), key
+    return {
+        "group": "ithildin-shadow-vm",
+        "launch_template": "lt-1",
+        "latest_version": 7,
+        "hook_timeout": 3600,
+    }
+
+
+def run_step(
+    tmp_path: Path, rollout_kind: str, before: str, named: str, newest: str
+) -> tuple[int, list[list[str]]]:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "tofu").write_text(f"#!/bin/bash\necho '{json.dumps(vm_output())}'\n")
+    (bin_ / "aws").write_text(AWS_STUB)
+    for stub in bin_.iterdir():
+        stub.chmod(0o755)
+    calls = tmp_path / "calls"
+    calls.touch()
+    env = {
+        "PATH": f"{bin_}:{Path(sys.executable).parent}:/usr/bin:/bin",
+        "ROLLOUT": rollout_kind,
+        "BEFORE": before,
+        "RUNNER_TEMP": str(tmp_path),
+        "CALLS": str(calls),
+        "NAMED": named,
+        "NEWEST": newest,
+    }
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step("Roll the VM out")["run"]],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return done.returncode, [json.loads(line) for line in calls.read_text().splitlines()]
+
+
+def test_the_step_refreshes_to_the_version_the_apply_made(tmp_path: Path) -> None:
+    code, calls = run_step(tmp_path, "refresh", "6", "6", "7")
+    assert code == 0
+    started = [c for c in calls if c[1] == "start-instance-refresh"]
+    assert len(started) == 1
+    desired = json.loads(started[0][started[0].index("--desired-configuration") + 1])
+    assert desired == {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "7"}}
+
+
+def test_the_step_waits_for_the_first_vm_after_a_create(tmp_path: Path) -> None:
+    code, calls = run_step(tmp_path, "create", "0", "7", "7")
+    assert code == 0
+    # It waits for the VM, then checks the group runs the newest version.
+    assert [c[1] for c in calls] == [
+        "describe-auto-scaling-groups",
+        "describe-auto-scaling-groups",
+        "describe-launch-templates",
+        "describe-auto-scaling-groups",
+    ]
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
+
+
+def test_the_step_fails_an_apply_that_left_a_version_unrolled(tmp_path: Path) -> None:
+    code, calls = run_step(tmp_path, "none", "7", "6", "7")
+    assert code != 0
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
+
+
+def test_the_plan_step_reads_the_saved_plan() -> None:
+    assert (
+        'show -json "$RUNNER_TEMP/shadow.tfplan"'
+        in step("Read what the plan does to the VM")["run"]
+    )
+
+
+def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(rollout, "wait_create", lambda *a: seen.append(("wait", a)) or 0)
+    monkeypatch.setattr(rollout, "check", lambda *a: seen.append(("check", a)) or 0)
+    monkeypatch.setattr(rollout, "refresh", lambda *a, **k: seen.append(("refresh", a, k)) or 0)
+    rollout.main(["wait-create", "--group", "g", "--limit", "9"])
+    rollout.main(["check", "--group", "g", "--template", "lt"])
+    rollout.main(
+        [
+            "refresh",
+            "--group",
+            "g",
+            "--template",
+            "lt",
+            "--version",
+            "7",
+            "--limit",
+            "9",
+            "--before",
+            "6",
+        ]
+    )
+    assert seen == [
+        ("wait", ("g", 9.0)),
+        ("check", ("g", "lt")),
+        ("refresh", ("g", "lt", "7", 9.0), {"before": 6}),
+    ]
+
+
+def test_an_unhealthy_vm_in_service_does_not_count() -> None:
+    clock = Clock()
+    aws = Aws(
+        {
+            "describe-auto-scaling-groups": [
+                group_with(("InService", "Unhealthy")),
+                group_with(("InService", "Healthy")),
+            ]
+        }
+    )
+    assert rollout.wait_create("g", 3900, aws, clock, clock.sleep) == 0
+    assert clock.now == rollout.POLL
+
+
+def test_a_refused_aws_call_names_the_call_and_never_the_account(monkeypatch) -> None:
+    refused = subprocess.CompletedProcess(
+        [], 255, "", "An error occurred: arn:aws:iam::123456789012:role/x is not authorized"
+    )
+    monkeypatch.setattr(rollout.subprocess, "run", lambda *a, **k: refused)
+    with pytest.raises(SystemExit) as error:
+        rollout.aws(["autoscaling", "describe-auto-scaling-groups"])
+    assert (
+        str(error.value) == "aws autoscaling describe-auto-scaling-groups failed with exit code 255"
+    )
+
+
+def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple[int, str]:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    code = 1 if show_fails else 0
+    (bin_ / "tofu").write_text(f"#!/bin/bash\necho '{json.dumps(plan)}'\nexit {code}\n")
+    (bin_ / "tofu").chmod(0o755)
+    output = tmp_path / "output"
+    output.touch()
+    env = {
+        "PATH": f"{bin_}:{Path(sys.executable).parent}:/usr/bin:/bin",
+        "RUNNER_TEMP": str(tmp_path),
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary"),
+    }
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step("Read what the plan does to the VM")["run"]],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return done.returncode, output.read_text()
+
+
+def test_the_read_step_hands_the_rollout_and_the_version_before_on(tmp_path: Path) -> None:
+    code, output = run_read_step(tmp_path, plan(before=3, group=["no-op"], template=["update"]))
+    assert code == 0
+    assert output.splitlines() == ["rollout=refresh", "before=3"]
+    assert step("Roll the VM out")["env"]["BEFORE"] == "${{ steps.vm.outputs.before }}"
+
+
+def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
+    code, output = run_read_step(tmp_path, plan(group=["delete", "create"]))
+    assert code != 0 and output == ""
+
+
+def test_the_read_step_stops_when_the_plan_cannot_be_shown(tmp_path: Path) -> None:
+    code, output = run_read_step(tmp_path, plan(template=["update"]), show_fails=True)
+    assert code != 0 and output == ""
+
+
+def test_the_step_passes_an_apply_that_leaves_the_vm_as_it_runs(tmp_path: Path) -> None:
+    code, calls = run_step(tmp_path, "none", "7", "7", "7")
+    assert code == 0
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"AutoScalingGroups": []},
+        {"AutoScalingGroups": [{"DesiredCapacity": 1, "Instances": []}]},
+    ],
+)
+def test_a_group_that_cannot_be_read_fails_the_check(answer, capsys) -> None:
+    aws = Aws(
+        {
+            "describe-auto-scaling-groups": [answer],
+            "describe-launch-templates": [{"LaunchTemplates": [{"LatestVersionNumber": 5}]}],
+        }
+    )
+    assert rollout.check("g", "lt-1", aws) == 1
+    assert "could not be read" in capsys.readouterr().err
+
+
+def test_a_template_that_cannot_be_read_fails_the_check(capsys) -> None:
+    aws = described("5", "5")
+    aws.answers["describe-launch-templates"] = [{"LaunchTemplates": []}]
+    assert rollout.check("g", "lt-1", aws) == 1
+    assert "could not be read" in capsys.readouterr().err
+
+
+def test_the_step_fails_a_raised_capacity_that_comes_up_on_an_older_version(
+    tmp_path: Path,
+) -> None:
+    """A plan that raises the capacity and changes the template in one apply waits for
+    the VM, which starts on the version the group names, and then fails the check."""
+    code, calls = run_step(tmp_path, "create", "5", "5", "6")
+    assert code != 0
+    assert [c[1] for c in calls][-2:] == [
+        "describe-auto-scaling-groups",
+        "describe-launch-templates",
+    ]

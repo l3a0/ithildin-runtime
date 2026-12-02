@@ -162,12 +162,35 @@ class Fake:
         ]
 
 
+HOST_RELEASE = (ROOT / ".ubuntu-version").read_text().strip()
+
+
+@pytest.fixture(autouse=True)
+def host_release(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The host's os-release, as Ubuntu writes it, for every test that runs the pin check."""
+    path = tmp_path_factory.mktemp("os") / "os-release"
+    path.write_text(f'PRETTY_NAME="Ubuntu"\nVERSION_ID="{HOST_RELEASE}"\nID=ubuntu\n')
+    monkeypatch.setattr(provision, "HOST_OS_RELEASE", path)
+    return path
+
+
 class Commands:
     """A stand-in for every command the script runs, answering each by its first words."""
 
-    def __init__(self, failing: tuple[str, ...] = (), code: int = 1) -> None:
+    def __init__(
+        self,
+        failing: tuple[str, ...] = (),
+        code: int = 1,
+        *,
+        release: str = HOST_RELEASE,
+        images: tuple[str, ...] = (),
+    ) -> None:
         self.failing = failing
         self.code = code
+        # The image's own os-release, and the runtime's images Docker lists beside the
+        # one the check admits.
+        self.release = release
+        self.images = images
         self.ran: list[tuple[list[str], Mapping[str, str] | None]] = []
 
     def __call__(
@@ -176,8 +199,25 @@ class Commands:
         self.ran.append((argv, env))
         said = " ".join(argv)
         failed = any(said.startswith(start) for start in self.failing)
+        out = ""
+        if not failed and argv[:2] == ["/usr/bin/docker", "create"]:
+            out = "c0ffee\n"
+        elif not failed and argv[:3] == ["/usr/bin/docker", "cp", "-L"]:
+            Path(argv[4]).write_text(f'NAME="Ubuntu"\nVERSION_ID="{self.release}"\n')
+        elif not failed and argv[:3] == ["/usr/bin/docker", "image", "ls"]:
+            # Docker writes one line per image in the form --format asks for, and an image
+            # pulled by tag alone has no digest.
+            assert argv[3:] == [
+                "--digests",
+                "--no-trunc",
+                "--format",
+                "{{.Repository}}@{{.Digest}}",
+                provision.IMAGE,
+            ]
+            out = "".join(f"{provision.IMAGE}@{d}\n" for d in (DIGEST, *self.images))
+            out += f"{provision.IMAGE}@<none>\n"
         return subprocess.CompletedProcess(
-            argv, self.code if failed else 0, "", "Error: refused\n" if failed else ""
+            argv, self.code if failed else 0, out, "Error: refused\n" if failed else ""
         )
 
 
@@ -986,3 +1026,186 @@ def test_an_answer_that_is_not_the_services_form_fails_in_words() -> None:
         client.assume_role("arn:aws:iam::1:role/x", "s")
     with pytest.raises(provision.Failed, match="ssm answered GetParameters with no list"):
         client.parameters(["/ithildin/shadow/heartbeat/dead_man"])
+
+
+# -- the image's Ubuntu release, and the images no run uses -------------------------------
+
+
+def docker_calls(commands: Commands) -> list[list[str]]:
+    return [argv[1:] for argv, _ in commands.ran if argv[0] == "/usr/bin/docker"]
+
+
+def test_an_image_of_another_ubuntu_release_writes_no_pin(tmp_path: Path) -> None:
+    """The forwarder reads the host's journal with the image's own journalctl."""
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    commands = Commands(release="24.04", images=(OTHER,))
+    with pytest.raises(provision.Untrusted, match=r"release image refused: .* is Ubuntu 24\.04"):
+        provision.write_pin(MACHINE, aws(Fake()), commands, root)
+    assert not (root / "pin" / "pin").exists()
+    calls = docker_calls(commands)
+    # The image is read from a container that is created, never started, and removed.
+    assert ["create", "--quiet", f"{provision.IMAGE}@{DIGEST}"] in calls
+    assert ["cp", "-L", "c0ffee:/etc/os-release"] == calls[2][:3]
+    assert calls[3] == ["rm", "c0ffee"]
+    assert not [c for c in calls if c[:1] == ["start"] or c[:1] == ["run"]]
+    # Nothing is removed for a release the check refused.
+    assert not [c for c in calls if c[:2] == ["image", "rm"]]
+
+
+def test_the_hook_completes_nothing_for_an_image_of_another_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    machine_files(tmp_path, monkeypatch)
+    fake = Fake()
+    commands = Commands(release="24.04")
+    assert (
+        provision.main(
+            ["hook"], clock=lambda: NOW, opener=fake, runner=commands, pause=lambda _: None
+        )
+        == 1
+    )
+    assert "release image refused" in capsys.readouterr().out
+    assert not ran_hook(fake)
+
+
+def test_a_copy_that_fails_still_removes_the_container(tmp_path: Path) -> None:
+    commands = Commands(failing=("/usr/bin/docker cp",))
+    with pytest.raises(provision.Failed, match="holds no readable os-release"):
+        provision.write_pin(MACHINE, aws(Fake()), commands, provisioned(tmp_path))
+    assert docker_calls(commands)[-1] == ["rm", "c0ffee"]
+
+
+def test_a_host_whose_release_cannot_be_read_writes_no_pin(
+    tmp_path: Path, host_release: Path
+) -> None:
+    host_release.write_text("NAME=Ubuntu\n")
+    with pytest.raises(provision.Failed, match="host's release cannot be read"):
+        provision.write_pin(MACHINE, aws(Fake()), Commands(), provisioned(tmp_path))
+
+
+def test_every_other_image_of_the_runtime_is_removed_and_a_refusal_fails_nothing(
+    tmp_path: Path,
+) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    third = "sha256:" + "c" * 64
+    commands = Commands(failing=(f"/usr/bin/docker image rm {provision.IMAGE}@{third}",))
+    commands.images = (OTHER, third)
+    assert provision.write_pin(MACHINE, aws(Fake()), commands, root) == DIGEST
+    removed = [c[2] for c in docker_calls(commands) if c[:2] == ["image", "rm"]]
+    assert removed == sorted([f"{provision.IMAGE}@{OTHER}", f"{provision.IMAGE}@{third}"])
+    assert f"{provision.IMAGE}@{DIGEST}" not in removed
+
+
+def test_a_list_that_fails_removes_nothing_and_fails_nothing(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    commands = Commands(failing=("/usr/bin/docker image ls",))
+    assert provision.write_pin(MACHINE, aws(Fake()), commands, root) == DIGEST
+    assert not [c for c in docker_calls(commands) if c[:2] == ["image", "rm"]]
+
+
+@pytest.mark.parametrize(
+    ("text", "release"),
+    [
+        ('VERSION_ID="26.04"\n', "26.04"),
+        ("VERSION_ID=26.04\n", "26.04"),
+        ("ID=ubuntu\n", None),
+        ('VERSION_ID=""\n', None),
+    ],
+)
+def test_the_release_is_read_from_version_id(text: str, release: str | None) -> None:
+    assert provision.os_release(text) == release
+
+
+# -- the install the start-up data and CI's units check share -----------------------------
+
+
+def test_the_install_places_each_file_and_makes_the_users_and_directories(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    commands = Commands()
+    provision.install(ROOT / "host", "shadow", root, commands)
+    lib = root / "usr/lib/ithildin"
+    assert (lib / "ithildin_provision.py").read_bytes() == (
+        ROOT / "host" / "ithildin_provision.py"
+    ).read_bytes()
+    assert (lib / "ithildin_host.py").stat().st_mode & 0o777 == 0o755
+    assert (lib / "machine.toml").read_text() == (ROOT / "host/shadow/machine.toml").read_text()
+    for unit in (ROOT / "host/shadow/systemd").rglob("*"):
+        if unit.is_file():
+            placed = root / "etc/systemd/system" / unit.relative_to(ROOT / "host/shadow/systemd")
+            assert placed.read_bytes() == unit.read_bytes(), unit.name
+    for kind in ("sysusers.d", "tmpfiles.d"):
+        assert (root / "etc" / kind / "ithildin.conf").exists()
+    # The image had no persistent journal, which the forwarder mounts, so it is made.
+    assert (root / "var/log/journal").is_dir()
+    assert [argv for argv, _ in commands.ran] == [
+        ["systemd-sysusers", str(root / "etc/sysusers.d/ithildin.conf")],
+        ["systemd-tmpfiles", "--create", str(root / "etc/tmpfiles.d/ithildin.conf")],
+        ["systemd-tmpfiles", "--create", "--prefix", "/var/log/journal"],
+        ["systemctl", "restart", "systemd-journald"],
+        ["journalctl", "--flush"],
+        ["systemctl", "daemon-reload"],
+    ]
+
+
+def test_the_install_keeps_a_journal_the_image_has_and_fails_on_a_failed_step(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "root"
+    (root / "var/log/journal").mkdir(parents=True)
+    commands = Commands()
+    provision.install(ROOT / "host", "ci", root, commands)
+    assert [argv for argv, _ in commands.ran] == [
+        ["systemd-sysusers", str(root / "etc/sysusers.d/ithildin.conf")],
+        ["systemd-tmpfiles", "--create", str(root / "etc/tmpfiles.d/ithildin.conf")],
+        ["journalctl", "--flush"],
+        ["systemctl", "daemon-reload"],
+    ]
+    # CI's row has no machine values.
+    assert not (root / "usr/lib/ithildin/machine.toml").exists()
+    with pytest.raises(provision.Failed, match="systemd-sysusers failed while installing"):
+        provision.install(ROOT / "host", "ci", root, Commands(failing=("systemd-sysusers",)))
+
+
+def test_an_image_docker_cannot_open_writes_no_pin_and_removes_no_container(
+    tmp_path: Path,
+) -> None:
+    commands = Commands(failing=("/usr/bin/docker create",))
+    with pytest.raises(provision.Failed, match="could not be opened"):
+        provision.write_pin(MACHINE, aws(Fake()), commands, provisioned(tmp_path))
+    assert not [c for c in docker_calls(commands) if c[:1] == ["rm"]]
+
+
+def test_a_host_with_no_os_release_writes_no_pin(tmp_path: Path, host_release: Path) -> None:
+    host_release.unlink()
+    with pytest.raises(provision.Failed, match="host's release cannot be read: FileNotFoundError"):
+        provision.write_pin(MACHINE, aws(Fake()), Commands(), provisioned(tmp_path))
+
+
+def test_an_image_with_no_digest_is_never_removed(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    commands = Commands(images=(OTHER,))
+    provision.write_pin(MACHINE, aws(Fake()), commands, root)
+    removed = [c[2] for c in docker_calls(commands) if c[:2] == ["image", "rm"]]
+    assert removed == [f"{provision.IMAGE}@{OTHER}"]
+
+
+def test_the_install_command_installs_the_environment_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen = []
+    monkeypatch.setattr(provision, "install", lambda host, env, runner: seen.append((host, env)))
+    assert provision.main(["install", str(ROOT / "host"), "shadow"], runner=Commands()) == 0
+    assert seen == [(ROOT / "host", "shadow")]
+
+
+def test_the_install_command_refuses_a_missing_environment(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert provision.main(["install", str(ROOT / "host")], runner=Commands()) == 1
+    assert "install takes the host folder and the environment" in capsys.readouterr().out

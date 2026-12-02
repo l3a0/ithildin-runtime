@@ -1,7 +1,7 @@
 # The test environment publish.yml's `aws` job runs against: the test bucket, and the queues and
 # rules that infra/test/routes.json lists. .github/workflows/infra.yml applies this
-# after each merge to main that changes infra/ or that workflow, and on a manual
-# dispatch from main, in the `test` GitHub environment, with the apply role
+# after each merge to main that changes infra/, host/, .ubuntu-version or that workflow,
+# and on a manual dispatch from main, in the `test` GitHub environment, with the apply role
 # infra/test/bootstrap creates. docs/what-a-person-runs.md carries the owner's steps.
 #
 # The bucket and its routes share one configuration here only because test lets the
