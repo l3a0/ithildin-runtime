@@ -294,3 +294,48 @@ run "a_host_commit_that_is_no_full_sha_is_refused" {
 
   expect_failures = [var.host_commit]
 }
+
+run "the_template_carries_the_start_up_data_and_every_launched_resource_is_tagged" {
+  command = plan
+
+  assert {
+    condition = (
+      strcontains(base64decode(aws_launch_template.vm.user_data), "0123456789abcdef0123456789abcdef01234567")
+      && strcontains(base64decode(aws_launch_template.vm.user_data), "lake_bucket = \"example-lake\"")
+      && length(base64decode(aws_launch_template.vm.user_data)) <= 16384
+    )
+    error_message = "The launch template's user data is not the start-up data, with the host commit and the lake, under 16 KB."
+  }
+
+  assert {
+    condition     = toset([for s in aws_launch_template.vm.tag_specifications : s.resource_type]) == toset(["instance", "volume", "network-interface"])
+    error_message = "The template does not tag every instance, volume and network interface it launches."
+  }
+
+  assert {
+    condition     = [for t in aws_autoscaling_group.vm.tag : "${t.key}=${t.value}"] == ["ithildin:environment=shadow"]
+    error_message = "The group does not carry the environment's tag."
+  }
+
+  assert {
+    condition = (
+      aws_launch_template.vm.network_interfaces[0].associate_public_ip_address == "true"
+      && [for r in aws_route_table.vm.route : r.cidr_block] == ["0.0.0.0/0"]
+    )
+    error_message = "The VM gets no public address, or its subnet's table has no route to the internet."
+  }
+}
+
+run "the_subnet_and_the_s3_endpoint_use_the_vms_route_table" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_route_table_association.vm.route_table_id == aws_route_table.vm.id
+      && aws_route_table_association.vm.subnet_id == aws_subnet.vm.id
+      && aws_vpc_endpoint.s3.route_table_ids == toset([aws_route_table.vm.id])
+      && one(aws_route_table.vm.route).gateway_id == aws_internet_gateway.vm.id
+    )
+    error_message = "The subnet, its route to the internet or the S3 endpoint does not use the VM's route table."
+  }
+}

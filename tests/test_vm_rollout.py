@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 
@@ -151,7 +152,11 @@ def test_a_refresh_that_does_not_succeed_fails_the_job(status) -> None:
 
 def test_a_refresh_still_running_at_the_limit_fails_the_job() -> None:
     clock = Clock()
-    assert rollout.refresh("g", "lt-1", "7", 300, refreshing("InProgress"), clock, clock.sleep) == 1
+    aws = refreshing("InProgress")
+    assert rollout.refresh("g", "lt-1", "7", 300, aws, clock, clock.sleep) == 1
+    assert clock.now > 300
+    described = [c for c in aws.calls if c[1] == "describe-instance-refreshes"]
+    assert all(c[c.index("--instance-refresh-ids") + 1] == "r-1" for c in described)
 
 
 def described(named: str, newest: str, tried: tuple[str, ...]) -> Aws:
@@ -251,3 +256,158 @@ def test_the_job_passes_the_host_commit_from_a_full_history() -> None:
     refuse = step("Refuse an empty secret")["run"]
     for name in ("SHADOW_PUSH_DESTINATION_ARN", "SHADOW_LAKE_BUCKET"):
         assert name in refuse
+
+
+# -- the workflow's own step, run under bash against stand-ins for tofu and AWS ------------
+
+AWS_STUB = """#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["CALLS"], "a") as log:
+    log.write(json.dumps(args) + "\\n")
+group = {
+    "LaunchTemplate": {"Version": os.environ["NAMED"]},
+    "Instances": [{"LifecycleState": "InService", "HealthStatus": "Healthy"}],
+}
+newest = int(os.environ["NEWEST"])
+if "--instance-refresh-ids" in args:
+    refreshes = [{"Status": "Successful"}]
+else:
+    tried = [v for v in os.environ["TRIED"].split(",") if v]
+    refreshes = [{"DesiredConfiguration": {"LaunchTemplate": {"Version": v}}} for v in tried]
+answers = {
+    "describe-auto-scaling-groups": {"AutoScalingGroups": [group]},
+    "describe-launch-templates": {"LaunchTemplates": [{"LatestVersionNumber": newest}]},
+    "start-instance-refresh": {"InstanceRefreshId": "r-1"},
+    "describe-instance-refreshes": {"InstanceRefreshes": refreshes},
+}
+print(json.dumps(answers[args[1]]))
+"""
+
+
+def vm_output() -> dict:
+    """The keys the step reads from `tofu output -json vm`, which vm.tf's output must hold."""
+    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    output = vm[vm.index('output "vm" {') :]
+    for key in ("group", "launch_template", "latest_version", "hook_timeout"):
+        assert re.search(rf"^\s*{key}\s*=", output, re.MULTILINE), key
+    return {
+        "group": "ithildin-shadow-vm",
+        "launch_template": "lt-1",
+        "latest_version": 7,
+        "hook_timeout": 3600,
+    }
+
+
+def run_step(
+    tmp_path: Path, rollout_kind: str, before: str, named: str, newest: str, tried: str = ""
+) -> tuple[int, list[list[str]]]:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "tofu").write_text(f"#!/bin/bash\necho '{json.dumps(vm_output())}'\n")
+    (bin_ / "aws").write_text(AWS_STUB)
+    for stub in bin_.iterdir():
+        stub.chmod(0o755)
+    calls = tmp_path / "calls"
+    calls.touch()
+    env = {
+        "PATH": f"{bin_}:{Path(sys.executable).parent}:/usr/bin:/bin",
+        "ROLLOUT": rollout_kind,
+        "BEFORE": before,
+        "RUNNER_TEMP": str(tmp_path),
+        "CALLS": str(calls),
+        "NAMED": named,
+        "NEWEST": newest,
+        "TRIED": tried,
+    }
+    done = subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", step("Roll the VM out")["run"]],
+        cwd=ROOT,
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    return done.returncode, [json.loads(line) for line in calls.read_text().splitlines()]
+
+
+def test_the_step_refreshes_to_the_version_the_apply_made(tmp_path: Path) -> None:
+    code, calls = run_step(tmp_path, "refresh", "6", "6", "7")
+    assert code == 0
+    started = [c for c in calls if c[1] == "start-instance-refresh"]
+    assert len(started) == 1
+    desired = json.loads(started[0][started[0].index("--desired-configuration") + 1])
+    assert desired == {"LaunchTemplate": {"LaunchTemplateId": "lt-1", "Version": "7"}}
+
+
+def test_the_step_waits_for_the_first_vm_after_a_create(tmp_path: Path) -> None:
+    code, calls = run_step(tmp_path, "create", "0", "7", "7")
+    assert code == 0
+    assert [c[1] for c in calls] == ["describe-auto-scaling-groups"]
+
+
+def test_the_step_fails_an_apply_that_left_a_version_unrolled(tmp_path: Path) -> None:
+    code, calls = run_step(tmp_path, "none", "7", "6", "7")
+    assert code != 0
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
+
+
+def test_the_plan_step_reads_the_saved_plan() -> None:
+    assert (
+        'show -json "$RUNNER_TEMP/shadow.tfplan"'
+        in step("Read what the plan does to the VM")["run"]
+    )
+
+
+def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
+    seen = []
+    monkeypatch.setattr(rollout, "wait_create", lambda *a: seen.append(("wait", a)) or 0)
+    monkeypatch.setattr(rollout, "check", lambda *a: seen.append(("check", a)) or 0)
+    monkeypatch.setattr(rollout, "refresh", lambda *a, **k: seen.append(("refresh", a, k)) or 0)
+    rollout.main(["wait-create", "--group", "g", "--limit", "9"])
+    rollout.main(["check", "--group", "g", "--template", "lt"])
+    rollout.main(
+        [
+            "refresh",
+            "--group",
+            "g",
+            "--template",
+            "lt",
+            "--version",
+            "7",
+            "--limit",
+            "9",
+            "--before",
+            "6",
+        ]
+    )
+    assert seen == [
+        ("wait", ("g", 9.0)),
+        ("check", ("g", "lt")),
+        ("refresh", ("g", "lt", "7", 9.0), {"before": 6}),
+    ]
+
+
+def test_an_unhealthy_vm_in_service_does_not_count() -> None:
+    clock = Clock()
+    aws = Aws(
+        {
+            "describe-auto-scaling-groups": [
+                group_with(("InService", "Unhealthy")),
+                group_with(("InService", "Healthy")),
+            ]
+        }
+    )
+    assert rollout.wait_create("g", 3900, aws, clock, clock.sleep) == 0
+    assert clock.now == rollout.POLL
+
+
+def test_a_refused_aws_call_names_the_call_and_never_the_account(monkeypatch) -> None:
+    refused = subprocess.CompletedProcess(
+        [], 255, "", "An error occurred: arn:aws:iam::123456789012:role/x is not authorized"
+    )
+    monkeypatch.setattr(rollout.subprocess, "run", lambda *a, **k: refused)
+    with pytest.raises(SystemExit) as error:
+        rollout.aws(["autoscaling", "describe-auto-scaling-groups"])
+    assert (
+        str(error.value) == "aws autoscaling describe-auto-scaling-groups failed with exit code 255"
+    )

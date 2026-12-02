@@ -6,9 +6,16 @@ read the configuration as text and hold each value it repeats from elsewhere to 
 
 from __future__ import annotations
 
+import hashlib
+import importlib.util
 import re
+import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
+
+import pytest
 
 from ithildinruntime.runtime import units
 from ithildinruntime.runtime.deployment import ready_schedule
@@ -117,3 +124,123 @@ def test_nothing_upgrades_in_place() -> None:
     snapshot = local("apt_snapshot")
     assert re.fullmatch(r"\d{8}T\d{6}Z", snapshot)
     assert "URIs: https://snapshot.ubuntu.com/ubuntu/${apt_snapshot}" in START
+
+
+def block(kind: str, name: str) -> str:
+    """The text of one resource block in vm.tf, by matching its braces."""
+    start = VM.index(f'resource "{kind}" "{name}" {{')
+    depth = 0
+    for at in range(VM.index("{", start), len(VM)):
+        depth += {"{": 1, "}": -1}.get(VM[at], 0)
+        if depth == 0:
+            return VM[start : at + 1]
+    raise AssertionError(f"{kind}.{name} never closes")
+
+
+def test_the_group_never_writes_its_own_launch_template() -> None:
+    """A refresh rolls back only to the version the group named before it started.
+
+    hashicorp/aws 6.73.0 sends a changed template in UpdateAutoScalingGroup before it
+    starts a refresh, so the group ignores its template and the job refreshes instead.
+    """
+    group = block("aws_autoscaling_group", "vm")
+    lifecycle = group[group.index("lifecycle {") :]
+    assert re.search(r"^\s*ignore_changes\s*=\s*\[launch_template\]\s*$", lifecycle, re.MULTILINE)
+    assert "instance_refresh" not in group
+
+
+def test_the_start_up_data_writes_the_keys_the_provisioning_step_reads() -> None:
+    spec = importlib.util.spec_from_file_location(
+        "ithildin_provision_vm", ROOT / "host" / "ithildin_provision.py"
+    )
+    assert spec is not None and spec.loader is not None
+    provision = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = provision
+    spec.loader.exec_module(provision)
+    heredoc = START.split("<<'MACHINE'\n", 1)[1].split("\nMACHINE\n", 1)[0]
+    keys = tuple(line.split("=", 1)[0].strip() for line in heredoc.splitlines())
+    assert keys == provision.FROM_MACHINE
+
+
+def test_the_start_up_data_stops_at_its_first_failure() -> None:
+    first = [line for line in START.splitlines() if line and not line.startswith("#")][0]
+    assert first == "set -euo pipefail"
+
+
+# -- the start-up data's fetch and check, run under bash ---------------------------------
+
+FETCH_STEP = "# 4. "
+AFTER_INSTALL = "\nrm "
+
+
+def render_fetch(files: dict[str, str]) -> str:
+    """The start-up data's first lines and its fetch-and-install step, as tofu renders them."""
+    head = START[: START.index("# 1. ")]
+    fetch = START[START.index(FETCH_STEP) :]
+    fetch = fetch[: fetch.index(AFTER_INSTALL) + 1]
+    lines = "".join(f"{sha} {path}\n" for path, sha in files.items())
+    text = re.sub(
+        r"%\{ for path, sha in files ~\}\n.*?%\{ endfor ~\}\n", lines, head + fetch, flags=re.S
+    )
+    text = text.replace("${install_limit}", "900").replace("${commit}", "c" * 40)
+    return text.replace("$${", "${")
+
+
+def stubs(folder: Path) -> Path:
+    """curl writes $BODY wherever -o points, and python3 records its arguments in $LOG."""
+    bin_ = folder / "bin"
+    bin_.mkdir()
+    (bin_ / "curl").write_text(
+        '#!/bin/bash\nwhile [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; shift; fi;'
+        ' url=$1; shift; done\necho "$url" >> "$LOG"\nprintf \'%s\' "$BODY" > "$out"\n'
+    )
+    (bin_ / "python3").write_text('#!/bin/bash\necho "python3 $*" >> "$LOG"\n')
+    (bin_ / "systemd-cat").write_text("#!/bin/bash\ncat > /dev/null\n")
+    gnu = subprocess.run(["sha256sum", "--version"], capture_output=True, text=True, check=False)
+    if "GNU" not in gnu.stdout:
+        # A machine whose sha256sum is not GNU's, such as macOS, gets one that reads
+        # `-c --quiet` as GNU's does. CI's runner uses its own.
+        (bin_ / "sha256sum").write_text(
+            f"#!{sys.executable}\nimport hashlib, sys\n"
+            "for line in sys.stdin:\n"
+            "    sha, path = line.split(maxsplit=1)\n"
+            "    if hashlib.sha256(open(path.strip(), 'rb').read()).hexdigest() != sha:\n"
+            "        print(path.strip() + ': FAILED', file=sys.stderr)\n"
+            "        sys.exit(1)\n"
+        )
+    for stub in bin_.iterdir():
+        stub.chmod(0o755)
+    return bin_
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_a_host_file_whose_sha256_differs_stops_the_start_up_before_anything_installs(
+    tmp_path: Path, matches: bool
+) -> None:
+    if shutil.which("sha256sum") is None:
+        pytest.skip("this machine has no sha256sum")
+    body = "the file's bytes"
+    sha = hashlib.sha256((body if matches else "other bytes").encode()).hexdigest()
+    script = tmp_path / "start.sh"
+    script.write_text(render_fetch({"ithildin_host.py": sha, "shadow/machine.toml": sha}))
+    log = tmp_path / "log"
+    env = {
+        "PATH": f"{stubs(tmp_path)}:/usr/bin:/bin:/sbin",
+        "ITHILDIN_BOUNDED": "1",
+        "LOG": str(log),
+        "BODY": body,
+        "TMPDIR": str(tmp_path),
+    }
+    done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    ran = log.read_text().splitlines()
+    # Each file comes from GitHub at the one commit the apply passed.
+    fetched = [line for line in ran if line.startswith("https://")]
+    assert fetched and all(f"/ithildin-runtime/{'c' * 40}/host/" in u for u in fetched)
+    installed = [line for line in ran if line.startswith("python3")]
+    if matches:
+        assert done.returncode == 0, done.stderr
+        assert len(installed) == 1 and installed[0].endswith(" shadow")
+    else:
+        assert done.returncode != 0
+        assert installed == []
+        assert len(fetched) == 1, "the script went on past a file that failed its check"

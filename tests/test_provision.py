@@ -205,7 +205,17 @@ class Commands:
         elif not failed and argv[:3] == ["/usr/bin/docker", "cp", "-L"]:
             Path(argv[4]).write_text(f'NAME="Ubuntu"\nVERSION_ID="{self.release}"\n')
         elif not failed and argv[:3] == ["/usr/bin/docker", "image", "ls"]:
+            # Docker writes one line per image in the form --format asks for, and an image
+            # pulled by tag alone has no digest.
+            assert argv[3:] == [
+                "--digests",
+                "--no-trunc",
+                "--format",
+                "{{.Repository}}@{{.Digest}}",
+                provision.IMAGE,
+            ]
             out = "".join(f"{provision.IMAGE}@{d}\n" for d in (DIGEST, *self.images))
+            out += f"{provision.IMAGE}@<none>\n"
         return subprocess.CompletedProcess(
             argv, self.code if failed else 0, out, "Error: refused\n" if failed else ""
         )
@@ -1128,3 +1138,27 @@ def test_the_install_keeps_a_journal_the_image_has_and_fails_on_a_failed_step(
     assert not (root / "usr/lib/ithildin/machine.toml").exists()
     with pytest.raises(provision.Failed, match="systemd-sysusers failed while installing"):
         provision.install(ROOT / "host", "ci", root, Commands(failing=("systemd-sysusers",)))
+
+
+def test_an_image_docker_cannot_open_writes_no_pin_and_removes_no_container(
+    tmp_path: Path,
+) -> None:
+    commands = Commands(failing=("/usr/bin/docker create",))
+    with pytest.raises(provision.Failed, match="could not be opened"):
+        provision.write_pin(MACHINE, aws(Fake()), commands, provisioned(tmp_path))
+    assert not [c for c in docker_calls(commands) if c[:1] == ["rm"]]
+
+
+def test_a_host_with_no_os_release_writes_no_pin(tmp_path: Path, host_release: Path) -> None:
+    host_release.unlink()
+    with pytest.raises(provision.Failed, match="host's release cannot be read: FileNotFoundError"):
+        provision.write_pin(MACHINE, aws(Fake()), Commands(), provisioned(tmp_path))
+
+
+def test_an_image_with_no_digest_is_never_removed(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    commands = Commands(images=(OTHER,))
+    provision.write_pin(MACHINE, aws(Fake()), commands, root)
+    removed = [c[2] for c in docker_calls(commands) if c[:2] == ["image", "rm"]]
+    assert removed == [f"{provision.IMAGE}@{OTHER}"]
