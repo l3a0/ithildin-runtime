@@ -163,7 +163,7 @@ class Latch:
         A blob that cannot be read reads as unreadable whatever else is found,
         because an unreadable stop holds the close too.
         """
-        # journal.stop.read_stop is the one rule, which `ithildin status` reads too.
+        # journal.stop.read_stop decides the state, and `ithildin status` reads it the same way.
         state, error = read_stop(view.stop, lambda: tries(lambda: self._store.get(self._key)))
         if error is not None:
             return state, code_of(error)

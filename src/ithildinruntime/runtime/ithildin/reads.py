@@ -2,7 +2,7 @@
 
 docs/what-a-person-runs.md's `#### The commands that read` says what each
 shows a person. A page's second line names one of them, so both run during an
-incident, when the store itself may be failing. Four rules follow.
+incident, when the store itself may be failing. Five rules follow.
 
 1. **Neither writes.** Both read through the store's `get`, `head` and `list`
    alone, and neither asks STS or GitHub, so a person whose `gh` is signed out
@@ -50,7 +50,6 @@ from ithildinruntime.core import (
     Heartbeat,
     Lease,
     OpenFiring,
-    Outage,
     ReleaseTest,
     RunHalt,
     StopState,
@@ -82,7 +81,7 @@ from ithildinruntime.journal import ClearEntry, Journal, StrategyOffEntry, View,
 from ithildinruntime.journal.stop import Latched
 
 from .clears import _who
-from .release_check import Refused
+from .release_check import Refused, is_run
 
 __all__ = ["halt_explain", "status"]
 
@@ -97,8 +96,6 @@ _RESULT = re.compile(
     r"([^/]+)/([0-9]{4}-[0-9]{2}-[0-9]{2}(?:_[0-9]{4}-[0-9]{2}-[0-9]{2})?)/"
     r"([0-9]{8}T[0-9]{6}Z)/(.+)"
 )
-# A run's name, as `core.run_part` writes it.
-_RUN_NAME = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}(?:_[0-9]{4}-[0-9]{2}-[0-9]{2})?")
 _NOT_RECORDED = (
     "a worker's heartbeat and restart count, the last sort's outcome, any pair leg left open, "
     "and the next gate's rows"
@@ -174,8 +171,9 @@ class _Reader:
     def find(self, key: str) -> bytes | None:
         """A `find` for `ReleaseTest`, where each key is read once for one command.
 
-        A read the store fails raises again for the test to word, and counts
-        toward the exit code here, since the test catches it.
+        A read the store fails is said with its key and answer, counts toward
+        the exit code, and raises again for the test to word, since the test
+        catches it.
         """
         if key in self._failed:
             raise self._failed[key]
@@ -185,7 +183,9 @@ class _Reader:
             except BlobMissing:
                 self._found[key] = None
             except StoreError as error:
-                self.count(error)
+                # The test words its reason with the error's type alone, so the key and the
+                # store's answer are said here, once a key.
+                self.failed("a blob the release test reads", error)
                 self._failed[key] = error
                 raise
         return self._found[key]
@@ -249,7 +249,8 @@ def halt_explain(
         _result(read, account, halt, result, now)
     elif not is_firing(halt):
         raise Refused(
-            f"{halt!r} is no halt's id: a decision's result key, an account halt's name, "
+            f"{halt!r} is no halt's id: a decision's result key, such as "
+            f"{account.deployment}/2026-12-01/20261201T194000Z/data, an account halt's name, "
             "<strategy>/<name> for a strategy halt, or an unmatched entry's number"
         )
     elif halt.isdigit():
@@ -265,9 +266,6 @@ def halt_explain(
 def _journal(read: _Reader, account: Account) -> View | None:
     try:
         return Journal(read.store, account.name).view()
-    except Outage as halt:
-        read.code = max(read.code, _UNREACHABLE)
-        read.say(f"journal could not be read: {halt.reason}")
     except Halt as halt:
         read.code = max(read.code, _REFUSED)
         read.say(
@@ -323,8 +321,12 @@ def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> 
         read.failed("loss stop's blob, which execution then reads as fired,", error)
         return
     if state is StopState.ABSENT:
-        known = "" if view is not None else ", though the journal could not be read"
-        read.say(f"loss stop: not fired, and no blob is stored{known}")
+        read.say(
+            "loss stop: not fired, and no blob is stored"
+            if view is not None
+            else "loss stop: no blob is stored, and whether a firing stands is not known, since "
+            "the journal could not be read"
+        )
         return
     blob = read.head(key, "loss stop's blob")
     stored = (
@@ -408,11 +410,9 @@ def _firings(
     else:
         clears = view.clears
         unmatched = {u.seq: view.clears_after(u.seq) for u in view.unmatched}
-    try:
-        found = open_firings(keys, read.find, account.name, clears, unmatched)
-    except StoreError as error:
-        read.failed("open halts", error)
-        return None
+    # `keys` says each folder it cannot list, and the release test words each read it cannot
+    # make, so the list raises on neither.
+    found = open_firings(keys, read.find, account.name, clears, unmatched)
     if not found:
         read.say("open halts: none" if not missed else "open halts: none in the folders listed")
         return found
@@ -480,11 +480,9 @@ def _why_released_nothing(
     """Why the clear at `seq` released nothing on its own, or `None` where it released it."""
     if entry.firing.isdigit() and seq <= int(entry.firing):
         return f"it was journaled before entry {entry.firing}, so it counts for nothing"
-    test = ReleaseTest(read.find, account.name, {entry.firing: (entry.release,)})
-    try:
-        return test.why_held(entry.firing)
-    except StoreError as error:
-        return f"its release could not be read ({error.answer})"
+    return ReleaseTest(read.find, account.name, {entry.firing: (entry.release,)}).why_held(
+        entry.firing
+    )
 
 
 def _runs(read: _Reader, account: Account, now: datetime) -> None:
@@ -518,7 +516,7 @@ def _recent_runs(read: _Reader, account: Account, now: datetime) -> dict[str, li
     runs: dict[str, list[str]] = {}
     for key in keys:
         run = key.removeprefix(prefix).partition("/")[0]
-        if run >= since and _RUN_NAME.fullmatch(run):
+        if run >= since and is_run(run):
             runs.setdefault(run, []).append(key)
     return runs
 
@@ -526,7 +524,7 @@ def _recent_runs(read: _Reader, account: Account, now: datetime) -> dict[str, li
 def _run_halt(
     read: _Reader, account: Account, run: str, keys: list[str], now: datetime, say: bool = True
 ) -> str | None:
-    """The run's halt where one is stored, which stops every order of the run, said if asked."""
+    """The run's halt where one is stored, which stops each new order of the run, said if asked."""
     key = run_halt_key(account.deployment, run)
     if key not in keys:
         return None
@@ -539,9 +537,14 @@ def _run_halt(
         read.failed(f"run {run}'s halt", error)
         return "halted"
     if say:
+        ended = (
+            ""
+            if run >= f"{now:%Y-%m-%d}"
+            else " The run has ended, and any strategy halt it left is listed above"
+        )
         read.say(
             f"run {run} halt: {halted.reason}. Stored {_when(halted.halted_at, now)}, at {key}. "
-            "It stops every order of the run until the run ends"
+            f"It stops every new order of the run, and its cancels still go out.{ended}"
         )
     return f"halted: {halted.reason}"
 
@@ -784,11 +787,7 @@ def _released(read: _Reader, account: Account, view: View | None, firing: str) -
         read.say("released: unknown, since the journal could not be read")
         return
     clears = view.clears_after(int(firing)) if firing.isdigit() else view.clears
-    try:
-        why = ReleaseTest(read.find, account.name, clears).why_held(firing)
-    except StoreError as error:
-        read.failed(f"release of {firing}", error)
-        return
+    why = ReleaseTest(read.find, account.name, clears).why_held(firing)
     if why is not None:
         read.say(
             f"released: no, it holds because {why}. Clear it with `ithildin halt clear --account "
@@ -846,7 +845,7 @@ def _time(value: object) -> datetime | None:
     except ValueError:
         return None
     # A time with no zone cannot be set against now, so it is shown as the blob holds it.
-    return at if at is not None and at.tzinfo is not None else None
+    return at.astimezone(UTC) if at is not None and at.tzinfo is not None else None
 
 
 def _plain(value: object) -> str:

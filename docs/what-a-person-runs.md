@@ -149,9 +149,9 @@ The tool has exit codes of its own, apart from the workers' in [What each exit c
 | Code | Meaning | What a person does |
 | --- | --- | --- |
 | 0 | Done, or nothing to do, with the entry that already did it named | Nothing |
-| 1 | Refused, with what the tool found and what it wrote before it stopped. A command that reads ends with 1 where the store gave an answer a rerun will not change, such as a refusal or an expired login, or holds a blob this checkout cannot read, after printing everything else | Read the line, fix what it names, and run the command again |
+| 1 | Refused, with what the tool found and what it wrote before it stopped. A command that reads ends with 1 where the store gave an answer a rerun will not change, such as a refusal or a session token it rejects, or holds a blob this checkout cannot read, after printing everything else | Read the line, fix what it names, and run the command again |
 | 2 | The arguments are wrong | Run the command with the arguments the line names |
-| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped. A command that reads ends with 3 where a read went unanswered or the store answered with a 5xx error, after printing everything else | Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once |
+| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped. A command that reads ends with 3 where a read went unanswered or the store answered with a 5xx error, after printing everything else. A login the laptop cannot find or refresh sends no read at all, so it ends with 3 too, and each line says to sign in again | Sign in again with `aws login` where the line says so. Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once |
 
 #### The commands that read
 
@@ -159,7 +159,7 @@ Reading commands change nothing. They write no blob and no journal entry, and as
 
 A halt's id takes one of three forms, because there are three kinds of halt and each id is where its halt is stored. So the tool goes straight to a halt without searching for it.
 
-1. A halt in a result belongs to one decision, as a stage's result saying why that decision cannot go on. Its id is the key of that result, `<deployment>/<run>/<decision>/<stage>`.
+1. A halt in a result belongs to one decision, as a stage's result saying why that decision cannot go on. Its id is the key of that result, `<deployment>/<run>/<decision>/<stage>`, where `<decision>` is the decision's UTC time as `YYYYMMDDTHHMMSSZ`, such as `shadow/2026-12-01/20261201T194000Z/execution/send`. A page names the decision as `2026-12-01T19:40Z`, and `ithildin status` gives the whole id on its line for the stage.
 2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. An account halt's id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing, and a strategy halt's id is `<strategy>/<name>`, because one stop writes the same name in each strategy it holds. It belongs to no single decision, so it has no result key to use.
 3. An unmatched record, fill or order the journal keeps holds the account through the book's own halt and has no blob. Its id is the number of the journal entry that keeps it, such as `51`.
 
@@ -169,7 +169,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
    - whether the kill switch is pulled, and when
    - which strategies are switched off, and the reason the newest `strategy_off` gives
-   - whether a loss stop has fired, read as execution reads it, why, and the `ithildin stop clear` that clears it
+   - whether a loss stop has fired, read as execution reads it apart from a firing a process holds and could not store, which that process's own halt names, why, and the `ithildin stop clear` that clears it
    - who holds the account's lease, and when it expires
    - every open halt, with its reason, its age, why it still holds, and the `ithildin halt explain` that shows it
    - each `clear` that released nothing, and why, such as a release blob that names another firing
@@ -180,7 +180,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
    Its last line names what nothing stores yet, so it cannot show it: a worker's heartbeat and restart count, the last sort's outcome for a strategy switched off, any pair leg left open since the last close, and the next gate's rows with no passing record. How `ithildin status` shows that a store outage is over is [#368](https://github.com/l3a0/ithildin-runtime/issues/368)'s.
 
-2. **`ithildin halt explain [--account <a> [<haltid>]]`** with no id lists every open halt, of every account or of the one `--account` names, as `ithildin status` does, and each run's halt from yesterday on, which stops every order of its run. This is the bare command an alarm's second line names, since a page names no halt's id. Given an id, it shows that halt, open or released:
+2. **`ithildin halt explain [--account <a> [<haltid>]]`** with no id lists every open halt, of every account or of the one `--account` names, as `ithildin status` does, and each run's halt from yesterday on, which stops every new order of its run while its cancels still go out. Its last line names the `ithildin status --account <a>` that shows each stage's newest halt. This is the bare command an alarm's second line names, since a page names no halt's id. Given an id, it shows that halt, open or released:
 
    - for a result's halt, its stage and release, its reason, the halt it passed on, the decision's inputs, and the hold its fault wrote, if any
    - for a halt held in a folder, each field its blob holds, its reason, the halt it passed on, each capture not yet stored, and whether a clear released it and whose
@@ -386,7 +386,7 @@ When there is nothing to do, a command says what it found and who acted on it, r
 Each line of an alarm has one job.
 
 1. Its first line names the environment, the account, the decision and the reason, so a push on a phone says what happened without opening anything.
-2. Its second line is the command to run first, almost always `ithildin halt explain`, which lists each open halt with the command that shows it, or `ithildin status` for an alarm with no halt, such as one the heartbeat service raises, whose check's description carries that line.
+2. Its second line is the command to run first, almost always `ithildin halt explain`, which lists each open halt with the command that shows it, and each recent run's halt, or `ithildin status` for an alarm with no halt, such as one the heartbeat service raises, whose check's description carries that line.
 3. Its third line names the alarm's row in [Every alarm and its drill](halts-and-drills.md#every-alarm-and-its-drill) by its first words, with a link to its section, where each row says what to check and which writing command, if any, follows. The rows of the supervisor's, the commands' and the channel's own alarms came with [#257](https://github.com/l3a0/ithildin-runtime/issues/257), monitoring's with [#258](https://github.com/l3a0/ithildin-runtime/issues/258), and [#259](https://github.com/l3a0/ithildin-runtime/issues/259) adds the rows of the alarms it raises.
 
 A cause that lasts pages once, then again every 15 minutes for its first hour and every hour after that, and a repeat says how many alarms of the cause arrived since it began. A second cause pages at once. A cause with no alarm for an hour has ended, and where it ended with alarms held, its own next alarm names how many were held and never paged, if it comes within two hours of the cause's last alarm. The host's journal holds every alarm line until it rotates the line out. A page longer than ntfy's 4,096 bytes is cut in its first line, so the second and third stay whole.

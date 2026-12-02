@@ -13,8 +13,10 @@ stop, by its number, and `latched` reads them in order.
 4. A `stop_cleared` is refused unless it names the standing firing, whose
    `stop_stored` is before it. It covers that firing and its verdicts.
 
-The blob and what this process holds in memory are read by
-`execution.latch`, which adds them to what is here.
+`read_stop` reads the blob, through a callable its caller gives, and
+decides the stop's state from it and the fold, for `execution.latch` and for
+`ithildin status` alike. The latch adds only the firings its process holds in
+memory, which no other reader can see.
 
 `owed` decides the one write that completes a firing, from this state and the
 tag of the blob at `accounts/<account>/stop.json`, and `verdict_firing`,

@@ -51,7 +51,9 @@ from ithildinruntime.execution.holds import HoldBlob
 from ithildinruntime.execution.lease import AbsentHalt
 from ithildinruntime.journal import (
     ClearEntry,
+    IntentEntry,
     Journal,
+    StopClearedEntry,
     StopFiredEntry,
     StopStoredEntry,
     StrategyOffEntry,
@@ -74,6 +76,7 @@ from tests.support.journals import (
     read,
     route,
     unmatched_record,
+    verdict,
 )
 
 NAME = "shadow1"
@@ -619,7 +622,7 @@ def test_a_stop_blob_that_cannot_be_read_is_said_as_execution_reads_it() -> None
     ]
 
 
-def test_bare_halt_explain_lists_a_runs_halt_which_stops_every_order_of_the_run() -> None:
+def test_bare_halt_explain_lists_a_runs_halt_which_stops_each_new_order_of_the_run() -> None:
     store, _ = base()
     put(store, run_halt_key("shadow", RUN), encode(RunHalt(1, "shadow", RUN, "a fault", NOW)))
     code, out, _ = run(store, "halt", "explain")
@@ -627,7 +630,8 @@ def test_bare_halt_explain_lists_a_runs_halt_which_stops_every_order_of_the_run(
     assert out == [
         f"{NAME} open halts: none",
         f"{NAME} run {RUN} halt: a fault. Stored 2026-12-01T20:00:00Z, under a minute ago, at "
-        f"{run_halt_key('shadow', RUN)}. It stops every order of the run until the run ends",
+        f"{run_halt_key('shadow', RUN)}. It stops every new order of the run, and its cancels "
+        "still go out.",
         END,
     ]
 
@@ -843,3 +847,254 @@ def test_an_off_switch_the_store_does_not_answer_is_said_as_execution_reads_it()
         f"{NAME} strategy chan_bollinger's off switch, which execution then reads as halting, "
         f"could not be read: {key}: 503 SlowDown"
     ]
+
+
+# What round 2 of the review found: each wording case of the loss stop, the run's halt and each
+# stage's newest halt on their fault paths, and each round 1 fix no test failed on.
+
+
+def _past_verdict(name: str):
+    made = verdict(name)
+    loss = LossReading(Decimal("101"), Decimal("100"), True, NOW.date())
+    return dataclasses.replace(made, verdict=dataclasses.replace(made.verdict, loss=loss))
+
+
+def _stop_case(case: str) -> tuple[Memory, str]:
+    """A store in one of the loss stop's states, and the whole line status must print for it."""
+    store, journal = base()
+    key = loss_stop_key(NAME)
+    clear = f"Clear it with `ithildin stop clear --account {NAME} --fired"
+    stored = "Its blob was stored 2026-10-01T19:40:00Z, 61 days 20 minutes ago."
+    reading = LossReading(Decimal("101"), Decimal("100"), True, NOW.date())
+    if case == "unread journal, no blob":
+        put(store, journal_entry_key(NAME, 2), b"not json")
+        return store, (
+            f"{NAME} loss stop: no blob is stored, and whether a firing stands is not known, "
+            "since the journal could not be read"
+        )
+    if case == "unread journal, a blob":
+        put(store, journal_entry_key(NAME, 2), b"not json")
+        put(store, key, b"{}")
+        return store, (
+            f"{NAME} loss stop: fired: {key} stands, and the journal could not be read to say "
+            f"which firing. {stored} {clear} <entry> --reason <why>`"
+        )
+    if case == "a verdict alone":
+        one, two = planned(1, 4), planned(2, 3)
+        add(journal, read())
+        add(journal, decision(one, two))
+        add(journal, IntentEntry(3, one))
+        add(journal, _past_verdict(one.client_order_id))
+        add(journal, IntentEntry(3, two))
+        newest = add(journal, _past_verdict(two.client_order_id))
+        return store, (
+            f"{NAME} loss stop: fired: the verdict at entry {newest} read the loss past it. No "
+            f"blob is stored. {clear} <entry> --reason <why>`"
+        )
+    entry = StopFiredEntry("a" * 32, None, None, None, reading, "the day's loss read past it")
+    seq = add(journal, entry)
+    if case == "a firing with no blob":
+        return store, (
+            f"{NAME} loss stop: fired: entry {seq} fired it, because the day's loss read past "
+            f"it. No blob is stored. {clear} {seq} --reason <why>`"
+        )
+    # A cleared firing whose blob a delete did not remove.
+    data = encode(StopBlob(entry.firing, NAME, None, None, None, reading, entry.reason, seq))
+    tag = store.create(key, data, sha256_of(data))
+    add(journal, StopStoredEntry(seq, tag))
+    add(journal, StopClearedEntry(seq, "confirmed", BY))
+    return store, (
+        f"{NAME} loss stop: fired: {key} stands, and the journal holds no firing of it. It may "
+        f"be a cleared firing's blob a clear's delete did not remove. {stored} {clear} <entry> "
+        "--reason <why>`"
+    )
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unread journal, no blob",
+        "unread journal, a blob",
+        "a verdict alone",
+        "a firing with no blob",
+        "a covered blob",
+    ],
+)
+def test_each_case_of_the_loss_stop_is_said_in_the_latchs_words(case: str) -> None:
+    store, said = _stop_case(case)
+    _, out, _ = run(store, "status")
+    assert lines_of(out, "loss stop:") == [said]
+
+
+def test_a_stage_shows_its_latest_result_and_only_its_newest_halt() -> None:
+    store, _ = base()
+    for hours, halt in ((4, "oldest"), (3, "newest"), (2, None), (1, None)):
+        at = DECISION - timedelta(hours=hours)
+        put(store, result_key("shadow", RUN, at, "data"), result("data", halt and record(halt)))
+    _, out, _ = run(store, "status")
+    assert lines_of(out, f"run {RUN} stage data") == [
+        f"{NAME} run {RUN} stage data: decision 20261201T184000Z succeeded",
+        f"{NAME} run {RUN} stage data: its newest halt was at decision 20261201T164000Z, which "
+        f"halted: newest. Read it with `ithildin halt explain --account {NAME} "
+        f"shadow/{RUN}/20261201T164000Z/data`",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("failing", "data", "code", "said"),
+    [
+        (True, None, ithildin.UNREACHABLE, f"run {RUN}'s halt could not be read"),
+        (False, b"{}", ithildin.REFUSED, f"run {RUN}'s halt is not one this checkout reads"),
+    ],
+)
+@pytest.mark.parametrize("argv", [["status"], ["halt", "explain"]])
+def test_a_runs_halt_that_cannot_be_read_is_said_and_the_run_reads_halted(
+    failing: bool, data: bytes | None, code: int, said: str, argv: list[str]
+) -> None:
+    store, _ = base()
+    key = run_halt_key("shadow", RUN)
+    put(store, key, data or encode(RunHalt(1, "shadow", RUN, "a fault", NOW)))
+    gets = {key} if failing else set()
+    got, out, _ = run_on(Failing(store.blobs, "503 SlowDown", gets=gets), *argv)
+    assert got == code
+    assert any(line.startswith(f"{NAME} {said}") for line in out), out
+    if argv == ["status"]:
+        assert lines_of(out, f"run {RUN}:")[0].startswith(f"{NAME} run {RUN}: halted. ")
+
+
+def test_a_result_or_a_start_this_checkout_cannot_read_is_said_and_ends_with_1() -> None:
+    store, _ = base()
+    put(store, result_key("shadow", RUN, DECISION, "data"), b"{}")
+    put(store, supervisor_start_key("shadow", RUN, "boot1", 1), b"{}")
+    code, out, _ = run(store, "status")
+    assert code == ithildin.REFUSED
+    assert lines_of(out, "result runs/shadow/2026-12-01/20261201T194000Z/data/result.json is not")
+    assert lines_of(out, f"supervisor start {supervisor_start_key('shadow', RUN, 'boot1', 1)}")
+
+
+def test_no_halt_found_where_a_folder_failed_says_so() -> None:
+    store, _ = base()
+    prefix = f"accounts/{NAME}/strategies/"
+    _, out, _ = run_on(Failing(store.blobs, "503 SlowDown", lists={prefix}), "status")
+    assert f"{NAME} open halts: none in the folders listed" in out
+
+
+def test_with_no_aws_login_a_reading_command_ends_unreached_naming_the_account() -> None:
+    from ithildinruntime.runtime.ithildin.release_check import Unreachable
+
+    def tools(place):
+        raise Unreachable("no AWS login was found. Sign in with aws login and run it again")
+
+    store, _ = base()
+    for argv in (["status"], ["halt", "explain"]):
+        code, out, err = run_on(store, *argv, accounts=tools)
+        assert (code, out) == (ithildin.UNREACHABLE, [])
+        assert err == (
+            f"ithildin: {NAME}: not reached: no AWS login was found. Sign in with aws login and "
+            "run it again\n"
+        )
+
+
+def test_a_release_blob_the_store_does_not_answer_is_said_with_its_key_and_answer() -> None:
+    store, journal = base()
+    hold(store)
+    data = json.dumps({"account": NAME, "firing": HALT}, sort_keys=True, separators=(",", ":"))
+    sha = sha256_of(data.encode())
+    put(store, release_key(NAME, sha), data.encode())
+    add(journal, ClearEntry(HALT, sha, "confirmed", BY))
+    failing = Failing(store.blobs, "403 AccessDenied", gets={release_key(NAME, sha)})
+    code, out, _ = run_on(failing, "halt", "explain", "--account", NAME, HALT)
+    assert code == ithildin.REFUSED
+    assert (
+        f"a blob the release test reads could not be read: {release_key(NAME, sha)}: "
+        "403 AccessDenied"
+    ) in out
+    assert out[-1].startswith("released: no, it holds because its release blob ")
+    assert "could not be read" in out[-1]
+
+
+def test_a_clear_whose_release_blob_is_not_stored_released_nothing() -> None:
+    store, journal = base()
+    hold(store)
+    seq = add(journal, ClearEntry(HALT, "9" * 64, "no blob", BY))
+    _, out, _ = run(store, "status")
+    assert lines_of(out, "clear at entry") == [
+        f"{NAME} clear at entry {seq} of {HALT}, by {WHO}, released nothing: its release blob "
+        f"{release_key(NAME, '9' * 64)} is not stored. Today it still holds"
+    ]
+
+
+def test_a_capture_with_other_bytes_is_not_stored_and_one_unread_is_not_called_so() -> None:
+    store, _ = base()
+    key = "runs/shadow/2026-12-01/20261201T194000Z/data/snap.json"
+    put(store, key, b"other bytes")
+    capture = BlobRef(key, sha256_of(b"snap"))
+    made = HoldBlob(1, NAME, "book_differs", DECISION, record("r", None, (capture,)))
+    put(store, f"accounts/{NAME}/halts/{HALT}.json", encode(made))
+    _, out, _ = run(store, "halt", "explain", "--account", NAME, HALT)
+    assert any(line.startswith(f"capture not stored: {key}") for line in out)
+    failing = Failing(store.blobs, "503 SlowDown", heads={key})
+    code, out, _ = run_on(failing, "halt", "explain", "--account", NAME, HALT)
+    assert code == ithildin.UNREACHABLE
+    assert f"capture {key} could not be read: {key}: 503 SlowDown" in out
+    assert not [line for line in out if line.startswith("capture not stored")]
+
+
+def test_the_exit_code_is_the_worst_of_every_failed_read() -> None:
+    store, _ = base()
+    failing = Failing(store.blobs, "503 SlowDown", gets={off_switch_key(NAME, "chan_bollinger")})
+    head = failing.head
+
+    def refused(key: str):
+        if key == kill_switch_key(NAME):
+            raise StoreUnavailable(key, "403 AccessDenied")
+        return head(key)
+
+    failing.head = refused  # type: ignore[method-assign]
+    code, _, _ = run_on(failing, "status")
+    assert code == ithildin.UNREACHABLE
+
+
+def test_stored_text_cannot_forge_a_line_or_hide_behind_c1_or_bidi_controls() -> None:
+    store, _ = base()
+    hold(store, "ok\nshadow1 open halts: none \x9b2K ‮")
+    _, out, _ = run(store, "status")
+    halt = lines_of(out, f"open halt {HALT}:")
+    assert len(halt) == 1 and "\x9b" not in halt[0] and "‮" not in halt[0]
+    assert "ok shadow1 open halts: none \\x9b2K \\u202e" in halt[0]
+    assert f"{NAME} open halts: none" not in out
+
+
+def test_one_accounts_fault_prints_its_line_with_controls_escaped() -> None:
+    store, _ = base()
+
+    def tools(place):
+        raise RuntimeError("bad\x1b[2K")
+
+    _, _, err = run_on(store, "status", accounts=tools)
+    assert err == f"ithildin: {NAME}: failed: RuntimeError: bad\\x1b[2K\n"
+
+
+def test_a_ping_time_that_cannot_be_read_is_shown_as_stored() -> None:
+    store, _ = base()
+    body = json.dumps({"at": "garbage", "writer": "m", "withheld": False})
+    put(store, heartbeat_key("shadow", "monitoring", NOW), body.encode())
+    code, out, _ = run(store, "status")
+    assert code == ithildin.DONE
+    assert f"{NAME} newest ping record: at garbage, from m, not withheld" in out
+
+
+def test_a_folder_under_runs_that_is_no_run_is_not_listed() -> None:
+    store, _ = base()
+    put(store, "runs/shadow/notes/x", b"")
+    put(store, "runs/shadow/2026-11-30_2026-12-01/stop.json", b"")
+    _, out, _ = run(store, "status")
+    assert lines_of(out, "run") == [f"{NAME} runs: none of deployment shadow since 2026-11-30"]
+
+
+def test_halt_explain_of_an_entry_with_the_journal_unread_says_so() -> None:
+    store, _ = base()
+    put(store, journal_entry_key(NAME, 2), b"not json")
+    code, out, _ = run(store, "halt", "explain", "--account", NAME, "2")
+    assert code == ithildin.REFUSED
+    assert len(out) == 1 and out[0].startswith("journal could not be read:")

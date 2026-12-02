@@ -128,7 +128,8 @@ def main(
             if given.haltid is not None and not given.account:
                 raise _Usage(
                     "a halt's id names no account, so give --account with it. With no id, "
-                    "`ithildin halt explain` lists every account's open halts"
+                    "`ithildin halt explain` lists every account's open halts and each recent "
+                    "run's halt"
                 )
             places = [_place(given.account)] if given.account else list(ACCOUNTS.values())
             haltid = given.haltid
