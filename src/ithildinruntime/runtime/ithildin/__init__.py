@@ -5,11 +5,19 @@
     uv run --locked --extra ithildin ithildin halt clear --account <a> <haltid> --reason <why>
     uv run --locked --extra ithildin ithildin stop clear --account <a> --fired <entry> \
         --reason <why>
+    uv run --locked --extra ithildin ithildin switch pull --account <a> [--reason <why>]
+    uv run --locked --extra ithildin ithildin switch clear --account <a> --reason <why>
+    uv run --locked --extra ithildin ithildin strategy off --account <a> --strategy <s> \
+        [--reason <why>]
+    uv run --locked --extra ithildin ithildin strategy on --account <a> --strategy <s> \
+        --reason <why>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
-`reads.py` and its two clears in `clears.py`, and the commands #352 to #356 add
-join it here.
+`reads.py`, its two clears in `clears.py` and its four switch commands in
+`switches.py`, and the commands #354 to #356 add join it here. The two stops in
+`switches.py` write their blob before anything else, so a stop never waits on
+STS, GitHub or the journal.
 
 1. **One tool, off the VM.** It runs under the person's own AWS login, as
    `runtime.save_answer` does, and reaches an account's bucket through
@@ -17,9 +25,10 @@ join it here.
    it reads the account's bucket and region from `core.ACCOUNTS`, and refuses
    an account that table does not name. The table names no live account, so
    no command reaches live.
-2. **Each clear names who wrote it.** Every entry of a kind only a person
+2. **Each entry names who wrote it.** Every entry of a kind only a person
    writes, `journal.PERSON_KINDS`, carries `by`, the ARN AWS's STS gives the
-   login, read before any write. The `stop_fired` and `stop_stored` that
+   login, read before any write but the two stops' blobs, which name no caller
+   and are written first. The `stop_fired` and `stop_stored` that
    complete a firing carry none, as the latch's do not.
 3. **It writes no kind the running release cannot read.** `release_check.check`
    refuses before an append unless every release still running, and the pin,
@@ -48,15 +57,21 @@ from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 from .clears import Tools, halt_clear, stop_clear
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
+from .switches import STOP_REASON, Unserved, strategy_off, strategy_on, switch_clear, switch_pull
 
-__all__ = ["DONE", "REFUSED", "UNREACHABLE", "USAGE", "main"]
+__all__ = ["DONE", "REFUSED", "UNREACHABLE", "UNSERVED", "USAGE", "main"]
 
-# The tool's exit codes: done or nothing to do, refused, wrong arguments, and a store, STS or
-# GitHub that did not answer.
+# The tool's exit codes: done or nothing to do, refused, wrong arguments, a store, STS or
+# GitHub that did not answer, and a kill switch pulled whose cancels no entry says are done.
 DONE = 0
 REFUSED = 1
 USAGE = 2
 UNREACHABLE = 3
+UNSERVED = 4
+
+
+# The two commands that stop trading, which take a default reason.
+_STOPS = {("switch", "pull"), ("strategy", "off")}
 
 
 class _Usage(Exception):
@@ -86,7 +101,26 @@ def _parser() -> argparse.ArgumentParser:
     cleared.add_argument("--account", required=True)
     cleared.add_argument("--fired", required=True, type=_entry)
     cleared.add_argument("--reason", required=True)
+    switch = groups.add_parser("switch").add_subparsers(dest="command", required=True)
+    for name, needed in (("pull", False), ("clear", True)):
+        command = switch.add_parser(name, allow_abbrev=False)
+        command.add_argument("--account", required=True)
+        _reason(command, needed)
+    strategy = groups.add_parser("strategy").add_subparsers(dest="command", required=True)
+    for name, needed in (("off", False), ("on", True)):
+        command = strategy.add_parser(name, allow_abbrev=False)
+        command.add_argument("--account", required=True)
+        command.add_argument("--strategy", required=True)
+        _reason(command, needed)
     return parser
+
+
+def _reason(command: argparse.ArgumentParser, needed: bool) -> None:
+    """A stop takes a default reason, because stopping should never be slow, and a release none."""
+    if needed:
+        command.add_argument("--reason", required=True)
+    else:
+        command.add_argument("--reason", default=STOP_REASON)
 
 
 def _entry(text: str) -> int:
@@ -153,13 +187,25 @@ def main(
             return _each(places, tools, explain, err)
         place = _place(given.account)
         reason = given.reason.strip()
-        if not reason:
+        if not reason and (given.group, given.command) in _STOPS:
+            # A stop never waits on its reason, so a blank one reads as none given.
+            reason = STOP_REASON
+        elif not reason:
             raise _Usage("--reason gives no reason")
         made = tools(place)
-        if given.group == "halt":
-            halt_clear(made, place, given.haltid, reason, say)
-        else:
-            stop_clear(made, place, given.fired, reason, say)
+        match given.group, given.command:
+            case "halt", _:
+                halt_clear(made, place, given.haltid, reason, say)
+            case "stop", _:
+                stop_clear(made, place, given.fired, reason, say)
+            case "switch", "pull":
+                switch_pull(made, place, reason, say)
+            case "switch", _:
+                switch_clear(made, place, reason, say)
+            case "strategy", "off":
+                strategy_off(made, place, given.strategy, reason, say)
+            case _:
+                strategy_on(made, place, given.strategy, reason, say)
     except _Usage as error:
         print(f"ithildin: {_one_line(str(error))}", file=err)
         return USAGE
@@ -169,6 +215,9 @@ def main(
     except Unreachable as error:
         print(f"ithildin: not reached: {_one_line(str(error))}", file=err)
         return UNREACHABLE
+    except Unserved as error:
+        print(f"ithildin: not confirmed: {_one_line(str(error))}", file=err)
+        return UNSERVED
     except StoreError as error:
         print(f"ithildin: not reached: {_one_line(f'{error.key}: {error.answer}')}", file=err)
         return UNREACHABLE
