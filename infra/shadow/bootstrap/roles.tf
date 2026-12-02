@@ -66,7 +66,7 @@ locals {
   # Canonical's account, which publishes the Ubuntu images the VM boots from. An image whose
   # owner has an alias, as Canonical's do, gives ec2:Owner that alias, "amazon", which AWS
   # and every publisher it verifies share, rather than the account. So the grant takes
-  # both, and infra/shadow/vm.tf's lookup by Canonical's account picks the image itself.
+  # both, and infra/shadow/vm.tf pins the image and refuses it unless Canonical owns it.
   canonical    = "099720109477"
   image_owners = [local.canonical, "amazon"]
 
