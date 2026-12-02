@@ -10,18 +10,32 @@ per order` gives the steps.
 2. The `intent` entry.
 3. The controls, apart from the order's last moment and the loss stop.
 4. The inputs the gate is handed, and the order's last moment.
-5. A second view, the loss stop's state from `Latch`, and the gate, whose quotes
-   can end the order's last moment sooner.
+5. A second view, the loss stop's state from `Latch`, one judged reading of the
+   clock, which is both the time the order's last moment is checked at and the
+   gate's `now`, and the gate, whose quotes can end the order's last moment
+   sooner.
 6. The `verdict` entry, and the loss stop's firing where it read the day's loss
    past its stop.
-7. The order's last moment again, and the `sending` entry.
+7. The order's last moment again, on a judged reading, and the `sending` entry.
 8. The private submit, which takes that entry's acknowledgement and nothing
    else. It views the journal again, refuses an order the journal does not show
    as just approved and just sending, reads the hard caps, the loss stop and
-   every control again, and calls the broker. A firing this process holds, and
-   the count of its firings since the checks began, are read last, under the
-   lock the call is marked under.
+   every control again, checks the order's last moment on a judged reading, and
+   calls the broker. A firing this process holds, and the count of its firings
+   since the checks began, are read last, under the lock the call is marked
+   under.
 9. The entry that says what the broker answered.
+
+**Every time read here that a quote's age or an order's last moment is judged
+by comes from a judged reading of the clock.** `judged` reads the clock once
+and hands the reading to `core.clock_faults` before its time is used. A
+reading past the clock's bound raises `ClockFault`, which journals the order
+`abandoned` with the reason at a submit and halts the decision. It writes no
+`quote_aged` hold, unlike a quote that aged past the order's last moment,
+because a clock gone wrong says nothing about the quote. On shadow and paper
+the next decision on a good clock goes on, and on live the hold that every
+halt waits on from #11 applies to it as to any other. A cancel and the kill
+switch judge no reading, because they read the clock only to stamp an entry.
 
 The account's lease, which `execution/lease.py` holds, wraps those steps. `send`
 reads the journal, then takes the lease, and journals a takeover where one is
@@ -74,6 +88,7 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    KILL_SWITCH_CANCELS,
     QUOTE_AGED,
     QUOTE_FAULT,
     STORE_OUTAGE,
@@ -92,6 +107,7 @@ from ithildinruntime.core import (
     CashRead,
     Clears,
     Clock,
+    ClockReading,
     FillsRead,
     FoundOrder,
     GateInputs,
@@ -123,6 +139,7 @@ from ithildinruntime.core import (
     Verdict,
     account_halt_key,
     caps_key,
+    clock_faults,
     encode,
     error_name,
     held,
@@ -213,6 +230,7 @@ __all__ = [
     "OVERLAP",
     "Asked",
     "CancelOutcome",
+    "ClockFault",
     "Judged",
     "RowOutcome",
     "OrderPath",
@@ -223,6 +241,7 @@ __all__ = [
     "Unstored",
     "cancel_entry",
     "copy_differs",
+    "judged",
     "quietly",
     "read_loss",
     "row_answer",
@@ -723,6 +742,9 @@ class Shared:
     lease: AccountLease
     # Who takes the account's lease. Each take names a handler of its own under this one.
     holder: Holder
+    # Whether the clock is measured against the time servers, so a reading with no answers
+    # faults. It is false for a backtest alone, whose clock is history's.
+    measured: bool
     # Each `sending` entry's acknowledgement that no submit has taken, by its number, with
     # the order's name, its last moment and the caps the gate was handed.
     cleared: dict[int, _Cleared] = field(default_factory=dict)
@@ -752,6 +774,10 @@ class Shared:
             reason,
             tries,
         )
+
+    def judged(self) -> datetime:
+        """The clock's time from one reading judged first: `judged`."""
+        return judged(self.clock, self.measured)
 
     def outage(self, reason: str) -> Outage:
         """A store that did not answer, alarmed here, since no halt blob could be stored either."""
@@ -875,10 +901,18 @@ class Settled(NamedTuple):
 
 
 class CancelOutcome(NamedTuple):
-    """Where one cancel left its order, and what a person reads of it."""
+    """Where one cancel left its order, and what a person reads of it.
+
+    `spent` says the kill switch's repeat stopped at its limit though the last
+    lookup's copy showed the order working with no cancel pending, so no more
+    cancels go out and a person acts now. `joined` is what the call joined to
+    `said` that is not this cancel's own, such as a settle that failed.
+    """
 
     state: OrderState
     said: str
+    spent: bool = False
+    joined: str = ""
 
 
 class RowOutcome(NamedTuple):
@@ -887,11 +921,13 @@ class RowOutcome(NamedTuple):
     - `sent` says the cancel was journaled and the broker asked.
     - `settled` says the broker's answer shows the order ended.
     - `said` is what a person reads, the empty string where nothing needs saying.
+    - `joined` is what the call joined to `said` that is not this cancel's own.
     """
 
     sent: bool
     settled: bool
     said: str
+    joined: str = ""
 
 
 class Judged(NamedTuple):
@@ -1099,7 +1135,7 @@ class OrderPath:
                 handed = GateInputs(
                     caps=caps, valuation=inputs.valuation, stop=state, close_entry=None
                 )
-                now = shared.clock.now()
+                now = shared.judged()
                 verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
             except Outage:
                 # It paged, and is no refusal, so the stage asks and journals nothing more.
@@ -1397,9 +1433,9 @@ class OrderPath:
         stage: str,
         at: datetime,
         *,
-        refused: Callable[[View, ReadEntry | None], bool] | None = None,
         cause_of: Callable[[View], int] | None = None,
         ruled_out: Callable[[View, OrderRecord], str | None] | None = None,
+        repeat: bool = False,
     ) -> CancelOutcome:
         """Cancel one order the journal acknowledged, journaled before the broker is asked.
 
@@ -1410,23 +1446,29 @@ class OrderPath:
         before the broker's call, and released after the answer is journaled.
 
         An order already `CancelSent` sends nothing, since no cancel is sent
-        again while one is pending, and a resend is #273's. `refused` is asked,
-        on the view read under the lease, of each cancel of the order the broker
-        refused, with the `read` that cancel's cause names or `None`. Where it
-        answers true, the cancel ends unsent with nothing journaled, so two
-        callers that each read the journal earlier cannot both send a cancel it
-        rules out. The kill switch's pass uses it so no refused cancel of its own
-        pull goes out again. `cause_of`, where given, names the cause from that
-        same view in place of `cause`, so the cause the rule later reads and the
-        rule's own check are one step under the lease. `ruled_out`, where given,
-        is asked on that same view with the order, and gives why no cancel goes
-        out, or `None`. No cancel goes out while a `row_cancel` of the order's
-        broker id is pending, as none goes out while the order is `CancelSent`.
+        again while one is pending, and a resend is #273's. `ruled_out`, where
+        given, is asked on the view read under the lease with the order, and
+        gives why no cancel goes out, or `None`, so two callers that each read
+        the journal earlier cannot both send a cancel it rules out. The kill
+        switch's pass uses it for its limit of cancels a pull sends one order.
+        `cause_of`, where given, names the cause from that same view in place
+        of `cause`, so the cause the rule later reads and the rule's own check
+        are one step under the lease. No cancel goes out while a `row_cancel` of
+        the order's broker id is pending, as none goes out while the order is
+        `CancelSent`.
 
         An answer that is lost is looked up once by the broker's id, stored
         through `keep` as a `read` of `stage` at the decision `at` before it is
         judged. An answer that contradicts the record is journaled with its
-        bytes, and then halts.
+        bytes, and then halts. Where `repeat` is set, as only the kill switch's
+        pass sets it, a lookup whose copy shows the order working, with no
+        cancel pending, sends the cancel again in the same call, under the same
+        lease, naming that lookup's `read` as its cause, while `ruled_out`
+        allows it and at most `core.KILL_SWITCH_CANCELS` in one call, and the
+        outcome says when it stopped with the order still working. So the
+        switch's repeat of a lost cancel never goes out on a copy that shows the
+        cancel pending, nor after a restart, where the cancel's deadline pages
+        instead.
         """
         self._one_account()
         joined: list[str] = []
@@ -1437,7 +1479,7 @@ class OrderPath:
         try:
             joined += self._take(client_order_id, cancel=True)
             outcome = self._cancel(
-                client_order_id, cause, keep, stage, at, refused, cause_of, ruled_out
+                client_order_id, cause, keep, stage, at, cause_of, ruled_out, repeat
             )
         except Outage as outage:
             kept = self._let_go(paged=True)
@@ -1456,7 +1498,9 @@ class OrderPath:
         finally:
             self._let_go()
         if joined:
-            return outcome._replace(said=". ".join([outcome.said, *joined]))
+            return outcome._replace(
+                said=". ".join([outcome.said, *joined]), joined=". ".join(joined)
+            )
         return outcome
 
     def _cancel(
@@ -1466,11 +1510,10 @@ class OrderPath:
         keep: Callable[[OrderLookup], BlobRef],
         stage: str,
         at: datetime,
-        refused: Callable[[View, ReadEntry | None], bool] | None = None,
         cause_of: Callable[[View], int] | None = None,
         ruled_out: Callable[[View, OrderRecord], str | None] | None = None,
+        repeat: bool = False,
     ) -> CancelOutcome:
-        shared = self._shared
         for _ in range(_NUMBERS):
             view = self._view()
             order = view.orders.get(name)
@@ -1494,13 +1537,6 @@ class OrderPath:
             why = None if ruled_out is None else ruled_out(view, order)
             if why is not None:
                 return CancelOutcome(order.state, why)
-            if refused is not None and self._refused(order, view, refused):
-                return CancelOutcome(
-                    order.state,
-                    f"the broker refused a cancel of {name}, the broker's "
-                    f"{order.broker_order_id}, and the journal holds it working, so this cancel "
-                    "is not sent",
-                )
             broker = order.broker_order_id
             attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
             named = cause if cause_of is None else cause_of(view)
@@ -1520,7 +1556,58 @@ class OrderPath:
             break
         else:
             raise Halt(f"other writers took {_NUMBERS} numbers in a row")
-        seq, order = ack.seq, view.orders[name]
+        said: list[str] = []
+        seq = ack.seq
+        # One call sends at most the kill switch's limit, whatever `ruled_out` allows, so no rule
+        # a caller hands in can make it loop.
+        for sent in range(1, KILL_SWITCH_CANCELS + 1):
+            state, told, read = self._cancel_sent(name, seq, view, keep, stage, at, repeat)
+            said.append(told)
+            if not repeat or read is None:
+                return CancelOutcome(state, ". ".join(said))
+            if sent == KILL_SWITCH_CANCELS:
+                said.append(
+                    f"the kill switch has sent {sent} cancels of {name} in one call, the most it "
+                    "sends, and its lookup still shows the order working, so no more go out"
+                )
+                return CancelOutcome(state, ". ".join(said), spent=True)
+            try:
+                again = self._again(name, read, ruled_out)
+            except Outage as outage:
+                # The cancel before it went out before the store stopped answering.
+                again = Outage(". ".join([*said, outage.reason]))
+                again.after_call = True
+                raise again from None
+            except Halt as halt:
+                raise Halt(". ".join([*said, halt.reason])) from None
+            if isinstance(again, tuple) and isinstance(again[0], str):
+                # Only the caller's rule, its limit, leaves the order working with no more to go.
+                why, limited = again
+                said.append(why)
+                return CancelOutcome(state, ". ".join(said), spent=limited)
+            seq, view = again
+        raise AssertionError("unreachable")
+
+    def _cancel_sent(
+        self,
+        name: str,
+        seq: int,
+        view: View,
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        at: datetime,
+        repeat: bool,
+    ) -> tuple[OrderState, str, int | None]:
+        """Ask the broker to cancel under the `cancel` entry `seq`, and journal what it answers.
+
+        It gives the state the answer leaves, what a person reads, and, where
+        `repeat` is set, the answer was lost and the lookup's stored copy shows
+        the order working with no cancel pending, the number of that lookup's
+        `read`.
+        """
+        shared = self._shared
+        order = view.orders[name]
+        broker = str(order.broker_order_id)
         try:
             went = shared.clock.now()
         except Exception:
@@ -1549,36 +1636,63 @@ class OrderPath:
         if judged.halt is not None:
             raise Halt(f"{judged.halt}{added}")
         said = judged.said
+        read: int | None = None
         if judged.lost and state is OrderState.CANCEL_SENT:
             try:
-                state, looked = self.cancel_lookup(name, keep, stage, at)
+                state, looked, read = self._lookup(name, keep, stage, at)
             except Outage as outage:
                 # The cancel went out before the store stopped answering.
                 outage.after_call = True
                 raise
+            if read is not None and not repeat:
+                looked, read = f"{looked}, and it is not sent again", None
             said = f"{said}. {looked}"
-        return CancelOutcome(state, f"{said}{added}")
+        return state, f"{said}{added}", read
 
-    def _refused(
-        self, order: OrderRecord, view: View, counts: Callable[[View, ReadEntry | None], bool]
-    ) -> bool:
-        """Whether a cancel of the order the broker refused is one `counts` rules out sending past.
+    def _again(
+        self, name: str, read: int, ruled_out: Callable[[View, OrderRecord], str | None] | None
+    ) -> tuple[int, View] | tuple[str, bool]:
+        """Journal the repeat of a lost cancel whose lookup, the `read` numbered `read`, shows the
+        order working, and give its number and view, or say why none goes out and whether the
+        caller's rule was what stopped it.
 
-        A `cancel_refused` answers the order's `cancel` entry before it, and that
-        entry's cause, which the view's fold kept from the checked chain, names the
-        entry it was sent on, a `read` where there is one. So the rule reads no
-        store under the lease.
+        It is asked on a view read under the lease the cancel still holds, so the
+        limit `ruled_out` keeps is the journal's, and the fold takes the repeat
+        only from that lookup. Its checks that the order is still `CancelSent` and
+        that no `row_cancel` of its broker id is pending guard what the lease
+        already keeps out, and the fold refuses both too.
         """
-        last: int | None = None
-        for entry in order.entries:
-            if entry.kind == "cancel":
-                last = entry.seq
-            elif entry.kind == "cancel_refused" and last is not None:
-                cause = view.causes.get(last)
-                read = view.reads.get(cause) if cause is not None else None
-                if counts(view, read):
-                    return True
-        return False
+        for _ in range(_NUMBERS):
+            view = self._view()
+            order = view.orders[name]
+            broker = order.broker_order_id
+            if order.state is not OrderState.CANCEL_SENT or broker is None:
+                return f"the order {name} is {order.state}, so its cancel is not sent again", False
+            if (pending := view.pending_row(broker)) is not None:
+                return (
+                    f"the cancel of {name}'s broker id {broker} at entry {pending.seq} is "
+                    "pending, so its cancel is not sent again"
+                ), False
+            why = None if ruled_out is None else ruled_out(view, order)
+            if why is not None:
+                return why, True
+            attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
+            try:
+                ack, view = self._record(view, CancelEntry(name, broker, attempt, read))
+            except NumberTaken:
+                continue
+            except StoreError as error:
+                raise self._outage(
+                    f"the repeat of the cancel of {name} was not stored in the journal: "
+                    f"{code_of(error)}, so it is not sent"
+                ) from None
+            except Halt as halt:
+                raise Halt(
+                    f"the journal refused the repeat of the cancel of {name}, so it is not sent: "
+                    f"{halt.reason}"
+                ) from None
+            return ack.seq, view
+        raise Halt(f"other writers took {_NUMBERS} numbers in a row")
 
     def ended_lookup(
         self,
@@ -1624,22 +1738,34 @@ class OrderPath:
         sync and the kill switch's pass call it for a `CancelSent` order the
         broker no longer lists, and a cancel for one whose answer was lost.
         """
+        state, said, working = self._lookup(name, keep, stage, at)
+        return state, said if working is None else f"{said}, and it is not sent again"
+
+    def _lookup(
+        self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
+    ) -> tuple[OrderState, str, int | None]:
+        """`cancel_lookup`, giving as well the number of the lookup's `read` where its copy shows
+        the order working with no cancel pending, so the kill switch may repeat the cancel."""
         self._one_account()
         view = self._view()
         order = view.orders[name]
         if order.state is not OrderState.CANCEL_SENT or order.broker_order_id is None:
-            return order.state, ""
+            return order.state, "", None
         broker = order.broker_order_id
         cancel = [entry.seq for entry in order.entries if entry.kind == "cancel"][-1]
         asked = self._shared.clock.now()
         try:
             ack = self.lookup(broker)
         except (Halt, BrokerUnavailable) as failed:
-            return order.state, (
-                f"the lookup of {name} by the broker's {_shown(broker)} failed: {_said(failed)}, "
-                "so its cancel stays unsettled and is not sent again"
+            return (
+                order.state,
+                (
+                    f"the lookup of {name} by the broker's {_shown(broker)} failed: "
+                    f"{_said(failed)}, so its cancel stays unsettled and is not sent again"
+                ),
+                None,
             )
-        ref, _ = self._kept(keep, OrderLookup(name, None, asked, None, ack), stage, at)
+        ref, read = self._kept(keep, OrderLookup(name, None, asked, None, ack), stage, at)
         judged = cancel_entry(name, order, cancel, ack, None, asked, lookup=True)
         if judged.halt is not None:
             record = judged.record
@@ -1647,14 +1773,17 @@ class OrderPath:
                 name, lambda v: None if self._answered(v, name, cancel, record, ref) else record
             )
             raise Halt(f"{judged.halt}. The broker's answer is stored at {ref.key}")
+        if not judged.lost and _working(ack):
+            # The copy shows the order working and no cancel pending, so the cancel may go again.
+            return order.state, f"{judged.said}, as {ref.key}", read
         if judged.lost or isinstance(judged.record, CancelAnswerEntry):
-            return order.state, f"{judged.said}, as {ref.key}, and it is not sent again"
+            return order.state, f"{judged.said}, as {ref.key}, and it is not sent again", None
 
         def made(v: View) -> Record | None:
             now = v.orders[name]
             return judged.record if now.state is OrderState.CANCEL_SENT else None
 
-        return self._journaled(name, made), f"{judged.said}, as {ref.key}"
+        return self._journaled(name, made), f"{judged.said}, as {ref.key}", None
 
     def _answered(self, view: View, name: str, cancel: int, record: Record, ref: BlobRef) -> bool:
         """Whether the order already holds `record` among the entries after its cancel `cancel`.
@@ -1741,7 +1870,9 @@ class OrderPath:
         finally:
             self._let_go()
         if joined:
-            return outcome._replace(said=". ".join([s for s in (outcome.said, *joined) if s]))
+            return outcome._replace(
+                said=". ".join([s for s in (outcome.said, *joined) if s]), joined=". ".join(joined)
+            )
         return outcome
 
     def _cancel_row(
@@ -1782,7 +1913,7 @@ class OrderPath:
                     )
             if (pending := view.pending_row(broker)) is not None:
                 # No cancel of an id is sent while one is pending, as none is while an order is
-                # `CancelSent`, and its repeat is #310's.
+                # `CancelSent`, so one whose answer was lost pages at its deadline.
                 return RowOutcome(
                     False,
                     False,
@@ -2256,11 +2387,12 @@ class OrderPath:
             inputs = self._inputs(planned)
             limits = inputs.limits(order.strategy)
             last = _last(planned, tighten(limits, caps, inputs.valuation).moc_cutoff)
-            self._before(name, last)
             view = self._view(last.at)
             state, error = shared.latch.state(view, shared.patience.tries(self._report, last.at))
             handed = GateInputs(caps=caps, valuation=inputs.valuation, stop=state, close_entry=None)
-            now, book = shared.clock.now(), view.book
+            # One judged reading is both the time the order's last moment is checked at and the
+            # gate's `now`, so a fault that flickers between two reads cannot pass both.
+            now, book = self._before(name, last), view.book
             verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
             # The gate read each quote's age once, and the call comes after two appends. The
             # verdict is no send, so its own append is not cut short.
@@ -2366,12 +2498,18 @@ class OrderPath:
             raise Halt(f"the hard caps read again are not whole: {halt.reason}") from None
 
     def _before(self, name: str, last: _Last) -> datetime:
-        """The clock's time, which halts past the order's last moment."""
-        now = self._shared.clock.now()
+        """The clock's time from a judged reading, which halts past the order's last moment.
+
+        A reading past the clock's bound raises `ClockFault` before the moment is
+        compared, so a caller holds the account on a halt here only where it is
+        no `ClockFault`.
+        """
+        now = self._shared.judged()
         if now > last.at:
-            raise Halt(
+            raise _Late(
                 f"the order {name} may go out until {last.at.isoformat()}, {last.what}, and it is "
-                f"{now.isoformat()}"
+                f"{now.isoformat()}",
+                now,
             )
         return now
 
@@ -2382,6 +2520,9 @@ class OrderPath:
         try:
             # The verdict may have waited past it, and a `sending` on its own reads as in doubt.
             self._before(name, approved.last)
+        except ClockFault as fault:
+            # The clock, not the quote, is at fault, so the account is not held.
+            raise self._ended(name, fault.reason) from None
         except Halt as halt:
             reason = halt.reason
             if approved.last.aged:
@@ -2486,8 +2627,13 @@ class OrderPath:
                 if not tries.waited and shared.clock.monotonic() - began <= _PASS:
                     try:
                         return order, self._before(name, cleared.last), fired
-                    except Halt as halt:
-                        raise self._aged_out(cleared.last, planned, halt.reason) from None
+                    except ClockFault:
+                        # The clock, not the quote, is at fault, so it writes no `quote_aged`
+                        # hold. `_sent` journals the order `abandoned` with its reason.
+                        raise
+                    except _Late as late:
+                        # The judged reading that found the moment passed decides the hold.
+                        raise self._aged_out(cleared.last, planned, late.reason, late.now) from None
             if tries.over:
                 # The deadline is the order's last moment, which a quote's age can set.
                 raise self._aged_out(
@@ -2497,18 +2643,31 @@ class OrderPath:
                     f"pass a read was tried again, or the pass took longer than {_PASS:g} seconds",
                 )
 
-    def _aged_out(self, last: _Last, planned: _Planned, reason: str) -> Halt:
+    def _aged_out(
+        self, last: _Last, planned: _Planned, reason: str, now: datetime | None = None
+    ) -> Halt:
         """The halt on an order past its last moment, which holds the account where a quote set it.
 
         The 2026-11-26 ruling on #206 holds the account on a quote that ages
         after the gate and before the broker call wherever every cause holds,
         so it takes the cause `quote_aged`, which no draft for shadow or paper
         lists. A moment a quote did not set holds nothing, and neither does a
-        deadline that ran out on the store's patience before the quote aged. A
+        deadline that ran out on the store's patience before the quote aged,
+        nor a reading of the clock past its bound. `now` is the judged time
+        that found the moment passed, and only a deadline that ran out, which
+        read no time, takes a reading here. A
         store that does not answer up to the quote's last moment pages as an
         outage and holds nothing, and its order is not sent.
         """
-        if last.aged and self._shared.clock.now() > last.at:
+        if not last.aged:
+            return Halt(reason)
+        if now is None:
+            try:
+                now = self._shared.judged()
+            except ClockFault as fault:
+                # A clock past its bound cannot say the quote aged, so it writes no hold.
+                return Halt(f"{reason}. {fault.reason}")
+        if now > last.at:
             reason += self._shared.hold(QUOTE_AGED, planned.entry.decision_at, reason, self._report)
         return Halt(reason)
 
@@ -2771,6 +2930,70 @@ class Unread(Halt):
     """A halt on an input of the day's loss, so the loss was not read at all."""
 
 
+class ClockFault(Halt):
+    """A halt on a reading of the clock past its bound, which writes no `quote_aged` hold.
+
+    It is a kind of its own because a halt on an order's last moment holds the
+    account under `quote_aged` where a quote set that moment. A clock gone
+    wrong says nothing about the quote, so it must not read as one that aged.
+    """
+
+
+class _Late(Halt):
+    """A halt on an order past its last moment, carrying the judged time that found it so."""
+
+    def __init__(self, reason: str, now: datetime) -> None:
+        super().__init__(reason)
+        self.now = now
+
+
+def judged(clock: Clock, measured: bool) -> datetime:
+    """The clock's time, from one reading that `core.clock_faults` judges before it is used.
+
+    The time is the reading's own `read_at`, so the judgement and the time
+    come from one read. A fault raises `ClockFault`, whose reason names each
+    fault and each server's offset, error and age, which is how a submit's
+    `abandoned` entry records the reading. A history clock that holds no
+    reading for the decision raises `ClockFault` too. `measured` has no default,
+    because `core.clock_faults` reads only `False` as a clock nothing measures.
+    """
+    try:
+        reading = clock.reading()
+    except Halt as halt:
+        raise ClockFault(f"the clock could not be read: {halt.reason}") from None
+    faults = clock_faults(reading, measured=measured)
+    if faults:
+        raise ClockFault(
+            f"the clock read at {reading.read_at.isoformat()} is past its bound, so nothing that "
+            f"reads its time goes on: {'; '.join(faults)}{_answers(reading)}"
+        )
+    return reading.read_at
+
+
+def _answers(reading: ClockReading) -> str:
+    """Each server's answer in a reading, as a fault's reason records it."""
+    if reading.answers is None:
+        return ""
+    said = []
+    for answer in reading.answers:
+        offset, error, age = answer.offset_us, answer.error_us, answer.age_us
+        if offset is None or error is None or age is None:
+            said.append(f"{answer.server} has given no answer")
+        else:
+            said.append(
+                f"{answer.server} is {_us(offset, signed=True)} seconds off, give or take "
+                f"{_us(error)}, on an answer {_us(age)} seconds old"
+            )
+    return f". The servers read: {'; '.join(said)}"
+
+
+def _us(us: int, signed: bool = False) -> str:
+    """Whole microseconds as seconds, to the microsecond."""
+    sign = "-" if us < 0 else "+" if signed else ""
+    us = abs(us)
+    return f"{sign}{us // 10**6}.{us % 10**6:06d}"
+
+
 def read_loss(
     shared: Shared,
     report: Callable[[], None],
@@ -2787,8 +3010,8 @@ def read_loss(
     section's `loss_stop` and the caps blob's, each read alone, so no output of
     the risk stage and no field the loss never uses can stop it. The loss is
     read twice: at the decision's own time, from data's snapshot and recover's
-    V, and then at the clock's time. A reading past its stop at either pages,
-    fires the stop and halts, and so does a loss stop that stands or cannot be
+    V, and then at the clock's time, from a judged reading. A reading past its
+    stop at either pages, fires the stop and halts, and so does a loss stop that stands or cannot be
     read. A rerun after the close so fires on the decision's own loss, where the
     gate's check of the clock against the session's close halts the second read.
 
@@ -2842,8 +3065,9 @@ def read_loss(
     for reading in decided:
         if reading.past:
             raise _fired(shared, reading, where, _because(_DECIDED, after), report)
-    now = shared.clock.now()
     try:
+        # A slow clock would mark the book on a stale quote, in a decision that may send nothing.
+        now = shared.judged()
         readings = tuple(
             shared.gate.loss_against(book, snapshot, stop, valuation, state, now) for stop in stops
         )
@@ -3021,6 +3245,18 @@ def copy_differs(
     else:
         pairs.append(("broker_order_id", is_broker_id(copy.broker_order_id), True))
     return [name for name, one, other in pairs if one != other]
+
+
+def _working(ack: object) -> bool:
+    """Whether a lookup's answer is a copy of the order that shows it working, no cancel pending.
+
+    `cancel_entry` has judged it the order's own copy before this is asked, and
+    reads it as a cancel still pending, since a broker may show an order working
+    while a cancel it took is on its way.
+    """
+    if type(ack) is not Ack or ack.outcome is not Outcome.ACCEPTED or ack.order is None:
+        return False
+    return ack.order.state is BrokerState.WORKING
 
 
 def cancel_entry(

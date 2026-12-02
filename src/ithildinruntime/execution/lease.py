@@ -91,8 +91,9 @@ FORMAT = 1
 # How long a take or a renewal holds the lease.
 PERIOD = timedelta(seconds=30)
 # How far past its expiry a lease must be before another handler takes it over: five times
-# `core.CLOCK_BOUND`. Nothing holds the execution worker's clock to that bound until #165 builds
-# the clock's check before each submit, so until then the late-order halt guards a larger skew.
+# `core.CLOCK_BOUND`. The send stage judges its clock against that bound before it claims a
+# decision and before each submit, and the late-order halt guards a skew that starts after the
+# stage's entry, since a take comes before its submit's judged read.
 MARGIN = timedelta(seconds=5)
 # How many times a take reads again after a 409 or another handler's first create.
 _READS = 5
