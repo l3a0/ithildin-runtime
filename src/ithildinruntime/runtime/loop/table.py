@@ -237,8 +237,7 @@ def event_pattern(route: Route, bucket: str) -> dict[str, Any]:
     event whose source starts with `aws.`, so nobody can put a forged S3 event
     on the bus that a rule would pass on.
 
-    It matches the key by the route's ending, as EventBridge's `suffix`, or as
-    its `wildcard` for a route read back from a rule a bus already holds.
+    It matches the key by the route's ending, as EventBridge's `suffix`.
 
     This is the one place a rule's pattern is built. The moto side of the queue
     suite builds its rules from it, and `routes_file` writes it for an
@@ -252,7 +251,7 @@ def event_pattern(route: Route, bucket: str) -> dict[str, Any]:
         "detail-type": [str(route.kind)],
         "detail": {
             "bucket": {"name": [bucket]},
-            "object": {"key": [{"wildcard" if route.wildcard else "suffix": route.key}]},
+            "object": {"key": [{"suffix": route.key}]},
         },
     }
 

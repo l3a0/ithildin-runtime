@@ -277,6 +277,10 @@ class RiskGate(Protocol):
 class BlobStore(Protocol):
     """The storage port. Each write sends its SHA-256, and no worker deletes through it.
 
+    `delete_if_match` is for the `ithildin` tool alone, which a person runs to
+    clear a stop or a switch, and tests/test_ithildin.py fails any module under
+    `src` outside `runtime.ithildin` that calls it.
+
     A call the store does not carry out raises one of the refusals in
     `core.storage`, the same from every adapter: `KeyExists`, `ChecksumMismatch`,
     `StaleTag`, `BlobMissing`, or `StoreUnavailable` for any other refusal and
@@ -298,6 +302,15 @@ class BlobStore(Protocol):
 
     def replace_if_match(self, key: str, data: bytes, sha256: str, etag: str) -> str:
         """Rewrite a blob only while it carries `etag`, and return the new tag."""
+        ...
+
+    def delete_if_match(self, key: str, etag: str) -> None:
+        """Delete a blob only while it carries `etag`.
+
+        A blob with another tag raises `StaleTag`, so a write that landed after
+        the caller's read survives, and a key that holds nothing raises
+        `BlobMissing`.
+        """
         ...
 
     def announce(self, key: str) -> None:

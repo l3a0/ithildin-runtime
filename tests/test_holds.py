@@ -62,6 +62,7 @@ from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.holds import HoldBlob
 from ithildinruntime.journal import ClearEntry, HoldEntry, NumberTaken
 from tests.support import gates
+from tests.support.journals import BY
 from tests.support.order_world import SHADOW_TOP, caps_blob
 from tests.support.send_world import CHAN, SendWorld
 from tests.support.sim_world import ACCOUNT, DEPLOYMENT, FULL, GLD, USO, after, close_of
@@ -682,7 +683,7 @@ def test_recover_drill_a_book_that_differs_refuses_the_next_sessions_order_until
     assert refused.halt is not None
     assert f"account halt stands: {firing}.json" in refused.halt.reason
     assert made.submits() == sent
-    made._record(ClearEntry(firing, None, "the cash was put back at the broker"))
+    made._record(ClearEntry(firing, None, "the cash was put back at the broker", BY))
     after_clear = early(DAYS[3])
     made.ready(after_clear, {CHAN: {GLD: 6, USO: -10}})
     traded = made.send_attempt()

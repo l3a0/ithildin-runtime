@@ -10,7 +10,8 @@
 # written and builds none of its own. It checks only that the pattern matches S3's own
 # events on its bucket, for a kind a route hears. On shadow, paper and live rules only
 # grow, as design.md's "Rules only grow, and a release checks them" says, so a caller
-# there passes every rule any earlier release named, and never removes one. A rule's
+# there passes every rule any earlier release named, and no apply removes one. The one
+# rule removal was the owner's hand deletion of shadow's 30 wildcard rules, under #362. A rule's
 # name changes whenever its reader, kind or key does, so a changed route adds a rule
 # rather than narrowing one.
 #

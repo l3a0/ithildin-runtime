@@ -77,21 +77,16 @@ def test_a_rule_the_table_drops_stays_with_its_readers_queue() -> None:
     assert {r.name for r in table} <= {r["name"] for r in document["rules"]}
 
 
-def test_the_wildcard_rules_shadows_bus_holds_stay_and_no_route_adds_one() -> None:
-    """EventBridge refuses a bus a 31st rule that matches by wildcard, as #357 measured."""
+def test_every_shadow_rule_matches_by_suffix() -> None:
+    """The 30 wildcard rules were deleted by hand under #362, so none is left or added."""
     document = json.loads(shadow_routes_file.PATH.read_text())
     forms = [next(iter(r["pattern"]["detail"]["object"]["key"][0])) for r in document["rules"]]
-    assert forms.count("wildcard") == 30
-    assert set(forms) == {"wildcard", "suffix"}
-    # Every route the table needs is a suffix rule, so none of them adds a wildcard.
+    assert forms and set(forms) == {"suffix"}
     table = routes(deployment_table(SHADOW.deployment), SHADOW.deployment.name)
-    assert not any(r.wildcard for r in table)
     names = {r["name"] for r in document["rules"]}
     assert {r.name for r in table} <= names
-    # A wildcard rule read back keeps its form and so its name, and a file without it
-    # keeps the suffix rules alone.
+    # Every rule read back keeps its name.
     kept = shadow_routes_file.kept(shadow_routes_file.PATH.read_text())
-    assert sum(r.wildcard for r in kept) == 30
     assert {r.name for r in kept} == names
 
 

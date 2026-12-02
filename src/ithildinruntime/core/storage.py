@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import re
 import threading
 from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
@@ -26,6 +27,7 @@ from enum import StrEnum
 from functools import cache
 
 from .alarms import EXPLAIN, Clears, Kind
+from .broker import error_name
 from .codec import CodecError, decode, encode
 from .halt import Halt, Outage
 from .ports import Alerts, BlobStore, Timer
@@ -46,6 +48,7 @@ __all__ = [
     "StoreUnavailable",
     "Storage",
     "Stored",
+    "code_of",
     "decode_output",
     "encode_output",
     "sha256_of",
@@ -81,6 +84,23 @@ class StoreError(Exception):
         super().__init__(f"{key}: {answer}")
         self.key = key
         self.answer = answer
+
+
+# A store's code, such as `403 AccessDenied`, which `code_of` keeps from its answer.
+_CODE = re.compile(r"[A-Za-z0-9_]{1,40}( [A-Za-z0-9_]{1,40})?")
+
+
+def code_of(error: BaseException) -> str:
+    """An error as a reason names it: its type, and a store's code where it gave one.
+
+    A store's code is what stands before the first colon of its answer, such as
+    `403 AccessDenied`, which tells a denied grant from an outage. The rest of
+    the answer is the store's own text and is left out. Execution's halts and
+    the loss stop's entries name an error this way, wherever they are written.
+    """
+    name = error_name(error)
+    code = error.answer.partition(":")[0] if isinstance(error, StoreError) else ""
+    return f"{name} {code}" if _CODE.fullmatch(code) else name
 
 
 class KeyExists(StoreError):

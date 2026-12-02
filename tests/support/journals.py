@@ -71,6 +71,8 @@ from ithildinruntime.risk import Gate
 from tests.support import gates
 
 ACCOUNT, WRITER = "paper-1", "0" * 32
+# The caller a person's entry names, an ARN of the form STS gives, in an account no one holds.
+BY = "arn:aws:sts::000000000000:assumed-role/owner/session"
 AT = datetime(2026, 10, 1, 19, 40, tzinfo=UTC)
 GLD, USO = InstrumentId("GLD"), InstrumentId("USO")
 CHAN, OTHER = "chan_bollinger", "other-one.2"
@@ -124,6 +126,15 @@ class Memory:
             raise StaleTag(key, "the blob carries another tag")
         self.blobs[key] = data
         return _md5(data)
+
+    def delete_if_match(self, key: str, etag: str) -> None:
+        """Delete a blob only while it carries `etag`, as the `ithildin` tool's clears do."""
+        if key not in self.blobs:
+            raise BlobMissing(key, "no blob at the key to delete")
+        if _md5(self.blobs[key]) != etag:
+            raise StaleTag(key, "the blob carries another tag")
+        del self.blobs[key]
+        self._keys.remove(key)
 
 
 def _md5(data: bytes) -> str:

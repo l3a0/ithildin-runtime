@@ -6,6 +6,8 @@ but `rfc8785`. docs/architecture/05-building-blocks.md's `## Package layout
 and the import rule` says what it holds and why.
 """
 
+from .accounts import *  # noqa: F403
+from .accounts import __all__ as _accounts
 from .alarms import *  # noqa: F403
 from .alarms import __all__ as _alarms
 from .broker import BrokerUnavailable, error_name
@@ -23,6 +25,8 @@ from .codec import (
 )
 from .exact import *  # noqa: F403
 from .exact import __all__ as _exact
+from .firings import *  # noqa: F403
+from .firings import __all__ as _firings
 from .halt import Halt, Outage, Overdue, Stopped, Waiting
 from .holding import *  # noqa: F403
 from .holding import __all__ as _holding
@@ -67,6 +71,8 @@ from .queue import *  # noqa: F403
 from .queue import __all__ as _queue
 from .quotes import *  # noqa: F403
 from .quotes import __all__ as _quotes
+from .readers import *  # noqa: F403
+from .readers import __all__ as _readers
 from .reconcile import *  # noqa: F403
 from .reconcile import __all__ as _reconcile
 from .records import *  # noqa: F403
@@ -164,15 +170,18 @@ __all__ = [
     "shows_instrument",
     "to_decimal",
     "to_utc",
+    *_accounts,
     *_alarms,
     *_clock,
     *_exact,
+    *_firings,
     *_holding,
     *_keys,
     *_limits,
     *_ports,
     *_queue,
     *_quotes,
+    *_readers,
     *_reconcile,
     *_records,
     *_runs,

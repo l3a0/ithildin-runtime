@@ -39,10 +39,18 @@ import boto3
 import botocore.session
 from botocore.config import Config
 from botocore.credentials import CredentialProvider, CredentialResolver, RefreshableCredentials
+from botocore.exceptions import BotoCoreError, ClientError
 
 from .sqs import LONGEST_WAIT, READ_MARGIN
 
-__all__ = ["REPORT_CONNECT", "REPORT_READ", "REREAD", "AwsClients", "CredentialFileError"]
+__all__ = [
+    "REPORT_CONNECT",
+    "REPORT_READ",
+    "REREAD",
+    "AwsClients",
+    "CallerUnknown",
+    "CredentialFileError",
+]
 
 # How often the credential file is read again. botocore refreshes a credential
 # fifteen minutes before the expiry it is given, so the expiry sits this much past that.
@@ -56,6 +64,10 @@ _METHOD = "ithildin-credential-file"
 
 class CredentialFileError(Exception):
     """The named credential file cannot be read, or holds no credential."""
+
+
+class CallerUnknown(Exception):
+    """STS did not say who the clients' credential belongs to, with why in words of its own."""
 
 
 def read_credential_file(path: Path) -> dict[str, str]:
@@ -122,6 +134,19 @@ class AwsClients:
 
     def s3(self) -> Any:
         return self._session.client("s3", config=Config(retries={"total_max_attempts": 1}))
+
+    def caller(self) -> str:
+        """The ARN STS gives the clients' credential, which a person's journal entry names.
+
+        `GetCallerIdentity` needs no IAM permission, so any login names itself.
+        A call that fails raises `CallerUnknown` naming the error's type alone,
+        because STS's message can name the account.
+        """
+        client = self._session.client("sts", config=Config(retries={"total_max_attempts": 2}))
+        try:
+            return str(client.get_caller_identity()["Arn"])
+        except (BotoCoreError, ClientError, KeyError) as error:
+            raise CallerUnknown(f"STS did not name the caller ({type(error).__name__})") from None
 
     def sqs(self) -> Any:
         return self._session.client(

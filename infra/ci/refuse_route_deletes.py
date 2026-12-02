@@ -1,6 +1,6 @@
 """Refuse a plan that deletes, replaces or disables any queue, rule, target or queue policy.
 
-On shadow, paper and live a rule is never removed, as design.md's "Rules only grow, and
+On shadow, paper and live no apply removes a rule, as design.md's "Rules only grow, and
 a release checks them" says, so a rolled-back pin still finds every rule it needs. The
 apply role is refused each delete too, but that refusal comes too late: OpenTofu deletes a
 queue's policy before it removes the rule's target, so an apply refused at the target has

@@ -84,20 +84,16 @@ def test_a_routes_file_the_check_cannot_read_is_refused(tmp_path) -> None:
     routes = [
         Route("alpha", EventKind.CREATED, "/b.json"),
         Route("alpha", EventKind.REMOVED, "/c.json"),
-        # A rule of the earlier form, which shadow's bus still holds, reads back too.
-        Route("alpha", EventKind.CREATED, "w/*/x.json", wildcard=True),
     ]
     rules = json.loads(routes_file(routes, {"alpha": QueueSettings(30, 3)}, "bucket"))
     path = tmp_path / "routes-rules.json"
     path.write_text(json.dumps(rules))
-    assert sorted((r.kind, r.key, r.wildcard) for r in stores._routes(path)) == sorted(
-        (r.kind, r.key, r.wildcard) for r in routes
+    assert sorted((r.kind, r.key) for r in stores._routes(path)) == sorted(
+        (r.kind, r.key) for r in routes
     )
     # A delete route hears a key the bucket's expiry removes, so its keys are refused too.
     with pytest.raises(ValueError, match=r"/c\.json"):
         stores._unrouted("any/deployment/c.json", path)
-    with pytest.raises(ValueError, match=r"w/\*/x\.json"):
-        stores._unrouted("w/run/x.json", path)
     assert stores._unrouted("d/key.json", path) == "d/key.json"
     assert stores._unrouted("d/bc.json", path) == "d/bc.json"
 
@@ -358,6 +354,27 @@ def test_a_rewrite_of_a_key_that_no_longer_exists_is_refused(spec: StoreSpec) ->
         store.replace_if_match(lease, b"lease two", sha256_of(b"lease two"), tag)
     with pytest.raises(BlobMissing):
         store.get(lease)
+
+
+def test_a_delete_takes_only_the_blob_its_tag_names(spec: StoreSpec) -> None:
+    """The `ithildin` tool's conditional delete, which S3 checks with `If-Match`."""
+    if not spec.can_remove:
+        # The test role deletes nothing, so no run here shows that a real, versioned S3 bucket
+        # honours `If-Match` on a delete. That waits on a role that may delete, which #11 owns.
+        pytest.skip("the test role deletes nothing")
+    store, lease, never = spec.open(), spec.lease(1), spec.lease(2)
+    first = _create(store, lease, b"lease one")
+    second = store.replace_if_match(lease, b"lease two", sha256_of(b"lease two"), first)
+    with pytest.raises(StaleTag):
+        store.delete_if_match(lease, first)
+    assert store.get(lease) == b"lease two"
+    with pytest.raises(BlobMissing):
+        store.delete_if_match(never, second)
+    store.delete_if_match(lease, second)
+    with pytest.raises(BlobMissing):
+        store.get(lease)
+    with pytest.raises(BlobMissing):
+        store.delete_if_match(lease, second)
 
 
 def test_a_rewrite_returns_the_new_tag(spec: StoreSpec) -> None:
