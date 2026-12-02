@@ -31,6 +31,8 @@ dependencies = [
 # with `aws login` only with its `crt` extra. No worker installs it, and uv.lock
 # pins awscrt's wheel by SHA-256, so `uv run --locked --extra save-answer` runs a locked one.
 save-answer = ["botocore[crt]>=1.35.69"]
+# The same for the `ithildin` tool, which a person runs on a laptop under their own login.
+ithildin = ["botocore[crt]>=1.35.69"]
 
 [dependency-groups]
 # ithildincore draws the whiteboard sketches in docs/figures and its tests pin
@@ -69,6 +71,8 @@ ithildin-execution = "ithildinruntime.runtime.entry:execution_main"
 ithildin-monitoring = "ithildinruntime.runtime.entry:monitoring_main"
 # The host's forwarder of alarm lines to the push topic, in runtime/forwarder.py.
 ithildin-forwarder = "ithildinruntime.runtime.entry:forwarder_main"
+# The tool a person runs from a laptop, in runtime/ithildin, with exit codes of its own.
+ithildin = "ithildinruntime.runtime.ithildin:run"
 
 [build-system]
 requires = ["hatchling"]

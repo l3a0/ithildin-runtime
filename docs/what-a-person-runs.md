@@ -41,7 +41,7 @@ Its writes go through the same journal, in the `journal` package, and the same s
 
 #### How a false name in an entry is caught
 
-The tool writes the identity AWS reports for the caller into each entry, but S3 does not stop a caller writing any name it likes. Two things cover that.
+The tool writes the identity AWS reports for the caller into each `clear` and `stop_cleared`, but S3 does not stop a caller writing any name it likes. This doc proposes two things to cover that, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), and neither is built yet.
 
 1. CloudTrail records every write to these places, in a bucket only the owner can change:
 
@@ -59,7 +59,7 @@ The tool writes the identity AWS reports for the caller into each entry, but S3 
 
 2. Monitoring alarms when an entry's named identity differs from the one CloudTrail recorded.
 
-Every principal but the owner refuses `cloudtrail:StopLogging`, `DeleteTrail`, `UpdateTrail` and `PutEventSelectors`, and [the drill on CloudTrail](halts-and-drills.md#drills-with-no-alarm) tries each.
+Every principal but the owner would refuse `cloudtrail:StopLogging`, `DeleteTrail`, `UpdateTrail` and `PutEventSelectors`, and [the drill on CloudTrail](halts-and-drills.md#drills-with-no-alarm) would try each.
 
 #### Which credentials the tool uses
 
@@ -132,6 +132,27 @@ The operator approves no apply to any environment.
 
 ### The commands
 
+#### How to run the tool
+
+The tool runs on a laptop from a checkout of this repository, under the person's own AWS login, and never on the VM.
+
+1. Sign in to AWS with `aws login`, and to GitHub with `gh auth login`.
+2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --fired <entry> --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
+3. Read the one line each step prints. Each `clear` and `stop_cleared` the tool journals names the caller's ARN, which AWS's STS gives, as `by`, and the reason the person gave. The `stop_fired` and `stop_stored` it writes to complete a firing carry no `by`, as the latch's do not.
+
+Before it journals anything, the tool asks GitHub, through `gh`, whether every release still running, and the pin the next session takes, reads the kind it is about to write. It refuses while one does not, because the journal halts on a kind its release does not read, and it says which release and which commit. A GitHub it cannot reach refuses too, as [Each blob names what made it](design.md#rule-5-each-blob-names-what-made-it) asks of every writer.
+
+The tool has exit codes of its own, apart from the workers' in [What each exit code means](#what-each-exit-code-means).
+
+**Table:** The `ithildin` tool's exit codes
+
+| Code | Meaning | What a person does |
+| --- | --- | --- |
+| 0 | Done, or nothing to do, with the entry that already did it named | Nothing |
+| 1 | Refused, with what the tool found and what it wrote before it stopped | Read the line, fix what it names, and run the command again |
+| 2 | The arguments are wrong | Run the command with the arguments the line names |
+| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped | Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once |
+
 #### The commands that read
 
 Reading commands change nothing.
@@ -142,7 +163,7 @@ A halt's id takes one of three forms, because there are three kinds of halt and 
 2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. An account halt's id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing, and a strategy halt's id is `<strategy>/<name>`, because one stop writes the same name in each strategy it holds. It belongs to no single decision, so it has no result key to use.
 3. An unmatched record, fill or order the journal keeps holds the account through the book's own halt and has no blob. Its id is the number of the journal entry that keeps it, such as `51`.
 
-`ithildin halt clear` reduces a person's input to that id before it journals, so the tool finds the environment it lives in.
+Neither an account halt's name nor an entry's number names its account, so `ithildin halt clear` also takes `--account`, and the tool finds the account's environment and bucket in `ACCOUNTS`, in `src/ithildinruntime/core/accounts.py`. Given a result's key, `ithildin halt clear` names the hold that decision's fault wrote, where one did, because a result's halt ends with its decision.
 
 1. **`ithildin status`** shows, for every account, grouped by environment:
 
@@ -203,7 +224,7 @@ A pull past that deadline names the console at once.
 
 Until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds this tool, its read of the journal in step 4 and monitoring's alarm on a late `switch_done`, no page says that a pull went unserved, and a person pulls the switch in two steps.
 
-1. Write the switch blob with your own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. `<bucket>` is the bucket of the account's environment and `<account>` is the account's alias, never the broker's number, both as `ENVIRONMENTS` in `src/ithildinruntime/runtime/deployment.py` names them, such as `ithildin-runtime-shadow` and `shadow1` on shadow, the one environment it lists today. Run `aws s3api put-object --bucket <bucket> --key accounts/<account>/switch.json --body "$(mktemp)"`, since any body counts. Then run `aws s3api head-object --bucket <bucket> --key accounts/<account>/switch.json` and check that the `VersionId` it prints is the one `put-object` printed, because a switch already pulled answers `head-object` even when the new write was refused. A write to another bucket or key pulls nothing, and nothing says so. Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. The write itself journals no halt and raises no alarm, so tell the owner. Execution's pass still journals each cancel, journals `switch_done` once its cancels are done, naming the pull by the blob's tag and stored time, and pages any fault it meets.
+1. Write the switch blob with your own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. `<bucket>` is the bucket of the account's environment and `<account>` is the account's alias, never the broker's number, both as `ACCOUNTS` in `src/ithildinruntime/core/accounts.py` names them, such as `ithildin-runtime-shadow` and `shadow1` on shadow, the one environment it lists today. Run `aws s3api put-object --bucket <bucket> --key accounts/<account>/switch.json --body "$(mktemp)"`, since any body counts. Then run `aws s3api head-object --bucket <bucket> --key accounts/<account>/switch.json` and check that the `VersionId` it prints is the one `put-object` printed, because a switch already pulled answers `head-object` even when the new write was refused. A write to another bucket or key pulls nothing, and nothing says so. Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. The write itself journals no halt and raises no alarm, so tell the owner. Execution's pass still journals each cancel, journals `switch_done` once its cancels are done, naming the pull by the blob's tag and stored time, and pages any fault it meets.
 2. On paper and live, then cancel any order still open at the broker's own site, because no page says whether the pull was served. Shadow builds no broker yet, so no order rests there, and its pass pages that the run has no broker each time it runs while the switch stays pulled. On shadow that page means telling the owner.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
@@ -264,9 +285,16 @@ An override brings a held cash record into the book, as the case list in design.
 
 These run from the narrowest reach to the widest in the usual case: one halt, one strategy, the fired loss stop on the account's gate, then the kill switch on the whole account. A halt of all trading is account-wide, so clearing that one reaches as far as the last two.
 
-###### `ithildin halt clear <haltid>`
+###### `ithildin halt clear --account <a> <haltid> --reason <why>`
 
-This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual.
+This records that a person has looked at a halt and why it may be left behind. It never reruns the halted decision, and the next decision runs as usual. It refuses four things, each with a line naming what it found.
+
+1. A firing that no list of the account's open firings shows, such as a mistyped name or one nothing has raised yet, because a `clear` of a name written early would release the halt that takes the name later.
+2. A halt whose record names a capture that no key holds yet.
+3. An account whose hard caps are missing or cannot be read, because the release test then releases nothing. Step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) writes them.
+4. A `clear` that a release still running cannot read, as [How to run the tool](#how-to-run-the-tool) says.
+
+A firing already released journals nothing, and the line names the `clear` that released it and who wrote it.
 
 A clear of recover's halt does not end the hold of an unmatched record, fill or order the journal keeps. A `clear` of that entry's number, journaled after it, that passes the release test ends the entry's own hold and moves nothing into the book, so the next recover's comparison with the broker still halts on the cash, position or open order the entry stands for while the broker still shows it, until the book takes it in: a cash record through the clear's bringing it in, which [#333](https://github.com/l3a0/ithildin-runtime/issues/333) builds and defers, since none has been held on shadow or paper, and any entry through `ithildin override`, as [Drill for an order or fill the platform did not send](halts-and-drills.md#drill-for-an-order-or-fill-the-platform-did-not-send) says.
 
@@ -282,15 +310,15 @@ A clear brings a held cash record into the book, as the case list in design.md's
 
 This deletes the strategy's off switch and journals it. It refuses three kinds of strategy.
 
-1. A strategy with an unreleased firing of a strategy halt, naming each id. `ithildin halt clear <haltid>` releases each firing, which ends its sort.
+1. A strategy with an unreleased firing of a strategy halt, naming each id. `ithildin halt clear --account <a> <haltid> --reason <why>` releases each firing, which ends its sort.
 2. A strategy retired under design.md's sample rules that has no new registration.
 3. A strategy whose close after a broker's trade is still under way, while any leg has no outcome, its order is unsettled or still working, or an entry is owed, as [A fill is measured from the decision](design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control) says.
 
 On a live account only the owner may. On shadow and paper this doc proposes that the operator may too, read from the rule for a fired loss stop and the kill switch. It waits on a ruling in [Proposals awaiting a ruling](architecture/09-decisions.md#proposals-awaiting-a-ruling).
 
-###### `ithildin stop clear --account <a>`
+###### `ithildin stop clear --account <a> --fired <entry> --reason <why>`
 
-This journals the clear of a fired loss stop, then deletes its blob, so the gate takes new orders again. Deleting the blob by hand clears nothing, because the journal keeps the firing, as [When a clear counts](architecture/06-runtime.md#when-a-clear-counts) says. [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds the command, and until it does a fired stop holds the account. On a live account only the owner may, and on shadow and paper the operator may too.
+This journals the clear of a fired loss stop, then deletes its blob, so the gate takes new orders again. Deleting the blob by hand clears nothing, because the journal keeps the firing, as [When a clear counts](architecture/06-runtime.md#when-a-clear-counts) says. It checks that every release still running reads `stop_cleared` before it writes anything. `--fired` names the entry of the firing to clear, which the "loss stop stands" page names, so a person clears only a firing they have read. Where the firing has no blob or no `stop_stored` yet, it completes them first, as execution's settle would, and where an earlier clear's delete did not land, it deletes that blob. Where the firing that stands is not the one `--fired` names, or was journaled after the run began, by the run itself from a verdict or a blob no entry named or by a worker racing it, it stops once that firing is stored and names its entry and why it fired, and a run naming that entry clears it. On a live account only the owner may, and on shadow and paper the operator may too.
 
 ###### `ithildin switch clear --account <a>`
 
@@ -333,7 +361,7 @@ The owner or the operator runs it on shadow and paper, and only the owner on liv
 The owner rolls back, or on shadow and paper the operator, in three steps. [A rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says why.
 
 1. Pull the kill switch of every account the environment holds, one `ithildin switch pull --account <a>` per account as `ithildin status` lists them, or wait until the cancel cutoff has passed, so nothing is left half sent.
-2. Run `ithildin pin set --environment <e> --digest <d>` with the earlier digest. The session keeps its own digest, and the earlier release takes the next session.
+2. Run `ithildin pin set --environment <e> --digest <d>` with the earlier digest, never one built before [PR #363](https://github.com/l3a0/ithildin-runtime/pull/363) merged once the journal holds a `clear` or a `stop_cleared` the tool wrote, as [Roll shadow back](#roll-shadow-back) says. The session keeps its own digest, and the earlier release takes the next session.
 3. A switch pulled for the rollback stays set, so no session trades until it is cleared. A clear during the rolled-back session restarts trading on the release being rolled back, because that session keeps its digest, and on paper a set switch also keeps the promotion job from moving paper's pin. Leave each switch set until `ithildin status` shows the earlier digest as the digest the next session's first run used. Then clear each with `ithildin switch clear --account <a>`, by the owner, or on shadow and paper by the operator.
 
 ###### `ithildin pin unblock --environment <e> --digest <d>`
@@ -461,7 +489,7 @@ A fault of a holding cause writes a halt in the account's halts folder, and ever
 
 2. On live, leave it out, so every cause that writes a hold holds there.
 3. Read it back with the same `aws s3 cp` as above, and run the check in step 7 of [Set up the shadow environment](#set-up-the-shadow-environment) on it, which compares the list with the six words. A list that holds anything but cause words, such as a word with a `-` in it, reads as every cause holding, which fails closed and holds on more than the drafts mean to. A misspelt cause word is kept and holds nothing, so the cause it meant does not hold, which fails open.
-4. Narrowing the set later frees no halt already written. Clear each one with `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds.
+4. Narrowing the set later frees no halt already written. Clear each one with `ithildin halt clear`.
 
 ### Measure a stress move
 
@@ -702,7 +730,7 @@ The host restarts a process that ends with 1 or 7, or that a signal ends, such a
 
 #### After a stop with no clean-shutdown record
 
-A run that ended without its stop, such as one the host's timer ended or a machine that was lost, holds every strategy at the next start. The supervisor writes a halt into each strategy's halts folder, journals one `pause` naming the run, and alarms with each open position, each working order with its broker id, each order with a cancel sent and not settled with its broker id, including each cancel by the broker's id still pending, each order in doubt with its client order id and today's cancel cutoff. Until [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s sort cancels a held strategy's working orders that add to a position, cancel any such order at the broker's own site before the cutoff. A held strategy sends no new order. Clearing the hold is `ithildin halt clear`, which [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds, and until then a shadow strategy stays held. A hold that stands past its own start alarms again at each later start, naming each strategy still held. A pause covers only what it names, so a machine lost later in the same run, or the run's own end after a pause written in its session, holds again. Every alarm is a line starting `ALARM` in the host's journal, and reaches no person until [#202](https://github.com/l3a0/ithildin-runtime/issues/202) runs the forwarder's unit, which pages each line to the environment's push topic.
+A run that ended without its stop, such as one the host's timer ended or a machine that was lost, holds every strategy at the next start. The supervisor writes a halt into each strategy's halts folder, journals one `pause` naming the run, and alarms with each open position, each working order with its broker id, each order with a cancel sent and not settled with its broker id, including each cancel by the broker's id still pending, each order in doubt with its client order id and today's cancel cutoff. Until [#150](https://github.com/l3a0/ithildin-runtime/issues/150)'s sort cancels a held strategy's working orders that add to a position, cancel any such order at the broker's own site before the cutoff. A held strategy sends no new order. Clearing the hold is `ithildin halt clear --account <a> <strategy>/<name> --reason <why>`, once for each strategy's halt. A hold that stands past its own start alarms again at each later start, naming each strategy still held. A pause covers only what it names, so a machine lost later in the same run, or the run's own end after a pause written in its session, holds again. Every alarm is a line starting `ALARM` in the host's journal, and reaches no person until [#202](https://github.com/l3a0/ithildin-runtime/issues/202) runs the forwarder's unit, which pages each line to the environment's push topic.
 
 ### Set up the test environment
 
@@ -864,7 +892,7 @@ The order matters. Each step needs the one before it.
 
    The two names follow the keys of the same names in `runtime/settings.py`, which the VM's provisioning step writes from them. Of the roles in the account, apart from AWS's service-linked roles, only the VM's and the owner's may read them, as sub-step 8 does with the owner's. No role but the owner's may write any parameter under `/ithildin/`.
 6. **Create the session-ready route's connection and destination**, by the steps in [Write the session-ready route's address](#write-the-session-ready-routes-address), with `<e>` `shadow`. Keep the destination's ARN for step 8. The route's boundary admits only a destination named `ithildin-shadow-push`.
-7. **Write shadow's hard caps blob.** Write `accounts/shadow1/caps.json` in shadow's bucket, where `shadow1` is the account alias `runtime/deployment.py` gives shadow. The bucket refuses a write or delete of that key to every principal but the owner's role.
+7. **Write shadow's hard caps blob.** Write `accounts/shadow1/caps.json` in shadow's bucket, where `shadow1` is the account alias `core/accounts.py` gives shadow. The bucket refuses a write or delete of that key to every principal but the owner's role.
    1. The blob is a JSON object with five top-level fields: `"format": 1`, `"account": "shadow1"`, `"limits"`, `"release_needs_blob": false`, and `"holding_causes"`, the list of the six cause words [Say which faults hold the account](#say-which-faults-hold-the-account) gives. Write `release_needs_blob` and `holding_causes` at the top level, beside the other three, never inside `limits`. A blob without the list, or with a list that holds anything but cause words, such as a word with a `-` in it, holds the account on every cause, a quote that ages after the gate included, which the owner's ruling leaves to halt its decision alone on shadow. A misspelt cause word is kept and holds nothing, so the cause it meant does not hold, and neither does any of the six an empty list leaves out. Only the JSON boolean `false` lets the operator's journaled `clear` end a halt on shadow, as the charter allows, and [PR #313](https://github.com/l3a0/ithildin-runtime/pull/313), which closes [#303](https://github.com/l3a0/ithildin-runtime/issues/303), adds the general step on this page as `#### Say who may clear a halt on the account`. A blob without the field, or with any other value such as `"false"` in quotes, reads as set, and every `clear` on shadow then needs the owner's release blob.
    2. `limits` holds every field `parse_caps` in `core/limits.py` reads, and no other: `max_order_qty` and `max_position`, each a JSON object of instruments to decimal strings, `max_gross`, `loss_stop`, `share`, `share_step`, `stress_move`, `stress_low` and `stress_high` as decimal strings, `max_open_orders`, `moc_cutoff` and `stress_max_age_days` as JSON integers, `stress_vintage` as a SHA-256 and `stress_through` as a date. The owner sets each value, because a cap is a capital limit. `share` is a share of the account's value for the session before the decision: the net cap is that value times `share`, divided by `stress_move`, as [Where the limits come from](architecture/05-building-blocks.md#where-the-limits-come-from) says. [Measure a stress move](#measure-a-stress-move) gives the stress fields.
    3. Check the file before writing it, with `uv run python -c 'import sys; from ithildinruntime.core.holding import CAUSES; from ithildinruntime.core.limits import parse_caps, parse_holding_causes as causes, parse_release_needs_blob as needs; d = open(sys.argv[1], "rb").read(); parse_caps(d, "shadow1"); print(needs(d, "shadow1"), causes(d, "shadow1") == frozenset(CAUSES))' <file>`. It prints `False True` for a blob a session can read, a `clear` alone can release, and whose holding causes are exactly the six words, and a halt's reason for any other. `True` in place of the first word means a `clear` needs the owner's release blob, and `False` in place of the second means the list is missing, unread, empty, or holds a word other than the six.
@@ -917,8 +945,34 @@ Every shadow role but the session-ready check's two lives in the bootstrap, so a
 
 #### Roll back a bad apply on shadow
 
-- **`infra/shadow`:** revert the merge that changed it, in a pull request, and the revert's merge applies the earlier configuration. Rules only grow, as [Environment rule 10](architecture/07-deployment.md#environment-rule-10-how-an-environments-infrastructure-is-applied) says. So a revert that drops a rule or a queue from `infra/shadow/routes.json` stops at the job's step `Refuse a plan that removes or disables a queue, rule, target or queue policy`, before the apply, with the message "the plan deletes, replaces or disables a queue, rule, target or queue policy". The apply role is refused deleting a queue, a rule or a target too, as a backstop, while only the guard stops a queue policy's removal. So in the revert's pull request, restore `infra/shadow/routes.json` from the commit the revert undoes, with `git checkout <that commit> -- infra/shadow/routes.json`, then run `uv run python -m tests.support.shadow_routes_file`, which keeps every rule the file holds and adds any the reverted table needs. A revert that crosses the merge of [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361), which made routes match the end of a key, is not the rollback for it, because it never applies. A plain revert passes its pull request's checks, then drops the rules that match by ending, so the guard stops its apply on `main` and every shadow apply after it until a fix forward. A revert that keeps those rules fails CI, because the generator before that merge reads only rules that match by wildcard. Roll the release back by a pin to an earlier digest instead, as item 2 of [Roll shadow back](#roll-shadow-back) says, and fix the routes forward in a new pull request.
+- **`infra/shadow`:** revert the merge that changed it, in a pull request, and the revert's merge applies the earlier configuration. Rules only grow, as [Environment rule 10](architecture/07-deployment.md#environment-rule-10-how-an-environments-infrastructure-is-applied) says. So a revert that drops a rule or a queue from `infra/shadow/routes.json` stops at the job's step `Refuse a plan that removes or disables a queue, rule, target or queue policy`, before the apply, with the message "the plan deletes, replaces or disables a queue, rule, target or queue policy". The apply role is refused deleting a queue, a rule or a target too, as a backstop, while only the guard stops a queue policy's removal. So in the revert's pull request, restore `infra/shadow/routes.json` from the commit the revert undoes, with `git checkout <that commit> -- infra/shadow/routes.json`, then run `uv run python -m tests.support.shadow_routes_file`, which keeps every rule the file holds and adds any the reverted table needs. A revert that crosses the merge of [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361), which made routes match the end of a key, is not the rollback for it, because it never applies. Restoring the routes file across [PR #365](https://github.com/l3a0/ithildin-runtime/pull/365), which deleted the 30 wildcard rules, fails the same way, because the generator since then reads only rules that match by suffix, so revert that pull request whole instead. A plain revert passes its pull request's checks, then drops the rules that match by ending, so the guard stops its apply on `main` and every shadow apply after it until a fix forward. A revert that keeps those rules fails CI, because the generator before that merge reads only rules that match by wildcard. Roll the release back by a pin to an earlier digest instead, as item 2 of [Roll shadow back](#roll-shadow-back) says, and fix the routes forward in a new pull request.
 - **`infra/shadow/bootstrap` and `infra/shadow/bucket`:** revert the bad change in a pull request, and once it merges, run that configuration's `init` and `apply` again from `main`, from the laptop. The revert's own `Infra` run happens under the bad bootstrap, so after the laptop's apply re-run it with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main` and check that its `tofu apply (shadow)` summary reads "No changes."
+
+#### Delete shadow's wildcard rules
+
+Shadow's bus held 30 rules that match a key by EventBridge's `wildcard`, beside 31 rules that match the end of a key by `suffix`, after [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361) moved every route to matching by ending. Each event a wildcard rule hears also reaches the same reader's queue through its twin, the suffix rule with the ending after the pattern's last `*`. So the 30 wildcard rules carry no event their twins miss, and each such event reaches its reader twice. The apply never deletes a rule, so deleting them is the owner's step, once, as [#362](https://github.com/l3a0/ithildin-runtime/issues/362) says. The pull request that drops them from `infra/shadow/routes.json` merges after this step.
+
+1. **Pick a time between sessions.** Each twin carries its wildcard rule's events, so a session would lose none. Running between sessions keeps every event of one session reaching its reader the same number of times. Shadow runs no session until [#323](https://github.com/l3a0/ithildin-runtime/issues/323) merges.
+2. **Reach the shadow account**, as [Reach the shadow account](#reach-the-shadow-account) says, with the role's short-lived keys exported and the account checked.
+3. **Check that shadow is as `main` says.** In a checkout of `main`, run `tofu -chdir=infra/shadow init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend`, as step 9 of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) does, then `tofu -chdir=infra/shadow plan`, and expect "No changes". That shows every rule, its target and each queue's policy as `main` writes them, and `main`'s policy for each queue admits both a wildcard rule and its twin. The script reads no queue policy, so this plan is what shows each twin's events reach its queue. A plan that shows any change stops the step: re-run the apply of `main` with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main`, and plan again.
+4. **Read the pairs.** From a checkout of the pull request's branch, run `uv run python scripts/delete_shadow_wildcard_rules.py`. Expect 30 lines, each a wildcard rule beside its twin, then "30 wildcard rules, each with a twin" and "nothing deleted". The script reads every rule of the `ithildin-shadow-` prefix and pairs each wildcard rule with its twin: an enabled rule whose pattern is the wildcard rule's with the key matched by its ending, and whose target is the same queue in the same form. It also checks that the bus holds every rule the branch's routes file lists, enabled, as the file writes it. Where either check fails, it prints "refused, nothing deleted" and the reason, and the step stops there.
+5. **Delete them.** Run the same command with `--delete`. It removes each wildcard rule's target, then deletes the rule, one rule at a time, then reads the bus again. Expect "deleted 30 rules" and "check passed". It can end two other ways.
+   - **"stopped", or a traceback.** AWS refused a call, could not be reached or found no keys, and the line names the call or the error, or the run was interrupted. Check the keys and the account as step 2 says, then run it again. It deletes the rules left, and a run that finds none prints "no wildcard rule is left on shadow's bus" once the bus holds every rule the routes file lists.
+   - **"check failed" or "refused".** A rule the line names is gone, disabled or changed. Run it no further, and read the rule with `aws events describe-rule --name <rule>` and `aws events list-targets-by-rule --rule <rule>`. Then set it back as `main` writes it, and start again at step 3.
+     - A disabled rule: run `aws events enable-rule --name <rule>`. The apply leaves a rule's state as it finds it, and its guard stops while any rule is disabled.
+     - A target the routes file does not name: run `aws events remove-targets --rule <rule> --ids <its id>`. OpenTofu does not manage a target it did not make.
+     - A rule that is gone, or whose pattern or queue changed: re-run the apply of `main` with the `gh workflow run` command in step 3, which also puts back any wildcard rule already deleted.
+6. **Check the pull request's plan.** On the branch, after the same `init`, run `tofu -chdir=infra/shadow plan -out=shadow.tfplan` and `tofu -chdir=infra/shadow show -json shadow.tfplan | python3 infra/ci/refuse_route_deletes.py`, then delete `shadow.tfplan`, which holds the account's ARNs and which git ignores. Expect "the plan deletes, replaces and disables no queue, rule, target or queue policy". OpenTofu finds the deleted rules gone and drops them from its state, so the plan only narrows each queue's policy to the rules left.
+7. **Merge the pull request**, and check that its `Infra` run's `tofu apply (shadow)` job passed.
+
+No session-start check of a release's rules is built yet, so a pin rolled back to a release from before [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361) starts, and its readers hear their events through the suffix rules. When that check is built, it compares the key endings a release hears rather than rule names, as item 11 of [#347](https://github.com/l3a0/ithildin-runtime/issues/347) says.
+
+Two orders go wrong, and neither deletes a rule without its twin.
+
+- **The pull request merged before step 5.** Its plan deletes the 30 rules, so the guard stops its apply. Run steps 2 to 5, with step 3's plan expecting only that deletion and each queue's policy narrowed to the rules left, then re-run the apply with `gh workflow run infra.yml --repo l3a0/ithildin-runtime --ref main`. In this order the apply of `main` stops at the guard while any wildcard rule is left, so where step 5 says to re-run it, revert this pull request instead, and its merge's apply puts the rules back.
+- **Any apply of `main` ran between steps 5 and 7**, from a merge that changes `infra/` or a re-run of the `Infra` workflow. It creates the 30 wildcard rules again, because `main`'s routes file still holds them, and each event a wildcard rule hears again reaches its reader twice. Run steps 3 to 6 again before merging.
+
+To put the 30 rules back before the pull request merges, re-run the apply of `main` with the same `gh workflow run` command. After it merges, a revert of it does the same.
 
 ### Publish the runtime's image
 
@@ -1001,7 +1055,7 @@ Run this once, after the pull request that adds `publish.yml`'s `deploy` job has
 
 #### Roll shadow back
 
-Two routes roll shadow back. During a session, take [Roll a release back during a session](#roll-a-release-back-during-a-session)'s first step before either, because the VM keeps the session's digest until the session ends.
+Two routes roll shadow back. During a session, take [Roll a release back during a session](#roll-a-release-back-during-a-session)'s first step before either, because the VM keeps the session's digest until the session ends. Once the journal holds a `clear` or a `stop_cleared` that the `ithildin` tool wrote, never pick a digest whose commit comes before the merge of [PR #363](https://github.com/l3a0/ithildin-runtime/pull/363), and never revert that pull request by route 1, because a release before it cannot read those entries and every fold of the account halts, as [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says.
 
 1. **A revert, merged.** Revert the bad pull request in a pull request of its own. Its merge builds and deploys a new image, and the bad digest is never `main`'s head again, so no deploy writes it again. This is the route to take where it is fast enough, because it leaves `main` and shadow naming the same code. A release that carries [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361) rolls back to one from before it by item 2 instead, because a revert across that merge never applies, as [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says.
 2. **A pin to a recorded digest, by hand.** This puts an earlier digest back at once, before a revert can merge. `ithildin pin set` will take these steps once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it. Until then the owner writes the block record and the pin by hand, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says.

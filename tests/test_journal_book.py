@@ -256,6 +256,8 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     # A clear moves none, and tests/test_release.py folds it.
     # A hold moves none, and tests/test_holds.py folds it.
     # An answer to a cancel by the broker's id moves none, and tests/test_row_cancel.py folds it.
+    # A person's pull or clear of the switch, and switch-off or on, move none, and
+    # tests/test_ithildin.py folds them.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
@@ -266,6 +268,10 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
         "clear",
         "hold",
         "row_cancel_answer",
+        "switch_pull",
+        "switch_clear",
+        "strategy_off",
+        "strategy_on",
         *unowned,
         *stop,
     }

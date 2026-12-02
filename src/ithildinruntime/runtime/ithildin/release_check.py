@@ -1,0 +1,219 @@
+"""Whether every release still running reads the kind the tool is about to journal.
+
+The tool runs from a person's checkout, while the VM runs the image its pin
+names, and `journal.record_of` halts every fold of an account on a kind its
+release does not read. So before it appends, a writing command takes four steps,
+and refuses unless each passes.
+
+1. **The releases still running.** It reads the environment's pin at
+   `release/pin.json`, which the next session takes, and the `release` of each
+   `SupervisorStart` of each run still open. A run is open when it has no
+   `stop.json` and its date is today or yesterday in UTC, because a VM keeps a
+   digest only for its session. Only runs from yesterday on are listed, because
+   a full listing of a deployment's runs grows with every decision.
+2. **The commit of each.** Nothing in the image records its commit, so the
+   deploy record at `release/deploys/<digest>.json` that `scripts/deploy_shadow.py`
+   writes is the one link from a digest to its code. A digest with no record is
+   refused.
+3. **The commit that first reads the kind.** `core.READERS` names the pull
+   request, because this repository squash-merges and a pull request cannot
+   name its own merge commit. GitHub gives that pull request's merge commit, and
+   one not yet merged is refused.
+4. **Whether each release contains it.** GitHub's compare of the reader's commit
+   with the release's says `ahead` or `identical` when the release holds it.
+
+The check asks GitHub through the `gh` command, under the person's own login,
+and a GitHub that cannot answer refuses, because a write it let through could
+halt every fold of the account. The price is a GitHub call per write and a
+refusal while a session still runs an older release. A tool older than the
+journal halts on the newer kind when it views the journal, as any release does.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+from collections.abc import Callable, Iterable, Mapping
+from datetime import datetime, timedelta
+from typing import Protocol
+
+from ithildinruntime.core import (
+    READERS,
+    REPOSITORY,
+    Account,
+    BlobMissing,
+    BlobStore,
+    CodecError,
+    StoreError,
+    SupervisorStart,
+    decode,
+    deploy_record_key,
+    release_pin_key,
+)
+
+__all__ = ["GhCli", "GitHub", "Refused", "Unreachable", "check", "running"]
+
+_COMMIT = re.compile(r"[0-9a-f]{40}")
+_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+_RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+class Refused(Exception):
+    """A command that will not go on, with what it found in words of its own."""
+
+
+class Unreachable(Exception):
+    """A store, STS or GitHub that did not answer, with what the command wrote before it."""
+
+
+class GitHub(Protocol):
+    """What the check asks GitHub."""
+
+    def merge_commit(self, pull_request: int) -> str | None:
+        """The merge commit of a merged pull request, or `None` where it has not merged."""
+        ...
+
+    def contains(self, commit: str, reader: str) -> bool:
+        """Whether `commit` holds `reader`, so the release built from it reads what it reads."""
+        ...
+
+
+class GhCli:
+    """GitHub through the `gh` command, under the person's own login."""
+
+    def __init__(
+        self,
+        repository: str = REPOSITORY,
+        run: Callable[..., subprocess.CompletedProcess] = subprocess.run,
+    ) -> None:
+        self._repository = repository
+        self._run = run
+
+    def merge_commit(self, pull_request: int) -> str | None:
+        found = self._api(f"repos/{self._repository}/pulls/{int(pull_request)}")
+        sha = found.get("merge_commit_sha")
+        if not found.get("merged_at"):
+            return None
+        if not isinstance(sha, str) or _COMMIT.fullmatch(sha) is None:
+            raise Unreachable(f"GitHub gave pull request {pull_request} no merge commit")
+        return sha
+
+    def contains(self, commit: str, reader: str) -> bool:
+        for value in (commit, reader):
+            if _COMMIT.fullmatch(value) is None:
+                raise Refused(f"{value!r} is no commit")
+        found = self._api(f"repos/{self._repository}/compare/{reader}...{commit}")
+        return found.get("status") in ("ahead", "identical")
+
+    def _api(self, path: str) -> Mapping[str, object]:
+        try:
+            done = self._run(["gh", "api", path], check=False, capture_output=True, text=True)
+        except OSError as error:
+            raise Unreachable(
+                f"the gh command could not run ({type(error).__name__}). Install it and sign in "
+                "with gh auth login"
+            ) from None
+        if done.returncode != 0:
+            raise Unreachable(
+                "GitHub did not answer the release check through gh. Sign in with gh auth login, "
+                "or try again once GitHub answers"
+            )
+        try:
+            found = json.loads(done.stdout)
+        except ValueError:
+            found = None
+        if not isinstance(found, dict):
+            raise Unreachable("GitHub's answer to the release check was not a JSON object")
+        return found
+
+
+def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]:
+    """Each digest that runs now or takes the next session, with where it was found."""
+    found: dict[str, str] = {}
+    pin = _json(store, release_pin_key(), "the pin")
+    digest = pin.get("digest")
+    if not isinstance(digest, str) or _DIGEST.fullmatch(digest) is None:
+        raise Refused(f"{release_pin_key()} names no digest")
+    found[digest] = "the pin"
+    prefix = f"runs/{account.deployment}/"
+    since = (now - timedelta(days=1)).date()
+    try:
+        keys = store.list(prefix, f"{prefix}{since.isoformat()}")
+    except StoreError as error:
+        raise Unreachable(f"{prefix} could not be listed: {error.answer}") from None
+    runs: dict[str, list[str]] = {}
+    stopped: set[str] = set()
+    for key in keys:
+        run, _, rest = key.removeprefix(prefix).partition("/")
+        if _RUN.fullmatch(run) is None or run < since.isoformat():
+            continue
+        if rest == "stop.json":
+            stopped.add(run)
+        elif rest.startswith("starts/"):
+            runs.setdefault(run, []).append(key)
+    for run in sorted(set(runs) - stopped):
+        for key in runs[run]:
+            try:
+                start = decode(store.get(key), SupervisorStart)
+            except CodecError as error:
+                raise Refused(
+                    f"{key} is no supervisor start this checkout reads: {error}"
+                ) from None
+            except StoreError as error:
+                raise Unreachable(f"{key} could not be read: {error.answer}") from None
+            if _DIGEST.fullmatch(start.release) is None:
+                raise Refused(f"{key} names no digest as its release")
+            found.setdefault(start.release, f"run {run}")
+    return found
+
+
+def check(
+    store: BlobStore, account: Account, kinds: Iterable[str], github: GitHub, now: datetime
+) -> None:
+    """Refuse unless every release still running reads each kind in `kinds`.
+
+    It raises `Refused` with what it found, or `Unreachable` where a store or
+    GitHub did not answer, and returns once every release holds every reader.
+    """
+    releases = running(store, account, now)
+    commits: dict[str, str] = {}
+    for digest, where in releases.items():
+        record = _json(store, deploy_record_key(digest), f"the deploy record of {where}")
+        commit = record.get("commit")
+        if not isinstance(commit, str) or _COMMIT.fullmatch(commit) is None:
+            raise Refused(f"the deploy record of {where}, {digest}, names no commit")
+        commits[digest] = commit
+    for kind in kinds:
+        pull_request = READERS.get(kind)
+        if not pull_request:
+            raise Refused(f"no merged pull request is named as the first reader of {kind}")
+        reader = github.merge_commit(pull_request)
+        if reader is None:
+            raise Refused(
+                f"pull request #{pull_request}, which first reads {kind}, has not merged, so no "
+                "release reads it yet"
+            )
+        for digest, commit in commits.items():
+            if not github.contains(commit, reader):
+                raise Refused(
+                    f"{releases[digest]} runs {digest} at commit {commit[:12]}, which does not "
+                    f"read {kind}, first read by pull request #{pull_request}. Wait until "
+                    "every session runs a release that reads it"
+                )
+
+
+def _json(store: BlobStore, key: str, what: str) -> Mapping[str, object]:
+    try:
+        data = store.get(key)
+    except BlobMissing:
+        raise Refused(f"{what} at {key} is not stored") from None
+    except StoreError as error:
+        raise Unreachable(f"{what} at {key} could not be read: {error.answer}") from None
+    try:
+        found = json.loads(data)
+    except ValueError:
+        found = None
+    if not isinstance(found, dict):
+        raise Refused(f"{what} at {key} is not a JSON object")
+    return found

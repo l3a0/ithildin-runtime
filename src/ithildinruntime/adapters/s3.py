@@ -143,6 +143,22 @@ class S3Store:
         )
         return reply["ETag"]
 
+    def delete_if_match(self, key: str, etag: str) -> None:
+        """Delete the blob only while it carries `etag`, which S3 checks with `If-Match`.
+
+        S3 answers a delete of a key that holds nothing with 204, the same as a
+        delete that removed something, so the blob is looked up first and a
+        missing one is `BlobMissing`. A stale tag is S3's 412, `StaleTag`. In a
+        versioned bucket the delete writes a delete marker, so the bytes stay
+        under their version.
+        """
+        self._call(key, lambda: self._client.head_object(Bucket=self._bucket, Key=key))
+        self._call(
+            key,
+            lambda: self._client.delete_object(Bucket=self._bucket, Key=key, IfMatch=etag),
+            on_precondition=StaleTag,
+        )
+
     def announce(self, key: str) -> None:
         """S3 announced the blob when it stored it, so a second announcement is skipped."""
 

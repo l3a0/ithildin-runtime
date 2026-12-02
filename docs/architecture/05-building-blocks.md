@@ -1202,7 +1202,6 @@ classDiagram
         +str reader
         +EventKind kind
         +str key
-        +bool wildcard
         +str name
         +matches(EventKind, key) bool
     }
@@ -1245,6 +1244,7 @@ classDiagram
         +head(key) StoredBlob
         +list(prefix, after) list
         +replace_if_match(key, data, sha256, etag) str
+        +delete_if_match(key, etag)
         +announce(key)
     }
     class Storage {
@@ -2182,7 +2182,7 @@ The supervisor writes the same record for a worker that failed, naming its resta
 | The rewrite that clears `owed` after a takeover's entry | The one its holder's own last write returned |
 | A release | The one its holder's own last write returned |
 
-No worker deletes through the port. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names how `ithildin`'s deletes of a switch or an off switch reach S3, and [#203](https://github.com/l3a0/ithildin-runtime/issues/203) how its delete of a fired loss stop does. `Journal` writes through `BlobStore` too, for the account the broker adapter names, so the `journal` package has no storage port of its own.
+No worker deletes through the port. Its `delete_if_match`, which S3 checks with `If-Match`, is for the `ithildin` tool alone, and `tests/test_ithildin.py` fails any other module under `src` that calls it. The tool's `stop clear` deletes a fired loss stop's blob through it, and [#352](https://github.com/l3a0/ithildin-runtime/issues/352)'s commands will delete a switch and an off switch the same way. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names who may delete each on live. `Journal` writes through `BlobStore` too, for the account the broker adapter names, so the `journal` package has no storage port of its own.
 
 ## Package layout and the import rule
 

@@ -1038,11 +1038,21 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     """Halt where the journal after the sync differs from the broker, or another writer moved it.
 
     Between recover's book and this sync's `read` entry the journal may hold
-    reads and the loss stop's entries alone, since anything else moved the book
-    after recover stored it. Another thread's firing may land there.
+    reads, the loss stop's entries and a person's entries alone, since anything
+    else moved the book after recover stored it. Another thread's firing may land
+    there, and so may a person's `clear`, switch or switch-off through the
+    `ithildin` tool. None of a person's kinds moves a book recover stored: a
+    `clear` releases only an unmatched entry or a dispute, and recover's book
+    halts while either stands, and the send reads the kill switch and each
+    strategy's off switch before each order. So a strategy switched off in this
+    window leaves the other strategies sending.
     """
-    latch = view.stop.entries
-    if moved := [n for n in range(recovered + 1, seq) if n not in view.reads and n not in latch]:
+    latch, persons = view.stop.entries, view.persons
+    if moved := [
+        n
+        for n in range(recovered + 1, seq)
+        if n not in view.reads and n not in latch and n not in persons
+    ]:
         raise Halt(
             f"entries {', '.join(map(str, moved))} came after the book recover stored, and before "
             "this stage's read, so another writer moved the book"

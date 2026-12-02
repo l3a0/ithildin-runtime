@@ -9,7 +9,6 @@ tries, and never past the moment its caller gives.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from datetime import datetime
 
@@ -17,26 +16,11 @@ from ithildinruntime.core import (
     ChecksumMismatch,
     Clock,
     Retry,
-    StoreError,
     StoreUnavailable,
-    error_name,
+    code_of,
 )
 
 __all__ = ["Patience", "Tries", "code_of"]
-
-_CODE = re.compile(r"[A-Za-z0-9_]{1,40}( [A-Za-z0-9_]{1,40})?")
-
-
-def code_of(error: BaseException) -> str:
-    """An error as a reason names it: its type, and a store's code where it gave one.
-
-    A store's code is what stands before the first colon of its answer, such as
-    `403 AccessDenied`, which tells a denied grant from an outage. The rest of
-    the answer is the store's own text and is left out.
-    """
-    name = error_name(error)
-    code = error.answer.partition(":")[0] if isinstance(error, StoreError) else ""
-    return f"{name} {code}" if _CODE.fullmatch(code) else name
 
 
 class Patience:
