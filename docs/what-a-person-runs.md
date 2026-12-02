@@ -1053,7 +1053,7 @@ A re-run of failed jobs works for 7 days, while the run keeps the images it buil
 
 Each push to `main` that publishes an image also writes it as shadow's pin, through `publish.yml`'s `deploy` job and `scripts/deploy_shadow.py`, whose docstring lists the steps. [Environment rule 1](architecture/07-deployment.md#the-rules-that-keep-the-environments-apart) says why each step is there. The VM reads the pin once a session, so a merge during a session reaches the next one.
 
-The job prints `pass` or `fail` for each step, why a step failed, and how many of its steps passed, and while it waits for the apply, which job it waits for. It prints nothing the AWS CLI or `gh` printed, so a failure names the step and never the account.
+The job prints `pass` for each step that passed. A step that fails gets one line naming its number, what it requires and why it failed, such as `step 4 of 9 failed. It requires that the digest is not blocked, but the digest is blocked by a rollback's block record.` A line counting the steps that passed follows it. While the job waits for the apply, it prints which job it waits for. It prints nothing the AWS CLI or `gh` printed, so a failure names the step and never the account.
 
 #### When a deploy to shadow fails
 
@@ -1061,7 +1061,7 @@ A failed deploy pages nobody, and shadow keeps its earlier pin, so the next sess
 
 **Table:** What each failed step of the deploy asks
 
-| The failed step, or the start of the job's `fail` line | What it means | What to do |
+| The failed step, or what the job's `failed` line says the step requires | What it means | What to do |
 | --- | --- | --- |
 | `Refuse an empty secret` | The `shadow` environment has no `AWS_SHADOW_DEPLOY_ROLE_ARN` | Set it as step 8 of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) says, then re-run |
 | `configure-aws-credentials` | The deploy role's trust does not name `publish.yml` on `main` in `shadow` | Apply `infra/shadow/bootstrap` from `main`, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says, then re-run |
@@ -1073,7 +1073,7 @@ A failed deploy pages nobody, and shadow keeps its earlier pin, so the next sess
 | the digest is attested | `gh attestation verify` refused the digest | Re-run once. A second failure means the digest was not signed by `sign.yml` on `main` for this commit, so tell the owner and do not pin it by hand |
 | the deploy record exists | S3 refused the record, or a record already there names another digest | Re-run once. A record naming another digest cannot come from this job, so tell the owner |
 | shadow's pin names the digest | The pin write did not succeed, so the pin may still name the earlier digest, or may name this one where S3 took the write and its answer was lost | Re-run, which writes the same digest |
-| No `fail` line, and the job hit its 45-minute limit or was cancelled | The job waited for the push's `tofu apply (shadow)` past its limit, or a newer merge's deploy replaced it while it waited for its turn | Where a newer merge has reached `main`, nothing. Otherwise re-run once that apply has ended |
+| No `failed` line, and the job hit its 45-minute limit or was cancelled | The job waited for the push's `tofu apply (shadow)` past its limit, or a newer merge's deploy replaced it while it waited for its turn | Where a newer merge has reached `main`, nothing. Otherwise re-run once that apply has ended |
 
 #### Drill the release's rollback on shadow
 
@@ -1082,7 +1082,7 @@ Run this once, after the pull request that adds `publish.yml`'s `deploy` job has
 1. Merge a pull request that changes nothing under `src/`, such as a line of a document. Wait for its `Publish` run to end, and expect the pin to name the digest its `deploy` job printed.
 2. Merge the revert of that pull request, which is route 1. Wait for its `Publish` run to end, and expect the pin to name the revert's digest.
 3. Roll back by route 2 to step 1's digest, which blocks the revert's. No session has run yet, so step 1's digest qualifies on its deploy record alone. Route 2's last dated line goes on [#323](https://github.com/l3a0/ithildin-runtime/issues/323).
-4. With no other merge in between, re-run the revert run's `deploy` job alone, from its own re-run button or with `gh run rerun <run> --job <the deploy job's id>`, never "Re-run all jobs", which would build a new digest. Expect `fail: the digest is not blocked`, and GitHub's email on the failed run at the address of the person who re-ran it, where their notification settings send one. A missing email means those settings, which [GitHub's notification settings](https://github.com/settings/notifications) show, before it means a fault, so fix them and re-run the same `deploy` job alone until the email arrives. The drill does not pass without it.
+4. With no other merge in between, re-run the revert run's `deploy` job alone, from its own re-run button or with `gh run rerun <run> --job <the deploy job's id>`, never "Re-run all jobs", which would build a new digest. Expect `step 4 of 9 failed. It requires that the digest is not blocked, but the digest is blocked by a rollback's block record.`, and GitHub's email on the failed run at the address of the person who re-ran it, where their notification settings send one. A missing email means those settings, which [GitHub's notification settings](https://github.com/settings/notifications) show, before it means a fault, so fix them and re-run the same `deploy` job alone until the email arrives. The drill does not pass without it.
 5. Read the pin and expect step 1's digest.
 6. Record the result on [#323](https://github.com/l3a0/ithildin-runtime/issues/323) before merging anything else, naming who saw step 4's email and when. The next merge then moves the pin back to `main`'s head.
 

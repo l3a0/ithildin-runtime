@@ -32,8 +32,9 @@ them in this order.
 Deploy jobs run one at a time, in publish.yml's `deploy-shadow` concurrency group, so two
 runs never interleave steps 6 to 9.
 
-A public repository's logs are readable by anyone, so it prints only a pass or a fail for
-each step, why a step failed in words of its own, and a count. It never prints what the
+A public repository's logs are readable by anyone, so it prints only a pass for each step
+that passed, a line naming the step that failed, what that step requires and why it
+failed, in words of its own, and a count. It never prints what the
 AWS CLI or gh printed, which can name the account.
 
 Usage: `python3 scripts/deploy_shadow.py <owner/repo> <commit> <digest>`, with the run's
@@ -253,13 +254,13 @@ class Deploy:
             kept = Path(folder) / "kept.json"
             done = self._s3("get-object", "--key", key, str(kept))
             if done.returncode != 0:
-                raise Refused("a deploy record exists and could not be read back")
+                raise Refused("the record already at this key could not be read back")
             try:
                 found = json.loads(kept.read_text(encoding="utf-8")).get("digest")
             except (ValueError, AttributeError):
                 found = None
             if found != self.digest:
-                raise Refused("a deploy record exists for this key and names another digest")
+                raise Refused("the record already at this key names another digest")
             print("pass: the deploy record a run of this commit created names this digest")
 
     def pin(self) -> None:
@@ -294,7 +295,12 @@ class Deploy:
             try:
                 step()
             except Refused as why:
-                print(f"::error::fail: {name}: {why}.")
+                # One sentence, so the requirement and why it failed read as a contrast
+                # rather than as two statements of fact that disagree.
+                print(
+                    f"::error::step {count} of {len(steps)} failed. "
+                    f"It requires that {name}, but {why}."
+                )
                 left = (
                     "The pin may name either digest."
                     if step == self.pin
@@ -313,14 +319,14 @@ def main(argv: list[str], **seams) -> int:
         return 1
     repo, commit, digest = argv
     if not COMMIT.fullmatch(commit):
-        print("::error::fail: the commit is not a full commit hash.")
+        print("::error::The commit is not a full commit hash.")
         return 1
     if not DIGEST.fullmatch(digest):
-        print("::error::fail: the digest is not a sha256 digest. publish passed on none.")
+        print("::error::The digest is not a sha256 digest. publish passed on none.")
         return 1
     run_id = os.environ.get("RUN", "")
     if not run_id:
-        print("::error::fail: RUN, the run's id and attempt, is empty.")
+        print("::error::RUN, the run's id and attempt, is empty.")
         return 1
     return Deploy(repo, commit, digest, run_id, **seams)()
 

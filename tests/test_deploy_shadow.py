@@ -160,11 +160,32 @@ def test_the_attestation_is_checked_against_sign_yml_on_main_and_this_commit() -
         assert verify[verify.index(flag) + 1] == value, flag
 
 
+# The one line a refused step prints: its number, what it requires, and why it failed.
+FAILED = re.compile(r"::error::step (\d+) of (\d+) failed\. It requires that (.+), but (.+)\.")
+
+
+def _failed(out: str) -> tuple[int, str, str]:
+    """The failed step's number, requirement and reason, held to the line's one form."""
+    (line,) = [line for line in out.splitlines() if line.startswith("::error::step ")]
+    found = FAILED.fullmatch(line)
+    assert found, line
+    number, total, needs, why = found.groups()
+    names = [name for name, _ in _script().Deploy(REPO, COMMIT, DIGEST, "1-1").steps()]
+    assert int(total) == len(names)
+    # The requirement is the step's own name, so the table in what-a-person-runs.md
+    # that matches on it still finds it.
+    assert needs == names[int(number) - 1], line
+    # The count after it says how many steps before this one passed.
+    assert f"\n{int(number) - 1} of {total} steps passed. " in out, out
+    return int(number), needs, why
+
+
 def _refuse(stand: Stand, said: str, capsys, left="Shadow keeps its earlier pin", **kw) -> None:
     assert _deploy(stand, **kw) == 1
     out = capsys.readouterr().out
     assert said in out, out
     assert left in out
+    _failed(out)
     # Nothing a refused step comes before is written.
     assert keys.release_pin_key() not in stand.written
 
@@ -199,7 +220,7 @@ def test_a_merge_during_the_deploy_stops_the_record_and_the_pin(capsys) -> None:
     """A run whose first head check passed before a newer merge writes no older pin."""
     stand = Stand()
     stand.heads = [COMMIT, OTHER]
-    _refuse(stand, "fail: the commit is still main's head", capsys)
+    _refuse(stand, "step 6 of 9 failed. It requires that the commit is still main's head", capsys)
     assert not stand.written
 
 
@@ -216,8 +237,27 @@ def test_a_block_after_the_first_check_stops_the_record_and_the_pin(capsys) -> N
         return stand_call(command)
 
     assert _deploy(run) == 1
-    assert "fail: the digest is still not blocked" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert _failed(out) == (
+        7,
+        "the digest is still not blocked",
+        "the digest is blocked by a rollback's block record",
+    )
     assert not stand.written
+
+
+def test_a_failed_step_reads_as_one_sentence(capsys) -> None:
+    """The line the rollback drill's re-run expects, whole, and the count after it."""
+    stand = Stand()
+    stand.blocked = _done(0)
+    assert _deploy(stand) == 1
+    lines = capsys.readouterr().out.splitlines()
+    at = lines.index(
+        "::error::step 4 of 9 failed. It requires that the digest is not blocked, "
+        "but the digest is blocked by a rollback's block record."
+    )
+    assert lines[at + 1] == "3 of 9 steps passed. Shadow keeps its earlier pin."
+    assert not any(line.startswith("::error::fail") for line in lines)
 
 
 @pytest.mark.parametrize(
