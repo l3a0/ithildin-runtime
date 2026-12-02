@@ -1289,6 +1289,30 @@ def test_13_a_second_download_keeps_the_copy_the_mirror_holds(lake: Path, tmp_pa
     assert second.manifest == first.manifest
     assert manifest.stat().st_ino == before
     assert (second.path / "manifest.jsonl").stat().st_ino == before
+    # Each temporary name is removed once its file is linked or kept.
+    for folder in ("objects", "versions"):
+        assert [p.name for p in (tmp_path / "mirror" / folder).iterdir() if ".part" in p.name] == []
+
+
+def test_13_a_copy_gone_between_the_link_and_the_check_is_written_again(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.data import mirror
+
+    path = tmp_path / "object"
+    real = os.link
+    calls: list[str] = []
+
+    def exists_then_gone(source, target, **kw):
+        calls.append(str(target))
+        if len(calls) == 1:
+            raise FileExistsError(errno.EEXIST, "File exists", str(target))
+        return real(source, target, **kw)
+
+    monkeypatch.setattr(mirror.os, "link", exists_then_gone)
+    mirror._write_new(path, b"bytes", keep=True)
+    assert path.read_bytes() == b"bytes"
+    assert [p.name for p in tmp_path.iterdir()] == ["object"]
 
 
 def test_13_a_damaged_copy_of_the_manifest_is_replaced(lake: Path, tmp_path: Path) -> None:
