@@ -92,8 +92,9 @@ __all__ = ["COPY_PREFIX", "FOLDER", "Lock", "chflags_lock", "main", "save"]
 
 FOLDER = Path.home() / ".config" / "ithildin-runtime" / "splits"
 COPY_PREFIX = "ithildin-runtime/splits/"
-# The region of marketlake's backup bucket, which every environment's row in
-# core.ACCOUNTS names too, and runtime.deployment.ENVIRONMENTS reads, so the two move together.
+# The region of marketlake's backup bucket, which every account's row in
+# core.ACCOUNTS names too, and each AWS row of runtime.deployment.ENVIRONMENTS reads, so the
+# two move together.
 _REGION = "us-east-1"
 # The lock one run holds on the folder, which the folder store's listing skips as a dot file.
 _SAVE_LOCK = ".save.lock"

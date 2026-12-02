@@ -6,7 +6,10 @@ says, builds the adapters the environment's row in `runtime/deployment.py`
 names, and hands plain values to a core, `run_<worker>` or `run_supervisor`.
 CI starts the same cores with a folder, named pipes and stand-in time servers,
 and a backtest runs through them with a folder, pipes and the history clock, so
-what CI tests is what a VM runs.
+what CI tests is what a VM runs. Where the environment's row names
+`OnOneMachine`, as CI's units check's does, a `main` builds those same folder,
+pipes and stand-in time servers from the settings' paths and the row, so the
+real unit files run each command in CI.
 
 How a worker runs, in order.
 
@@ -96,7 +99,9 @@ from ithildinruntime.adapters import (
     AwsClients,
     CloudWatchReady,
     CredentialFileError,
+    FolderStore,
     LogAlerts,
+    PipeQueue,
     ProcHost,
     S3Store,
     SqsQueue,
@@ -150,7 +155,7 @@ from .data_worker import DataBuckets, data_buckets, data_handler
 from .deployment import deployment_table, release_load
 from .execution_worker import ExecutionWorker
 from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
-from .loop import Handler, Kept, ReceiveLoop, Table
+from .loop import Handler, Kept, ReceiveLoop, Table, routes
 from .monitoring_worker import MonitoringWorker
 from .portfolio_worker import portfolio_handler
 from .risk_worker import risk_handler
@@ -650,7 +655,7 @@ def _settings(component: str = "ithildin") -> Settings:
 def _clients(settings: Settings, component: str = "ithildin") -> AwsClients:
     """The clients over the settings' credential file, which must be readable at the start."""
     try:
-        return AwsClients(settings.environment.region, settings.credentials)
+        return AwsClients(settings.environment.region, _path(settings.credentials, "credentials"))
     except CredentialFileError as error:
         _refuse(component, error)
 
@@ -732,16 +737,22 @@ def parts_for(
     `alerts`, the push topic's, and every other component writes to the journal.
     """
     place = settings.environment
-    clients = clients or _clients(settings, component)
     timer = timer or SystemTimer()
     alerts = alerts or LogAlerts(component)
-    store = S3Store(clients.s3(), place.bucket)
-    sqs = clients.sqs()
-    queue = SqsQueue(
-        sqs,
-        clients.queue_url(sqs, place.queue_name(component)),
-        visibility_timeout=place.visibility,
-    )
+    table = deployment_table(place.deployment)
+    queue: Queue
+    if place.machine is not None:
+        store: BlobStore = _folder(settings, table)
+        queue = PipeQueue(_path(settings.pipes, "pipes"), component)
+    else:
+        clients = clients or _clients(settings, component)
+        store = S3Store(clients.s3(), place.bucket)
+        sqs = clients.sqs()
+        queue = SqsQueue(
+            sqs,
+            clients.queue_url(sqs, place.queue_name(component)),
+            visibility_timeout=place.visibility,
+        )
     storage = Storage(
         store, timer=timer, pause=time.sleep, retry=RETRY, alerts=alerts, owner_step=OWNER_STEP
     )
@@ -755,7 +766,7 @@ def parts_for(
         storage=storage,
         queue=queue,
         bucket=place.bucket,
-        table=deployment_table(place.deployment),
+        table=table,
         timer=timer,
         alerts=alerts,
         beat=_beat(settings.heartbeat),
@@ -764,10 +775,14 @@ def parts_for(
         boot=settings.boot,
         load=partial(release_load, place) if component == "monitoring" else None,
     )
-    servers = TimeServers(TIME_SERVERS, now=timer.now) if component in _TIMED else None
+    asked = place.machine.time_servers if place.machine is not None else TIME_SERVERS
+    servers = TimeServers(asked, now=timer.now) if component in _TIMED else None
     clock = WallClock(timer, servers=servers) if servers is not None else None
     lake = None
-    if component == "data":
+    if component == "data" and place.machine is not None:
+        lake = data_buckets(place.mode, folder=_path(settings.lake, "lake"), on_one_machine=True)
+    elif component == "data":
+        assert clients is not None
         lake = data_buckets(
             place.mode,
             client=clients.s3(),
@@ -786,10 +801,18 @@ def supervisor_for(
 ) -> Supervisor:
     """The supervisor of the environment `settings` names, reading its release from the pin."""
     place = settings.environment
-    clients = clients or _clients(settings, "supervisor")
     timer = timer or SystemTimer()
     alerts = LogAlerts("supervisor")
-    store = S3Store(clients.s3(), place.bucket)
+    table = deployment_table(place.deployment)
+    ready: Callable[[], None]
+    if place.machine is not None:
+        # The session-ready check is a CloudWatch alarm, which one machine with no AWS has none of.
+        store: BlobStore = _folder(settings, table)
+        ready = _no_ready
+    else:
+        clients = clients or _clients(settings, "supervisor")
+        store = S3Store(clients.s3(), place.bucket)
+        ready = CloudWatchReady(clients.cloudwatch(), place.deployment.name)
     storage = Storage(
         store, timer=timer, pause=time.sleep, retry=RETRY, alerts=alerts, owner_step=OWNER_STEP
     )
@@ -799,7 +822,7 @@ def supervisor_for(
         account=place.deployment.account,
         store=store,
         storage=storage,
-        table=deployment_table(place.deployment),
+        table=table,
         schedules=place.deployment.schedules,
         release=settings.release(),
         boot=settings.boot,
@@ -807,7 +830,29 @@ def supervisor_for(
         alerts=alerts,
         release_file=settings.release_file,
         wait=stop.wait,
-        ready=CloudWatchReady(clients.cloudwatch(), place.deployment.name),
+        ready=ready,
+    )
+
+
+def _no_ready() -> None:
+    """The session-ready report of an environment with no CloudWatch, which sends nothing."""
+
+
+def _path(value: Path | None, key: str) -> Path:
+    """A folder the settings of an environment on one machine must name, which they checked."""
+    if value is None:
+        raise SettingError(f"the settings name no {key}")
+    return value
+
+
+def _folder(settings: Settings, table: Table) -> FolderStore:
+    """The folder that plays an environment's bucket, announcing each write down its pipes."""
+    place = settings.environment
+    return FolderStore(
+        _path(settings.store, "store"),
+        bucket=place.bucket,
+        routes=routes(table, place.deployment.name),
+        pipes=_path(settings.pipes, "pipes"),
     )
 
 

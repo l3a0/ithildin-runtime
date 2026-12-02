@@ -1,0 +1,1157 @@
+"""The host's own commands in host/ithildin_host.py, which the units run as root, for #320.
+
+Each command takes its `systemctl`, `docker` and `journalctl` calls through a
+runner, so these tests hand it one that records each call and answers as a
+host would. CI's `units` job runs the same file under the runner's systemd.
+The watchdog's kernel events are Linux's, so its test runs only there.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import inspect
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import UTC, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from ithildinruntime.runtime.deployment import SESSION_STOP, SESSION_TIMER
+
+ROOT = Path(__file__).resolve().parent.parent
+_SPEC = importlib.util.spec_from_file_location("ithildin_host", ROOT / "host" / "ithildin_host.py")
+assert _SPEC is not None and _SPEC.loader is not None
+host = importlib.util.module_from_spec(_SPEC)
+sys.modules["ithildin_host"] = host
+_SPEC.loader.exec_module(host)
+
+NEW_YORK = ZoneInfo("America/New_York")
+START, STOP = SESSION_TIMER.local, SESSION_STOP.local
+
+
+class Runner:
+    """Records each command, and answers from `answers` by its first words.
+
+    A `systemctl show` answers by the unit it names, so a test can tell which unit a
+    handler read. Every other command answers by its first two words.
+    """
+
+    def __init__(self, answers: dict[tuple[str, ...], tuple[int, str]] | None = None) -> None:
+        self.calls: list[list[str]] = []
+        # The target always names its services, none of them running unless a test says so.
+        members = ("systemctl", "show", "--property=ConsistsOf")
+        stopped = (0, "Id=ithildin-supervisor.service\nActiveState=inactive\n")
+        self.answers = {
+            members: (0, "ithildin-supervisor.service\n"),
+            ("systemctl", "show", "--property=Id"): stopped,
+            **(answers or {}),
+        }
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        key = tuple(argv[:3]) if argv[:2] == ["systemctl", "show"] else tuple(argv[:2])
+        code, out = self.answers.get(key, (0, ""))
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+
+def new_york(year: int, month: int, day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(year, month, day, hour, minute, tzinfo=NEW_YORK).astimezone(UTC)
+
+
+# 4. The boot window
+
+
+@pytest.mark.parametrize(
+    ("at", "inside"),
+    [
+        (new_york(2026, 12, 1, 8, 59), False),
+        (new_york(2026, 12, 1, 9, 0), True),
+        (new_york(2026, 12, 1, 13, 0), True),
+        (new_york(2026, 12, 1, 17, 29), True),
+        (new_york(2026, 12, 1, 17, 30), False),
+        (new_york(2026, 12, 1, 23, 0), False),
+        # A Saturday and a Sunday inside the hours start nothing.
+        (new_york(2026, 12, 5, 13, 0), False),
+        (new_york(2026, 12, 6, 13, 0), False),
+        # The week's first and last minutes of the window.
+        (new_york(2026, 11, 30, 8, 59), False),
+        (new_york(2026, 12, 4, 17, 29), True),
+    ],
+    ids=[
+        "before",
+        "at start",
+        "inside",
+        "last minute",
+        "at stop",
+        "after",
+        "saturday",
+        "sunday",
+        "monday before",
+        "friday last minute",
+    ],
+)
+def test_a_boot_starts_the_run_only_inside_a_weekdays_window(at: datetime, inside: bool) -> None:
+    runner = Runner({("systemctl", "is-active"): (3, "")})
+    assert host.boot(START, STOP, NEW_YORK, runner=runner, now=lambda: at) is inside
+    started = [
+        ["systemctl", "is-active", "--quiet", "ithildin.target"],
+        ["systemctl", "start", "--no-block", "ithildin-start.service"],
+    ]
+    assert runner.calls == (started if inside else [])
+
+
+def test_a_boot_inside_the_window_leaves_a_target_the_timer_already_started() -> None:
+    """A second start would find the target running and fail, which pages."""
+    runner = Runner({("systemctl", "is-active"): (0, "")})
+    at = new_york(2026, 12, 1, 9, 1)
+    assert host.boot(START, STOP, NEW_YORK, runner=runner, now=lambda: at) is False
+    assert runner.calls == [["systemctl", "is-active", "--quiet", "ithildin.target"]]
+
+
+# 5. The start timer's service, and 6. the stop timer's
+
+
+def test_the_morning_start_clears_failures_removes_the_last_release_file_and_starts(
+    tmp_path: Path,
+) -> None:
+    release = tmp_path / "release"
+    release.write_text("sha256:yesterday\nrun\nboot\n")
+    alarms = tmp_path / "alarms"
+    alarms.mkdir()
+    (alarms / "ithildin-alpha@1.service.json").write_text('{"outcome": "limit", "at": 1}')
+    runner = Runner({("systemctl", "is-active"): (3, "")})
+    assert host.start(runner=runner, release_file=release, alarms=alarms) == 0
+    assert runner.calls[:2] == [
+        ["systemctl", "reset-failed", "ithildin-*"],
+        ["systemctl", "is-active", "--quiet", "ithildin.target"],
+    ]
+    assert runner.calls[-1] == ["systemctl", "start", "--no-block", "ithildin.target"]
+    assert not release.exists()
+    # A new run's first failure of each unit pages again.
+    assert list(alarms.iterdir()) == []
+
+
+def test_a_start_while_the_target_runs_keeps_its_release_file_and_fails(tmp_path: Path) -> None:
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    runner = Runner({("systemctl", "is-active"): (0, "")})
+    # Failing pages, since workers started early may run on the last run's release.
+    assert host.start(runner=runner, release_file=release, alarms=tmp_path / "none") == 1
+    assert runner.calls[0] == ["systemctl", "reset-failed", "ithildin-*"]
+    assert ["systemctl", "start", "--no-block", "ithildin.target"] not in runner.calls
+    assert release.exists()
+
+
+MEMBERS = "ithildin-supervisor.service ithildin-data@1.service ithildin-workers.target"
+
+
+def _members(argv: list[str]) -> bool:
+    """The read of the target's members."""
+    return argv[1] == "show" and "--property=ConsistsOf" in argv
+
+
+def _states(argv: list[str]) -> bool:
+    """The read of the members' states."""
+    return argv[1] == "show" and "--property=Id" in argv
+
+
+class Stopping:
+    """`systemctl` whose target's members, read from `ConsistsOf`, go on stopping a while."""
+
+    def __init__(
+        self,
+        listings: list[str],
+        code: int = 0,
+        release: Path | None = None,
+        members: str = MEMBERS,
+    ) -> None:
+        self.listings, self.code, self.release, self.members = listings, code, release, members
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        if _members(argv):
+            return subprocess.CompletedProcess(argv, 0, self.members + "\n", "")
+        if _states(argv):
+            # Like systemd's `show`: a block for each unit asked, in the order asked. A row a
+            # test gives, as `<unit> <load> <active> <sub>`, sets its unit's state, a row with
+            # no third field gives an empty one, and every other unit asked is stopped.
+            out = self.listings.pop(0) if self.listings else ""
+            rows = {row.split()[0]: row.split() for row in out.splitlines() if row.strip()}
+            asked = [a for a in argv[2:] if not a.startswith("--")]
+            blocks = []
+            for unit in asked:
+                row = rows.get(unit, [unit, "loaded", "inactive"])
+                blocks.append(f"Id={unit}\nActiveState={row[2] if len(row) > 2 else ''}\n")
+            return subprocess.CompletedProcess(argv, 0, "\n".join(blocks), "")
+        if self.release is not None and argv[1] == "stop":
+            # The release file stays until the target has been asked to stop.
+            assert self.release.exists()
+        return subprocess.CompletedProcess(argv, self.code, "", "")
+
+
+def test_the_stop_waits_for_each_unit_then_removes_the_runs_release_file(tmp_path: Path) -> None:
+    """The target's stop returns at once, while each unit part of it goes on stopping."""
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    still = "ithildin-supervisor.service loaded deactivating stop-sigterm the supervisor\n"
+    runner = Stopping([still, still, ""], release=release)
+    pauses: list[float] = []
+
+    def pause(seconds: float) -> None:
+        # The release file stays while any unit still runs, since the supervisor writes it.
+        assert release.exists()
+        pauses.append(seconds)
+
+    assert host.stop(runner=runner, release_file=release, pause=pause, within=60) == 0
+    assert runner.calls[0] == ["systemctl", "stop", "ithildin.target"]
+    # It asks systemd for the target's members, and lists those services alone by state.
+    assert runner.calls[1] == [
+        "systemctl",
+        "show",
+        "--property=ConsistsOf",
+        "--value",
+        "ithildin.target",
+    ]
+    assert runner.calls[2][:4] == ["systemctl", "show", "--property=Id", "--property=ActiveState"]
+    assert runner.calls[2][-2:] == ["ithildin-data@1.service", "ithildin-supervisor.service"]
+    assert pauses == [host.STOP_PAUSE] * 2 and not release.exists()
+
+
+def test_a_unit_outside_the_target_is_never_waited_on(tmp_path: Path) -> None:
+    """A host unit of the provisioning step runs all day and is no member of the run."""
+    runner = Stopping([""], members="ithildin-supervisor.service")
+    # A member that has stopped is listed as inactive.
+    assert host.running_units(runner) == []
+    (listed,) = [call for call in runner.calls if _states(call)]
+    assert not any("*" in word for word in listed)
+    assert listed[-1] == "ithildin-supervisor.service"
+
+
+@pytest.mark.parametrize(
+    ("code", "listings"), [(1, []), (0, ["ithildin-data@1.service loaded active running x\n"] * 99)]
+)
+def test_a_stop_that_does_not_finish_fails_and_still_removes_the_release_file(
+    tmp_path: Path, code: int, listings: list[str]
+) -> None:
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    runner = Stopping(listings, code)
+    now = [0.0]
+
+    def pause(seconds: float) -> None:
+        now[0] += seconds
+
+    assert (
+        host.stop(runner=runner, release_file=release, pause=pause, within=6, clock=lambda: now[0])
+        == 1
+    )
+    # With a unit still running it waited its bound and no longer, three pauses of two
+    # seconds, and with none it waited not at all.
+    assert now[0] == (6 if listings else 0)
+    # A worker started by hand before the next run finds no release to start on.
+    assert not release.exists()
+
+
+def test_a_page_record_that_cannot_be_cleared_never_stops_the_morning_start(
+    tmp_path: Path,
+) -> None:
+    alarms = tmp_path / "alarms"
+    alarms.mkdir()
+    # A folder where a record would be cannot be unlinked as a file.
+    (alarms / "ithildin-x.service.json").mkdir()
+    runner = Runner({("systemctl", "is-active"): (3, "")})
+    assert host.start(runner=runner, release_file=tmp_path / "release", alarms=alarms) == 0
+    assert ["systemctl", "start", "--no-block", "ithildin.target"] in runner.calls
+
+
+# 1. The stop handler
+
+
+def _stop_folders(tmp_path: Path) -> tuple[Path, Path]:
+    stops, beats = tmp_path / "stops", tmp_path / "beat"
+    (stops / "ithildin-data@1").mkdir(parents=True)
+    (beats / "ithildin-data@1").mkdir(parents=True)
+    (beats / "ithildin-data@1" / "heartbeat").touch()
+    return stops, beats
+
+
+def test_a_stop_records_why_with_the_restarts_and_the_errors_end(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stops, beats = _stop_folders(tmp_path)
+    tail = "\n".join(f"line {n}" for n in range(60)) + "\n"
+    runner = Runner(
+        {
+            ("journalctl", "_SYSTEMD_INVOCATION_ID=abcdef0123"): (0, tail),
+            ("systemctl", "show", "ithildin-data@1.service"): (
+                0,
+                "NRestarts=2\nActiveState=deactivating\n",
+            ),
+        }
+    )
+    environ = {
+        "INVOCATION_ID": "abcdef0123",
+        "SERVICE_RESULT": "exit-code",
+        "EXIT_CODE": "exited",
+        "EXIT_STATUS": "137",
+    }
+    owners: list[tuple[int, int]] = []
+    real = os.fchown
+    monkeypatch.setattr(
+        host.os, "fchown", lambda fd, uid, gid: (owners.append((uid, gid)), real(fd, uid, gid))
+    )
+    at = datetime(2026, 12, 1, 15, 0, 1, 2, tzinfo=UTC)
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ=environ,
+        runner=runner,
+        stops=stops,
+        beats=beats,
+        now=lambda: at,
+    )
+    assert written == stops / "ithildin-data@1" / "20261201T150001000002Z-abcdef01.json"
+    record = json.loads(written.read_text())
+    assert record == {
+        "unit": "ithildin-data@1.service",
+        "container": "ithildin-data-1",
+        "at": "2026-12-01T15:00:01.000002Z",
+        "invocation": "abcdef0123",
+        "result": "exit-code",
+        "exit_code": "exited",
+        "exit_status": "137",
+        "restarts": 2,
+        "error_tail": [f"line {n}" for n in range(20, 60)],
+    }
+    # Root owns it, and the group that owns the folder, the component's, reads it.
+    assert written.stat().st_mode & 0o777 == 0o640
+    gid = (stops / "ithildin-data@1").stat().st_gid
+    assert owners == [(0 if os.geteuid() == 0 else -1, gid)]
+    assert written.stat().st_gid == gid
+    assert not list((stops / "ithildin-data@1").glob("*.part"))
+    # The watchdog stops watching, and the container a killed client left is removed.
+    assert not (beats / "ithildin-data@1" / "heartbeat").exists()
+    assert runner.calls[-1] == ["docker", "rm", "--force", "ithildin-data-1"]
+
+
+def test_a_link_planted_where_the_record_is_written_is_refused_and_its_target_untouched(
+    tmp_path: Path,
+) -> None:
+    """The handler runs as root, so a link would turn its write, owner and mode on another file."""
+    stops, beats = _stop_folders(tmp_path)
+    victim = tmp_path / "victim"
+    victim.write_text("kept\n")
+    victim.chmod(0o644)
+    at = datetime(2026, 12, 1, 15, 0, 1, 2, tzinfo=UTC)
+    folder = stops / "ithildin-data@1"
+    (folder / "20261201T150001000002Z-abcdef01.part").symlink_to(victim)
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ={"INVOCATION_ID": "abcdef0123"},
+        runner=Runner(),
+        stops=stops,
+        beats=beats,
+        now=lambda: at,
+    )
+    assert written is None
+    assert victim.read_text() == "kept\n" and victim.stat().st_mode & 0o777 == 0o644
+
+
+def test_a_stop_with_no_record_folder_still_forgets_the_beat_and_removes_the_container(
+    tmp_path: Path,
+) -> None:
+    runner = Runner()
+    written = host.stopped(
+        "ithildin-supervisor.service",
+        environ={},
+        runner=runner,
+        stops=tmp_path / "none",
+        beats=tmp_path / "beat",
+    )
+    assert written is None
+    assert runner.calls[-1] == ["docker", "rm", "--force", "ithildin-supervisor"]
+
+
+# 2. The OnFailure handler
+
+
+@pytest.mark.parametrize(
+    ("state", "title", "then", "restarts"),
+    [
+        (
+            {"ActiveState": "failed", "Result": "start-limit-hit", "NRestarts": "3"},
+            "reached its start limit",
+            "restarts it no more today",
+            "3",
+        ),
+        (
+            # systemd 259 counts the restart the limit refused, so 4 is a cap of 3 used.
+            {
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "NRestarts": "4",
+                "StartLimitBurst": "4",
+            },
+            "reached its start limit",
+            "restarts it no more today",
+            "3",
+        ),
+        (
+            {
+                "ActiveState": "failed",
+                "Result": "exit-code",
+                "NRestarts": "3",
+                "StartLimitBurst": "4",
+            },
+            "failed and stays down",
+            "does not restart it",
+            "3",
+        ),
+        (
+            {"ActiveState": "activating", "SubState": "auto-restart", "NRestarts": "1"},
+            "failed and restarts",
+            "and systemd restarts it",
+            "1",
+        ),
+        (
+            # A unit still restarting is never at its limit, whatever the count and burst read.
+            {
+                "ActiveState": "activating",
+                "SubState": "auto-restart",
+                "NRestarts": "6",
+                "StartLimitBurst": "5",
+            },
+            "failed and restarts",
+            "and systemd restarts it",
+            "6",
+        ),
+    ],
+    ids=[
+        "start limit by hand",
+        "start limit on restart",
+        "stays down",
+        "restarting",
+        "restarting past a burst",
+    ],
+)
+def test_the_page_says_whether_the_unit_restarts(
+    state: dict[str, str], title: str, then: str, restarts: str
+) -> None:
+    got, body = host.alarm_text("ithildin-alpha@1.service", "shadow", state)
+    assert got == f"ithildin shadow: ithildin-alpha@1.service {title}"
+    assert then in body
+    assert f"it has restarted {restarts} times" in body
+    assert "journalctl -u ithildin-alpha@1.service" in body
+    assert "systemctl reset-failed ithildin-alpha@1.service" in body
+
+
+def test_a_kill_names_the_watchdog_as_one_cause() -> None:
+    state = {"ActiveState": "activating", "ExecMainStatus": "137"}
+    _, body = host.alarm_text("ithildin-risk@1.service", "shadow", state)
+    assert "journalctl -u ithildin-watchdog" in body
+    _, body = host.alarm_text("ithildin-risk@1.service", "shadow", {"ExecMainStatus": "1"})
+    assert "watchdog" not in body
+
+
+def _host_settings(tmp_path: Path, address: str = "https://ntfy.example/topic") -> Path:
+    topic = tmp_path / "push_topic"
+    topic.write_text(address + "\n")
+    settings = tmp_path / "settings.toml"
+    settings.write_text(f'environment = "shadow"\npush_topic = "{topic}"\n')
+    return settings
+
+
+def test_the_handler_pages_the_topic_and_tries_again_on_a_refusal(tmp_path: Path) -> None:
+    sent: list[tuple[str, str, str]] = []
+    answers = iter([502, 200])
+
+    def send(address: str, title: str, body: str) -> int:
+        sent.append((address, title, body))
+        return next(answers)
+
+    runner = Runner(
+        {
+            ("systemctl", "show", "ithildin-alpha@1.service"): (
+                0,
+                "ActiveState=failed\nResult=start-limit-hit\n",
+            )
+        }
+    )
+    paused: list[float] = []
+    code = host.alarm(
+        "ithildin-alpha@1.service",
+        runner=runner,
+        settings=_host_settings(tmp_path),
+        send=send,
+        pause=paused.append,
+        alarms=tmp_path / "alarms",
+    )
+    assert code == 0 and paused == [host.PAUSE]
+    assert [address for address, _, _ in sent] == ["https://ntfy.example/topic"] * 2
+    assert sent[0][1] == "ithildin shadow: ithildin-alpha@1.service reached its start limit"
+    # It read the unit it pages about, and no other.
+    shows = [call for call in runner.calls if call[:2] == ["systemctl", "show"]]
+    assert {call[2] for call in shows} == {"ithildin-alpha@1.service"}
+
+
+class Unit:
+    """A unit's state that a test moves, read through `systemctl show`."""
+
+    def __init__(self, name: str, state: str) -> None:
+        self.name, self.state = name, state
+        self.calls: list[list[str]] = []
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        self.calls.append(argv)
+        assert argv[:3] == ["systemctl", "show", self.name]
+        return subprocess.CompletedProcess(argv, 0, self.state, "")
+
+
+RESTARTING = "ActiveState=activating\nSubState=auto-restart\nNRestarts=1\nStartLimitBurst=4\n"
+AT_LIMIT = "ActiveState=failed\nResult=exit-code\nNRestarts=4\nStartLimitBurst=4\n"
+
+
+def test_one_cause_pages_once_again_when_its_outcome_changes_and_again_each_hour(
+    tmp_path: Path,
+) -> None:
+    titles: list[str] = []
+    now = [1000.0]
+    unit = Unit("ithildin-execution@1.service", RESTARTING)
+
+    def page() -> int:
+        return host.alarm(
+            unit.name,
+            runner=unit,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: titles.append(title) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda: now[0],
+        )
+
+    assert page() == 0 and len(titles) == 1
+    # Restarts in the same hour are one cause, held.
+    now[0] += host.REPEAT - 1
+    assert page() == 0 and len(titles) == 1
+    # An hour on, it pages again.
+    now[0] += 1
+    assert page() == 0 and len(titles) == 2
+    # A new outcome pages at once.
+    unit.state = AT_LIMIT
+    now[0] += 1
+    assert page() == 0
+    assert titles[-1] == f"ithildin shadow: {unit.name} reached its start limit"
+    assert len(titles) == 3
+
+
+def test_an_outcome_that_changes_while_the_handler_pages_pages_too(tmp_path: Path) -> None:
+    """systemd merges a failure that comes while the handler runs into the run already going."""
+    titles: list[str] = []
+    unit = Unit("ithildin-alpha@1.service", RESTARTING)
+
+    def send(address: str, title: str, body: str) -> int:
+        titles.append(title)
+        unit.state = AT_LIMIT
+        return 200
+
+    code = host.alarm(
+        unit.name,
+        runner=unit,
+        settings=_host_settings(tmp_path),
+        send=send,
+        alarms=tmp_path / "alarms",
+    )
+    assert code == 0
+    assert titles == [
+        f"ithildin shadow: {unit.name} failed and restarts",
+        f"ithildin shadow: {unit.name} reached its start limit",
+    ]
+
+
+def test_only_a_restart_or_an_unread_state_is_held_and_only_within_the_hour() -> None:
+    assert host.due(None, "restarts", 0)
+    assert not host.due({"outcome": "restarts", "at": 0}, "restarts", host.REPEAT - 1)
+    assert host.due({"outcome": "restarts", "at": 0}, "restarts", host.REPEAT)
+    assert host.due({"outcome": "restarts", "at": 0}, "limit", 1)
+    assert host.due({"outcome": "restarts", "at": "x"}, "restarts", 1)
+    # A unit whose state could not be read may be restarting, so it is held the same way.
+    assert not host.due({"outcome": "unread", "at": 0}, "unread", host.REPEAT - 1)
+    assert host.due({"outcome": "unread", "at": 0}, "unread", host.REPEAT)
+    # Any change of outcome pages, so a failure always reaches the owner.
+    assert host.due({"outcome": "restarts", "at": 0}, "unread", 1)
+    assert host.due({"outcome": "unread", "at": 0}, "restarts", 1)
+    assert host.due({"outcome": "down", "at": 0}, "restarts", 1)
+    assert host.due({"outcome": "limit", "at": 0}, "unread", 1)
+    # A unit down or at its limit fails again only after a person or the timer starts it.
+    assert host.due({"outcome": "down", "at": 0}, "down", 1)
+    assert host.due({"outcome": "limit", "at": 0}, "limit", 1)
+
+
+def test_a_unit_that_stays_down_again_after_a_persons_start_pages_again(tmp_path: Path) -> None:
+    titles: list[str] = []
+    unit = Unit("ithildin-cost@2.service", "ActiveState=failed\nResult=exit-code\nNRestarts=0\n")
+
+    def page() -> int:
+        return host.alarm(
+            unit.name,
+            runner=unit,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: titles.append(title) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda: 100.0,
+        )
+
+    assert page() == 0 and page() == 0
+    assert titles == [f"ithildin shadow: {unit.name} failed and stays down"] * 2
+
+
+def test_a_page_record_that_cannot_be_written_still_pages_the_limit(tmp_path: Path) -> None:
+    """The record only holds back a repeat, so its failure drops no page."""
+    titles: list[str] = []
+    unit = Unit("ithildin-alpha@1.service", RESTARTING)
+    blocked = tmp_path / "alarms"
+    blocked.write_text("a file where the folder would be")
+
+    def send(address: str, title: str, body: str) -> int:
+        titles.append(title)
+        unit.state = AT_LIMIT
+        return 200
+
+    code = host.alarm(
+        unit.name, runner=unit, settings=_host_settings(tmp_path), send=send, alarms=blocked
+    )
+    assert code == 0
+    assert titles == [
+        f"ithildin shadow: {unit.name} failed and restarts",
+        f"ithildin shadow: {unit.name} reached its start limit",
+    ]
+
+
+def test_the_handler_fails_once_every_try_is_refused(tmp_path: Path) -> None:
+    def send(address: str, title: str, body: str) -> int:
+        raise OSError("refused")
+
+    code = host.alarm(
+        "ithildin-alpha@1.service",
+        runner=Runner(),
+        settings=_host_settings(tmp_path),
+        send=send,
+        pause=lambda seconds: None,
+        alarms=tmp_path / "alarms",
+    )
+    assert code == 1
+    # A refused page is not remembered, so the next failure pages again.
+    assert not (tmp_path / "alarms").exists()
+
+
+@pytest.mark.parametrize("address", ["http://ntfy.example/topic", "", "https://a b"])
+def test_the_handler_sends_nothing_without_one_https_address(
+    tmp_path: Path, address: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def send(address: str, title: str, body: str) -> int:
+        raise AssertionError("nothing is sent")
+
+    settings = _host_settings(tmp_path, address)
+    code = host.alarm("x.service", runner=Runner(), settings=settings, send=send)
+    assert code == 1
+    # The address is the topic's only password, so no line shows it.
+    out = capsys.readouterr().out
+    assert "ntfy.example" not in out and "no page for x.service" in out
+
+
+# 3. The watchdog
+
+
+def test_a_beat_counts_from_its_event_and_a_removed_heartbeat_is_watched_no_more() -> None:
+    seen: dict[str, float] = {"ithildin-data@1": 0.0}
+    write = host._IN_CLOSE_WRITE
+    assert not host.note(seen, "beat", "ithildin-data@1", write, "heartbeat", 25.0)
+    assert host.stale_units(seen, 50.0, 30) == []
+    assert not host.note(seen, "beat", "ithildin-data@1", host._IN_ATTRIB, "heartbeat", 40.0)
+    assert host.stale_units(seen, 69.0, 30) == []
+    assert not host.note(seen, "beat", "ithildin-data@1", host._IN_DELETE, "heartbeat", 41.0)
+    assert seen == {}
+    # Another file in the folder is no beat.
+    assert not host.note(seen, "beat", "ithildin-data@1", write, "other", 42.0)
+    assert seen == {}
+    # A new unit's folder under the watched one asks for a look.
+    assert host.note(seen, "beat", "beat", host._IN_CREATE | host._IN_ISDIR, "ithildin-x@1", 43.0)
+
+
+def test_a_beat_older_than_the_bound_is_stale_and_a_younger_one_is_not() -> None:
+    seen = {"ithildin-data@1": 100.0, "ithildin-data@2": 75.0, "ithildin-forwarder": 69.0}
+    assert host.stale_units(seen, 98.0, 30) == []
+    assert host.stale_units(seen, 99.0, 30) == ["ithildin-forwarder"]
+    assert host.stale_units(seen, 105.0, 30) == ["ithildin-data@2", "ithildin-forwarder"]
+    assert host.stale_units(seen, 130.0, 30) == [
+        "ithildin-data@1",
+        "ithildin-data@2",
+        "ithildin-forwarder",
+    ]
+
+
+def test_the_watchdog_tells_systemd_through_its_socket() -> None:
+    # A socket's path has a short limit, which pytest's own folders pass on macOS.
+    path = Path(tempfile.mkdtemp(dir="/tmp")) / "notify"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as server:
+        server.bind(str(path))
+        host.notify(b"WATCHDOG=1", {"NOTIFY_SOCKET": str(path)})
+        assert server.recv(64) == b"WATCHDOG=1"
+    host.notify(b"WATCHDOG=1", {})
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify is Linux's")
+def test_the_watchdog_kills_an_active_units_stale_container_once(tmp_path: Path) -> None:
+    beats = tmp_path / "beat"
+    for name in ("ithildin-data@1", "ithildin-risk@2", "ithildin-cost@1"):
+        (beats / name).mkdir(parents=True)
+    (beats / "ithildin-data@1" / "heartbeat").touch()
+    (beats / "ithildin-risk@2" / "heartbeat").touch()
+    # Cost has no heartbeat file, as a stopped unit has none, so it is not watched.
+    times = iter([0.0, 0.0, 31.0, 31.0, 31.0, 40.0, 40.0])
+    runner = Runner({("systemctl", "is-active"): (0, "")})
+    inactive = {"ithildin-risk@2.service"}
+
+    def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if argv[:2] == ["systemctl", "is-active"] and argv[-1] in inactive:
+            runner.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 3, "", "")
+        return runner(argv)
+
+    host.watchdog(beats, 30, runner=run, clock=lambda: next(times), ticks=2)
+    kills = [call for call in runner.calls if call[0] == "docker"]
+    assert kills == [["docker", "kill", "--signal", "KILL", "ithildin-data-1"]]
+    assert ["systemctl", "is-active", "--quiet", "ithildin-risk@2.service"] in runner.calls
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="inotify is Linux's")
+def test_a_touch_of_the_heartbeat_file_is_an_event_the_watchdog_reads(tmp_path: Path) -> None:
+    folder = tmp_path / "beat" / "ithildin-data@1"
+    folder.mkdir(parents=True)
+    beat = folder / "heartbeat"
+    beat.touch()
+    events = host.Inotify()
+    events.watch(folder, host._BEAT_EVENTS)
+    os.utime(beat)
+    assert ("ithildin-data@1", "heartbeat") in [(f, name) for f, _, name in events.read()]
+    beat.unlink()
+    assert any(mask & host._IN_DELETE for _, mask, _ in events.read())
+
+
+# 7. The digest a unit reads
+
+
+def test_a_digest_is_read_once_from_a_regular_file(tmp_path: Path) -> None:
+    path = tmp_path / "release"
+    path.write_text(f"sha256:{'b' * 64}\nrun\nboot\n")
+    assert host.digest(path) == f"sha256:{'b' * 64}"
+
+
+@pytest.mark.parametrize(
+    "kind", ["link", "pipe", "folder", "missing", "form", "no prefix", "bare digits"]
+)
+def test_a_digest_refuses_anything_but_one_digest_in_a_regular_file(
+    tmp_path: Path, kind: str
+) -> None:
+    """The supervisor's container writes the file, and root reads it, so nothing else will do."""
+    path = tmp_path / "release"
+    if kind == "link":
+        target = tmp_path / "target"
+        target.write_text(f"sha256:{'b' * 64}\n")
+        path.symlink_to(target)
+    elif kind == "pipe":
+        # With no writer, a read that waits would hang the unit's start for good.
+        os.mkfifo(path)
+    elif kind == "folder":
+        path.mkdir()
+    elif kind == "form":
+        path.write_text(f"sha256:{'B' * 64}\n")
+    elif kind == "no prefix":
+        path.write_text("b" * 71 + "\n")
+    elif kind == "bare digits":
+        # The right length with no prefix, which only the prefix's own check refuses.
+        path.write_text("b" * 64 + "\n")
+
+    # A read that waited on the pipe would hang the test, so a bound fails it by name.
+    def overdue(signum: int, frame: object) -> None:
+        raise TimeoutError("the read waited on the pipe")
+
+    signal.signal(signal.SIGALRM, overdue)
+    signal.alarm(10)
+    try:
+        with pytest.raises(ValueError):
+            host.digest(path)
+    finally:
+        signal.alarm(0)
+
+
+@pytest.mark.parametrize("command", ["start", "stop"])
+@pytest.mark.parametrize("code", [0, 1])
+def test_the_command_ends_with_what_its_step_returns(
+    monkeypatch: pytest.MonkeyPatch, command: str, code: int
+) -> None:
+    """systemd reads the exit status, so a 1 lost here would fail no service and page nobody."""
+    given: list[dict[str, object]] = []
+    monkeypatch.setattr(host, command, lambda **kwargs: given.append(kwargs) or code)
+    argv = [command, "--within", "1"] if command == "stop" else [command]
+    assert host.main(argv) == code
+    # The unit's own bound reaches the stop.
+    assert given == ([{"within": 1.0}] if command == "stop" else [{}])
+
+
+def test_the_digest_command_prints_the_digest_or_ends_with_2(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    path = tmp_path / "release"
+    path.write_text(f"sha256:{'c' * 64}\n")
+    assert host.main(["digest", str(path)]) == 0
+    assert capsys.readouterr().out == f"sha256:{'c' * 64}\n"
+    path.write_text("c" * 71 + "\n")
+    assert host.main(["digest", str(path)]) == 2
+    assert "holds no one sha256 digest" in capsys.readouterr().err
+
+
+def test_a_regular_file_planted_where_the_record_is_written_is_left_alone(tmp_path: Path) -> None:
+    stops, beats = _stop_folders(tmp_path)
+    at = datetime(2026, 12, 1, 15, 0, 1, 2, tzinfo=UTC)
+    planted = stops / "ithildin-data@1" / "20261201T150001000002Z-abcdef01.part"
+    planted.write_text("kept\n")
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ={"INVOCATION_ID": "abcdef0123"},
+        runner=Runner(),
+        stops=stops,
+        beats=beats,
+        now=lambda: at,
+    )
+    assert written is None and planted.read_text() == "kept\n"
+
+
+@pytest.mark.parametrize(
+    "running",
+    [
+        "ithildin-execution@1.service loaded active running execution\n",
+        # Between two crashes it is starting again, which counts as running too.
+        "ithildin-execution@1.service loaded activating auto-restart execution\n",
+        "ithildin-execution@1.service loaded reloading reload execution\n",
+        # A state the code does not know counts as running.
+        "ithildin-execution@1.service loaded refreshing refresh execution\n",
+    ],
+    ids=["running", "restarting", "reloading", "unknown"],
+)
+def test_a_unit_started_by_hand_after_the_stop_fails_the_morning_start(
+    tmp_path: Path, running: str
+) -> None:
+    """The target reads inactive, yet a worker of the last run still runs on its release."""
+    release = tmp_path / "release"
+    release.write_text("sha256:yesterday\nrun\nboot\n")
+
+    class Hand(Stopping):
+        def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+            if argv[1] == "is-active":
+                self.calls.append(argv)
+                return subprocess.CompletedProcess(argv, 3, "", "")
+            return super().__call__(argv)
+
+    runner = Hand([running], members="ithildin-execution@1.service")
+    assert host.start(runner=runner, release_file=release, alarms=tmp_path / "none") == 1
+    assert ["systemctl", "start", "--no-block", "ithildin.target"] not in runner.calls
+    assert release.exists()
+
+
+def test_the_handler_times_its_repeats_on_the_monotonic_clock() -> None:
+    """A step of the wall clock, such as the units check's own, must hold back no page."""
+    assert inspect.signature(host.alarm).parameters["clock"].default is time.monotonic
+
+
+def test_a_digest_reads_at_most_100_bytes_of_the_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Root reads a file the supervisor's container writes, so it reads no more than a line."""
+    path = tmp_path / "release"
+    path.write_text(f"sha256:{'d' * 64}\n" + "x" * 10_000)
+    asked: list[int] = []
+    real = os.read
+    monkeypatch.setattr(host.os, "read", lambda fd, n: (asked.append(n), real(fd, n))[1])
+    assert host.digest(path) == f"sha256:{'d' * 64}"
+    assert asked == [100]
+
+
+class Unreadable(Stopping):
+    """`systemctl` that cannot say which units of the run run: either read fails."""
+
+    def __init__(self, failing: str) -> None:
+        super().__init__(["ithildin-data@1.service loaded active running data\n"])
+        self.failing = failing
+
+    def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if (_members if self.failing == "members" else _states)(argv):
+            self.calls.append(argv)
+            # A full answer on stdout, so only the return code can mark the read as failed.
+            asked = [a for a in argv[2:] if not a.startswith("--")]
+            blocks = "\n".join(f"Id={unit}\nActiveState=inactive\n" for unit in asked)
+            out = self.members + "\n" if self.failing == "members" else blocks
+            return subprocess.CompletedProcess(argv, 1, out, "Connection timed out")
+        if argv[1] == "is-active":
+            self.calls.append(argv)
+            return subprocess.CompletedProcess(argv, 3, "", "")
+        return super().__call__(argv)
+
+
+@pytest.mark.parametrize("failing", ["members", "states"])
+def test_a_stop_that_cannot_read_its_units_fails_and_keeps_the_release_file(
+    tmp_path: Path, failing: str
+) -> None:
+    """A query that failed is no list of nothing running, so the stop pages rather than end."""
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    stop = host.stop(
+        runner=Unreadable(failing), release_file=release, pause=lambda s: None, within=6
+    )
+    assert stop == 1 and release.exists()
+
+
+@pytest.mark.parametrize("failing", ["members", "states"])
+def test_a_morning_start_that_cannot_read_the_units_starts_nothing(
+    tmp_path: Path, failing: str
+) -> None:
+    runner = Unreadable(failing)
+    release = tmp_path / "release"
+    release.write_text("sha256:yesterday\nrun\nboot\n")
+    assert host.start(runner=runner, release_file=release, alarms=tmp_path / "x") == 1
+    assert ["systemctl", "start", "--no-block", "ithildin.target"] not in runner.calls
+    # What may still run on it keeps the last run's release file, as a running target does.
+    assert release.exists()
+
+
+def test_a_target_that_names_no_service_reads_as_unread() -> None:
+    """The target always names the supervisor, so a list of none is a read that failed."""
+    with pytest.raises(host.UnitsUnread):
+        host.running_units(Stopping([""], members="ithildin-workers.target"))
+
+
+def test_a_unit_stopped_or_failed_is_not_running() -> None:
+    rows = (
+        "ithildin-supervisor.service loaded inactive dead supervisor\n"
+        "ithildin-data@1.service loaded failed failed data\n"
+        "ithildin-data@2.service loaded deactivating stop-sigterm data\n"
+    )
+    members = "ithildin-supervisor.service ithildin-data@1.service ithildin-data@2.service"
+    assert host.running_units(Stopping([rows], members=members)) == ["ithildin-data@2.service"]
+
+
+def test_a_list_that_fails_while_the_stop_waits_fails_the_stop_and_keeps_the_file(
+    tmp_path: Path,
+) -> None:
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    still = "ithildin-supervisor.service loaded deactivating stop-sigterm the supervisor\n"
+
+    class FailsLater(Stopping):
+        def __call__(self, argv: list[str]) -> subprocess.CompletedProcess[str]:
+            if _states(argv) and not self.listings:
+                self.calls.append(argv)
+                return subprocess.CompletedProcess(argv, 1, "", "Connection timed out")
+            return super().__call__(argv)
+
+    stop = host.stop(
+        runner=FailsLater([still]), release_file=release, pause=lambda s: None, within=60
+    )
+    assert stop == 1 and release.exists()
+
+
+def test_a_page_whose_state_systemd_would_not_give_says_so_and_is_held_an_hour(
+    tmp_path: Path,
+) -> None:
+    titles: list[str] = []
+
+    def fails(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, "", "Failed to connect to bus")
+
+    # An unread unit may be restarting, so a repeat is held for an hour, as a restart's is.
+    for now in (100.0, 100.0 + host.REPEAT - 1, 100.0 + host.REPEAT):
+        code = host.alarm(
+            "ithildin-stop.service",
+            runner=fails,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: titles.append(title) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda now=now: now,
+        )
+        assert code == 0
+    unread = "ithildin shadow: ithildin-stop.service failed, and its state could not be read"
+    assert titles == [unread, unread]
+    _, body = host.alarm_text("ithildin-stop.service", "shadow", {})
+    assert "restarted an unknown number of times" in body
+    assert "whether it restarts is unknown" in body and "restarted 0 times" not in body
+    assert "Read `systemctl status ithildin-stop.service` and `systemctl is-system-running`" in body
+
+
+def test_a_read_that_leaves_out_a_member_reads_as_unread(tmp_path: Path) -> None:
+    """`show` gives a block for every unit asked, so one missing is a read that failed."""
+
+    def short(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if _members(argv):
+            return subprocess.CompletedProcess(argv, 0, MEMBERS + "\n", "")
+        if _states(argv):
+            block = "Id=ithildin-supervisor.service\nActiveState=inactive\n"
+            return subprocess.CompletedProcess(argv, 0, block, "")
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with pytest.raises(host.UnitsUnread):
+        host.running_units(short)
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    assert host.stop(runner=short, release_file=release, pause=lambda s: None, within=6) == 1
+    assert release.exists()
+
+
+def test_a_state_with_no_active_state_reads_as_unread() -> None:
+    def partial(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 0, "NRestarts=1\n", "")
+
+    assert host.unit_state("ithildin-data@1.service", partial) == {}
+
+
+@pytest.mark.parametrize(
+    ("code", "out"),
+    [
+        (1, "ActiveState=failed\nNRestarts=3\n"),
+        (0, ""),
+        (0, "NRestarts=1\n"),
+        (0, "ActiveState=\nNRestarts=1\n"),
+    ],
+    ids=["a failed exit with output", "no output", "no active state", "an empty active state"],
+)
+def test_each_read_systemd_did_not_answer_pages_as_unread(
+    tmp_path: Path, code: int, out: str
+) -> None:
+    titles: list[str] = []
+
+    def show(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    assert host.unit_state("ithildin-data@1.service", show) == {}
+    host.alarm(
+        "ithildin-data@1.service",
+        runner=show,
+        settings=_host_settings(tmp_path),
+        send=lambda address, title, body: titles.append(title) or 200,
+        alarms=tmp_path / "alarms",
+    )
+    assert titles == [
+        "ithildin shadow: ithildin-data@1.service failed, and its state could not be read"
+    ]
+
+
+def test_an_empty_active_state_counts_as_running(tmp_path: Path) -> None:
+    """A state systemd left empty is no proof the unit stopped."""
+    release = tmp_path / "release"
+    release.write_text("sha256:today\nrun\nboot\n")
+    short = "ithildin-data@1.service loaded\n"
+    runner = Stopping([short] * 99, members="ithildin-data@1.service")
+    assert host.running_units(Stopping([short], members="ithildin-data@1.service")) == [
+        "ithildin-data@1.service"
+    ]
+    now = [0.0]
+
+    def pause(seconds: float) -> None:
+        now[0] += seconds
+
+    stop = host.stop(
+        runner=runner, release_file=release, pause=pause, within=6, clock=lambda: now[0]
+    )
+    assert stop == 1
+
+
+def test_a_stop_record_whose_count_systemd_did_not_give_writes_none(tmp_path: Path) -> None:
+    stops, beats = _stop_folders(tmp_path)
+    written = host.stopped(
+        "ithildin-data@1.service",
+        environ={"INVOCATION_ID": "abcdef0123"},
+        runner=Runner(),
+        stops=stops,
+        beats=beats,
+    )
+    assert written is not None
+    assert json.loads(written.read_text())["restarts"] is None
+
+
+@pytest.mark.parametrize(
+    "block",
+    ["Id=ithildin-data@1.service\n", "Id=ithildin-data@1.service\nActiveState=\n"],
+    ids=["no active state line", "an empty active state"],
+)
+def test_a_block_with_no_active_state_counts_as_running(block: str) -> None:
+    def show(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if _members(argv):
+            return subprocess.CompletedProcess(argv, 0, "ithildin-data@1.service\n", "")
+        return subprocess.CompletedProcess(argv, 0, block, "")
+
+    assert host.running_units(show) == ["ithildin-data@1.service"]
+
+
+def test_a_block_with_no_id_reads_as_unread() -> None:
+    def show(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        if _members(argv):
+            return subprocess.CompletedProcess(argv, 0, "ithildin-data@1.service\n", "")
+        return subprocess.CompletedProcess(argv, 0, "ActiveState=inactive\n", "")
+
+    with pytest.raises(host.UnitsUnread):
+        host.running_units(show)
+
+
+def test_a_held_page_names_its_outcome_in_the_journal(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def fails(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(argv, 1, "", "Failed to connect to bus")
+
+    for now in (100.0, 101.0):
+        host.alarm(
+            "ithildin-data@1.service",
+            runner=fails,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda now=now: now,
+        )
+    captured = capsys.readouterr()
+    assert "held the page for ithildin-data@1.service, whose outcome is unread" in (
+        captured.out + captured.err
+    )
+
+
+def test_a_limit_whose_state_could_not_be_read_after_a_restart_page_still_pages(
+    tmp_path: Path,
+) -> None:
+    """The last failure of a capped unit may come while systemd does not answer."""
+    titles: list[str] = []
+    answered = (0, "ActiveState=activating\nNRestarts=1\nStartLimitBurst=4\n")
+    # The first run reads its state twice, and the next run reads none.
+    answers = iter([answered, answered])
+
+    def show(argv: list[str]) -> subprocess.CompletedProcess[str]:
+        code, out = next(answers, (1, ""))
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+    for now in (100.0, 700.0):
+        host.alarm(
+            "ithildin-data@1.service",
+            runner=show,
+            settings=_host_settings(tmp_path),
+            send=lambda address, title, body: titles.append(title) or 200,
+            alarms=tmp_path / "alarms",
+            clock=lambda now=now: now,
+        )
+    assert titles == [
+        "ithildin shadow: ithildin-data@1.service failed and restarts",
+        "ithildin shadow: ithildin-data@1.service failed, and its state could not be read",
+    ]

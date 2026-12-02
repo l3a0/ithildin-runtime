@@ -118,7 +118,7 @@ def test_good_settings_read_the_environment_from_the_release_table(
         (GOOD, "WRONG_TYPE", "gives environment no text"),
         (GOOD | {"heartbeat": ""}, None, "gives heartbeat no text"),
         (GOOD | {"extra": "x"}, None, "holds keys no reader knows: ['extra']"),
-        (GOOD | {"environment": "live"}, None, "knows no environment 'live', only shadow"),
+        (GOOD | {"environment": "live"}, None, "knows no environment 'live', only ci, shadow"),
         (GOOD, "environment = [", "is not TOML"),
     ],
     ids=[
@@ -678,6 +678,169 @@ def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Pat
     }
     # It reports to its own deployment's session-ready check.
     assert made._ready._deployment == "shadow"
+
+
+ON_ONE_MACHINE = {
+    "environment": "ci",
+    "mirror": "/m/mirror",
+    "pin": "/m/pin",
+    "release_file": "/m/release",
+    "store": "/m/store",
+    "pipes": "/m/pipes",
+    "lake": "/m/lake",
+}
+
+
+def test_an_environment_on_one_machine_reads_folders_and_no_credential(
+    tmp_path: Path, boot: Path
+) -> None:
+    settings = read_settings(_write(tmp_path, ON_ONE_MACHINE), boot)
+    assert settings.environment is ENVIRONMENTS["ci"]
+    assert (settings.store, settings.pipes, settings.lake) == (
+        Path("/m/store"),
+        Path("/m/pipes"),
+        Path("/m/lake"),
+    )
+    assert (settings.credentials, settings.lake_bucket, settings.lake_prefix) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("values", "said"),
+    [
+        (ON_ONE_MACHINE | {"credentials": "/m/c"}, "holds keys no reader knows: ['credentials']"),
+        ({k: v for k, v in ON_ONE_MACHINE.items() if k != "pipes"}, "has no pipes"),
+        (GOOD | {"store": "/m/store"}, "holds keys no reader knows: ['store']"),
+        (GOOD | {"environment": "ci"}, "holds keys no reader knows: ['credentials', 'lake_bu"),
+    ],
+    ids=["a credential", "no pipes", "a folder on AWS", "AWS keys on one machine"],
+)
+def test_each_environment_takes_its_own_rows_keys_alone(
+    tmp_path: Path, boot: Path, values: dict[str, str], said: str
+) -> None:
+    with pytest.raises(SettingError) as raised:
+        read_settings(_write(tmp_path, values), boot)
+    assert said in str(raised.value)
+
+
+@pytest.mark.parametrize("component", WORKERS)
+def test_a_command_on_one_machine_builds_a_folder_pipes_and_its_rows_time_servers(
+    tmp_path: Path, boot: Path, component: str
+) -> None:
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters import FolderBucket, FolderStore, PipeQueue
+
+    pin = tmp_path / "pin"
+    pin.write_text("sha256:pinned\n")
+    values = ON_ONE_MACHINE | {
+        "pin": str(pin),
+        "store": str(tmp_path / "store"),
+        "pipes": str(tmp_path / "pipes"),
+        "lake": str(tmp_path / "lake"),
+    }
+    settings = read_settings(_write(tmp_path, values), boot)
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    # No clients are handed, and none are built, since the row has no AWS.
+    parts = entry.parts_for(settings, component, threading.Event(), timer=timer)
+    worker = parts.worker
+    assert isinstance(worker.store, FolderStore) and isinstance(worker.queue, PipeQueue)
+    assert worker.store._root == tmp_path / "store"
+    assert worker.store._pipes == tmp_path / "pipes"
+    assert worker.store._bucket == worker.bucket == "ithildin-runtime-ci"
+    assert (tmp_path / "pipes" / f"{component}.pipe").is_fifo()
+    assert (worker.mode, worker.deployment, worker.account) == (Mode.SHADOW, "ci", "ci1")
+    assert parts.measured is True
+    if component in ("data", "execution", "monitoring"):
+        names = [server.name for server in parts.servers._servers]  # type: ignore[union-attr]
+        assert names == ["192.0.2.1", "192.0.2.2"]
+    if component == "data":
+        assert isinstance(parts.lake.lake, FolderBucket)  # type: ignore[union-attr]
+        assert parts.lake.lake._root == tmp_path / "lake"  # type: ignore[union-attr]
+        assert parts.lake.live._root == tmp_path / "lake-live"  # type: ignore[union-attr]
+    worker.queue.close()
+
+
+def test_a_write_on_one_machine_reaches_each_reader_its_routes_name(
+    tmp_path: Path, boot: Path
+) -> None:
+    """The folder announces a write down the pipe of each reader the stage table names."""
+    import hashlib
+    import threading
+    from datetime import UTC, datetime
+
+    pin = tmp_path / "pin"
+    pin.write_text("sha256:pinned\n")
+    values = ON_ONE_MACHINE | {
+        "pin": str(pin),
+        "store": str(tmp_path / "store"),
+        "pipes": str(tmp_path / "pipes"),
+        "lake": str(tmp_path / "lake"),
+    }
+    settings = read_settings(_write(tmp_path, values), boot)
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    data = entry.parts_for(settings, "data", threading.Event(), timer=timer).worker
+    alpha = entry.parts_for(settings, "alpha", threading.Event(), timer=timer).worker
+    try:
+        # Every worker hears the run's stop, which the supervisor's write announces.
+        key = "runs/ci/2026-12-01/stop.json"
+        body = b"{}"
+        alpha.store.create(key, body, hashlib.sha256(body).hexdigest())
+        heard = data.queue.receive(1)
+        assert [event.key for event in heard] == [key]
+        assert [event.key for event in alpha.queue.receive(1)] == [key]
+    finally:
+        data.queue.close()
+        alpha.queue.close()
+
+
+def test_monitoring_on_one_machine_reads_its_folders_beside_its_own_keys(
+    tmp_path: Path, boot: Path
+) -> None:
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    topic = tmp_path / "push_topic"
+    topic.write_text("https://ntfy.example/topic\n")
+    state, forwarder = tmp_path / "state", tmp_path / "forwarder"
+    state.mkdir()
+    forwarder.mkdir()
+    values = ON_ONE_MACHINE | {
+        "push_topic": str(topic),
+        "dead_man": str(topic),
+        "state": str(state),
+        "forwarder_state": str(forwarder),
+    }
+    read = read_monitoring_settings(_write(tmp_path, values), boot)
+    assert read.worker.environment is ENVIRONMENTS["ci"]
+    assert (read.worker.store, read.worker.pipes, read.worker.lake) == (
+        Path("/m/store"),
+        Path("/m/pipes"),
+        Path("/m/lake"),
+    )
+    assert read.worker.credentials is None
+
+
+def test_the_supervisor_on_one_machine_writes_to_the_folder_and_reports_no_ready(
+    tmp_path: Path, boot: Path
+) -> None:
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters import FolderStore
+
+    pin = tmp_path / "pin"
+    pin.write_text("sha256:pinned\n")
+    values = ON_ONE_MACHINE | {
+        "pin": str(pin),
+        "store": str(tmp_path / "store"),
+        "pipes": str(tmp_path / "pipes"),
+    }
+    settings = read_settings(_write(tmp_path, values), boot)
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    made = entry.supervisor_for(settings, threading.Event(), timer=timer)
+    assert isinstance(made._store, FolderStore) and made._store._root == tmp_path / "store"
+    assert made._ready is entry._no_ready and made._ready() is None
+    assert made._release == "sha256:pinned"
 
 
 def test_every_setting_reaches_its_field(tmp_path: Path, boot: Path) -> None:

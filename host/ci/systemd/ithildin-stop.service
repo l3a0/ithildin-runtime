@@ -1,0 +1,9 @@
+[Unit]
+Description=ithildin: stop the run's units and remove the run's release file
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=780s
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_host.py stop --within 660

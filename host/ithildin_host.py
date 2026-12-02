@@ -1,0 +1,743 @@
+"""The host's own commands, which the units under host/<environment>/systemd run as root.
+
+The VM has no copy of the runtime's package, only Docker and the system's
+Python, so this file uses the standard library alone. The provisioning step
+installs it at /usr/lib/ithildin/ithildin_host.py, which runtime/units.py's
+`HOST_SCRIPT` names. Nothing it prints starts with `ALARM `, so the forwarder
+pages none of it.
+
+1. `stopped <unit>` is every container unit's `ExecStopPost`. It records why
+   the container stopped, the unit's count of restarts and the end of that
+   start's journal, in a file root writes and only the component's group reads,
+   removes the heartbeat file, so the watchdog stops watching, and removes the
+   container by name, which a killed `docker run` client leaves running. It
+   writes through no link, since it runs as root.
+2. `alarm <unit>` is every unit's `OnFailure` handler, and `docker.service`'s.
+   It pages the environment's push topic with the unit, whether it restarts,
+   stays down, reached its start limit or could not be read, its result and its
+   count of restarts.
+   A unit that restarts, or whose state could not be read, pages once and again
+   each `REPEAT` while it goes on, and any change of outcome pages at once. So a
+   crash loop cannot spend the push server's daily limit while each read of its
+   state gets the same answer, and pages on each switch where systemd answers only
+   some reads. A unit that stays down or reached its limit pages each time. It
+   reads the topic's address from the file the host's settings name.
+3. `watchdog` watches each heartbeat file with the kernel's file change events,
+   and kills the container of an active unit whose file is `--stale` seconds old.
+   It tells systemd it is alive on each tick, so a frozen watchdog is killed too.
+4. `boot` starts the run's units at a boot that falls on a weekday between the
+   start and the stop timers, and does nothing outside that window.
+5. `start` is the start timer's service. It clears every `ithildin-*` unit's
+   failures and start counts, so a cap reached late never refuses the next
+   morning, removes the last run's local release file, and starts
+   `ithildin.target`. A target or any unit of the run already running, or a list
+   of the run's units systemd cannot give, fails it, which pages, because it may
+   run on the last run's release.
+6. `stop` is the stop timer's service. It stops `ithildin.target`, waits until
+   each of its units has stopped, and removes the run's local release file, so no
+   worker started by hand before the next run starts on the last run's release.
+   Where a unit still runs past its bound it fails, which pages, and still removes
+   the file. Where systemd cannot say which units run, it fails and keeps the file.
+7. `digest <path>` prints the one release digest a pin or release file holds,
+   read in one open that refuses a link, a pipe or anything but a regular file,
+   or ends with 2. Each container's unit reads its image's digest through it.
+"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import json
+import os
+import select
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.request
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, datetime
+from datetime import time as clock_time
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+RUN = Path("/run/ithildin")
+BEATS = RUN / "beat"
+STOPS = RUN / "stops"
+RELEASE_FILE = RUN / "release" / "release"
+HOST_SETTINGS = RUN / "host" / "settings.toml"
+# What the alarm handler last paged for each unit, so a restarting or unread unit pages
+# again only after `REPEAT`.
+ALARMS = RUN / "host" / "alarms"
+# How long a restarting or unread unit goes on before it pages again, as the forwarder's.
+REPEAT = 3600.0
+# The seconds between the stop's looks at its units.
+STOP_PAUSE = 2.0
+# How many lines of a start's journal a stop record keeps.
+TAIL = 40
+# How many times the alarm handler tries its push, and how long it waits between.
+TRIES = 3
+PAUSE = 5.0
+
+Run = Callable[[list[str]], subprocess.CompletedProcess[str]]
+
+
+def run(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(argv, capture_output=True, text=True, check=False)
+
+
+def say(line: str) -> None:
+    print(f"ithildin-host: {line}", flush=True)
+
+
+def instance_of(unit: str) -> str:
+    """`ithildin-data@1` for `ithildin-data@1.service`."""
+    return unit.removesuffix(".service")
+
+
+def container_of(unit: str) -> str:
+    """The container a unit names: `ithildin-data-1` for `ithildin-data@1.service`."""
+    return instance_of(unit).replace("@", "-")
+
+
+def unit_state(unit: str, runner: Run = run) -> dict[str, str]:
+    """The unit's state as `systemctl show` gives it, for the properties the handlers read."""
+    names = (
+        "ActiveState",
+        "SubState",
+        "Result",
+        "NRestarts",
+        "ExecMainCode",
+        "ExecMainStatus",
+        "StartLimitBurst",
+    )
+    shown = runner(["systemctl", "show", unit, *(f"--property={name}" for name in names)])
+    if shown.returncode != 0:
+        # A state that cannot be read is no state, so the page says so.
+        return {}
+    state = dict.fromkeys(names, "")
+    for line in shown.stdout.splitlines():
+        key, _, value = line.partition("=")
+        if key in state:
+            state[key] = value
+    return state if state["ActiveState"] else {}
+
+
+# 1. The stop handler
+
+
+def stop_record(
+    unit: str, environ: Mapping[str, str], restarts: str, tail: list[str], at: datetime
+) -> dict[str, object]:
+    """What a stop record holds: why the container stopped, the restarts and the error's end."""
+    return {
+        "unit": unit,
+        "container": container_of(unit),
+        "at": at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "invocation": environ.get("INVOCATION_ID", ""),
+        "result": environ.get("SERVICE_RESULT", ""),
+        "exit_code": environ.get("EXIT_CODE", ""),
+        "exit_status": environ.get("EXIT_STATUS", ""),
+        "restarts": int(restarts) if restarts.isdigit() else None,
+        "error_tail": tail,
+    }
+
+
+def write_private(path: Path, text: str, *, group: Path) -> None:
+    """Write `path` whole, as root, readable by the group that owns `group` and nobody else.
+
+    It refuses a link at either name and an existing file, and sets the owner and the
+    mode on the open file rather than by name, so a link planted in the folder cannot
+    turn root's write, owner or mode onto another file.
+    """
+    gid = os.lstat(group).st_gid
+    part = path.with_suffix(".part")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(part, flags, 0o600)
+    try:
+        os.fchown(fd, 0 if os.geteuid() == 0 else -1, gid)
+        os.fchmod(fd, 0o640)
+        os.write(fd, text.encode())
+    finally:
+        os.close(fd)
+    os.rename(part, path)
+
+
+def stopped(
+    unit: str,
+    *,
+    environ: Mapping[str, str] = os.environ,
+    runner: Run = run,
+    stops: Path = STOPS,
+    beats: Path = BEATS,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> Path | None:
+    """Record why `unit`'s container stopped, then forget its heartbeat and remove its container."""
+    name = instance_of(unit)
+    invocation = environ.get("INVOCATION_ID", "")
+    tail: list[str] = []
+    if invocation:
+        read = runner(
+            [
+                "journalctl",
+                f"_SYSTEMD_INVOCATION_ID={invocation}",
+                "--output=cat",
+                f"--lines={TAIL}",
+                "--no-pager",
+            ]
+        )
+        tail = read.stdout.splitlines()[-TAIL:]
+    restarts = unit_state(unit, runner).get("NRestarts", "")
+    at = now()
+    record = stop_record(unit, environ, restarts, tail, at)
+    written: Path | None = None
+    folder = stops / name
+    try:
+        written = folder / f"{at:%Y%m%dT%H%M%S%fZ}-{invocation[:8] or 'none'}.json"
+        write_private(written, json.dumps(record, sort_keys=True) + "\n", group=folder)
+    except OSError as error:
+        say(f"{unit}: no stop record written in {folder}: {type(error).__name__}: {error}")
+        written = None
+    (beats / name / "heartbeat").unlink(missing_ok=True)
+    runner(["docker", "rm", "--force", container_of(unit)])
+    said = {k: record[k] for k in ("result", "exit_code", "exit_status", "restarts")}
+    say(f"{unit} stopped: {json.dumps(said, sort_keys=True)}, recorded in {written}")
+    return written
+
+
+# 2. The OnFailure handler
+
+
+def at_start_limit(state: Mapping[str, str]) -> bool:
+    """Whether a failed unit's restarts used its start limit.
+
+    systemd 259 leaves the last exit's result, such as `exit-code`, on a unit
+    whose restart the limit refused, and keeps `start-limit-hit` for a start by
+    hand, so the count of restarts against the burst tells the two apart. The
+    burst counts the first start, so a cap of N restarts is a burst of N + 1,
+    and systemd 259 counts the refused restart too, so the count then reads
+    N + 1. A unit that ended on an exit its unit does not restart, after N
+    restarts or fewer, reads N or fewer.
+    """
+    if state.get("Result") == "start-limit-hit":
+        return True
+    burst, restarts = state.get("StartLimitBurst", ""), state.get("NRestarts", "")
+    return burst.isdigit() and restarts.isdigit() and 0 < int(burst) <= int(restarts)
+
+
+def outcome(state: Mapping[str, str]) -> str:
+    """What became of a failed unit: `limit`, `down`, `restarts`, or `unread` where systemd
+    would not say."""
+    if not state:
+        return "unread"
+    if state.get("ActiveState") == "failed" and at_start_limit(state):
+        return "limit"
+    return "down" if state.get("ActiveState") == "failed" else "restarts"
+
+
+_OUTCOMES = {
+    "limit": ("reached its start limit", "so systemd restarts it no more today"),
+    "down": ("failed and stays down", "and systemd does not restart it"),
+    "restarts": ("failed and restarts", "and systemd restarts it"),
+    "unread": ("failed, and its state could not be read", "so whether it restarts is unknown"),
+}
+
+
+def alarm_text(unit: str, environment: str, state: Mapping[str, str]) -> tuple[str, str]:
+    """The page's title and body for a unit that failed, saying whether it restarts."""
+    result = state.get("Result") or "unknown"
+    happened = outcome(state)
+    headline, then = _OUTCOMES[happened]
+    restarts = state.get("NRestarts") or "0"
+    if happened == "limit" and restarts.isdigit() and result != "start-limit-hit":
+        # systemd 259 counts the restart the limit refused, so the restarts that ran are one fewer.
+        restarts = str(int(restarts) - 1)
+    status = state.get("ExecMainStatus") or "unknown"
+    if happened == "unread":
+        restarts = "an unknown number of"
+    title = f"ithildin {environment}: {unit} {headline}"
+    killed = (
+        " A status of 137 is a kill, such as the host's watchdog's, whose own journal "
+        "`journalctl -u ithildin-watchdog` names each container it killed."
+        if status == "137"
+        else ""
+    )
+    first = (
+        f" Read `systemctl status {unit}` and `systemctl is-system-running` first, to learn "
+        "whether it runs and whether systemd answers."
+        if happened == "unread"
+        else ""
+    )
+    body = (
+        f"{unit} {headline}, {then}.{first} Its result is {result}, its main process last ended "
+        f"with status {status}, and it has restarted {restarts} times since its last "
+        f"start.{killed} Read `journalctl -u {unit}` and the stop records under {STOPS}, "
+        f"fix the cause, then run `systemctl reset-failed {unit}` and start it again."
+    )
+    return title, body
+
+
+def host_settings(path: Path = HOST_SETTINGS) -> tuple[str, str]:
+    """The environment's name and its push topic's address, from the host's settings file."""
+    values = tomllib.loads(path.read_text())
+    environment, topic = values.get("environment"), values.get("push_topic")
+    if not isinstance(environment, str) or not isinstance(topic, str):
+        raise ValueError(f"{path} names no environment or no push_topic")
+    address = Path(topic).read_text().strip()
+    if not address.startswith("https://") or any(c.isspace() for c in address):
+        raise ValueError(f"the file {path}'s push_topic names holds no one https address")
+    return environment, address
+
+
+def post(address: str, title: str, body: str, timeout: float = 10.0) -> int:
+    headers = {"Title": title, "Priority": "high", "Tags": "rotating_light"}
+    request = urllib.request.Request(address, data=body.encode(), headers=headers, method="POST")
+    try:
+        with urllib.request.urlopen(request, timeout=timeout) as answer:
+            return int(answer.status)
+    except urllib.error.HTTPError as error:
+        return int(error.code)
+
+
+def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
+    """Whether an outcome pages: any but a repeat of a restart or unread state, or one an hour on.
+
+    Only an exact repeat of the last page is held, so any change of outcome pages and a
+    failure always reaches the owner. A unit that restarts can fail again on its own, and
+    so can one whose state could not be read, since nothing shows it does not restart, so
+    a repeat of either is held for `REPEAT`, which bounds a crash loop. A unit that stays
+    down or reached its limit fails again only after a person or the timer starts it, and
+    each such failure is news. This is the host's own rule, beside `adapters/ntfy.Pager`,
+    because the handler must page when the image or the forwarder is what failed, so it
+    runs without the package. It times on the monotonic clock, which a reboot restarts
+    along with `/run`, so a step of the wall clock holds no page.
+    """
+    held = ("restarts", "unread")
+    if happened not in held or record is None or record.get("outcome") != happened:
+        return True
+    at = record.get("at")
+    return not isinstance(at, (int, float)) or now - at >= REPEAT
+
+
+def _last(alarms: Path, unit: str) -> dict[str, object] | None:
+    try:
+        found = json.loads((alarms / f"{unit}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _push(
+    unit: str,
+    address: str,
+    title: str,
+    body: str,
+    send: Callable[[str, str, str], int],
+    pause: Callable[[float], None],
+) -> bool:
+    for attempt in range(1, TRIES + 1):
+        try:
+            status = send(address, title, body)
+        except Exception as error:
+            said = f"{type(error).__name__}"
+        else:
+            if 200 <= status < 300:
+                say(f"paged: {title}")
+                return True
+            said = f"HTTP {status}"
+        say(f"the page for {unit} was refused on try {attempt} of {TRIES}: {said}")
+        if attempt < TRIES:
+            pause(PAUSE)
+    return False
+
+
+def alarm(
+    unit: str,
+    *,
+    runner: Run = run,
+    settings: Path = HOST_SETTINGS,
+    send: Callable[[str, str, str], int] = post,
+    pause: Callable[[float], None] = time.sleep,
+    alarms: Path = ALARMS,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    """Page that `unit` failed, where its outcome is due, and return 0, or 1 on a refused page.
+
+    It reads the unit's state again after a page, and pages once more where the outcome
+    changed meanwhile, because systemd merges a failure that comes while this handler
+    still runs into the run already going, such as the crash that reaches the limit.
+    """
+    try:
+        environment, address = host_settings(settings)
+    except (OSError, ValueError, tomllib.TOMLDecodeError) as error:
+        say(f"no page for {unit}: the host's settings cannot be read: {type(error).__name__}")
+        return 1
+    paged: str | None = None
+    for _ in range(2):
+        state = unit_state(unit, runner)
+        happened = outcome(state)
+        if happened == paged:
+            break
+        if not due(_last(alarms, unit), happened, clock()):
+            say(f"held the page for {unit}, whose outcome is {happened} as when it last paged")
+            break
+        title, body = alarm_text(unit, environment, state)
+        if not _push(unit, address, title, body, send, pause):
+            return 1
+        try:
+            alarms.mkdir(mode=0o700, parents=True, exist_ok=True)
+            (alarms / f"{unit}.json").write_text(json.dumps({"outcome": happened, "at": clock()}))
+        except OSError as error:
+            # The record only holds back a repeat, so a missing one means a later page.
+            say(f"no record of the page for {unit}: {type(error).__name__}")
+        paged = happened
+    return 0
+
+
+# 3. The watchdog
+
+
+def stale_units(seen: Mapping[str, float], now: float, stale: float) -> list[str]:
+    """Each watched directory whose last beat is `stale` seconds old or older, in order."""
+    return sorted(name for name, at in seen.items() if now - at >= stale)
+
+
+def notify(state: bytes, environ: Mapping[str, str] = os.environ) -> None:
+    """Tell systemd `state` through `$NOTIFY_SOCKET`, where the unit gave one."""
+    where = environ.get("NOTIFY_SOCKET", "")
+    if not where:
+        return
+    if where.startswith("@"):
+        where = "\0" + where[1:]
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+        sock.connect(where)
+        sock.sendall(state)
+
+
+_IN_ATTRIB = 0x4
+_IN_CLOSE_WRITE = 0x8
+_IN_MOVED_TO = 0x80
+_IN_CREATE = 0x100
+_IN_DELETE = 0x200
+_IN_ISDIR = 0x40000000
+_EVENT = struct.Struct("iIII")
+_BEAT_EVENTS = _IN_ATTRIB | _IN_CLOSE_WRITE | _IN_MOVED_TO | _IN_CREATE | _IN_DELETE
+
+
+class Inotify:
+    """The kernel's file change events, through libc, since the standard library has none."""
+
+    def __init__(self) -> None:
+        self._libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        self.fd = self._libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
+        if self.fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1 failed")
+        self._paths: dict[int, str] = {}
+
+    def watch(self, path: Path, mask: int) -> None:
+        wd = self._libc.inotify_add_watch(self.fd, os.fsencode(path), mask)
+        if wd < 0:
+            raise OSError(ctypes.get_errno(), f"inotify_add_watch failed on {path}")
+        self._paths[wd] = path.name
+
+    def read(self) -> Iterable[tuple[str, int, str]]:
+        """Each event as the watched directory's name, its mask and the file's name."""
+        try:
+            data = os.read(self.fd, 64 * 1024)
+        except BlockingIOError:
+            return
+        offset = 0
+        while offset < len(data):
+            wd, mask, _, length = _EVENT.unpack_from(data, offset)
+            offset += _EVENT.size
+            name = data[offset : offset + length].rstrip(b"\0").decode(errors="replace")
+            offset += length
+            yield self._paths.get(wd, ""), mask, name
+
+
+def note(seen: dict[str, float], beats: str, folder: str, mask: int, name: str, now: float) -> bool:
+    """Apply one event to `seen`, and say whether a unit's folder appeared under `beats`.
+
+    A heartbeat file written or touched is a beat at `now`, and one removed is a unit
+    stopped, which is watched no more.
+    """
+    if folder == beats and mask & _IN_CREATE:
+        return True
+    if name == "heartbeat" and mask & _IN_DELETE:
+        seen.pop(folder, None)
+    elif name == "heartbeat":
+        seen[folder] = now
+    return False
+
+
+def watchdog(
+    beats: Path,
+    stale: float,
+    *,
+    runner: Run = run,
+    clock: Callable[[], float] = time.monotonic,
+    ticks: int | None = None,
+) -> None:
+    """Kill each active unit's container whose heartbeat file is `stale` seconds old.
+
+    Each directory under `beats` is one unit's, named as the unit is without
+    `.service`. A unit is watched while its heartbeat file exists, which its
+    start creates and its stop handler removes. A kill counts as a beat, so the
+    next kill waits for the file to go stale again.
+    """
+    events = Inotify()
+    events.watch(beats, _IN_CREATE | _IN_ISDIR)
+    seen: dict[str, float] = {}
+    watched: set[str] = set()
+
+    def look() -> None:
+        for folder in sorted(beats.iterdir()):
+            if folder.is_dir() and folder.name not in watched:
+                events.watch(folder, _BEAT_EVENTS)
+                watched.add(folder.name)
+                if (folder / "heartbeat").exists():
+                    # Counted from now rather than the file's time, a grace of one period.
+                    seen[folder.name] = clock()
+
+    look()
+    notify(b"READY=1")
+    say(f"watching the heartbeat files under {beats}, killing at {stale:g} seconds")
+    count = 0
+    while ticks is None or count < ticks:
+        count += 1
+        ready, _, _ = select.select([events.fd], [], [], 1.0)
+        if ready:
+            for folder, mask, name in events.read():
+                if note(seen, beats.name, folder, mask, name, clock()):
+                    look()
+        notify(b"WATCHDOG=1")
+        for folder in stale_units(seen, clock(), stale):
+            unit = f"{folder}.service"
+            seen[folder] = clock()
+            if runner(["systemctl", "is-active", "--quiet", unit]).returncode != 0:
+                continue
+            killed = runner(["docker", "kill", "--signal", "KILL", container_of(unit)])
+            outcome = "killed" if killed.returncode == 0 else "could not kill"
+            say(
+                f"{outcome} {container_of(unit)}, whose heartbeat file is {stale:g} seconds "
+                f"old: {killed.stderr.strip() or 'ok'}"
+            )
+
+
+# 4. The boot, and 5. the start timer
+
+
+def in_window(at: datetime, start: clock_time, stop: clock_time, zone: ZoneInfo) -> bool:
+    """Whether `at` falls on a weekday between `start` and `stop`, in `zone`."""
+    local = at.astimezone(zone)
+    return local.weekday() < 5 and start <= local.time().replace(tzinfo=None) < stop
+
+
+def boot(
+    start: clock_time,
+    stop: clock_time,
+    zone: ZoneInfo,
+    *,
+    runner: Run = run,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> bool:
+    """Start the run's units where the boot falls in the window, and say whether it did.
+
+    A target the start timer already started on this boot is left alone, since a
+    second start would find it running and fail.
+    """
+    at = now()
+    if not in_window(at, start, stop, zone):
+        say(f"a boot at {at:%Y-%m-%dT%H:%M:%SZ} is outside the weekday window, so nothing starts")
+        return False
+    if runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode == 0:
+        say("ithildin.target already runs on this boot, so the boot starts nothing")
+        return False
+    runner(["systemctl", "start", "--no-block", "ithildin-start.service"])
+    say(f"a boot at {at:%Y-%m-%dT%H:%M:%SZ} is inside the weekday window, so the run starts")
+    return True
+
+
+def start(*, runner: Run = run, release_file: Path = RELEASE_FILE, alarms: Path = ALARMS) -> int:
+    """Clear the last run's failures, remove its release file, and start the run's units.
+
+    A target or any unit of it that already runs, which a person started by hand or the
+    stop timer did not stop, is left alone and fails this start, which pages, since it
+    may run on the last run's release.
+    """
+    runner(["systemctl", "reset-failed", "ithildin-*"])
+    # A new run's first failure of each unit pages again. A record left only holds back
+    # one repeat, so a failure to remove it never stops the run.
+    try:
+        for record in alarms.glob("*.json") if alarms.is_dir() else ():
+            record.unlink(missing_ok=True)
+    except OSError as error:
+        say(f"the last run's page records were not all cleared: {type(error).__name__}")
+    target = runner(["systemctl", "is-active", "--quiet", "ithildin.target"]).returncode == 0
+    try:
+        left = running_units(runner)
+    except UnitsUnread as error:
+        # What cannot be read may run on the last run's release, so the start waits for a person.
+        say(f"the morning start could not tell what runs, so it starts nothing: {error}")
+        return 1
+    if target or left:
+        # A unit a person started by hand after the last stop leaves the target inactive.
+        said = "ithildin.target" if target else ", ".join(left)
+        say(
+            f"{said} was already running at the morning start, so it is left alone. It may "
+            "run on the last run's release: run `systemctl start ithildin-stop.service`, then "
+            "`systemctl start ithildin-start.service`"
+        )
+        return 1
+    # The workers start once the supervisor writes today's file, never on the last run's.
+    release_file.unlink(missing_ok=True)
+    started = runner(["systemctl", "start", "--no-block", "ithildin.target"])
+    if started.returncode != 0:
+        raise SystemExit(f"ithildin.target did not start: {started.stderr.strip()}")
+    say("cleared every ithildin unit's failures and started ithildin.target")
+    return 0
+
+
+class UnitsUnread(Exception):
+    """systemd did not say which units of the run run, which reads as nothing known."""
+
+
+def running_units(runner: Run = run) -> list[str]:
+    """Every service part of `ithildin.target` still running, starting or stopping.
+
+    systemd lists the target's members, each unit that names `PartOf=ithildin.target`,
+    as the target's `ConsistsOf`, so the generated units are the one source and a host
+    unit outside the run, such as the provisioning step's, is never waited on.
+    """
+    shown = runner(["systemctl", "show", "--property=ConsistsOf", "--value", "ithildin.target"])
+    if shown.returncode != 0:
+        raise UnitsUnread(f"the run's units could not be listed: {shown.stderr.strip()}")
+    members = sorted(name for name in shown.stdout.split() if name.endswith(".service"))
+    if not members:
+        # The target always names the supervisor, the forwarder and the watchdog.
+        raise UnitsUnread("systemd names no service as part of ithildin.target")
+    states = runner(["systemctl", "show", "--property=Id", "--property=ActiveState", *members])
+    if states.returncode != 0:
+        raise UnitsUnread(f"the run's units' states could not be read: {states.stderr.strip()}")
+    # `show` prints a block for each unit asked, with a blank line between, and loads a
+    # unit to answer, so an instance never started reads as inactive. `list-units` leaves
+    # out a unit systemd has not loaded, which is every instance of a stopped run.
+    read: dict[str, str] = {}
+    for block in states.stdout.split("\n\n"):
+        fields: dict[str, str] = {}
+        for line in block.splitlines():
+            key, _, value = line.partition("=")
+            fields[key] = value
+        if "Id" in fields:
+            read[fields["Id"]] = fields.get("ActiveState", "")
+    # Every member asked gets a block, so one with none is a read that failed.
+    missing = sorted(set(members) - read.keys())
+    if missing:
+        raise UnitsUnread(f"systemd gave no state for {', '.join(missing)}")
+    # Any active state but a stopped one counts, so a state systemd adds later, or an
+    # empty one, reads as running.
+    return [member for member in members if read[member] not in ("inactive", "failed")]
+
+
+def stop(
+    *,
+    runner: Run = run,
+    release_file: Path = RELEASE_FILE,
+    pause: Callable[[float], None] = time.sleep,
+    within: float,
+    clock: Callable[[], float] = time.monotonic,
+) -> int:
+    """Stop the run's units, wait until each has stopped, then remove the run's release file.
+
+    The target's stop returns once its own job ends, while each unit part of it goes
+    on stopping, so this waits on the units for up to `within` seconds, which the unit
+    passes from runtime/units.py, past the longest stop of any unit and short of the
+    service's own timeout.
+    """
+    stopped_ = runner(["systemctl", "stop", "ithildin.target"])
+    ends = clock() + within
+    try:
+        left = running_units(runner)
+        while left and clock() < ends:
+            pause(STOP_PAUSE)
+            left = running_units(runner)
+    except UnitsUnread as error:
+        # A stop that cannot tell what still runs keeps the release file and pages.
+        say(f"ithildin.target's stop could not be checked: {error}")
+        return 1
+    release_file.unlink(missing_ok=True)
+    if stopped_.returncode != 0 or left:
+        said = stopped_.stderr.strip() or f"still running: {', '.join(left)}"
+        say(f"ithildin.target did not stop: {said}")
+        return 1
+    say("stopped every ithildin unit and removed the run's release file")
+    return 0
+
+
+def digest(path: Path) -> str:
+    """The one release digest in `path`, read in one open, or a `ValueError`.
+
+    The supervisor's container writes the release file, and root reads it, so the open
+    refuses a link and never waits on a pipe, and the opened file must be a regular one,
+    which leaves no moment to swap another in between a check and the read.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY)
+    except OSError as error:
+        raise ValueError(f"{path} cannot be opened: {type(error).__name__}") from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError(f"{path} is not a regular file")
+        head = os.read(fd, 100)
+    finally:
+        os.close(fd)
+    found = head.split(b"\n", 1)[0].decode("ascii", errors="replace")
+    hexes = found.removeprefix("sha256:")
+    if found == hexes or len(hexes) != 64 or any(c not in "0123456789abcdef" for c in hexes):
+        raise ValueError(f"{path} holds no one sha256 digest")
+    return found
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("stopped").add_argument("unit")
+    commands.add_parser("alarm").add_argument("unit")
+    watch = commands.add_parser("watchdog")
+    watch.add_argument("--beats", type=Path, default=BEATS)
+    watch.add_argument("--stale", type=float, required=True)
+    window = commands.add_parser("boot")
+    window.add_argument("--start", type=clock_time.fromisoformat, required=True)
+    window.add_argument("--stop", type=clock_time.fromisoformat, required=True)
+    window.add_argument("--zone", type=ZoneInfo, required=True)
+    commands.add_parser("start")
+    commands.add_parser("stop").add_argument("--within", type=float, required=True)
+    commands.add_parser("digest").add_argument("path", type=Path)
+    args = parser.parse_args(argv)
+    if args.command == "stopped":
+        stopped(args.unit)
+    elif args.command == "alarm":
+        return alarm(args.unit)
+    elif args.command == "watchdog":
+        watchdog(args.beats, args.stale)
+    elif args.command == "boot":
+        boot(args.start, args.stop, args.zone)
+    elif args.command == "start":
+        return start()
+    elif args.command == "digest":
+        try:
+            print(digest(args.path))
+        except ValueError as error:
+            print(f"ithildin: {error}", file=sys.stderr)
+            return 2
+    else:
+        return stop(within=args.within)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
