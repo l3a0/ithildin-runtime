@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
@@ -68,13 +69,18 @@ _SETUP = "step 7 of `### Set up the shadow environment` in docs/what-a-person-ru
 
 @dataclass(frozen=True)
 class Tools:
-    """What a command acts with: the account's store, who is running it, GitHub and a clock."""
+    """What a command acts with: the account's store, who is running it, GitHub and a clock.
+
+    `sleep` waits a number of seconds, which `switch pull` does before it reads
+    the journal for execution's `switch_done`.
+    """
 
     store: BlobStore
     caller: Callable[[], str]
     github: GitHub
     now: Callable[[], datetime]
     writer: str = ""
+    sleep: Callable[[float], None] = time.sleep
 
     def journal(self, account: Account) -> Journal:
         return Journal(self.store, account.name, self.writer or secrets.token_hex(16))

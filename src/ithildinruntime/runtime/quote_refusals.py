@@ -138,7 +138,10 @@ _READ_REASONS = (
     ("quarantined", re.compile(r" is quarantined in marketlake$")),
     ("two rows in one capture", re.compile(r" rows captured at ")),
     ("unreadable snap_ts values", re.compile(r" snap_ts values in it cannot be read$")),
-    ("a partition that could not be linked or read", re.compile(r" could not be (linked|read)\b")),
+    (
+        "a partition that could not be linked or read",
+        re.compile(r" could not be (?:stored or )?(?:linked|read)\b"),
+    ),
     ("a row of another ticker", re.compile(r" holds a row of ticker ")),
     ("a column of another type", re.compile(r", and marketlake publishes ")),
     ("a capture stamp that is no time", re.compile(r" has a fetch_end_ts .* that is no time$")),

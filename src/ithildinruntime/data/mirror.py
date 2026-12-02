@@ -34,14 +34,23 @@ How one decision fills its lake root, in order.
    stage runs several decisions side by side, so one decision's refresh could
    otherwise replace a ledger while another reads it, and that snapshot would
    record a hash for bytes it never read. A download is written to a
-   temporary name and renamed into place, beside a record of the bucket
+   temporary name and linked into place, beside a record of the bucket
    version it came from, and each decision reads its own lake root of hard
-   links to the files it checked.
+   links to the files it checked. A download of a file the mirror already
+   holds with the same bytes keeps the held copy, because another decision
+   may be linking it, and Linux's `link(2)` fails with `ENOENT` once its
+   source has lost its last name. Only a damaged copy is replaced, and a
+   decision linking the copy at that name at that moment halts.
 6. **A file the bucket reports with no version, or with no stored SHA-256,
    halts**, because a bar's `vintage_id` and a snapshot's `partitions` name a
    partition by that version.
    A manifest SHA-256 that is not 64 lowercase hex digits halts as well,
    because the mirror names its stored files by it.
+7. **A failure of the mirror's own files halts**, naming the file's key and
+   the error's type, so a decision never ends on a bare `OSError` from them.
+   The error's words go to the log alone, because they hold the machine's
+   paths and a lake root's name, which differs at every decision, so one
+   lasting fault would read as a new halt each time.
 
 The mirror never writes to the bucket. `core.Bucket` has no call that could.
 """
@@ -50,11 +59,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -64,6 +75,8 @@ from lake.paths import is_reader_file
 from ithildinruntime.core import BlobMissing, Bucket, BucketObject, Halt, StoreError
 
 __all__ = ["LEDGERS", "MANIFEST", "Checked", "LakeRoot", "Mirror", "vintage_id"]
+
+log = logging.getLogger(__name__)
 
 MANIFEST = "manifest.jsonl"
 QUARANTINE = "quarantine.jsonl"
@@ -122,10 +135,12 @@ class Mirror:
     def open(self) -> LakeRoot:
         """A new lake root holding a manifest checked whole and every reader file it lists."""
         path = self._roots / uuid.uuid4().hex
-        path.mkdir()
+        with _halting(MANIFEST):
+            path.mkdir()
         try:
             manifest = self._download(MANIFEST, None)
-            data = self._object(manifest.sha256).read_bytes()
+            with _halting(MANIFEST):
+                data = self._object(manifest.sha256).read_bytes()
             if not data.endswith(b"\n"):
                 raise Halt(
                     f"{MANIFEST} does not end in a newline, so its download was cut short "
@@ -175,18 +190,20 @@ class Mirror:
     def _held(self, key: str, sha: str) -> Checked | None:
         """The mirror's copy at `sha`, if its bytes still hash to it and its version is known."""
         path = self._object(sha)
-        try:
-            data = path.read_bytes()
-        except FileNotFoundError:
-            return None
-        if hashlib.sha256(data).hexdigest() != sha:
-            # A damaged cache, so the file is downloaded again.
-            path.unlink(missing_ok=True)
-            return None
-        try:
-            record = json.loads(self._version_path(key, sha).read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
-            return None
+        with _halting(key):
+            try:
+                data = path.read_bytes()
+            except FileNotFoundError:
+                return None
+            if hashlib.sha256(data).hexdigest() != sha:
+                # A damaged cache, so the file is downloaded again, and the
+                # download replaces it. Removing it here would take its name
+                # from under another decision's link.
+                return None
+            try:
+                record = json.loads(self._version_path(key, sha).read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):
+                return None
         version = record.get("version") if isinstance(record, dict) else None
         if not isinstance(version, str) or record.get("key") != key:
             return None
@@ -204,16 +221,19 @@ class Mirror:
         return Checked(key, sha, got.version)  # type: ignore[arg-type]
 
     def _store(self, key: str, sha: str, version: str, data: bytes) -> None:
-        # The version record lands first, so a crash between the two renames
-        # leaves a record with no file, which reads as not held.
+        # The version record lands first, so a crash between the record's
+        # rename and the object's link leaves a record with no file, which
+        # reads as not held.
         record = json.dumps({"key": key, "version": version}, sort_keys=True).encode("utf-8")
-        _write_new(self._version_path(key, sha), record)
-        _write_new(self._object(sha), data)
+        with _halting(key):
+            _write_new(self._version_path(key, sha), record)
+            _write_new(self._object(sha), data, keep=True)
 
     def _link(self, root: Path, key: str, sha: str) -> None:
         target = root.joinpath(*key.split("/"))
-        target.parent.mkdir(parents=True, exist_ok=True)
-        os.link(self._object(sha), target)
+        with _halting(key):
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.link(self._object(sha), target)
 
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -246,14 +266,51 @@ def _check(got: BucketObject, want: str | None) -> str:
     return actual
 
 
-def _write_new(path: Path, data: bytes) -> None:
-    """Write `data` to `path` through a temporary name, so a reader sees all or nothing."""
+@contextmanager
+def _halting(key: str) -> Iterator[None]:
+    """Halt on a failure of the mirror's own files, naming `key` and the error's type.
+
+    The error's words go to the log alone. They hold the machine's paths and a
+    lake root's name, which differs at every decision, so in the reason one
+    lasting fault would read as a new halt at each decision.
+    """
+    try:
+        yield
+    except OSError as error:
+        log.error("the mirror could not store or link %s", key, exc_info=error)
+        reason = f"{key} could not be stored or linked in the mirror: {type(error).__name__}"
+        raise Halt(reason) from None
+
+
+def _write_new(path: Path, data: bytes, *, keep: bool = False) -> None:
+    """Write `data` to `path` through a temporary name, so a reader sees all or nothing.
+
+    With `keep`, a file already at `path` that holds the same bytes stays in
+    place. Another decision may be linking that file into its lake root, and
+    replacing it would leave that `link(2)` a source with no name, which Linux
+    refuses with `ENOENT`. A file there with other bytes is damage, and is
+    replaced.
+    """
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.part")
     try:
         with open(temp, "wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if keep:
+            try:
+                os.link(temp, path)
+                return
+            except FileExistsError:
+                if _holds(path, data):
+                    return
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _holds(path: Path, data: bytes) -> bool:
+    try:
+        return path.read_bytes() == data
+    except FileNotFoundError:
+        return False
