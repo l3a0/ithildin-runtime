@@ -34,14 +34,19 @@ How one decision fills its lake root, in order.
    stage runs several decisions side by side, so one decision's refresh could
    otherwise replace a ledger while another reads it, and that snapshot would
    record a hash for bytes it never read. A download is written to a
-   temporary name and renamed into place, beside a record of the bucket
+   temporary name and linked into place, beside a record of the bucket
    version it came from, and each decision reads its own lake root of hard
-   links to the files it checked.
+   links to the files it checked. A download of a file the mirror already
+   holds with the same bytes keeps the held copy, because another decision
+   may be linking it, and Linux's `link(2)` fails with `ENOENT` once its
+   source has lost its last name. Only a damaged copy is replaced.
 6. **A file the bucket reports with no version, or with no stored SHA-256,
    halts**, because a bar's `vintage_id` and a snapshot's `partitions` name a
    partition by that version.
    A manifest SHA-256 that is not 64 lowercase hex digits halts as well,
    because the mirror names its stored files by it.
+7. **A failure of the mirror's own files halts**, naming the error, so a
+   decision never ends on a bare `OSError`.
 
 The mirror never writes to the bucket. `core.Bucket` has no call that could.
 """
@@ -54,7 +59,8 @@ import os
 import re
 import shutil
 import uuid
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -121,6 +127,10 @@ class Mirror:
 
     def open(self) -> LakeRoot:
         """A new lake root holding a manifest checked whole and every reader file it lists."""
+        with _halting(self._dir):
+            return self._open()
+
+    def _open(self) -> LakeRoot:
         path = self._roots / uuid.uuid4().hex
         path.mkdir()
         try:
@@ -153,8 +163,9 @@ class Mirror:
     def add(self, root: LakeRoot, key: str, *, missing: str = "is not in the bucket") -> None:
         """Check one file the manifest lists and link it into `root`."""
         sha = _manifest_sha(root.entries[key], key)
-        checked = self._held(key, sha) or self._download(key, sha, missing=missing)
-        self._link(root.path, key, checked.sha256)
+        with _halting(self._dir):
+            checked = self._held(key, sha) or self._download(key, sha, missing=missing)
+            self._link(root.path, key, checked.sha256)
         root.files[key] = checked
 
     def partitions(self, root: LakeRoot, keys: Iterable[str]) -> None:
@@ -208,7 +219,7 @@ class Mirror:
         # leaves a record with no file, which reads as not held.
         record = json.dumps({"key": key, "version": version}, sort_keys=True).encode("utf-8")
         _write_new(self._version_path(key, sha), record)
-        _write_new(self._object(sha), data)
+        _write_new(self._object(sha), data, keep=True)
 
     def _link(self, root: Path, key: str, sha: str) -> None:
         target = root.joinpath(*key.split("/"))
@@ -246,14 +257,44 @@ def _check(got: BucketObject, want: str | None) -> str:
     return actual
 
 
-def _write_new(path: Path, data: bytes) -> None:
-    """Write `data` to `path` through a temporary name, so a reader sees all or nothing."""
+@contextmanager
+def _halting(directory: Path) -> Iterator[None]:
+    """Halt on a failure of the mirror's own files, naming it."""
+    try:
+        yield
+    except OSError as error:
+        raise Halt(f"the mirror in {directory} failed: {type(error).__name__}: {error}") from None
+
+
+def _write_new(path: Path, data: bytes, *, keep: bool = False) -> None:
+    """Write `data` to `path` through a temporary name, so a reader sees all or nothing.
+
+    With `keep`, a file already at `path` that holds the same bytes stays in
+    place. Another decision may be linking that file into its lake root, and
+    replacing it would leave that `link(2)` a source with no name, which Linux
+    refuses with `ENOENT`. A file there with other bytes is damage, and is
+    replaced.
+    """
     temp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.part")
     try:
         with open(temp, "wb") as handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
+        if keep:
+            try:
+                os.link(temp, path)
+                return
+            except FileExistsError:
+                if _holds(path, data):
+                    return
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
+
+
+def _holds(path: Path, data: bytes) -> bool:
+    try:
+        return path.read_bytes() == data
+    except FileNotFoundError:
+        return False

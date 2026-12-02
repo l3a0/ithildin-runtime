@@ -13,6 +13,8 @@ import csv
 import dataclasses
 import hashlib
 import json
+import os
+import sys
 import threading
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -1262,12 +1264,117 @@ def test_13_an_interrupted_download_leaves_the_old_file_or_none(
     def dies(src_path, dst_path):
         raise OSError("the machine lost power")
 
+    # A new file is linked into place and a damaged one replaced, so both die.
+    real_link = mirror.os.link
     monkeypatch.setattr(mirror.os, "replace", dies)
+    monkeypatch.setattr(mirror.os, "link", dies)
     with pytest.raises(OSError):
         src._mirror._download(key, None)
     monkeypatch.setattr(mirror.os, "replace", real)
+    monkeypatch.setattr(mirror.os, "link", real_link)
     after = {p.name: p.read_bytes() for p in objects.iterdir()}
     assert after == held
+
+
+def test_13_a_second_download_keeps_the_copy_the_mirror_holds(lake: Path, tmp_path: Path) -> None:
+    """A held object keeps its name, so a decision linking it never finds it gone (#381)."""
+    held = Mirror(FolderBucket(lake), tmp_path / "mirror")
+    first = held.open()
+    manifest = tmp_path / "mirror" / "objects" / first.manifest.sha256
+    before = manifest.stat().st_ino
+    second = held.open()
+    assert second.manifest == first.manifest
+    assert manifest.stat().st_ino == before
+    assert (second.path / "manifest.jsonl").stat().st_ino == before
+
+
+def test_13_a_damaged_copy_of_the_manifest_is_replaced(lake: Path, tmp_path: Path) -> None:
+    held = Mirror(FolderBucket(lake), tmp_path / "mirror")
+    first = held.open()
+    first.remove()
+    cached = tmp_path / "mirror" / "objects" / first.manifest.sha256
+    data = bytearray(cached.read_bytes())
+    data[10] ^= 1
+    cached.unlink()
+    cached.write_bytes(bytes(data))
+    held.open()
+    assert hashlib.sha256(cached.read_bytes()).hexdigest() == first.manifest.sha256
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="links an open file through /proc/self/fd, as Linux allows"
+)
+def test_13_a_decision_links_the_manifest_while_another_downloads_it(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The interleaving #381 met, forced: another decision stores the manifest mid-link.
+
+    Linux's `link(2)` looks its source up, then refuses with ENOENT a source
+    that has since lost its last name. Holding the manifest open models the
+    lookup, and linking through /proc/self/fd links that file and no other.
+    """
+    from ithildinruntime.data import mirror
+    from ithildinruntime.data.mirror import LakeRoot
+
+    held = Mirror(FolderBucket(lake), tmp_path / "mirror")
+    real = os.link
+    other: dict[str, object] = {}
+
+    def link(source, target, **kw):
+        if other or not str(target).endswith("manifest.jsonl"):
+            return real(source, target, **kw)
+        found = os.open(source, os.O_RDONLY)
+        try:
+            other["busy"] = True
+            other["root"] = held.open()
+            return real(f"/proc/self/fd/{found}", target, follow_symlinks=True)
+        finally:
+            os.close(found)
+
+    monkeypatch.setattr(mirror.os, "link", link)
+    first = held.open()
+    second = other["root"]
+    assert isinstance(second, LakeRoot)
+    for root in (first, second):
+        assert (root.path / "manifest.jsonl").read_bytes() == (lake / "manifest.jsonl").read_bytes()
+
+
+def test_13_a_link_the_mirror_cannot_make_halts_and_leaves_no_root(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.data import mirror
+
+    src = make(lake, tmp_path)
+    real = os.link
+
+    def gone(source, target, **kw):
+        if str(target).endswith("manifest.jsonl") and "roots" in str(target):
+            raise FileNotFoundError(2, "No such file or directory", str(source))
+        return real(source, target, **kw)
+
+    monkeypatch.setattr(mirror.os, "link", gone)
+    with pytest.raises(Halt, match=r"the mirror in .* failed: FileNotFoundError: "):
+        src.read(close(LAST))
+    assert list((tmp_path / "mirror" / "roots").iterdir()) == []
+
+
+def test_13_a_partition_the_mirror_cannot_link_halts(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ithildinruntime.data import mirror
+
+    src = make(lake, tmp_path)
+    key = lakes.partition_key("GLD", LAST)
+    real = os.link
+
+    def gone(source, target, **kw):
+        if str(target).endswith(key) and "roots" in str(target):
+            raise FileNotFoundError(2, "No such file or directory", str(source))
+        return real(source, target, **kw)
+
+    monkeypatch.setattr(mirror.os, "link", gone)
+    with pytest.raises(Halt, match=r"the mirror in .* failed: FileNotFoundError: "):
+        src.read(close(LAST))
 
 
 # 15. Places.
