@@ -29,9 +29,10 @@ six steps, in order.
    halt pages. One that did not has stored both files and read the book and
    the caps, so a file it lists that monitoring cannot read halts monitoring,
    and that halt pages. A strategy's cut pages once in a run for each set of
-   limits that cut it, keyed by the run, the strategy and those limits, so a
-   cap that holds all session pages once that session. It is an alert and no
-   halt, and the gate decides each order.
+   limits that cut it and each depth, light or deep, where deep leaves a leg
+   under half of what is held or what no limit gives. So a cap that holds all
+   session pages once that session, and a deeper cut by the same limits pages
+   again. It is an alert and no halt, and the gate decides each order.
 5. **Store its status**: whether this decision succeeded, and the last one that did.
 6. **Ping the dead-man check**, last, unless a page is owed, a refused push
    holds it back or monitoring's claims could not be listed as it started, as
@@ -367,13 +368,15 @@ class MonitoringStage:
     ) -> list[CutTarget]:
         """Each strategy a limit cut below what it holds, or none where portfolio halted."""
         portfolio = results.get(PORTFOLIO_STAGE)
-        if portfolio is None or portfolio.halt is not None:
-            return []
         recover = results.get(RECOVER_STAGE)
-        if recover is None:
+        if portfolio is None or recover is None:
+            # A table whose monitoring row leaves either out could not tell a cut from none.
             raise Halt(
-                f"monitoring reads {PORTFOLIO_STAGE}'s targets and not {RECOVER_STAGE}'s book"
+                f"monitoring does not read both {PORTFOLIO_STAGE}'s targets and "
+                f"{RECOVER_STAGE}'s book, so it cannot tell whether a limit cut a target"
             )
+        if portfolio.halt is not None:
+            return []
         targets = self._entries(
             decision, portfolio, PORTFOLIO_STAGE, TARGET_OUTPUT, at, TargetPortfolio
         )
@@ -461,7 +464,10 @@ class MonitoringStage:
         for cut in cuts:
             # A cut that `cut` names no limit for came from the check after rounding.
             limits = "-".join(cut.limits) or "after-rounding"
-            name = f"cut-{cut.strategy}-{limits}"
+            depth = _depth(cut)
+            # A digest of a fixed length ends the name, so no two strategies' names meet.
+            digest = hashlib.sha256(f"{limits}:{depth}".encode()).hexdigest()[:16]
+            name = f"cut-{cut.strategy}-{digest}"
             if not is_name(name):
                 raise Halt(
                     f"strategy {cut.strategy!r} cannot form a storage key, so its cut target's "
@@ -482,7 +488,7 @@ class MonitoringStage:
                 "less than it holds, so the decision asks to trade away part of a position its "
                 f"forecast holds: {legs}. It is an alert and no halt, and the gate decides each "
                 "order",
-                scope=f"{cut.strategy}:{limits}",
+                scope=f"{cut.strategy}:{limits}:{depth}",
             )
             claim = page_claim_key(self._deployment, self._plan_run, name)
             outcomes.append(self._pages.page(alarm, claim))
@@ -511,6 +517,17 @@ class MonitoringStage:
 
 def _day(session: date) -> str:
     return session.isoformat()
+
+
+def _depth(cut: CutTarget) -> str:
+    """`deep` where a leg's target is under half of the smaller of held and no limit's count.
+
+    A cut pages once a run for each set of limits and each depth, so a cap that
+    trims a leg all day pages once, and a deeper cut by the same limits, such as
+    a V read 100 times low later that session, pages again.
+    """
+    deep = any(2 * abs(leg.targeted) < min(abs(leg.held), abs(leg.uncut)) for leg in cut.legs)
+    return "deep" if deep else "light"
 
 
 def _shares(qty: Decimal) -> str:

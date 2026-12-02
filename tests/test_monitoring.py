@@ -9,6 +9,7 @@ them, and reads what it pushed and pinged.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -267,12 +268,13 @@ class World:
         flags: dict | None = None,
         sized: tuple[tuple[TargetPortfolio, ...], tuple[Sizing, ...]] | None = None,
         holds: Book | None = None,
+        step: Decimal = Decimal(1),
     ) -> None:
         """Store every stage's result for `at`, with `halts` by stage.
 
         Portfolio's result lists its targets and sizings, `sized` or one flat
         strategy's, and recover's its book, `holds` or one that holds nothing,
-        and caps whose share step is one share, unless the stage halted.
+        and caps whose share step is `step`, unless the stage halted.
         """
         halts = halts or {}
         targets, sizings = sized or flat(at)
@@ -284,7 +286,7 @@ class World:
             ),
             RECOVER_STAGE: lambda: (
                 self.output(RECOVER_STAGE, BOOK_OUTPUT, Book, (holds or book(),), at),
-                self.output(RECOVER_STAGE, CAPS_OUTPUT, HardCaps, (caps(),), at),
+                self.output(RECOVER_STAGE, CAPS_OUTPUT, HardCaps, (caps(share_step=step),), at),
             ),
         }
         for stage in READS:
@@ -1159,6 +1161,11 @@ def cut(
     return (target,), (sizing,), book({CHAN: held})
 
 
+def cut_claim(strategy: str, limits_and_depth: str) -> str:
+    """The page name a cut is claimed under: the strategy, then a digest of limits and depth."""
+    return f"cut-{strategy}-{hashlib.sha256(limits_and_depth.encode()).hexdigest()[:16]}"
+
+
 def cuts(world: World) -> list[Alarm]:
     return [a for a in world.channel.alarms if a.cause.startswith(CUT_TARGET.cause)]
 
@@ -1178,7 +1185,7 @@ def test_a_target_cut_below_what_is_held_pages_once_naming_the_limits_and_both_c
     # An alert and no halt, so the decision succeeds and the ping goes.
     assert result.halt is None and world.channel.pings == 1
     (alarm,) = world.channel.alarms
-    assert alarm.cause == f"{CUT_TARGET.cause}:{CHAN}:max_gross-max_net"
+    assert alarm.cause == f"{CUT_TARGET.cause}:{CHAN}:max_gross-max_net:deep"
     assert (alarm.section, alarm.row) == ("Alarms on the order path", CUT_TARGET.row)
     assert alarm.reason == (
         "max_gross, max_net cut chan's target at the decision of 2026-11-30T20:40Z to less than "
@@ -1187,7 +1194,9 @@ def test_a_target_cut_below_what_is_held_pages_once_naming_the_limits_and_both_c
         f"USO held {10 * side}, {10 * side} with no limit and targeted {side}. "
         "It is an alert and no halt, and the gate decides each order"
     )
-    assert world.store.get(page_claim_key(DEPLOYMENT, RUN, "cut-chan-max_gross-max_net"))
+    assert world.store.get(
+        page_claim_key(DEPLOYMENT, RUN, cut_claim(CHAN, "max_gross-max_net:deep"))
+    )
     # The same cut at the next decision of the run pages nothing more.
     again = cut(SECOND, *_legs(side), limits=(Limit.MAX_GROSS, Limit.MAX_NET))
     world.decide(SECOND, sized=again[:2], holds=holds)
@@ -1209,9 +1218,39 @@ def test_another_set_of_limits_cutting_the_same_strategy_pages_again(world: Worl
     targets, sizings, holds = cut(SECOND, held, wanted, targeted, (Limit.MAX_POSITION,))
     world.decide(SECOND, sized=(targets, sizings), holds=holds)
     assert [a.cause for a in cuts(world)] == [
-        f"{CUT_TARGET.cause}:chan:max_net",
-        f"{CUT_TARGET.cause}:chan:max_position",
+        f"{CUT_TARGET.cause}:chan:max_net:deep",
+        f"{CUT_TARGET.cause}:chan:max_position:deep",
     ]
+
+
+def test_a_deeper_cut_by_the_same_limits_pages_again_and_once(world: World) -> None:
+    """A cap trims USO by one share, then a V read low cuts it to one: two pages, not three."""
+    holds = book({CHAN: {USO: 10}})
+    for at, left in ((FIRST, 9), (SECOND, 1), (THIRD, 2)):
+        targets, sizings, _ = cut(at, {USO: 10}, {USO: 10}, {USO: left})
+        world.decide(at, sized=(targets, sizings), holds=holds)
+    assert [a.cause for a in cuts(world)] == [
+        f"{CUT_TARGET.cause}:chan:max_net:light",
+        f"{CUT_TARGET.cause}:chan:max_net:deep",
+    ]
+
+
+def test_strategies_whose_names_meet_a_limits_name_page_apart(world: World) -> None:
+    """`a` cut by max_position and max_gross, and `a-max_position` by max_gross alone."""
+    held, wanted, targeted = _legs(1)
+    first, first_sizing, _ = cut(
+        FIRST, held, wanted, targeted, (Limit.MAX_POSITION, Limit.MAX_GROSS)
+    )
+    second, second_sizing, _ = cut(FIRST, held, wanted, targeted, (Limit.MAX_GROSS,))
+    named = (
+        (replace(first[0], strategy="a"), replace(second[0], strategy="a-max_position")),
+        (
+            replace(first_sizing[0], strategy="a"),
+            replace(second_sizing[0], strategy="a-max_position"),
+        ),
+    )
+    world.decide(FIRST, sized=named, holds=book({"a": held, "a-max_position": held}))
+    assert len(cuts(world)) == 2
 
 
 def test_a_page_names_only_the_legs_cut_below_what_is_held(world: World) -> None:
@@ -1331,7 +1370,7 @@ UNREAD = {
 
 
 @pytest.mark.parametrize("case", UNREAD)
-def test_a_target_sizing_or_book_monitoring_cannot_read_halts_it(world: World, case) -> None:
+def test_a_target_sizing_book_or_caps_monitoring_cannot_read_halts_it(world: World, case) -> None:
     """Never a silent pass: monitoring's own halt pages, and no ping goes."""
     held, wanted, targeted = _legs(1)
     targets, sizings, holds = cut(FIRST, held, wanted, targeted)
@@ -1369,6 +1408,30 @@ def test_a_count_with_no_limit_rounds_half_a_step_toward_zero() -> None:
     assert uncut(Decimal("2.500000001"), Decimal(1)) == 3
     assert uncut(Decimal("-9.666666667"), Decimal(1)) == -10
     assert uncut(Decimal("0.25"), Decimal("0.1")) == Decimal("0.2")
+    # An odd count, which half to even would send away from zero.
+    assert uncut(Decimal("3.5"), Decimal(1)) == 3
+
+
+@pytest.mark.parametrize("g", [945, 900, 903, 999, 1035])
+def test_a_count_with_no_limit_is_portfolios_own_target_with_no_limit(g: int) -> None:
+    """At G of 945 the basket count is 10.5, so USO sits exactly on half a share."""
+    config = strategy(f'instruments = ["GLD", "USO"]\n[portfolio]\ngross = {g}\n')
+    for direction in (1, -1):
+        target, sizing = sized(direction, config=config)
+        assert sizing.cut == ()
+        assert {i: uncut(q, Decimal(1)) for i, q in sizing.wanted.items()} == target.shares
+
+
+def test_a_count_with_no_limit_is_read_at_recovers_share_step(world: World) -> None:
+    """At a step of 0.1, 9.94 wanted is 9.9 with no limit, so a target of 9.9 cut nothing."""
+    targets, sizings, holds = cut(FIRST, {USO: 10}, {USO: "9.94"}, {USO: "9.9"})
+    world.stored(FIRST, sized=(targets, sizings), holds=holds, step=Decimal("0.1"))
+    assert world.run(FIRST).halt is None and cuts(world) == []
+    targets, sizings, holds = cut(SECOND, {USO: 10}, {USO: "9.96"}, {USO: "9.9"})
+    world.stored(SECOND, sized=(targets, sizings), holds=holds, step=Decimal("0.1"))
+    world.run(SECOND)
+    (alarm,) = cuts(world)
+    assert "USO held 10, 10 with no limit and targeted 9.9" in alarm.reason
 
 
 def test_a_limit_that_refused_the_rounded_target_pages_with_no_limit_named(world: World) -> None:
@@ -1383,7 +1446,7 @@ def test_a_limit_that_refused_the_rounded_target_pages_with_no_limit_named(world
     assert (sizing.cut, target.shares) == ((), {GLD: Decimal(-3), USO: Decimal(9)})
     world.decide(FIRST, sized=((replace(target, decision_at=FIRST),), (sizing,)), holds=holds)
     (alarm,) = cuts(world)
-    assert alarm.cause == f"{CUT_TARGET.cause}:chan:after-rounding"
+    assert alarm.cause == f"{CUT_TARGET.cause}:chan:after-rounding:light"
     assert alarm.reason.startswith(
         "a limit that refused the rounded target, which sent every leg toward zero, cut chan's "
     )
@@ -1418,12 +1481,19 @@ def test_each_strategy_a_limit_cut_pages_on_its_own(world: World) -> None:
     world.decide(FIRST, sized=(targets, sizings), holds=holds)
     pages = cuts(world)
     assert [a.cause for a in pages] == [
-        f"{CUT_TARGET.cause}:chan:max_net",
-        f"{CUT_TARGET.cause}:other:max_gross",
+        f"{CUT_TARGET.cause}:chan:max_net:deep",
+        f"{CUT_TARGET.cause}:other:max_gross:light",
     ]
     assert "GLD held 4, 4 with no limit and targeted 0" in pages[0].reason
     assert "GLD held 4, 4 with no limit and targeted 2" in pages[1].reason
     assert "USO held 10, 10 with no limit and targeted 5" in pages[1].reason
+
+
+def test_a_page_writes_a_count_without_its_trailing_zeros(world: World) -> None:
+    targets, sizings, holds = cut(FIRST, {USO: "10.000000000"}, {USO: 10}, {USO: 1})
+    world.decide(FIRST, sized=(targets, sizings), holds=holds)
+    (alarm,) = cuts(world)
+    assert "USO held 10, 10 with no limit and targeted 1." in alarm.reason
 
 
 def test_a_page_writes_a_fraction_as_held_and_a_negative_zero_as_zero(world: World) -> None:
@@ -1458,11 +1528,16 @@ def test_a_strategy_whose_name_cannot_form_a_key_halts_monitoring(world: World) 
     assert cuts(world) == []
 
 
-def test_targets_and_sizings_with_other_legs_halt_monitoring(world: World) -> None:
+@pytest.mark.parametrize(
+    "legs",
+    [{USO: Decimal(10)}, {USO: Decimal(10), GLD: Decimal(4), "SPY": Decimal(1)}],
+    ids=["fewer", "more"],
+)
+def test_targets_and_sizings_with_other_legs_halt_monitoring(world: World, legs: dict) -> None:
     held, wanted, targeted = _legs(1)
     targets, sizings, holds = cut(FIRST, held, wanted, targeted)
-    fewer = (replace(sizings[0], wanted={USO: Decimal(10)}),)
-    world.stored(FIRST, sized=(targets, fewer), holds=holds)
+    other = (replace(sizings[0], wanted=legs),)
+    world.stored(FIRST, sized=(targets, other), holds=holds)
     result = world.run(FIRST)
     assert result.halt is not None and "name other legs" in result.halt.reason
     assert cuts(world) == [] and world.channel.pings == 0
@@ -1488,7 +1563,10 @@ def test_a_book_file_of_two_books_halts_monitoring(world: World) -> None:
     assert result.halt is not None and "hold 2 and 1 entries, not one each" in result.halt.reason
 
 
-def test_a_stage_that_reads_portfolio_and_not_recover_halts(world: World) -> None:
+@pytest.mark.parametrize("left_out", [RECOVER_STAGE, PORTFOLIO_STAGE])
+def test_a_stage_that_does_not_read_both_portfolio_and_recover_halts(
+    world: World, left_out: str
+) -> None:
     held, wanted, targeted = _legs(1)
     targets, sizings, holds = cut(FIRST, held, wanted, targeted)
     world.stored(FIRST, sized=(targets, sizings), holds=holds)
@@ -1498,7 +1576,7 @@ def test_a_stage_that_reads_portfolio_and_not_recover_halts(world: World) -> Non
         pages=world.pages,
         stage=row.name,
         kind=row.kind,
-        reads=tuple(r for r in row.inputs if r != RECOVER_STAGE),
+        reads=tuple(r for r in row.inputs if r != left_out),
         decisions=DECISIONS,
         deployment=DEPLOYMENT,
         run=RUN,
@@ -1508,7 +1586,21 @@ def test_a_stage_that_reads_portfolio_and_not_recover_halts(world: World) -> Non
         dead_man=world.dead_man,
     )
     result = world.run(FIRST, stage)
-    assert result.halt is not None and "not execution/recover's book" in result.halt.reason
+    assert result.halt is not None
+    assert "cannot tell whether a limit cut a target" in result.halt.reason
+
+
+def test_a_caps_file_of_two_entries_halts_monitoring(world: World) -> None:
+    held, wanted, targeted = _legs(1)
+    targets, sizings, holds = cut(FIRST, held, wanted, targeted)
+    world.stored(FIRST, sized=(targets, sizings), holds=holds)
+    key = output_key(DEPLOYMENT, RUN, FIRST, RECOVER_STAGE, CAPS_OUTPUT)
+    header = world.header(RECOVER_STAGE, FIRST)
+    two = encode_output(HardCaps, File(header, (caps(), caps(share_step=Decimal("0.1"))), False))
+    _rewrite(world, key, two)
+    _relist(world, FIRST, RECOVER_STAGE, key, two)
+    result = world.run(FIRST)
+    assert result.halt is not None and "hold 1 and 2 entries, not one each" in result.halt.reason
 
 
 def test_the_drill_a_v_read_100_times_low_against_a_held_position_pages_the_cut(
@@ -1526,7 +1618,7 @@ def test_the_drill_a_v_read_100_times_low_against_a_held_position_pages_the_cut(
     assert sizing.cut == (Limit.MAX_NET,)
     world.decide(FIRST, sized=((replace(target, decision_at=FIRST),), (sizing,)), holds=holds)
     (alarm,) = world.channel.alarms
-    assert alarm.cause == f"{CUT_TARGET.cause}:chan:max_net"
+    assert alarm.cause == f"{CUT_TARGET.cause}:chan:max_net:deep"
     assert alarm.reason.startswith("max_net cut chan's target")
     assert (
         "GLD held 4, 4 with no limit and targeted 0; USO held 10, 10 with no limit and targeted 1"
