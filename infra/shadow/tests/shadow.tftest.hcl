@@ -220,6 +220,15 @@ run "the_security_group_lets_in_nothing_and_out_https_and_ntp_alone" {
     error_message = "The VM's security group lets out more than HTTPS and NTP."
   }
 
+  # EC2 refuses a description of 256 characters or more, or one holding a character outside
+  # this set, such as an apostrophe, and refuses it only at the apply.
+  assert {
+    condition = alltrue([for d in concat([aws_security_group.vm.description], [for e in aws_security_group.vm.egress : e.description]) :
+      can(regex("^[a-zA-Z0-9. _:/()#,@\\[\\]+=&;{}!$*-]{0,255}$", d))
+    ])
+    error_message = "A description on the VM's security group holds a character EC2 refuses."
+  }
+
   assert {
     condition     = aws_vpc_endpoint.s3.vpc_endpoint_type == "Gateway" && aws_vpc_endpoint.s3.service_name == "com.amazonaws.us-east-1.s3"
     error_message = "S3 is not reached through a gateway endpoint."
