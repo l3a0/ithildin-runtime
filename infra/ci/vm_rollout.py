@@ -20,9 +20,10 @@ the version the group named before it started. So the shadow apply job does four
 4. `check`, after every other apply, fails unless the group names the template's newest
    version and, where its capacity is above 0, holds a healthy VM in service. So a
    rollout that failed, rolled back, timed out or never started keeps failing every later
-   shadow apply until a merge makes a newer version that rolls out, or the owner rolls one
-   out by hand. It never starts a refresh itself, because the newest version may be one a
-   refresh already rolled back.
+   shadow apply until a merge makes a newer version that rolls out. It never starts a
+   refresh itself, because the newest version may be one a refresh already rolled back.
+   It also runs after `wait-create`, so an apply that raises the capacity and changes the
+   template in one plan fails rather than passing on the older version.
 
 Each wait fails at its limit, past the launch hook's heartbeat, so a VM that never comes
 up fails the job, which GitHub emails to the owner. Until #11 routes Auto Scaling's events
@@ -97,7 +98,7 @@ def check(group: str, template: str, call: Aws = aws) -> int:
         print(
             f"{group}: runs version {named}, not the template's newest, {newest}. A refresh "
             "to it failed, rolled back, is still running or never started. "
-            "docs/what-a-person-runs.md's 'Roll out a template version by hand' says what to do",
+            "docs/what-a-person-runs.md's 'Clear a failed VM rollout' says what to do",
             file=sys.stderr,
         )
         return 1

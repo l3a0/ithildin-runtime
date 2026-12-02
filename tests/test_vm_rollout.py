@@ -364,7 +364,14 @@ def test_the_step_refreshes_to_the_version_the_apply_made(tmp_path: Path) -> Non
 def test_the_step_waits_for_the_first_vm_after_a_create(tmp_path: Path) -> None:
     code, calls = run_step(tmp_path, "create", "0", "7", "7")
     assert code == 0
-    assert [c[1] for c in calls] == ["describe-auto-scaling-groups"]
+    # It waits for the VM, then checks the group runs the newest version.
+    assert [c[1] for c in calls] == [
+        "describe-auto-scaling-groups",
+        "describe-auto-scaling-groups",
+        "describe-launch-templates",
+        "describe-auto-scaling-groups",
+    ]
+    assert not [c for c in calls if c[1] == "start-instance-refresh"]
 
 
 def test_the_step_fails_an_apply_that_left_a_version_unrolled(tmp_path: Path) -> None:
@@ -500,7 +507,21 @@ def test_a_group_that_cannot_be_read_fails_the_check(answer, capsys) -> None:
     assert "could not be read" in capsys.readouterr().err
 
 
-def test_a_template_that_cannot_be_read_fails_the_check() -> None:
+def test_a_template_that_cannot_be_read_fails_the_check(capsys) -> None:
     aws = described("5", "5")
     aws.answers["describe-launch-templates"] = [{"LaunchTemplates": []}]
     assert rollout.check("g", "lt-1", aws) == 1
+    assert "could not be read" in capsys.readouterr().err
+
+
+def test_the_step_fails_a_raised_capacity_that_comes_up_on_an_older_version(
+    tmp_path: Path,
+) -> None:
+    """A plan that raises the capacity and changes the template in one apply waits for
+    the VM, which starts on the version the group names, and then fails the check."""
+    code, calls = run_step(tmp_path, "create", "5", "5", "6")
+    assert code != 0
+    assert [c[1] for c in calls][-2:] == [
+        "describe-auto-scaling-groups",
+        "describe-launch-templates",
+    ]

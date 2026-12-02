@@ -318,8 +318,9 @@ jobs:
             "$RUNNER_TEMP/shadow.tfplan" > /dev/null
 
       # The wait outlasts the launch hook's heartbeat by 15 minutes, and fails the job, which
-      # GitHub emails the owner, unless the VM is in service or the refresh succeeded. An apply
-      # that changes nothing of the VM still checks that no template version waits unrolled.
+      # GitHub emails the owner, unless the VM is in service or the refresh succeeded. Every
+      # apply ends by checking that the group runs the template's newest version and, while
+      # its capacity is above 0, that a VM is in service.
       - name: Roll the VM out
         env:
           ROLLOUT: ${{ steps.vm.outputs.rollout }}
@@ -333,6 +334,7 @@ jobs:
           ' "$RUNNER_TEMP/vm.json")
           if [ "$ROLLOUT" = create ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit"
+            python3 infra/ci/vm_rollout.py check --group "$group" --template "$template"
           elif [ "$ROLLOUT" = refresh ]; then
             python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
               --version "$version" --limit "$limit" --before "$BEFORE"

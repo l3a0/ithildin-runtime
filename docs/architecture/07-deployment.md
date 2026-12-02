@@ -851,9 +851,9 @@ Execution's check of the account's lease tag before every broker call stops a wo
 
 #### Item 6: how a new VM image rolls out
 
-**A new VM image rolls out by instance refresh, outside sessions.** A change to the VM itself, such as an OS patch, a Docker upgrade or a new machine image in the launch template, rolls out through the group's instance refresh. The apply that makes the new launch template version starts it, and on paper and live that apply waits for the owner. The rest of this item is this doc's proposal for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), apart from four rules that [design.md's decisions](../design.md#decisions) settle.
+**A new VM image rolls out by instance refresh, outside sessions on paper and live.** A change to the VM itself, such as an OS patch, a Docker upgrade or a new machine image in the launch template, rolls out through the group's instance refresh. The apply that makes the new launch template version starts it, and on paper and live that apply waits for the owner. The rest of this item is this doc's proposal for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), apart from four rules that [design.md's decisions](../design.md#decisions) settle.
 
-1. The apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for.
+1. The apply starts a refresh only inside the window between sessions that [When a refresh may run](#when-a-refresh-may-run) defines, apart from an emergency rollback the owner overrides it for. On shadow, until [#11](https://github.com/l3a0/ithildin-runtime/issues/11) builds the window, it starts the refresh right after its apply, as [How many VMs a refresh replaces at a time](#how-many-vms-a-refresh-replaces-at-a-time) says.
 2. A session refuses to start unless AWS reports no refresh on its group, or the latest one as succeeded or rolled back.
 3. The apply passes the new version to the refresh as its desired configuration, and never changes the group's launch template itself. The group names a specific numbered version, never `$Latest` or `$Default`, and no AMI alias from Parameter Store.
 4. An apply that finds itself outside the window changes nothing, and waits for the next window.
@@ -1414,7 +1414,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 | Environment | When its drills run |
 | --- | --- |
 | Test | Drills that depend only on code run once, in test, and the drills whose Gate is before [#78](https://github.com/l3a0/ithildin-runtime/issues/78) or [#98](https://github.com/l3a0/ithildin-runtime/issues/98) closes run once before that issue closes |
-| Shadow | Before paper's gate. Two drills each run once before the pull request under [#323](https://github.com/l3a0/ithildin-runtime/issues/323) that adds shadow's VM group merges, which starts shadow's sessions: the rollback drill and the release's rollback drill. The budget alarm's drill runs once before [#332](https://github.com/l3a0/ithildin-runtime/issues/332) closes |
+| Shadow | Before paper's gate. Two drills each run once before the pull request under [#323](https://github.com/l3a0/ithildin-runtime/issues/323) that adds shadow's VM group merges, which starts shadow's sessions: the rollback drill and the release's rollback drill. The VM group's rollback drill runs once, as the first step after that merge, between sessions, as [Drill the VM group's rollback](../what-a-person-runs.md#drill-the-vm-groups-rollback) says. The budget alarm's drill runs once before [#332](https://github.com/l3a0/ithildin-runtime/issues/332) closes |
 | Paper | Before paper's gate |
 | Live | Before the owner switches, in a live session started with the kill switch already set. After the switch only while no live session is open: on a fixed schedule, and after any apply in the environment's account or any host patch |
 
