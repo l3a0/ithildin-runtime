@@ -142,8 +142,8 @@ run "the_group_is_one_vm_from_a_numbered_template_version_held_by_its_launch_hoo
   assert {
     condition = (
       aws_autoscaling_group.vm.name == "ithildin-shadow-vm"
-      && aws_autoscaling_group.vm.min_size == 0
-      && aws_autoscaling_group.vm.desired_capacity == 0
+      && aws_autoscaling_group.vm.min_size == 1
+      && aws_autoscaling_group.vm.desired_capacity == 1
       && aws_autoscaling_group.vm.max_size == 2
       && aws_autoscaling_group.vm.wait_for_capacity_timeout == "0"
     )
