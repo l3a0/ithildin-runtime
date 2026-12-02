@@ -1,4 +1,4 @@
-"""The daily report: what the read after the close found of the session, written once a session.
+"""The daily report: what the session left, read after the close, and written once a session.
 
 docs/design.md's `### A result is measured against the risk it took, and size
 answers to what the owner can bear` asks for a report every session, halted or
@@ -12,15 +12,48 @@ handler works in this order.
    it waits for the close.
 2. At the session's last decision it reads the close's result, a halt
    included, and the `after_close.json` that result lists.
-3. It writes the report, created once, so a redelivered event or a second
+3. It reads the account's journal, with no writer, and the session's last
+   decision's stored inputs, and works out the five figures below.
+4. It writes the report, created once, so a redelivered event or a second
    attempt finds the first one's and writes nothing new.
-4. It pages each figure the stored report shows as missing, which is an earlier
-   attempt's where one stood, and its own halt, since monitoring's stage never
-   reads this row's result. Only a store that refuses the write leaves no
-   report.
+5. It pages each figure the stored report shows as missing and paging, which is
+   an earlier attempt's where one stood, and its own halt, since monitoring's
+   stage never reads this row's result. Only a store that refuses the write
+   leaves no report.
 
-The report shows the day's reconciliation. The lone leg and the four figures of
-that rule read the journal, which #374 adds.
+The five figures each show on the report and page nothing of their own.
+
+1. **Each lone leg** the session's decisions left, from `journal.lone_legs`,
+   the function the close's alarm reads. Where the close's read halted, the
+   journal may lack the closing auction's fills, and the report's `close_halt`
+   says so beside it.
+2. **Each open position's worst loss**, as `core.worst_loss` counts it, as a
+   share of the account's value at the same marks. The marks are `core.mark`
+   over data's snapshot at the session's last decision, with that decision's
+   time as `now`. The stress move is recover's stored caps held to the tracked
+   records, with the risk stage's stored constraints.
+3. **The fall of the account's value from its peak**, over the valuation each
+   session's first recover stored and the report's own value at those marks.
+   The report records the peak of the stored valuations, so the next one reads
+   only those stored since. A report that cannot read the previous one rebuilds
+   the peak from the session of the journal's `opening` entry, and says so.
+4. **Each open position held past the stress move's window**, which is
+   `core.STRESS_WINDOW` session closes after the session of its opening
+   `sending`.
+5. **Each closed result below -1R before cost** that closed after the journal
+   entry the previous report read through, or every one where that report
+   cannot be read, which may repeat one and never drops one. A result whose
+   initial risk is missing shows with its R multiple missing.
+
+A figure it cannot compute shows as missing, with why, on a report that still
+completes. On a backtest or on shadow, a figure missing by construction pages
+nobody: the journal holds no `opening` entry, or recover stored the halt that
+shadow builds no broker. Any other cause pages, and the halt behind each of the
+two already pages through monitoring's halt route.
+
+Reading the journal reads the release test's blobs where a `clear` names an
+unmatched entry, and monitoring's role reads none of them, so such a journal
+leaves the journal's figures missing, which pages.
 """
 
 from __future__ import annotations
@@ -28,38 +61,102 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import ROUND_CEILING, Decimal
 from typing import Protocol
 
 from ithildinruntime.core import (
     AFTER_CLOSE_OUTPUT,
+    CAPS_OUTPUT,
     CLOSE_STAGE,
+    CONSTRAINTS_OUTPUT,
+    DATA_STAGE,
+    RECOVER_STAGE,
     REPORT_OUTPUT,
+    REPORT_STAGE,
+    RISK_STAGE,
+    SHADOW_NO_BROKER,
+    STRESS_WINDOW,
+    VALUATION_OUTPUT,
     AfterClose,
     BlobRef,
+    BlobStore,
+    Book,
+    CodecError,
+    Constraints,
     DecisionResult,
     Halt,
+    HardCaps,
+    InstrumentId,
+    Mode,
+    Money,
+    Plan,
     Progress,
+    Rate,
+    SessionTable,
     StageDecision,
     StageKind,
     StageRun,
     Storage,
+    StressRecords,
+    Valuation,
+    decode,
     encode,
+    fall_from_peak,
+    held,
+    hold_to_record,
     load_sessions,
+    mark,
     output_key,
     page_claim_key,
+    places,
+    plan_key,
+    position,
+    quotient,
     result_key,
+    rounded,
+    run_part,
     sha256_of,
+    worst_loss,
+    worth,
 )
+from ithildinruntime.journal import Journal, View, lone_legs, planned_orders
+from ithildinruntime.journal.initial_risk import Position, positions, result_before_cost
 
 from .alarms import REPORT_FIGURE, REPORT_HALT
 from .pages import Pages
 from .stage import halt_digest
 
-__all__ = ["RECONCILIATION", "DailyReport", "Missing", "ReportStage"]
+__all__ = [
+    "CLOSED",
+    "FALL",
+    "LONE_LEGS",
+    "PAST_WINDOW",
+    "RECONCILIATION",
+    "WORST_LOSS",
+    "ClosedResult",
+    "DailyReport",
+    "FallFigure",
+    "Gap",
+    "LoneLeg",
+    "Missing",
+    "PastWindow",
+    "Peak",
+    "ReportStage",
+    "WorstLoss",
+]
 
-_FORMAT = 1
-# The name the report gives the day's reconciliation where it shows it missing.
+# Format 2 adds the five figures read from the journal, and what the next report carries.
+_FORMAT = 2
+# The name the report gives each figure where it shows it missing, which a page's claim names.
 RECONCILIATION = "reconciliation"
+LONE_LEGS = "lone-legs"
+WORST_LOSS = "worst-loss"
+FALL = "fall"
+PAST_WINDOW = "past-window"
+CLOSED = "closed-results"
+_JOURNAL_FIGURES = (LONE_LEGS, WORST_LOSS, FALL, PAST_WINDOW, CLOSED)
+# The modes where a figure missing by construction pages nobody.
+_QUIET = frozenset({Mode.BACKTEST, Mode.SHADOW})
 
 
 class _Item(Protocol):
@@ -68,10 +165,95 @@ class _Item(Protocol):
 
 @dataclass(frozen=True)
 class Missing:
-    """A figure the report could not compute, and why."""
+    """A figure the report could not compute, why, and whether that pages.
+
+    `pages` is false only for a figure missing by construction on a backtest or
+    on shadow.
+    """
 
     figure: str
     why: str
+    pages: bool
+
+
+@dataclass(frozen=True)
+class LoneLeg:
+    """A pair left with one leg: its first leg's client order id, and the close's alarm's reason."""
+
+    scope: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class WorstLoss:
+    """One strategy's open position: its loss under the stress move, and that as a share of V."""
+
+    strategy: str
+    loss: Money
+    share: Rate
+
+
+@dataclass(frozen=True)
+class Peak:
+    """The highest value the stored valuations reached, and the earliest session it stood at."""
+
+    session: date
+    value: Money
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A session with no stored valuation, and why."""
+
+    session: date
+    why: str
+
+
+@dataclass(frozen=True)
+class FallFigure:
+    """The fall of the account's value from its peak.
+
+    - `peak` is the highest of the stored valuations and the report's own value.
+    - `share` is the fall from it to the report's own value, over the peak.
+    - `gaps` names each session read whose valuation is not stored, beside the
+      fall, and pages nothing.
+    - `rebuilt` says why the peak was read from the account's opening rather
+      than carried from the previous report, or is `None` where it was carried.
+    """
+
+    peak: Peak
+    share: Rate
+    gaps: tuple[Gap, ...]
+    rebuilt: str | None
+
+
+@dataclass(frozen=True)
+class PastWindow:
+    """An open position held past the stress move's window.
+
+    `opened` is the session of its opening `sending`, and `closes` the session
+    closes since.
+    """
+
+    strategy: str
+    opened: date
+    closes: int
+
+
+@dataclass(frozen=True)
+class ClosedResult:
+    """A closed position's result before cost, and its R multiple.
+
+    `opened` and `closed` are the numbers of the entries that opened and closed
+    it. `r` is the result over the position's initial risk, or `None` where the
+    initial risk is missing.
+    """
+
+    strategy: str
+    opened: int
+    closed: int
+    result: Money
+    r: Rate | None
 
 
 @dataclass(frozen=True)
@@ -80,16 +262,60 @@ class DailyReport:
 
     - `session` is the session it reports.
     - `close_halt` is the reason the read after the close halted, or `None`
-      where it did not.
+      where it did not. Where it halted, the journal the figures read may lack
+      the closing auction's fills.
     - `after_close` is what that read found of the session's orders, or `None`
       where it halted or its file could not be read.
     - `missing` names each figure the report could not compute.
+    - `read_through` is the number of the journal entry the figures read
+      through, which the next report lists closed results after, or `None`
+      where the journal could not be read.
+    - `peak` is the highest stored valuation, which the next report carries, or
+      `None` where it could not be read.
+    - `value` is the account's value at the session's last decision's marks, as
+      at that decision, which is shown and never carried.
+    - `closed_after` is the entry the closed results are listed after, or
+      `None` where the previous report could not be read, so every closed
+      result the journal holds is listed.
+    - Each figure is `None` where `missing` names it.
     """
 
     session: date
     close_halt: str | None
     after_close: AfterClose | None
     missing: tuple[Missing, ...]
+    read_through: int | None
+    peak: Peak | None
+    value: Money | None
+    lone_legs: tuple[LoneLeg, ...] | None
+    worst_losses: tuple[WorstLoss, ...] | None
+    fall: FallFigure | None
+    past_window: tuple[PastWindow, ...] | None
+    closed_after: int | None
+    closed_results: tuple[ClosedResult, ...] | None
+
+
+_MONEY = places(WorstLoss, "loss")
+_RATE = places(WorstLoss, "share")
+_NO_FIGURES: dict[str, object] = {
+    "read_through": None,
+    "peak": None,
+    "value": None,
+    "lone_legs": None,
+    "worst_losses": None,
+    "fall": None,
+    "past_window": None,
+    "closed_after": None,
+    "closed_results": None,
+}
+
+
+class _Previous:
+    """What the report reads of the previous session's report, or why it cannot."""
+
+    def __init__(self, report: DailyReport | None, why: str | None) -> None:
+        self.report = report
+        self.why = why
 
 
 class ReportStage:
@@ -97,7 +323,8 @@ class ReportStage:
 
     `decisions` is every decision time of the plan, which tells a session's last
     decision from the others. An empty one makes every decision its session's
-    last.
+    last. `store` and `account` give the journal the figures read, and
+    `records` the tracked stress records the worst loss holds the caps to.
     """
 
     def __init__(
@@ -112,12 +339,20 @@ class ReportStage:
         run: str,
         release: str,
         config_hashes: Mapping[str, str],
+        store: BlobStore,
+        account: str | None,
+        mode: Mode,
+        records: StressRecords,
     ) -> None:
         self._storage = storage
         self._pages = pages
         self._decisions = tuple(decisions)
         self._deployment = deployment
         self._plan_run = run
+        self._store = store
+        self._account = account
+        self._mode = Mode(mode)
+        self._records = records
         self._run = StageRun(
             storage,
             format=_FORMAT,
@@ -140,7 +375,7 @@ class ReportStage:
                 return decision.done()
             # A report an earlier attempt stored stands, and its figures are the ones paged.
             kept = decision.keep(
-                REPORT_OUTPUT, DailyReport, self._report(decision, session.day, at)
+                REPORT_OUTPUT, DailyReport, self._report(decision, sessions, session.day, at)
             )
             written, ref = kept.entry, kept.ref
         except Halt as halt:
@@ -154,6 +389,8 @@ class ReportStage:
             self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))
             return decision.halted(halt)
         for gap in written.missing:
+            if not gap.pages:
+                continue
             alarm = REPORT_FIGURE(
                 f"the daily report of {written.session.isoformat()} shows its {gap.figure} "
                 f"missing, and is written all the same: {gap.why}",
@@ -163,30 +400,361 @@ class ReportStage:
             self._pages.page(alarm, page_claim_key(self._deployment, self._plan_run, name))
         return decision.done(ref)
 
-    def _report(self, decision: StageDecision, day: date, at: datetime) -> DailyReport:
-        """The report of the session of `day`, from the close's result and its file."""
+    def _report(
+        self, decision: StageDecision, sessions: SessionTable, day: date, at: datetime
+    ) -> DailyReport:
+        """The report of the session of `day`: the reconciliation, then the journal's figures."""
+        close_halt, after_close, missing = self._reconciliation(decision, day, at)
+        figures = _Figures(self, decision, sessions, day, at)
+        return DailyReport(
+            session=day,
+            close_halt=close_halt,
+            after_close=after_close,
+            missing=(*missing, *figures.missing),
+            **figures.fields,
+        )
+
+    def _reconciliation(
+        self, decision: StageDecision, day: date, at: datetime
+    ) -> tuple[str | None, AfterClose | None, tuple[Missing, ...]]:
+        """The close's halt, or what its read found, or why the reconciliation is missing."""
         key = result_key(self._deployment, self._plan_run, at, CLOSE_STAGE)
+
+        def missing(why: str) -> tuple[None, None, tuple[Missing, ...]]:
+            return None, None, (Missing(RECONCILIATION, why, True),)
+
         try:
             found = self._storage.read_result(key, at)
         except Halt as halt:
-            return DailyReport(day, None, None, (Missing(RECONCILIATION, halt.reason),))
+            return missing(halt.reason)
         if found is None:
-            why = f"{key} is not stored"
-            return DailyReport(day, None, None, (Missing(RECONCILIATION, why),))
+            return missing(f"{key} is not stored")
         decision.names(BlobRef(key, sha256_of(encode(found))))
         if found.halt is not None:
-            return DailyReport(day, found.halt.reason, None, ())
+            return found.halt.reason, None, ()
         want = output_key(self._deployment, self._plan_run, at, CLOSE_STAGE, AFTER_CLOSE_OUTPUT)
         listed = [ref for ref in found.outputs if ref.key == want]
         if len(listed) != 1:
-            why = f"{key} lists {want} {len(listed)} times, not once"
-            return DailyReport(day, None, None, (Missing(RECONCILIATION, why),))
+            return missing(f"{key} lists {want} {len(listed)} times, not once")
         try:
             file = self._storage.read_output(key, found, listed[0], at, AfterClose)
         except Halt as halt:
-            return DailyReport(day, None, None, (Missing(RECONCILIATION, halt.reason),))
+            return missing(halt.reason)
         decision.names(listed[0])
         if len(file.entries) != 1:
-            why = f"{want} holds {len(file.entries)} entries, not one"
-            return DailyReport(day, None, None, (Missing(RECONCILIATION, why),))
-        return DailyReport(day, None, file.entries[0], ())
+            return missing(f"{want} holds {len(file.entries)} entries, not one")
+        return None, file.entries[0], ()
+
+    # What the figures read of other runs and of this one.
+
+    def _session_decisions(self, sessions: SessionTable, day: date) -> tuple[str, list[datetime]]:
+        """The run that holds the session of `day`, and its decisions in that session.
+
+        A backtest's run spans its sessions, so its own plan answers. Otherwise a
+        run is one session, keyed by its date, and its stored plan answers, with
+        no decision where it holds none. A plan the store refuses halts.
+        """
+        run = self._plan_run if self._mode is Mode.BACKTEST else run_part(self._mode, day, day)
+        if run == self._plan_run:
+            return run, [d for d in self._decisions if sessions.opened_by(d).day == day]
+        key = plan_key(self._deployment, run)
+        data = self._storage.find_blob(key)
+        if data is None:
+            return run, []
+        try:
+            plan = decode(data, Plan)
+        except CodecError as error:
+            raise Halt(f"{key} is no plan this release reads: {error}") from None
+        return run, [d.at for d in plan.decisions if sessions.opened_by(d.at).day == day]
+
+    def _previous(self, decision: StageDecision, sessions: SessionTable, day: date) -> _Previous:
+        """The report of the session before `day`, or why it cannot be read."""
+        try:
+            before = sessions.before(day).day
+            run, found = self._session_decisions(sessions, before)
+            if not found:
+                return _Previous(None, f"no run of {before.isoformat()} holds a decision")
+            last = max(found)
+            key = result_key(self._deployment, run, last, REPORT_STAGE)
+            result = self._storage.read_result(key, last)
+            if result is None:
+                return _Previous(None, f"{key} is not stored")
+            if result.halt is not None:
+                return _Previous(None, f"{key} holds a halt: {result.halt.reason}")
+            want = output_key(self._deployment, run, last, REPORT_STAGE, REPORT_OUTPUT)
+            listed = [ref for ref in result.outputs if ref.key == want]
+            if len(listed) != 1:
+                return _Previous(None, f"{key} lists {want} {len(listed)} times, not once")
+            file = self._storage.read_output(key, result, listed[0], last, DailyReport)
+        except Halt as halt:
+            return _Previous(None, halt.reason)
+        if len(file.entries) != 1:
+            return _Previous(None, f"{want} holds {len(file.entries)} entries, not one")
+        decision.names(listed[0])
+        return _Previous(file.entries[0], None)
+
+    def _valuation(
+        self, decision: StageDecision, sessions: SessionTable, day: date
+    ) -> Valuation | Gap:
+        """The valuation the first recover of the session of `day` stored, or the gap of none.
+
+        A session whose run holds no decision, or whose first recover stored no
+        result or a halt, is a gap, which pages nothing, since that halt or the
+        check on a session that never started paged on its own route. A store
+        that refuses or does not answer a read halts.
+        """
+        run, found = self._session_decisions(sessions, day)
+        if not found:
+            return Gap(day, f"no run of {day.isoformat()} holds a decision")
+        first = min(found)
+        key = result_key(self._deployment, run, first, RECOVER_STAGE)
+        result = self._storage.read_result(key, first)
+        if result is None:
+            return Gap(day, f"{key} is not stored")
+        if result.halt is not None:
+            return Gap(day, f"{key} holds a halt: {result.halt.reason}")
+        want = output_key(self._deployment, run, first, RECOVER_STAGE, VALUATION_OUTPUT)
+        listed = [ref for ref in result.outputs if ref.key == want]
+        if len(listed) != 1:
+            raise Halt(f"{key} lists {want} {len(listed)} times, not once")
+        file = self._storage.read_output(key, result, listed[0], first, Valuation)
+        if len(file.entries) != 1:
+            raise Halt(f"{want} holds {len(file.entries)} entries, not one")
+        decision.names(listed[0])
+        return file.entries[0]
+
+    def _no_broker(self, at: datetime) -> bool:
+        """Whether recover stored, at the decision `at`, the halt that shadow builds no broker."""
+        if self._mode is not Mode.SHADOW:
+            return False
+        key = result_key(self._deployment, self._plan_run, at, RECOVER_STAGE)
+        try:
+            found = self._storage.read_result(key, at)
+        except Halt:
+            return False
+        return (
+            found is not None
+            and found.halt is not None
+            and found.halt.reason.startswith(SHADOW_NO_BROKER)
+        )
+
+
+class _Figures:
+    """The five figures one report reads from the journal, and the ones it shows missing."""
+
+    def __init__(
+        self,
+        stage: ReportStage,
+        decision: StageDecision,
+        sessions: SessionTable,
+        day: date,
+        at: datetime,
+    ) -> None:
+        self._stage = stage
+        self._decision = decision
+        self._sessions = sessions
+        self._day = day
+        self._at = at
+        self.missing: list[Missing] = []
+        self.fields: dict[str, object] = dict(_NO_FIGURES)
+        self._read()
+
+    def _gap(self, figure: str, why: str, *, by_construction: bool) -> None:
+        quiet = by_construction and self._stage._mode in _QUIET  # noqa: SLF001
+        self.missing.append(Missing(figure, why, not quiet))
+
+    def _read(self) -> None:
+        stage, day = self._stage, self._day
+        account = stage._account  # noqa: SLF001
+        if account is None:
+            for figure in _JOURNAL_FIGURES:
+                why = "the monitoring worker names no account, so no journal is read"
+                self._gap(figure, why, by_construction=False)
+            return
+        try:
+            journal = Journal(stage._store, account)  # noqa: SLF001
+            view = journal.view()
+        except Halt as halt:
+            for figure in _JOURNAL_FIGURES:
+                self._gap(figure, halt.reason, by_construction=False)
+            return
+        if view.opened_at is None:
+            why = (
+                f"journal {account} holds no opening entry, since nothing has opened the "
+                "account, so it has no book"
+            )
+            for figure in _JOURNAL_FIGURES:
+                self._gap(figure, why, by_construction=True)
+            return
+        through = view.through.seq
+        self.fields["read_through"] = through
+        previous = stage._previous(self._decision, self._sessions, day)  # noqa: SLF001
+        self._lone_legs(view)
+        value, marks, book = self._marked(view)
+        self._worst_losses(book, marks, value)
+        self._fall(view, value, previous)
+        self._positions(journal, view, through, previous)
+
+    def _lone_legs(self, view: View) -> None:
+        try:
+            found = lone_legs(view, planned_orders(view, self._day), self._day)
+        except Halt as halt:
+            self._gap(LONE_LEGS, halt.reason, by_construction=False)
+            return
+        self.fields["lone_legs"] = tuple(LoneLeg(scope, reason) for scope, reason in found)
+
+    def _marked(
+        self, view: View
+    ) -> tuple[Decimal | Halt, Mapping[InstrumentId, Decimal], Book | None]:
+        """V at the session's last decision's marks, with the marks and the book, or the halt."""
+        try:
+            book = view.book
+            snapshot = self._decision.snapshot(DATA_STAGE)
+            prior = self._sessions.before(self._day).day
+            marks = {i: mark(snapshot, i, prior, self._at) for i in held(book)}
+            shares = {i: n for i in marks if (n := position(book, i)) != 0}
+            value = worth("the account's marked value", book.cash, shares, marks)
+        except Halt as halt:
+            return halt, {}, None
+        self.fields["value"] = rounded("the account's marked value", value, _MONEY)
+        return value, marks, book
+
+    def _worst_losses(
+        self, book: Book | None, marks: Mapping[InstrumentId, Decimal], value: Decimal | Halt
+    ) -> None:
+        stage, decision = self._stage, self._decision
+        if isinstance(value, Halt) or book is None:
+            why = value.reason if isinstance(value, Halt) else "the book could not be read"
+            self._gap(WORST_LOSS, why, by_construction=False)
+            return
+        strategies = sorted({*book.positions_by_strategy, *book.open_orders_by_strategy})
+        open_ = [s for s in strategies if held(book, s)]
+        if not open_:
+            self.fields["worst_losses"] = ()
+            return
+        try:
+            caps = decision.entry(RECOVER_STAGE, CAPS_OUTPUT, HardCaps)
+        except Halt as halt:
+            # Recover stores no caps at a decision it halted, as shadow's does with no broker.
+            no_broker = stage._no_broker(self._at)  # noqa: SLF001
+            self._gap(WORST_LOSS, halt.reason, by_construction=no_broker)
+            return
+        try:
+            if value <= 0:
+                raise Halt(
+                    "the account's marked value is not above zero, so no loss is a share of it"
+                )
+            limits = decision.entries(RISK_STAGE, CONSTRAINTS_OUTPUT, Constraints)
+            found: list[WorstLoss] = []
+            for strategy in open_:
+                own = [c for c in limits if c.strategy == strategy]
+                if len(own) != 1:
+                    raise Halt(
+                        f"the risk stage stored {len(own)} constraints of {strategy}, not one"
+                    )
+                move = hold_to_record(own[0], caps, stage._records).stress_move  # noqa: SLF001
+                loss = worst_loss(book, strategy, marks, move)
+                found.append(
+                    WorstLoss(
+                        strategy,
+                        rounded(f"{strategy}'s worst loss", loss, _MONEY, ROUND_CEILING),
+                        quotient(f"{strategy}'s worst loss over V", loss, value, _RATE),
+                    )
+                )
+        except Halt as halt:
+            self._gap(WORST_LOSS, halt.reason, by_construction=False)
+            return
+        self.fields["worst_losses"] = tuple(found)
+
+    def _fall(self, view: View, value: Decimal | Halt, previous: _Previous) -> None:
+        stage, sessions, day = self._stage, self._sessions, self._day
+        carried = previous.report.peak if previous.report is not None else None
+        try:
+            if previous.report is not None and carried is not None:
+                rebuilt = None
+                last = previous.report.session
+                days = [s.day for s in sessions.between(last, day) if s.day > last]
+            else:
+                rebuilt = previous.why or "the previous report holds no peak"
+                assert view.opened_at is not None
+                opened = sessions.opened_by(view.opened_at).day
+                days = [s.day for s in sessions.between(opened, day)]
+            gaps: list[Gap] = []
+            stored: list[tuple[date, Decimal]] = []
+            if carried is not None:
+                stored.append((carried.session, carried.value))
+            for one in days:
+                found = stage._valuation(self._decision, sessions, one)  # noqa: SLF001
+                if isinstance(found, Gap):
+                    gaps.append(found)
+                else:
+                    stored.append((found.session, found.value))
+            if not stored:
+                # On shadow every recover halts until it builds a broker, so none stores V.
+                quiet = bool(gaps) and all(SHADOW_NO_BROKER in gap.why for gap in gaps)
+                why = "no session stored a valuation, so there is no peak to fall from"
+                self._gap(FALL, why, by_construction=quiet and stage._no_broker(self._at))  # noqa: SLF001
+                return
+            peak = fall_from_peak(stored)
+            self.fields["peak"] = Peak(peak.peak_session, peak.peak)
+            if isinstance(value, Halt):
+                raise value
+            fall = fall_from_peak([*stored, (day, value)])
+        except Halt as halt:
+            self._gap(FALL, halt.reason, by_construction=False)
+            return
+        self.fields["fall"] = FallFigure(
+            peak=Peak(fall.peak_session, rounded("the peak", fall.peak, _MONEY)),
+            share=fall.share(_RATE),
+            gaps=tuple(gaps),
+            rebuilt=rebuilt,
+        )
+
+    def _positions(self, journal: Journal, view: View, through: int, previous: _Previous) -> None:
+        """The positions past the window and the closed results, from one read of the positions."""
+        try:
+            found = [p for p in positions(journal) if p.opened <= through]
+        except Halt as halt:
+            self._gap(PAST_WINDOW, halt.reason, by_construction=False)
+            self._gap(CLOSED, halt.reason, by_construction=False)
+            return
+        is_open = [p for p in found if p.closed is None or p.closed > through]
+        closed = [p for p in found if p.closed is not None and p.closed <= through]
+        try:
+            self.fields["past_window"] = tuple(
+                one for p in is_open if (one := self._past(view, p)) is not None
+            )
+        except Halt as halt:
+            self._gap(PAST_WINDOW, halt.reason, by_construction=False)
+        after = previous.report.read_through if previous.report is not None else None
+        try:
+            listed = []
+            for p in closed:
+                if after is not None and p.closed is not None and p.closed <= after:
+                    continue
+                result = result_before_cost(view, p)
+                risk = p.initial_risk
+                r = None if risk is None else quotient("the R multiple", result, risk, _RATE)
+                if r is None or r < -1:
+                    assert p.closed is not None
+                    money = rounded("the result before cost", result, _MONEY)
+                    listed.append(ClosedResult(p.strategy, p.opened, p.closed, money, r))
+        except Halt as halt:
+            self._gap(CLOSED, halt.reason, by_construction=False)
+            return
+        self.fields["closed_after"] = after
+        self.fields["closed_results"] = tuple(listed)
+
+    def _past(self, view: View, held_open: Position) -> PastWindow | None:
+        """The position where more session closes than the window have passed since it opened."""
+        name = held_open.counted[0].client_order_id
+        order = view.orders.get(name)
+        if order is None or order.sent_at is None:
+            raise Halt(
+                f"the order {name} that opened a position of {held_open.strategy} has no sending"
+            )
+        opened = self._sessions.opened_by(order.sent_at).day
+        closes = len(self._sessions.between(opened, self._day)) - 1
+        if closes <= STRESS_WINDOW:
+            return None
+        return PastWindow(held_open.strategy, opened, closes)

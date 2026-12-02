@@ -174,6 +174,13 @@ ROWS = [
         (role, "s3:PutObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False)
         for role in ("data", "alpha", "cost", "risk", "portfolio", "monitoring")
     ],
+    # The daily report reads the account's journal, and no other account's.
+    ("monitoring", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), True),
+    ("monitoring", "s3:GetObject", obj(keys.journal_entry_key("paper1", 7)), False),
+    *[
+        (role, "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False)
+        for role in ("data", "alpha", "cost", "risk", "portfolio")
+    ],
     # The account's lease is execution's, and the plans' leases nobody's here.
     ("execution", "s3:PutObject", obj(keys.account_lease_key(ACCOUNT)), True),
     ("execution", "s3:PutObject", obj(keys.plan_lease_key(DEPLOYMENT, RUN)), False),

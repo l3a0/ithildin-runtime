@@ -13,9 +13,10 @@ no load either: the watch pages the load the release fixes and reads the VM's
 own, as `monitoring/watch.py` says.
 
 The worker also runs the daily report's row, `REPORT_ROW`, where the table holds
-it, after the read after the close. In shadow, paper and live its stage and its
-ping-only entries read the age of the report, through one `JobAges`. A backtest
-reads none, since its one run spans many sessions.
+it, after the read after the close. The report reads the deployment's account's
+journal, which the worker names, and the tracked stress records. In shadow, paper
+and live its stage and its ping-only entries read the age of the report, through
+one `JobAges`. A backtest reads none, since its one run spans many sessions.
 
 It runs the comparison with a replay of the same day, `REPLAY_ROW`, where the
 table holds it, after the send stage. Its bound is half of the supervisor's
@@ -28,6 +29,7 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime
+from pathlib import Path
 
 from ithildinruntime.core import (
     CLOSE_STAGE,
@@ -35,6 +37,7 @@ from ithildinruntime.core import (
     REPLAY_STAGE,
     REPORT_STAGE,
     SEND_STAGE,
+    STRESS_MOVES,
     BlobStore,
     Clock,
     Host,
@@ -43,6 +46,7 @@ from ithildinruntime.core import (
     StageKind,
     Storage,
     Timer,
+    read_records,
 )
 from ithildinruntime.monitoring import (
     DeadMan,
@@ -106,7 +110,14 @@ class MonitoringWorker:
         load: Callable[[Plan], Sequence[LoadFinding]] | None = None,
         host: Host | None = None,
         boot: str | None = None,
+        account: str | None = None,
+        stress_moves: Path = STRESS_MOVES,
     ) -> None:
+        """`account` is the deployment's account, whose journal the daily report reads.
+
+        A worker that names none writes a report with each figure it reads from the
+        journal missing, which pages.
+        """
         instance = f"monitoring@{deployment}-{secrets.token_hex(4)}"
         record = _guarded(record)
         self.pages = Pages(
@@ -215,6 +226,10 @@ class MonitoringWorker:
                 run=plan.run,
                 release=plan.release,
                 config_hashes=table.hashes_for(reported.name),
+                store=store,
+                account=account,
+                mode=mode,
+                records=read_records(stress_moves),
             )
         if REPLAY_STAGE in {stage.name for stage in table.stages}:
             replayed = table.stage(REPLAY_STAGE)

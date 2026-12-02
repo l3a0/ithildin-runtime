@@ -52,7 +52,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from typing import Protocol
 
 from ithildinruntime.core import (
@@ -64,19 +63,15 @@ from ithildinruntime.core import (
     DecisionResult,
     Halt,
     Kind,
-    OrderIntent,
     OrderRecord,
     Progress,
     StageDecision,
     StageKind,
     StageRun,
     Storage,
-    exact_product,
-    exact_total,
     load_sessions,
 )
-from ithildinruntime.core.broker_step import leg_name
-from ithildinruntime.journal import ENDED, DecisionEntry, View
+from ithildinruntime.journal import ENDED, lone_legs, planned_orders
 
 from .account import Account
 from .alarms import CLOSE_READ, LONE_LEG
@@ -89,7 +84,6 @@ __all__ = ["READ_AFTER", "CloseStage", "lone_legs"]
 _FORMAT = 1
 # How long after a session's close the read waits, so a closing auction's fills have posted.
 READ_AFTER = timedelta(minutes=5)
-_ZERO = Decimal(0)
 
 
 class _Item(Protocol):
@@ -204,7 +198,7 @@ class CloseStage:
             # recover, which reads the same fills before any order, holds it where it stands.
             holds=False,
         )
-        planned = _planned(view, day)
+        planned = planned_orders(view, day)
         for scope, reason in lone_legs(view, planned, day):
             self._alarm(LONE_LEG, reason, scope, report)
         names = [o.client_order_id for _, o in planned]
@@ -233,80 +227,3 @@ def _unsettled(order: OrderRecord, late: Mapping[str, int]) -> str:
     if (took := late.get(name)) is not None:
         said += f", a late order under an older lease, as entry {took} names it"
     return said
-
-
-def _planned(view: View, day: date) -> list[tuple[DecisionEntry, OrderIntent]]:
-    """Each order the decisions of the session of `day` planned, in the order they were planned."""
-    sessions = load_sessions()
-    return [
-        (entry, intent)
-        for _, entry in sorted(view.decisions.items())
-        if sessions.opened_by(entry.decision_at).day == day
-        for intent in entry.orders
-    ]
-
-
-def lone_legs(
-    view: View, planned: Iterable[tuple[DecisionEntry, OrderIntent]], day: date
-) -> list[tuple[str, str]]:
-    """Each lone leg the session of `day` left, as the alarm's scope and its reason.
-
-    A strategy's orders in one decision are its legs, and a pair is two or more.
-    It is a lone leg where after the close the legs have not each filled the
-    same share of what they asked, so the fills leave a net exposure the
-    decision did not ask for. A pair filled at its own ratio, in part or whole,
-    or not at all, is none. The reason names each leg, its filled and asked
-    shares and its state, and the net exposure, the sum of its legs' fills at
-    their prices, a buy above zero.
-
-    It is one check, at the read after the close, which a read that halts never
-    reaches. The check a written time after a first fill, which alerts whether
-    or not a halt holds, is #11's, as #50 asks.
-    """
-    pairs: dict[tuple[datetime, str], list[OrderIntent]] = {}
-    for entry, intent in planned:
-        pairs.setdefault((entry.decision_at, intent.strategy), []).append(intent)
-    found = []
-    for (at, strategy), legs in pairs.items():
-        if len(legs) < 2:
-            continue
-        held = [(leg, view.orders.get(leg.client_order_id)) for leg in legs]
-        filled = [order.filled if order is not None else _ZERO for _, order in held]
-        first, asked = filled[0], legs[0].qty
-        # Each leg's share filled, compared across by cross products, so no division rounds.
-        if all(
-            exact_product("a leg's share", f, asked)
-            == exact_product("a leg's share", first, leg.qty)
-            for leg, f in zip(legs, filled, strict=True)
-        ):
-            continue
-        said = [
-            f"{leg_name(leg, _shown(leg, order))} filled {f} of {leg.qty}, "
-            f"{order.state if order is not None else 'with no entry'}"
-            for (leg, order), f in zip(held, filled, strict=True)
-        ]
-        net = _exposure(view, [order for _, order in held if order is not None])
-        reason = (
-            f"the pair of {strategy} decided at {at.isoformat()} has a lone leg after the close "
-            f"of {day.isoformat()}: {'; '.join(said)}, a net exposure of {net} at its fill prices"
-        )
-        found.append((legs[0].client_order_id, reason))
-    return found
-
-
-def _shown(leg: OrderIntent, order: OrderRecord | None) -> str:
-    """A leg's id as the broker's site shows it, or its client order id before an `ack`."""
-    if order is not None and order.broker_order_id:
-        return order.broker_order_id
-    return leg.client_order_id
-
-
-def _exposure(view: View, orders: list[OrderRecord]) -> Decimal:
-    """The sum of each fill of `orders` at its price, a buy above zero."""
-    brokers = {o.broker_order_id for o in orders if o.broker_order_id is not None}
-    moves = [
-        exact_product("a fill's worth", f.qty, f.price)
-        for f in view.fills.values()
-        if f.broker_order_id in brokers
-    ]
-    return exact_total("the net exposure", (_ZERO, *moves))

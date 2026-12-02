@@ -20,6 +20,7 @@ from .chain import (
 )
 from .entries import *  # noqa: F403
 from .entries import __all__ as _entries
+from .lone_legs import lone_legs, planned_orders
 from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from, may_be_lost
 from .stop import Owed, orphan_firing, owed, read_stop, stop_blob, verdict_firing
 
@@ -39,10 +40,12 @@ __all__ = [
     "Repeat",
     "RowCancel",
     "View",
+    "lone_legs",
     "lost_from",
     "may_be_lost",
     "orphan_firing",
     "owed",
+    "planned_orders",
     "read_stop",
     "stop_blob",
     "verdict_firing",

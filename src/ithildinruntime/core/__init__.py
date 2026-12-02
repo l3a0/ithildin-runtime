@@ -10,7 +10,7 @@ from .accounts import *  # noqa: F403
 from .accounts import __all__ as _accounts
 from .alarms import *  # noqa: F403
 from .alarms import __all__ as _alarms
-from .broker import BrokerUnavailable, error_name
+from .broker import SHADOW_NO_BROKER, BrokerUnavailable, error_name
 from .clock import *  # noqa: F403
 from .clock import __all__ as _clock
 from .codec import (
@@ -129,6 +129,7 @@ __all__ = [
     "RISK_STAGE",
     "SCHEDULE_OUTPUT",
     "SEND_STAGE",
+    "SHADOW_NO_BROKER",
     "SWITCH_STAGE",
     "SIGNALS_OUTPUT",
     "SIZING_OUTPUT",

@@ -68,6 +68,16 @@
     },
     {
       "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/journal/shadow1/*"
+      ],
+      "Sid": "ReadTheJournal"
+    },
+    {
+      "Action": [
         "iam:PassRole"
       ],
       "Effect": "Deny",

@@ -54,6 +54,7 @@ from ithildinruntime.core import (
     DAILY,
     STRATEGIES,
     STRESS_MOVES,
+    STRESS_WINDOW,
     Bar,
     Bucket,
     Clock,
@@ -138,7 +139,7 @@ def measure(
         return reading
 
     for leg, start in starts.items():
-        read((leg,), start, 2)
+        read((leg,), start, STRESS_WINDOW)
     bars: dict[InstrumentId, list[Bar]] = {leg: [] for leg in starts}
     flagged: list[FlaggedBar] = []
     for first, last in spans:
@@ -155,7 +156,7 @@ def measure(
         if not any(_changes(own, seam) for own in bars.values()):
             raise Halt(f"no leg changes series at the seam {seam.isoformat()}")
     known = _splits_held(bars, record_of_splits, clock.now())
-    two, one = largest_move(bars, 2), largest_move(bars, 1)
+    two, one = largest_move(bars, STRESS_WINDOW), largest_move(bars, 1)
     # m is the larger of the two, and a tie names the two-session move.
     larger = one.move if one.move.size > two.move.size else two.move
     (manifest,) = manifests

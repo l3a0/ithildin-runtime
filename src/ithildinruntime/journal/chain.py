@@ -92,8 +92,8 @@ class NumberTaken(Exception):
 class Journal:
     """One account's journal, read and added to through a `BlobStore`.
 
-    Execution builds the one `OrderPath` holds and monitoring the one
-    `Monitoring` holds, each from the store and the account handed to it. No
+    Execution builds the one `OrderPath` holds and monitoring's `ReportStage`
+    one for each daily report, each from the store and the account handed to it. No
     code outside execution, monitoring, the supervisor and the `ithildin` tool
     may import this package, which tests/test_import_rule.py holds.
 

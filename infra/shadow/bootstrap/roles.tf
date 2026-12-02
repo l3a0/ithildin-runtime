@@ -334,6 +334,13 @@ locals {
         Action   = ["s3:GetObject"]
         Resource = ["${local.bucket}/heartbeats/${local.deployment}/supervisor/*"]
       },
+      {
+        # The account's journal, which the daily report's figures read and never write.
+        Sid      = "ReadTheJournal"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["${local.bucket}/journal/${local.account}/*"]
+      },
     ]
   })
 }

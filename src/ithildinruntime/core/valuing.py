@@ -13,14 +13,14 @@ that holds a value that is not finite halts naming it.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from datetime import date, datetime
 from decimal import Decimal
 from enum import StrEnum
 from typing import NamedTuple
 
 from .codec import places
-from .exact import exact_total, finite, rounded, worth
+from .exact import exact_product, exact_total, finite, quotient, rounded, worth
 from .halt import Halt
 from .names import DAILY, is_unstated
 from .quotes import midpoint, require_quote
@@ -37,9 +37,11 @@ from .sessions import load_sessions, require_utc
 __all__ = [
     "Effect",
     "Exposure",
+    "Fall",
     "Series",
     "classify",
     "exposure",
+    "fall_from_peak",
     "held",
     "mark",
     "position",
@@ -47,6 +49,7 @@ __all__ = [
     "session_close",
     "unstated_fields",
     "value_book",
+    "worst_loss",
 ]
 
 _VALUE_PLACES = places(Valuation, "value")
@@ -222,6 +225,87 @@ def value_book(book: Book, snapshot: Snapshot, session: date) -> Valuation:
         marks=marks,
         replayed_through=book.replayed_through,
     )
+
+
+def worst_loss(
+    book: Book,
+    strategy: str,
+    marks: Mapping[InstrumentId, Decimal],
+    stress_move: Decimal,
+    intent: OrderIntent | None = None,
+) -> Decimal:
+    """One strategy's loss under the stress move, every leg moving against it, exact.
+
+    Each instrument of `marks` counts the end of the strategy's range in it that
+    lies further from zero, at its mark, times the stress move. `intent` counts
+    as one more order, as `exposure` counts one. The gate rounds the figure up to
+    its verdict's places, and the daily report shows it as a share of V.
+    """
+    return exact_total(
+        "the worst loss",
+        (
+            exact_product(
+                f"the worst loss in {instrument}",
+                exposure(book, instrument, intent, strategy).size,
+                price,
+                stress_move,
+            )
+            for instrument, price in marks.items()
+        ),
+    )
+
+
+class Fall(NamedTuple):
+    """How far the account's value stands below its peak.
+
+    - `peak` is the highest value of the series, and `peak_session` the
+      earliest session it stood at.
+    - `value` is the series' last value, of `session`.
+    - `fall` is the peak less that value, never below zero.
+    """
+
+    peak: Decimal
+    peak_session: date
+    value: Decimal
+    session: date
+    fall: Decimal
+
+    def share(self, n: int) -> Decimal:
+        """The fall as a share of the peak, rounded at `n` places."""
+        return quotient("the fall from the peak", self.fall, self.peak, n)
+
+
+def fall_from_peak(series: Iterable[tuple[date, Decimal]]) -> Fall:
+    """The fall of the last value from the highest, over values each of one session.
+
+    docs/design.md's `### A result is measured against the risk it took, and size
+    answers to what the owner can bear` reads the fall from one calculation, for
+    the daily report and for a size proposal alike. The series runs oldest first,
+    one value a session. It halts on an empty series, on a session that is not
+    after the one before it, on a value that is not finite, and on a peak at or
+    below zero, where a share of it says nothing.
+    """
+    peak: tuple[date, Decimal] | None = None
+    last: tuple[date, Decimal] | None = None
+    for session, value in series:
+        finite(f"the value of {session.isoformat()}", value)
+        if last is not None and session <= last[0]:
+            raise Halt(
+                f"the value of {session.isoformat()} follows that of {last[0].isoformat()}, "
+                "and a series runs one session after another"
+            )
+        if peak is None or value > peak[1]:
+            peak = (session, value)
+        last = (session, value)
+    if peak is None or last is None:
+        raise Halt("there is no value, so there is no peak to fall from")
+    if peak[1] <= 0:
+        raise Halt(
+            f"the peak of {peak[0].isoformat()} is {peak[1]}, not above zero, so no fall "
+            "from it is a share"
+        )
+    fall = exact_total("the fall from the peak", (peak[1], -last[1]))
+    return Fall(peak[1], peak[0], last[1], last[0], fall)
 
 
 class Series(NamedTuple):

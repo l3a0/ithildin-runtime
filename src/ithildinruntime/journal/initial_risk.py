@@ -19,6 +19,10 @@ comes from the journal alone` says how this module reads it. In short:
   loss its verdict journaled, whatever came after its sending. Initial risk is
   the largest of those figures, and missing where any one is not finite and
   positive.
+- A position's result before cost is the cash its counted orders' fills moved,
+  each fill's shares at its price, a sale adding. Fees are left out, since the
+  journal carries no fee on a fill, and the daily report reads the result over
+  initial risk as its R multiple.
 """
 
 from __future__ import annotations
@@ -27,14 +31,14 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import NamedTuple
 
-from ithildinruntime.core import Halt
+from ithildinruntime.core import Halt, exact_product, exact_total
 
 from .book import View, after
 from .chain import Journal
 from .entries import SendingEntry, VerdictEntry, record_of
 from .orders import NOT_SENT, OPEN
 
-__all__ = ["WORKING", "Counted", "Position", "positions"]
+__all__ = ["WORKING", "Counted", "Position", "positions", "result_before_cost"]
 
 # An order in one of these is with the broker, or may be, so it keeps its strategy off flat.
 # An order in `NOT_SENT` has no `sending`, so nothing of it can have left.
@@ -125,6 +129,26 @@ def positions(journal: Journal) -> tuple[Position, ...]:
     view.book  # noqa: B018
     found.extend(held.values())
     return tuple(sorted(found, key=lambda position: position.opened))
+
+
+def result_before_cost(view: View, position: Position) -> Decimal:
+    """The cash the fills of a position's counted orders moved, a sale adding and fees left out.
+
+    `view` is a view of the journal through the position's close or later, so it
+    holds every fill of those orders. An order with no broker's id has no fill.
+    """
+    names = {one.client_order_id for one in position.counted}
+    ids = {
+        order.broker_order_id
+        for name, order in view.orders.items()
+        if name in names and order.broker_order_id is not None
+    }
+    moves = [
+        exact_product("a fill's cash", -fill.qty, fill.price)
+        for fill in view.fills.values()
+        if fill.broker_order_id in ids
+    ]
+    return exact_total("the result before cost", (Decimal(0), *moves))
 
 
 def _flat(view: View, strategy: str, seq: int) -> bool:

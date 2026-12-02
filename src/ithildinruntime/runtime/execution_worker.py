@@ -41,6 +41,7 @@ from ithildinruntime.core import (
     RECOVER_STAGE,
     RISK_STAGE,
     SEND_STAGE,
+    SHADOW_NO_BROKER,
     Alerts,
     BlobStore,
     Broker,
@@ -409,7 +410,7 @@ def _brokers(
         return Halt("no broker is built: the mode is none of backtest, shadow, paper and live")
     match known:
         case Mode.SHADOW:
-            return Halt(f"no broker is built on shadow until {_SHADOW} is closed")
+            return Halt(f"{SHADOW_NO_BROKER} until {_SHADOW} is closed")
         case Mode.PAPER:
             return Halt(f"no broker is built on paper until {_PAPER} is, once {_SHADOW} is closed")
         case Mode.LIVE:

@@ -74,6 +74,7 @@ from ithildinruntime.core import (
     smaller_stop,
     tighten,
     to_utc,
+    worst_loss,
     worth,
 )
 
@@ -564,18 +565,7 @@ def _worst_loss(intent: OrderIntent, book: Book, read: _Read) -> Decimal | None:
     """
     if not intent.strategy:
         return None
-    worst = exact_total(
-        "the worst loss",
-        (
-            exact_product(
-                f"the worst loss in {i}",
-                exposure(book, i, intent, intent.strategy).size,
-                price,
-                read.stress_move,
-            )
-            for i, price in read.marks.items()
-        ),
-    )
+    worst = worst_loss(book, intent.strategy, read.marks, read.stress_move, intent)
     return rounded("the worst loss", worst, _MONEY, ROUND_CEILING)
 
 
