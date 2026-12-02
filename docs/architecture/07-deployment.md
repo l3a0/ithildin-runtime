@@ -384,7 +384,7 @@ A cap reached late never refuses the next morning, because the start timer's ser
 
 #### Which units have no start limit
 
-Execution's units, and capture's once this platform runs it, are the exception under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault): they have no start limit and use a growing delay. Execution's also come up halted past the count and restart on any exit until the stop timer stops the run's units, a clean one included, so something always serves a cancel. Capture never halts. Execution's units carry `Restart=always`, `StartLimitIntervalSec=0`, and a delay that starts at `RestartSec=5s` and grows over `RestartSteps=6` to `RestartMaxDelaySec=5min`, so a crash loop restarts 17 times in its first hour and 12 an hour after that. The handler pages it once and again each hour, as [How a failure reaches the owner](#how-a-failure-reaches-the-owner) says. The two back-off settings need systemd 254 or later, and the VM's Ubuntu 26.04 and CI's `ubuntu-26.04-arm` runner both carry 259. `Restart=always` also restarts a clean exit, such as execution's once the run's stop is stored, every 5 minutes at most and with no page, until the stop timer stops the target. design.md asks that this maximum delay, plus the time from a start to serving a cancel, sit below monitoring's kill switch deadline, and writing that bound is [#32](https://github.com/l3a0/ithildin-runtime/issues/32)'s.
+Execution's units, and capture's once this platform runs it, are the exception under [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault): they have no start limit and use a growing delay. Execution's also come up halted past the count and restart on any exit until the stop timer stops the run's units, a clean one included, so something always serves a cancel. Capture never halts. Execution's units carry `Restart=always`, `StartLimitIntervalSec=0`, and a delay that starts at `RestartSec=5s` and grows over `RestartSteps=6` to `RestartMaxDelaySec=5min`, so a crash loop restarts 17 times in its first hour and 12 an hour after that. The handler pages it once and again each hour while each read of its state gets the same answer, as [How a failure reaches the owner](#how-a-failure-reaches-the-owner) says. The two back-off settings need systemd 254 or later, and the VM's Ubuntu 26.04 and CI's `ubuntu-26.04-arm` runner both carry 259. `Restart=always` also restarts a clean exit, such as execution's once the run's stop is stored, every 5 minutes at most and with no page, until the stop timer stops the target. design.md asks that this maximum delay, plus the time from a start to serving a cancel, sit below monitoring's kill switch deadline, and writing that bound is [#32](https://github.com/l3a0/ithildin-runtime/issues/32)'s.
 
 #### How the host catches a frozen worker
 
@@ -407,7 +407,7 @@ flowchart TB
     fails --> record
     stale --> record
     record --> limit
-    pages["The OnFailure handler pages that the unit restarts,<br/>once, and again each hour it goes on"]
+    pages["The OnFailure handler pages that the unit restarts,<br/>once, and again each hour it goes on<br/>while each read gets the same answer"]
     limit -->|"no"| pages
     pages --> restart
     limit -->|"yes, so the unit fails"| alarm
@@ -417,7 +417,7 @@ flowchart TB
 
 An `OnFailure` handler on the host sends its alarm, with the reason, to the environment's push topic when any unit, or the Docker daemon itself, fails or reaches its limit, so a failure no container can see still reaches the owner. systemd starts the handler on every failure, a restarted one included, because no unit sets `RestartMode=direct`. The page's title says which of four outcomes it is: the unit failed and restarts, failed and stays down, reached its start limit, or failed and its state could not be read.
 
-A crash loop pages once an hour while each read of its state gets the same answer, by the host's own rule, so it cannot spend the push server's daily limit. Where systemd answers only some reads, it pages on each switch between an answered and an unread state. The rule is the host's own, beside the forwarder's pager, because the handler must page when the image or the forwarder is what failed, and it times on the monotonic clock.
+A crash loop pages once an hour while each read of its state gets the same answer, by the host's own rule, so it cannot spend the push server's daily limit. The rule is the host's own, beside the forwarder's pager, because the handler must page when the image or the forwarder is what failed, and it times on the monotonic clock.
 
 1. The first failure of a unit in a run pages.
 2. A unit that fails and restarts again pages again only an hour after its last page, so execution's crash loop pages once an hour for each instance rather than once a restart. A unit whose state could not be read is held the same way, since it may be restarting. Only an exact repeat of the last page is held, so a unit whose reads switch between answered and unread pages on each switch. A unit that stays down or reached its limit is never held, because it fails again only after a person or the timer starts it, and each such failure is news.
