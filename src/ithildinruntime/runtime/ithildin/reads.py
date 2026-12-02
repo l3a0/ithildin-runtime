@@ -12,8 +12,9 @@ incident, when the store itself may be failing. Five rules follow.
    one line naming its key and the store's answer, and the rest still prints.
    The command's exit code is the worst seen: `UNREACHABLE` where the store did
    not answer or answered 5xx, which a rerun may cure, `REFUSED` where it gave
-   any other answer, such as a 403 or an expired login, or a blob is not one
-   this checkout reads, and `DONE` otherwise. A read the release test makes
+   any other answer, such as a 403 or a session token S3 rejects, or a blob is
+   not one this checkout reads, and `DONE` otherwise. A login the laptop
+   cannot load or refresh sends no read, so it counts as no answer. A read the release test makes
    counts the same, though the test words its own reason.
 3. **Blobs of other packages are read as JSON.** A hold (`execution.holds.HoldBlob`),
    an absent lease's halt (`execution.lease.AbsentHalt`) and monitoring's ping
@@ -238,8 +239,8 @@ def halt_explain(
                 _run_halt(read, account, run, keys, now)
         read.say(
             "a decision's own halt is not listed, because it ends with its decision. "
-            f"`ithildin status --account {account.name}` names each stage's latest result and "
-            "newest halt, with the command that shows it"
+            f"`ithildin status --account {account.name}` names each stage's latest result, with "
+            "the command that shows a halt"
         )
         return read.code
     read = _Reader(store, say)
@@ -351,10 +352,13 @@ def _stop(read: _Reader, account: Account, view: View | None, now: datetime) -> 
             if latch.covered
             else ""
         )
-    read.say(
-        f"loss stop: fired: {what}.{stored} Clear it with `ithildin stop clear --account "
-        f"{account.name} --fired {fired} --reason <why>`"
+    step = (
+        "Run the command again once the journal can be read, which names the entry to clear"
+        if view is None
+        else f"Clear it with `ithildin stop clear --account {account.name} --fired {fired} "
+        "--reason <why>`"
     )
+    read.say(f"loss stop: fired: {what}.{stored} {step}")
 
 
 def _lease(read: _Reader, account: Account, now: datetime) -> None:
@@ -414,7 +418,13 @@ def _firings(
     # make, so the list raises on neither.
     found = open_firings(keys, read.find, account.name, clears, unmatched)
     if not found:
-        read.say("open halts: none" if not missed else "open halts: none in the folders listed")
+        read.say(
+            "open halts: none"
+            if not missed
+            else "open halts: not known, since no halts folder could be listed"
+            if len(missed) == 2
+            else "open halts: none in the folders listed"
+        )
         return found
     for firing in found:
         _firing(read, account, view, firing, now)
@@ -537,14 +547,9 @@ def _run_halt(
         read.failed(f"run {run}'s halt", error)
         return "halted"
     if say:
-        ended = (
-            ""
-            if run >= f"{now:%Y-%m-%d}"
-            else " The run has ended, and any strategy halt it left is listed above"
-        )
         read.say(
             f"run {run} halt: {halted.reason}. Stored {_when(halted.halted_at, now)}, at {key}. "
-            f"It stops every new order of the run, and its cancels still go out.{ended}"
+            "It stops every new order of the run, and its cancels still go out"
         )
     return f"halted: {halted.reason}"
 
@@ -573,27 +578,23 @@ def _run(read: _Reader, account: Account, run: str, keys: list[str], now: dateti
     if not results:
         read.say(f"run {run}: no stage has stored a result yet")
     for stage, named in sorted(results.items()):
-        # Newest first: the latest result, then the newest halt where the latest is no halt.
-        for place, (decision, key) in enumerate(sorted(named.items(), reverse=True)):
-            data = read.get(key, f"run {run}'s result of {stage}")
-            if not isinstance(data, bytes):
-                break
-            try:
-                result = decode(data, DecisionResult)
-            except CodecError as error:
-                read.failed(f"result {key}", error)
-                break
-            if result.halt is None:
-                if place == 0:
-                    read.say(f"run {run} stage {stage}: decision {decision} succeeded")
-                continue
-            latest = "decision" if place == 0 else "its newest halt was at decision"
+        decision = max(named)
+        data = read.get(named[decision], f"run {run}'s result of {stage}")
+        if not isinstance(data, bytes):
+            continue
+        try:
+            result = decode(data, DecisionResult)
+        except CodecError as error:
+            read.failed(f"result {named[decision]}", error)
+            continue
+        if result.halt is None:
+            read.say(f"run {run} stage {stage}: decision {decision} succeeded")
+        else:
             read.say(
-                f"run {run} stage {stage}: {latest} {decision}, which halted: "
+                f"run {run} stage {stage}: decision {decision}, which halted: "
                 f"{result.halt.reason}. Read it with `ithildin halt explain --account "
                 f"{account.name} {deployment}/{run}/{decision}/{stage}`"
             )
-            break
 
 
 def _beats(read: _Reader, account: Account, now: datetime) -> None:

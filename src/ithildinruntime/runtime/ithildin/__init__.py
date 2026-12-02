@@ -99,7 +99,15 @@ def _entry(text: str) -> int:
 def _tools(place: Account) -> Tools:
     """The tools a command runs with on a laptop: the person's AWS login, and `gh`."""
     clients = AwsClients(place.region)
-    if clients.method() is None:
+    try:
+        method = clients.method()
+    except Exception as error:
+        # botocore raises here, before any request, for a login whose session it cannot load.
+        raise Unreachable(
+            f"the AWS login could not be loaded ({type(error).__name__}). Sign in with aws login "
+            "and run it again"
+        ) from None
+    if method is None:
         raise Unreachable("no AWS login was found. Sign in with aws login and run it again")
     return Tools(S3Store(clients.s3(), place.bucket), clients.caller, GhCli(), SystemTimer().now)
 

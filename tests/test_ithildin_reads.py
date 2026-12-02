@@ -343,9 +343,6 @@ def test_status_shows_each_recent_run_its_digests_and_each_stages_latest_result(
     assert lines_of(out, f"run {RUN}") == [
         f"{NAME} run {RUN}: halted: a fault. Its supervisor's starts used {DIGEST}",
         f"{NAME} run {RUN} stage data: decision 20261201T194000Z succeeded",
-        f"{NAME} run {RUN} stage data: its newest halt was at decision 20261201T184000Z, which "
-        f"halted: old. Read it with `ithildin halt explain --account {NAME} "
-        f"shadow/{RUN}/20261201T184000Z/data`",
         f"{NAME} run {RUN} stage monitoring: decision 20261201T194000Z, which halted: the store "
         f"did not answer. Read it with `ithildin halt explain --account {NAME} "
         f"shadow/{RUN}/20261201T194000Z/monitoring`",
@@ -436,8 +433,8 @@ def test_halt_explain_with_no_id_lists_every_open_halt(argv: list[str]) -> None:
 
 END = (
     f"{NAME} a decision's own halt is not listed, because it ends with its decision. `ithildin "
-    f"status --account {NAME}` names each stage's latest result and newest halt, with the "
-    "command that shows it"
+    f"status --account {NAME}` names each stage's latest result, with the command that shows a "
+    "halt"
 )
 
 
@@ -543,12 +540,17 @@ def test_halt_explain_refuses_an_id_that_names_nothing_stored(given: str, said: 
     store, _ = base()
     code, _, err = run(store, "halt", "explain", "--account", NAME, given)
     assert code == ithildin.REFUSED and said in err
+    assert err.startswith(f"ithildin: {NAME}: refused: ")
 
 
 def test_halt_explain_of_an_id_needs_the_account() -> None:
     store, _ = base()
     code, _, err = run(store, "halt", "explain", HALT)
-    assert code == ithildin.USAGE and "a halt's id names no account, so give --account" in err
+    assert code == ithildin.USAGE
+    assert err == (
+        "ithildin: a halt's id names no account, so give --account with it. With no id, "
+        "`ithildin halt explain` lists every account's open halts and each recent run's halt\n"
+    )
 
 
 def test_the_reading_commands_exit_codes_are_the_tools() -> None:
@@ -631,7 +633,7 @@ def test_bare_halt_explain_lists_a_runs_halt_which_stops_each_new_order_of_the_r
         f"{NAME} open halts: none",
         f"{NAME} run {RUN} halt: a fault. Stored 2026-12-01T20:00:00Z, under a minute ago, at "
         f"{run_halt_key('shadow', RUN)}. It stops every new order of the run, and its cancels "
-        "still go out.",
+        "still go out",
         END,
     ]
 
@@ -877,7 +879,8 @@ def _stop_case(case: str) -> tuple[Memory, str]:
         put(store, key, b"{}")
         return store, (
             f"{NAME} loss stop: fired: {key} stands, and the journal could not be read to say "
-            f"which firing. {stored} {clear} <entry> --reason <why>`"
+            f"which firing. {stored} Run the command again once the journal can be read, which "
+            "names the entry to clear"
         )
     if case == "a verdict alone":
         one, two = planned(1, 4), planned(2, 3)
@@ -926,17 +929,14 @@ def test_each_case_of_the_loss_stop_is_said_in_the_latchs_words(case: str) -> No
     assert lines_of(out, "loss stop:") == [said]
 
 
-def test_a_stage_shows_its_latest_result_and_only_its_newest_halt() -> None:
+def test_a_stage_shows_only_its_latest_result() -> None:
     store, _ = base()
-    for hours, halt in ((4, "oldest"), (3, "newest"), (2, None), (1, None)):
+    for hours, halt in ((3, "older"), (1, None)):
         at = DECISION - timedelta(hours=hours)
         put(store, result_key("shadow", RUN, at, "data"), result("data", halt and record(halt)))
     _, out, _ = run(store, "status")
     assert lines_of(out, f"run {RUN} stage data") == [
-        f"{NAME} run {RUN} stage data: decision 20261201T184000Z succeeded",
-        f"{NAME} run {RUN} stage data: its newest halt was at decision 20261201T164000Z, which "
-        f"halted: newest. Read it with `ithildin halt explain --account {NAME} "
-        f"shadow/{RUN}/20261201T164000Z/data`",
+        f"{NAME} run {RUN} stage data: decision 20261201T184000Z succeeded"
     ]
 
 
@@ -1042,12 +1042,14 @@ def test_a_capture_with_other_bytes_is_not_stored_and_one_unread_is_not_called_s
 
 def test_the_exit_code_is_the_worst_of_every_failed_read() -> None:
     store, _ = base()
-    failing = Failing(store.blobs, "503 SlowDown", gets={off_switch_key(NAME, "chan_bollinger")})
+    # The kill switch is read first, so the worst answer comes before the last one.
+    off = off_switch_key(NAME, "chan_bollinger")
+    failing = Failing(store.blobs, "403 AccessDenied", gets={off})
     head = failing.head
 
     def refused(key: str):
         if key == kill_switch_key(NAME):
-            raise StoreUnavailable(key, "403 AccessDenied")
+            raise StoreUnavailable(key, "503 SlowDown")
         return head(key)
 
     failing.head = refused  # type: ignore[method-assign]
@@ -1095,6 +1097,97 @@ def test_a_folder_under_runs_that_is_no_run_is_not_listed() -> None:
 def test_halt_explain_of_an_entry_with_the_journal_unread_says_so() -> None:
     store, _ = base()
     put(store, journal_entry_key(NAME, 2), b"not json")
-    code, out, _ = run(store, "halt", "explain", "--account", NAME, "2")
-    assert code == ithildin.REFUSED
+    code, out, err = run(store, "halt", "explain", "--account", NAME, "2")
+    assert (code, err) == (ithildin.REFUSED, "")
     assert len(out) == 1 and out[0].startswith("journal could not be read:")
+
+
+# What round 3 of the review found: the reads round 2 added on their fault paths, and the
+# assertions that let a mutant through.
+
+
+def test_an_id_that_is_none_is_refused_with_a_whole_example() -> None:
+    store, _ = base()
+    _, _, err = run(store, "halt", "explain", "--account", NAME, "not an id")
+    assert err == (
+        f"ithildin: {NAME}: refused: 'not an id' is no halt's id: a decision's result key, such "
+        "as shadow/2026-12-01/20261201T194000Z/data, an account halt's name, <strategy>/<name> "
+        "for a strategy halt, or an unmatched entry's number\n"
+    )
+
+
+def test_a_failed_release_test_read_is_said_once_however_often_it_is_read() -> None:
+    store, journal = base()
+    hold(store)
+    data = json.dumps({"account": NAME, "firing": HALT}, sort_keys=True, separators=(",", ":"))
+    sha = sha256_of(data.encode())
+    put(store, release_key(NAME, sha), data.encode())
+    add(journal, ClearEntry(HALT, sha, "confirmed", BY))
+    failing = Failing(store.blobs, "503 SlowDown", gets={release_key(NAME, sha)})
+    _, out, _ = run_on(failing, "status")
+    assert len([line for line in out if "a blob the release test reads could not be" in line]) == 1
+
+
+def test_no_halts_folder_listed_says_open_halts_are_not_known() -> None:
+    store, _ = base()
+    folders = {f"accounts/{NAME}/halts/", f"accounts/{NAME}/strategies/"}
+    _, out, _ = run_on(Failing(store.blobs, "503 SlowDown", lists=folders), "status")
+    assert f"{NAME} open halts: not known, since no halts folder could be listed" in out
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"), [("503 SlowDown", ithildin.UNREACHABLE), (None, ithildin.REFUSED)]
+)
+def test_an_unmatched_entrys_time_that_cannot_be_read_is_said(answer, code) -> None:
+    store, journal = base()
+    add(journal, read())
+    seq = add(journal, unmatched_record(broker_record("r1", "5000"), read=2))
+    key = journal_entry_key(NAME, seq)
+    lines: list[str] = []
+    if answer is None:
+        # An entry before it whose bytes changed no longer chains, which halts the journal's walk.
+        before = journal_entry_key(NAME, seq - 1)
+        put(store, before, store.blobs[before].replace(b"2026-10-01", b"2026-10-02", 1))
+        reader = reads._Reader(store, lines.append)
+    else:
+        reader = reads._Reader(Failing(store.blobs, answer, gets={key}), lines.append)
+    assert reads._entry_time(reader, SHADOW, seq, NOW) == "at an unknown time"
+    assert reader.code == code
+    assert len(lines) == 1 and lines[0].startswith(f"entry {seq} could not be read: ")
+
+
+def test_a_login_botocore_cannot_load_ends_unreached_and_asks_to_sign_in(monkeypatch) -> None:
+    import ithildinruntime.runtime.ithildin as tool
+
+    class Expired:
+        def __init__(self, region: str) -> None:
+            pass
+
+        def method(self):
+            raise RuntimeError("Unable to load a existing login session")
+
+    monkeypatch.setattr(tool, "AwsClients", Expired)
+    out, err = io.StringIO(), io.StringIO()
+    assert ithildin.main(["status"], out=out, err=err) == ithildin.UNREACHABLE
+    assert err.getvalue() == (
+        f"ithildin: {NAME}: not reached: the AWS login could not be loaded (RuntimeError). Sign "
+        "in with aws login and run it again\n"
+    )
+
+
+def test_a_ping_time_with_an_offset_prints_in_utc() -> None:
+    store, _ = base()
+    body = json.dumps({"at": "2026-12-01T20:00:00+01:00", "writer": "m", "withheld": False})
+    put(store, heartbeat_key("shadow", "monitoring", NOW), body.encode())
+    _, out, _ = run(store, "status")
+    said = f"{NAME} newest ping record: 2026-12-01T19:00:00Z, 1 hour ago, from m, not withheld"
+    assert said in out
+
+
+def test_running_counts_only_a_folder_that_is_a_run() -> None:
+    from ithildinruntime.runtime.ithildin.release_check import running
+
+    store, _ = base()
+    put(store, "runs/shadow/notes/starts/x", b"not a start")
+    put(store, "runs/shadow/2026-11-30_2026-12-01/starts/b/000001.json", b"not a start")
+    assert running(ReadOnly(store.blobs), SHADOW, NOW) == {DIGEST: "the pin"}
