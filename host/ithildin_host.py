@@ -332,7 +332,9 @@ def provision_said(unit: str, runner: Run = run) -> str:
     )
     mine = [line for line in read.stdout.splitlines() if line.startswith(PROVISION_SAYS)]
     if read.returncode != 0 or not mine:
-        return "nothing of its own in its last run"
+        # journald can file a run's last line after systemd has forgotten the run's id, so
+        # this says only what was found.
+        return "no line of its own was found for its last run"
     return mine[-1].removeprefix(PROVISION_SAYS)[:300]
 
 
@@ -441,7 +443,14 @@ def alarm(
         if not due(_last(alarms, unit), happened, clock()):
             say(f"held the page for {unit}, whose outcome is {happened} as when it last paged")
             break
-        title, body = alarm_text(unit, environment, state, provision_said(unit, runner))
+        # A start the limit refused gets no run of its own, so the last run's line would be
+        # an earlier, passing run's.
+        said = (
+            "systemd refused the start at its limit, so no run wrote a line"
+            if unit in PROVISIONING and state.get("Result") == "start-limit-hit"
+            else provision_said(unit, runner)
+        )
+        title, body = alarm_text(unit, environment, state, said)
         if not _push(unit, address, title, body, send, pause):
             return 1
         try:

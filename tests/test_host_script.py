@@ -1167,7 +1167,12 @@ DOWN = "ActiveState=failed\nResult=exit-code\nNRestarts=0\nExecMainStatus=1\n"
 
 
 def provisioning_page(
-    tmp_path: Path, unit: str, runs: dict[str, str], now: float = 1000.0, last: str = "run2"
+    tmp_path: Path,
+    unit: str,
+    runs: dict[str, str],
+    now: float = 1000.0,
+    last: str = "run2",
+    state: str = DOWN,
 ) -> list[str]:
     """Page `unit` failing on its run `last`, with each run's journal in `runs`."""
     bodies: list[str] = []
@@ -1176,7 +1181,7 @@ def provisioning_page(
         if argv[:3] == ["systemctl", "show", unit] and "--property=InvocationID" in argv:
             return subprocess.CompletedProcess(argv, 0, last + "\n", "")
         if argv[:3] == ["systemctl", "show", unit]:
-            return subprocess.CompletedProcess(argv, 0, DOWN, "")
+            return subprocess.CompletedProcess(argv, 0, state, "")
         if argv[0] == "journalctl":
             run_id = argv[1].removeprefix("_SYSTEMD_INVOCATION_ID=")
             return subprocess.CompletedProcess(argv, 0, runs.get(run_id, ""), "")
@@ -1211,7 +1216,15 @@ def test_a_run_killed_before_its_own_line_never_quotes_an_earlier_run(tmp_path: 
     runs = {"run1": "ithildin-provision: the run starts on sha256:old\n", "run2": "Killed\n"}
     (body,) = provisioning_page(tmp_path, "ithildin-pin.service", runs)
     assert "sha256:old" not in body
-    assert "It said: nothing of its own in its last run" in body
+    assert "It said: no line of its own was found for its last run" in body
+
+
+def test_a_start_the_limit_refused_quotes_no_earlier_run(tmp_path: Path) -> None:
+    refused = "ActiveState=failed\nResult=start-limit-hit\nNRestarts=0\n"
+    runs = {"run2": "ithildin-provision: the run starts on sha256:old\n"}
+    (body,) = provisioning_page(tmp_path, "ithildin-pin.service", runs, state=refused)
+    assert "sha256:old" not in body
+    assert "It said: systemd refused the start at its limit, so no run wrote a line" in body
 
 
 def test_only_the_provisioning_steps_own_lines_reach_a_page(tmp_path: Path) -> None:
