@@ -40,7 +40,7 @@ How one decision fills its lake root, in order.
    holds with the same bytes keeps the held copy, because another decision
    may be linking it, and Linux's `link(2)` fails with `ENOENT` once its
    source has lost its last name. Only a damaged copy is replaced, and a
-   decision linking that copy at that moment halts.
+   decision linking the copy at that name at that moment halts.
 6. **A file the bucket reports with no version, or with no stored SHA-256,
    halts**, because a bar's `vintage_id` and a snapshot's `partitions` name a
    partition by that version.

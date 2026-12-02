@@ -464,6 +464,10 @@ READ_FAULTS = [
     ),
     ("q/GLD could not be linked: OSError", "a partition that could not be linked or read"),
     (
+        "q/GLD could not be stored or linked in the mirror: OSError",
+        "a partition that could not be linked or read",
+    ),
+    (
         "q/GLD could not be read at 2026-11-02T20:39:00+00:00: ValueError",
         "a partition that could not be linked or read",
     ),

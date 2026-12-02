@@ -1277,6 +1277,9 @@ def test_13_an_interrupted_download_leaves_the_old_file_or_none(
     monkeypatch.undo()
     after = {p.name: p.read_bytes() for p in objects.iterdir()}
     assert after == held
+    # The version record lands first, so the crash leaves a record with no file.
+    records = [json.loads(p.read_text()) for p in (tmp_path / "mirror" / "versions").iterdir()]
+    assert key in [r["key"] for r in records]
 
 
 def test_13_a_second_download_keeps_the_copy_the_mirror_holds(lake: Path, tmp_path: Path) -> None:
@@ -1412,6 +1415,79 @@ def test_13_a_partition_the_mirror_cannot_link_halts(
     with pytest.raises(Halt) as halt:
         src.read(close(LAST))
     assert halt.value.reason == f"{key} could not be stored or linked in the mirror: OSError"
+
+
+@pytest.mark.parametrize("step", ["root", "manifest", "held"])
+def test_13_a_folder_or_read_the_mirror_cannot_make_halts(
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, step: str
+) -> None:
+    src = make(lake, tmp_path)
+    src.read(close(LAST))
+    key = lakes.partition_key("GLD", LAST)
+    objects = tmp_path / "mirror" / "objects"
+    roots = tmp_path / "mirror" / "roots"
+    refused = {
+        "manifest": hashlib.sha256((lake / "manifest.jsonl").read_bytes()).hexdigest(),
+        "held": hashlib.sha256((lake / key).read_bytes()).hexdigest(),
+    }.get(step)
+    real_mkdir, real_read = Path.mkdir, Path.read_bytes
+    reads: list[Path] = []
+
+    def mkdir(self, *args, **kw):
+        if step == "root" and self.parent == roots:
+            raise OSError(errno.EROFS, "Read-only file system", str(self))
+        return real_mkdir(self, *args, **kw)
+
+    def read_bytes(self):
+        if self.parent == objects and self.name == refused:
+            reads.append(self)
+            # The store compares the held manifest's bytes first, and open then
+            # reads them, so the manifest's case refuses only open's read.
+            if step == "held" or len(reads) % 2 == 0:
+                raise PermissionError(errno.EACCES, "Permission denied", str(self))
+        return real_read(self)
+
+    monkeypatch.setattr(Path, "mkdir", mkdir)
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    reasons = []
+    for _ in range(2):
+        with pytest.raises(Halt) as halt:
+            src.read(close(LAST))
+        reasons.append(halt.value.reason)
+    monkeypatch.undo()
+    want = {
+        "root": "manifest.jsonl could not be stored or linked in the mirror: OSError",
+        "manifest": "manifest.jsonl could not be stored or linked in the mirror: PermissionError",
+        "held": f"{key} could not be stored or linked in the mirror: PermissionError",
+    }[step]
+    assert reasons == [want] * 2
+    assert list(roots.iterdir()) == []
+
+
+def test_13_a_link_refused_for_another_reason_replaces_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a name already taken falls back to comparing bytes, so a refused link never replaces."""
+    from ithildinruntime.data import mirror
+
+    path = tmp_path / "object"
+    path.write_bytes(b"held")
+    replaced: list[str] = []
+    real_replace = os.replace
+
+    def refuse(source, target, **kw):
+        raise PermissionError(errno.EPERM, "Operation not permitted", str(target))
+
+    def replace(source, target):
+        replaced.append(str(target))
+        return real_replace(source, target)
+
+    monkeypatch.setattr(mirror.os, "link", refuse)
+    monkeypatch.setattr(mirror.os, "replace", replace)
+    with pytest.raises(PermissionError):
+        mirror._write_new(path, b"other", keep=True)
+    assert replaced == []
+    assert path.read_bytes() == b"held"
 
 
 def test_13_an_error_from_the_bucket_is_not_named_the_mirrors(lake: Path, tmp_path: Path) -> None:
