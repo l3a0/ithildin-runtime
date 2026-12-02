@@ -41,7 +41,7 @@ Its writes go through the same journal, in the `journal` package, and the same s
 
 #### How a false name in an entry is caught
 
-The tool writes the identity AWS reports for the caller into each `clear` and `stop_cleared`, but S3 does not stop a caller writing any name it likes. This doc proposes two things to cover that, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), and neither is built yet.
+The tool writes the identity AWS reports for the caller into each entry a person's command journals, `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` and `strategy_on`, but S3 does not stop a caller writing any name it likes. This doc proposes two things to cover that, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), and neither is built yet.
 
 1. CloudTrail records every write to these places, in a bucket only the owner can change:
 
@@ -140,7 +140,7 @@ The tool runs on a laptop from a checkout of this repository, under the person's
 2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --fired <entry> --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
 3. Read the one line each step prints. Each entry a person's command journals, `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` and `strategy_on`, names the caller's ARN, which AWS's STS gives, as `by`, and the reason the person gave. The `stop_fired` and `stop_stored` it writes to complete a firing carry no `by`, as the latch's do not.
 
-Before it journals anything, the tool asks GitHub, through `gh`, whether every release still running, and the pin the next session takes, reads the kind it is about to write. It refuses while one does not, because the journal halts on a kind its release does not read, and it says which release and which commit. A GitHub it cannot reach refuses too, as [Each blob names what made it](design.md#rule-5-each-blob-names-what-made-it) asks of every writer. The two commands that stop trading, `switch pull` and `strategy off`, write their blob before they ask, because the blob is what stops trading. Where the check refuses or GitHub does not answer, the stop stands unjournaled, and the line says so and why. Running the same command again once that is fixed journals it.
+Before it journals anything, the tool asks GitHub, through `gh`, whether every release still running, and the pin the next session takes, reads the kind it is about to write. It refuses while one does not, because the journal halts on a kind its release does not read, and it says which release and which commit. A GitHub it cannot reach refuses too, as [Each blob names what made it](design.md#rule-5-each-blob-names-what-made-it) asks of every writer. The two commands that stop trading, `switch pull` and `strategy off`, write their blob before they ask STS, GitHub or the journal anything, because the blob is what stops trading. Where any of them refuses or does not answer, the stop stands unjournaled, and the line says so and why. Running `strategy off` again once that is fixed journals the off switch that stands. Running `switch pull` again writes and journals a pull of its own, and the version it replaces stays unjournaled.
 
 The tool has exit codes of its own, apart from the workers' in [What each exit code means](#what-each-exit-code-means).
 
@@ -152,6 +152,7 @@ The tool has exit codes of its own, apart from the workers' in [What each exit c
 | 1 | Refused, with what the tool found and what it wrote before it stopped | Read the line, fix what it names, and run the command again |
 | 2 | The arguments are wrong | Run the command with the arguments the line names |
 | 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped | Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once |
+| 4 | The kill switch is pulled, and no entry says execution's cancels for the pull are done | Cancel each order still open at the broker's own console |
 
 #### The commands that read
 
@@ -214,11 +215,11 @@ These two take a default reason and ask for no confirmation, because stopping sh
 
 This is one command with a default reason, because stopping should never be slow.
 
-1. The tool writes the kill switch blob as a new version, even where the switch is already set, so each run is a pull of its own. The blob holds a random value, so two pulls never share a tag. Then it journals a `switch_pull` naming the version by its tag and stored time, with `by` and the reason, which defaults to one that says none was given. This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that on live the operator's credential creates no journal entry, so what journals an operator's pull there is open on that issue.
+1. The tool writes the kill switch blob as a new version, even where the switch is already set, so each run is a pull of its own. The blob holds the reason and a random value, so two pulls never share a tag, and names no caller, because it is written before STS is asked. Then it journals a `switch_pull` naming the version by its tag and stored time, with `by` and the reason, which defaults to one that says none was given. This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that on live the operator's credential creates no journal entry, so what journals an operator's pull there is open on that issue.
 2. The blob's own event wakes execution.
 3. Execution reads the switch itself and cancels every resting order in the account, stamped or not, as [The kill switch is a blob](design.md#rule-10-the-kill-switch-is-a-blob) says. The platform cannot cancel an order the broker lists under an id the journal refuses, and the page says so without the id. Cancel each order still open at the broker's own site, as the page says.
 4. The tool waits until two minutes after the pull's stored time, or the session's [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff) where that comes first, and reads the journal once for execution's `switch_done` naming this pull's version, so an entry left by an earlier pull never counts.
-5. If that entry is not there or cannot be read, the tool tells the person to cancel at the broker's own console.
+5. If that entry is not there or cannot be read, the tool tells the person to cancel at the broker's own console, and exits with code 4. It reads for the entry even where the pull itself could not be journaled, and stopping the wait with Ctrl-C leaves the pull standing and names the console.
 
 A pull past the cutoff names the console at once. Shadow builds no broker yet, so on shadow the tool waits for nothing and says no order rests there. Its pass pages that the run has no broker each time it runs while the switch stays pulled, and on shadow that page means telling the owner.
 
@@ -235,7 +236,7 @@ This creates the strategy's off switch with a default reason and journals it, be
 
 A decision that finds the off switch already set plans no orders for the strategy, as [Prepare, once per decision](architecture/06-runtime.md#prepare-once-per-decision) says. For a switch set later, execution reads the off switch right before each of that strategy's orders, abandons them, and keeps sending the account's other strategies' orders. It never reads as a target of zero, so nothing is flattened. The strategy's cancels still go out.
 
-It refuses a strategy the account's `strategies` in `ACCOUNTS` does not name, because execution reads only those strategies' off switches. Where the off switch already stands and no `strategy_off` names its version, as after a run that died between its two writes, it journals the entry for that version. It writes the blob before the release check, as [How to run the tool](#how-to-run-the-tool) says.
+It refuses a strategy the account's `strategies` in `ACCOUNTS` does not name, because execution reads only those strategies' off switches. Where the off switch already stands and no `strategy_off` names its version, as after a run that died between its two writes or a blob written by hand, it journals the entry for that version. That entry names the person who ran the command, not whoever wrote the blob, and the line says so. It writes the blob before the release check, as [How to run the tool](#how-to-run-the-tool) says.
 
 No sort is built yet, since [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds it. So today the command prints the orders the journal holds open for the strategy and says none is cancelled. Execution abandons each new order of the strategy before it sends, and the kill switch or the broker's console cancels an order that rests.
 
@@ -368,8 +369,8 @@ The owner or the operator runs it on shadow and paper, and only the owner on liv
 
 The owner rolls back, or on shadow and paper the operator, in three steps. [A rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says why.
 
-1. Pull the kill switch of every account the environment holds, one `ithildin switch pull --account <a>` per account as `ithildin status` lists them, or wait until the cancel cutoff has passed, so nothing is left half sent.
-2. Run `ithildin pin set --environment <e> --digest <d>` with the earlier digest, never one built before [PR #363](https://github.com/l3a0/ithildin-runtime/pull/363) merged once the journal holds a `clear` or a `stop_cleared` the tool wrote, as [Roll shadow back](#roll-shadow-back) says. The session keeps its own digest, and the earlier release takes the next session.
+1. Pull the kill switch of every account the environment holds, one `ithildin switch pull --account <a>` per account as `ithildin status` lists them, each started at once in a terminal of its own, since a pull on an account with a broker waits up to two minutes before it returns, or wait until the cancel cutoff has passed, so nothing is left half sent.
+2. Run `ithildin pin set --environment <e> --digest <d>` with the earlier digest, never one built before [PR #363](https://github.com/l3a0/ithildin-runtime/pull/363) merged once the journal holds a `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` or `strategy_on` the tool wrote, which includes the pull of step 1, as [Roll shadow back](#roll-shadow-back) says. The session keeps its own digest, and the earlier release takes the next session.
 3. A switch pulled for the rollback stays set, so no session trades until it is cleared. A clear during the rolled-back session restarts trading on the release being rolled back, because that session keeps its digest, and on paper a set switch also keeps the promotion job from moving paper's pin. Leave each switch set until `ithildin status` shows the earlier digest as the digest the next session's first run used. Then clear each with `ithildin switch clear --account <a> --reason <why>`, by the owner, or on shadow and paper by the operator.
 
 ###### `ithildin pin unblock --environment <e> --digest <d>`
@@ -1063,7 +1064,7 @@ Run this once, after the pull request that adds `publish.yml`'s `deploy` job has
 
 #### Roll shadow back
 
-Two routes roll shadow back. During a session, take [Roll a release back during a session](#roll-a-release-back-during-a-session)'s first step before either, because the VM keeps the session's digest until the session ends. Once the journal holds a `clear` or a `stop_cleared` that the `ithildin` tool wrote, never pick a digest whose commit comes before the merge of [PR #363](https://github.com/l3a0/ithildin-runtime/pull/363), and never revert that pull request by route 1, because a release before it cannot read those entries and every fold of the account halts, as [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says.
+Two routes roll shadow back. During a session, take [Roll a release back during a session](#roll-a-release-back-during-a-session)'s first step before either, because the VM keeps the session's digest until the session ends. Once the journal holds a `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` or `strategy_on` that the `ithildin` tool wrote, never pick a digest whose commit comes before the merge of [PR #363](https://github.com/l3a0/ithildin-runtime/pull/363), and never revert that pull request by route 1, because a release before it cannot read those entries and every fold of the account halts, as [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says.
 
 1. **A revert, merged.** Revert the bad pull request in a pull request of its own. Its merge builds and deploys a new image, and the bad digest is never `main`'s head again, so no deploy writes it again. This is the route to take where it is fast enough, because it leaves `main` and shadow naming the same code. A release that carries [PR #361](https://github.com/l3a0/ithildin-runtime/pull/361) rolls back to one from before it by item 2 instead, because a revert across that merge never applies, as [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says.
 2. **A pin to a recorded digest, by hand.** This puts an earlier digest back at once, before a revert can merge. `ithildin pin set` will take these steps once [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds it. Until then the owner writes the block record and the pin by hand, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says.

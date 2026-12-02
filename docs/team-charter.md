@@ -178,9 +178,8 @@ actions are the owner's alone in live trading: releasing a loss stop or the
 kill switch once it has fired, apart from the kill switch pull a live drill
 the owner approved makes and clears, and switching a strategy back on. In shadow
 and paper the operator may release a fired loss stop or kill switch too.
-That the operator may also switch a strategy
-back on there is the design's proposal, read from those rules, which waits on
-a ruling in [Proposals awaiting a ruling](architecture/09-decisions.md#proposals-awaiting-a-ruling). On a live
+The operator may also switch a strategy
+back on there. On a live
 account the owner alone releases any halt and alone returns a
 tightened limit. On every account the
 owner alone confirms a trade as the broker's own, which can start the close after

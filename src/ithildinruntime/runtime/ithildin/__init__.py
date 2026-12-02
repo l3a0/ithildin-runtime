@@ -11,10 +11,10 @@
         --reason <why>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
-and who may run it. This package holds the tool and its two clears, and the
-commands #353 to #356 add join it here. `switches` holds the kill switch's
-pull and clear and a strategy's off switch and its release, which write their
-blob before the release check, so a stop never waits on GitHub.
+and who may run it. This package holds the tool, its two clears in `clears`
+and its four switch commands in `switches`, and the commands #353 to #356 add
+join it here. The two stops in `switches` write their blob before anything
+else, so a stop never waits on STS, GitHub or the journal.
 
 1. **One tool, off the VM.** It runs under the person's own AWS login, as
    `runtime.save_answer` does, and reaches an account's bucket through
@@ -50,16 +50,17 @@ from ithildinruntime.core import Account, StoreError, account
 
 from .clears import Tools, halt_clear, stop_clear
 from .release_check import GhCli, Refused, Unreachable
-from .switches import STOP_REASON, strategy_off, strategy_on, switch_clear, switch_pull
+from .switches import STOP_REASON, Unserved, strategy_off, strategy_on, switch_clear, switch_pull
 
-__all__ = ["DONE", "REFUSED", "UNREACHABLE", "USAGE", "main"]
+__all__ = ["DONE", "REFUSED", "UNREACHABLE", "UNSERVED", "USAGE", "main"]
 
-# The tool's exit codes: done or nothing to do, refused, wrong arguments, and a store, STS or
-# GitHub that did not answer.
+# The tool's exit codes: done or nothing to do, refused, wrong arguments, a store, STS or
+# GitHub that did not answer, and a kill switch pulled whose cancels no entry says are done.
 DONE = 0
 REFUSED = 1
 USAGE = 2
 UNREACHABLE = 3
+UNSERVED = 4
 
 
 class _Usage(Exception):
@@ -166,6 +167,9 @@ def main(
     except Unreachable as error:
         print(f"ithildin: not reached: {_one_line(str(error))}", file=err)
         return UNREACHABLE
+    except Unserved as error:
+        print(f"ithildin: not confirmed: {_one_line(str(error))}", file=err)
+        return UNSERVED
     except StoreError as error:
         print(f"ithildin: not reached: {_one_line(f'{error.key}: {error.answer}')}", file=err)
         return UNREACHABLE

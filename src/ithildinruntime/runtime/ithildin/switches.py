@@ -3,10 +3,11 @@
 docs/what-a-person-runs.md's `##### Stop trading` and `##### Resume trading`
 say what each does for a person. Four rules hold for all four.
 
-1. **A stop never waits on GitHub.** `switch pull` and `strategy off` write
-   their blob before `release_check.check`, because the blob is what stops
-   trading: execution reads `switch.json` and `off.json` before each order. Only
-   the entry waits on the check, and where it refuses or cannot be made the
+1. **A stop never waits on anything.** `switch pull` and `strategy off` write
+   their blob first, before STS names the caller, before `release_check.check`
+   and before the journal is read, because the blob is what stops trading:
+   execution reads `switch.json` and `off.json` before each order. Only the
+   entry waits on those, and where it refuses or cannot be made the
    command says the stop stands unjournaled and why. `switch clear` and
    `strategy on` resume trading, so they run the check before they write.
 2. **Only a strategy the table names.** `strategy off` and `strategy on` refuse
@@ -28,6 +29,7 @@ import json
 import secrets
 from collections.abc import Callable
 from datetime import datetime
+from typing import NoReturn
 
 from ithildinruntime.core import (
     CANCEL_LIMIT,
@@ -47,6 +49,7 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
 )
 from ithildinruntime.journal import (
+    REASON_LIMIT,
     NumberTaken,
     Record,
     StrategyOffEntry,
@@ -59,32 +62,37 @@ from ithildinruntime.journal import (
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
 from .release_check import Refused, Unreachable, check
 
-__all__ = ["STOP_REASON", "strategy_off", "strategy_on", "switch_clear", "switch_pull"]
+__all__ = ["STOP_REASON", "Unserved", "strategy_off", "strategy_on", "switch_clear", "switch_pull"]
 
 # The reason a stop journals when the person gives none, because stopping should never be slow.
 STOP_REASON = "stopped from the command line, with no reason given"
 # How many views one command's entry is tried on, since another writer can take each number.
 _VIEWS = 8
-# The modes whose runs build no broker yet, so no order rests there. #207 builds shadow's.
-_NO_BROKER = frozenset({Mode.SHADOW})
+# The modes whose runs build no broker yet, so no order rests there: `runtime/execution_worker.py`'s
+# `_brokers` halts on each, and tests/test_ithildin_switches.py holds the two the same. #207
+# builds shadow's broker. The tool reaches no live account.
+_NO_BROKER = frozenset({Mode.SHADOW, Mode.PAPER})
 
 
 def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
     """Write a new version of the kill switch, journal its pull, and say whether it was served.
 
-    The version is written first, whatever the release check says. Its stored
-    time is read back with `head`, and where `head` shows another tag a later
-    pull replaced it first, so the run journals nothing for its own. The read
-    of execution's `switch_done` waits for the cancels' deadline: two minutes
-    after the pull's stored time, or the session's cancel cutoff where that
-    comes first.
+    The version is written before anything else is asked: before STS names the
+    caller, before the release check and before the journal is read, so none
+    of them can keep the switch from landing. Its stored time is read back
+    with `head`, and where `head` shows another tag a later pull replaced it
+    first, so the run journals nothing for its own. Each run is a pull of its
+    own, so a version an earlier run left unjournaled is replaced and stays
+    unjournaled. Whether or not this pull is journaled, the run then reads the
+    journal once for execution's `switch_done` of its version, as `_served`
+    says.
     """
-    by = _caller(tools)
+    _reason_fits(reason)
     key = kill_switch_key(account.name)
-    was = _stored(tools.store, key)
-    written, was = _pull(tools.store, account, key, was, reason, by)
+    stands = "the kill switch is pulled and stays pulled"
+    written, replaced = _pull(tools.store, key, reason, account)
     pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
-    say(f"{pulled}, beside a pull already set" if was is not None else pulled)
+    say(f"{pulled}, beside a pull already set" if replaced else pulled)
     try:
         stored = tools.store.head(key)
     except BlobMissing:
@@ -96,8 +104,8 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
     except StoreError as error:
         raise _stands(
             error,
-            f"the switch is pulled, but {key} could not be read back, so its pull is not "
-            "journaled. A rerun writes a pull of its own and journals it",
+            f"{stands}, but {key} could not be read back, so this pull is not journaled. A rerun "
+            "writes and journals a pull of its own",
         ) from None
     if stored.etag != written:
         say(
@@ -105,12 +113,25 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
             "run journals nothing, and the switch stays pulled by that later version"
         )
         return
-    _unjournaled(tools, account, "switch_pull", "the kill switch is pulled and stays pulled")
-    record = SwitchPullEntry(stored.etag, stored.stored_at, reason, by)
-    _bounds(record)
-    seq = _journal(tools, account, record, "the pull", "the kill switch is pulled and stays pulled")
-    say(f"entry {seq} journals the pull, by {_who(by)}")
-    _served(tools, account, stored, say)
+    pull = (stored.etag, stored.stored_at)
+    failed: Refused | Unreachable | None = None
+    try:
+        by = _caller_of_stop(tools, stands)
+        _unjournaled(tools, account, "switch_pull", stands, rerun=_PULL_RERUN)
+        record = SwitchPullEntry(stored.etag, stored.stored_at, reason, by)
+        _bounds(record)
+        seq = _journal(
+            tools,
+            account,
+            record,
+            lambda e: isinstance(e, SwitchPullEntry) and (e.switch, e.pulled_at) == pull,
+            "the pull",
+            stands,
+        )
+        say(f"entry {seq} journals the pull, by {_who(by)}")
+    except (Refused, Unreachable) as error:
+        failed = error
+    _served(tools, account, stored, say, failed)
 
 
 def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
@@ -170,52 +191,54 @@ def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
 def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:
     """Create the strategy's `off.json`, journal `strategy_off` naming it, and list its orders.
 
+    The blob is created before anything else is asked, as `switch_pull`'s is.
     Where `off.json` already stands and no `strategy_off` names its version, as
-    after a run that died between the two writes, it journals the entry for
-    that version. No sort runs yet, since #306 builds it, so it lists the
-    orders the journal holds open for the strategy.
+    after a run that died between the two writes or a blob written by hand, it
+    journals the entry for that version and says the entry names this run's
+    caller, not whoever wrote the blob. No sort runs yet, since #306 builds it,
+    so it lists the orders the journal holds open for the strategy.
     """
     _named(account, strategy)
-    by = _caller(tools)
+    _reason_fits(reason)
     key = off_switch_key(account.name, strategy)
-    stored = _stored(tools.store, key)
-    if stored is None:
-        data = _blob(account, reason, by, strategy=strategy)
-        try:
-            tools.store.create(key, data, sha256_of(data))
-            say(f"{strategy} is switched off on {account.name}: {key} is created")
-        except KeyExists:
-            say(f"{strategy} is switched off on {account.name}: another run created {key} first")
-        except StoreError as error:
-            raise _store_said(
-                error,
-                f"{key} may not have been created, so {strategy} may not be off",
-                f"{key} was not created, so {strategy} is not off",
-            ) from None
-        try:
-            stored = tools.store.head(key)
-        except BlobMissing:
-            raise Refused(
-                f"{key} was deleted before this run read it back, so {strategy} is on again and "
-                f"nothing is journaled. Run `ithildin strategy off --account {account.name} "
-                f"--strategy {strategy}` again to switch it off"
-            ) from None
-        except StoreError as error:
-            raise _stands(
-                error,
-                f"{strategy} is off, but {key} could not be read back, so its switch-off is not "
-                "journaled. A rerun journals it",
-            ) from None
-    else:
-        say(f"{strategy} was already off on {account.name}: {key} stands")
     stays = f"{strategy} is off and stays off"
+    data = _blob(account, reason, strategy=strategy)
+    try:
+        tools.store.create(key, data, sha256_of(data))
+        mine = True
+        say(f"{strategy} is switched off on {account.name}: {key} is created")
+    except KeyExists:
+        mine = False
+        say(f"{strategy} was already off on {account.name}: {key} stands")
+    except StoreError as error:
+        raise _store_said(
+            error,
+            f"{key} may not have been created, so {strategy} may not be off",
+            f"{key} was not created, so {strategy} is not off",
+        ) from None
+    try:
+        stored = tools.store.head(key)
+    except BlobMissing:
+        raise Refused(
+            f"{key} was deleted before this run read it back, so {strategy} is on again and "
+            f"nothing is journaled. Run `ithildin strategy off --account {account.name} "
+            f"--strategy {strategy}` again to switch it off"
+        ) from None
+    except StoreError as error:
+        raise _stands(
+            error,
+            f"{stays}, but {key} could not be read back, so its switch-off is not journaled. "
+            "A rerun journals it",
+        ) from None
+    version = (strategy, stored.etag, stored.stored_at)
+
+    def same(e: Record) -> bool:
+        return isinstance(e, StrategyOffEntry) and (e.strategy, e.off, e.stored_at) == version
+
+    by = _caller_of_stop(tools, stays)
     journal = tools.journal(account)
     view = _view(journal)
-    named = _newest(
-        view,
-        StrategyOffEntry,
-        lambda e: (e.strategy, e.off, e.stored_at) == (strategy, stored.etag, stored.stored_at),
-    )
+    named = next(((n, e) for n, e in view.persons.items() if same(e)), None)
     if named is not None:
         seq, entry = named
         say(f"nothing more to do: entry {seq} journals this switch-off, by {_who(entry.by)}")
@@ -223,8 +246,11 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
         _unjournaled(tools, account, "strategy_off", stays)
         record = StrategyOffEntry(strategy, stored.etag, stored.stored_at, reason, by)
         _bounds(record)
-        seq = _journal(tools, account, record, "the switch-off", stays)
-        say(f"entry {seq} journals the switch-off, by {_who(by)}")
+        seq = _journal(tools, account, record, same, "the switch-off", stays)
+        said = f"entry {seq} journals the switch-off, by {_who(by)}"
+        if not mine:
+            said += ", the caller of this run, which did not write the off switch"
+        say(said)
         view = _view(journal)
     say(_resting(view, strategy))
 
@@ -296,59 +322,109 @@ def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say:
     raise Unreachable(f"other writers took the switch-on's number {_VIEWS} times in a row")
 
 
-def _pull(
-    store: BlobStore, account: Account, key: str, was: StoredBlob | None, reason: str, by: str
-) -> tuple[str, StoredBlob | None]:
-    """Write a new version of the switch, on the tag read where one stands, and give its tag."""
+def _pull(store: BlobStore, key: str, reason: str, account: Account) -> tuple[str, bool]:
+    """Write a new version of the switch, and give its tag and whether it replaced a pull.
+
+    It creates first, so an absent switch is pulled by one call that asks
+    nothing first. Only where a pull already stands does it read that version's
+    tag, and rewrite it on that tag.
+    """
     for _ in range(_VIEWS):
-        data = _blob(account, reason, by)
+        data = _blob(account, reason)
         try:
-            if was is None:
-                return store.create(key, data, sha256_of(data)), None
-            return store.replace_if_match(key, data, sha256_of(data), was.etag), was
-        except (KeyExists, StaleTag, BlobMissing):
-            # Another pull or a clear landed after the read. Read again and write a version of
-            # this run's own over whatever stands.
-            was = _stored(store, key)
+            return store.create(key, data, sha256_of(data)), False
+        except KeyExists:
+            pass
         except StoreError as error:
             raise _store_said(
                 error,
                 f"{key} may not have been written, so the switch may not be pulled",
                 f"{key} was not written, so this run pulled nothing",
             ) from None
+        try:
+            was = store.head(key)
+            return store.replace_if_match(key, data, sha256_of(data), was.etag), True
+        except (StaleTag, BlobMissing):
+            # Another pull or a clear landed after the read. Write a version of this run's own
+            # over whatever stands.
+            continue
+        except StoreError as error:
+            raise _store_said(
+                error,
+                f"a pull already stands at {key}, so the switch is pulled, but this run's new "
+                "version may not have been written",
+                f"a pull already stands at {key}, so the switch is pulled, but this run's new "
+                "version was not written",
+            ) from None
     raise Unreachable(f"other writers changed {key} {_VIEWS} times in a row, so it stands pulled")
 
 
-def _blob(account: Account, reason: str, by: str, strategy: str | None = None) -> bytes:
+def _blob(account: Account, reason: str, strategy: str | None = None) -> bytes:
     """A stop's blob: a JSON object with a nonce, so each version has a tag of its own.
 
     S3's tag is the MD5 of a body stored in one part, so two pulls of the same
     bytes within one second, the stored time's grain, would read as one pull.
-    Nothing reads the members, since the blob stops trading by standing.
+    Nothing reads the members, since the blob stops trading by standing. It
+    names no caller, because the blob is written before STS is asked, and the
+    journal's entry names who.
     """
-    body = {"account": account.name, "reason": reason, "by": by, "nonce": secrets.token_hex(16)}
+    body = {"account": account.name, "reason": reason, "nonce": secrets.token_hex(16)}
     if strategy is not None:
         body["strategy"] = strategy
     return json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
 
 
-def _unjournaled(tools: Tools, account: Account, kind: str, stands: str) -> None:
+def _reason_fits(reason: str) -> None:
+    """Refuse a stop's reason no entry could hold, before the blob is written."""
+    if len(reason) > REASON_LIMIT:
+        raise Refused(
+            f"the reason has {len(reason)} characters, more than the {REASON_LIMIT} an entry "
+            "holds, so nothing was written. Run the command again with a shorter reason"
+        )
+
+
+def _caller_of_stop(tools: Tools, stands: str) -> str:
+    """Who runs a stop, asked once its blob stands, so a refusal says the stop stands."""
+    try:
+        return _caller(tools)
+    except Unreachable as error:
+        raise Unreachable(
+            f"{stands}, but it is not journaled: STS did not name the caller ({error}). Run the "
+            "same command again once it answers"
+        ) from None
+
+
+# What a rerun of `switch pull` does, since each run is a pull of its own.
+_PULL_RERUN = (
+    "A rerun once that is fixed writes and journals a pull of its own, and this version stays "
+    "unjournaled"
+)
+_OFF_RERUN = "Run the same command again once that is fixed, and it journals the stop that stands"
+
+
+def _unjournaled(
+    tools: Tools, account: Account, kind: str, stands: str, rerun: str = _OFF_RERUN
+) -> None:
     """Run the release check for a stop whose blob is written, naming the stop where it refuses."""
     try:
         check(tools.store, account, [kind], tools.github, tools.now())
     except (Refused, Unreachable) as error:
-        raise type(error)(
-            f"{stands}, but it is not journaled: {error}. Run the same command again once that "
-            "is fixed, and it journals the stop that stands"
-        ) from None
+        raise type(error)(f"{stands}, but it is not journaled: {error}. {rerun}") from None
 
 
-def _journal(tools: Tools, account: Account, record: Record, what: str, stands: str) -> int:
-    """Append a stop's entry once, finding it by its retry key after another writer's number."""
+def _journal(
+    tools: Tools,
+    account: Account,
+    record: Record,
+    same: Callable[[Record], bool],
+    what: str,
+    stands: str,
+) -> int:
+    """Append a stop's entry once, finding one for the same version on every view it reads."""
     journal = tools.journal(account)
     view = _view(journal)
     for _ in range(_VIEWS):
-        found = next((n for n, e in view.persons.items() if e == record), None)
+        found = next((n for n, e in view.persons.items() if same(e)), None)
         if found is not None:
             return found
         try:
@@ -368,36 +444,82 @@ def _journal(tools: Tools, account: Account, record: Record, what: str, stands: 
     raise Unreachable(f"{stands}, but other writers took the number of {what} {_VIEWS} times")
 
 
-def _served(tools: Tools, account: Account, pull: StoredBlob, say: Say) -> None:
-    """Read the journal once, at the cancels' deadline, for the `switch_done` of this pull."""
+class Unserved(Exception):
+    """The switch is pulled, and no entry says execution's cancels for the pull are done.
+
+    The tool ends with its own exit code, so the person, or a script, reads
+    that a step is left: cancelling at the broker's own console.
+    """
+
+
+def _served(
+    tools: Tools,
+    account: Account,
+    pull: StoredBlob,
+    say: Say,
+    failed: Refused | Unreachable | None = None,
+) -> None:
+    """Read the journal once for the `switch_done` of this pull, at the cancels' deadline.
+
+    The deadline is two minutes after the pull's stored time, or the session's
+    cancel cutoff where that comes first. Past the cutoff, or where the session
+    table cannot say when it falls, it names the console at once. Where the
+    entry is not found, it raises `Unserved`, and where the pull's own entry
+    was not journaled, it raises that failure after saying what the read found.
+    """
+    console = "cancel each order still open at the broker's own console"
     if account.mode in _NO_BROKER:
         say(
             f"{account.environment} builds no broker yet, so no order rests there. Execution's "
             "pass pages that the run has no broker each time it runs while the switch stays "
             "pulled, so tell the owner"
         )
+        if failed is not None:
+            raise failed
         return
-    console = "cancel each order still open at the broker's own console"
     try:
-        deadline = min(pull.stored_at + CANCEL_LIMIT, cancel_cutoff(pull.stored_at))
-    except Halt:
-        deadline = pull.stored_at
+        cutoff = cancel_cutoff(pull.stored_at)
+    except Halt as halt:
+        _end(
+            failed,
+            f"the session table cannot say when the cancel cutoff falls ({halt}), so {console}",
+        )
     now = tools.now()
-    if now >= deadline:
-        say(f"the pull is past the last session's cancel cutoff, so {console}")
-        return
-    say(f"waiting until {deadline.isoformat()} for execution's entry saying the cancels are done")
-    tools.sleep((deadline - now).total_seconds())
+    if now >= cutoff:
+        _end(
+            failed,
+            f"the pull is past its session's cancel cutoff, {cutoff.isoformat()}, so {console}",
+        )
+    deadline = min(pull.stored_at + CANCEL_LIMIT, cutoff)
+    if now < deadline:
+        say(
+            f"waiting until {deadline.isoformat()} for execution's entry saying the cancels are "
+            "done. Stopping the wait leaves the pull standing"
+        )
+        try:
+            tools.sleep((deadline - now).total_seconds())
+        except KeyboardInterrupt:
+            _end(failed, f"the wait was stopped before execution's entry was read, so {console}")
     try:
         view = tools.journal(account).view()
     except (StoreError, Halt):
-        say(f"the journal could not be read for execution's entry, so {console}")
-        return
+        _end(failed, f"the journal could not be read for execution's entry, so {console}")
     seq = view.switched.get((pull.etag, pull.stored_at))
     if seq is None:
-        say(f"no entry says this pull's cancels are done by {deadline.isoformat()}, so {console}")
-    else:
-        say(f"entry {seq} says execution's cancels for this pull are done")
+        _end(
+            failed,
+            f"no entry says this pull's cancels are done by {deadline.isoformat()}, so {console}",
+        )
+    say(f"entry {seq} says execution's cancels for this pull are done")
+    if failed is not None:
+        raise failed
+
+
+def _end(failed: Refused | Unreachable | None, said: str) -> NoReturn:
+    """End a pull whose cancels are not confirmed, with its own failure where one came first."""
+    if failed is not None:
+        raise type(failed)(f"{failed}. Also, {said}")
+    raise Unserved(said)
 
 
 def _cancels(view: View, account: Account, pull: tuple[str, datetime]) -> str:

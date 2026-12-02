@@ -12,9 +12,13 @@ import io
 import json
 from datetime import timedelta
 
+import pytest
+
 from ithildinruntime.core import (
     BlobMissing,
+    Halt,
     Mode,
+    StaleTag,
     StoredBlob,
     StoreUnavailable,
     kill_switch_key,
@@ -23,6 +27,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.core.accounts import Account
 from ithildinruntime.journal import (
+    REASON_LIMIT,
     IntentEntry,
     Journal,
     StrategyOffEntry,
@@ -32,6 +37,7 @@ from ithildinruntime.journal import (
     SwitchPullEntry,
 )
 from ithildinruntime.runtime import ithildin
+from ithildinruntime.runtime.ithildin import switches
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.release_check import Unreachable
 from ithildinruntime.runtime.ithildin.switches import STOP_REASON
@@ -54,10 +60,10 @@ def ready(name: str = NAME) -> Memory:
     return store
 
 
-def run(store, *argv: str, hub: Hub | None = None):
+def run(store, *argv: str, hub: Hub | None = None, caller=lambda: BY):
     """Run one command on shadow1, where no wait is owed, since shadow builds no broker."""
     out, err = io.StringIO(), io.StringIO()
-    made = Tools(store, lambda: BY, hub or Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
+    made = Tools(store, caller, hub or Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
     code = ithildin.main(list(argv), tools=lambda _: made, out=out, err=err)
     return code, out.getvalue(), err.getvalue()
 
@@ -79,7 +85,7 @@ def test_a_pull_writes_the_switch_journals_it_with_the_default_reason_and_says_n
     assert (code, err) == (ithildin.DONE, "")
     stored = store.head(SWITCH)
     assert persons(store) == [SwitchPullEntry(stored.etag, stored.stored_at, STOP_REASON, BY)]
-    assert json.loads(store.blobs[SWITCH])["by"] == BY
+    assert json.loads(store.blobs[SWITCH])["reason"] == STOP_REASON
     assert f"entry 2 journals the pull, by {WHO}" in out
     assert "shadow builds no broker yet, so no order rests there" in out
 
@@ -95,13 +101,18 @@ def test_a_second_pull_writes_a_new_version_and_journals_a_pull_of_its_own() -> 
     assert pulls[0].switch == first != pulls[1].switch == store.head(SWITCH).etag
 
 
-def test_a_pull_the_release_check_refuses_stands_unjournaled() -> None:
+def test_a_pull_the_release_check_refuses_stands_unjournaled_and_a_rerun_pulls_again() -> None:
     store = ready()
     code, out, err = run(store, "switch", "pull", "--account", NAME, hub=Hub(holds={COMMIT: False}))
     assert code == ithildin.REFUSED and SWITCH in store.blobs and persons(store) == []
     assert "the kill switch of shadow1 is pulled" in out
     assert "the kill switch is pulled and stays pulled, but it is not journaled" in err
     assert "does not read switch_pull" in err
+    assert "this version stays unjournaled" in err
+    first = store.head(SWITCH).etag
+    code, _, _ = run(store, "switch", "pull", "--account", NAME)
+    assert code == ithildin.DONE and [p.switch for p in persons(store)] == [store.head(SWITCH).etag]
+    assert store.head(SWITCH).etag != first
 
 
 class Silent(Hub):
@@ -114,6 +125,34 @@ def test_a_pull_while_github_does_not_answer_still_pulls_the_switch() -> None:
     code, _, err = run(store, "switch", "pull", "--account", NAME, hub=Silent())
     assert code == ithildin.UNREACHABLE and SWITCH in store.blobs and persons(store) == []
     assert "stays pulled, but it is not journaled: GitHub did not answer" in err
+
+
+def test_a_stop_lands_while_sts_does_not_answer() -> None:
+    def sts() -> str:
+        raise RuntimeError("STS did not answer")
+
+    for argv, key in (
+        (("switch", "pull", "--account", NAME), SWITCH),
+        (("strategy", "off", "--account", NAME, "--strategy", CHAN), OFF),
+    ):
+        store = ready()
+        code, _, err = run(store, *argv, caller=sts)
+        assert code == ithildin.UNREACHABLE and key in store.blobs and persons(store) == []
+        assert "stays pulled, but it is not journaled: STS" in err or (
+            "stays off, but it is not journaled: STS" in err
+        )
+
+
+def test_a_stop_whose_reason_no_entry_holds_writes_nothing() -> None:
+    store = ready()
+    long = "x" * (REASON_LIMIT + 1)
+    for argv in (
+        ("switch", "pull", "--account", NAME, "--reason", long),
+        ("strategy", "off", "--account", NAME, "--strategy", CHAN, "--reason", long),
+    ):
+        code, _, err = run(store, *argv)
+        assert code == ithildin.REFUSED and "nothing was written" in err
+    assert SWITCH not in store.blobs and OFF not in store.blobs
 
 
 class Replaced(Memory):
@@ -133,55 +172,106 @@ def test_a_pull_a_later_pull_replaced_before_its_read_journals_nothing() -> None
     assert "a later pull replaced this run's version" in out
 
 
-def test_a_pull_on_an_account_with_a_broker_reads_the_journal_once_at_the_deadline() -> None:
-    store = ready(PAPER.name)
-    slept: list[float] = []
+@pytest.fixture
+def broker(monkeypatch):
+    """Paper as if its runs built a broker, so a pull there waits for `switch_done`."""
+    monkeypatch.setattr(switches, "_NO_BROKER", frozenset())
 
-    def served(seconds: float) -> None:
+
+def served_by_execution(store: Memory, slept: list[float]):
+    def sleep(seconds: float) -> None:
         slept.append(seconds)
         journal = Journal(store, PAPER.name, WRITER)
         add(journal, read())
         pull = store.head(kill_switch_key(PAPER.name))
         add(journal, SwitchDoneEntry(pull.etag, pull.stored_at, journal.head().seq))
 
-    code, out = run_on(store, served, now=AT)
-    # The pull's stored time is AT, so its deadline is two minutes on, before the cutoff.
+    return sleep
+
+
+def test_a_pull_on_an_account_with_a_broker_reads_the_journal_once_at_the_deadline(
+    broker,
+) -> None:
+    store = ready(PAPER.name)
+    slept: list[float] = []
+    code, out = run_on(store, served_by_execution(store, slept), now=AT)
+    # The pull's stored time is AT, 19:40 UTC, so its deadline is two minutes on, before the
+    # cutoff at 19:50.
     assert code == ithildin.DONE and slept == [120.0]
     assert "entry 4 says execution's cancels for this pull are done" in out
 
 
-def run_on(store, sleep, now):
+def run_on(store, sleep, now, hub: Hub | None = None):
     out, err = io.StringIO(), io.StringIO()
-    tools = Tools(store, lambda: BY, Hub(), lambda: now, writer=WRITER, sleep=sleep)
+    tools = Tools(store, lambda: BY, hub or Hub(), lambda: now, writer=WRITER, sleep=sleep)
     code = _main_on(PAPER, ["switch", "pull", "--account", PAPER.name], tools, out, err)
     return code, out.getvalue() + err.getvalue()
 
 
 def _main_on(place, argv, made, out, err):
-    import ithildinruntime.runtime.ithildin as tool
-
-    real = tool.account
-    tool.account = lambda _: place
+    real = ithildin.account
+    ithildin.account = lambda _: place
     try:
-        return tool.main(argv, tools=lambda _: made, out=out, err=err)
+        return ithildin.main(argv, tools=lambda _: made, out=out, err=err)
     finally:
-        tool.account = real
+        ithildin.account = real
 
 
-def test_a_pull_no_entry_serves_by_the_deadline_names_the_console() -> None:
+def test_a_pull_no_entry_serves_by_the_deadline_names_the_console_with_its_own_code(
+    broker,
+) -> None:
     store = ready(PAPER.name)
     slept: list[float] = []
     code, out = run_on(store, slept.append, now=AT + timedelta(seconds=30))
-    assert code == ithildin.DONE and slept == [90.0]
+    assert code == ithildin.UNSERVED and slept == [90.0]
     assert "no entry says this pull's cancels are done" in out
     assert "cancel each order still open at the broker's own console" in out
 
 
-def test_a_pull_past_the_deadline_names_the_console_at_once() -> None:
+def test_a_pull_past_its_two_minutes_and_before_the_cutoff_reads_at_once(broker) -> None:
     store = ready(PAPER.name)
-    code, out = run_on(store, _no_sleep, now=AT + timedelta(minutes=2))
-    assert code == ithildin.DONE
-    assert "past the last session's cancel cutoff, so cancel each order" in out
+    code, out = run_on(store, _no_sleep, now=AT + timedelta(minutes=3))
+    assert code == ithildin.UNSERVED and "no entry says this pull's cancels are done" in out
+
+
+def test_a_pull_past_the_cutoff_names_the_console_at_once(broker) -> None:
+    store = ready(PAPER.name)
+    code, out = run_on(store, _no_sleep, now=AT + timedelta(minutes=10))
+    assert code == ithildin.UNSERVED
+    assert "past its session's cancel cutoff, 2026-10-01T19:50:00+00:00, so cancel" in out
+
+
+def test_a_pull_the_check_refuses_still_reads_for_its_cancels(broker) -> None:
+    store = ready(PAPER.name)
+    slept: list[float] = []
+    sleep = served_by_execution(store, slept)
+    code, out = run_on(store, sleep, now=AT, hub=Hub(holds={COMMIT: False}))
+    assert code == ithildin.REFUSED and slept == [120.0] and persons(store, PAPER.name) == []
+    assert "says execution's cancels for this pull are done" in out
+    code, out = run_on(ready(PAPER.name), _no_sleep, now=AT + timedelta(minutes=10), hub=Silent())
+    assert code == ithildin.UNREACHABLE
+    assert "GitHub did not answer" in out and "Also, the pull is past its session's" in out
+
+
+def test_a_wait_stopped_by_the_person_says_the_pull_stands(broker) -> None:
+    def stopped(seconds: float) -> None:
+        raise KeyboardInterrupt
+
+    code, out = run_on(ready(PAPER.name), stopped, now=AT)
+    assert code == ithildin.UNSERVED and "entry 2 journals the pull" in out
+    assert "Stopping the wait leaves the pull standing" in out
+    assert "the wait was stopped before execution's entry was read" in out
+
+
+def test_the_modes_with_no_broker_are_the_ones_execution_builds_none_for() -> None:
+    from ithildinruntime.runtime.execution_worker import _brokers
+
+    built = {
+        mode
+        for mode in (Mode.SHADOW, Mode.PAPER)
+        if not isinstance(_brokers(mode, None, None, "a", None, "d", "r", None), Halt)
+    }
+    assert switches._NO_BROKER == {Mode.SHADOW, Mode.PAPER} - built
 
 
 # switch clear
@@ -282,7 +372,8 @@ def test_a_strategy_off_creates_its_switch_journals_it_and_lists_its_orders() ->
     store = ready()
     journal = Journal(store, NAME, WRITER)
     order = planned(1, 1)
-    for record in (read(), decision(order), IntentEntry(3, order)):
+    other = planned(2, 1, strategy="other")
+    for record in (read(), decision(order, other), IntentEntry(3, order), IntentEntry(3, other)):
         add(journal, record)
     code, out, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
     assert (code, err) == (ithildin.DONE, "")
@@ -292,6 +383,7 @@ def test_a_strategy_off_creates_its_switch_journals_it_and_lists_its_orders() ->
     ]
     assert json.loads(store.blobs[OFF])["strategy"] == CHAN
     assert f"{order.client_order_id} (GLD, 1, Intended)" in out and "No sort runs yet" in out
+    assert other.client_order_id not in out
 
 
 def test_a_second_strategy_off_journals_nothing_more() -> None:
@@ -424,4 +516,319 @@ def test_a_stop_blob_the_store_cannot_read_back_says_the_stop_stands() -> None:
     store = Blind(ready().blobs)
     code, _, err = run(store, "switch", "pull", "--account", NAME)
     assert code == ithildin.UNREACHABLE and SWITCH in store.blobs and persons(store) == []
-    assert "the switch is pulled, but" in err and "could not be read back" in err
+    assert "the kill switch is pulled and stays pulled, but" in err
+    assert "could not be read back" in err
+
+
+# A release journals before it deletes, and deletes only the version it journaled
+
+
+class Journaling(Memory):
+    """A store whose next journal append fails with `fail`, or lets a later stop land first."""
+
+    fail: Exception | None = None
+    later: tuple[str, bytes] | None = None
+
+    def create(self, key, data, sha256):
+        if key.startswith("journal/"):
+            if self.later is not None:
+                at, body = self.later
+                self.blobs[at], self.later = body, None
+            if self.fail is not None:
+                failure, self.fail = self.fail, None
+                raise failure
+        return super().create(key, data, sha256)
+
+
+RELEASES = {
+    "switch": (("switch", "clear", "--account", NAME, "--reason", "r"), SWITCH),
+    "strategy": (("strategy", "on", "--account", NAME, "--strategy", CHAN, "--reason", "r"), OFF),
+}
+
+
+def stopped(kind: str) -> Journaling:
+    store = Journaling(ready().blobs)
+    if kind == "switch":
+        pulled(store)
+    else:
+        off(store)
+    return store
+
+
+@pytest.mark.parametrize("kind", sorted(RELEASES))
+def test_a_release_whose_entry_is_not_journaled_deletes_nothing(kind: str) -> None:
+    argv, key = RELEASES[kind]
+    for failure, code in (
+        (StoreUnavailable("journal/x", "503 SlowDown"), ithildin.UNREACHABLE),
+        (StoreUnavailable("journal/x", "403 AccessDenied"), ithildin.REFUSED),
+        (Halt("the fold refuses the entry"), ithildin.REFUSED),
+    ):
+        store = stopped(kind)
+        before = store.blobs[key]
+        store.fail = failure
+        assert run(store, *argv)[0] == code
+        assert store.blobs[key] == before and len(persons(store)) == 1
+
+
+@pytest.mark.parametrize("kind", sorted(RELEASES))
+def test_a_stop_that_lands_while_the_release_journals_stays(kind: str) -> None:
+    argv, key = RELEASES[kind]
+    store = stopped(kind)
+    store.later = (key, b'{"later":true}')
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and store.blobs[key] == b'{"later":true}'
+    assert "now holds a later version" in err
+
+
+def test_each_entry_of_two_stops_and_releases_names_its_own_version() -> None:
+    store = ready()
+    versions = []
+    for _ in range(2):
+        pull = pulled(store)
+        assert run(store, *RELEASES["switch"][0])[0] == ithildin.DONE
+        version = off(store)
+        assert run(store, *RELEASES["strategy"][0])[0] == ithildin.DONE
+        versions += [(pull.etag, pull.stored_at)] * 2 + [(version.etag, version.stored_at)] * 2
+    named = [
+        (e.switch, e.pulled_at)
+        if isinstance(e, SwitchPullEntry | SwitchClearEntry)
+        else (
+            e.off,
+            e.stored_at,
+        )
+        for e in persons(store)
+    ]
+    assert len(named) == 8 and named == versions
+    assert len(set(named)) == 4
+
+
+def test_a_strategy_on_refuses_a_strategy_halt_no_clear_can_name() -> None:
+    store = ready()
+    off(store)
+    put(store, f"accounts/{NAME}/strategies/{CHAN}/halts/stray.json", b"{}")
+    code, _, err = run(store, *RELEASES["strategy"][0])
+    assert code == ithildin.REFUSED and OFF in store.blobs
+    assert "a blob no clear can name" in err
+
+
+class Racing(Hub):
+    """A GitHub whose answer lets a second `strategy off` run in the middle of the first."""
+
+    def __init__(self, store: Memory) -> None:
+        super().__init__()
+        self.store, self.raced = store, False
+
+    def merge_commit(self, pull_request: int) -> str | None:
+        if not self.raced:
+            self.raced = True
+            argv = ("strategy", "off", "--account", NAME, "--strategy", CHAN, "--reason", "second")
+            assert run(self.store, *argv)[0] == ithildin.DONE
+        return super().merge_commit(pull_request)
+
+
+def test_two_switch_offs_of_one_version_journal_one_entry() -> None:
+    store = ready()
+    argv = ("strategy", "off", "--account", NAME, "--strategy", CHAN, "--reason", "first")
+    code, out, _ = run(store, *argv, hub=Racing(store))
+    assert code == ithildin.DONE and [p.reason for p in persons(store)] == ["second"]
+    assert "entry 2 journals the switch-off" in out
+
+
+def test_a_switch_off_journaled_for_a_blob_this_run_did_not_write_says_so() -> None:
+    store = ready()
+    put(store, OFF, b"{}")
+    _, out, _ = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
+    assert "the caller of this run, which did not write the off switch" in out
+    _, out, _ = run(ready(), "strategy", "off", "--account", NAME, "--strategy", CHAN)
+    assert "did not write" not in out
+
+
+# Races and faults another writer causes
+
+
+class Raced(Memory):
+    """A store whose next `replace_if_match` meets `race`: a clear, or another pull, first."""
+
+    race: str | None = None
+
+    def replace_if_match(self, key, data, sha256, etag):
+        race, self.race = self.race, None
+        if race == "clear":
+            del self.blobs[key]
+            self._keys.remove(key)
+            raise BlobMissing(key, "no blob at the key to rewrite")
+        if race == "pull":
+            self.blobs[key] = b'{"other":true}'
+            raise StaleTag(key, "the blob carries another tag")
+        return super().replace_if_match(key, data, sha256, etag)
+
+
+@pytest.mark.parametrize("race", ["clear", "pull"])
+def test_a_pull_that_loses_a_race_writes_its_own_version_and_journals_it(race: str) -> None:
+    store = Raced(ready().blobs)
+    pulled(store)
+    store.race = race
+    code, _, _ = run(store, "switch", "pull", "--account", NAME, "--reason", "again")
+    stands = store.head(SWITCH)
+    assert code == ithildin.DONE and json.loads(store.blobs[SWITCH])["reason"] == "again"
+    assert (persons(store)[-1].switch, persons(store)[-1].pulled_at) == (
+        stands.etag,
+        stands.stored_at,
+    )
+
+
+class Interleaved(Memory):
+    """A store that runs `before` once, just ahead of the next journal append."""
+
+    before = None
+
+    def create(self, key, data, sha256):
+        if key.startswith("journal/") and self.before is not None:
+            hook, self.before = self.before, None
+            hook()
+        return super().create(key, data, sha256)
+
+
+def other_writer(store: Memory, record) -> None:
+    journal = Journal(store, NAME, "e" * 32)
+    journal.record(journal.view(), record, NOW)
+
+
+def test_a_pull_whose_number_another_writer_takes_with_its_own_entry_journals_once() -> None:
+    store = Interleaved(ready().blobs)
+
+    def same() -> None:
+        stands = store.head(SWITCH)
+        other_writer(store, SwitchPullEntry(stands.etag, stands.stored_at, STOP_REASON, BY))
+
+    store.before = same
+    code, out, _ = run(store, "switch", "pull", "--account", NAME)
+    assert code == ithildin.DONE and len(persons(store)) == 1 and "entry 2 journals" in out
+
+
+def test_a_pull_whose_number_another_kind_takes_journals_next() -> None:
+    store = Interleaved(ready().blobs)
+    store.before = lambda: other_writer(store, read())
+    code, out, _ = run(store, "switch", "pull", "--account", NAME)
+    assert code == ithildin.DONE and len(persons(store)) == 1 and "entry 3 journals" in out
+
+
+@pytest.mark.parametrize("kind", sorted(RELEASES))
+def test_a_release_whose_number_another_run_takes_with_the_same_release_only_deletes(
+    kind: str,
+) -> None:
+    argv, key = RELEASES[kind]
+    store = Interleaved(stopped(kind).blobs)
+
+    def same() -> None:
+        stands = store.head(key)
+        if kind == "switch":
+            record = SwitchClearEntry(stands.etag, stands.stored_at, "other", BY)
+        else:
+            record = StrategyOnEntry(CHAN, stands.etag, stands.stored_at, "other", BY)
+        other_writer(store, record)
+
+    store.before = same
+    code, out, _ = run(store, *argv)
+    assert code == ithildin.DONE and key not in store.blobs
+    assert "already journals" in out and [p.reason for p in persons(store)][1:] == ["other"]
+
+
+class Stamped(Memory):
+    """A store that says it stored each blob at `at`."""
+
+    at = AT
+
+    def head(self, key):
+        found = super().head(key)
+        return StoredBlob(found.ref, found.etag, self.at)
+
+
+def test_a_pull_a_minute_before_the_cutoff_waits_only_to_the_cutoff(broker) -> None:
+    store = Stamped(ready(PAPER.name).blobs)
+    store.at = AT + timedelta(minutes=9)
+    slept: list[float] = []
+    code, out = run_on(store, slept.append, now=store.at)
+    assert code == ithildin.UNSERVED and slept == [60.0]
+    assert "by 2026-10-01T19:50:00+00:00" in out
+
+
+def test_a_pull_the_session_table_cannot_place_names_the_console_at_once(broker) -> None:
+    store = Stamped(ready(PAPER.name).blobs)
+    store.at = AT.replace(year=1950)
+    code, out = run_on(store, _no_sleep, now=store.at)
+    assert code == ithildin.UNSERVED
+    assert "the session table cannot say when the cancel cutoff falls" in out
+
+
+def test_a_halt_of_another_strategy_does_not_keep_this_one_off() -> None:
+    store = ready()
+    off(store)
+    key = strategy_halt_key(NAME, "other", "supervisor", "unclean_stop", AT, 1)
+    put(store, key, b"{}")
+    assert run(store, *RELEASES["strategy"][0])[0] == ithildin.DONE and OFF not in store.blobs
+
+
+def test_a_clear_says_whether_executions_cancels_for_the_pull_were_done(broker) -> None:
+    for done in (True, False):
+        store = ready(PAPER.name)
+        slept: list[float] = []
+        sleep = served_by_execution(store, slept) if done else slept.append
+        run_on(store, sleep, now=AT)
+        out, err = io.StringIO(), io.StringIO()
+        made = Tools(store, lambda: BY, Hub(), lambda: AT, writer=WRITER, sleep=_no_sleep)
+        argv = ["switch", "clear", "--account", PAPER.name, "--reason", "r"]
+        assert _main_on(PAPER, argv, made, out, err) == ithildin.DONE
+        said = out.getvalue()
+        assert ("execution's cancels for this pull were done" in said) is done
+        assert ("check the broker's own console" in said) is not done
+
+
+class Vanishing(Memory):
+    """A store that deletes `key` right after a write to it, as a racing clear would."""
+
+    key: str | None = None
+
+    def create(self, key, data, sha256):
+        tag = super().create(key, data, sha256)
+        if key == self.key:
+            del self.blobs[key]
+            self._keys.remove(key)
+        return tag
+
+
+@pytest.mark.parametrize(
+    ("argv", "key", "said"),
+    [
+        (("switch", "pull", "--account", NAME), SWITCH, "so the switch is clear"),
+        (
+            ("strategy", "off", "--account", NAME, "--strategy", CHAN),
+            OFF,
+            f"so {CHAN} is on again",
+        ),
+    ],
+)
+def test_a_stop_deleted_before_its_read_back_is_refused_and_journals_nothing(
+    argv, key, said
+) -> None:
+    store = Vanishing(ready().blobs)
+    store.key = key
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and said in err and persons(store) == []
+
+
+def test_a_release_whose_blob_is_gone_before_its_delete_says_so() -> None:
+    store = NoDelete(ready().blobs)
+    store.answer = None
+    off(store)
+
+    class Gone(NoDelete):
+        def delete_if_match(self, key, etag):
+            del self.blobs[key]
+            self._keys.remove(key)
+            return super().delete_if_match(key, etag)
+
+    gone = Gone(store.blobs)
+    gone.answer = None
+    code, out, _ = run(gone, *RELEASES["strategy"][0])
+    assert code == ithildin.DONE and "is gone already" in out
