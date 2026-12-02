@@ -689,8 +689,10 @@ def _resting(view: View, strategy: str) -> str:
 def _named(account: Account, strategy: str) -> None:
     if strategy not in account.strategies:
         raise Refused(
-            f"{account.name} trades no strategy {strategy!r}, only "
-            f"{', '.join(account.strategies)}, and an off switch for any other stops nothing"
+            f"this checkout's table names no strategy {strategy!r} on {account.name}, only "
+            f"{', '.join(account.strategies)}. If the running release trades it, update the "
+            "checkout and run the command again, or stop the whole account now with "
+            f"`ithildin switch pull --account {account.name}`, which needs no strategy"
         )
 
 

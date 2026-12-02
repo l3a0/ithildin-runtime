@@ -504,7 +504,8 @@ def test_a_strategy_the_table_does_not_name_is_refused_before_any_write() -> Non
         code, _, err = run(
             store, "strategy", command, "--account", NAME, "--strategy", "other", "--reason", "r"
         )
-        assert code == ithildin.REFUSED and "trades no strategy 'other'" in err
+        assert code == ithildin.REFUSED and "table names no strategy 'other'" in err
+        assert f"ithildin switch pull --account {NAME}" in err and "stops nothing" not in err
     assert off_switch_key(NAME, "other") not in store.blobs and persons(store) == []
 
 
@@ -1198,6 +1199,7 @@ def test_a_stop_whose_every_write_loses_says_whether_a_version_stands(kind) -> N
     assert f"A read shows no version at {key}, so {off}" in err and on not in err
     # Other writers answered every try, so the line does not say to wait for the store.
     assert err.rstrip().endswith("Run the command again")
+    assert "so this run's write did not land" in err
     store = AlwaysRaced(ready().blobs)
     put(store, key, b"{}")
     store.key = key
@@ -1364,6 +1366,7 @@ def test_a_stop_says_it_is_in_force_only_where_a_read_shows_a_version(kind) -> N
     assert code == ithildin.UNREACHABLE and key not in store.blobs
     said = f"rewrite of {key} got no answer (503 no answer). A read shows no version at {key}"
     assert f"{said}, so {off}" in err
+    assert err.rstrip().endswith("Run the command again once the store answers")
     assert on not in err
     # The first write gets no answer, and the read of the key gets none either.
     store = Unsure(ready().blobs)
@@ -1411,18 +1414,70 @@ class Afterwards(Memory):
         return super().get(key)
 
 
-def test_a_stop_whose_append_got_no_answer_and_cannot_be_read_says_it_does_not_know() -> None:
-    class Silent(Afterwards):
-        def create(self, key, data, sha256):
-            tag = super().create(key, data, sha256)
-            if key.startswith("journal/"):
-                raise StoreUnavailable(key, "503 SlowDown")
-            return tag
+class LandedUnread(Afterwards):
+    """A store whose journal append lands, answers 503, and whose journal then cannot be read."""
 
-    store = Silent(ready().blobs)
-    code, _, err = run(store, "switch", "pull", "--account", NAME)
-    assert code == ithildin.UNREACHABLE and SWITCH in store.blobs
-    assert "whether it is journaled is not known" in err and "is not journaled:" not in err
+    def create(self, key, data, sha256):
+        tag = super().create(key, data, sha256)
+        if key.startswith("journal/"):
+            raise StoreUnavailable(key, "503 SlowDown")
+        return tag
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_whose_append_got_no_answer_and_cannot_be_read_says_it_does_not_know(kind) -> None:
+    argv, key, stands = STOPS[kind]
+    store = LandedUnread(ready().blobs)
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and key in store.blobs
+    assert f"{stands}, but whether it is journaled is not known" in err
+    assert "is not journaled:" not in err
+
+
+def unreadable_after_the_entry(monkeypatch) -> None:
+    """Make the journal's view halt once a person's entry, number 2, is stored."""
+    real = Journal.view
+
+    def view(self):
+        found = real(self)
+        if found.persons:
+            raise Halt("the journal holds a kind this release does not read")
+        return found
+
+    monkeypatch.setattr(Journal, "view", view)
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_whose_reread_after_an_unanswered_append_halts_says_it_does_not_know(
+    kind, monkeypatch
+) -> None:
+    argv, key, stands = STOPS[kind]
+    store = Landed(ready().blobs)
+    store.landed = True
+    unreadable_after_the_entry(monkeypatch)
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and key in store.blobs
+    assert f"{stands}, but whether it is journaled is not known" in err
+    assert "update the checkout" in err
+
+
+def test_a_paper_pull_whose_reread_halts_still_names_the_console(broker, monkeypatch) -> None:
+    store = Landed(ready(PAPER.name).blobs)
+    store.landed = True
+    unreadable_after_the_entry(monkeypatch)
+    code, out = run_on(store, _no_sleep, now=AT + timedelta(minutes=3))
+    assert code == ithildin.UNSERVED and "whether it is journaled is not known" in out
+    assert "cancel each order still open at the broker's own console" in out
+
+
+def test_a_journaled_switch_off_whose_listing_halts_is_refused_and_says_update(
+    monkeypatch,
+) -> None:
+    store = ready()
+    unreadable_after_the_entry(monkeypatch)
+    code, out, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
+    assert code == ithildin.REFUSED and "entry 2 journals the switch-off" in out
+    assert "update the checkout" in err
 
 
 def test_a_switch_off_journaled_before_its_orders_cannot_be_listed_says_it_is_journaled() -> None:
