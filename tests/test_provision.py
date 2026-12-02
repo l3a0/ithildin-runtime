@@ -686,7 +686,12 @@ def test_a_command_says_why_it_failed_in_one_line_that_names_no_account(
     machine_files(tmp_path, monkeypatch)
     fake = Fake()
     del fake.objects["release/pin.json"]
-    assert provision.main(["pin"], opener=fake, runner=Commands(), pause=lambda _: None) == 1
+    assert (
+        provision.main(
+            ["pin"], clock=lambda: NOW, opener=fake, runner=Commands(), pause=lambda _: None
+        )
+        == 1
+    )
     said = capsys.readouterr().out
     assert said.strip().splitlines() == [
         "ithildin-provision: release pin missing or unreadable: the bucket holds no pin"
@@ -755,12 +760,23 @@ def test_the_hook_completes_nothing_unless_the_release_is_verified_and_pulled(
     machine_files(tmp_path, monkeypatch)
     fake = Fake()
     assert (
-        provision.main(["hook"], opener=fake, runner=Commands((failing,)), pause=lambda _: None)
+        provision.main(
+            ["hook"],
+            clock=lambda: NOW,
+            opener=fake,
+            runner=Commands((failing,)),
+            pause=lambda _: None,
+        )
         == 1
     )
     assert not ran_hook(fake)
     fake = Fake()
-    assert provision.main(["hook"], opener=fake, runner=Commands(), pause=lambda _: None) == 0
+    assert (
+        provision.main(
+            ["hook"], clock=lambda: NOW, opener=fake, runner=Commands(), pause=lambda _: None
+        )
+        == 0
+    )
     assert ran_hook(fake)
 
 
@@ -781,7 +797,7 @@ def test_a_refused_role_fails_the_command_and_its_line_names_no_account(
     machine_files(tmp_path, monkeypatch)
     fake = Fake()
     fake.refused = {"ithildin-shadow-execution", "ithildin-shadow-monitoring"}
-    assert provision.main(["credentials"], opener=fake, runner=Commands()) == 1
+    assert provision.main(["credentials"], clock=lambda: NOW, opener=fake, runner=Commands()) == 1
     said = capsys.readouterr().out
     assert (
         "no credential written for execution: sts refused AssumeRole with 403 AccessDenied" in said
@@ -792,14 +808,14 @@ def test_a_refused_role_fails_the_command_and_its_line_names_no_account(
         "sts refused AssumeRole with 403 AccessDenied"
     )
     assert ACCOUNT not in said
-    assert provision.main(["credentials"], opener=Fake(), runner=Commands()) == 0
+    assert provision.main(["credentials"], clock=lambda: NOW, opener=Fake(), runner=Commands()) == 0
 
 
 def test_the_settings_command_writes_the_hosts_settings(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     machine_files(tmp_path, monkeypatch)
-    assert provision.main(["settings"], opener=Fake(), runner=Commands()) == 0
+    assert provision.main(["settings"], clock=lambda: NOW, opener=Fake(), runner=Commands()) == 0
     host = provision.RUN / "host" / "settings.toml"
     assert host.read_text().startswith('environment = "shadow"\n')
 
@@ -809,7 +825,7 @@ def test_a_fault_outside_the_steps_own_ends_in_one_line(
 ) -> None:
     machine_files(tmp_path, monkeypatch)
     monkeypatch.setattr(provision, "SYSUSERS", tmp_path / "absent.conf")
-    assert provision.main(["settings"], opener=Fake(), runner=Commands()) == 1
+    assert provision.main(["settings"], clock=lambda: NOW, opener=Fake(), runner=Commands()) == 1
     assert capsys.readouterr().out == "ithildin-provision: settings failed: FileNotFoundError\n"
 
 

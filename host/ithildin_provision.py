@@ -1011,6 +1011,7 @@ def main(
     opener: Open = open_url,
     runner: Run = run,
     pause: Callable[[float], None] = time.sleep,
+    clock: Callable[[], dt.datetime] = lambda: dt.datetime.now(dt.UTC),
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
@@ -1031,7 +1032,7 @@ def main(
             return 0
         machine = read_machine()
         identity, own = metadata(opener)
-        aws = Aws(identity.region, own, opener=opener, pause=pause)
+        aws = Aws(identity.region, own, opener=opener, clock=clock, pause=pause)
         if command == "settings":
             write_settings(machine, aws, components())
         elif command == "credentials":
