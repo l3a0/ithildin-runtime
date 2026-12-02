@@ -90,7 +90,7 @@ variables {
   due_expression       = "cron(30 9 ? * MON-FRI *)"
   due_timezone         = "America/New_York"
   push_destination_arn = "arn:aws:events:us-east-1:000000000000:api-destination/example-push/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
-  first_command        = "ithildin status shadow1"
+  first_command        = "ithildin status --account shadow1"
 }
 
 run "the_alarm_fires_on_a_due_period_with_no_report_and_rests_on_no_data" {
@@ -242,7 +242,7 @@ run "each_route_carries_only_its_alarms_change_to_alarm_to_the_owners_destinatio
   }
 
   assert {
-    condition     = strcontains(output.check.templates["ready"], "Run first: ithildin status shadow1") && strcontains(output.check.templates["ready"], "Runbook: docs/halts-and-drills.md, A session-ready check's report is late")
+    condition     = strcontains(output.check.templates["ready"], "Run first: ithildin status --account shadow1") && strcontains(output.check.templates["ready"], "Runbook: docs/halts-and-drills.md, A session-ready check's report is late")
     error_message = "The missed morning's page carries its command and its runbook row."
   }
 

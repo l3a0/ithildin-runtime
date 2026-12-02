@@ -121,11 +121,9 @@ def main(
         given = _parser().parse_args(argv)
         if given.group == "status":
             places = [_place(given.account)] if given.account else list(ACCOUNTS.values())
-            worst = DONE
-            for place in places:
-                made = tools(place)
-                worst = max(worst, status(made.store, place, made.now(), say))
-            return worst
+            return _each(
+                places, tools, lambda made, place: status(made.store, place, made.now(), say), err
+            )
         if given.group == "halt" and given.command == "explain":
             if given.haltid is not None and not given.account:
                 raise _Usage(
@@ -133,11 +131,12 @@ def main(
                     "`ithildin halt explain` lists every account's open halts"
                 )
             places = [_place(given.account)] if given.account else list(ACCOUNTS.values())
-            worst = DONE
-            for place in places:
-                made = tools(place)
-                worst = max(worst, halt_explain(made.store, place, given.haltid, made.now(), say))
-            return worst
+            haltid = given.haltid
+
+            def explain(made: Tools, place: Account) -> int:
+                return halt_explain(made.store, place, haltid, made.now(), say)
+
+            return _each(places, tools, explain, err)
         place = _place(given.account)
         reason = given.reason.strip()
         if not reason:
@@ -166,6 +165,38 @@ def main(
     return DONE
 
 
+def _each(
+    places: Sequence[Account],
+    tools: Callable[[Account], Tools],
+    command: Callable[[Tools, Account], int],
+    err: TextIO,
+) -> int:
+    """Run a reading command on each account, so a fault on one hides none of the others.
+
+    It returns the worst exit code of them all, and says each fault in one line
+    naming its account.
+    """
+    worst = DONE
+    for place in places:
+        try:
+            worst = max(worst, command(tools(place), place))
+        except Refused as error:
+            print(f"ithildin: {place.name}: refused: {_one_line(str(error))}", file=err)
+            worst = max(worst, REFUSED)
+        except Unreachable as error:
+            print(f"ithildin: {place.name}: not reached: {_one_line(str(error))}", file=err)
+            worst = max(worst, UNREACHABLE)
+        except StoreError as error:
+            said = _one_line(f"{error.key}: {error.answer}")
+            print(f"ithildin: {place.name}: not reached: {said}", file=err)
+            worst = max(worst, UNREACHABLE)
+        except Exception as error:
+            said = _one_line(f"{type(error).__name__}: {error}")
+            print(f"ithildin: {place.name}: failed: {said}", file=err)
+            worst = max(worst, REFUSED)
+    return worst
+
+
 def _place(name: str) -> Account:
     try:
         return account(name)
@@ -174,7 +205,12 @@ def _place(name: str) -> Account:
 
 
 def _one_line(said: str) -> str:
-    return " ".join(said.split())
+    """One line, with each control character shown as its escape, so stored text moves no cursor."""
+    shown = "".join(
+        c if c.isprintable() or c.isspace() else c.encode("unicode_escape").decode("ascii")
+        for c in said
+    )
+    return " ".join(shown.split())
 
 
 def run() -> None:

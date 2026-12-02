@@ -31,7 +31,16 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
-from ithildinruntime.core import CodecError, Halt, StopBlob, StoreError, code_of, decode
+from ithildinruntime.core import (
+    BlobMissing,
+    CodecError,
+    Halt,
+    StopBlob,
+    StopState,
+    StoreError,
+    code_of,
+    decode,
+)
 
 from .entries import Record, StopClearedEntry, StopFiredEntry, StopStoredEntry, VerdictEntry
 
@@ -44,6 +53,7 @@ __all__ = [
     "latched",
     "orphan_firing",
     "owed",
+    "read_stop",
     "refusal",
     "stop_blob",
     "verdict_firing",
@@ -85,6 +95,28 @@ class Latched:
     def fired(self) -> bool:
         """Whether the journal alone holds the stop fired."""
         return self.standing is not None or bool(self.alone)
+
+
+def read_stop(latch: Latched, read: Callable[[], object]) -> tuple[StopState, BaseException | None]:
+    """The loss stop's state from the journal and its blob, as execution and the tool read it.
+
+    `read` reads the blob at `loss_stop_key`, raising `BlobMissing` where none
+    is stored. The stop reads as fired where the journal holds a firing or a
+    past verdict, or where the blob is stored, such as a cleared firing's blob a
+    delete did not remove. A blob that cannot be read reads as unreadable
+    whatever else is found, because an unreadable stop holds the close too, and
+    the error comes back beside it. The latch adds the firings its process holds
+    in memory, which no other reader can see.
+    """
+    try:
+        read()
+    except BlobMissing:
+        found = False
+    except Exception as error:
+        return StopState.UNREADABLE, error
+    else:
+        found = True
+    return (StopState.FIRED if latch.fired or found else StopState.ABSENT), None
 
 
 def is_latch_entry(record: object) -> bool:
