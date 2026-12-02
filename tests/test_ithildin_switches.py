@@ -1078,7 +1078,9 @@ def test_a_switch_off_another_person_journaled_first_names_that_person() -> None
     ("answer", "code"),
     [("503 SlowDown", ithildin.UNREACHABLE), ("403 AccessDenied", ithildin.REFUSED)],
 )
-def test_a_pull_whose_rewrite_meets_a_store_error_says_a_pull_already_stands(answer, code) -> None:
+def test_a_pull_whose_rewrite_meets_a_store_error_says_the_older_version_may_not_be_in_force(
+    answer, code
+) -> None:
     store = Raced(ready().blobs)
     pulled(store)
     before = store.blobs[SWITCH]
@@ -1719,11 +1721,16 @@ def test_a_stop_whose_tag_read_meets_a_clear_writes_again(kind) -> None:
 def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_fallback(
     broker,
 ) -> None:
-    store = Unsure(ready().blobs)
-    store.key, store.then = OFF, "unread"
-    code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
-    assert code == ithildin.UNREACHABLE
-    assert f"ithildin switch pull --account {NAME}" in err and "broker's own console" in err
+    # A failure keeps its own code, a refusal 1 and no answer 3, and still names the fallback.
+    for answer, then, want in (
+        ("503 no answer", "unread", ithildin.UNREACHABLE),
+        ("403 AccessDenied", "nothing", ithildin.REFUSED),
+    ):
+        store = Unsure(ready().blobs)
+        store.key, store.then, store.answer = OFF, then, answer
+        code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
+        assert code == want
+        assert f"ithildin switch pull --account {NAME}" in err and "broker's own console" in err
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))
