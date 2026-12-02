@@ -52,6 +52,7 @@ class Move(StrEnum):
     EXPIRED = "an expired"
     LOST = "a lost"
     CANCEL = "a cancel"
+    CANCEL_AGAIN = "a cancel of an order whose cancel is pending"
     CANCELLED = "a cancelled"
     CANCEL_REFUSED = "a cancel_refused"
     CANCEL_REFUSED_AFTER_FILL = "a cancel_refused of an order part filled"
@@ -79,6 +80,9 @@ _TABLE: tuple[tuple[Move, tuple[OrderState | None, ...], OrderState], ...] = (
     (Move.EXPIRED, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED, _S.CANCEL_SENT), _S.EXPIRED),
     (Move.LOST, (_S.IN_DOUBT,), _S.LOST),
     (Move.CANCEL, (_S.ACKNOWLEDGED, _S.PARTLY_FILLED), _S.CANCEL_SENT),
+    # The kill switch's repeat of a cancel whose answer was lost, once its lookup shows the order
+    # working. The fold takes it only on the conditions `journal/book.py`'s `_cancel` states.
+    (Move.CANCEL_AGAIN, (_S.CANCEL_SENT,), _S.CANCEL_SENT),
     (Move.CANCELLED, (_S.CANCEL_SENT,), _S.CANCELLED),
     # A refused cancel returns the order to the state its own fills say, never the copy's.
     (Move.CANCEL_REFUSED, (_S.CANCEL_SENT,), _S.ACKNOWLEDGED),

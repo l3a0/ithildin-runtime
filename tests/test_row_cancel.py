@@ -22,6 +22,7 @@ import pytest
 
 from ithildinruntime.core import (
     CANCEL_LIMIT,
+    KILL_SWITCH_CANCELS,
     Ack,
     BrokerOrder,
     BrokerState,
@@ -93,6 +94,14 @@ def rows_of(made: SendWorld) -> list[RowCancelEntry]:
 
 def answers_of(made: SendWorld) -> list[RowCancelAnswerEntry]:
     return [entry for entry in entries(made) if isinstance(entry, RowCancelAnswerEntry)]
+
+
+def passed(stage) -> bool | Halt:
+    """One pass's result, or the halt it raised, for a pass that may end either way."""
+    try:
+        return stage(lambda: None)
+    except Halt as halt:
+        return halt
 
 
 def journaled_first(made: SendWorld, monkeypatch) -> list[str]:
@@ -284,33 +293,47 @@ def test_a_row_of_an_order_a_lookup_leaves_in_doubt_is_cancelled_by_its_id(monke
     assert len(done_entries(made)) == 1
 
 
-# One cancel of a row per pull, and its answers
+# A row's cancels up to the pull's limit, and their answers
 
 
-def test_a_refused_cancel_by_the_brokers_id_goes_out_once_a_pull(monkeypatch) -> None:
+def test_a_refused_cancel_by_the_brokers_id_goes_out_up_to_the_limit_a_pull(monkeypatch) -> None:
+    """#310 item 7: a refused cancel by the broker's id goes again on each pass, up to the limit."""
     made = resting()
     # A cancel fault keyed by the empty client order id meets every unstamped row's cancel.
     (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.REFUSE})
     pull(made, b'{"pulled": "first"}')
     calls = watch_cancels(monkeypatch)
     stage = switch(made)
-    for _ in range(2):
-        with pytest.raises(Halt) as halted:
-            stage(lambda: None)
-    assert calls.count(foreign) == 1
+    # Below the limit a refusal is no fault, so nothing pages while the next pass sends it again.
+    for sent in range(1, KILL_SWITCH_CANCELS):
+        assert stage(lambda: None) is False
+        assert calls.count(foreign) == sent
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert f"the cancel of the broker's {foreign} by its id was refused" in halted.value.reason
+    assert f"the kill switch has sent {KILL_SWITCH_CANCELS} cancels of the broker's {foreign}" in (
+        halted.value.reason
+    )
+    with pytest.raises(Halt) as halted:
+        stage(lambda: None)
+    assert calls.count(foreign) == KILL_SWITCH_CANCELS
     assert f"the cancel of the broker's {foreign} by its id was refused" not in halted.value.reason
     assert f"the broker still lists its order {foreign}" in halted.value.reason
-    assert "refused by the broker, and its repeat is #310's" in halted.value.reason
-    (answer,) = answers_of(made)
-    assert answer.outcome == "refused" and "refused" in answer.reason
+    assert (
+        f"refused by the broker, and the pull has sent the {KILL_SWITCH_CANCELS} cancels it sends "
+        "one order"
+    ) in halted.value.reason
+    answers = answers_of(made)
+    assert [a.outcome for a in answers] == ["refused"] * KILL_SWITCH_CANCELS
+    assert all("refused" in a.reason for a in answers)
     # A refused cancel is not pending, so it neither pages nor halts the run.
     assert made.view().pending_rows == ()
-    # A new pull sends it once more, as attempt 2.
+    # A new pull sends it once more.
     made.faults = Faults()
     pull(made, b'{"pulled": "second"}')
     assert switch(made)(lambda: None) is True
-    assert calls.count(foreign) == 2
-    assert [r.attempt for r in rows_of(made)] == [1, 2]
+    assert calls.count(foreign) == KILL_SWITCH_CANCELS + 1
+    assert [r.attempt for r in rows_of(made)] == list(range(1, KILL_SWITCH_CANCELS + 2))
 
 
 def test_a_lost_answer_is_looked_up_and_settles_the_cancel(monkeypatch) -> None:
@@ -580,26 +603,29 @@ def test_a_cancel_by_client_order_id_waits_while_one_by_its_brokers_id_is_pendin
     assert "the journal refused" not in halted.value.reason
 
 
-def test_a_cancel_by_client_order_id_after_a_refused_one_by_its_id_waits_for_the_next_pull(
-    monkeypatch,
-) -> None:
+def test_a_refused_cancel_by_its_id_counts_toward_the_orders_limit(monkeypatch) -> None:
+    """#310 item 1: one count serves both kinds of cancel of one order in one pull."""
     made = in_doubt(monkeypatch)
     made.faults = Faults(cancels={FIRST: CancelFault.REFUSE})
     pull(made)
     stage = switch(made)
     with pytest.raises(Halt):
         stage(lambda: None)
+    assert len(rows_of(made)) == 1
     monkeypatch.undo()
     calls = watch_cancels(monkeypatch)
-    with pytest.raises(Halt) as halted:
-        stage(lambda: None)
-    assert calls == []
-    assert "so this cancel is not sent, and its repeat is #310's" in halted.value.reason
-    # A new pull leaves the cancel by client order id free to go out once.
+    # The lookup now acknowledges the order, so its cancels go by client order id, until the
+    # pull has sent it the limit, the cancel by its id among them.
+    for _ in range(KILL_SWITCH_CANCELS):
+        halted = passed(stage)
+    assert calls == ["sim-o-1"] * (KILL_SWITCH_CANCELS - 1)
+    assert isinstance(halted, Halt)
+    assert f"the kill switch has sent {KILL_SWITCH_CANCELS} cancels of {FIRST}" in halted.reason
+    # A new pull starts a count of its own, so the cancel by client order id goes out again.
     made.faults = Faults()
     pull(made, b'{"pulled": "again"}')
     assert switch(made)(lambda: None) is True
-    assert calls == ["sim-o-1"]
+    assert calls == ["sim-o-1"] * KILL_SWITCH_CANCELS
     assert made.states()[FIRST] == "Cancelled"
 
 
@@ -681,6 +707,90 @@ def test_an_answer_the_journal_does_not_take_is_kept_and_lands_later(monkeypatch
     assert made.account._held().unstored.names() == ()
 
 
+def test_a_row_cancel_lost_after_a_refused_one_is_named_by_its_own_words(monkeypatch) -> None:
+    """Round 2 of PR #366's review: only the newest cancel of an id decides it is no fault.
+
+    The first pass's cancel by the broker's id is refused, which is no fault below the limit.
+    The second is lost and its lookup shows the order working, so that cancel is pending, and
+    its own words page beside the row the pass names.
+    """
+    made = resting()
+    (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.REFUSE})
+    pull(made)
+    assert switch(made)(lambda: None) is False
+    made.faults = Faults(cancels={"": CancelFault.LOSE_REQUEST})
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert f"the cancel of the broker's {foreign} by its id has no answer" in halted.value.reason
+
+
+def test_a_journal_read_that_fails_after_a_row_refusal_leaves_the_next_row_going(
+    monkeypatch,
+) -> None:
+    """Round 3 of PR #366's review: the read after a refused cancel by the broker's id joins the
+    pass's faults, so the next row is still cancelled in the same pass."""
+    made = resting()
+    calls_before = made.log.calls
+    made.faults = Faults(
+        events={
+            calls_before + 1: ForeignOrder(USO, Decimal(3)),
+            calls_before + 2: ForeignOrder(USO, Decimal(4)),
+        },
+        cancels={"": CancelFault.REFUSE},
+    )
+    made.broker().open_orders()
+    listed = made.broker().open_orders().orders
+    rows = [row.broker_order_id for row in listed if row.client_order_id not in (FIRST, SECOND)]
+    assert len(rows) == 2
+    pull(made)
+    real = made.account.view
+    failed: list[bool] = []
+
+    def view(report):
+        if not failed and made.kinds()[-1:] == ["row_cancel_answer"]:
+            failed.append(True)
+            raise Halt("the journal could not be read: a probe")
+        return real(report)
+
+    monkeypatch.setattr(made.account, "view", view)
+    calls = watch_cancels(monkeypatch)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert failed
+    assert all(calls.count(row) == 1 for row in rows)
+    assert "the journal could not be read: a probe" in halted.value.reason
+    assert "by its id was refused" in halted.value.reason
+    assert "raised" not in halted.value.reason
+
+
+def test_a_row_refusal_below_the_limit_still_names_what_its_call_joined(monkeypatch) -> None:
+    """Round 3 of PR #366's review: a settle that fails inside the refused row cancel's call
+    pages, though the refusal itself waits for the next pass."""
+    from ithildinruntime.execution.order_path import OrderPath, Shared
+
+    made = resting()
+    planted(made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.REFUSE})
+    pull(made)
+    real_cancel, real_settle = OrderPath.cancel_row, Shared.settle
+    armed: list[bool] = []
+
+    def cancel_row(path, *args, **kwargs):
+        armed.append(True)
+        return real_cancel(path, *args, **kwargs)
+
+    def settle(shared, report):
+        if armed and armed.pop():
+            raise Halt("the journal still does not take a probe's entry")
+        return real_settle(shared, report)
+
+    monkeypatch.setattr(OrderPath, "cancel_row", cancel_row)
+    monkeypatch.setattr(Shared, "settle", settle)
+    with pytest.raises(Halt) as halted:
+        switch(made)(lambda: None)
+    assert "the journal still does not take a probe's entry" in halted.value.reason
+    assert "by its id was refused" not in halted.value.reason
+
+
 def test_a_kept_refusal_lands_though_no_lookup_can_stand_in_for_it(monkeypatch) -> None:
     """The broker still lists the row, so only the kept answer can say the broker refused."""
     made = resting()
@@ -699,10 +809,11 @@ def test_a_kept_refusal_lands_though_no_lookup_can_stand_in_for_it(monkeypatch) 
         stage(lambda: None)
     assert answers_of(made) == []
     armed[0] = False
-    with pytest.raises(Halt):
-        stage(lambda: None)
-    (answer,) = answers_of(made)
-    assert answer.outcome == "refused"
+    assert stage(lambda: None) is False
+    # The kept refusal landed first, so the row's cancel was no longer pending and went again.
+    answers = answers_of(made)
+    assert [a.outcome for a in answers] == ["refused", "refused"]
+    assert answers[0].answers == min(made.view().row_cancels)
     assert made.account._held().unstored.names() == ()
 
 
@@ -720,8 +831,7 @@ def test_one_answer_whose_append_lands_but_reads_as_failed_is_journaled_once(mon
 
     made.store.after = after
     calls = watch_cancels(monkeypatch)
-    with pytest.raises(Halt):
-        switch(made)(lambda: None)
+    assert switch(made)(lambda: None) is False
     assert lost and calls.count(foreign) == 1
     assert [a.outcome for a in answers_of(made)] == ["refused"]
     # It is kept no more, so nothing names it as an answer the journal did not take.

@@ -74,6 +74,7 @@ from fractions import Fraction
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    KILL_SWITCH_CANCELS,
     QUOTE_AGED,
     QUOTE_FAULT,
     STORE_OUTAGE,
@@ -875,10 +876,18 @@ class Settled(NamedTuple):
 
 
 class CancelOutcome(NamedTuple):
-    """Where one cancel left its order, and what a person reads of it."""
+    """Where one cancel left its order, and what a person reads of it.
+
+    `spent` says the kill switch's repeat stopped at its limit though the last
+    lookup's copy showed the order working with no cancel pending, so no more
+    cancels go out and a person acts now. `joined` is what the call joined to
+    `said` that is not this cancel's own, such as a settle that failed.
+    """
 
     state: OrderState
     said: str
+    spent: bool = False
+    joined: str = ""
 
 
 class RowOutcome(NamedTuple):
@@ -887,11 +896,13 @@ class RowOutcome(NamedTuple):
     - `sent` says the cancel was journaled and the broker asked.
     - `settled` says the broker's answer shows the order ended.
     - `said` is what a person reads, the empty string where nothing needs saying.
+    - `joined` is what the call joined to `said` that is not this cancel's own.
     """
 
     sent: bool
     settled: bool
     said: str
+    joined: str = ""
 
 
 class Judged(NamedTuple):
@@ -1397,9 +1408,9 @@ class OrderPath:
         stage: str,
         at: datetime,
         *,
-        refused: Callable[[View, ReadEntry | None], bool] | None = None,
         cause_of: Callable[[View], int] | None = None,
         ruled_out: Callable[[View, OrderRecord], str | None] | None = None,
+        repeat: bool = False,
     ) -> CancelOutcome:
         """Cancel one order the journal acknowledged, journaled before the broker is asked.
 
@@ -1410,23 +1421,29 @@ class OrderPath:
         before the broker's call, and released after the answer is journaled.
 
         An order already `CancelSent` sends nothing, since no cancel is sent
-        again while one is pending, and a resend is #273's. `refused` is asked,
-        on the view read under the lease, of each cancel of the order the broker
-        refused, with the `read` that cancel's cause names or `None`. Where it
-        answers true, the cancel ends unsent with nothing journaled, so two
-        callers that each read the journal earlier cannot both send a cancel it
-        rules out. The kill switch's pass uses it so no refused cancel of its own
-        pull goes out again. `cause_of`, where given, names the cause from that
-        same view in place of `cause`, so the cause the rule later reads and the
-        rule's own check are one step under the lease. `ruled_out`, where given,
-        is asked on that same view with the order, and gives why no cancel goes
-        out, or `None`. No cancel goes out while a `row_cancel` of the order's
-        broker id is pending, as none goes out while the order is `CancelSent`.
+        again while one is pending, and a resend is #273's. `ruled_out`, where
+        given, is asked on the view read under the lease with the order, and
+        gives why no cancel goes out, or `None`, so two callers that each read
+        the journal earlier cannot both send a cancel it rules out. The kill
+        switch's pass uses it for its limit of cancels a pull sends one order.
+        `cause_of`, where given, names the cause from that same view in place
+        of `cause`, so the cause the rule later reads and the rule's own check
+        are one step under the lease. No cancel goes out while a `row_cancel` of
+        the order's broker id is pending, as none goes out while the order is
+        `CancelSent`.
 
         An answer that is lost is looked up once by the broker's id, stored
         through `keep` as a `read` of `stage` at the decision `at` before it is
         judged. An answer that contradicts the record is journaled with its
-        bytes, and then halts.
+        bytes, and then halts. Where `repeat` is set, as only the kill switch's
+        pass sets it, a lookup whose copy shows the order working, with no
+        cancel pending, sends the cancel again in the same call, under the same
+        lease, naming that lookup's `read` as its cause, while `ruled_out`
+        allows it and at most `core.KILL_SWITCH_CANCELS` in one call, and the
+        outcome says when it stopped with the order still working. So the
+        switch's repeat of a lost cancel never goes out on a copy that shows the
+        cancel pending, nor after a restart, where the cancel's deadline pages
+        instead.
         """
         self._one_account()
         joined: list[str] = []
@@ -1437,7 +1454,7 @@ class OrderPath:
         try:
             joined += self._take(client_order_id, cancel=True)
             outcome = self._cancel(
-                client_order_id, cause, keep, stage, at, refused, cause_of, ruled_out
+                client_order_id, cause, keep, stage, at, cause_of, ruled_out, repeat
             )
         except Outage as outage:
             kept = self._let_go(paged=True)
@@ -1456,7 +1473,9 @@ class OrderPath:
         finally:
             self._let_go()
         if joined:
-            return outcome._replace(said=". ".join([outcome.said, *joined]))
+            return outcome._replace(
+                said=". ".join([outcome.said, *joined]), joined=". ".join(joined)
+            )
         return outcome
 
     def _cancel(
@@ -1466,11 +1485,10 @@ class OrderPath:
         keep: Callable[[OrderLookup], BlobRef],
         stage: str,
         at: datetime,
-        refused: Callable[[View, ReadEntry | None], bool] | None = None,
         cause_of: Callable[[View], int] | None = None,
         ruled_out: Callable[[View, OrderRecord], str | None] | None = None,
+        repeat: bool = False,
     ) -> CancelOutcome:
-        shared = self._shared
         for _ in range(_NUMBERS):
             view = self._view()
             order = view.orders.get(name)
@@ -1494,13 +1512,6 @@ class OrderPath:
             why = None if ruled_out is None else ruled_out(view, order)
             if why is not None:
                 return CancelOutcome(order.state, why)
-            if refused is not None and self._refused(order, view, refused):
-                return CancelOutcome(
-                    order.state,
-                    f"the broker refused a cancel of {name}, the broker's "
-                    f"{order.broker_order_id}, and the journal holds it working, so this cancel "
-                    "is not sent",
-                )
             broker = order.broker_order_id
             attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
             named = cause if cause_of is None else cause_of(view)
@@ -1520,7 +1531,58 @@ class OrderPath:
             break
         else:
             raise Halt(f"other writers took {_NUMBERS} numbers in a row")
-        seq, order = ack.seq, view.orders[name]
+        said: list[str] = []
+        seq = ack.seq
+        # One call sends at most the kill switch's limit, whatever `ruled_out` allows, so no rule
+        # a caller hands in can make it loop.
+        for sent in range(1, KILL_SWITCH_CANCELS + 1):
+            state, told, read = self._cancel_sent(name, seq, view, keep, stage, at, repeat)
+            said.append(told)
+            if not repeat or read is None:
+                return CancelOutcome(state, ". ".join(said))
+            if sent == KILL_SWITCH_CANCELS:
+                said.append(
+                    f"the kill switch has sent {sent} cancels of {name} in one call, the most it "
+                    "sends, and its lookup still shows the order working, so no more go out"
+                )
+                return CancelOutcome(state, ". ".join(said), spent=True)
+            try:
+                again = self._again(name, read, ruled_out)
+            except Outage as outage:
+                # The cancel before it went out before the store stopped answering.
+                again = Outage(". ".join([*said, outage.reason]))
+                again.after_call = True
+                raise again from None
+            except Halt as halt:
+                raise Halt(". ".join([*said, halt.reason])) from None
+            if isinstance(again, tuple) and isinstance(again[0], str):
+                # Only the caller's rule, its limit, leaves the order working with no more to go.
+                why, limited = again
+                said.append(why)
+                return CancelOutcome(state, ". ".join(said), spent=limited)
+            seq, view = again
+        raise AssertionError("unreachable")
+
+    def _cancel_sent(
+        self,
+        name: str,
+        seq: int,
+        view: View,
+        keep: Callable[[OrderLookup], BlobRef],
+        stage: str,
+        at: datetime,
+        repeat: bool,
+    ) -> tuple[OrderState, str, int | None]:
+        """Ask the broker to cancel under the `cancel` entry `seq`, and journal what it answers.
+
+        It gives the state the answer leaves, what a person reads, and, where
+        `repeat` is set, the answer was lost and the lookup's stored copy shows
+        the order working with no cancel pending, the number of that lookup's
+        `read`.
+        """
+        shared = self._shared
+        order = view.orders[name]
+        broker = str(order.broker_order_id)
         try:
             went = shared.clock.now()
         except Exception:
@@ -1549,36 +1611,63 @@ class OrderPath:
         if judged.halt is not None:
             raise Halt(f"{judged.halt}{added}")
         said = judged.said
+        read: int | None = None
         if judged.lost and state is OrderState.CANCEL_SENT:
             try:
-                state, looked = self.cancel_lookup(name, keep, stage, at)
+                state, looked, read = self._lookup(name, keep, stage, at)
             except Outage as outage:
                 # The cancel went out before the store stopped answering.
                 outage.after_call = True
                 raise
+            if read is not None and not repeat:
+                looked, read = f"{looked}, and it is not sent again", None
             said = f"{said}. {looked}"
-        return CancelOutcome(state, f"{said}{added}")
+        return state, f"{said}{added}", read
 
-    def _refused(
-        self, order: OrderRecord, view: View, counts: Callable[[View, ReadEntry | None], bool]
-    ) -> bool:
-        """Whether a cancel of the order the broker refused is one `counts` rules out sending past.
+    def _again(
+        self, name: str, read: int, ruled_out: Callable[[View, OrderRecord], str | None] | None
+    ) -> tuple[int, View] | tuple[str, bool]:
+        """Journal the repeat of a lost cancel whose lookup, the `read` numbered `read`, shows the
+        order working, and give its number and view, or say why none goes out and whether the
+        caller's rule was what stopped it.
 
-        A `cancel_refused` answers the order's `cancel` entry before it, and that
-        entry's cause, which the view's fold kept from the checked chain, names the
-        entry it was sent on, a `read` where there is one. So the rule reads no
-        store under the lease.
+        It is asked on a view read under the lease the cancel still holds, so the
+        limit `ruled_out` keeps is the journal's, and the fold takes the repeat
+        only from that lookup. Its checks that the order is still `CancelSent` and
+        that no `row_cancel` of its broker id is pending guard what the lease
+        already keeps out, and the fold refuses both too.
         """
-        last: int | None = None
-        for entry in order.entries:
-            if entry.kind == "cancel":
-                last = entry.seq
-            elif entry.kind == "cancel_refused" and last is not None:
-                cause = view.causes.get(last)
-                read = view.reads.get(cause) if cause is not None else None
-                if counts(view, read):
-                    return True
-        return False
+        for _ in range(_NUMBERS):
+            view = self._view()
+            order = view.orders[name]
+            broker = order.broker_order_id
+            if order.state is not OrderState.CANCEL_SENT or broker is None:
+                return f"the order {name} is {order.state}, so its cancel is not sent again", False
+            if (pending := view.pending_row(broker)) is not None:
+                return (
+                    f"the cancel of {name}'s broker id {broker} at entry {pending.seq} is "
+                    "pending, so its cancel is not sent again"
+                ), False
+            why = None if ruled_out is None else ruled_out(view, order)
+            if why is not None:
+                return why, True
+            attempt = 1 + sum(1 for entry in order.entries if entry.kind == "cancel")
+            try:
+                ack, view = self._record(view, CancelEntry(name, broker, attempt, read))
+            except NumberTaken:
+                continue
+            except StoreError as error:
+                raise self._outage(
+                    f"the repeat of the cancel of {name} was not stored in the journal: "
+                    f"{code_of(error)}, so it is not sent"
+                ) from None
+            except Halt as halt:
+                raise Halt(
+                    f"the journal refused the repeat of the cancel of {name}, so it is not sent: "
+                    f"{halt.reason}"
+                ) from None
+            return ack.seq, view
+        raise Halt(f"other writers took {_NUMBERS} numbers in a row")
 
     def ended_lookup(
         self,
@@ -1624,22 +1713,34 @@ class OrderPath:
         sync and the kill switch's pass call it for a `CancelSent` order the
         broker no longer lists, and a cancel for one whose answer was lost.
         """
+        state, said, working = self._lookup(name, keep, stage, at)
+        return state, said if working is None else f"{said}, and it is not sent again"
+
+    def _lookup(
+        self, name: str, keep: Callable[[OrderLookup], BlobRef], stage: str, at: datetime
+    ) -> tuple[OrderState, str, int | None]:
+        """`cancel_lookup`, giving as well the number of the lookup's `read` where its copy shows
+        the order working with no cancel pending, so the kill switch may repeat the cancel."""
         self._one_account()
         view = self._view()
         order = view.orders[name]
         if order.state is not OrderState.CANCEL_SENT or order.broker_order_id is None:
-            return order.state, ""
+            return order.state, "", None
         broker = order.broker_order_id
         cancel = [entry.seq for entry in order.entries if entry.kind == "cancel"][-1]
         asked = self._shared.clock.now()
         try:
             ack = self.lookup(broker)
         except (Halt, BrokerUnavailable) as failed:
-            return order.state, (
-                f"the lookup of {name} by the broker's {_shown(broker)} failed: {_said(failed)}, "
-                "so its cancel stays unsettled and is not sent again"
+            return (
+                order.state,
+                (
+                    f"the lookup of {name} by the broker's {_shown(broker)} failed: "
+                    f"{_said(failed)}, so its cancel stays unsettled and is not sent again"
+                ),
+                None,
             )
-        ref, _ = self._kept(keep, OrderLookup(name, None, asked, None, ack), stage, at)
+        ref, read = self._kept(keep, OrderLookup(name, None, asked, None, ack), stage, at)
         judged = cancel_entry(name, order, cancel, ack, None, asked, lookup=True)
         if judged.halt is not None:
             record = judged.record
@@ -1647,14 +1748,17 @@ class OrderPath:
                 name, lambda v: None if self._answered(v, name, cancel, record, ref) else record
             )
             raise Halt(f"{judged.halt}. The broker's answer is stored at {ref.key}")
+        if not judged.lost and _working(ack):
+            # The copy shows the order working and no cancel pending, so the cancel may go again.
+            return order.state, f"{judged.said}, as {ref.key}", read
         if judged.lost or isinstance(judged.record, CancelAnswerEntry):
-            return order.state, f"{judged.said}, as {ref.key}, and it is not sent again"
+            return order.state, f"{judged.said}, as {ref.key}, and it is not sent again", None
 
         def made(v: View) -> Record | None:
             now = v.orders[name]
             return judged.record if now.state is OrderState.CANCEL_SENT else None
 
-        return self._journaled(name, made), f"{judged.said}, as {ref.key}"
+        return self._journaled(name, made), f"{judged.said}, as {ref.key}", None
 
     def _answered(self, view: View, name: str, cancel: int, record: Record, ref: BlobRef) -> bool:
         """Whether the order already holds `record` among the entries after its cancel `cancel`.
@@ -1741,7 +1845,9 @@ class OrderPath:
         finally:
             self._let_go()
         if joined:
-            return outcome._replace(said=". ".join([s for s in (outcome.said, *joined) if s]))
+            return outcome._replace(
+                said=". ".join([s for s in (outcome.said, *joined) if s]), joined=". ".join(joined)
+            )
         return outcome
 
     def _cancel_row(
@@ -1782,7 +1888,7 @@ class OrderPath:
                     )
             if (pending := view.pending_row(broker)) is not None:
                 # No cancel of an id is sent while one is pending, as none is while an order is
-                # `CancelSent`, and its repeat is #310's.
+                # `CancelSent`, so one whose answer was lost pages at its deadline.
                 return RowOutcome(
                     False,
                     False,
@@ -3021,6 +3127,18 @@ def copy_differs(
     else:
         pairs.append(("broker_order_id", is_broker_id(copy.broker_order_id), True))
     return [name for name, one, other in pairs if one != other]
+
+
+def _working(ack: object) -> bool:
+    """Whether a lookup's answer is a copy of the order that shows it working, no cancel pending.
+
+    `cancel_entry` has judged it the order's own copy before this is asked, and
+    reads it as a cancel still pending, since a broker may show an order working
+    while a cancel it took is on its way.
+    """
+    if type(ack) is not Ack or ack.outcome is not Outcome.ACCEPTED or ack.order is None:
+        return False
+    return ack.order.state is BrokerState.WORKING
 
 
 def cancel_entry(
