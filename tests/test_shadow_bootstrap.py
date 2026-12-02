@@ -2,7 +2,9 @@
 
 `infra/shadow/bootstrap/tests/bootstrap.tftest.hcl` pins each role's whole policy to a file
 under `tests/policies/`, which were rendered from the code, so a policy and its file agree
-by construction. These tests judge the files from the other side: a small evaluator of
+by construction. The apply role's grants pass IAM's limit on one role's inline policies, so
+its VM grants sit in a managed policy, `apply-vm.json`, and the apply role is read here as
+both files together. These tests judge the files from the other side: a small evaluator of
 IAM's allow and deny reads each file and answers whether a role may make one call on one
 key, which `core/keys.py` builds, so a grant too narrow for a call the code makes, or wide
 enough for one Rule 5 refuses, fails here. The evaluator shares nothing with `roles.tf`.
@@ -45,8 +47,13 @@ SHA = "a" * 64
 INSTANCE = f"arn:aws:ec2:{REGION_ACCOUNT}:instance/i-1"
 
 
+# The managed policy each role holds beside its inline one, by its file's name.
+ATTACHED = {"apply": "apply-vm"}
+
+
 def _policy(role: str) -> list[dict]:
-    return json.loads((POLICIES / f"{role}.json").read_text())["Statement"]
+    files = [role, *([ATTACHED[role]] if role in ATTACHED else [])]
+    return [s for f in files for s in json.loads((POLICIES / f"{f}.json").read_text())["Statement"]]
 
 
 def _listed(value: str | list[str]) -> list[str]:
@@ -408,7 +415,8 @@ def test_every_role_refuses_every_way_into_the_vm(role, action):
 
 
 def test_the_policy_files_are_every_role_the_bootstrap_makes() -> None:
-    assert sorted(p.stem for p in POLICIES.glob("*.json")) == sorted(EVERY_ROLE)
+    expected = [*EVERY_ROLE, *ATTACHED.values()]
+    assert sorted(p.stem for p in POLICIES.glob("*.json")) == sorted(expected)
 
 
 # The names the bootstrap and the bucket repeat from the release's table.
@@ -453,14 +461,19 @@ def test_the_session_ready_grants_name_the_namespace_the_supervisor_writes() -> 
     assert roles.count(f'"cloudwatch:namespace" = "{NAMESPACE}"') == 2
 
 
-def test_each_role_holds_one_inline_policy_and_no_attached_one() -> None:
+def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one() -> None:
     # The plan-mode pins compare each named policy with its file, and cannot see a policy
-    # resource they do not name, so a second inline policy or an attached managed policy
-    # is refused here, where the configuration is read as text.
+    # resource they do not name, so a second inline policy, or a managed policy other than
+    # the apply role's VM grants and the two boundaries, is refused here, where the
+    # configuration is read as text.
     text = "\n".join(p.read_text() for p in sorted((INFRA / "bootstrap").glob("*.tf")))
     resources = re.findall(r'^resource\s+"(aws_iam_[a-z_]+)"\s+"([a-z_]+)"', text, re.MULTILINE)
     policies = sorted(name for kind, name in resources if kind == "aws_iam_role_policy")
     assert policies == ["apply", "deploy", "process", "vm"]
+    managed = sorted(name for kind, name in resources if kind == "aws_iam_policy")
+    assert managed == ["apply_vm", "route_boundary", "schedule_boundary"]
+    assert text.count("aws_iam_policy.apply_vm.arn") == 1
+    assert 'each.key == "apply" ? [aws_iam_policy.apply_vm.arn] : []' in text
     attached = {"aws_iam_role_policy_attachment", "aws_iam_policy_attachment"}
     assert not [r for r in resources if r[0] in attached]
     assert ("aws_iam_role_policies_exclusive", "each") in resources

@@ -468,9 +468,9 @@ resource "aws_iam_role" "apply" {
 # It carries the plan credential's limits, as test's does: no ReadOnlyAccess and no
 # ssm:Get*, with every read listed. It holds no grant on shadow's bucket, whose settings and
 # objects are the owner's and the runtime's. It creates, reads and changes the VM's group,
-# its network, its launch template and its refresh, and the session-ready check, each named
-# by shadow's own names, or tagged at creation with shadow's tag where EC2 gives the name
-# only after the create, and it deletes none of them. The calls are those hashicorp/aws
+# its network, its launch template and its refresh, through aws_iam_policy.apply_vm below,
+# and the session-ready check, each named by shadow's own names, or tagged at creation with
+# shadow's tag where EC2 gives the name only after the create, and it deletes none of them. The calls are those hashicorp/aws
 # 6.73.0, which infra/shadow/.terraform.lock.hcl pins, makes for each resource #323 adds, read
 # from the provider's source at that tag, and those the shadow apply job makes to start and
 # watch a refresh. On shadow it is the VM change credential: every other role carries
@@ -568,6 +568,89 @@ resource "aws_iam_role_policy" "apply" {
         Resource  = [local.session_ready_roles.route]
         Condition = { StringEquals = { "iam:PassedToService" = "events.amazonaws.com" } }
       },
+      {
+        Sid    = "ManageTheSessionReadySchedulesGroup"
+        Effect = "Allow"
+        Action = [
+          "scheduler:CreateScheduleGroup",
+          "scheduler:GetScheduleGroup",
+          "scheduler:ListTagsForResource",
+        ]
+        Resource = ["arn:aws:scheduler:us-east-1:${local.account_id}:schedule-group/${local.session_ready}"]
+      },
+      {
+        Sid      = "ManageTheSessionReadySchedule"
+        Effect   = "Allow"
+        Action   = ["scheduler:CreateSchedule", "scheduler:GetSchedule", "scheduler:UpdateSchedule"]
+        Resource = ["arn:aws:scheduler:us-east-1:${local.account_id}:schedule/${local.session_ready}/*"]
+      },
+      {
+        Sid      = "ManageTheSessionReadyAlarms"
+        Effect   = "Allow"
+        Action   = ["cloudwatch:PutMetricAlarm", "cloudwatch:ListTagsForResource"]
+        Resource = ["arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}*"]
+      },
+      {
+        # No write or removal of a boundary, no managed policy attached, and no edit of the
+        # two boundaries themselves.
+        Sid    = "RefuseBoundaryAndManagedPolicyChanges"
+        Effect = "Deny"
+        Action = [
+          "iam:PutRolePermissionsBoundary",
+          "iam:DeleteRolePermissionsBoundary",
+          "iam:AttachRolePolicy",
+          "iam:DetachRolePolicy",
+          "iam:CreatePolicy",
+          "iam:CreatePolicyVersion",
+          "iam:DeletePolicy",
+          "iam:DeletePolicyVersion",
+          "iam:SetDefaultPolicyVersion",
+        ]
+        Resource = ["*"]
+      },
+      {
+        # Rules only grow on shadow. infra.yml's shadow apply job refuses a plan that
+        # removes or disables one before it applies, and this refusal backs that step. A
+        # disable through PutRule carries no condition key IAM can refuse, so only the
+        # job's step stops that one. The session-ready check's own rules and dead-letter
+        # queue are no release's routes, so this refusal leaves their names out. No Allow
+        # grants their removal either, and the job's step refuses it, so #323 adds both
+        # where it needs to remove them.
+        Sid    = "RefuseRemovingAQueueRuleOrTarget"
+        Effect = "Deny"
+        Action = ["sqs:DeleteQueue", "events:DeleteRule", "events:RemoveTargets", "events:DisableRule"]
+        NotResource = [
+          "arn:aws:sqs:us-east-1:${local.account_id}:${local.queue_prefix}-session-ready-${local.deployment}*",
+          "arn:aws:events:us-east-1:${local.account_id}:rule/${local.queue_prefix}-session-ready-${local.deployment}*",
+        ]
+      },
+      {
+        Sid    = "RefusePassingAnyOtherRole"
+        Effect = "Deny"
+        Action = ["iam:PassRole"]
+        NotResource = [
+          local.session_ready_roles.schedule,
+          local.session_ready_roles.route,
+          local.vm_role,
+        ]
+      },
+    ], local.refusals)
+  })
+}
+
+# The apply role's grants on the VM's network, launch template, group and refresh. IAM caps
+# the inline policies of one role at 10,240 characters, white space aside, and the apply
+# role's grants passed that once #323 added the VM group. So these sit in a managed policy
+# of the apply role's alone, which IAM caps at 6,144. The refusals every shadow role carries
+# stay in the inline policy above, and a Deny there refuses across both.
+# tests/policies/apply-vm.json pins this policy as apply.json pins the inline one.
+resource "aws_iam_policy" "apply_vm" {
+  name        = "ithildin-shadow-apply-vm"
+  description = "The shadow apply role's grants on the VM's network, launch template, group and refresh."
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
       {
         Sid       = "PassTheVMsRoleToEC2"
         Effect    = "Allow"
@@ -712,73 +795,7 @@ resource "aws_iam_role_policy" "apply" {
         Resource  = ["*"]
         Condition = { Bool = { "autoscaling:LaunchTemplateVersionSpecified" = "false" } }
       },
-      {
-        Sid    = "ManageTheSessionReadySchedulesGroup"
-        Effect = "Allow"
-        Action = [
-          "scheduler:CreateScheduleGroup",
-          "scheduler:GetScheduleGroup",
-          "scheduler:ListTagsForResource",
-        ]
-        Resource = ["arn:aws:scheduler:us-east-1:${local.account_id}:schedule-group/${local.session_ready}"]
-      },
-      {
-        Sid      = "ManageTheSessionReadySchedule"
-        Effect   = "Allow"
-        Action   = ["scheduler:CreateSchedule", "scheduler:GetSchedule", "scheduler:UpdateSchedule"]
-        Resource = ["arn:aws:scheduler:us-east-1:${local.account_id}:schedule/${local.session_ready}/*"]
-      },
-      {
-        Sid      = "ManageTheSessionReadyAlarms"
-        Effect   = "Allow"
-        Action   = ["cloudwatch:PutMetricAlarm", "cloudwatch:ListTagsForResource"]
-        Resource = ["arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}*"]
-      },
-      {
-        # No write or removal of a boundary, no managed policy attached, and no edit of the
-        # two boundaries themselves.
-        Sid    = "RefuseBoundaryAndManagedPolicyChanges"
-        Effect = "Deny"
-        Action = [
-          "iam:PutRolePermissionsBoundary",
-          "iam:DeleteRolePermissionsBoundary",
-          "iam:AttachRolePolicy",
-          "iam:DetachRolePolicy",
-          "iam:CreatePolicy",
-          "iam:CreatePolicyVersion",
-          "iam:DeletePolicy",
-          "iam:DeletePolicyVersion",
-          "iam:SetDefaultPolicyVersion",
-        ]
-        Resource = ["*"]
-      },
-      {
-        # Rules only grow on shadow. infra.yml's shadow apply job refuses a plan that
-        # removes or disables one before it applies, and this refusal backs that step. A
-        # disable through PutRule carries no condition key IAM can refuse, so only the
-        # job's step stops that one. The session-ready check's own rules and dead-letter
-        # queue are no release's routes, so this refusal leaves their names out. No Allow
-        # grants their removal either, and the job's step refuses it, so #323 adds both
-        # where it needs to remove them.
-        Sid    = "RefuseRemovingAQueueRuleOrTarget"
-        Effect = "Deny"
-        Action = ["sqs:DeleteQueue", "events:DeleteRule", "events:RemoveTargets", "events:DisableRule"]
-        NotResource = [
-          "arn:aws:sqs:us-east-1:${local.account_id}:${local.queue_prefix}-session-ready-${local.deployment}*",
-          "arn:aws:events:us-east-1:${local.account_id}:rule/${local.queue_prefix}-session-ready-${local.deployment}*",
-        ]
-      },
-      {
-        Sid    = "RefusePassingAnyOtherRole"
-        Effect = "Deny"
-        Action = ["iam:PassRole"]
-        NotResource = [
-          local.session_ready_roles.schedule,
-          local.session_ready_roles.route,
-          local.vm_role,
-        ]
-      },
-    ], local.refusals)
+    ]
   })
 }
 
@@ -979,10 +996,10 @@ resource "aws_iam_role_policy" "process" {
   })
 }
 
-# -- each role holds its one inline policy and no other ------------------------------
+# -- each role holds its one inline policy, and the apply role one managed policy ----
 
 # A policy added outside OpenTofu, inline or attached, is removed at the owner's next apply.
-# tests/test_shadow_bootstrap.py refuses a second policy resource in this configuration.
+# tests/test_shadow_bootstrap.py refuses any other policy resource in this configuration.
 locals {
   inline_policies = merge(
     {
@@ -1005,7 +1022,7 @@ resource "aws_iam_role_policy_attachments_exclusive" "each" {
   for_each = local.inline_policies
 
   role_name   = each.value.role
-  policy_arns = []
+  policy_arns = each.key == "apply" ? [aws_iam_policy.apply_vm.arn] : []
 }
 
 # -- outputs ------------------------------------------------------------------------
