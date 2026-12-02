@@ -611,7 +611,8 @@ def running_units(runner: Run = run) -> list[str]:
 
     systemd lists the target's members, each unit that names `PartOf=ithildin.target`,
     as the target's `ConsistsOf`, so the generated units are the one source and a host
-    unit outside the run, such as the provisioning step's, is never waited on.
+    unit outside the run, such as the provisioning step's settings and credential
+    writers, is never waited on. Its pin check is part of the run.
     """
     shown = runner(["systemctl", "show", "--property=ConsistsOf", "--value", "ithildin.target"])
     if shown.returncode != 0:

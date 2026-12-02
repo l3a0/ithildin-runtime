@@ -227,7 +227,7 @@ def test_the_stop_waits_for_each_unit_then_removes_the_runs_release_file(tmp_pat
 
 
 def test_a_unit_outside_the_target_is_never_waited_on(tmp_path: Path) -> None:
-    """A host unit of the provisioning step runs all day and is no member of the run."""
+    """A host unit outside the run, such as the credential writer, runs all day and is no member."""
     runner = Stopping([""], members="ithildin-supervisor.service")
     # A member that has stopped is listed as inactive.
     assert host.running_units(runner) == []

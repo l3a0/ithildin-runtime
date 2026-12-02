@@ -1,0 +1,16 @@
+[Unit]
+Description=ithildin: let only root reach the instance metadata service, and no container
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+Requires=docker.service
+After=docker.service ithildin-settings.service
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py firewall
+
+[Install]
+WantedBy=multi-user.target

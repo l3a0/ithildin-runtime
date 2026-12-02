@@ -5,7 +5,8 @@ what that job cannot reach on every pull request in a second: that each
 committed file is what the release's table writes, the restart rules each unit
 carries, the stop timer's bound against every day of the session table, the
 fence on every container, and that `ci`'s units differ from `shadow`'s only in
-the folders they mount and the registry they pull from.
+the folders they mount, the registry they pull from and the provisioning step's
+units, which CI's one machine stands in for and tests/test_provision.py checks.
 """
 
 from __future__ import annotations
@@ -102,7 +103,9 @@ def test_the_target_holds_every_unit_and_the_workers_start_on_the_release_file()
         if name.startswith("systemd/ithildin-") and not name.endswith(
             ("alarm@.service", "start.service", "stop.service", "boot.service", ".timer")
         ):
-            assert setting(text, "PartOf") == ["ithildin.target"], name
+            # The provisioning step runs once a boot, or on its own timer, outside the run.
+            outside = name.removeprefix("systemd/") in PROVISIONING and name != PIN
+            assert setting(text, "PartOf") == ([] if outside else ["ithildin.target"]), name
 
 
 @pytest.mark.parametrize("component", [*CONTAINERS, "watchdog"])
@@ -348,8 +351,21 @@ def test_every_heartbeat_and_stop_record_directory_is_its_users_alone() -> None:
     assert all(60000 < uid < 61184 for uid in USERS.values())
 
 
-def test_ci_differs_from_shadow_only_in_its_folders_and_registry() -> None:
-    assert set(CI) == set(SHADOW)
+# The provisioning step's units, which only an environment on AWS runs.
+PROVISIONING = {
+    "ithildin-settings.service",
+    "ithildin-firewall.service",
+    "ithildin-credentials.service",
+    "ithildin-credentials.timer",
+    "ithildin-pin.service",
+    "ithildin-hook.service",
+}
+PIN = "systemd/ithildin-pin.service"
+
+
+def test_ci_differs_from_shadow_only_in_its_folders_registry_and_provisioning() -> None:
+    assert set(SHADOW) - set(CI) == {f"systemd/{name}" for name in PROVISIONING}
+    assert set(CI) <= set(SHADOW)
     for name, text in CI.items():
         if name == "tmpfiles.d/ithildin.conf":
             kept = [line for line in text.splitlines() if "/srv/ithildin" not in line]
@@ -359,7 +375,15 @@ def test_ci_differs_from_shadow_only_in_its_folders_and_registry() -> None:
             continue
         plain = re.sub(r" --mount type=bind,source=/srv/ithildin/[a-z-]+,target=[^ ]+", "", text)
         plain = plain.replace("localhost:5000/ithildin-runtime@", "ghcr.io/l3a0/ithildin-runtime@")
-        assert plain == SHADOW[name], name
+        # On AWS the supervisor and the forwarder start only on a checked pin.
+        shadow = (
+            SHADOW[name]
+            .replace("Requires=ithildin-pin.service\n", "")
+            .replace("After=docker.service ithildin-pin.service\n", "After=docker.service\n")
+        )
+        if name in ("systemd/ithildin-supervisor.service", "systemd/ithildin-forwarder.service"):
+            assert shadow != SHADOW[name], name
+        assert plain == shadow, name
     folders = {
         component: re.findall(r"source=/srv/ithildin/([a-z-]+)", unit_file(component, CI))
         for component in CONTAINERS

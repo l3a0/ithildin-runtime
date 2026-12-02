@@ -333,12 +333,25 @@ The local release file the supervisor writes holds three lines: the release, the
 
 #### Where the host's files come from
 
-`runtime/units.py` writes every unit, the users and the directories from the release's table in `runtime/deployment.py`, one set per environment. `scripts/write_host_units.py` commits each set under `host/<environment>/`, with its units in `systemd/`, its users in `sysusers.d/` and its directories in `tmpfiles.d/`. The host's own commands, which the handlers, the watchdog, the boot and the start timer run, are `host/ithildin_host.py`, which uses the system's Python and its standard library alone, because the VM holds no copy of the runtime's package. The provisioning step that [#323](https://github.com/l3a0/ithildin-runtime/issues/323) builds installs them, and writes the files they read. The handler reads the environment's name and the path of the push topic's address file from `/run/ithildin/host/settings.toml`, as `host_settings` in `host/ithildin_host.py` says. Each container reads its settings file at the paths `CONTAINER_PATHS` in `runtime/units.py` names, and each unit reads the pin. No container starts until that step has written all three, and [#323](https://github.com/l3a0/ithildin-runtime/issues/323) says how. `tests/test_host_units.py` fails when a committed file differs from what the table writes.
+`runtime/units.py` writes every unit, the users and the directories from the release's table in `runtime/deployment.py`, one set per environment. `scripts/write_host_units.py` commits each set under `host/<environment>/`, with its units in `systemd/`, its users in `sysusers.d/` and its directories in `tmpfiles.d/`. The host's own commands, which the handlers, the watchdog, the boot and the start timer run, are `host/ithildin_host.py`, which uses the system's Python and its standard library alone, because the VM holds no copy of the runtime's package. The handler reads the environment's name and the path of the push topic's address file from `/run/ithildin/host/settings.toml`, as `host_settings` in `host/ithildin_host.py` says. Each container reads its settings file at the paths `CONTAINER_PATHS` in `runtime/units.py` names, and each unit reads the pin. `tests/test_host_units.py` fails when a committed file differs from what the table writes.
 
-The `ci` row of the release's table, which only CI's units check runs, names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from `host/shadow/` in two things alone, and `tests/test_host_units.py` fails when it differs in anything else.
+The `ci` row of the release's table, which only CI's units check runs, names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from `host/shadow/` in three things alone, and `tests/test_host_units.py` fails when it differs in anything else.
 
 1. Its units mount those folders.
 2. They pull from the check's own registry.
+3. It has none of the provisioning step's units, and its supervisor and forwarder require no pin check, because `scripts/units_check.py` stands in for the step.
+
+#### What the provisioning step writes, and in what order
+
+The provisioning step is `host/ithildin_provision.py`, which also uses the standard library alone. It signs each AWS call itself under the VM's own role, read from the instance metadata service. It reads the VM's machine values, which hold no secret, from `/etc/ithildin/provision.toml`. How Docker, the verifier, both scripts and that file reach a VM built from Canonical's image is [#323](https://github.com/l3a0/ithildin-runtime/issues/323)'s to settle with the VM group. Five units run it on an environment on AWS, and none of them runs on CI's one machine.
+
+1. `ithildin-settings.service`, once a boot, writes each container's settings file, the host's settings, and the files holding the push topic's address and the dead-man check's ping address, which it reads from Parameter Store. Every worker's file and the forwarder's name `heartbeat`. The supervisor's names none, because its unit mounts no heartbeat folder.
+2. `ithildin-firewall.service`, once a boot after Docker starts, lets only root reach the instance metadata service, and drops traffic from Docker's bridges to the service's two addresses and to no other link-local address, because data, execution and monitoring ask `169.254.169.123` for the time.
+3. `ithildin-credentials.service` assumes each process's role and writes that process's user a credential file only that user reads. Its timer runs it every 15 minutes, against one-hour sessions. A client reads its file again every 5 minutes and trusts what it read for 15 more, so after one failed run a file still holds 30 minutes, past the 20 a client may sign with it. `tests/test_provision.py` holds those values together.
+4. `ithildin-pin.service` resolves the run's release into the pin file at each start of `ithildin.target`: the day's plan's release where the day's run has a plan, and the pin otherwise. It admits a digest with a deploy or a promotion record whose attestation names `.github/workflows/sign.yml` on `refs/heads/main`, then pulls the image. It is part of `ithildin.target`, and the supervisor's and the forwarder's units require it, so no run starts on an unchecked digest, and a restart mid-session keeps the run's pin.
+5. `ithildin-hook.service`, once a boot, makes the same checks and the pull, writes no pin, and completes the group's launch hook. A boot that is no launch finds no hook waiting, which passes.
+
+Each but the settings step pages its own failure through the host's `OnFailure` handler, and each has a start limit. The settings step's failure cannot page, because the push topic's address is what it failed to write, so the session-ready check is what catches a VM that never gets that far.
 
 #### What each container may reach
 
@@ -838,7 +851,7 @@ sequenceDiagram
     loop One VM at a time
         Group->>VM: launches it and holds it out of service at the launch lifecycle hook
         VM->>VM: verifies the pin's provenance and pulls the image
-        VM->>VM: waits for the read-only drill checks to pass
+        VM->>VM: waits for the read-only drill checks to pass, once #324 adds them
         VM->>Group: completes the hook
     end
     Group->>Group: names the new version once the refresh succeeds
@@ -952,6 +965,8 @@ A launch lifecycle hook holds each new VM out of service. The VM completes the h
 1. Its provisioning step has verified the pin's provenance. The pin names the release to run, as [The pin names the release](#rule-1-the-pin-names-the-release) says.
 2. That step has pulled the image.
 3. The read-only drill checks have passed.
+
+The third joins the hook with [#324](https://github.com/l3a0/ithildin-runtime/issues/324), which builds those checks. Until then the hook waits on the first two, as `ithildin-hook.service` under [What the provisioning step writes, and in what order](#what-the-provisioning-step-writes-and-in-what-order) runs them.
 
 The VM's role may complete the hook on its own group and nothing else in Auto Scaling.
 

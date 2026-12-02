@@ -1,0 +1,16 @@
+[Unit]
+Description=ithildin: check the run's release pin and pull its image
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+PartOf=ithildin.target
+Requires=ithildin-settings.service ithildin-firewall.service docker.service
+Wants=ithildin-credentials.service
+After=ithildin-settings.service ithildin-firewall.service docker.service ithildin-credentials.service
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=1500s
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py pin

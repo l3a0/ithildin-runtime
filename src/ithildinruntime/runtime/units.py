@@ -42,6 +42,14 @@ writes, so the timers, the restart caps and the mounts have one source.
 7. **The timers and the boot.** The start timer runs at `timer_calendar()`,
    the stop timer at `stop_calendar()`, and a boot inside that window on a
    weekday starts the run's units.
+8. **The provisioning step, on AWS alone.** An environment on AWS gets six
+   more units, which run `PROVISION_SCRIPT`, `host/ithildin_provision.py`:
+   the settings writer, the firewall rules, the credential writer and its
+   timer every `CREDENTIAL_INTERVAL`, the pin check, and the launch hook. The
+   pin check is part of `ithildin.target`, and the supervisor's and the
+   forwarder's units require it, so a run starts on a checked pin and keeps it
+   until the stop. CI's one machine has none of them, because its units check
+   writes its own stand-ins.
 """
 
 from __future__ import annotations
@@ -64,8 +72,10 @@ from .deployment import (
 __all__ = [
     "BEATS",
     "CONTAINER_PATHS",
+    "CREDENTIAL_INTERVAL",
     "HOST_SCRIPT",
     "INSTANCES",
+    "PROVISION_SCRIPT",
     "RESTARTS",
     "STALE_AFTER",
     "STOP_TIMEOUTS",
@@ -160,9 +170,14 @@ CONTAINER_PATHS: Mapping[str, str] = {
 }
 
 HOST_SCRIPT = "/usr/lib/ithildin/ithildin_host.py"
+PROVISION_SCRIPT = "/usr/lib/ithildin/ithildin_provision.py"
 _PYTHON = "/usr/bin/python3"
 _DOCKER = "/usr/bin/docker"
 _COMMAND = f"{_PYTHON} {HOST_SCRIPT}"
+_PROVISION = f"{_PYTHON} {PROVISION_SCRIPT}"
+# How often the credential writer runs, which host/ithildin_provision.py's INTERVAL names
+# and tests/test_provision.py holds equal.
+CREDENTIAL_INTERVAL = 15
 _DOCS = "https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md"
 _ALARM = "OnFailure=ithildin-alarm@%n.service"
 
@@ -348,13 +363,18 @@ def _container_unit(place: Environment, box: _Container) -> str:
             f"ExecStartPre=/usr/bin/install -o {uid} -g {uid} -m 0600 /dev/null "
             f"{BEATS}/{box.instance}/heartbeat"
         )
+    after = ["After=docker.service"]
+    if place.machine is None and box.image_file == f"{_PIN}/pin":
+        # On AWS the pin file exists only once the pin check passed, so no run starts on
+        # an unchecked digest, and a restart mid-session keeps the run's pin.
+        after = ["Requires=ithildin-pin.service", "After=docker.service ithildin-pin.service"]
     lines = [
         "[Unit]",
         f"Description=ithildin: {what}{box.component} container",
         f"Documentation={_DOCS}",
         "PartOf=ithildin.target",
         "Wants=docker.service",
-        "After=docker.service",
+        *after,
         _ALARM,
         *unit_lines,
         "",
@@ -517,6 +537,85 @@ def _schedule() -> dict[str, str]:
     }
 
 
+def _provisioning() -> dict[str, str]:
+    """The provisioning step's units, which only an environment on AWS runs."""
+    limit = ("StartLimitIntervalSec=1d", "StartLimitBurst=4")
+    stays = ("RemainAfterExit=yes",)
+    online = "Wants=network-online.target"
+    settings = _oneshot(
+        "write each unit's settings and the host's from the machine's values",
+        f"{_PROVISION} settings",
+        (online, "After=network-online.target", *limit),
+        stays,
+    )
+    firewall = _oneshot(
+        "let only root reach the instance metadata service, and no container",
+        f"{_PROVISION} firewall",
+        ("Requires=docker.service", "After=docker.service ithildin-settings.service", *limit),
+        stays,
+    )
+    credentials = _oneshot(
+        "write each process's credential file from its role",
+        f"{_PROVISION} credentials",
+        (
+            "Requires=ithildin-settings.service ithildin-firewall.service",
+            "After=ithildin-settings.service ithildin-firewall.service",
+            # Four runs an hour from the timer, the morning start's and a person's.
+            "StartLimitIntervalSec=1h",
+            "StartLimitBurst=8",
+        ),
+        ("TimeoutStartSec=300s",),
+    )
+    pin = _oneshot(
+        "check the run's release pin and pull its image",
+        f"{_PROVISION} pin",
+        (
+            "PartOf=ithildin.target",
+            "Requires=ithildin-settings.service ithildin-firewall.service docker.service",
+            "Wants=ithildin-credentials.service",
+            "After=ithildin-settings.service ithildin-firewall.service docker.service "
+            "ithildin-credentials.service",
+            *limit,
+        ),
+        (*stays, "TimeoutStartSec=1500s"),
+    )
+    hook = _oneshot(
+        "complete the group's launch hook once the release is verified and pulled",
+        f"{_PROVISION} hook",
+        (
+            "Requires=ithildin-settings.service ithildin-firewall.service docker.service",
+            "After=ithildin-settings.service ithildin-firewall.service docker.service",
+            *limit,
+        ),
+        (*stays, "TimeoutStartSec=1500s"),
+    )
+    boot = "\n[Install]\nWantedBy=multi-user.target\n"
+    timer = "\n".join(
+        [
+            "[Unit]",
+            "Description=ithildin: write each process's credential file again before it expires",
+            f"Documentation={_DOCS}",
+            "",
+            "[Timer]",
+            "OnBootSec=1min",
+            f"OnUnitActiveSec={CREDENTIAL_INTERVAL}min",
+            "AccuracySec=1s",
+            "Unit=ithildin-credentials.service",
+            "",
+            "[Install]",
+            "WantedBy=timers.target",
+        ]
+    )
+    return {
+        "ithildin-settings.service": settings + boot,
+        "ithildin-firewall.service": firewall + boot,
+        "ithildin-credentials.service": credentials,
+        "ithildin-credentials.timer": timer + "\n",
+        "ithildin-pin.service": pin,
+        "ithildin-hook.service": hook + boot,
+    }
+
+
 def _sysusers() -> str:
     lines = ["# Each component's user, by the fixed id runtime/units.py's USERS gives it."]
     for component, uid in USERS.items():
@@ -593,6 +692,8 @@ def host_files(place: Environment) -> dict[str, str]:
     files["systemd/ithildin-alarm@.service"] = _alarm_unit()
     files.update({f"systemd/{name}": text for name, text in _targets().items()})
     files.update({f"systemd/{name}": text for name, text in _schedule().items()})
+    if place.machine is None:
+        files.update({f"systemd/{name}": text for name, text in _provisioning().items()})
     files["systemd/docker.service.d/ithildin.conf"] = f"[Unit]\n{_ALARM}\n"
     files["sysusers.d/ithildin.conf"] = _sysusers()
     files["tmpfiles.d/ithildin.conf"] = _tmpfiles(place)
