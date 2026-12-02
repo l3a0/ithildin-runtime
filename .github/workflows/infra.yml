@@ -3,8 +3,8 @@
 # On every pull request: tofu fmt, validate and tofu test against a mock provider, with
 # no AWS credential, and the `infra` job that the ruleset on main requires. They run
 # whether or not the pull request changes infra/, because a required check that no
-# workflow starts blocks the merge. On a push to main that changes infra/ or this file,
-# or a manual dispatch from main: plan and apply infra/test in the `test` GitHub
+# workflow starts blocks the merge. On a push to main that changes infra/, host/,
+# .ubuntu-version or this file, or a manual dispatch from main: plan and apply infra/test in the `test` GitHub
 # environment, with the apply role infra/test/bootstrap creates, and infra/shadow in the
 # `shadow` GitHub environment, with the apply role infra/shadow/bootstrap creates. Each
 # bootstrap, and shadow's bucket, is the owner's to apply, from the laptop, as
@@ -28,6 +28,10 @@ on:
     paths:
       - "infra/**"
       - "!infra/**/*.md"
+      # The host's files and the VM's Ubuntu release reach the VM only through its
+      # launch template, which infra/shadow writes.
+      - "host/**"
+      - ".ubuntu-version"
       - ".github/workflows/infra.yml"
   pull_request:
   # Re-applies main's configuration with no code change, after a lock is cleared or a
@@ -206,7 +210,8 @@ jobs:
       && github.ref == 'refs/heads/main'
     needs: [fmt, validate]
     runs-on: ubuntu-26.04
-    timeout-minutes: 30
+    # Past the VM's rollout wait, which outlasts the launch hook's heartbeat of an hour.
+    timeout-minutes: 120
     # The apply role trusts any job of this file on main in the `shadow` environment. This
     # is the only job here that runs in `shadow`, and a job added there later reaches the
     # role too.
@@ -223,14 +228,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history, so the job finds the commit that last changed host/.
+          fetch-depth: 0
 
       - name: Refuse an empty secret
         env:
           AWS_SHADOW_APPLY_ROLE_ARN: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
           TF_STATE_BUCKET_SHADOW: ${{ secrets.TF_STATE_BUCKET_SHADOW }}
+          SHADOW_PUSH_DESTINATION_ARN: ${{ secrets.SHADOW_PUSH_DESTINATION_ARN }}
+          SHADOW_LAKE_BUCKET: ${{ secrets.SHADOW_LAKE_BUCKET }}
         run: |
           missing=0
-          for name in AWS_SHADOW_APPLY_ROLE_ARN TF_STATE_BUCKET_SHADOW; do
+          for name in AWS_SHADOW_APPLY_ROLE_ARN TF_STATE_BUCKET_SHADOW SHADOW_PUSH_DESTINATION_ARN SHADOW_LAKE_BUCKET; do
             if [ -z "${!name}" ]; then
               echo "::error::$name is empty. docs/what-a-person-runs.md says where to set it."
               missing=1
@@ -257,7 +266,21 @@ jobs:
           tofu -chdir=infra/shadow init -input=false -lockfile=readonly \
             -backend-config="$RUNNER_TEMP/shadow.tfbackend"
 
+      # The VM fetches the host's files from GitHub at this commit, and checks each against
+      # the SHA-256 the apply reads from this checkout, which holds the same files.
+      - name: Find the commit that last changed host/
+        run: |
+          commit="$(git log -1 --format=%H -- host/)"
+          if [ -z "$commit" ]; then
+            echo "::error::no commit changed host/ in this checkout's history"
+            exit 1
+          fi
+          echo "TF_VAR_host_commit=$commit" >> "$GITHUB_ENV"
+
       - name: Plan
+        env:
+          TF_VAR_push_destination_arn: ${{ secrets.SHADOW_PUSH_DESTINATION_ARN }}
+          TF_VAR_lake_bucket: ${{ secrets.SHADOW_LAKE_BUCKET }}
         run: |
           tofu -chdir=infra/shadow plan -input=false -lock-timeout=5m \
             -out="$RUNNER_TEMP/shadow.tfplan" > /dev/null
@@ -275,7 +298,37 @@ jobs:
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
             | python3 infra/ci/refuse_route_deletes.py
 
+      # Read from the saved plan before the apply, so a refresh starts only for the template
+      # version this apply makes, never for the newest version a rolled-back refresh left.
+      - name: Read what the plan does to the VM
+        id: vm
+        run: |
+          rollout="$(tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
+            | python3 infra/ci/vm_rollout.py classify)"
+          echo "rollout=$rollout" >> "$GITHUB_OUTPUT"
+          echo "The VM's rollout: $rollout" >> "$GITHUB_STEP_SUMMARY"
+
       - name: Apply
         run: |
           tofu -chdir=infra/shadow apply -input=false -lock-timeout=5m \
             "$RUNNER_TEMP/shadow.tfplan" > /dev/null
+
+      # The wait outlasts the launch hook's heartbeat by 15 minutes, and fails the job, which
+      # GitHub emails the owner, unless the VM is in service or the refresh succeeded.
+      - name: Roll the VM out
+        if: steps.vm.outputs.rollout != 'none'
+        env:
+          ROLLOUT: ${{ steps.vm.outputs.rollout }}
+        run: |
+          tofu -chdir=infra/shadow output -json vm > "$RUNNER_TEMP/vm.json"
+          read -r group template version limit < <(python3 -c '
+          import json, sys
+          vm = json.load(open(sys.argv[1]))
+          print(vm["group"], vm["launch_template"], vm["latest_version"], vm["hook_timeout"] + 900)
+          ' "$RUNNER_TEMP/vm.json")
+          if [ "$ROLLOUT" = create ]; then
+            python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit"
+          else
+            python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
+              --version "$version" --limit "$limit"
+          fi

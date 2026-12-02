@@ -770,7 +770,7 @@ A run that ended without its stop, such as one the host's timer ended or a machi
 The test environment is the bucket, queues and roles that `publish.yml`'s `aws` job runs the store and queue suites against, in real S3 and SQS. [#78](https://github.com/l3a0/ithildin-runtime/issues/78) holds the plan it was built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what test is for. The configuration sits under `infra/`.
 
 1. `infra/test/bootstrap/` holds what CI needs before it can run: the state bucket, GitHub's OIDC provider, the apply role, the test role, and a budget alarm with the account's alarm topic. The owner applies it.
-2. `infra/test/` holds the test bucket and the queues and rules `infra/test/routes.json` lists. `.github/workflows/infra.yml` applies it after each merge that changes `infra/` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
+2. `infra/test/` holds the test bucket and the queues and rules `infra/test/routes.json` lists. `.github/workflows/infra.yml` applies it after each merge that changes `infra/`, `host/`, `.ubuntu-version` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
 
 #### Reach the test account
 
@@ -887,7 +887,7 @@ Shadow is the first environment a merge deploys to, so nothing it runs can start
 
 1. `infra/shadow/bootstrap/` holds what a merge needs before it can apply or deploy to shadow: the state bucket, GitHub's OIDC provider, every role shadow runs, the two permissions boundaries the session-ready check's roles must take, and a budget alarm at 50 US dollars a month with the account's alarm topic. The owner applies it.
 2. `infra/shadow/bucket/` holds shadow's bucket, from `infra/modules/bucket`. Its settings are the owner's alone, so the owner applies it and no workflow does.
-3. `infra/shadow/` holds the queues and rules `infra/shadow/routes.json` lists. `.github/workflows/infra.yml` applies it after each merge that changes `infra/` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
+3. `infra/shadow/` holds the queues and rules `infra/shadow/routes.json` lists, shadow's VM with its group, network and launch template, and the session-ready check. `.github/workflows/infra.yml` applies it after each merge that changes `infra/`, `host/`, `.ubuntu-version` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
 
 Each role's grant, and why each role holds it, sits in `infra/shadow/bootstrap/roles.tf`. Every role refuses the broker path, a recursive read of parameters, a write of any parameter under `/ithildin/`, a remote session or command on the VM, and any role in another account. The owner's role alone may open a Session Manager session on shadow's VM.
 
@@ -921,7 +921,7 @@ The order matters. Each step needs the one before it.
    6. Run `read -rs address`, then `aws ssm put-parameter --name /ithildin/shadow/heartbeat/push_topic --type SecureString --value "$address"`, then `unset address`. The `read` shows nothing and waits until the address is pasted and Return pressed.
    7. Do the same for the check's ping address under `/ithildin/shadow/heartbeat/dead_man`. Use the check's own address, `https://hc-ping.com/<uuid>`, never the `<ping-key>/<slug>` form, because that form carries the project's ping key, which reaches every check in marketlake's project.
    8. Send the check a failure through the address the VM will read, with `address="$(aws ssm get-parameter --name /ithildin/shadow/heartbeat/dead_man --with-decryption --query Parameter.Value --output text)" && curl -fsS -o /dev/null "$address/fail"; unset address`. Expect the check to read down, and the page on shadow's topic and in the inbox, and on no other topic. That shows the parameter names this check and each integration delivers from it. No VM pings the check yet, so a failure is safe here. A running check's delivery is drilled by the row "The push topic", and its firing on a dead VM by the row "Dead-man", instead, because a failure leaves a running check down and silent until its next success ping.
-   9. Pause the check in the web UI, and leave its manual resume option off, so the VM's first ping resumes it. A paused check, like one never pinged, pages nothing until that ping, so [#323](https://github.com/l3a0/ithildin-runtime/issues/323), which starts shadow's VM, checks that it reads up by its first scheduled time after shadow's first session plus its grace.
+   9. Pause the check in the web UI, and leave its manual resume option off, so the VM's first ping resumes it. A paused check, like one never pinged, pages nothing until that ping, so [Check the dead-man check after shadow's first session](#check-the-dead-man-check-after-shadows-first-session) checks that it reads up by its first scheduled time after that session plus its grace.
 
    The two names follow the keys of the same names in `runtime/settings.py`, which the VM's provisioning step writes from them. Of the roles in the account, apart from AWS's service-linked roles, only the VM's and the owner's may read them, as sub-step 8 does with the owner's. No role but the owner's may write any parameter under `/ithildin/`.
 6. **Create the session-ready route's connection and destination**, by the steps in [Write the session-ready route's address](#write-the-session-ready-routes-address), with `<e>` `shadow`. Keep the destination's ARN for step 8. The route's boundary admits only a destination named `ithildin-shadow-push`.
@@ -931,7 +931,7 @@ The order matters. Each step needs the one before it.
    3. Check the file before writing it, with `uv run python -c 'import sys; from ithildinruntime.core.holding import CAUSES; from ithildinruntime.core.limits import parse_caps, parse_holding_causes as causes, parse_release_needs_blob as needs; d = open(sys.argv[1], "rb").read(); parse_caps(d, "shadow1"); print(needs(d, "shadow1"), causes(d, "shadow1") == frozenset(CAUSES))' <file>`. It prints `False True` for a blob a session can read, a `clear` alone can release, and whose holding causes are exactly the six words, and a halt's reason for any other. `True` in place of the first word means a `clear` needs the owner's release blob, and `False` in place of the second means the list is missing, unread, empty, or holds a word other than the six.
    4. Write it with `aws s3api put-object --bucket ithildin-runtime-shadow --key accounts/shadow1/caps.json --body <file>`, from a file outside the repository.
    5. Read it back with `aws s3 cp s3://ithildin-runtime-shadow/accounts/shadow1/caps.json <copy>`, and run step 3's check on `<copy>`, expecting `False True` again.
-8. **Set up the `shadow` GitHub environment.** Run `scripts/setup-repo.sh l3a0/ithildin-runtime`, which creates the `shadow` GitHub environment, limited to `main` with no reviewer, as `test` is. Then set the environment's four secrets, each with `gh secret set <name> --env shadow --repo l3a0/ithildin-runtime`, which asks for its value, so none enters the shell's history. No tracked file names the shadow account.
+8. **Set up the `shadow` GitHub environment.** Run `scripts/setup-repo.sh l3a0/ithildin-runtime`, which creates the `shadow` GitHub environment, limited to `main` with no reviewer, as `test` is. Then set the environment's five secrets, each with `gh secret set <name> --env shadow --repo l3a0/ithildin-runtime`, which asks for its value, so none enters the shell's history. No tracked file names the shadow account.
 
    **Table:** The `shadow` environment's secrets, and where each value comes from
 
@@ -940,7 +940,8 @@ The order matters. Each step needs the one before it.
    | `AWS_SHADOW_APPLY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn` | `infra.yml`'s `tofu apply (shadow)` job |
    | `TF_STATE_BUCKET_SHADOW` | The state bucket's name from step 2 | the same job |
    | `AWS_SHADOW_DEPLOY_ROLE_ARN` | `tofu -chdir=infra/shadow/bootstrap output -raw deploy_role_arn` | `publish.yml`'s `deploy` job |
-   | `SHADOW_PUSH_DESTINATION_ARN` | The destination's ARN from step 6 | the session-ready check [#323](https://github.com/l3a0/ithildin-runtime/issues/323) adds to `infra/shadow` |
+   | `SHADOW_PUSH_DESTINATION_ARN` | The destination's ARN from step 6 | `infra.yml`'s `tofu apply (shadow)` job, for the session-ready check in `infra/shadow` |
+   | `SHADOW_LAKE_BUCKET` | marketlake's bucket, the one step 3 passes as `lake_bucket` | the same job, which writes it into the VM's `/etc/ithildin/provision.toml` |
 
 9. **Apply the routes**, from the same branch, with `tofu -chdir=infra/shadow init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow apply`.
 10. **Grant the data worker the lake.** Put the data role's ARN, from `tofu -chdir=infra/shadow/bootstrap output -raw data_role_arn`, under `shadow` in marketlake's `RUNTIME_READERS` secret and in its `live.tfvars`, and apply marketlake's `infra/live/` from the laptop, as [l3a0/marketlake#1051](https://github.com/l3a0/marketlake/issues/1051) lays out. Until then every download the data worker makes is refused and every decision halts.
@@ -965,6 +966,14 @@ Run this once, after the merge that adds `infra/shadow` and before the pull requ
 3. Merge the revert of that pull request, and expect step 2's job to have run again and its read to show 86400.
 4. Check that the job's guard refuses a plan that removes a rule. In a checkout of `main`, after step 9's `init`, delete one rule from `infra/shadow/routes.json`, run `tofu -chdir=infra/shadow plan -out=<plan file>` and then `tofu -chdir=infra/shadow show -json <plan file> | python3 infra/ci/refuse_route_deletes.py`, and expect exit 1 with the guard's message. Restore the file with `git checkout -- infra/shadow/routes.json`, run `uv run python -m tests.support.shadow_routes_file`, plan and pipe again, and expect "the plan deletes, replaces and disables no queue, rule, target or queue policy".
 5. Check the backstop. The apply role trusts only GitHub's token, so ask IAM's policy simulator as the owner's role: `aws iam simulate-principal-policy --policy-source-arn $(tofu -chdir=infra/shadow/bootstrap output -raw apply_role_arn) --action-names events:DeleteRule events:RemoveTargets events:DisableRule sqs:DeleteQueue --resource-arns <a rule's ARN> <a queue's ARN> --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text`, with the ARNs from `aws events list-rules --name-prefix ithildin-shadow-data` and `aws sqs get-queue-attributes --queue-url <the data queue's URL> --attribute-names QueueArn`, and expect `explicitDeny` for each.
+
+#### Check the dead-man check after shadow's first session
+
+Shadow's setup leaves `ithildin-shadow-shadow` paused on healthchecks.io, and the VM's first ping resumes it. So once the merge that adds shadow's VM group has run its first session, check the check by hand.
+
+1. Wait until the check's first scheduled time after that session, `40 15 * * 1-5` in `America/New_York`, plus its grace of 45 minutes, which `HEARTBEAT_GRACE` in `runtime/supervisor/deadline.py` sets.
+2. Expect the check to read up on healthchecks.io.
+3. Where it still reads paused or new, no ping reached it, so handle it as the row "Dead-man" in [Alarms on operations](halts-and-drills.md#alarms-on-operations) says.
 
 #### Change a role's grant or the bucket's settings
 
@@ -1073,7 +1082,7 @@ A failed deploy pages nobody, and shadow keeps its earlier pin, so the next sess
 | the digest is attested | `gh attestation verify` refused the digest | Re-run once. A second failure means the digest was not signed by `sign.yml` on `main` for this commit, so tell the owner and do not pin it by hand |
 | the deploy record exists | S3 refused the record, or could not read back the record already there, or that record names another digest | Re-run once. A record naming another digest cannot come from this job, so tell the owner |
 | shadow's pin names the digest | The pin write did not succeed, so the pin may still name the earlier digest, or may name this one where S3 took the write and its answer was lost | Re-run, which writes the same digest |
-| No `failed` line, and the job hit its 45-minute limit or was cancelled | The job waited for the push's `tofu apply (shadow)` past its limit, or a newer merge's deploy replaced it while it waited for its turn | Where a newer merge has reached `main`, nothing. Otherwise re-run once that apply has ended |
+| No `failed` line, and the job hit its 135-minute limit or was cancelled | The job waited for the push's `tofu apply (shadow)` past its limit, or a newer merge's deploy replaced it while it waited for its turn | Where a newer merge has reached `main`, nothing. Otherwise re-run once that apply has ended |
 
 #### Drill the release's rollback on shadow
 

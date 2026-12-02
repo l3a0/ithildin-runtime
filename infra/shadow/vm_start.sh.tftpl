@@ -1,0 +1,83 @@
+#!/bin/bash
+# Shadow's VM's start-up data, which infra/shadow/vm.tf writes. cloud-init runs it once, at
+# the VM's first boot, as root. It stops at its first failure, and then the launch hook is
+# never completed, so the group abandons the VM.
+set -euo pipefail
+
+# The whole script runs inside its own limit, which the launch hook's heartbeat covers.
+if [ -z "$${ITHILDIN_BOUNDED:-}" ]; then
+  export ITHILDIN_BOUNDED=1
+  exec timeout ${install_limit} "$0" "$@"
+fi
+
+say() { echo "ithildin-start: $*" | systemd-cat -t ithildin-start -p info; echo "ithildin-start: $*"; }
+trap 'say "failed at line $LINENO"' ERR
+
+# 1. Nothing upgrades in place. An OS patch or a Docker upgrade rolls out by refresh.
+systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer || true
+snap refresh --hold
+say "automatic upgrades are off and every snap is held"
+
+# 2. Docker from Ubuntu's archive at one snapshot, over HTTPS, the one way out the VM has.
+rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list
+cat > /etc/apt/sources.list.d/ithildin.sources <<'SOURCES'
+Types: deb
+URIs: https://snapshot.ubuntu.com/ubuntu/${apt_snapshot}
+Suites: resolute resolute-updates resolute-security
+Components: main universe
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SOURCES
+apt-get -o Acquire::Retries=3 update
+DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 install -y --no-install-recommends docker.io
+say "installed $(docker --version)"
+
+# 3. gh from GitHub's release, checked against the SHA-256 this template carries.
+gh_deb=/tmp/gh_${gh_version}_linux_arm64.deb
+curl -fsSL --retry 3 -o "$gh_deb" "https://github.com/cli/cli/releases/download/v${gh_version}/gh_${gh_version}_linux_arm64.deb"
+echo "${gh_sha256}  $gh_deb" | sha256sum -c --quiet
+dpkg -i "$gh_deb"
+rm -f "$gh_deb"
+say "installed gh ${gh_version}"
+
+# 4. The host's files, from GitHub at the commit that last changed host/, each checked
+#    against its SHA-256 before anything is installed.
+fetched=$(mktemp -d)
+while read -r sha path; do
+  mkdir -p "$fetched/$(dirname "$path")"
+  curl -fsSL --retry 3 -o "$fetched/$path" "https://raw.githubusercontent.com/l3a0/ithildin-runtime/${commit}/host/$path"
+  echo "$sha  $fetched/$path" | sha256sum -c --quiet
+done <<'FILES'
+%{ for path, sha in files ~}
+${sha} ${path}
+%{ endfor ~}
+FILES
+
+install -d -m 0755 /usr/lib/ithildin /etc/ithildin
+install -m 0755 "$fetched/ithildin_host.py" "$fetched/ithildin_provision.py" /usr/lib/ithildin/
+install -m 0644 "$fetched/shadow/machine.toml" /usr/lib/ithildin/machine.toml
+cp -R "$fetched/shadow/systemd/." /etc/systemd/system/
+install -D -m 0644 "$fetched/shadow/sysusers.d/ithildin.conf" /etc/sysusers.d/ithildin.conf
+install -D -m 0644 "$fetched/shadow/tmpfiles.d/ithildin.conf" /etc/tmpfiles.d/ithildin.conf
+rm -rf "$fetched"
+cat > /etc/ithildin/provision.toml <<'MACHINE'
+lake_bucket = "${lake_bucket}"
+lake_prefix = "${lake_prefix}"
+MACHINE
+chmod 0644 /etc/ithildin/provision.toml
+say "installed the host's files from ${commit}"
+
+# 5. The verifier's trusted root, so a verify needs no GitHub credential.
+GH_TOKEN=none GH_CONFIG_DIR=$(mktemp -d) gh attestation trusted-root > /usr/lib/ithildin/trusted_root.jsonl
+chmod 0644 /usr/lib/ithildin/trusted_root.jsonl
+
+# 6. The users and directories, then the units a boot starts.
+systemd-sysusers /etc/sysusers.d/ithildin.conf
+systemd-tmpfiles --create /etc/tmpfiles.d/ithildin.conf
+systemctl daemon-reload
+systemctl enable ithildin-settings.service ithildin-firewall.service ithildin-hook.service \
+  ithildin-boot.service ithildin-credentials.timer ithildin-start.timer ithildin-stop.timer
+systemctl restart docker.service
+systemctl start --no-block ithildin-settings.service ithildin-firewall.service \
+  ithildin-hook.service ithildin-boot.service ithildin-credentials.timer \
+  ithildin-start.timer ithildin-stop.timer
+say "started the units a boot starts"

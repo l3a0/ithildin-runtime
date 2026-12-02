@@ -162,12 +162,35 @@ class Fake:
         ]
 
 
+HOST_RELEASE = (ROOT / ".ubuntu-version").read_text().strip()
+
+
+@pytest.fixture(autouse=True)
+def host_release(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The host's os-release, as Ubuntu writes it, for every test that runs the pin check."""
+    path = tmp_path_factory.mktemp("os") / "os-release"
+    path.write_text(f'PRETTY_NAME="Ubuntu"\nVERSION_ID="{HOST_RELEASE}"\nID=ubuntu\n')
+    monkeypatch.setattr(provision, "HOST_OS_RELEASE", path)
+    return path
+
+
 class Commands:
     """A stand-in for every command the script runs, answering each by its first words."""
 
-    def __init__(self, failing: tuple[str, ...] = (), code: int = 1) -> None:
+    def __init__(
+        self,
+        failing: tuple[str, ...] = (),
+        code: int = 1,
+        *,
+        release: str = HOST_RELEASE,
+        images: tuple[str, ...] = (),
+    ) -> None:
         self.failing = failing
         self.code = code
+        # The image's own os-release, and the runtime's images Docker lists beside the
+        # one the check admits.
+        self.release = release
+        self.images = images
         self.ran: list[tuple[list[str], Mapping[str, str] | None]] = []
 
     def __call__(
@@ -176,8 +199,15 @@ class Commands:
         self.ran.append((argv, env))
         said = " ".join(argv)
         failed = any(said.startswith(start) for start in self.failing)
+        out = ""
+        if not failed and argv[:2] == ["/usr/bin/docker", "create"]:
+            out = "c0ffee\n"
+        elif not failed and argv[:3] == ["/usr/bin/docker", "cp", "-L"]:
+            Path(argv[4]).write_text(f'NAME="Ubuntu"\nVERSION_ID="{self.release}"\n')
+        elif not failed and argv[:3] == ["/usr/bin/docker", "image", "ls"]:
+            out = "".join(f"{provision.IMAGE}@{d}\n" for d in (DIGEST, *self.images))
         return subprocess.CompletedProcess(
-            argv, self.code if failed else 0, "", "Error: refused\n" if failed else ""
+            argv, self.code if failed else 0, out, "Error: refused\n" if failed else ""
         )
 
 
@@ -970,3 +1000,88 @@ def test_an_answer_that_is_not_the_services_form_fails_in_words() -> None:
         client.assume_role("arn:aws:iam::1:role/x", "s")
     with pytest.raises(provision.Failed, match="ssm answered GetParameters with no list"):
         client.parameters(["/ithildin/shadow/heartbeat/dead_man"])
+
+
+# -- the image's Ubuntu release, and the images no run uses -------------------------------
+
+
+def docker_calls(commands: Commands) -> list[list[str]]:
+    return [argv[1:] for argv, _ in commands.ran if argv[0] == "/usr/bin/docker"]
+
+
+def test_an_image_of_another_ubuntu_release_writes_no_pin(tmp_path: Path) -> None:
+    """The forwarder reads the host's journal with the image's own journalctl."""
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    commands = Commands(release="24.04", images=(OTHER,))
+    with pytest.raises(provision.Untrusted, match=r"release image refused: .* is Ubuntu 24\.04"):
+        provision.write_pin(MACHINE, aws(Fake()), commands, root)
+    assert not (root / "pin" / "pin").exists()
+    calls = docker_calls(commands)
+    # The image is read from a container that is created, never started, and removed.
+    assert ["create", "--quiet", f"{provision.IMAGE}@{DIGEST}"] in calls
+    assert ["cp", "-L", "c0ffee:/etc/os-release"] == calls[2][:3]
+    assert calls[3] == ["rm", "c0ffee"]
+    assert not [c for c in calls if c[:1] == ["start"] or c[:1] == ["run"]]
+    # Nothing is removed for a release the check refused.
+    assert not [c for c in calls if c[:2] == ["image", "rm"]]
+
+
+def test_the_hook_completes_nothing_for_an_image_of_another_release(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    machine_files(tmp_path, monkeypatch)
+    fake = Fake()
+    commands = Commands(release="24.04")
+    assert provision.main(["hook"], opener=fake, runner=commands, pause=lambda _: None) == 1
+    assert not ran_hook(fake)
+
+
+def test_a_copy_that_fails_still_removes_the_container(tmp_path: Path) -> None:
+    commands = Commands(failing=("/usr/bin/docker cp",))
+    with pytest.raises(provision.Failed, match="holds no readable os-release"):
+        provision.write_pin(MACHINE, aws(Fake()), commands, provisioned(tmp_path))
+    assert docker_calls(commands)[-1] == ["rm", "c0ffee"]
+
+
+def test_a_host_whose_release_cannot_be_read_writes_no_pin(
+    tmp_path: Path, host_release: Path
+) -> None:
+    host_release.write_text("NAME=Ubuntu\n")
+    with pytest.raises(provision.Failed, match="host's release cannot be read"):
+        provision.write_pin(MACHINE, aws(Fake()), Commands(), provisioned(tmp_path))
+
+
+def test_every_other_image_of_the_runtime_is_removed_and_a_refusal_fails_nothing(
+    tmp_path: Path,
+) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    third = "sha256:" + "c" * 64
+    commands = Commands(failing=(f"/usr/bin/docker image rm {provision.IMAGE}@{third}",))
+    commands.images = (OTHER, third)
+    assert provision.write_pin(MACHINE, aws(Fake()), commands, root) == DIGEST
+    removed = [c[2] for c in docker_calls(commands) if c[:2] == ["image", "rm"]]
+    assert removed == sorted([f"{provision.IMAGE}@{OTHER}", f"{provision.IMAGE}@{third}"])
+    assert f"{provision.IMAGE}@{DIGEST}" not in removed
+
+
+def test_a_list_that_fails_removes_nothing_and_fails_nothing(tmp_path: Path) -> None:
+    root = provisioned(tmp_path)
+    (root / "pin").mkdir()
+    commands = Commands(failing=("/usr/bin/docker image ls",))
+    assert provision.write_pin(MACHINE, aws(Fake()), commands, root) == DIGEST
+    assert not [c for c in docker_calls(commands) if c[:2] == ["image", "rm"]]
+
+
+@pytest.mark.parametrize(
+    ("text", "release"),
+    [
+        ('VERSION_ID="26.04"\n', "26.04"),
+        ("VERSION_ID=26.04\n", "26.04"),
+        ("ID=ubuntu\n", None),
+        ('VERSION_ID=""\n', None),
+    ],
+)
+def test_the_release_is_read_from_version_id(text: str, release: str | None) -> None:
+    assert provision.os_release(text) == release

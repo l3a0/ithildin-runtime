@@ -121,6 +121,28 @@ variable "push_destination_arn" {
   }
 }
 
+variable "schedule_boundary_arn" {
+  description = "The permissions boundary the schedule's role is created with, which the environment's bootstrap creates and the apply may never write or remove."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_-]+$", var.schedule_boundary_arn))
+    error_message = "The schedule's boundary is an IAM policy's ARN."
+  }
+}
+
+variable "route_boundary_arn" {
+  description = "The permissions boundary the routes' role is created with, which the environment's bootstrap creates and the apply may never write or remove."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws:iam::[0-9]{12}:policy/[A-Za-z0-9+=,.@_-]+$", var.route_boundary_arn))
+    error_message = "The routes' boundary is an IAM policy's ARN."
+  }
+}
+
 variable "first_command" {
   description = "The command the page's second line names, the first to run."
   type        = string
@@ -175,9 +197,11 @@ resource "aws_scheduler_schedule_group" "due" {
   name = local.name
 }
 
-# The schedule's role may write this namespace alone.
+# The schedule's role may write this namespace alone. Each role is created with the boundary
+# its environment's bootstrap holds, so a wider inline policy written later gains nothing.
 resource "aws_iam_role" "scheduler" {
-  name = "${local.name}-due"
+  name                 = "${local.name}-due"
+  permissions_boundary = var.schedule_boundary_arn
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -294,7 +318,8 @@ resource "aws_cloudwatch_event_rule" "page" {
 }
 
 resource "aws_iam_role" "route" {
-  name = "${local.name}-route"
+  name                 = "${local.name}-route"
+  permissions_boundary = var.route_boundary_arn
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -410,6 +435,10 @@ output "check" {
     reporter   = jsondecode(local.write_metric)
     targets    = { for key, target in aws_cloudwatch_event_target.page : key => target.arn }
     invoke     = jsondecode(aws_iam_role_policy.route.policy)
+    boundaries = {
+      scheduler = aws_iam_role.scheduler.permissions_boundary
+      route     = aws_iam_role.route.permissions_boundary
+    }
     trusts = {
       scheduler = jsondecode(aws_iam_role.scheduler.assume_role_policy)
       route     = jsondecode(aws_iam_role.route.assume_role_policy)
