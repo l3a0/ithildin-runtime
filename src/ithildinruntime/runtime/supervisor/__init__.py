@@ -26,7 +26,8 @@ One start runs in this order.
    that cannot finish writes no plan and no release file.
    Then it runs the outcome match and the retiring check to the journal's head,
    as `match` says. Where they could not run it alarms and still releases its
-   workers, and a clear of a held strategy waits for a match run past its hold.
+   workers, and a clear of the hold after an unclean stop waits for a match run
+   past it.
 4. It records its own start, numbered one past the newest of its boot, only now
    that the hold has finished, so a start that died mid-hold leaves none.
 5. It stores the run's plan, create-only. An equal plan already stored is
@@ -587,8 +588,8 @@ class Supervisor:
         decisions = [d.at for d in plan.decisions]
         end = _end(plan, self._sessions)
         close = _close(plan, self._sessions)
-        # The time past which a match run lets the stop be stored, once every request of the
-        # session has left flight, or `None` for a plan with no decision.
+        # The time past which a match run lets the stop be stored, once an order on the close
+        # has left flight, or `None` for a plan with no decision.
         last = None if close is None else close + IN_FLIGHT_AFTER_CLOSE
         first_open = dict.fromkeys(stages, 0)
         unrecorded = list(plan.pings)
@@ -682,8 +683,8 @@ class Supervisor:
         """Run the outcome match and the retiring check, and alarm once as a fault in them starts.
 
         A run that cannot finish leaves its position where it was, and the next
-        tick tries again. While none finishes past the session's last request,
-        the stop waits, and the stall alarms an hour after the close.
+        tick tries again. While none finishes since `IN_FLIGHT_AFTER_CLOSE` past the
+        close, the stop waits, and the stall alarms an hour after the close.
         """
         if self._match is None:
             return

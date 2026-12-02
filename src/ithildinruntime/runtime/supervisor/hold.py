@@ -55,7 +55,7 @@ on the order path, so the halt is what stops the orders. Cancelling a held
 strategy's working orders that add to a position is #306's sort, so until it
 lands the alarm names each one for a person to cancel at the broker. Clearing
 the hold is a journaled `clear`, which `ithildin halt clear` writes once the
-outcome match's newest record has judged past the hold's `pause` entry.
+outcome match has run since the hold was written and judged past it.
 """
 
 from __future__ import annotations

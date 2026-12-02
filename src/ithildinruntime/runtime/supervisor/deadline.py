@@ -33,8 +33,8 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    the close and the plan's last ping-only entry, so execution still serves a
    cancel until the last moment one could land, and monitoring has pinged at
    the full day's time. It also waits for a run of the outcome match at or after
-   `IN_FLIGHT_AFTER_CLOSE` past the close, once each of the session's requests
-   has left flight, so a lost request pages the same evening.
+   `IN_FLIGHT_AFTER_CLOSE` past the close, once an order on the close has left
+   flight, so a lost request pages the same evening.
 3. **A stalled run alarms.** At `STALL_AFTER_CLOSE` past the close, a result
    still missing alarms, naming each stage and decision without one, and so
    do an outcome match that has not run since `IN_FLIGHT_AFTER_CLOSE` past the

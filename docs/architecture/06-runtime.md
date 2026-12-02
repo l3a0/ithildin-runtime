@@ -869,7 +869,7 @@ The stale halt, which stops a strategy's orders while its match is older than a 
 
 #### Clearing a hold waits for the match
 
-`ithildin halt clear` runs under a person's role and runs no match of its own, so the match keeps one writer. It refuses to clear the hold after a stop with no clean-shutdown record until the newest `MatchRecord` has judged past the `pause` entry that journaled the hold. The start that wrote the hold runs the match to the journal's head first. So the clear waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled or an order on the close before thirty minutes after the close, and while the match cannot run. A hold no pause names, which a hold check that could not finish writes, waits instead for a match run since the hold's own time.
+`ithildin halt clear` runs under a person's role and runs no match of its own, so the match keeps one writer. It refuses to clear the hold after a stop with no clean-shutdown record until the newest `MatchRecord` ran at or after the time the hold's blob says it was written, and has judged past every `decision` entry made by then and the hold's own `pause` entry, where one names it. So the clear waits while a request of the stopped run is still in flight, such as an order in doubt, a cancel not settled or an order on the close before thirty minutes after the close, and while the match cannot run, whose own alarm names why.
 
 ### If an instance dies in the middle of a send
 

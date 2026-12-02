@@ -752,7 +752,7 @@ A supervisor instance stores the run's stop once three things hold.
 
 1. Every decision has a result.
 2. Monitoring has recorded each of the plan's ping-only entries, which a weekday market holiday's plan and an early close's carry, as the rule that the dead-man check follows the schedule says.
-3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included. The outcome match has also run at or after thirty minutes past the close, once each of the session's requests has left flight.
+3. In shadow, paper and live, the run's end has passed, the later of the market's close and the plan's last ping-only entry, and execution's read after the close, monitoring's daily report and its comparison with a replay of the same day each have a result at the session's last decision, a halted one included. The outcome match has also run at or after thirty minutes past the close, once an order on the close has left flight.
 
 Then the run ends in three steps.
 

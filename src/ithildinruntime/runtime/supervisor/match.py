@@ -14,7 +14,9 @@ against what execution journaled for that decision.
    names the file at the key portfolio writes, the stored bytes hash to the
    SHA-256 it names, and its `targets` copy each strategy's target as the file
    holds it. Otherwise execution planned from a target portfolio did not write,
-   and every strategy of the decision is unmatched.
+   and every strategy the deployment runs, and each the entry names, is
+   unmatched, since the entry is execution's and cannot vouch for what it left
+   out.
 2. **Each order the entry planned ends.** Each has its intent journaled and has
    reached an ended state once its request leaves flight. An order in doubt, or
    with a cancel sent and not settled, stays pending under the supervisor's own
@@ -88,7 +90,6 @@ from ithildinruntime.core import (
     Storage,
     TargetPortfolio,
     TimeInForce,
-    decision_part,
     decode_output,
     encode,
     match_key,
@@ -144,7 +145,7 @@ def judge(
     now: datetime,
     sessions: SessionTable,
     read: Callable[[str], bytes],
-    table: Sequence[str] = (),
+    table: Sequence[str],
 ) -> tuple[int, list[Unmatched]] | None:
     """How many strategy targets the `decision` entry `seq` holds, and each with no outcome.
 
@@ -254,7 +255,7 @@ class Match:
         sessions: SessionTable,
         now: Callable[[], datetime],
         alarm: Callable[[Kind, str, str], None],
-        strategies: Sequence[str] = (),
+        strategies: Sequence[str],
     ) -> None:
         self._store = store
         self._storage = storage
@@ -350,15 +351,16 @@ class Match:
                 journal_clears=clears,
                 cause=MATCH_CAUSE,
             )
-            # Scoped by strategy and decision, so a pager holds no strategy's page as a repeat
-            # of another's, and each mismatch pages once, since it is judged once.
+            # Scoped by strategy, so a pager holds no strategy's page as a repeat of another's,
+            # while a fault that repeats at every decision pages each strategy at the pager's
+            # interval rather than once a decision. The first page's halt already holds it.
             self._alarm(
                 OUTCOME_MISMATCH,
                 f"{self._deployment}: {reason}. A halt holds {strategy}, so it sends no new "
                 f"order, and each strategy no mismatch halts trades on. {_held(view, strategy)}. "
                 f"{who(self._mode)}, with `ithildin halt clear` once the cause is found, and "
                 "`ithildin halt explain` names the halt",
-                f"{strategy}:{decision_part(first.decision_at)}",
+                strategy,
             )
 
 

@@ -14,7 +14,7 @@ import io
 import json
 import subprocess
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -30,6 +30,7 @@ from ithildinruntime.core import (
     MatchRecord,
     Mode,
     StopBlob,
+    StrategyHalt,
     SupervisorStart,
     account,
     account_halt_key,
@@ -402,30 +403,35 @@ def test_a_rerun_after_the_release_blob_finds_it_and_journals_once() -> None:
 
 
 HOLD = "supervisor-unclean_stop-20261201T143000Z-1"
+# When the hold's blob says it was written, which its key's time, 14:30, is not.
+WRITTEN = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
 
 
 def _held(
     store: Memory,
     *,
-    paused: bool = True,
+    pauses: tuple[tuple[str, str], ...] = (("chan_bollinger", "2026-11-30"),),
     through: int | None = None,
-    pauses: tuple[tuple[str, ...], ...] = (("chan_bollinger",),),
+    ran_at: datetime = NOW,
+    blob: bool = True,
 ) -> str:
-    """A hold of chan_bollinger, a pause naming each of `pauses` where `paused`, and a match
-    record at `through`."""
+    """A hold of chan_bollinger written at `WRITTEN` for the run of 2026-11-30, a pause naming
+    each strategy and run of `pauses`, and a match record at `through` that ran at `ran_at`."""
     at = datetime(2026, 12, 1, 14, 30, tzinfo=UTC)
+    hold = StrategyHalt(1, NAME, "chan_bollinger", "unclean_stop", "unclean", "2026-11-30", WRITTEN)
     put(
-        store, strategy_halt_key(NAME, "chan_bollinger", "supervisor", "unclean_stop", at, 1), b"{}"
+        store,
+        strategy_halt_key(NAME, "chan_bollinger", "supervisor", "unclean_stop", at, 1),
+        encode(hold) if blob else b"{}",
     )
-    if paused:
-        journal = Journal(store, NAME, WRITER)
-        for named in pauses:
-            pause = PauseEntry(SHADOW.deployment, "2026-11-30", None, named, "unclean", (), True)
-            journal.record(journal.view(), pause, NOW)
+    journal = Journal(store, NAME, WRITER)
+    for strategy, stopped in pauses:
+        pause = PauseEntry(SHADOW.deployment, stopped, None, (strategy,), "unclean", (), True)
+        journal.record(journal.view(), pause, NOW)
     if through is not None:
         run = run_part(SHADOW.mode, NOW.date(), NOW.date())
-        made = MatchRecord(1, SHADOW.deployment, run, through, 0, 0, "nothing", NOW)
-        put(store, match_key(SHADOW.deployment, run, NOW), encode(made))
+        made = MatchRecord(1, SHADOW.deployment, run, through, 0, 0, "nothing", ran_at)
+        put(store, match_key(SHADOW.deployment, run, ran_at), encode(made))
     return f"chan_bollinger/{HOLD}"
 
 
@@ -437,35 +443,58 @@ def test_a_strategy_halts_clear_names_its_strategy() -> None:
     assert entries(store) == [ClearEntry(firing, None, "confirmed", BY)]
 
 
-def test_a_hold_no_pause_names_clears_once_a_match_has_run_since_it() -> None:
+def test_a_hold_no_pause_names_clears_once_a_match_has_run_since_it_was_written() -> None:
     store = store_with_halt()
-    # The hold's own time is 14:30 on 2026-12-01, and the record is at NOW, 20:00 that day.
-    firing = _held(store, paused=False, through=0)
+    firing = _held(store, pauses=(), through=0)
     code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "ok")
     assert (code, err) == (ithildin.DONE, "")
 
 
+BEFORE = WRITTEN - timedelta(minutes=1)
+
+
+def test_a_hold_waits_for_the_match_to_judge_every_decision_made_before_it() -> None:
+    # A decision at 14:00 precedes the hold written at 15:00, and no pause names the hold.
+    store = store_with_halt()
+    journal = Journal(store, NAME, WRITER)
+    add(journal, read())
+    decided = add(journal, decision(at=datetime(2026, 12, 1, 14, 0, tzinfo=UTC)))
+    firing = _held(store, pauses=(), through=decided - 1)
+    code, _, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "early")
+    assert code == ithildin.REFUSED and f"judged through entry {decided}" in err
+
+
 @pytest.mark.parametrize(
-    ("paused", "through", "said", "pauses"),
+    ("held", "said"),
     [
-        (False, None, "a hold no pause entry names", ()),
-        (True, None, "has stored no record", ()),
-        (True, 1, "has judged through entry 1", ()),
-        # Another strategy's pause does not count, and with two pauses the newer decides.
-        (True, None, "a hold no pause entry names", (("other",),)),
-        (True, 2, "pause at entry 3", (("chan_bollinger",), ("chan_bollinger",))),
+        ({"blob": False, "through": 9}, "cannot be read as a strategy's halt"),
+        ({"pauses": ()}, "has stored no record"),
+        # A record from after the key's time and before the hold was written does not count.
+        ({"pauses": (), "through": 9, "ran_at": BEFORE}, "when the hold was written"),
+        ({"through": 1}, "the hold's pause at entry 2"),
+        # With two pauses of the hold's run, the newer decides.
+        (
+            {"pauses": (("chan_bollinger", "2026-11-30"),) * 2, "through": 2},
+            "the hold's pause at entry 3",
+        ),
+        # A pause of another run, or of another strategy, is not this hold's.
+        (
+            {
+                "pauses": (("chan_bollinger", "2026-11-20"), ("other", "2026-11-30")),
+                "through": 9,
+                "ran_at": BEFORE,
+            },
+            "when the hold was written",
+        ),
     ],
 )
-def test_a_holds_clear_waits_for_the_outcome_match_to_pass_its_pause(
-    paused: bool, through: int | None, said: str, pauses: tuple
-) -> None:
+def test_a_holds_clear_waits_for_a_match_run_past_it(held: dict, said: str) -> None:
     store = store_with_halt()
-    kept = {"pauses": pauses} if pauses else {}
-    firing = _held(store, paused=paused, through=through, **kept)
+    firing = _held(store, **held)
     before = dict(store.blobs)
     code, out, err = run(store, "halt", "clear", "--account", NAME, firing, "--reason", "early")
     assert code == ithildin.REFUSED and out == ""
-    assert said in err and "Run the clear again once a later run" in err
+    assert said in err, err
     assert store.blobs == before
 
 
