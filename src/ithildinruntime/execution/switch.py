@@ -819,8 +819,9 @@ def _reach(view: View, row: BrokerOrder, read: int) -> tuple[bool, str | None]:
 
 
 def _refused_last(order: OrderRecord) -> bool:
-    """Whether the order's newest entry is a refusal of its cancel."""
-    return bool(order.entries) and order.entries[-1].kind == "cancel_refused"
+    """Whether the order's newest entry other than a fill is a refusal of its cancel."""
+    moved = [entry for entry in order.entries if entry.kind != "fill"]
+    return bool(moved) and moved[-1].kind == "cancel_refused"
 
 
 def _row_refused_last(view: View, broker: str) -> bool:
