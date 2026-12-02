@@ -1175,7 +1175,7 @@ is stored, execution checks eight things. Each is read again there, after a firs
    last take or renewal of it returned, which the renewal proves by rewriting the lease on that tag.
 6. The loss stop has not fired, and its state can be read.
 7. The hard caps' limits are the ones the gate was handed, so a change to one during a send, looser or tighter, stops that order.
-8. The order's last moment has not passed: the market-on-close cutoff for such an order, and its session's close for any other, since a broker may hold a later one for the next open. A quote the gate marked an instrument at ends it sooner, at the moment the quote reaches its written maximum age. It is read last, from one reading of the clock judged against the clock's bound first, and at that moment itself the order goes. A reading past the bound journals the order `Abandoned` and holds no account, because a clock gone wrong says nothing about the quote.
+8. The order's last moment has not passed: the market-on-close cutoff for such an order, and its session's close for any other, since a broker may hold a later one for the next open. A quote the gate marked an instrument at ends it sooner, at the moment the quote reaches its written maximum age. It is read last, from one reading of the clock judged against the clock's bound first, and at that moment itself the order goes. A reading past the bound journals the order `Abandoned` and writes no `quote_aged` hold, because a clock gone wrong says nothing about the quote.
 
 Any one failing journals the
 order `Abandoned`, sends nothing, and halts the decision, except the

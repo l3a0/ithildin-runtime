@@ -221,7 +221,8 @@ PLAN_EVERY = 5.0
 RETRY = Retry(timedelta(seconds=20), 0.5, 4.0)
 OWNER_STEP = "check the account's orders and positions on the broker's own site"
 # How long a process that judges its clock waits for both time servers' first answers
-# before its first decision, so the first decision does not halt on "no answer yet".
+# before its first decision, or execution's send stage before each decision, so the first
+# decision does not halt on "no answer yet".
 SERVERS_WAIT = 5.0
 _NEW_YORK = ZoneInfo("America/New_York")
 

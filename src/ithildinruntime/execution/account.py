@@ -166,10 +166,14 @@ class Account:
     def judged(self) -> datetime:
         """The clock's time from one reading judged first, or `ClockFault`: `order_path.judged`.
 
-        An account that cannot be used still judges, so a decision on it halts
-        on the clock where the clock is at fault.
+        It reads through the paths' `Shared` where the account can be used, so
+        `measured` is read from one place. An account that cannot be used still
+        judges, so a decision on it halts on the clock where the clock is at
+        fault.
         """
-        return judged(self._clock, self._measured)
+        if isinstance(self._shared, Halt):
+            return judged(self._clock, self._measured)
+        return self._shared.judged()
 
     def view(self, report: Callable[[], None]) -> View:
         """One consistent reading of the journal, which halts and alarms on a store that is down."""

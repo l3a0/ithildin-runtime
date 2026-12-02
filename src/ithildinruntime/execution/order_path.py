@@ -30,11 +30,12 @@ per order` gives the steps.
 by comes from a judged reading of the clock.** `judged` reads the clock once
 and hands the reading to `core.clock_faults` before its time is used. A
 reading past the clock's bound raises `ClockFault`, which journals the order
-`abandoned` with the reason at a submit and halts the decision. It holds no
-account, unlike a quote that aged past the order's last moment, because a
-clock gone wrong says nothing about the quote. So the next decision on a good
-clock goes on. A cancel and the kill switch judge no reading, because they read
-the clock only to stamp an entry.
+`abandoned` with the reason at a submit and halts the decision. It writes no
+`quote_aged` hold, unlike a quote that aged past the order's last moment,
+because a clock gone wrong says nothing about the quote. On shadow and paper
+the next decision on a good clock goes on, and on live the hold that every
+halt waits on from #11 applies to it as to any other. A cancel and the kill
+switch judge no reading, because they read the clock only to stamp an entry.
 
 The account's lease, which `execution/lease.py` holds, wraps those steps. `send`
 reads the journal, then takes the lease, and journals a takeover where one is
@@ -2399,9 +2400,10 @@ class OrderPath:
         """
         now = self._shared.judged()
         if now > last.at:
-            raise Halt(
+            raise _Late(
                 f"the order {name} may go out until {last.at.isoformat()}, {last.what}, and it is "
-                f"{now.isoformat()}"
+                f"{now.isoformat()}",
+                now,
             )
         return now
 
@@ -2520,11 +2522,12 @@ class OrderPath:
                     try:
                         return order, self._before(name, cleared.last), fired
                     except ClockFault:
-                        # The clock, not the quote, is at fault, so it holds nothing. `_sent`
-                        # journals the order `abandoned` with its reason.
+                        # The clock, not the quote, is at fault, so it writes no `quote_aged`
+                        # hold. `_sent` journals the order `abandoned` with its reason.
                         raise
-                    except Halt as halt:
-                        raise self._aged_out(cleared.last, planned, halt.reason) from None
+                    except _Late as late:
+                        # The judged reading that found the moment passed decides the hold.
+                        raise self._aged_out(cleared.last, planned, late.reason, late.now) from None
             if tries.over:
                 # The deadline is the order's last moment, which a quote's age can set.
                 raise self._aged_out(
@@ -2534,7 +2537,9 @@ class OrderPath:
                     f"pass a read was tried again, or the pass took longer than {_PASS:g} seconds",
                 )
 
-    def _aged_out(self, last: _Last, planned: _Planned, reason: str) -> Halt:
+    def _aged_out(
+        self, last: _Last, planned: _Planned, reason: str, now: datetime | None = None
+    ) -> Halt:
         """The halt on an order past its last moment, which holds the account where a quote set it.
 
         The 2026-11-26 ruling on #206 holds the account on a quote that ages
@@ -2542,17 +2547,20 @@ class OrderPath:
         so it takes the cause `quote_aged`, which no draft for shadow or paper
         lists. A moment a quote did not set holds nothing, and neither does a
         deadline that ran out on the store's patience before the quote aged,
-        nor a reading of the clock past its bound. A
+        nor a reading of the clock past its bound. `now` is the judged time
+        that found the moment passed, and only a deadline that ran out, which
+        read no time, takes a reading here. A
         store that does not answer up to the quote's last moment pages as an
         outage and holds nothing, and its order is not sent.
         """
         if not last.aged:
             return Halt(reason)
-        try:
-            now = self._shared.judged()
-        except ClockFault as fault:
-            # A clock past its bound cannot say the quote aged, so it holds nothing.
-            return Halt(f"{reason}. {fault.reason}")
+        if now is None:
+            try:
+                now = self._shared.judged()
+            except ClockFault as fault:
+                # A clock past its bound cannot say the quote aged, so it writes no hold.
+                return Halt(f"{reason}. {fault.reason}")
         if now > last.at:
             reason += self._shared.hold(QUOTE_AGED, planned.entry.decision_at, reason, self._report)
         return Halt(reason)
@@ -2817,12 +2825,20 @@ class Unread(Halt):
 
 
 class ClockFault(Halt):
-    """A halt on a reading of the clock past its bound, which holds no account.
+    """A halt on a reading of the clock past its bound, which writes no `quote_aged` hold.
 
     It is a kind of its own because a halt on an order's last moment holds the
     account under `quote_aged` where a quote set that moment. A clock gone
     wrong says nothing about the quote, so it must not read as one that aged.
     """
+
+
+class _Late(Halt):
+    """A halt on an order past its last moment, carrying the judged time that found it so."""
+
+    def __init__(self, reason: str, now: datetime) -> None:
+        super().__init__(reason)
+        self.now = now
 
 
 def judged(clock: Clock, measured: bool) -> datetime:

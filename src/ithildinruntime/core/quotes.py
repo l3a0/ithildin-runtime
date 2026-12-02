@@ -10,9 +10,9 @@ the decision time, and the risk gate passes its own `now`, so a quote that was
 good at the decision halts the order that meets it too late. `CLOCK_BOUND`, the
 bound on how far the machine's clock may be off, is added to every age. Data's
 stage measures that clock once a decision, through `core.clock_faults`, and
-execution judges it again at each read that hands the gate its `now`, so a clock
-that goes wrong after data's read halts the order rather than making an old
-quote read as fresh at the gate.
+execution judges it again at each read that hands this judge or an order's last
+moment a time, so a clock that goes wrong after data's read halts the order
+rather than making an old quote read as fresh at the gate.
 
 An age is compared in whole microseconds and a spread exactly, as
 `core/exact.py` says. `quote_faults` raises nothing, and the other functions

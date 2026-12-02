@@ -465,9 +465,9 @@ machine's clock can be off by that much. A written maximum under ten of them is
 refused, so the bound is never more than a tenth of the age it guards. Data's stage
 halts a decision whose clock is past the bound, as [The time
 servers](#the-time-servers) says. Execution judges it again before it plans and at
-each read that hands the gate its `now`, so one that goes wrong after data's read
-halts the order rather than making an old quote read as fresh. Schwab's clock and the capture host's have no
-published bound.
+each read that hands a quote's judge or an order's last moment a time, so one that
+goes wrong after data's read halts the order rather than making an old quote read
+as fresh. Schwab's clock and the capture host's have no published bound.
 
 ##### When the age is measured
 
@@ -858,10 +858,10 @@ The bound on an answer's age, 300 seconds, is about four asks of the slower serv
 | Reader | When | Where the reading is recorded | Built on |
 | --- | --- | --- | --- |
 | Data's stage | Once a decision, after the last answer its read waits on | `Snapshot.clock`, stored before the halt | [#134](https://github.com/l3a0/ithildin-runtime/issues/134) |
-| Execution | Before the send stage claims a decision, and at each read that hands the gate its `now`, checks an order's last moment or reads the day's loss at the clock's time | Only a fault's: its reason, which names each server's offset, error and age, goes in the decision's stored halt and, at a submit, in the order's `abandoned` entry | [#165](https://github.com/l3a0/ithildin-runtime/issues/165) |
+| Execution | Before the send stage claims a decision, and at each read that hands a quote's judge or an order's last moment a time, the day's loss at the clock's time included | Only a fault's: its reason, which names each server's offset, error and age, goes in the decision's stored halt and, at a submit, in the order's `abandoned` entry | [#165](https://github.com/l3a0/ithildin-runtime/issues/165) |
 | Monitoring | From its start through the session, every 10 seconds | Each reading as one `CLOCK` line of the host's journal, with each server's asks and failures | [#258](https://github.com/l3a0/ithildin-runtime/issues/258) |
 
-Execution judges the clock again between data's read and a submit, so a clock that goes wrong after data's read stops the order there. A fault journals the order `abandoned` and halts the decision, and holds no account, because a clock gone wrong says nothing about a quote. A later capture whose own clock is past a bound halts nothing in data, because the first capture counts. It raises the alarm that names the difference, and execution's check is what stops an order then. A healthy reading of execution's is recorded nowhere, and monitoring's `CLOCK` line, a reading by another process on the same machine, is the nearest record. That is the price of adding no kind of journal entry. The receive loop judges no clock, because it serves cancels and the stages that read no clock, and a halt there would stop both.
+Execution judges the clock again between data's read and a submit, so a clock that goes wrong after data's read stops the order there. A fault journals the order `abandoned` and halts the decision, and writes no `quote_aged` hold, because a clock gone wrong says nothing about a quote. On live the hold every halt waits on from [#11](https://github.com/l3a0/ithildin-runtime/issues/11) applies to it as to any other, as [a halt is final for its decision](../design.md#rule-7-a-halt-is-final-for-its-decision) says. A later capture whose own clock is past a bound halts nothing in data, because the first capture counts. It raises the alarm that names the difference, and execution's check is what stops an order then. A healthy reading of execution's is recorded nowhere, and monitoring's `CLOCK` line, a reading by another process on the same machine while monitoring and execution share a VM, is the nearest record. Once execution runs on a machine of its own, that machine's clock needs a watch of its own between decisions. That is the price of adding no kind of journal entry. The receive loop judges no clock, because it serves cancels and the stages that read no clock, and a halt there would stop both.
 
 Whether a run measures its clock is `measured`, which data's handler and execution's worker take with no default. Shadow, paper and live hand it true, so a history clock wired into a trading run halts. A backtest, the first run over past sessions and the command that measures a stress move hand it false. A replay of a recorded session hands `HistoryClock` the readings that session recorded, passes the `measured` that session passed, and the one rule judges them as it did then. Those readings are data's, each from the capture that counts for its decision. So a replay of a session whose submit halted on execution's clock sends that order, and the order's `abandoned` entry in the session's own journal explains the difference.
 

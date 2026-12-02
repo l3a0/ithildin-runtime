@@ -354,6 +354,20 @@ def test_9_two_starts_of_one_run_draw_two_writers(case: Case) -> None:
         assert DEPLOYMENT not in writer and ACCOUNT not in writer
 
 
+@pytest.mark.parametrize("measured", [True, False])
+def test_the_worker_hands_its_account_whether_it_measures_and_its_send_stage_the_wait(
+    case: Case, measured: bool
+) -> None:
+    """`measured` reaches the paths' `Shared`, and the wait reaches the send stage."""
+    case.opened()
+    waits: list[str] = []
+    worker = case.worker(measured=measured, wait=lambda: waits.append("waited"))
+    assert worker.account._shared.measured is measured  # type: ignore[union-attr]
+    assert worker.send is not None
+    worker.send._wait()
+    assert waits == ["waited"]
+
+
 def test_9_no_account_has_a_default() -> None:
     with pytest.raises(TypeError, match="account"):
         ExecutionWorker(mode=Mode.BACKTEST)  # type: ignore[call-arg]

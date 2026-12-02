@@ -252,7 +252,7 @@ class SendStage:
         self, decision: StageDecision, at: datetime, report: Callable[[], None]
     ) -> SendOutcome:
         account, brokers = self._account, self._brokers
-        fault = self._clock_fault()
+        fault = self._clock_fault(report)
         if not isinstance(brokers, Halt) and fault is None:
             self._claim(at, report)
         try:
@@ -260,7 +260,7 @@ class SendStage:
                 # Nothing is sent, so no claim is written, and the loss is still read.
                 raise Halt(brokers.reason)
             if fault is not None:
-                # The same, on a clock past its bound, which holds no account.
+                # The same, on a clock past its bound, which writes no hold of its own.
                 raise fault
             ready = self._before_loss(decision, at, brokers, report)
         except Halt as halt:
@@ -365,14 +365,17 @@ class SendStage:
         off = {s.name: why for s in self._strategies if (why := path.off(s.name)) is not None}
         return _Ready(path, view, seq, off, named, types, targets, caps, snapshot)
 
-    def _clock_fault(self) -> ClockFault | None:
+    def _clock_fault(self, report: Callable[[], None]) -> ClockFault | None:
         """Wait for both time servers' first answers, then judge one reading of the clock.
 
         It runs on every decision, so a restarted worker's first decision is
         judged before it claims or plans. A cancel and the kill switch are
-        served apart from it and never wait on it.
+        served apart from it and never wait on it. It reports on each side of
+        the wait, which reports nothing while it lasts.
         """
+        report()
         self._wait()
+        report()
         try:
             self._account.judged()
         except ClockFault as fault:
@@ -497,8 +500,8 @@ class SendStage:
         the whole plan is left to the gate, whose halt on it is the quote's own
         fault rather than the plan's time, so no fault at `now` is hidden
         behind another quote's margin. `now` comes from a judged reading, and a
-        clock past its bound ends the plan with nothing sent and holds nothing,
-        since a fast clock would read every quote as aged.
+        clock past its bound ends the plan with nothing sent and writes no
+        `quote_aged` hold, since a fast clock would read every quote as aged.
         """
         names = [order.client_order_id for order in orders]
         try:
