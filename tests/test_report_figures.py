@@ -51,7 +51,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.core import OutputFile as File
 from ithildinruntime.journal import IntentEntry, Journal, Record, SendingEntry, VerdictEntry
-from ithildinruntime.journal.initial_risk import positions, result_before_cost
+from ithildinruntime.journal.initial_risk import Counted, Position, positions, result_before_cost
 from ithildinruntime.monitoring import (
     CLOSED,
     FALL,
@@ -126,6 +126,7 @@ def test_the_fall_is_read_from_the_highest_value_to_the_last() -> None:
     [
         ([], "there is no value"),
         ([(TUE, D(1)), (MON, D(2))], "a series runs one session after another"),
+        ([(MON, D(1)), (MON, D(2))], "a series runs one session after another"),
         ([(MON, D(0))], "not above zero"),
         ([(MON, D("NaN"))], "not a finite decimal"),
     ],
@@ -383,7 +384,10 @@ def test_a_closed_result_below_minus_one_r_is_named_once(world: World) -> None:
     assert Session(world, WED).stored().report().closed_results == ()
     account.traded(THU, -10, "160")
     # Thursday's report lists neither Tuesday's closure again nor one at -1R.
-    assert Session(world, THU).stored().report().closed_results == ()
+    thursday = Session(world, THU).stored().report()
+    assert thursday.closed_results == ()
+    # The strategy is flat, so it shows no worst loss.
+    assert thursday.worst_losses == ()
     assert world.channel.alarms == []
 
 
@@ -672,3 +676,100 @@ def test_on_shadow_a_recover_result_it_cannot_read_still_pages(world: World) -> 
     )
     report = session.report()
     assert missing(report) == {WORST_LOSS: True, FALL: True}
+
+
+def test_on_shadow_a_gap_of_another_cause_beside_no_broker_still_pages_the_fall(
+    world: World,
+) -> None:
+    account = Account.in_world(world)
+    (buy,) = account.decide(MON, (GLD, 1))
+    account.send(MON, buy)
+    account.fill(MON, buy, 1, "200")
+    Session(world, MON).stored(recover_halt="data's snapshot is stale").report()
+    halt = f"{SHADOW_NO_BROKER} until #150 is closed"
+    Session(world, TUE).stored(recover_halt=halt).report()
+    # Monday's gap is no construction of shadow's, so Tuesday's missing fall pages.
+    assert f"{FALL}:{TUE.isoformat()}" in figure_pages(world)
+
+
+def test_each_figure_goes_missing_alone(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    from ithildinruntime.monitoring import report as module
+
+    Account.in_world(world)
+
+    def broken(*args: object) -> list:
+        raise Halt("the lone legs could not be read")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(module, "lone_legs", broken)
+        report = Session(world, MON).stored().report()
+    assert missing(report) == {LONE_LEGS: True}
+    # A position whose opening order the view does not hold leaves the window missing alone.
+    stray = Position(ACCOUNT, CHAN, 1, None, (Counted("no-such-order", 1, D(RISK)),))
+    with monkeypatch.context() as patched:
+        patched.setattr(module, "positions", lambda journal: (stray,))
+        report = Session(world, TUE).stored().report()
+    assert missing(report) == {PAST_WINDOW: True}
+    assert "no-such-order" in report.missing[0].why
+    assert figure_pages(world) == [
+        f"{LONE_LEGS}:{MON.isoformat()}",
+        f"{PAST_WINDOW}:{TUE.isoformat()}",
+    ]
+
+
+def test_v_is_read_at_a_sessions_first_decision_and_the_report_at_its_last(
+    world: World,
+) -> None:
+    from ithildinruntime.core import PlanDecision
+
+    Account.in_world(world)
+    monday = Session(world, MON)
+    last = monday.at
+    early = last - timedelta(minutes=30)
+    monday.runs.decisions = (early, last)
+    monday.runs.plan = replace(
+        monday.runs.plan,
+        decisions=(PlanDecision(early, ("chan_bollinger",)), *monday.runs.plan.decisions),
+    )
+    monday.runs.store_plan()
+    # Recover stored V at the first decision only, and halted at the last.
+    monday.at = early
+    v = gates.valuation(100_000, session=gates.TABLE.before(MON).day)
+    monday.result(
+        RECOVER_STAGE,
+        monday.output(RECOVER_STAGE, CAPS_OUTPUT, HardCaps, CAPS),
+        monday.output(RECOVER_STAGE, VALUATION_OUTPUT, Valuation, v),
+    )
+    monday.at = last
+    monday.runs.close(last)
+    snap = gates.snapshot({GLD: 210, USO: 68}, at=last, day=MON)
+    monday.result(DATA_STAGE, monday.output(DATA_STAGE, SNAPSHOT_OUTPUT, Snapshot, snap))
+    monday.result(RECOVER_STAGE, halt="a later decision's read")
+    monday.result(RISK_STAGE, monday.output(RISK_STAGE, CONSTRAINTS_OUTPUT, Constraints, LIMITS))
+    first = monday.report()
+    assert first.fall is not None and first.fall.gaps == ()
+    # Tuesday finds Monday's report at Monday's last decision, so it carries the peak.
+    tuesday = Session(world, TUE).stored().report()
+    assert tuesday.fall is not None and tuesday.fall.rebuilt is None
+
+
+def test_the_window_counts_from_the_positions_opening_not_its_add(world: World) -> None:
+    account = Account.in_world(world)
+    (buy,) = account.decide(MON, (GLD, 1))
+    account.send(MON, buy)
+    account.fill(MON, buy, 1, "200")
+    (add,) = account.decide(WED, (GLD, 1))
+    account.send(WED, add)
+    account.fill(WED, add, 1, "205")
+    (past,) = Session(world, THU).stored().report().past_window or ()
+    assert (past.opened, past.closes) == (MON, 3)
+
+
+def test_a_run_whose_recover_stored_no_result_is_a_gap(world: World) -> None:
+    Account.in_world(world)
+    # Monday's run stored its plan and nothing else.
+    Session(world, MON).runs.store_plan()
+    tuesday = Session(world, TUE).stored().report()
+    assert tuesday.fall is not None
+    assert [(g.session, "is not stored" in g.why) for g in tuesday.fall.gaps] == [(MON, True)]
+    assert figure_pages(world) == []
