@@ -15,7 +15,7 @@ can all import.
    entry the journal keeps as unmatched, that the release test does not
    release. `ithildin halt clear` refuses a firing this list does not show,
    so a `clear` written for a name nothing raised yet never releases the halt
-   that later takes the name. `ithildin status` (#353) shows the same list.
+   that later takes the name. `ithildin status` and `ithildin halt explain` show the same list.
 
 A firing whose blob name is no firing's id stands for ever, since no `clear`
 can name it, so the list shows it with no id and says so.
