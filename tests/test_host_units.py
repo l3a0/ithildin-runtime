@@ -364,7 +364,7 @@ PIN = "systemd/ithildin-pin.service"
 
 
 def test_ci_differs_from_shadow_only_in_its_folders_registry_and_provisioning() -> None:
-    assert set(SHADOW) - set(CI) == {f"systemd/{name}" for name in PROVISIONING}
+    assert set(SHADOW) - set(CI) == {f"systemd/{name}" for name in PROVISIONING} | {"machine.toml"}
     assert set(CI) <= set(SHADOW)
     for name, text in CI.items():
         if name == "tmpfiles.d/ithildin.conf":
@@ -375,13 +375,13 @@ def test_ci_differs_from_shadow_only_in_its_folders_registry_and_provisioning() 
             continue
         plain = re.sub(r" --mount type=bind,source=/srv/ithildin/[a-z-]+,target=[^ ]+", "", text)
         plain = plain.replace("localhost:5000/ithildin-runtime@", "ghcr.io/l3a0/ithildin-runtime@")
-        # On AWS the supervisor and the forwarder start only on a checked pin.
-        shadow = (
-            SHADOW[name]
-            .replace("Requires=ithildin-pin.service\n", "")
-            .replace("After=docker.service ithildin-pin.service\n", "After=docker.service\n")
-        )
+        shadow = SHADOW[name]
         if name in ("systemd/ithildin-supervisor.service", "systemd/ithildin-forwarder.service"):
+            # On AWS the supervisor and the forwarder start only on a checked pin, and no
+            # other unit names the pin check.
+            shadow = shadow.replace("Requires=ithildin-pin.service\n", "").replace(
+                "After=docker.service ithildin-pin.service\n", "After=docker.service\n"
+            )
             assert shadow != SHADOW[name], name
         assert plain == shadow, name
     folders = {

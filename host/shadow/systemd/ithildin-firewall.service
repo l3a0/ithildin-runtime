@@ -10,6 +10,7 @@ OnFailure=ithildin-alarm@%n.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+TimeoutStartSec=600s
 ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py firewall
 
 [Install]

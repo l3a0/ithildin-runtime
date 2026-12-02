@@ -45,8 +45,9 @@ writes, so the timers, the restart caps and the mounts have one source.
 8. **The provisioning step, on AWS alone.** An environment on AWS gets six
    more units, which run `PROVISION_SCRIPT`, `host/ithildin_provision.py`:
    the settings writer, the firewall rules, the credential writer and its
-   timer every `CREDENTIAL_INTERVAL`, the pin check, and the launch hook. The
-   pin check is part of `ithildin.target`, and the supervisor's and the
+   timer every `CREDENTIAL_INTERVAL`, the pin check, and the launch hook, and
+   `machine.toml`, the environment's values that step reads from this table.
+   The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
    writes its own stand-ins.
@@ -76,6 +77,7 @@ __all__ = [
     "HOST_SCRIPT",
     "INSTANCES",
     "PROVISION_SCRIPT",
+    "PROVISION_TIMEOUTS",
     "RESTARTS",
     "STALE_AFTER",
     "STOP_TIMEOUTS",
@@ -537,22 +539,54 @@ def _schedule() -> dict[str, str]:
     }
 
 
+# How long systemd lets each provisioning step run before it kills it, past the step's own
+# worst case, which tests/test_provision.py works out from host/ithildin_provision.py's
+# tries and timeouts.
+PROVISION_TIMEOUTS: Mapping[str, int] = {
+    "settings": 300,
+    "firewall": 600,
+    "credentials": 900,
+    "pin": 2700,
+    "hook": 2700,
+}
+
+
+def _machine(place: Environment) -> str:
+    """The environment's values the provisioning step reads, from this table."""
+    values = {
+        "environment": place.name,
+        "deployment": place.deployment.name,
+        "bucket": place.bucket,
+        # infra/shadow/bootstrap/roles.tf names the group and grants the parameters' path,
+        # and tests/test_provision.py holds them equal.
+        "group": f"ithildin-{place.name}-vm",
+        "hook": f"ithildin-{place.name}-launch",
+        "parameters": f"/ithildin/{place.name}/heartbeat",
+    }
+    lines = [
+        "# The environment's values host/ithildin_provision.py reads, from the release's table."
+    ]
+    lines += [f'{key} = "{value}"' for key, value in values.items()]
+    return "\n".join(lines) + "\n"
+
+
 def _provisioning() -> dict[str, str]:
     """The provisioning step's units, which only an environment on AWS runs."""
     limit = ("StartLimitIntervalSec=1d", "StartLimitBurst=4")
+    timeout = {name: f"TimeoutStartSec={seconds}s" for name, seconds in PROVISION_TIMEOUTS.items()}
     stays = ("RemainAfterExit=yes",)
     online = "Wants=network-online.target"
     settings = _oneshot(
         "write each unit's settings and the host's from the machine's values",
         f"{_PROVISION} settings",
         (online, "After=network-online.target", *limit),
-        stays,
+        (*stays, timeout["settings"]),
     )
     firewall = _oneshot(
         "let only root reach the instance metadata service, and no container",
         f"{_PROVISION} firewall",
         ("Requires=docker.service", "After=docker.service ithildin-settings.service", *limit),
-        stays,
+        (*stays, timeout["firewall"]),
     )
     credentials = _oneshot(
         "write each process's credential file from its role",
@@ -564,7 +598,7 @@ def _provisioning() -> dict[str, str]:
             "StartLimitIntervalSec=1h",
             "StartLimitBurst=8",
         ),
-        ("TimeoutStartSec=300s",),
+        (timeout["credentials"],),
     )
     pin = _oneshot(
         "check the run's release pin and pull its image",
@@ -577,7 +611,7 @@ def _provisioning() -> dict[str, str]:
             "ithildin-credentials.service",
             *limit,
         ),
-        (*stays, "TimeoutStartSec=1500s"),
+        (*stays, timeout["pin"]),
     )
     hook = _oneshot(
         "complete the group's launch hook once the release is verified and pulled",
@@ -587,7 +621,7 @@ def _provisioning() -> dict[str, str]:
             "After=ithildin-settings.service ithildin-firewall.service docker.service",
             *limit,
         ),
-        (*stays, "TimeoutStartSec=1500s"),
+        (*stays, timeout["hook"]),
     )
     boot = "\n[Install]\nWantedBy=multi-user.target\n"
     timer = "\n".join(
@@ -694,6 +728,7 @@ def host_files(place: Environment) -> dict[str, str]:
     files.update({f"systemd/{name}": text for name, text in _schedule().items()})
     if place.machine is None:
         files.update({f"systemd/{name}": text for name, text in _provisioning().items()})
+        files["machine.toml"] = _machine(place)
     files["systemd/docker.service.d/ithildin.conf"] = f"[Unit]\n{_ALARM}\n"
     files["sysusers.d/ithildin.conf"] = _sysusers()
     files["tmpfiles.d/ithildin.conf"] = _tmpfiles(place)

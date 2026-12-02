@@ -1155,3 +1155,61 @@ def test_a_limit_whose_state_could_not_be_read_after_a_restart_page_still_pages(
         "ithildin shadow: ithildin-data@1.service failed and restarts",
         "ithildin shadow: ithildin-data@1.service failed, and its state could not be read",
     ]
+
+
+# The provisioning step's pages, from round 1 of PR #379's review.
+
+DOWN = "ActiveState=failed\nResult=exit-code\nNRestarts=0\nExecMainStatus=1\n"
+
+
+def provisioning_page(tmp_path: Path, unit: str, journal: str, now: float = 1000.0) -> list[str]:
+    """Page `unit` failing, with `journal` as its journal's last lines, and return the bodies."""
+    bodies: list[str] = []
+    runner = Runner(
+        {
+            ("systemctl", "show", unit): (0, DOWN),
+            ("journalctl", f"--unit={unit}"): (0, journal),
+        }
+    )
+    host.alarm(
+        unit,
+        runner=runner,
+        settings=_host_settings(tmp_path),
+        send=lambda address, title, body: bodies.append(body) or 200,
+        alarms=tmp_path / "alarms",
+        clock=lambda: now,
+    )
+    return bodies
+
+
+def test_a_failed_pin_check_pages_its_own_reason_and_the_remedy_that_starts_the_run(
+    tmp_path: Path,
+) -> None:
+    said = "release pin not trusted: sha256:aa: a rollback blocked it"
+    (body,) = provisioning_page(
+        tmp_path, "ithildin-pin.service", f"Starting...\nithildin-provision: {said}\nDone.\n"
+    )
+    assert f"It said: {said}" in body
+    assert "`systemctl start ithildin-stop.service`, then `systemctl start ithildin-start" in body
+    assert "reset-failed ithildin-pin.service" not in body
+
+
+def test_only_the_provisioning_steps_own_lines_reach_a_page(tmp_path: Path) -> None:
+    (body,) = provisioning_page(tmp_path, "ithildin-hook.service", "a line from elsewhere\n")
+    assert "It said" not in body
+    (tmp_path / "w").mkdir()
+    (body,) = provisioning_page(
+        tmp_path / "w", "ithildin-data@1.service", "ithildin-provision: not this unit's\n"
+    )
+    assert "It said" not in body
+
+
+def test_the_credential_writer_pages_once_an_hour_while_its_timer_keeps_failing(
+    tmp_path: Path,
+) -> None:
+    unit = "ithildin-credentials.service"
+    (first,) = provisioning_page(tmp_path, unit, "ithildin-provision: 1 processes have no fresh\n")
+    assert first.startswith(f"{unit} failed, and its timer runs it again within 15 minutes.")
+    # The timer's next run, 15 minutes on, is the same cause, held.
+    assert provisioning_page(tmp_path, unit, "", now=1000.0 + 900) == []
+    assert len(provisioning_page(tmp_path, unit, "", now=1000.0 + host.REPEAT)) == 1

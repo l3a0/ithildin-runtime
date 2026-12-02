@@ -17,7 +17,10 @@ pages none of it.
    stays down, reached its start limit or could not be read, its result and its
    count of restarts.
    A unit that restarts, or whose state could not be read, pages once and again
-   each `REPEAT` while it goes on, and any change of outcome pages at once. So a
+   each `REPEAT` while it goes on, and any change of outcome pages at once. A
+   provisioning step's page carries the last line host/ithildin_provision.py
+   wrote, which says why, and the credential writer, whose timer runs it again,
+   is held as a restart is. So a
    crash loop cannot spend the push server's daily limit while each read of its
    state gets the same answer, and pages on each switch where systemd answers only
    some reads. A unit that stays down or reached its limit pages each time. It
@@ -239,18 +242,40 @@ def outcome(state: Mapping[str, str]) -> str:
     return "down" if state.get("ActiveState") == "failed" else "restarts"
 
 
+# The provisioning step's units. Its script writes one line saying why it failed, which
+# names no secret and no account, so the page carries that line.
+PROVISIONING = frozenset(
+    f"ithildin-{name}.service" for name in ("settings", "firewall", "credentials", "pin", "hook")
+)
+PROVISION_SAYS = "ithildin-provision: "
+# A unit its own timer starts again, whose failure repeats each run while its cause lasts.
+TIMED = frozenset({"ithildin-credentials.service"})
+
+
+def outcome_of(unit: str, state: Mapping[str, str]) -> str:
+    """`outcome`, with a timer-run unit that stays down read as one its timer runs again."""
+    happened = outcome(state)
+    return "timer" if happened == "down" and unit in TIMED else happened
+
+
 _OUTCOMES = {
     "limit": ("reached its start limit", "so systemd restarts it no more today"),
+    "timer": ("failed", "and its timer runs it again within 15 minutes"),
     "down": ("failed and stays down", "and systemd does not restart it"),
     "restarts": ("failed and restarts", "and systemd restarts it"),
     "unread": ("failed, and its state could not be read", "so whether it restarts is unknown"),
 }
 
 
-def alarm_text(unit: str, environment: str, state: Mapping[str, str]) -> tuple[str, str]:
-    """The page's title and body for a unit that failed, saying whether it restarts."""
+def alarm_text(
+    unit: str, environment: str, state: Mapping[str, str], said: str = ""
+) -> tuple[str, str]:
+    """The page's title and body for a unit that failed, saying whether it restarts.
+
+    `said` is a provisioning step's own last line, which the body quotes.
+    """
     result = state.get("Result") or "unknown"
-    happened = outcome(state)
+    happened = outcome_of(unit, state)
     headline, then = _OUTCOMES[happened]
     restarts = state.get("NRestarts") or "0"
     if happened == "limit" and restarts.isdigit() and result != "start-limit-hit":
@@ -272,13 +297,30 @@ def alarm_text(unit: str, environment: str, state: Mapping[str, str]) -> tuple[s
         if happened == "unread"
         else ""
     )
+    why = f" It said: {said}" if said else ""
+    again = f"run `systemctl reset-failed {unit}` and start it again."
+    if unit == "ithildin-pin.service":
+        # The run's units require the pin check, and starting it alone starts none of them.
+        again = (
+            "run `systemctl start ithildin-stop.service`, then `systemctl start "
+            "ithildin-start.service`, which checks the pin again and starts the run."
+        )
     body = (
-        f"{unit} {headline}, {then}.{first} Its result is {result}, its main process last ended "
-        f"with status {status}, and it has restarted {restarts} times since its last "
+        f"{unit} {headline}, {then}.{why}{first} Its result is {result}, its main process last "
+        f"ended with status {status}, and it has restarted {restarts} times since its last "
         f"start.{killed} Read `journalctl -u {unit}` and the stop records under {STOPS}, "
-        f"fix the cause, then run `systemctl reset-failed {unit}` and start it again."
+        f"fix the cause, then {again}"
     )
     return title, body
+
+
+def provision_said(unit: str, runner: Run = run) -> str:
+    """A provisioning step's last line of its own, or nothing for any other unit."""
+    if unit not in PROVISIONING:
+        return ""
+    read = runner(["journalctl", f"--unit={unit}", "--output=cat", "--lines=20", "--no-pager"])
+    mine = [line for line in read.stdout.splitlines() if line.startswith(PROVISION_SAYS)]
+    return mine[-1].removeprefix(PROVISION_SAYS)[:300] if mine else ""
 
 
 def host_settings(path: Path = HOST_SETTINGS) -> tuple[str, str]:
@@ -316,7 +358,7 @@ def due(record: Mapping[str, object] | None, happened: str, now: float) -> bool:
     runs without the package. It times on the monotonic clock, which a reboot restarts
     along with `/run`, so a step of the wall clock holds no page.
     """
-    held = ("restarts", "unread")
+    held = ("restarts", "unread", "timer")
     if happened not in held or record is None or record.get("outcome") != happened:
         return True
     at = record.get("at")
@@ -379,13 +421,13 @@ def alarm(
     paged: str | None = None
     for _ in range(2):
         state = unit_state(unit, runner)
-        happened = outcome(state)
+        happened = outcome_of(unit, state)
         if happened == paged:
             break
         if not due(_last(alarms, unit), happened, clock()):
             say(f"held the page for {unit}, whose outcome is {happened} as when it last paged")
             break
-        title, body = alarm_text(unit, environment, state)
+        title, body = alarm_text(unit, environment, state, provision_said(unit, runner))
         if not _push(unit, address, title, body, send, pause):
             return 1
         try:

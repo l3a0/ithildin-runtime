@@ -5,10 +5,16 @@ never on CI's one machine, whose units check writes its own stand-ins. Like
 host/ithildin_host.py, this file uses the system's Python and its standard library
 alone, because the VM holds no copy of the runtime's package. So it signs each AWS
 call itself, with Signature Version 4, under the credential of the VM's own role,
-which it reads from the instance metadata service. The VM's start-up data installs it
-at /usr/lib/ithildin/ithildin_provision.py, which runtime/units.py's
-`PROVISION_SCRIPT` names, and writes `/etc/ithildin/provision.toml`, which names the
-machine values below and holds no secret.
+which it reads from the instance metadata service. A copy of boto3 from Ubuntu's
+archive would be a second package on root's path at boot, which `apt` could move
+between two VMs of one launch template, so the signer is written here and a test holds
+it to botocore's. It installs at /usr/lib/ithildin/ithildin_provision.py, which
+runtime/units.py's `PROVISION_SCRIPT` names, with the host's files beside it. Of those,
+`machine.toml` holds the environment's values from the release's table, which
+runtime/units.py writes and a test holds. The VM's start-up data writes
+`/etc/ithildin/provision.toml`, which holds the two values no tracked file holds,
+marketlake's bucket and its prefix, and no secret. How these files reach a VM is #323's
+to settle.
 
 1. `settings` writes each unit's settings file, with the keys runtime/settings.py
    reads, the host's settings, and the files holding the push topic's address and the
@@ -24,7 +30,8 @@ machine values below and holds no secret.
    each credential lasts `ADVISORY` past that read, never learning its real expiry.
 3. `pin` resolves the run's release into the pin file: the day's plan's release where
    the day's run already has a plan, and the pin otherwise. It trusts a digest that
-   has a deploy or a promotion record and whose attestation names `SIGNER` on `REF`,
+   has no block record, has a deploy or a promotion record, and whose attestation names
+   `SIGNER` on `REF`,
    verified from the bundle beside the image against the trusted root the start-up
    data installs, then pulls the image. A digest that fails ends with "release pin not
    trusted", and a pin missing or unreadable with "release pin missing or unreadable".
@@ -39,10 +46,12 @@ machine values below and holds no secret.
    its release is verified and pulled. A boot that is no launch has no hook to
    complete, which passes.
 
-Nothing it prints names a credential, an address or an account. Each failure ends with
-1 and one line saying why, and the unit's `OnFailure` handler pages it, except the
-settings step's own, which comes before the push topic's address exists, so the
-session-ready check is what catches a VM that never gets that far.
+Nothing it prints names a credential, an address or an account, so no AWS answer's
+message is printed, only its code. Each failure ends with 1 and one line saying why,
+and the unit's `OnFailure` handler pages it with that line, except the settings step's
+own, which comes before the push topic's address exists. So the session-ready check,
+which #323 adds with the VM group, catches a VM that never gets that far before a
+session, and the dead-man check catches one that reboots into that failure during one.
 """
 
 from __future__ import annotations
@@ -69,6 +78,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 CONFIG = Path("/etc/ithildin/provision.toml")
+RELEASE_VALUES = Path("/usr/lib/ithildin/machine.toml")
 RUN = Path("/run/ithildin")
 SYSUSERS = Path("/etc/sysusers.d/ithildin.conf")
 
@@ -109,6 +119,9 @@ TIMEOUT = 10.0
 VERIFY_TIMEOUT = 120
 PULL_TIMEOUT = 600
 
+# The longest one iptables call may take, past its own 30-second wait for the table's lock.
+FIREWALL_TIMEOUT = 40
+
 METADATA = "http://169.254.169.254"
 METADATA_V6 = "fd00:ec2::254"
 
@@ -124,6 +137,8 @@ def run(
         )
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(argv, 124, "", f"timed out after {timeout}s")
+    except OSError as error:
+        return subprocess.CompletedProcess(argv, 127, "", f"cannot run: {type(error).__name__}")
 
 
 def say(line: str) -> None:
@@ -142,50 +157,76 @@ class Unread(Failed):
     """The pin, or the day's plan, is missing or could not be read."""
 
 
+class Refused(Failed):
+    """An AWS call answered with an error. Only its code is in the words, since AWS's
+    message can name the account, and the message is kept apart for the one caller
+    that reads it."""
+
+    def __init__(self, said: str, message: str) -> None:
+        super().__init__(said)
+        self.message = message
+
+
+def last_line(text: str) -> str:
+    """The last line a command wrote, cut short, for a failure's one line."""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return lines[-1][:200] if lines else "nothing"
+
+
 # -- the machine values -----------------------------------------------------------------
 
 
 @dataclass(frozen=True)
 class Machine:
-    """What the start-up data writes to `CONFIG`: machine values no tracked file holds."""
+    """The environment's values, from `RELEASE_VALUES`, and marketlake's, from `CONFIG`."""
 
     environment: str
     deployment: str
     bucket: str
-    lake_bucket: str
-    lake_prefix: str
     group: str
     hook: str
     parameters: str
+    lake_bucket: str
+    lake_prefix: str
 
+
+# The keys each file holds. runtime/units.py writes the first from the release's table.
+FROM_RELEASE = ("environment", "deployment", "bucket", "group", "hook", "parameters")
+FROM_MACHINE = ("lake_bucket", "lake_prefix")
 
 _NAME = re.compile(r"[a-z0-9][a-z0-9.-]{0,62}")
 
 
-def read_machine(path: Path | None = None) -> Machine:
-    path = path or CONFIG
+def _keys(path: Path, keys: tuple[str, ...]) -> dict[str, object]:
     try:
         values = tomllib.loads(path.read_text())
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise Failed(f"{path} cannot be read: {type(error).__name__}") from None
-    fields = Machine.__dataclass_fields__
-    unknown = sorted(set(values) - set(fields))
-    missing = sorted(set(fields) - set(values))
+    unknown = sorted(set(values) - set(keys))
+    missing = sorted(set(keys) - set(values))
     if unknown or missing:
         raise Failed(f"{path} names keys {unknown} no step reads, and lacks {missing}")
+    return values
+
+
+def read_machine(release: Path | None = None, config: Path | None = None) -> Machine:
+    values = _keys(release or RELEASE_VALUES, FROM_RELEASE)
+    values |= _keys(config or CONFIG, FROM_MACHINE)
+    path = "the machine's values"
     for key, value in values.items():
         if not isinstance(value, str) or not value:
-            raise Failed(f"{path}'s {key} is not a string")
+            raise Failed(f"{path}: {key} is not a string")
         if key == "parameters":
             if not re.fullmatch(r"(/[a-z0-9_-]+)+", value):
-                raise Failed(f"{path}'s parameters is not a parameter path")
+                raise Failed(f"{path}: parameters is not a parameter path")
         elif not _NAME.fullmatch(value):
-            raise Failed(f"{path}'s {key} is not a name")
-    return Machine(**values)
+            raise Failed(f"{path}: {key} is not a name")
+    return Machine(**values)  # type: ignore[arg-type]
 
 
-def components(path: Path = SYSUSERS) -> dict[str, int]:
+def components(path: Path | None = None) -> dict[str, int]:
     """Each component's user id, from the users file runtime/units.py writes, in its order."""
+    path = path or SYSUSERS
     found: dict[str, int] = {}
     for line in path.read_text().splitlines():
         words = line.split()
@@ -355,8 +396,10 @@ class Aws:
             raise Failed(
                 f"ssm refused a read of {len(names)} parameters with {status} {_code(body)}"
             )
-        answer = json.loads(body)
-        found = {p["Name"]: p["Value"] for p in answer.get("Parameters", [])}
+        try:
+            found = {p["Name"]: p["Value"] for p in json.loads(body).get("Parameters", [])}
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise Failed("ssm answered GetParameters with no list of parameters") from None
         missing = sorted(set(names) - found.keys())
         if missing:
             raise Failed(f"Parameter Store holds no {', '.join(missing)}")
@@ -372,10 +415,13 @@ class Aws:
             **{"Content-Type": "application/x-www-form-urlencoded; charset=utf-8"},
         )
         if status != 200:
-            raise Failed(
+            raise Refused(
                 f"{service} refused {action} with {status} {_code(answer)}", _message(answer)
             )
-        return ElementTree.fromstring(answer)
+        try:
+            return ElementTree.fromstring(answer)
+        except ElementTree.ParseError:
+            raise Failed(f"{service} answered {action} with no XML") from None
 
     def assume_role(self, role_arn: str, session: str) -> Credential:
         tree = self._query(
@@ -409,9 +455,9 @@ class Aws:
                 InstanceId=instance,
                 LifecycleActionResult="CONTINUE",
             )
-        except Failed as error:
+        except Refused as error:
             # Auto Scaling's words for an instance with no action waiting, as after a reboot.
-            if len(error.args) > 1 and "No active Lifecycle Action found" in error.args[1]:
+            if "No active Lifecycle Action found" in error.message:
                 return False
             raise
         return True
@@ -566,7 +612,10 @@ def _address(name: str, value: str) -> str:
     return value
 
 
-def write_settings(machine: Machine, aws: Aws, users: Mapping[str, int], root: Path = RUN) -> None:
+def write_settings(
+    machine: Machine, aws: Aws, users: Mapping[str, int], root: Path | None = None
+) -> None:
+    root = root or RUN
     topic_name = f"{machine.parameters}/push_topic"
     dead_name = f"{machine.parameters}/dead_man"
     found = aws.parameters([topic_name, dead_name])
@@ -604,13 +653,14 @@ def write_credentials(
     identity: Identity,
     aws: Aws,
     users: Mapping[str, int],
-    root: Path = RUN,
+    root: Path | None = None,
 ) -> int:
     """Write each process's credential file, and return how many could not be written.
 
     A credential that expires before the next two runs and a client's longest hold have
     passed is refused, since a client could then sign with it after it died.
     """
+    root = root or RUN
     failed = 0
     least = 2 * INTERVAL + REREAD + ADVISORY
     for component, uid in users.items():
@@ -624,8 +674,11 @@ def write_credentials(
             write_file(
                 root / "own" / component / "credentials", credential_file(credential), uid=uid
             )
-        except (Failed, OSError) as error:
-            say(f"no credential written for {component}: {error}")
+        except Failed as error:
+            say(f"no credential written for {component}: {error.args[0]}")
+            failed += 1
+        except Exception as error:  # noqa: BLE001 - one process's fault leaves the others' files
+            say(f"no credential written for {component}: {type(error).__name__}")
             failed += 1
     return failed
 
@@ -656,26 +709,40 @@ def resolve(machine: Machine, aws: Aws) -> tuple[str, str]:
     try:
         held = aws.get_object(machine.bucket, plan)
     except Failed as error:
-        raise Unread(f"release pin missing or unreadable: the day's plan: {error}") from None
+        raise Unread(
+            f"release pin missing or unreadable: the day's plan: {error.args[0]}"
+        ) from None
     if held is not None:
         return _digest_in(held, plan, "release"), "the day's plan"
     try:
         pin = aws.get_object(machine.bucket, "release/pin.json")
     except Failed as error:
-        raise Unread(f"release pin missing or unreadable: {error}") from None
+        raise Unread(f"release pin missing or unreadable: {error.args[0]}") from None
     if pin is None:
         raise Unread("release pin missing or unreadable: the bucket holds no pin")
     return _digest_in(pin, "release/pin.json", "digest"), "the pin"
 
 
 def recorded(machine: Machine, aws: Aws, digest: str) -> str:
-    """Which record admits `digest` in this environment: a deploy or a promotion."""
+    """Which record admits `digest` in this environment: a deploy or a promotion.
+
+    A digest a rollback blocked is refused first, whatever named it, because a pin or a
+    plan is a plain S3 write that can skip the tools that read block records. A block
+    record that cannot be read refuses too, rather than reading as no block.
+    """
+    blocked = f"release/blocked/{digest}.json"
+    try:
+        block = aws.get_object(machine.bucket, blocked)
+    except Failed as error:
+        raise Untrusted(f"release pin not trusted: {digest}: {error.args[0]}") from None
+    if block is not None:
+        raise Untrusted(f"release pin not trusted: {digest}: a rollback blocked it")
     for kind in ("deploys", "promotions"):
         key = f"release/{kind}/{digest}.json"
         try:
             body = aws.get_object(machine.bucket, key)
         except Failed as error:
-            raise Untrusted(f"release pin not trusted: {digest}: {error}") from None
+            raise Untrusted(f"release pin not trusted: {digest}: {error.args[0]}") from None
         if body is not None:
             if _digest_in(body, key, "digest") != digest:
                 raise Untrusted(f"release pin not trusted: {digest}: {key} names another digest")
@@ -713,13 +780,20 @@ def verify(digest: str, runner: Run = run) -> None:
             env,
             VERIFY_TIMEOUT,
         )
+    if done.returncode in (124, 127):
+        # The verifier never answered, which says nothing of the digest.
+        raise Failed(f"the verifier {VERIFIER} did not run to an answer: {last_line(done.stderr)}")
     if done.returncode != 0:
+        # gh ends with 1 both on a refusal and when it cannot fetch the bundle, so its own
+        # last line says which.
         raise Untrusted(
-            f"release pin not trusted: {digest}: its attestation does not name {SIGNER} on {REF}"
+            f"release pin not trusted: {digest}: no attestation by {SIGNER} on {REF} was "
+            f"verified: {last_line(done.stderr)}"
         )
 
 
-def pull(digest: str, runner: Run = run) -> None:
+def pull(digest: str, runner: Run = run, pause: Callable[[float], None] = time.sleep) -> None:
+    done = None
     for attempt in range(TRIES):
         done = runner(
             ["/usr/bin/docker", "pull", "--quiet", f"{IMAGE}@{digest}"], None, PULL_TIMEOUT
@@ -727,8 +801,9 @@ def pull(digest: str, runner: Run = run) -> None:
         if done.returncode == 0:
             return
         if attempt < TRIES - 1:
-            time.sleep(PAUSE)
-    raise Failed(f"the release image {digest} could not be pulled after {TRIES} tries")
+            pause(PAUSE)
+    said = last_line(done.stderr) if done is not None else "nothing"
+    raise Failed(f"the release image {digest} could not be pulled after {TRIES} tries: {said}")
 
 
 def checked(machine: Machine, aws: Aws, runner: Run = run) -> tuple[str, str, str]:
@@ -736,11 +811,12 @@ def checked(machine: Machine, aws: Aws, runner: Run = run) -> tuple[str, str, st
     digest, source = resolve(machine, aws)
     record = recorded(machine, aws, digest)
     verify(digest, runner)
-    pull(digest, runner)
+    pull(digest, runner, aws.pause)
     return digest, source, record
 
 
-def write_pin(machine: Machine, aws: Aws, runner: Run = run, root: Path = RUN) -> str:
+def write_pin(machine: Machine, aws: Aws, runner: Run = run, root: Path | None = None) -> str:
+    root = root or RUN
     digest, source, record = checked(machine, aws, runner)
     write_file(root / "pin" / "pin", digest + "\n", mode=0o444)
     say(f"the run starts on {digest}, from {source}, with a {record} record and its attestation")
@@ -768,12 +844,12 @@ def firewall_rules() -> list[tuple[str, list[str]]]:
 
 def write_firewall(runner: Run = run) -> None:
     for tool, rule in firewall_rules():
-        if runner([tool, "-w", "-C", *rule], None, 30).returncode == 0:
+        if runner([tool, "-w", "30", "-C", *rule], None, FIREWALL_TIMEOUT).returncode == 0:
             continue
-        added = runner([tool, "-w", "-I", rule[0], "1", *rule[1:]], None, 30)
+        added = runner([tool, "-w", "30", "-I", rule[0], "1", *rule[1:]], None, FIREWALL_TIMEOUT)
         if added.returncode != 0:
             raise Failed(
-                f"{tool} refused the rule on {rule[0]} to {rule[2]}: {added.stderr.strip()}"
+                f"{tool} refused the rule on {rule[0]} to {rule[2]}: {last_line(added.stderr)}"
             )
     say("only root reaches the instance metadata service, and no container does")
 
@@ -781,7 +857,13 @@ def write_firewall(runner: Run = run) -> None:
 # -- the commands -----------------------------------------------------------------------
 
 
-def main(argv: list[str] | None = None, *, opener: Open = open_url, runner: Run = run) -> int:
+def main(
+    argv: list[str] | None = None,
+    *,
+    opener: Open = open_url,
+    runner: Run = run,
+    pause: Callable[[float], None] = time.sleep,
+) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("settings", "credentials", "pin", "firewall", "hook"))
     command = parser.parse_args(argv).command
@@ -791,7 +873,7 @@ def main(argv: list[str] | None = None, *, opener: Open = open_url, runner: Run 
             return 0
         machine = read_machine()
         identity, own = metadata(opener)
-        aws = Aws(identity.region, own, opener=opener)
+        aws = Aws(identity.region, own, opener=opener, pause=pause)
         if command == "settings":
             write_settings(machine, aws, components())
         elif command == "credentials":
@@ -810,6 +892,9 @@ def main(argv: list[str] | None = None, *, opener: Open = open_url, runner: Run 
                 say(f"no launch hook waits on this instance, and {digest} is verified and pulled")
     except Failed as error:
         say(str(error.args[0]))
+        return 1
+    except Exception as error:  # noqa: BLE001 - any fault ends in one line, never a trace
+        say(f"{command} failed: {type(error).__name__}")
         return 1
     return 0
 

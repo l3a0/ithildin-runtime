@@ -12,5 +12,5 @@ OnFailure=ithildin-alarm@%n.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-TimeoutStartSec=1500s
+TimeoutStartSec=2700s
 ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py pin
