@@ -415,6 +415,7 @@ def test_a_strategy_off_creates_its_switch_journals_it_and_lists_its_orders() ->
     assert json.loads(store.blobs[OFF])["strategy"] == CHAN
     assert f"{order.client_order_id} (GLD, 1, Intended)" in out and "No sort runs yet" in out
     assert other.client_order_id not in out
+    assert "beside a switch-off already set" not in out
 
 
 def test_a_second_strategy_off_writes_a_version_of_its_own_and_journals_it() -> None:
@@ -1486,3 +1487,85 @@ def test_a_clear_that_loses_to_a_later_pull_says_to_read_why_it_was_made() -> No
     store.answer, store.later = None, b'{"later":true}'
     code, _, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.REFUSED and "Read why that pull was made" in err
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_whose_first_write_gets_no_answer_and_landed_nothing_says_so(kind) -> None:
+    argv, key, _ = STOPS[kind]
+    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    off = "the switch is not pulled" if kind == "pull" else f"{CHAN} is not off"
+    store = Unsure(ready().blobs)
+    store.key = key
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and key not in store.blobs and persons(store) == []
+    assert f"may not have landed (503 no answer). A read shows no version at {key}, so {off}" in err
+    assert on not in err
+
+
+@pytest.mark.parametrize("kind", sorted(RELEASES))
+def test_a_release_whose_second_delete_finds_the_blob_gone_says_it_is_deleted(kind) -> None:
+    argv, key = RELEASES[kind]
+
+    class Twice(Memory):
+        silent = True
+
+        def delete_if_match(self, key, etag):
+            if self.silent:
+                self.silent = False
+                raise StoreUnavailable(key, "503 Slow Down")
+            # Another run's delete of the same version landed between the read and this one.
+            super().delete_if_match(key, etag)
+            raise BlobMissing(key, "no blob")
+
+    store = Twice(ready().blobs)
+    pulled(store) if kind == "switch" else off(store)
+    code, out, _ = run(store, *argv)
+    assert code == ithildin.DONE and key not in store.blobs
+    assert "a read after a delete with no answer shows is gone" in out
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_whose_journal_holds_a_kind_this_checkout_cannot_read_says_update(
+    kind, monkeypatch
+) -> None:
+    argv, key, stands = STOPS[kind]
+
+    def unread(self):
+        raise Halt("the journal holds a kind this release does not read")
+
+    store = ready()
+    monkeypatch.setattr(Journal, "view", unread)
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and key in store.blobs
+    assert f"{stands}, but it is not journaled" in err and "update the checkout" in err
+
+
+class Losing(Memory):
+    """A store where the first `losses` writes of `key` meet S3's 409, counting every write."""
+
+    key: str | None = None
+    losses = 0
+    writes = 0
+
+    def _write(self, key: str) -> None:
+        if key == self.key:
+            self.writes += 1
+            if self.writes <= self.losses:
+                raise Conflict(key, "409 ConditionalRequestConflict")
+
+    def create(self, key, data, sha256):
+        self._write(key)
+        return super().create(key, data, sha256)
+
+
+@pytest.mark.parametrize("kind", sorted(STOPS))
+def test_a_stop_tries_its_write_eight_times_and_no_more(kind) -> None:
+    argv, key, _ = STOPS[kind]
+    store = Losing(ready().blobs)
+    store.key, store.losses = key, 7
+    assert run(store, *argv)[0] == ithildin.DONE and store.writes == 8 and key in store.blobs
+    store = Losing(ready().blobs)
+    store.key, store.losses = key, 8
+    code, _, err = run(store, *argv)
+    assert code == ithildin.UNREACHABLE and store.writes == 8 and key not in store.blobs
+    assert "8 times in a row" in err
