@@ -1,24 +1,34 @@
 """The alert on a cut target: a limit made a strategy's target smaller than what it holds.
 
 Portfolio construction sizes each strategy's target as if the account held
-nothing else, and its `sizing.json` names each limit that alone made the target
-smaller, in `cut`. A cap, a V read low or a stress move can so shrink a target
-below the position the strategy holds, and the decision then asks to sell part
+nothing else. A cap, a V read low or a stress move can shrink that target below
+the position the strategy holds, and the decision then asks to trade away part
 of a position its forecast still holds. Nothing halts on that, because the gate
 decides each order, and it can let one leg out and refuse the other. So
 monitoring pages it, whether the gate lets the orders out or not.
 
-A leg is cut below what is held when three things hold.
+What the target would be with no limit is `sizing.json`'s `wanted`, each leg
+before any limit, rounded to the nearest step of the account's share step with
+half a step going toward zero, as portfolio rounds a target no limit touched.
+With no limit, portfolio's target is exactly that count. So a target smaller
+than it was made smaller by a limit: one `cut` names, which bound before
+rounding, or one that refused the rounded target and sent every leg toward zero,
+which `cut` cannot name. A price, even one 100 times high, shrinks `wanted`
+itself, so it moves both alike and pages nothing, and data's move flag reports
+that price.
 
-1. The strategy's `cut` names a limit. A target shrunk by a price alone, such
-   as one 100 times high, names none, and data's move flag reports that price.
-2. The strategy holds the leg, and its forecast wants it held on the same side.
-   A leg the forecast wants on the other side, or not at all, is sold by the
-   forecast, and no limit made that sale.
-3. The target is smaller than both what is held and what the forecast wanted.
-   The shares between the two smaller ones and the target are the ones the
-   limit alone sells. A target the limit cut to no less than what is held sells
-   nothing, and a leg of zero with nothing held sells nothing either.
+A leg pages when three things hold.
+
+1. The strategy holds the leg on the side its forecast wants. A leg the
+   forecast wants on the other side, or not at all, is sold by the forecast.
+2. The target is smaller than what is held, so the decision trades part of it.
+3. The target is smaller than the count with no limit, so a limit did the
+   cutting. The shares between the smaller of these two and the target are the
+   ones a limit made the decision trade.
+
+`wanted` is itself rounded to nine places, so the count with no limit can come
+out one step smaller than portfolio's own where the exact figure sits less than
+a billionth of a share past half a step. Such a leg pages nothing.
 
 What is held is the book's position, its open orders left out, because an open
 order may yet not fill.
@@ -28,39 +38,51 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_DOWN, Decimal
 
 from ithildinruntime.core import Book, Halt, InstrumentId, Limit, Sizing, TargetPortfolio
 
-__all__ = ["CutLeg", "CutTarget", "cut_targets"]
+__all__ = ["CutLeg", "CutTarget", "cut_targets", "uncut"]
 
 
 @dataclass(frozen=True)
 class CutLeg:
-    """One leg a limit cut below what is held, in shares, each signed as the book signs it."""
+    """One leg a limit cut below what is held, in shares, each signed as the book signs it.
+
+    `uncut` is what the target would be with no limit.
+    """
 
     instrument: InstrumentId
     held: Decimal
-    wanted: Decimal
+    uncut: Decimal
     targeted: Decimal
 
 
 @dataclass(frozen=True)
 class CutTarget:
-    """One strategy whose limits cut its target below what it holds, with each such leg."""
+    """One strategy a limit cut below what it holds, the limits `cut` names, and each leg.
+
+    `limits` is empty where only a limit that refused the rounded target cut it.
+    """
 
     strategy: str
     limits: tuple[Limit, ...]
     legs: tuple[CutLeg, ...]
 
 
-def cut_targets(
-    targets: Sequence[TargetPortfolio], sizings: Sequence[Sizing], book: Book
-) -> list[CutTarget]:
-    """Each strategy whose target a limit cut below what it holds, in the order of its name.
+def uncut(wanted: Decimal, share_step: Decimal) -> Decimal:
+    """A leg's count with no limit: `wanted` to the nearest step, half a step toward zero."""
+    return wanted.quantize(share_step, rounding=ROUND_HALF_DOWN)
 
-    Portfolio stores one target and one sizing for each strategy it sizes, and a
-    pair of files that disagree on which halts, so no strategy goes unread.
+
+def cut_targets(
+    targets: Sequence[TargetPortfolio], sizings: Sequence[Sizing], book: Book, share_step: Decimal
+) -> list[CutTarget]:
+    """Each strategy a limit cut below what it holds, in the order of its name.
+
+    Portfolio stores one target and one sizing for each strategy it sizes, with
+    the same legs in each. A pair of files that disagree on either halts, so no
+    strategy or leg goes unread.
     """
     by_target = _once("target", [t.strategy for t in targets])
     by_sizing = _once("sizing", [s.strategy for s in sizings])
@@ -72,17 +94,28 @@ def cut_targets(
     shares = {t.strategy: t.shares for t in targets}
     found = []
     for sizing in sorted(sizings, key=lambda s: s.strategy):
-        if not sizing.cut:
-            continue
-        held = book.positions_by_strategy.get(sizing.strategy, {})
         targeted = shares[sizing.strategy]
+        if set(targeted) != set(sizing.wanted):
+            raise Halt(
+                f"portfolio's target and sizing of {sizing.strategy} name other legs, so "
+                "monitoring cannot tell which leg a limit cut"
+            )
+        held = book.positions_by_strategy.get(sizing.strategy, {})
         legs = []
         for instrument in sorted(held):
             had = held[instrument]
-            wanted = sizing.wanted.get(instrument, Decimal(0))
-            target = targeted.get(instrument, Decimal(0))
-            if had * wanted > 0 and abs(target) < min(abs(had), abs(wanted)):
-                legs.append(CutLeg(instrument, had, wanted, target))
+            if not had:
+                continue
+            if instrument not in targeted:
+                # Portfolio halts on a held leg its forecast does not name, so this is a bad file.
+                raise Halt(
+                    f"{sizing.strategy} holds {instrument}, and portfolio's target names no "
+                    "such leg"
+                )
+            wanted, target = sizing.wanted[instrument], targeted[instrument]
+            plain = uncut(wanted, share_step)
+            if had * wanted > 0 and abs(target) < min(abs(had), abs(plain)):
+                legs.append(CutLeg(instrument, had, plain, target))
         if legs:
             found.append(CutTarget(sizing.strategy, tuple(sizing.cut), tuple(legs)))
     return found

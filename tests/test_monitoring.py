@@ -21,6 +21,7 @@ import pytest
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
     BOOK_OUTPUT,
+    CAPS_OUTPUT,
     CLOSE_STAGE,
     DATA_STAGE,
     MONITORING_STAGE,
@@ -41,6 +42,7 @@ from ithildinruntime.core import (
     ClockReading,
     DecisionResult,
     HaltRecord,
+    HardCaps,
     Heartbeat,
     Limit,
     Retry,
@@ -86,12 +88,13 @@ from ithildinruntime.monitoring import (
     clock_alarms,
     halt_digest,
     passed_on,
+    uncut,
 )
 from ithildinruntime.runtime.deployment import stage_table
 from tests.core_samples import sample
-from tests.support.gates import CHAN, GLD, USO, book, valuation
+from tests.support.gates import CHAN, GLD, USO, book, caps, valuation
 from tests.test_portfolio import CAPS as PORTFOLIO_CAPS
-from tests.test_portfolio import sized
+from tests.test_portfolio import held_to, sized, strategy, text
 
 DEPLOYMENT = "shadow"
 RUN = "2026-11-30"
@@ -269,7 +272,7 @@ class World:
 
         Portfolio's result lists its targets and sizings, `sized` or one flat
         strategy's, and recover's its book, `holds` or one that holds nothing,
-        unless the stage halted.
+        and caps whose share step is one share, unless the stage halted.
         """
         halts = halts or {}
         targets, sizings = sized or flat(at)
@@ -281,6 +284,7 @@ class World:
             ),
             RECOVER_STAGE: lambda: (
                 self.output(RECOVER_STAGE, BOOK_OUTPUT, Book, (holds or book(),), at),
+                self.output(RECOVER_STAGE, CAPS_OUTPUT, HardCaps, (caps(),), at),
             ),
         }
         for stage in READS:
@@ -1178,9 +1182,9 @@ def test_a_target_cut_below_what_is_held_pages_once_naming_the_limits_and_both_c
     assert (alarm.section, alarm.row) == ("Alarms on the order path", CUT_TARGET.row)
     assert alarm.reason == (
         "max_gross, max_net cut chan's target at the decision of 2026-11-30T20:40Z to less than "
-        "it holds, so the decision asks to sell part of a position its forecast holds: "
-        f"GLD held {4 * side}, wanted {4 * side} and targeted 0; "
-        f"USO held {10 * side}, wanted {10 * side} and targeted {side}. "
+        "it holds, so the decision asks to trade away part of a position its forecast holds: "
+        f"GLD held {4 * side}, {4 * side} with no limit and targeted 0; "
+        f"USO held {10 * side}, {10 * side} with no limit and targeted {side}. "
         "It is an alert and no halt, and the gate decides each order"
     )
     assert world.store.get(page_claim_key(DEPLOYMENT, RUN, "cut-chan-max_gross-max_net"))
@@ -1217,7 +1221,9 @@ def test_a_page_names_only_the_legs_cut_below_what_is_held(world: World) -> None
     )
     world.decide(FIRST, sized=(targets, sizings), holds=holds)
     (alarm,) = cuts(world)
-    assert "GLD" not in alarm.reason and "USO held 10, wanted 10 and targeted 2" in alarm.reason
+    assert (
+        "GLD" not in alarm.reason and "USO held 10, 10 with no limit and targeted 2" in alarm.reason
+    )
 
 
 NO_CUT = {
@@ -1235,6 +1241,12 @@ NO_CUT = {
     "the-forecast-wants-none": ({GLD: 4}, {GLD: 0, USO: 10}, {GLD: 0, USO: 1}, (Limit.MAX_NET,)),
     # The forecast wants less than is held, and the limit cut no further than it wanted.
     "cut-to-what-is-wanted": ({USO: 10}, {USO: 5}, {USO: 5}, (Limit.MAX_NET,)),
+    # A limit bound before rounding, and the rounded target is what no limit gives.
+    "a-limit-that-moved-no-share": ({USO: 12}, {USO: "11.25"}, {USO: 11}, (Limit.MAX_POSITION,)),
+    # A held position of zero is no holding.
+    "held-at-zero": ({USO: 0}, {USO: 10}, {USO: 1}, (Limit.MAX_NET,)),
+    # A book can keep a position of zero in an instrument the forecast no longer names.
+    "a-zero-outside-the-legs": ({"SPY": 0}, {USO: 10}, {USO: 1}, (Limit.MAX_NET,)),
 }
 
 
@@ -1253,7 +1265,7 @@ def test_a_target_cut_below_wanted_and_held_pages_for_the_shares_the_limit_sells
     targets, sizings, holds = cut(FIRST, {USO: 10}, {USO: 5}, {USO: 2})
     world.decide(FIRST, sized=(targets, sizings), holds=holds)
     (alarm,) = cuts(world)
-    assert "USO held 10, wanted 5 and targeted 2" in alarm.reason
+    assert "USO held 10, 5 with no limit and targeted 2" in alarm.reason
 
 
 def test_a_halted_portfolio_pages_its_halt_and_reads_no_target(world: World) -> None:
@@ -1274,6 +1286,24 @@ def _unlisted(world: World, at: datetime, stage: str, name: str) -> None:
     _rewrite(world, key, encode(replace(found, outputs=outputs)))
 
 
+def _relist(world: World, at: datetime, stage: str, key: str, data: bytes) -> None:
+    """Point a stage's result at a rewritten output, as a writer of that file would."""
+    result_at = result_key(DEPLOYMENT, RUN, at, stage)
+    found = world.storage.read_result(result_at, at)
+    assert found is not None
+    outputs = tuple(BlobRef(key, sha256_of(data)) if r.key == key else r for r in found.outputs)
+    _rewrite(world, result_at, encode(replace(found, outputs=outputs)))
+
+
+def _twice(world: World, at: datetime, stage: str, name: str) -> None:
+    key = result_key(DEPLOYMENT, RUN, at, stage)
+    found = world.storage.read_result(key, at)
+    assert found is not None
+    want = output_key(DEPLOYMENT, RUN, at, stage, name)
+    (ref,) = [r for r in found.outputs if r.key == want]
+    _rewrite(world, key, encode(replace(found, outputs=(*found.outputs, ref))))
+
+
 def _rewrite(world: World, key: str, data: bytes | None) -> None:
     """Replace or remove a blob behind the store's back, as a fault would."""
     path = world.root / key
@@ -1286,6 +1316,11 @@ UNREAD = {
     "no-target": lambda w: _unlisted(w, FIRST, PORTFOLIO_STAGE, TARGET_OUTPUT),
     "no-sizing": lambda w: _unlisted(w, FIRST, PORTFOLIO_STAGE, SIZING_OUTPUT),
     "no-book": lambda w: _unlisted(w, FIRST, RECOVER_STAGE, BOOK_OUTPUT),
+    "no-caps": lambda w: _unlisted(w, FIRST, RECOVER_STAGE, CAPS_OUTPUT),
+    "a-target-listed-twice": lambda w: _twice(w, FIRST, PORTFOLIO_STAGE, TARGET_OUTPUT),
+    "a-target-that-is-not-one": lambda w: _rewrite(
+        w, output_key(DEPLOYMENT, RUN, FIRST, PORTFOLIO_STAGE, TARGET_OUTPUT), b"not a target"
+    ),
     "a-sizing-that-is-not-one": lambda w: _rewrite(
         w, output_key(DEPLOYMENT, RUN, FIRST, PORTFOLIO_STAGE, SIZING_OUTPUT), b"not a sizing"
     ),
@@ -1328,6 +1363,154 @@ def test_a_strategy_named_twice_halts_rather_than_reading_one(world: World) -> N
     assert "names a strategy more than once" in result.halt.reason
 
 
+def test_a_count_with_no_limit_rounds_half_a_step_toward_zero() -> None:
+    assert uncut(Decimal("2.5"), Decimal(1)) == 2
+    assert uncut(Decimal("-2.5"), Decimal(1)) == -2
+    assert uncut(Decimal("2.500000001"), Decimal(1)) == 3
+    assert uncut(Decimal("-9.666666667"), Decimal(1)) == -10
+    assert uncut(Decimal("0.25"), Decimal("0.1")) == Decimal("0.2")
+
+
+def test_a_limit_that_refused_the_rounded_target_pages_with_no_limit_named(world: World) -> None:
+    """Portfolio's own sizing: a limit just under the rounded target sends it toward zero.
+
+    G of 870 asks for 9.67 baskets, which round to 10 USO and 4 GLD, what is held. A limit
+    0.0001 under that refuses the rounded target, and every leg goes toward zero, to 9 and 3.
+    `cut` names nothing, because the unrounded target fit the limit.
+    """
+    holds = book({CHAN: {USO: 10, GLD: -4}})
+    target, sizing = sized(1, config=strategy(text(870)), limits=held_to(max_gross="1124.9999"))
+    assert (sizing.cut, target.shares) == ((), {GLD: Decimal(-3), USO: Decimal(9)})
+    world.decide(FIRST, sized=((replace(target, decision_at=FIRST),), (sizing,)), holds=holds)
+    (alarm,) = cuts(world)
+    assert alarm.cause == f"{CUT_TARGET.cause}:chan:after-rounding"
+    assert alarm.reason.startswith(
+        "a limit that refused the rounded target, which sent every leg toward zero, cut chan's "
+    )
+    assert "GLD held -4, -4 with no limit and targeted -3" in alarm.reason
+    assert "USO held 10, 10 with no limit and targeted 9" in alarm.reason
+
+
+def test_a_limit_portfolio_names_that_moved_no_share_pages_nothing(world: World) -> None:
+    """Portfolio's own sizing: max_position binds at 11.2, and 11.25 rounds to 11 anyway."""
+    config = strategy('instruments = ["GLD", "USO"]\n[portfolio]\ngross = 900\n')
+    legs = {USO: 1, GLD: "-0.3"}
+    free, _ = sized(1, legs, config=config)
+    target, sizing = sized(1, legs, config=config, limits=held_to(max_position={USO: "11.2"}))
+    assert sizing.cut == (Limit.MAX_POSITION,) and target.shares == free.shares
+    holds = book({CHAN: {USO: 12, GLD: -4}})
+    world.decide(FIRST, sized=((replace(target, decision_at=FIRST),), (sizing,)), holds=holds)
+    assert world.channel.alarms == [] and world.channel.pings == 1
+
+
+def test_each_strategy_a_limit_cut_pages_on_its_own(world: World) -> None:
+    """Each strategy's own target is read: chan is cut by max_net, other by max_gross."""
+    held, wanted, targeted = _legs(1)
+    one, one_sizing, _ = cut(FIRST, held, wanted, targeted)
+    two, two_sizing, _ = cut(FIRST, held, wanted, {GLD: 2, USO: 5}, (Limit.MAX_GROSS,))
+    other = (replace(two[0], strategy="other"), replace(two_sizing[0], strategy="other"))
+    flat_target, flat_sizing = flat(FIRST)
+    third = (replace(flat_target[0], strategy="third"), replace(flat_sizing[0], strategy="third"))
+    holds = book({CHAN: held, "other": held, "third": held})
+    # Stored out of name order, and paged in it.
+    targets = (third[0], other[0], one[0])
+    sizings = (other[1], third[1], one_sizing[0])
+    world.decide(FIRST, sized=(targets, sizings), holds=holds)
+    pages = cuts(world)
+    assert [a.cause for a in pages] == [
+        f"{CUT_TARGET.cause}:chan:max_net",
+        f"{CUT_TARGET.cause}:other:max_gross",
+    ]
+    assert "GLD held 4, 4 with no limit and targeted 0" in pages[0].reason
+    assert "GLD held 4, 4 with no limit and targeted 2" in pages[1].reason
+    assert "USO held 10, 10 with no limit and targeted 5" in pages[1].reason
+
+
+def test_a_page_writes_a_fraction_as_held_and_a_negative_zero_as_zero(world: World) -> None:
+    targets, sizings, holds = cut(
+        FIRST, {USO: "-10.5"}, {USO: "-10.5"}, {USO: "-0"}, (Limit.MAX_POSITION,)
+    )
+    world.decide(FIRST, sized=(targets, sizings), holds=holds)
+    (alarm,) = cuts(world)
+    assert "USO held -10.5, -10 with no limit and targeted 0." in alarm.reason
+
+
+def test_monitorings_result_names_each_file_it_read_for_the_cut(world: World) -> None:
+    result = world.decide(FIRST)
+    named = set(result.header.inputs)
+    for stage, name in (
+        (PORTFOLIO_STAGE, TARGET_OUTPUT),
+        (PORTFOLIO_STAGE, SIZING_OUTPUT),
+        (RECOVER_STAGE, BOOK_OUTPUT),
+        (RECOVER_STAGE, CAPS_OUTPUT),
+    ):
+        assert output_key(DEPLOYMENT, RUN, FIRST, stage, name) in named
+
+
+def test_a_strategy_whose_name_cannot_form_a_key_halts_monitoring(world: World) -> None:
+    held, wanted, targeted = _legs(1)
+    targets, sizings, _ = cut(FIRST, held, wanted, targeted)
+    bad = "a/b"
+    named = (replace(targets[0], strategy=bad),), (replace(sizings[0], strategy=bad),)
+    world.stored(FIRST, sized=named, holds=book({bad: held}))
+    result = world.run(FIRST)
+    assert result.halt is not None and "cannot form a storage key" in result.halt.reason
+    assert cuts(world) == []
+
+
+def test_targets_and_sizings_with_other_legs_halt_monitoring(world: World) -> None:
+    held, wanted, targeted = _legs(1)
+    targets, sizings, holds = cut(FIRST, held, wanted, targeted)
+    fewer = (replace(sizings[0], wanted={USO: Decimal(10)}),)
+    world.stored(FIRST, sized=(targets, fewer), holds=holds)
+    result = world.run(FIRST)
+    assert result.halt is not None and "name other legs" in result.halt.reason
+    assert cuts(world) == [] and world.channel.pings == 0
+
+
+def test_a_held_leg_portfolio_did_not_size_halts_monitoring(world: World) -> None:
+    targets, sizings, holds = cut(FIRST, {USO: 10, "SPY": 5}, {USO: 10}, {USO: 1})
+    world.stored(FIRST, sized=(targets, sizings), holds=holds)
+    result = world.run(FIRST)
+    assert result.halt is not None
+    assert "chan holds SPY, and portfolio's target names no such leg" in result.halt.reason
+
+
+def test_a_book_file_of_two_books_halts_monitoring(world: World) -> None:
+    held, wanted, targeted = _legs(1)
+    targets, sizings, holds = cut(FIRST, held, wanted, targeted)
+    world.stored(FIRST, sized=(targets, sizings), holds=holds)
+    key = output_key(DEPLOYMENT, RUN, FIRST, RECOVER_STAGE, BOOK_OUTPUT)
+    two = encode_output(Book, File(world.header(RECOVER_STAGE, FIRST), (holds, holds), False))
+    _rewrite(world, key, two)
+    _relist(world, FIRST, RECOVER_STAGE, key, two)
+    result = world.run(FIRST)
+    assert result.halt is not None and "hold 2 and 1 entries, not one each" in result.halt.reason
+
+
+def test_a_stage_that_reads_portfolio_and_not_recover_halts(world: World) -> None:
+    held, wanted, targeted = _legs(1)
+    targets, sizings, holds = cut(FIRST, held, wanted, targeted)
+    world.stored(FIRST, sized=(targets, sizings), holds=holds)
+    row = TABLE.stage(MONITORING_STAGE)
+    stage = MonitoringStage(
+        world.storage,
+        pages=world.pages,
+        stage=row.name,
+        kind=row.kind,
+        reads=tuple(r for r in row.inputs if r != RECOVER_STAGE),
+        decisions=DECISIONS,
+        deployment=DEPLOYMENT,
+        run=RUN,
+        release=RELEASE,
+        config_hashes=TABLE.hashes_for(row.name),
+        live=False,
+        dead_man=world.dead_man,
+    )
+    result = world.run(FIRST, stage)
+    assert result.halt is not None and "not execution/recover's book" in result.halt.reason
+
+
 def test_the_drill_a_v_read_100_times_low_against_a_held_position_pages_the_cut(
     world: World,
 ) -> None:
@@ -1345,8 +1528,9 @@ def test_the_drill_a_v_read_100_times_low_against_a_held_position_pages_the_cut(
     (alarm,) = world.channel.alarms
     assert alarm.cause == f"{CUT_TARGET.cause}:chan:max_net"
     assert alarm.reason.startswith("max_net cut chan's target")
-    assert "GLD held 4, wanted 4 and targeted 0; USO held 10, wanted 10 and targeted 1" in (
-        alarm.reason
+    assert (
+        "GLD held 4, 4 with no limit and targeted 0; USO held 10, 10 with no limit and targeted 1"
+        in alarm.reason
     )
     assert world.channel.pings == 1
 

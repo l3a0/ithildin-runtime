@@ -24,14 +24,14 @@ six steps, in order.
    key can name halts monitoring's decision once every other flag has paged, and
    that halt pages.
 4. **Page each target a limit cut below what its strategy holds**, from
-   portfolio's targets and sizings and recover's book, as `monitoring/cut.py`
-   says. A portfolio that halted sized nothing, and its halt pages. One that
-   did not has stored both files and read the book, so a file it lists that
-   monitoring cannot read halts monitoring, and that halt pages. A strategy's
-   cut pages once in a run for each set of limits that cut it, keyed by the
-   run, the strategy and those limits, so a cap that holds all session pages
-   once that session. It is an alert and no halt, and the gate decides each
-   order.
+   portfolio's targets and sizings and recover's book and caps, as
+   `monitoring/cut.py` says. A portfolio that halted sized nothing, and its
+   halt pages. One that did not has stored both files and read the book and
+   the caps, so a file it lists that monitoring cannot read halts monitoring,
+   and that halt pages. A strategy's cut pages once in a run for each set of
+   limits that cut it, keyed by the run, the strategy and those limits, so a
+   cap that holds all session pages once that session. It is an alert and no
+   halt, and the gate decides each order.
 5. **Store its status**: whether this decision succeeded, and the last one that did.
 6. **Ping the dead-man check**, last, unless a page is owed, a refused push
    holds it back or monitoring's claims could not be listed as it started, as
@@ -69,6 +69,7 @@ from typing import Protocol
 
 from ithildinruntime.core import (
     BOOK_OUTPUT,
+    CAPS_OUTPUT,
     DATA_STAGE,
     PORTFOLIO_STAGE,
     RECOVER_STAGE,
@@ -80,6 +81,7 @@ from ithildinruntime.core import (
     Clears,
     DecisionResult,
     Halt,
+    HardCaps,
     Outage,
     Sizing,
     Snapshot,
@@ -377,9 +379,13 @@ class MonitoringStage:
         )
         sizings = self._entries(decision, portfolio, PORTFOLIO_STAGE, SIZING_OUTPUT, at, Sizing)
         books = self._entries(decision, recover, RECOVER_STAGE, BOOK_OUTPUT, at, Book)
-        if len(books) != 1:
-            raise Halt(f"{RECOVER_STAGE}'s book file holds {len(books)} books, not one")
-        return cut_targets(targets, sizings, books[0])
+        caps = self._entries(decision, recover, RECOVER_STAGE, CAPS_OUTPUT, at, HardCaps)
+        if len(books) != 1 or len(caps) != 1:
+            raise Halt(
+                f"{RECOVER_STAGE}'s book and caps files hold {len(books)} and {len(caps)} "
+                "entries, not one each"
+            )
+        return cut_targets(targets, sizings, books[0], caps[0].share_step)
 
     def _entries[T](  # noqa: ANN001
         self, decision, result: DecisionResult, stage: str, name: str, at: datetime, entry: type[T]
@@ -453,7 +459,8 @@ class MonitoringStage:
     def _page_cuts(self, cuts: list[CutTarget], at: datetime) -> list[Paged]:
         outcomes = []
         for cut in cuts:
-            limits = "-".join(cut.limits)
+            # A cut that `cut` names no limit for came from the check after rounding.
+            limits = "-".join(cut.limits) or "after-rounding"
             name = f"cut-{cut.strategy}-{limits}"
             if not is_name(name):
                 raise Halt(
@@ -461,15 +468,20 @@ class MonitoringStage:
                     "page cannot be claimed once"
                 )
             legs = "; ".join(
-                f"{leg.instrument} held {_shares(leg.held)}, wanted {_shares(leg.wanted)} and "
-                f"targeted {_shares(leg.targeted)}"
+                f"{leg.instrument} held {_shares(leg.held)}, {_shares(leg.uncut)} with no limit "
+                f"and targeted {_shares(leg.targeted)}"
                 for leg in cut.legs
             )
+            by = (
+                ", ".join(cut.limits)
+                if cut.limits
+                else "a limit that refused the rounded target, which sent every leg toward zero,"
+            )
             alarm = CUT_TARGET(
-                f"{', '.join(cut.limits)} cut {cut.strategy}'s target at the decision of "
-                f"{at:%Y-%m-%dT%H:%M}Z to less than it holds, so the decision asks to sell part "
-                f"of a position its forecast holds: {legs}. It is an alert and no halt, and the "
-                "gate decides each order",
+                f"{by} cut {cut.strategy}'s target at the decision of {at:%Y-%m-%dT%H:%M}Z to "
+                "less than it holds, so the decision asks to trade away part of a position its "
+                f"forecast holds: {legs}. It is an alert and no halt, and the gate decides each "
+                "order",
                 scope=f"{cut.strategy}:{limits}",
             )
             claim = page_claim_key(self._deployment, self._plan_run, name)
