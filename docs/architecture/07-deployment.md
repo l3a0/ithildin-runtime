@@ -1181,7 +1181,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    The owner or the operator runs `ithildin pin set` on shadow and paper, and only the owner on live.
 
-5. **Each role reaches only its own environment's resources, by ARN and path, never by tag.** Each bucket's policy refuses every principal but that environment's own runtime, deploy, promotion, plan, apply and VM change roles, the owner's and the operator's, and on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn`, as [The runtime's credential does only what the rules need](#rule-5-the-runtimes-credential-does-only-what-the-rules-need) says.
+5. **Each role reaches only its own environment's resources, by ARN and path, and on shadow by tag where EC2 names a resource only after creating it.** Each bucket's policy refuses every principal but that environment's own runtime, deploy, promotion, plan, apply and VM change roles, the owner's and the operator's, and on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn`, as [The runtime's credential does only what the rules need](#rule-5-the-runtimes-credential-does-only-what-the-rules-need) says.
 
    A deploy role may only put its own environment's pin, create its deploy record under `release/deploys/`, read its own deploy records back, which a re-run does, and read `release/blocked/`.
 
@@ -1200,7 +1200,11 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
    1. `iam:PassRole` on every runtime role, apart from the VM change credential, and on shadow the apply credential, on the VM's role alone, for EC2, and apart from the apply credential of each environment where it instantiates a session-ready check, on that check's schedule role alone to Scheduler and its route role alone to EventBridge. The schedule's role can hold no identity grant beyond the namespace write, and the route's role none beyond the destination's invocation, whatever the apply writes. On shadow, `infra/shadow/bootstrap` holds both: a permissions boundary for each role, which the apply may create the role only with and may never write or remove, and an apply role whose IAM writes reach those two roles alone and attach no managed policy. No issue yet owns them on paper and live.
    2. `sts:AssumeRole` on another environment's roles.
 
-   Every VM and volume carries a tag naming its environment, and every principal but the owner's refuses to add, change or remove it.
+   Every VM and volume carries the tag `ithildin:environment` naming its environment, set in the call that creates it, and every principal but the owner's refuses to add, change or remove it once the VM or volume exists.
+
+   EC2 gives a VPC, a subnet, a security group or a launch template its id only once it exists, so no grant can name one before the apply creates it. On shadow the VM's network and launch template carry that tag too, and `infra/shadow/bootstrap` lets the apply role change only EC2 resources that carry it set to `shadow`. The apply role may set the tag only in the call that creates a resource, and every shadow role refuses to add or change it afterwards, in any case of its key, or to remove any tag. So no shadow role can tag a resource made by hand into the apply role's reach. How paper's and live's apply and VM change credentials reach EC2 is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s to settle.
+
+   The price is that the apply role deletes none of the VM's network, its launch template or its group, and edits no tag on them. So a change that OpenTofu plans as a replacement or a removal, such as a new subnet range or a revert of the VM group, fails shadow's apply after its merge, and the owner makes it by hand from the owner's role.
 
    The test role acts on the test bucket and test queues alone, with no SSM, EC2, IAM or EventBridge action, and carries the refusals of [The broker key lives in a secret store](#rule-3-the-broker-key-lives-in-a-secret-store), which keep it from reading a broker key. [#78](https://github.com/l3a0/ithildin-runtime/issues/78) builds the test bucket, the test queues and the test role.
 
