@@ -136,7 +136,7 @@ The operator approves no apply to any environment.
 
 The tool runs on a laptop from a checkout of this repository, under the person's own AWS login, and never on the VM.
 
-1. Sign in to AWS with `aws login`, and to GitHub with `gh auth login`.
+1. Sign in to AWS with `aws login`, and to GitHub with `gh auth login`. The two commands that read need only the AWS login.
 2. Run a command as `uv run --locked --extra ithildin ithildin <command>`, such as `uv run --locked --extra ithildin ithildin stop clear --account shadow1 --fired <entry> --reason "<why>"`. The `ithildin` extra adds what botocore needs to read a login made with `aws login`.
 3. Read the one line each step prints. Each `clear` and `stop_cleared` the tool journals names the caller's ARN, which AWS's STS gives, as `by`, and the reason the person gave. The `stop_fired` and `stop_stored` it writes to complete a firing carry no `by`, as the latch's do not.
 
@@ -149,13 +149,13 @@ The tool has exit codes of its own, apart from the workers' in [What each exit c
 | Code | Meaning | What a person does |
 | --- | --- | --- |
 | 0 | Done, or nothing to do, with the entry that already did it named | Nothing |
-| 1 | Refused, with what the tool found and what it wrote before it stopped | Read the line, fix what it names, and run the command again |
+| 1 | Refused, with what the tool found and what it wrote before it stopped. A command that reads ends with 1 where the store refused a read or holds a blob this checkout cannot read, after printing everything else | Read the line, fix what it names, and run the command again |
 | 2 | The arguments are wrong | Run the command with the arguments the line names |
-| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped | Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once |
+| 3 | A store, STS or GitHub did not answer, with what the tool wrote before it stopped. A command that reads ends with 3 where a read went unanswered, after printing everything else | Run the command again once it answers. A rerun goes on from what the first run wrote, and journals each entry once |
 
 #### The commands that read
 
-Reading commands change nothing.
+Reading commands change nothing. They write no blob and no journal entry, and ask neither STS nor GitHub. Each prints one line an item, and an item it cannot read gets a line naming its key and the store's answer while the rest still prints.
 
 A halt's id takes one of three forms, because there are three kinds of halt and each id is where its halt is stored. So the tool goes straight to a halt without searching for it.
 
@@ -163,29 +163,29 @@ A halt's id takes one of three forms, because there are three kinds of halt and 
 2. A halt held in a folder is a blob of its own for the account or one strategy, which outlives a decision and lasts until a journaled release names it. An account halt's id is the halt's name, `<component>-<cause>-<timestamp>-<count>`, one name for each firing, and a strategy halt's id is `<strategy>/<name>`, because one stop writes the same name in each strategy it holds. It belongs to no single decision, so it has no result key to use.
 3. An unmatched record, fill or order the journal keeps holds the account through the book's own halt and has no blob. Its id is the number of the journal entry that keeps it, such as `51`.
 
-Neither an account halt's name nor an entry's number names its account, so `ithildin halt clear` also takes `--account`, and the tool finds the account's environment and bucket in `ACCOUNTS`, in `src/ithildinruntime/core/accounts.py`. Given a result's key, `ithildin halt clear` names the hold that decision's fault wrote, where one did, because a result's halt ends with its decision.
+Neither an account halt's name nor an entry's number names its account, so `ithildin halt clear`, and `ithildin halt explain` given an id, also take `--account`, and the tool finds the account's environment and bucket in `ACCOUNTS`, in `src/ithildinruntime/core/accounts.py`. Given a result's key, `ithildin halt clear` names the hold that decision's fault wrote, where one did, because a result's halt ends with its decision.
 
-1. **`ithildin status`** shows, for every account, grouped by environment:
+1. **`ithildin status [--account <a>]`** shows, for every account `ACCOUNTS` names or the one `--account` names, one line an item, each starting with the account's name:
 
-   - whether the kill switch is set
-   - which strategies are switched off
-   - whether a loss stop has fired
-   - the last sort's outcome for each strategy switched off
-   - who holds each lease
-   - every open halt with its reason and age
-   - the latest decision's result for each stage
-   - each worker's and the supervisor's last heartbeat and restart count
-   - any pair leg left open since the last close
-   - when the heartbeat service last heard a ping
+   - whether the kill switch is pulled, and when
+   - which strategies are switched off, and the reason the newest `strategy_off` gives
+   - whether a loss stop has fired, why, and the `ithildin stop clear` that clears it
+   - who holds the account's lease, and when it expires
+   - every open halt, with its reason, its age, why it still holds, and the `ithildin halt explain` that shows it
+   - each `clear` that released nothing, and why, such as a release blob that names another firing
+   - the pin, and for each run from yesterday on whether it is open, stopped or halted, the digest its supervisor's starts used, and the latest result of each stage, monitoring's included
+   - the supervisor's last heartbeat
+   - monitoring's newest ping record, which it writes before each ping to the heartbeat service
+   - each level of load monitoring claimed, with its date and "no issue filed"
 
-   It also shows:
+   Its last line names what nothing stores yet, so it cannot show it: a worker's heartbeat and restart count, the last sort's outcome for a strategy switched off, any pair leg left open since the last close, and the next gate's rows with no passing record. How `ithildin status` shows that a store outage is over is [#368](https://github.com/l3a0/ithildin-runtime/issues/368)'s.
 
-   - each environment's pin
-   - the digest each recent run used
-   - each level of load reached, with its date and the issue filed for it, or "no issue filed"
-   - the next gate's rows with no passing record
+2. **`ithildin halt explain [--account <a> [<haltid>]]`** with no id lists every open halt, of every account or of the one `--account` names, as `ithildin status` does. This is the bare command an alarm's second line names, since a page names no halt's id. Given an id, it shows that halt, open or released:
 
-2. **`ithildin halt explain <haltid>`** shows one halt: its reason, the halt it passed on, the blobs it was made from, and for a restart, the exit status and the end of the error output.
+   - for a result's halt, its stage and release, its reason, the halt it passed on, the decision's inputs, and the hold its fault wrote, if any
+   - for a halt held in a folder, each field its blob holds, its reason, the halt it passed on, each capture not yet stored, and whether a clear released it and whose
+   - for an unmatched entry or a fill in dispute, when it was journaled, why it was kept, and its content
+   - for a restart, the exit status and the end of the error output, or that no restart record exists, since no code writes one yet
 
 #### The commands that write
 
@@ -881,7 +881,7 @@ The order matters. Each step needs the one before it.
 4. **Apply the bucket**, from the same branch, with `tofu -chdir=infra/shadow/bucket init -backend-config=$HOME/.config/ithildin-runtime/shadow.tfbackend` and then `tofu -chdir=infra/shadow/bucket apply`.
 5. **Write the ping and push addresses.** Create shadow's ntfy topic under a name nobody can guess. Then create shadow's dead-man check on healthchecks.io, in marketlake's project, and write each address as a `SecureString` under `/ithildin/shadow/heartbeat/`, reading it without echoing it, so it stays out of the shell's history.
    1. Name the check `ithildin-shadow-shadow`, and give it the schedule and the grace [Set the dead-man check's schedule](#set-the-dead-man-checks-schedule) gives.
-   2. Write the check's description. It names the command to run first, `ithildin status`, or `aws s3 ls s3://ithildin-runtime-shadow/runs/shadow/` until [#203](https://github.com/l3a0/ithildin-runtime/issues/203) builds that command. It also names the row "Dead-man" in [Alarms on operations](halts-and-drills.md#alarms-on-operations) and the broker's console, and says to read the host's journal for a refused push.
+   2. Write the check's description. It names the command to run first, `ithildin status`. It also names the row "Dead-man" in [Alarms on operations](halts-and-drills.md#alarms-on-operations) and the broker's console, and says to read the host's journal for a refused push.
    3. Before adding shadow's integration, note on the project's Integrations page which checks other than `ithildin-shadow-shadow` each integration reaches. Not every check takes every integration: marketlake routes its `vm-stop` check to email only.
    4. Add an ntfy integration that posts to shadow's topic, and give it to this check alone. healthchecks.io's web UI turns a new integration on for every check in the project, and every integration on for a new check. So turn shadow's ntfy integration off on every other check, marketlake's included, and turn every integration but email and shadow's ntfy off on shadow's check. Otherwise one environment's alarm reaches another's topic.
    5. Read the result back on the Integrations page. Shadow's ntfy integration reaches `ithildin-shadow-shadow` alone, the email integration reaches every check, and every other integration reaches the checks the note from sub-step 3 lists.
