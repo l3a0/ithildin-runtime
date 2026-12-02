@@ -2,7 +2,11 @@
 
 It runs after recover, risk and portfolio construction, and is the one caller of
 `OrderPath.send`. Its handler waits for the decision's time, having written
-nothing, and then works in this order. docs/architecture/06-runtime.md's
+nothing. It then waits for both time servers' first answers, for as long as the
+wait it is handed allows, and judges one reading of the clock. A reading past
+the clock's bound halts the decision as a run with no broker does: no claim, no
+plan, and the day's loss still read at the decision's own time. Then it works in
+this order. docs/architecture/06-runtime.md's
 `### Phase 3: send` says why each step comes where it does.
 
 1. **The claim**, at `core.claim_key`, naming this process's writer and a token
@@ -149,7 +153,7 @@ from .account import Account
 from .alarms import CLAIM_TAKEN, LEGS_STAND, NOTHING_SENT, OTHER_PLAN
 from .inputs import read_inputs
 from .lease import LeaseHeld
-from .order_path import OrderPath, Outage, Unread
+from .order_path import ClockFault, OrderPath, Outage, Unread
 from .orders import order_type, plan_orders
 from .recover import fills_since
 from .sync import Keep, journal_read, keeper, read_broker, recorded
@@ -191,6 +195,8 @@ class SendStage:
     call draws a token of its own beside it, so a second call in one process
     never reads the first one's claim as its own. `inputs` maps each stage
     the row reads to the configuration hashes the stage table gives it.
+    `wait` waits for both time servers' first answers, up to its own bound,
+    and does nothing where the clock is not measured. It has no default.
     """
 
     def __init__(
@@ -209,9 +215,11 @@ class SendStage:
         run: str,
         release: str,
         config_hashes: Mapping[str, str],
+        wait: Callable[[], object],
     ) -> None:
         self._account = account
         self._brokers = brokers
+        self._wait = wait
         self._storage = storage
         self._clock = clock
         self._strategies = strategies
@@ -244,12 +252,16 @@ class SendStage:
         self, decision: StageDecision, at: datetime, report: Callable[[], None]
     ) -> SendOutcome:
         account, brokers = self._account, self._brokers
-        if not isinstance(brokers, Halt):
+        fault = self._clock_fault()
+        if not isinstance(brokers, Halt) and fault is None:
             self._claim(at, report)
         try:
             if isinstance(brokers, Halt):
                 # Nothing is sent, so no claim is written, and the loss is still read.
                 raise Halt(brokers.reason)
+            if fault is not None:
+                # The same, on a clock past its bound, which holds no account.
+                raise fault
             ready = self._before_loss(decision, at, brokers, report)
         except Halt as halt:
             raise self._read_after(decision, halt, at, report) from None
@@ -352,6 +364,20 @@ class SendStage:
         # Step 4
         off = {s.name: why for s in self._strategies if (why := path.off(s.name)) is not None}
         return _Ready(path, view, seq, off, named, types, targets, caps, snapshot)
+
+    def _clock_fault(self) -> ClockFault | None:
+        """Wait for both time servers' first answers, then judge one reading of the clock.
+
+        It runs on every decision, so a restarted worker's first decision is
+        judged before it claims or plans. A cancel and the kill switch are
+        served apart from it and never wait on it.
+        """
+        self._wait()
+        try:
+            self._account.judged()
+        except ClockFault as fault:
+            return fault
+        return None
 
     def _read_after(
         self, decision: StageDecision, halt: Halt, at: datetime, report: Callable[[], None]
@@ -470,9 +496,15 @@ class SendStage:
         which does not age. Where any of these quotes fails at `now` itself,
         the whole plan is left to the gate, whose halt on it is the quote's own
         fault rather than the plan's time, so no fault at `now` is hidden
-        behind another quote's margin.
+        behind another quote's margin. `now` comes from a judged reading, and a
+        clock past its bound ends the plan with nothing sent and holds nothing,
+        since a fast clock would read every quote as aged.
         """
-        now = self._clock.now()
+        names = [order.client_order_id for order in orders]
+        try:
+            now = self._account.judged()
+        except ClockFault as fault:
+            self._none_sent(path, names, fault.reason, [fault.reason], report)
         margin = MARGIN * len(orders)
         later = now + margin
         marked: set[InstrumentId] = {*held(view.book), *(order.instrument for order in orders)}
@@ -501,7 +533,6 @@ class SendStage:
         # The caps decide whether this holds the account: on live every cause holds, and the
         # drafts for shadow and paper leave quote_aged out, so the decision halts alone there.
         holding = self._account.hold(QUOTE_AGED, snapshot.decision_at, why, report)
-        names = [order.client_order_id for order in orders]
         self._none_sent(path, names, why, [f"{why}{holding}"], report)
 
     def _asked(self, path: OrderPath, names: list[str], report: Callable[[], None]) -> None:

@@ -204,7 +204,7 @@ The table below names each flow of the dynamic diagram that crosses a trust boun
 | 10 orders and cancels | Execution to Alpaca | An order is sent twice or around the gate, or a cancel is sent with no record | One order path through the gate, each step journaled before the send, and a client order id on every order. A cancel skips the gate on purpose, so it is journaled first and sent only while the account's lease tag is unchanged |
 | 14.2 pings and alarms | Monitoring to vendors | An alarm is lost or forged | Each environment holds only its own checks' addresses and its own push topic's address, and the dead-man check pages when pings stop. On paper and live the SNS subscription also holds the owner's email address, written by hand. No runtime VM, parameter or EventBridge route holds marketlake's topic address, no tracked file holds a push topic's. Only monitoring and the forwarder on the host hold that address, and outside the VM the session-ready route and the environment's ntfy integration on healthchecks.io hold it, each written by hand. Every other process writes its alarm to the host's journal, and the forwarder pages only lines whose unit, as the journal records it, is one of the runtime's, so no worker can post to the topic. The owner writes the session-ready route's address by hand, so no OpenTofu state holds it: the owner creates the route's API destination by hand and `infra/modules/session_ready` names it only by its ARN, since OpenTofu reads every attribute of a resource it manages into its state, and the drill checks that the route names this environment's topic and never marketlake's |
 | 15.1, 15.2, 15.3 person's writes | A person's machine into storage | Someone else acts as the owner | Each person has their own credential, on live only the owner's role writes the release and override keys or clears a lease, on every account only the owner's role writes the hard caps and an owner's record, and CloudTrail records each write and delete |
-| 16.1, 16.2, 16.3 time | AWS's time service into data, execution and monitoring | An answer is forged, late, withheld or wrong, since nothing authenticates it | Both servers have to be fresh and within the bound, so one forged answer can only halt, apart from hiding what neither of the machine's clocks shows until the other server's next answer, or for 300 seconds without one. Both forged hide any fault. A reply counts only from the address asked and with the random bytes sent, its 48 bytes are checked by value, the public server's address rests on a lookup nothing authenticates and has to be a global one, and a handler reads the last answers from memory, as [The time servers](03-context-and-scope.md#the-time-servers) says. [#165](https://github.com/l3a0/ithildin-runtime/issues/165) builds execution's reading, and [#258](https://github.com/l3a0/ithildin-runtime/issues/258) built monitoring's |
+| 16.1, 16.2, 16.3 time | AWS's time service into data, execution and monitoring | An answer is forged, late, withheld or wrong, since nothing authenticates it | Both servers have to be fresh and within the bound, so one forged answer can only halt, apart from hiding what neither of the machine's clocks shows until the other server's next answer, or for 300 seconds without one. Both forged hide any fault. A reply counts only from the address asked and with the random bytes sent, its 48 bytes are checked by value, the public server's address rests on a lookup nothing authenticates and has to be a global one, and a handler reads the last answers from memory, as [The time servers](03-context-and-scope.md#the-time-servers) says. Execution's send stage judges a reading before it claims a decision and at each read of an order's last moment, and [#258](https://github.com/l3a0/ithildin-runtime/issues/258) built monitoring's |
 
 The security master is the table that maps each ticker to the platform's own instrument id, so a vendor's renamed ticker does not become a new instrument. Every run record is kept after the run, and its header names the blobs it came from. That is what makes each decision readable afterwards.
 
@@ -402,6 +402,7 @@ sequenceDiagram
     P->>F: stores the target portfolio, how it was sized<br/>and portfolio construction's result
     Note over X,J: Phase 3, send, in whichever execution instance<br/>receives the event
     F-->>X: sends an event for portfolio construction's result
+    X->>X: waits for both time servers' first answers,<br/>then judges one reading of the clock
     X->>F: writes a create-only claim on the send stage,<br/>naming its process's writer and a token of this call
     X->>B: reads positions, open orders, cash,<br/>the broker's records and fills since recover
     B-->>X: returns its state now
@@ -443,12 +444,12 @@ sequenceDiagram
         X->>J: journals the intent
         X->>F: is the switch absent, no halt stored, its own<br/>send result empty and the strategy not off?
         X->>F: reads the files the plan was made from
-        X->>X: is it before the order's last moment?
         X->>J: replays the book
         X->>F: has the loss stop not fired?
-        X->>X: runs the risk gate check
+        X->>X: judges one reading of the clock: is it<br/>before the order's last moment?
+        X->>X: runs the risk gate check at that reading's time
         X->>J: journals the approval
-        X->>X: is it before the order's last moment?
+        X->>X: judges one reading of the clock: is it<br/>before the order's last moment?
         X->>J: journals the sending entry
         X->>J: replays the book again
         X->>F: are the hard caps' limits unchanged?
@@ -458,7 +459,7 @@ sequenceDiagram
         X->>F: is the lease tag unchanged?
         X->>F: has the loss stop not fired?
         X->>F: is the strategy not off,<br/>and no halt of its stored?
-        X->>X: is it before the order's last moment?
+        X->>X: judges one reading of the clock: is it<br/>before the order's last moment?
         X->>B: sends the order, with its client order id
         B-->>X: answers
         X->>J: journals the broker's answer
@@ -650,11 +651,12 @@ The dotted arrow is the one variation the figure draws. A halt of the stage's in
 
 #### Prepare, once per decision
 
-Three more checks sit inside these steps, as [How a rerun never doubles anything](../design.md#rule-9-how-a-rerun-never-doubles-anything) and [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) say.
+Four more checks sit inside these steps. The second to fourth are the ones [How a rerun never doubles anything](../design.md#rule-9-how-a-rerun-never-doubles-anything) and [Who takes over a dead send stage](../design.md#rule-9-fifth-item-who-takes-over-a-dead-send-stage) give.
 
-1. An instance checks the kill switch when it receives the event.
-2. The sync halts on an order in doubt. Recover settles every one before the send stage runs, so only another writer's entry after recover's book can leave one, and taking such a book without halting is [#211](https://github.com/l3a0/ithildin-runtime/issues/211)'s.
-3. Execution halts before it plans if an entry that changes the book, and that neither its sync nor its own order loop wrote, lies past the entry its sync names.
+1. Before the claim, the stage waits up to 5 seconds for both time servers' first answers, then judges one reading of the clock. A reading past its bound halts the decision with no claim and no plan, as a run with no broker does, and the day's loss is still read at the decision's own time. It runs on every decision, so a restarted worker's first is judged too. A cancel and the kill switch never wait on it.
+2. An instance checks the kill switch when it receives the event.
+3. The sync halts on an order in doubt. Recover settles every one before the send stage runs, so only another writer's entry after recover's book can leave one, and taking such a book without halting is [#211](https://github.com/l3a0/ithildin-runtime/issues/211)'s.
+4. Execution halts before it plans if an entry that changes the book, and that neither its sync nor its own order loop wrote, lies past the entry its sync names.
 
 The steps run in this order.
 
@@ -677,7 +679,7 @@ The steps run in this order.
 
      Being off never reads as a target of zero, so nothing it holds is sold, and the close after a broker's trade still goes out. An off switch or a strategy halt this step cannot read halts the decision. A switch set after this step is caught by the check before each send, as [What is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call) says.
    - **What a strategy whose late forecast reads as no change gets.** It also gets no planned orders, cancels or replacements, so its positions and working orders stand, and the entry names it as read as no change. A late forecast reads as no change where the owner's written age under hard limit 3 is above 0 and the strategy's last stored forecast is within it, counted from that forecast's decision. [#54](https://github.com/l3a0/ithildin-runtime/issues/54) holds how.
-5. **Ask the gate about the whole plan.** First every quote the plan's gate checks will mark, of each instrument the account holds, has a working order in or the plan orders, must still pass its check at 5 seconds for each order of the plan past the clock's `now`. Where any of them already fails at that `now`, the whole plan is left to the gate. Where every one passes and one would not last, the decision halts before anything is asked, and every order of the plan is journaled `Abandoned`. A store that stops answering stops those abandons at the first it refuses, a journal that cannot be read takes none, and the next recover journals the rest where any order of the plan has an entry. On shadow and paper that halt holds no account, as [When the age is measured](03-context-and-scope.md#when-the-age-is-measured) says. Before any order is journaled as intended, the risk gate is asked about each planned order in turn, with each approved one counted open in the book the next is asked on. Nothing is stored by the asking. Where one order is refused or its check halts, nothing is sent and the decision halts. Each order then ends with one recorded outcome: the steps up to the gate's `verdict` run again for each order up to the refused one, every order still approved is journaled `Abandoned` with the reason that a partner was refused, and each order after it gets an `intent` and that `Abandoned`. Where the journal stops answering or cannot be read, the next recover journals those abandons instead, and a plan none of whose orders has an entry stays as it is, with nothing sent. The caps can be rewritten between the two asks, so an order the second ask approves is abandoned too. Where every order passes, each is asked again right before its own send, as the path always does.
+5. **Ask the gate about the whole plan.** First every quote the plan's gate checks will mark, of each instrument the account holds, has a working order in or the plan orders, must still pass its check at 5 seconds for each order of the plan past the clock's `now`, from a judged reading. A reading past the clock's bound ends the plan there with nothing sent, every order of it journaled `Abandoned`, and holds no account. Where any of them already fails at that `now`, the whole plan is left to the gate. Where every one passes and one would not last, the decision halts before anything is asked, and every order of the plan is journaled `Abandoned`. A store that stops answering stops those abandons at the first it refuses, a journal that cannot be read takes none, and the next recover journals the rest where any order of the plan has an entry. On shadow and paper that halt holds no account, as [When the age is measured](03-context-and-scope.md#when-the-age-is-measured) says. Before any order is journaled as intended, the risk gate is asked about each planned order in turn, with each approved one counted open in the book the next is asked on. Nothing is stored by the asking. Where one order is refused or its check halts, nothing is sent and the decision halts. Each order then ends with one recorded outcome: the steps up to the gate's `verdict` run again for each order up to the refused one, every order still approved is journaled `Abandoned` with the reason that a partner was refused, and each order after it gets an `intent` and that `Abandoned`. Where the journal stops answering or cannot be read, the next recover journals those abandons instead, and a plan none of whose orders has an entry stays as it is, with nothing sent. The caps can be rewritten between the two asks, so an order the second ask approves is abandoned too. Where every order passes, each is asked again right before its own send, as the path always does.
 6. **Check the clock.** Execution confirms its clock agrees with the broker's and that the market-on-close cutoff has not passed.
 7. **Work through the plan.** The order manager carries out what step 4 journaled. It cancels a resting order of the strategy's that the target no longer wants, and replaces one that should change, sending the replacement only once the old order's cancel is settled.
 
@@ -686,7 +688,7 @@ The steps run in this order.
 `execution/send.py` builds steps 1 to 5 and step 7 for market-on-close orders and market orders for the day, in the plan's order. Four parts wait on later issues.
 
 1. A plan's own cancels and replacements, and so an open order under a target that wants a change, which halts until [#272](https://github.com/l3a0/ithildin-runtime/issues/272) builds them.
-2. The clock's check against the broker, which is [#153](https://github.com/l3a0/ithildin-runtime/issues/153)'s and [#165](https://github.com/l3a0/ithildin-runtime/issues/165)'s.
+2. The clock's check against the broker, which is [#153](https://github.com/l3a0/ithildin-runtime/issues/153)'s.
 3. A late forecast read as no change, which is [#54](https://github.com/l3a0/ithildin-runtime/issues/54)'s.
 4. Taking a book that holds an order in doubt at the sync, which halts until [#211](https://github.com/l3a0/ithildin-runtime/issues/211) builds it. Recover settles every order in doubt before this stage runs.
 
@@ -700,10 +702,10 @@ Each order goes through the order path alone, and the journal gains a line befor
 2. View the journal, find the order in its plan and read the hard caps afresh. An order in no plan, of a decision that is not the journal's newest, or off the account's share step, halts here with nothing journaled. One that has an entry already is not sent again, and one left `Intended` or `Approved` halts, and the next decision's recover journals it `Abandoned`, as [How recover settles an unfinished plan](#how-recover-settles-an-unfinished-plan) says.
 3. Journal the intent. A number another writer took starts the order over, at most five times.
 4. Check the kill switch, the halts, this decision's send result and the strategy's switch.
-5. Read the snapshot, the constraints and the valuation, and halt unless each is the file the plan was made from. Check the order's last moment, its market-on-close cutoff or its session's close.
-6. View the journal a second time, so the risk gate sees every order already approved, and then read the loss stop.
-7. Ask the risk gate, and journal its answer. A quote it marked ends the order's last moment sooner, where the quote reaches its maximum age first. A refusal ends the order there. One that read a loss past its stop, or a loss stop that stands or cannot be read, halts the decision too.
-8. Check the order's last moment again, and journal that it is sending.
+5. Read the snapshot, the constraints and the valuation, and halt unless each is the file the plan was made from.
+6. View the journal a second time, so the risk gate sees every order already approved, and then read the loss stop. Then read the clock once, judged, and check the order's last moment on that reading: its market-on-close cutoff or its session's close.
+7. Ask the risk gate at that same reading's time, and journal its answer. A quote it marked ends the order's last moment sooner, where the quote reaches its maximum age first. A refusal ends the order there. One that read a loss past its stop, or a loss stop that stands or cannot be read, halts the decision too.
+8. Check the order's last moment again, on a judged reading, and journal that it is sending.
 9. Make the checks in the table below, on a third view. A pass in which any read had to be tried again, or that took longer than 5 seconds, is made again whole.
 10. Send, with the order's client order id.
 11. Journal the broker's answer: the ack, the rejection, or the order's doubt. An answer that proves nothing was sent journals the order `Abandoned` and halts the decision.
@@ -722,9 +724,11 @@ A fault in steps 4 to 9 journals the order `Abandoned`. The exceptions are an or
 | 5 | The account's lease | It still carries this handler's own last tag, which a rewrite on that tag proves and which moves its expiry a period on |
 | 6 | The loss stop | None has fired, and its state can be read |
 | 7 | The hard caps | Their limits are the ones the gate was handed |
-| 8 | The order's last moment: its market-on-close cutoff or its session's close, or the moment a quote the gate marked reaches its written maximum age where that is sooner | It has not passed |
+| 8 | One judged reading of the clock, and the order's last moment: its market-on-close cutoff or its session's close, or the moment a quote the gate marked reaches its written maximum age where that is sooner | The reading is within the clock's bound, and the moment has not passed |
 
 Any check that fails journals the order `Abandoned` and halts the decision. One exception is a switched-off strategy, whose orders are abandoned while the account's other strategies keep sending. The checks on the strategy are read after every other blob, so a switch hides no halt that a blob read ahead of it would give. Until the two leases are read, no mode but a backtest may run, as [Which modes build a broker](#which-modes-build-a-broker) says. An order under a valid close entry reads these checks as [What is checked right before a broker call](../design.md#rule-9-fourth-item-what-is-checked-right-before-a-broker-call) says.
+
+Every reading of the clock in these steps is judged against the time servers before its time is used. A reading past its bound journals the order `Abandoned`, with each server's offset, error and age in its reason, and halts the decision. It holds no account, even on live, unlike a quote that aged past the order's last moment, because a clock gone wrong says nothing about the quote. So the next decision on a good clock goes on.
 
 A cancel the plan asks for takes the same shape, as the sequence diagram above shows: take the lease, journal the cancel, check, call the broker, journal the outcome and release the lease.
 
@@ -1110,7 +1114,7 @@ A worker's journal credential can still write a `stop_stored` and a `stop_cleare
 
 ##### A rerun reads the decision's own loss
 
-The send stage reads each strategy's loss twice: at the decision's own time, from its stored inputs, and then at the clock's time. A rerun after the close so fires on the decision's own loss, where the gate's check of the clock against the session's close would halt first.
+The send stage reads each strategy's loss twice: at the decision's own time, from its stored inputs, and then at the clock's time, from a judged reading. A rerun after the close so fires on the decision's own loss, where the gate's check of the clock against the session's close would halt first.
 
 Where the send stage halts on another call's claim, the loss cannot be read and the journal holds no plan of the decision, the stop fires with no reading, with the exceptions step 1 of [Prepare, once per decision](#prepare-once-per-decision) names. The call that claimed the decision may have read the loss past its stop and died before its firing was stored, and only a plan proves the loss was read inside its bound. The price is a stop a person clears after a rerun whose first call halted before its loss and could not store that halt, and after a second process on the account until [#211](https://github.com/l3a0/ithildin-runtime/issues/211) lets a second call take a send stage over, since the account's lease is held only around a submit and stops no call from meeting the claim.
 

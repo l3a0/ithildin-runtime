@@ -950,6 +950,7 @@ def test_each_command_hands_its_core_the_parts_it_built(
         # A real run reads the tracked record of splits and quote-kind table, never a test's.
         assert "splits" not in handed and "quote_kinds" not in handed
     elif component == "execution":
+        assert handed["measured"] is True
         assert handed["servers"] is not None and handed["clock"]._servers is handed["servers"]
     elif component == "monitoring":
         assert handed["servers"] is not None and handed["clock"]._servers is handed["servers"]
@@ -1147,8 +1148,61 @@ def test_execution_built_over_two_storages_is_refused_before_its_loop_runs(
     monkeypatch.setattr(entry, "one_storage", lambda execution, loop: ran.append("checked"))
     monkeypatch.setattr(entry.ExecutionWorker, "run", lambda self, loop: ran.append("ran") or None)
     _store_plan(worker, Mode.SHADOW)
-    entry.run_execution(worker, clock=object(), servers=None)  # type: ignore[arg-type]
+    entry.run_execution(worker, clock=object(), measured=True, servers=None)  # type: ignore[arg-type]
     assert ran == ["checked", "ran"]
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_serve_hands_execution_whether_it_measures_its_clock(measured: bool, monkeypatch) -> None:
+    """A backtest's parts say false, and every other mode's true, as `measures` decides."""
+    import threading
+
+    handed: dict[str, object] = {}
+    parts = entry.Parts(types.SimpleNamespace(), object(), None, None, Path("m"), measured)  # type: ignore[arg-type]
+    monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
+    monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
+    assert entry.serve(object(), "execution", threading.Event()) == 0  # type: ignore[arg-type]
+    assert handed["measured"] is measured
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_the_send_stages_wait_asks_the_servers_only_where_the_clock_is_measured(
+    measured: bool, monkeypatch
+) -> None:
+    built: dict[str, object] = {}
+    asked: list[float] = []
+
+    class Made:
+        handlers: dict[str, object] = {}
+
+        def __init__(self, **given: object) -> None:
+            built.update(given)
+
+    def serve(worker, component, handlers, run=None, kept=None, check=None) -> int:
+        plan = types.SimpleNamespace(run="2026-11-30", release="r", decisions=(), mode="backtest")
+        check(plan)
+        handlers(plan)
+        return 0
+
+    servers = types.SimpleNamespace(wait=asked.append)
+    monkeypatch.setattr(entry, "ExecutionWorker", Made)
+    monkeypatch.setattr(entry, "_serve", serve)
+    monkeypatch.setattr(entry, "_with_servers", lambda servers, call, wait=True: call())
+    worker = types.SimpleNamespace(
+        mode="backtest",
+        store=None,
+        storage=None,
+        account="a",
+        alerts=None,
+        pause=None,
+        deployment="d",
+        table=None,
+        stress_moves=None,
+    )
+    entry.run_execution(worker, clock=object(), measured=measured, servers=servers)  # type: ignore[arg-type]
+    assert built["measured"] is measured
+    built["wait"]()  # type: ignore[operator]
+    assert asked == ([entry.SERVERS_WAIT] if measured else [])
 
 
 def test_a_release_file_with_an_empty_line_reads_as_none(tmp_path: Path) -> None:
@@ -1309,7 +1363,7 @@ def test_execution_starts_its_time_servers_and_waits_for_no_answer(monkeypatch) 
     monkeypatch.setattr(
         entry, "_with_servers", lambda servers, serve, wait=True: waits.append(wait)
     )
-    entry.run_execution(object(), clock=object(), servers=object())  # type: ignore[arg-type]
+    entry.run_execution(object(), clock=object(), measured=True, servers=object())  # type: ignore[arg-type]
     entry.run_data(  # type: ignore[arg-type]
         object(), clock=object(), measured=True, lake=object(), mirror=Path("m"), servers=object()
     )

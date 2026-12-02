@@ -254,6 +254,8 @@ def execution_worker(made: SetUp, alerts: Alarms, faults: Faults | None = None) 
         release=RELEASE,
         table=TABLE,
         stress_moves=made.records,
+        measured=False,
+        wait=lambda: None,
         faults=faults,
     )
 

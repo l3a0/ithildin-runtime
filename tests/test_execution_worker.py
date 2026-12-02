@@ -170,6 +170,8 @@ class Case:
             "release": RELEASE,
             "table": STAGES,
             "stress_moves": MOVES,
+            "measured": False,
+            "wait": lambda: None,
         }
         return ExecutionWorker(**given | changes)  # type: ignore[arg-type]
 

@@ -464,9 +464,9 @@ read from 2026-11-02 to 2026-11-25, and none of 34 of SPY and QQQ from
 machine's clock can be off by that much. A written maximum under ten of them is
 refused, so the bound is never more than a tenth of the age it guards. Data's stage
 halts a decision whose clock is past the bound, as [The time
-servers](#the-time-servers) says. Until [#165](https://github.com/l3a0/ithildin-runtime/issues/165)
-checks the clock before each submit, one that goes wrong after that read makes an
-old quote read as fresh at the gate. Schwab's clock and the capture host's have no
+servers](#the-time-servers) says. Execution judges it again before it plans and at
+each read that hands the gate its `now`, so one that goes wrong after data's read
+halts the order rather than making an old quote read as fresh. Schwab's clock and the capture host's have no
 published bound.
 
 ##### When the age is measured
@@ -793,7 +793,7 @@ A machine's clock drifts, and nothing on the machine can see it. The clock dates
 
 [Both smear a leap second](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/set-time.html), meaning each spreads it out rather than jumping, so they agree through one. An ask that fails is asked again after 2 seconds, then 4, doubling up to the server's own interval.
 
-Each process that judges the clock asks for itself, on one thread per server, and keeps each server's last answer in memory. The code that does this is the sampler, `TimeServers` in `adapters/time_servers.py`. So no handler waits on the network, and a name lookup that hangs holds up neither the other server nor the order path. No cancel waits on a first answer. Each process starts its threads before its loop and stops them after it, and data and monitoring wait up to 5 seconds for both servers' first answers before their first decision, which [#258](https://github.com/l3a0/ithildin-runtime/issues/258) built. Execution waits for none, and [#165](https://github.com/l3a0/ithildin-runtime/issues/165) and [#269](https://github.com/l3a0/ithildin-runtime/issues/269) hold its checks of the clock. [Who judges the clock](#who-judges-the-clock-and-who-records-it) names the processes.
+Each process that judges the clock asks for itself, on one thread per server, and keeps each server's last answer in memory. The code that does this is the sampler, `TimeServers` in `adapters/time_servers.py`. So no handler waits on the network, and a name lookup that hangs holds up neither the other server nor the order path. No cancel waits on a first answer. Each process starts its threads before its loop and stops them after it, and data and monitoring wait up to 5 seconds for both servers' first answers before their first decision, which [#258](https://github.com/l3a0/ithildin-runtime/issues/258) built. Execution's process waits for none, because it serves a cancel and the kill switch from its start. Its send stage waits up to 5 seconds for both at the start of each decision instead, then judges one reading before it claims the decision. [Who judges the clock](#who-judges-the-clock-and-who-records-it) names the processes.
 
 #### How one answer is read
 
@@ -858,12 +858,12 @@ The bound on an answer's age, 300 seconds, is about four asks of the slower serv
 | Reader | When | Where the reading is recorded | Built on |
 | --- | --- | --- | --- |
 | Data's stage | Once a decision, after the last answer its read waits on | `Snapshot.clock`, stored before the halt | [#134](https://github.com/l3a0/ithildin-runtime/issues/134) |
-| Execution | At both reads of each submit's controls | As [#165](https://github.com/l3a0/ithildin-runtime/issues/165) proposes | [#165](https://github.com/l3a0/ithildin-runtime/issues/165) |
+| Execution | Before the send stage claims a decision, and at each read that hands the gate its `now`, checks an order's last moment or reads the day's loss at the clock's time | Only a fault's: its reason, which names each server's offset, error and age, goes in the decision's stored halt and, at a submit, in the order's `abandoned` entry | [#165](https://github.com/l3a0/ithildin-runtime/issues/165) |
 | Monitoring | From its start through the session, every 10 seconds | Each reading as one `CLOCK` line of the host's journal, with each server's asks and failures | [#258](https://github.com/l3a0/ithildin-runtime/issues/258) |
 
-Until [#165](https://github.com/l3a0/ithildin-runtime/issues/165) is built, nothing judges the clock against a time server between data's read and a submit. A later capture whose own clock is past a bound halts nothing in data, because the first capture counts. It raises the alarm that names the difference, and the check [#165](https://github.com/l3a0/ithildin-runtime/issues/165) holds is what stops an order then. The receive loop judges no clock, because it serves cancels and the stages that read no clock, and a halt there would stop both.
+Execution judges the clock again between data's read and a submit, so a clock that goes wrong after data's read stops the order there. A fault journals the order `abandoned` and halts the decision, and holds no account, because a clock gone wrong says nothing about a quote. A later capture whose own clock is past a bound halts nothing in data, because the first capture counts. It raises the alarm that names the difference, and execution's check is what stops an order then. A healthy reading of execution's is recorded nowhere, and monitoring's `CLOCK` line, a reading by another process on the same machine, is the nearest record. That is the price of adding no kind of journal entry. The receive loop judges no clock, because it serves cancels and the stages that read no clock, and a halt there would stop both.
 
-Whether a run measures its clock is `measured`, which data's handler takes with no default. Shadow, paper and live hand it true, so a history clock wired into a trading run halts. A backtest, the first run over past sessions and the command that measures a stress move hand it false. A replay of a recorded session hands `HistoryClock` the readings that session recorded, passes the `measured` that session passed, and the one rule judges them as it did then. Those readings are data's, each from the capture that counts for its decision.
+Whether a run measures its clock is `measured`, which data's handler and execution's worker take with no default. Shadow, paper and live hand it true, so a history clock wired into a trading run halts. A backtest, the first run over past sessions and the command that measures a stress move hand it false. A replay of a recorded session hands `HistoryClock` the readings that session recorded, passes the `measured` that session passed, and the one rule judges them as it did then. Those readings are data's, each from the capture that counts for its decision. So a replay of a session whose submit halted on execution's clock sends that order, and the order's `abandoned` entry in the session's own journal explains the difference.
 
 #### What nothing here can see
 

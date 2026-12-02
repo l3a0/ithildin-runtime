@@ -644,6 +644,7 @@ def test_an_account_that_cannot_be_used_reads_no_loss_and_says_so() -> None:
         alerts=made.alarms,
         retry=made.retry,
         pause=made.clock.wait,
+        measured=False,
     )
     result = made.send_attempt(made.sender(account=broken, brokers=Halt("no broker")))
     assert result.halt is not None

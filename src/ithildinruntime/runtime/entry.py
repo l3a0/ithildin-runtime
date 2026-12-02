@@ -24,8 +24,9 @@ How a worker runs, in order.
    monitoring's entry points start the time servers first and stop them after,
    and data's measures its clock outside a backtest, so no trading decision
    halts on "no time server was asked". Data and monitoring wait up to
-   `SERVERS_WAIT` for both servers' first answers, and execution, which serves
-   a cancel from its start, does not.
+   `SERVERS_WAIT` for both servers' first answers before they serve. Execution
+   serves a cancel and the kill switch from its start, so its send stage waits
+   up to `SERVERS_WAIT` at the start of each decision instead.
 3. **It runs the loop to the run's stop.** SIGTERM asks the loop to stop, and
    the process exits once the loop has drained.
 
@@ -456,9 +457,21 @@ def closed_day(plan: Plan) -> bool:
     return day not in table.sessions
 
 
-def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) -> int:
-    """Execution's worker, which settles its account once the loop has ended."""
+def run_execution(
+    worker: Worker, *, clock: Clock, measured: bool, servers: TimeServers | None
+) -> int:
+    """Execution's worker, which settles its account once the loop has ended.
+
+    `measured` says whether the clock is judged, and the send stage waits up to
+    `SERVERS_WAIT` for `servers`' first answers before each decision where it
+    is. `servers` is started before the loop and stopped after it.
+    """
     made: list[ExecutionWorker] = []
+
+    def wait() -> None:
+        if measured and servers is not None:
+            servers.wait(SERVERS_WAIT)
+
     # Whether the run's day holds no session, which the plan's check in `_serve` reads first.
     closed: dict[str, bool] = {}
 
@@ -478,6 +491,8 @@ def run_execution(worker: Worker, *, clock: Clock, servers: TimeServers | None) 
                 release=plan.release,
                 table=worker.table,
                 stress_moves=worker.stress_moves,
+                measured=measured,
+                wait=wait,
                 decisions=tuple(decision.at for decision in plan.decisions),
                 closed=closed[plan.run],
             )
@@ -606,8 +621,8 @@ def _with_servers(servers: TimeServers | None, serve: Callable[[], int], wait: b
     A first decision before both servers answer would halt on "no answer yet", so data
     and monitoring, which judge the clock, wait up to `SERVERS_WAIT`. One that still has
     none then halts on it, as it should. Execution passes no wait, because it serves a
-    cancel and the kill switch from its start and judges no reading yet, and no cancel
-    waits on a first answer.
+    cancel and the kill switch from its start, and no cancel waits on a first answer. Its
+    send stage waits instead, at the start of each decision, before it judges a reading.
     """
     if servers is None:
         return serve()
@@ -892,7 +907,9 @@ def serve(
     if component == "execution":
         if parts.clock is None:
             raise RuntimeError("execution's parts hold no clock")
-        return run_execution(worker, clock=parts.clock, servers=parts.servers)
+        return run_execution(
+            worker, clock=parts.clock, measured=parts.measured, servers=parts.servers
+        )
     cores = {"alpha": run_alpha, "cost": run_cost, "risk": run_risk, "portfolio": run_portfolio}
     return cores[component](worker)
 
