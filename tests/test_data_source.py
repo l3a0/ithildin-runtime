@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import csv
 import dataclasses
+import errno
 import hashlib
 import json
 import os
-import sys
 import threading
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -1259,19 +1259,22 @@ def test_13_an_interrupted_download_leaves_the_old_file_or_none(
     objects = tmp_path / "mirror" / "objects"
     held = {p.name: p.read_bytes() for p in objects.iterdir()}
     key = lakes.partition_key("GLD", before(LAST, 50))
-    real = mirror.os.replace
+    real = {"link": os.link, "replace": os.replace}
 
-    def dies(src_path, dst_path):
-        raise OSError("the machine lost power")
+    # The version record lands, and the object's link or rename dies.
+    def dies(name):
+        def call(src_path, dst_path, **kw):
+            if Path(dst_path).parent == objects:
+                raise OSError("the machine lost power")
+            return real[name](src_path, dst_path, **kw)
 
-    # A new file is linked into place and a damaged one replaced, so both die.
-    real_link = mirror.os.link
-    monkeypatch.setattr(mirror.os, "replace", dies)
-    monkeypatch.setattr(mirror.os, "link", dies)
-    with pytest.raises(OSError):
+        return call
+
+    monkeypatch.setattr(mirror.os, "link", dies("link"))
+    monkeypatch.setattr(mirror.os, "replace", dies("replace"))
+    with pytest.raises(Halt, match=f"^{key} could not be stored or linked in the mirror: OSError$"):
         src._mirror._download(key, None)
-    monkeypatch.setattr(mirror.os, "replace", real)
-    monkeypatch.setattr(mirror.os, "link", real_link)
+    monkeypatch.undo()
     after = {p.name: p.read_bytes() for p in objects.iterdir()}
     assert after == held
 
@@ -1301,9 +1304,6 @@ def test_13_a_damaged_copy_of_the_manifest_is_replaced(lake: Path, tmp_path: Pat
     assert hashlib.sha256(cached.read_bytes()).hexdigest() == first.manifest.sha256
 
 
-@pytest.mark.skipif(
-    sys.platform != "linux", reason="links an open file through /proc/self/fd, as Linux allows"
-)
 def test_13_a_decision_links_the_manifest_while_another_downloads_it(
     lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1311,7 +1311,8 @@ def test_13_a_decision_links_the_manifest_while_another_downloads_it(
 
     Linux's `link(2)` looks its source up, then refuses with ENOENT a source
     that has since lost its last name. Holding the manifest open models the
-    lookup, and linking through /proc/self/fd links that file and no other.
+    lookup, and the link refuses as Linux does once the name has moved to
+    another file.
     """
     from ithildinruntime.data import mirror
     from ithildinruntime.data.mirror import LakeRoot
@@ -1327,7 +1328,9 @@ def test_13_a_decision_links_the_manifest_while_another_downloads_it(
         try:
             other["busy"] = True
             other["root"] = held.open()
-            return real(f"/proc/self/fd/{found}", target, follow_symlinks=True)
+            if os.stat(source).st_ino != os.fstat(found).st_ino:
+                raise FileNotFoundError(errno.ENOENT, "the source lost its last name", source)
+            return real(source, target, **kw)
         finally:
             os.close(found)
 
@@ -1340,8 +1343,9 @@ def test_13_a_decision_links_the_manifest_while_another_downloads_it(
 
 
 def test_13_a_link_the_mirror_cannot_make_halts_and_leaves_no_root(
-    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    lake: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """The reason names no path, so one lasting fault reads as one halt at every decision."""
     from ithildinruntime.data import mirror
 
     src = make(lake, tmp_path)
@@ -1353,8 +1357,16 @@ def test_13_a_link_the_mirror_cannot_make_halts_and_leaves_no_root(
         return real(source, target, **kw)
 
     monkeypatch.setattr(mirror.os, "link", gone)
-    with pytest.raises(Halt, match=r"the mirror in .* failed: FileNotFoundError: "):
-        src.read(close(LAST))
+    reasons = []
+    for _ in range(2):
+        with pytest.raises(Halt) as halt:
+            src.read(close(LAST))
+        reasons.append(halt.value.reason)
+    assert (
+        reasons
+        == ["manifest.jsonl could not be stored or linked in the mirror: FileNotFoundError"] * 2
+    )
+    assert "No such file or directory" in caplog.text
     assert list((tmp_path / "mirror" / "roots").iterdir()) == []
 
 
@@ -1367,14 +1379,43 @@ def test_13_a_partition_the_mirror_cannot_link_halts(
     key = lakes.partition_key("GLD", LAST)
     real = os.link
 
-    def gone(source, target, **kw):
+    def full(source, target, **kw):
         if str(target).endswith(key) and "roots" in str(target):
-            raise FileNotFoundError(2, "No such file or directory", str(source))
+            raise OSError(errno.ENOSPC, "No space left on device", str(target))
         return real(source, target, **kw)
 
-    monkeypatch.setattr(mirror.os, "link", gone)
-    with pytest.raises(Halt, match=r"the mirror in .* failed: FileNotFoundError: "):
+    monkeypatch.setattr(mirror.os, "link", full)
+    with pytest.raises(Halt) as halt:
         src.read(close(LAST))
+    assert halt.value.reason == f"{key} could not be stored or linked in the mirror: OSError"
+
+
+def test_13_an_error_from_the_bucket_is_not_named_the_mirrors(lake: Path, tmp_path: Path) -> None:
+    """Only the mirror's own files halt as the mirror's, so a bucket's bug keeps its own alarm."""
+    bucket = Counting(FolderBucket(lake))
+    bucket.refuse["manifest.jsonl"] = ConnectionResetError("the bucket")
+    with pytest.raises(ConnectionResetError):
+        Mirror(bucket, tmp_path / "mirror").open()
+
+
+def test_13_a_damaged_copy_keeps_its_name_until_a_download_replaces_it(
+    lake: Path, tmp_path: Path
+) -> None:
+    held = Mirror(FolderBucket(lake), tmp_path / "mirror")
+    root = held.open()
+    key = lakes.partition_key("GLD", LAST)
+    held.add(root, key)
+    sha = root.files[key].sha256
+    cached = tmp_path / "mirror" / "objects" / sha
+    data = bytearray(cached.read_bytes())
+    data[100] ^= 1
+    cached.unlink()
+    cached.write_bytes(bytes(data))
+    assert held._held(key, sha) is None
+    assert cached.read_bytes() == bytes(data)
+    again = held.open()
+    held.add(again, key)
+    assert hashlib.sha256(cached.read_bytes()).hexdigest() == sha
 
 
 # 15. Places.
