@@ -16,8 +16,8 @@ level where the rewrite's planning starts" drill these in CI. They hold six thin
    claim left unsent under `load/` is pushed again and holds the ping.
 5. `parts_for` and `serve` hand monitoring the release's load and the `/proc`
    reader, and `MonitoringWorker` hands both to its watch.
-6. The CPU baseline the watch judges against is AWS's baseline for the machine
-   every `infra/*/vm.tf` launches, so a change of machine moves it too.
+6. The CPU baseline the watch judges against is AWS's baseline for every machine
+   named under `infra/`, so a change of machine moves it too.
 """
 
 from __future__ import annotations
@@ -655,27 +655,41 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
 BASELINES = {"t4g.small": 0.20, "t4g.medium": 0.20, "t4g.large": 0.30, "t4g.xlarge": 0.40}
 
 
-def test_the_cpu_baseline_is_the_baseline_of_every_machine_an_environment_launches() -> None:
-    """One `CPU_BASELINE` serves every environment's monitoring, so each `vm.tf` must match it.
+def test_the_cpu_baseline_is_the_baseline_of_every_machine_named_under_infra() -> None:
+    """One `CPU_BASELINE` serves every environment's monitoring, so every machine must match it.
 
-    A change of machine type that leaves `CPU_BASELINE` behind fails here, and so does a
-    second environment's VM on a machine with another baseline.
+    The scan reads every quoted EC2 type in every `.tf` and `.tfvars` file under `infra/`,
+    wherever it sits: a resource, a module input, a variable's default or a value. A change of
+    machine type that leaves `CPU_BASELINE` behind fails here, and so does a second
+    environment's VM on a machine with another baseline.
     """
-    infra = Path(__file__).resolve().parents[1] / "infra"
-    machines = {}
-    for vm in sorted(infra.glob("*/vm.tf")):
-        found = re.findall(r'^\s*instance_type\s*=\s*"([^"]+)"', vm.read_text(), re.MULTILINE)
-        assert len(found) == 1, f"{vm} names {found} as its machine"
-        machines[vm.parent.name] = found[0]
-    assert "shadow" in machines, machines
-    for environment, machine in machines.items():
-        assert machine in BASELINES, f"add {machine}'s baseline from AWS's table to BASELINES"
-        assert CPU_BASELINE == BASELINES[machine], (environment, machine)
-    assert CPU_LIMIT == round(0.75 * CPU_BASELINE, 9) == 0.225
-    # The runbook's load row quotes the limit and the baseline, so it moves with them.
-    runbook = (infra.parent / "docs" / "halts-and-drills.md").read_text(encoding="utf-8")
-    quoted = (
-        f"passes {CPU_LIMIT:.1%}, which is 75% of the baseline of {CPU_BASELINE:.0%} "
-        f"a `{machines['shadow']}` earns credits at"
+    root = Path(__file__).resolve().parents[1]
+    infra = root / "infra"
+    machine_type = re.compile(
+        r'"([a-z][a-z0-9]*\.(?:nano|micro|small|medium|large|[0-9]*xlarge|metal))"'
     )
-    assert quoted in runbook, quoted
+    named = {}
+    for path in sorted([*infra.rglob("*.tf"), *infra.rglob("*.tfvars")]):
+        if ".terraform" in path.parts:
+            continue
+        found = machine_type.findall(path.read_text(encoding="utf-8"))
+        if found:
+            named[path.relative_to(infra).as_posix()] = found
+    assert named.get("shadow/vm.tf") == ["t4g.large"], named
+    for where, machines in named.items():
+        for machine in machines:
+            assert machine in BASELINES, f"add {machine}'s baseline from AWS's table to BASELINES"
+            assert CPU_BASELINE == BASELINES[machine], (where, machine)
+    assert CPU_LIMIT == round(0.75 * CPU_BASELINE, 9) == 0.225
+    # The runbook's load row and the page on where each VM runs quote the limit and the
+    # baseline, so they move with them.
+    shadow = named["shadow/vm.tf"][0]
+    quoted = {
+        "docs/halts-and-drills.md": (
+            f"passes {CPU_LIMIT:.1%}, which is 75% of the baseline of {CPU_BASELINE:.0%} "
+            f"a `{shadow}` earns credits at"
+        ),
+        "docs/architecture/07-deployment.md": f"which is the `{shadow}`'s {CPU_BASELINE:.0%}.",
+    }
+    for page, words in quoted.items():
+        assert words in (root / page).read_text(encoding="utf-8"), (page, words)

@@ -123,7 +123,7 @@ is the most deployments whose containers fit in 75% of one VM's memory at
 the size per process measured on paper. At the estimate of 100 MB a
 process, one deployment's 16 containers on one VM take about 1.6 GB. On
 shadow they measured about 1.9 GiB, with about 2.9 GiB in use on the whole
-VM while idle, so shadow's VM has 8 GB and holds its one deployment under
+VM while idle, so shadow's VM has 8 GiB and holds its one deployment under
 that limit. Until the measurement on paper sets the limit, it stays at one
 deployment, so a second listed for a group pages. The next split past the limit is configuration rather than
 code: a mapping from account to VM group, with one Auto Scaling group per

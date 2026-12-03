@@ -151,8 +151,7 @@ DECISIONS_A_MINUTE = 1
 # 100x, build at 1x` proposes.
 PLANNING_LEVEL = 8
 # Deployments a VM group holds. design.md proposes it for #11, to be measured on paper. It
-# stays one until that measurement, though 75% of shadow's 8 GB machine would hold three
-# deployments at the estimate of 100 MB a process, so a second listed for a group pages.
+# stays one until that measurement, so a second listed for a group pages.
 GROUP_LIMIT = 1
 
 
