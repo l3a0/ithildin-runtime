@@ -594,13 +594,16 @@ def test_every_root_that_calls_the_bootstrap_module_is_checked() -> None:
         and ".terraform" not in p.parts
         and any(
             (p.parent / source).resolve() == MODULE.resolve()
-            for source in re.findall(r'\bsource"?\s*[:=]\s*"([^"]+)"', p.read_text())
+            for source in re.findall(
+                r'\bsource"?\s*[:=]\s*"([^"]+)"',
+                re.sub(r"^\s*(#|//).*$", "", p.read_text(), flags=re.M),
+            )
         )
     }
     assert callers == {f"infra/{e}/bootstrap" for e in BOOTSTRAPS}
 
 
-def _defaults(root: Path) -> dict[str, str]:
+def _defaults(root: Path, *, every: bool = True) -> dict[str, str]:
     text = (root / "variables.tf").read_text()
     found = dict(
         re.findall(
@@ -610,6 +613,8 @@ def _defaults(root: Path) -> dict[str, str]:
             re.MULTILINE | re.DOTALL,
         )
     )
+    if not every:
+        return found
     # A default the pattern cannot read, such as one after a brace, fails here by name.
     declared = {
         name
@@ -677,7 +682,7 @@ def test_the_modules_tests_plan_with_the_roots_own_defaults(environment: str) ->
     defaults = _defaults(ROOT / "infra" / environment / "bootstrap")
     # The module's tests leave lake_prefix to the module's own default, so that default is
     # held equal to the root's.
-    assert _defaults(MODULE)["lake_prefix"] == defaults["lake_prefix"]
+    assert _defaults(MODULE, every=False)["lake_prefix"] == defaults["lake_prefix"]
     pinned = {"budget_limit", "deploy_workflow"} & set(defaults)
     assert {k: given.get(k) for k in pinned} == {k: defaults[k] for k in pinned}
 

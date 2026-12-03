@@ -445,6 +445,16 @@ run "a_budget_finer_than_a_cent_is_refused" {
   expect_failures = [var.budget_limit]
 }
 
+run "a_budget_with_a_dot_and_no_cents_is_refused" {
+  command = plan
+
+  variables {
+    budget_limit = "50."
+  }
+
+  expect_failures = [var.budget_limit]
+}
+
 run "a_budget_of_dollars_and_dimes_is_accepted" {
   command = plan
 
