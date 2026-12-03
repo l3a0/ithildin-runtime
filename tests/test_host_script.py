@@ -1212,6 +1212,20 @@ def test_a_failed_pin_check_pages_its_own_reason_and_the_remedy_that_starts_the_
     assert "reset-failed ithildin-pin.service" not in body
 
 
+def test_a_failed_clock_step_pages_the_remedy_that_runs_it_before_the_hook(
+    tmp_path: Path,
+) -> None:
+    said = "chrony is not synchronised to 169.254.169.123 after 25 reads: its reference is none"
+    runs = {"run2": f"ithildin-provision: {said}\n"}
+    (body,) = provisioning_page(tmp_path, "ithildin-clock.service", runs)
+    assert f"It said: {said}" in body
+    # A step at its start limit runs again only once its failed state is cleared.
+    assert "`systemctl reset-failed ithildin-clock.service`" in body
+    # Starting the step alone would leave the launch hook that requires it unstarted.
+    assert "`systemctl restart ithildin-hook.service`" in body
+    assert "start it again" not in body
+
+
 def test_a_run_killed_before_its_own_line_never_quotes_an_earlier_run(tmp_path: Path) -> None:
     runs = {"run1": "ithildin-provision: the run starts on sha256:old\n", "run2": "Killed\n"}
     (body,) = provisioning_page(tmp_path, "ithildin-pin.service", runs)

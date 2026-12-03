@@ -1,4 +1,4 @@
-"""The VM's provisioning step: its settings, credentials, pin, firewall, hook and install.
+"""The VM's provisioning step: its settings, credentials, pin, firewall, hook, install and clock.
 
 The units under host/<environment>/systemd run each command as root on a VM in AWS,
 never on CI's one machine, whose units check writes its own stand-ins. Like
@@ -47,20 +47,31 @@ SHA-256, and installs them with item 6.
    ask 169.254.169.123 for the time.
 5. `hook` makes the pin check's resolve, pull, release check and removal, writes no
    pin, and completes the group's launch lifecycle hook, so the group counts a new VM
-   in service only once its release is verified and pulled. A boot that is no launch has no hook to
+   in service only once its release is verified and pulled and, through the clock unit
+   it requires, its clock is synchronised. A boot that is no launch has no hook to
    complete, which passes.
 
 6. `install <host> <environment>`, run once by the start-up data after it has checked each
    file, installs the environment's units, users, directories and the two scripts. CI's
    units check runs the same function on host/ci. No unit runs it, so its failure ends the
    start-up data, which leaves the launch hook uncompleted, rather than paging.
+7. `clock` makes Amazon Time Sync, at 169.254.169.123, chrony's one source, then waits
+   until chrony reports the clock synchronised to it. It replaces chrony's whole
+   configuration file, so neither Ubuntu's sources, which use NTS on a port the VM's
+   security group never opens, nor a later image's, are read. chrony's default
+   `authselectmode mix` gives each NTS source the `require` option, and while none of
+   them can be reached chrony never sets the clock, so they are left out rather than
+   left in and overruled with `authselectmode ignore`. The hook requires this unit, so
+   a VM whose clock never synchronises at a launch is never put in service, and it
+   pages.
 
-Nothing it prints names a credential, an address or an account, so no AWS answer's
-message is printed, only its code. Each failure ends with 1 and one line saying why,
-and the unit's `OnFailure` handler pages it with that line, except the settings step's
-own, which comes before the push topic's address exists. So the session-ready check,
-which infra/shadow holds beside the VM group, catches a VM that never gets that far before a
-session, and the dead-man check catches one that reboots into that failure during one.
+Nothing it prints names a credential, an account or an address other than a time
+server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
+and one line saying why, and the unit's `OnFailure` handler pages it with that line,
+except the settings step's own, which comes before the push topic's address exists. So
+the session-ready check, which infra/shadow holds beside the VM group, catches a VM that
+never gets that far before a session, and the dead-man check catches one that reboots into
+that failure during one.
 """
 
 from __future__ import annotations
@@ -1002,6 +1013,76 @@ def install(host: Path, environment: str, root: Path = Path("/"), runner: Run = 
     say(f"installed the {environment} units, users, directories and scripts")
 
 
+# -- 7. the clock -----------------------------------------------------------------------
+
+# Amazon Time Sync at its link-local address, which adapters/time_servers.py asks too and
+# tests/test_provision.py holds equal to it. It smears a leap second, so the file names no
+# list of leap seconds, which would have chrony insert one the server spreads out.
+TIME_SERVER = "169.254.169.123"
+CHRONY_CONF = Path("/etc/chrony/chrony.conf")
+# The whole file. It names no `confdir` or `sourcedir`, so chrony reads no other file of
+# sources or settings, and `makestep` steps a clock more than a second off in chrony's
+# first three updates rather than slewing it for minutes.
+CHRONY = f"""# Written by host/ithildin_provision.py's clock step, in place of Ubuntu's file.
+# Amazon Time Sync is chrony's one source. Any other file under /etc/chrony is not read.
+server {TIME_SERVER} prefer iburst minpoll 4 maxpoll 4
+makestep 1 3
+driftfile /var/lib/chrony/chrony.drift
+logdir /var/log/chrony
+maxupdateskew 100.0
+rtcsync
+"""
+# How long chrony's restart may take, and how often, how far apart and how long each read
+# of its state is made before the step gives up, about two minutes in all. `iburst` has
+# chrony's first update within about ten seconds of its start.
+RESTART_TIMEOUT = 60
+CLOCK_TRIES = 25
+CLOCK_PAUSE = 5.0
+CHRONYC_TIMEOUT = 10
+
+
+def tracking(text: str) -> tuple[str, str]:
+    """The address chrony's clock follows and its leap status, from `chronyc -n tracking`.
+
+    An unsynchronised chrony names reference `00000000 ()` and the status `Not
+    synchronised`, and a line that is missing reads as empty.
+    """
+    reference = re.search(r"^Reference ID\s*:\s*[0-9A-Fa-f]+ \(([^)]*)\)\s*$", text, re.M)
+    leap = re.search(r"^Leap status\s*:\s*(.*?)\s*$", text, re.M)
+    return (reference.group(1) if reference else "", leap.group(1) if leap else "")
+
+
+def keep_time(
+    runner: Run = run, pause: Callable[[float], None] = time.sleep, conf: Path | None = None
+) -> None:
+    """Make Amazon Time Sync chrony's one source and wait until the clock follows it."""
+    path = conf or CHRONY_CONF
+    try:
+        held = path.read_text()
+    except FileNotFoundError:
+        raise Failed(f"chrony is not installed: {path} is missing") from None
+    if held != CHRONY:
+        write_file(path, CHRONY, mode=0o644)
+        restarted = runner(["systemctl", "restart", "chrony.service"], None, RESTART_TIMEOUT)
+        if restarted.returncode != 0:
+            raise Failed(f"chrony did not restart: {last_line(restarted.stderr)}")
+    reference, leap = "", ""
+    for n in range(CLOCK_TRIES):
+        read = runner(["chronyc", "-n", "tracking"], None, CHRONYC_TIMEOUT)
+        reference, leap = tracking(read.stdout) if read.returncode == 0 else ("", "")
+        if reference == TIME_SERVER and leap == "Normal":
+            say(f"the clock follows {TIME_SERVER} alone, and chrony reports it synchronised")
+            return
+        if read.returncode != 0:
+            leap = f"unread, {last_line(read.stderr)}"
+        if n < CLOCK_TRIES - 1:
+            pause(CLOCK_PAUSE)
+    raise Failed(
+        f"chrony is not synchronised to {TIME_SERVER} after {CLOCK_TRIES} reads: "
+        f"its reference is {reference or 'none'} and its leap status {leap or 'missing'}"
+    )
+
+
 # -- the commands -----------------------------------------------------------------------
 
 
@@ -1015,7 +1096,8 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
-        "command", choices=("settings", "credentials", "pin", "firewall", "hook", "install")
+        "command",
+        choices=("settings", "credentials", "pin", "firewall", "hook", "install", "clock"),
     )
     parser.add_argument("host", nargs="?", type=Path, help="install: the folder holding host/")
     parser.add_argument("environment", nargs="?", help="install: the environment's folder")
@@ -1029,6 +1111,9 @@ def main(
             return 0
         if command == "firewall":
             write_firewall(runner)
+            return 0
+        if command == "clock":
+            keep_time(runner, pause)
             return 0
         machine = read_machine()
         identity, own = metadata(opener)

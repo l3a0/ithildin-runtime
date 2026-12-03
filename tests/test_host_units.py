@@ -359,6 +359,7 @@ PROVISIONING = {
     "ithildin-credentials.timer",
     "ithildin-pin.service",
     "ithildin-hook.service",
+    "ithildin-clock.service",
 }
 PIN = "systemd/ithildin-pin.service"
 

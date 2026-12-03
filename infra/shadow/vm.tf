@@ -60,9 +60,9 @@ locals {
 
   # The longest the start-up data may run, which it enforces on itself.
   install_limit = 900
-  # The units the hook waits on run one after another, settings, firewall and hook, up to
-  # their TimeoutStartSec in runtime/units.py's PROVISION_TIMEOUTS: 300, 600 and 1500
-  # seconds, 2,400 in all. The heartbeat covers those and the install, with five minutes
+  # The units the hook waits on run one after another, settings, then firewall beside the
+  # clock, then hook, up to their TimeoutStartSec in runtime/units.py's PROVISION_TIMEOUTS:
+  # 300, the firewall's 600 over the clock's 500, and 1500 seconds, 2,400 in all. The heartbeat covers those and the install, with five minutes
   # to spare, so a slow VM that would pass is not abandoned. tests/test_shadow_vm.py holds
   # it above that sum.
   hook_timeout = 3600
