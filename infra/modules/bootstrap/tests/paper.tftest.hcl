@@ -274,6 +274,57 @@ run "an_account_that_is_not_letters_then_digits_is_refused" {
   expect_failures = [var.account]
 }
 
+# Values just outside each name's pattern, since the name enters every role, queue and ARN.
+run "an_environment_with_a_digit_is_refused" {
+  command = plan
+
+  variables {
+    environment = "paper1"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "an_environment_with_a_hyphen_is_refused" {
+  command = plan
+
+  variables {
+    environment = "paper-x"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "an_environment_with_a_capital_is_refused" {
+  command = plan
+
+  variables {
+    environment = "Paper"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "an_account_with_no_digits_is_refused" {
+  command = plan
+
+  variables {
+    account = "paper"
+  }
+
+  expect_failures = [var.account]
+}
+
+run "an_account_that_starts_with_a_digit_is_refused" {
+  command = plan
+
+  variables {
+    account = "1paper"
+  }
+
+  expect_failures = [var.account]
+}
+
 run "a_budget_of_zero_dollars_is_refused" {
   command = plan
 

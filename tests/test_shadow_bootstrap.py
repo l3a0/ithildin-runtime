@@ -616,9 +616,33 @@ def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
     passed = dict(re.findall(r"^\s*([a-z_]+)\s*=\s*(\S+)\s*$", call, re.MULTILINE))
     assert {k: v.strip('"') for k, v in passed.items()} == arguments
     assert _defaults(root) == defaults
-    # OpenTofu refuses an import inside a module, so each adoption lands in the module here.
-    imports = re.findall(r"^\s*to\s*=\s*(\S+)\s*$", text, re.MULTILINE)
-    assert [i for i in imports if not i.startswith("module.bootstrap.")] == []
+    # OpenTofu refuses an import inside a module, so each root adopts the state bucket the
+    # owner creates by hand, and Auto Scaling's role where the account holds it, into the
+    # module, each only behind its own switch.
+    imports = re.findall(
+        r"^import\s+\{\n\s*for_each\s*=\s*var\.([a-z_]+) \?[^\n]*\n\s*to\s*=\s*(\S+)\n",
+        text,
+        re.MULTILINE,
+    )
+    assert len(imports) == text.count("import {")
+    assert imports == [
+        ("adopt_existing", "module.bootstrap.aws_s3_bucket.state"),
+        ("adopt_autoscaling_role", "module.bootstrap.aws_iam_service_linked_role.autoscaling"),
+    ]
+
+
+@pytest.mark.parametrize("environment", BOOTSTRAPS)
+def test_the_modules_tests_plan_with_the_roots_own_defaults(environment: str) -> None:
+    # The module's tests set their inputs themselves, so a budget they pin at 50 holds the
+    # root's budget only while the root's default is the value the test passes.
+    test = (MODULE / "tests" / f"{environment}.tftest.hcl").read_text()
+    block = re.search(r"^variables \{\n(.*?)^\}", test, re.MULTILINE | re.DOTALL)
+    assert block is not None
+    given = dict(re.findall(r'^\s*([a-z_]+)\s*=\s*"([^"]*)"', block.group(1), re.MULTILINE))
+    defaults = _defaults(ROOT / "infra" / environment / "bootstrap")
+    assert {k: given.get(k) for k in defaults if k != "lake_prefix"} == {
+        k: v for k, v in defaults.items() if k != "lake_prefix"
+    }
 
 
 def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> None:
