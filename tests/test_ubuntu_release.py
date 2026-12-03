@@ -18,14 +18,15 @@ So .ubuntu-version names the release once, and these cases hold the rest to it.
 4. The prose that names the release, in `Dockerfile`'s header, `image.yml`'s header and
    07-deployment.md, names no other.
 
-5. The VM's launch template refuses, at plan, an image that is not Canonical's, for
-   arm64, of the release the file names. The image is pinned by id, so only AWS can say
-   its name, and `infra/shadow/tests/shadow.tftest.hcl` refuses an image of 24.04 under
-   the mock. Here the precondition is held to read the file and nothing else.
+5. The VM's image is baked from Canonical's image for arm64 of the release the file
+   names, and both the image's recipe and the VM's launch template refuse, at plan, a
+   parent that is anything else. The parent is pinned by id, so only AWS can say its
+   name, and `infra/shadow/tests/shadow.tftest.hcl` refuses a parent of 24.04 under the
+   mock. Here the precondition is held to read the file and nothing else.
 
 Moving the platform to another release starts with .ubuntu-version, and these cases fail
-on each place that still names the old one. A move also changes the VM's pinned image,
-which the plan then refuses until it is Canonical's image of the new release.
+on each place that still names the old one. A move also changes the VM image's pinned
+parent, which the plan then refuses until it is Canonical's image of the new release.
 """
 
 from __future__ import annotations
@@ -249,12 +250,20 @@ def test_the_release_s_runners_and_a_called_workflow_pass() -> None:
 
 
 def test_the_vm_image_is_held_to_the_named_release() -> None:
-    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
-    reads = re.findall(r'ubuntu_release\s*=\s*trimspace\(file\("([^"]+)"\)\)', vm)
+    shadow = ROOT / "infra" / "shadow"
+    image = (shadow / "vm_image.tf").read_text()
+    vm = (shadow / "vm.tf").read_text()
+    reads = re.findall(r'ubuntu_release\s*=\s*trimspace\(file\("([^"]+)"\)\)', image + vm)
     assert reads == ["${path.module}/../../.ubuntu-version"]
-    assert 'strcontains(data.aws_ami.vm.name, "-${local.ubuntu_release}-arm64-server-")' in vm
-    assert 'data.aws_ami.vm.architecture == "arm64"' in vm
-    assert "data.aws_ami.vm.owner_id == local.canonical" in vm
-    # The image the template boots is the one the lookup reads.
-    assert re.search(r"^\s*image_id\s*=\s*local\.image_id$", vm, re.MULTILINE)
-    assert re.search(r"values\s*=\s*\[local\.image_id\]", vm)
+    # The recipe and the launch template each hold the parent to the release.
+    for text in (image, vm):
+        held = 'strcontains(data.aws_ami.parent.name, "-${local.ubuntu_release}-arm64-server-")'
+        assert held in text
+        assert 'data.aws_ami.parent.architecture == "arm64"' in text
+        assert "data.aws_ami.parent.owner_id == local.canonical" in text
+    # The parent the recipe builds from is the one the lookup reads.
+    assert re.search(r"^\s*parent_image\s*=\s*local\.parent_image$", image, re.MULTILINE)
+    assert re.search(r"values\s*=\s*\[local\.parent_image\]", image)
+    # The image the template boots was baked from that parent.
+    assert re.search(r"^\s*image_id\s*=\s*local\.vm_image$", vm, re.MULTILINE)
+    assert '"ithildin:parent-image", "") == local.parent_image' in vm

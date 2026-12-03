@@ -51,7 +51,7 @@ module "bootstrap" {
   lake_prefix      = var.lake_prefix
 }
 
-# OpenTofu refuses an import block inside a module, so the two adoptions sit here.
+# OpenTofu refuses an import block inside a module, so the three adoptions sit here.
 
 # The owner creates the state bucket with one `aws s3api create-bucket`, and this adopts it,
 # because the backend that holds this configuration's state must exist before the first
@@ -67,6 +67,14 @@ import {
 import {
   for_each = var.adopt_autoscaling_role ? toset(["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"]) : toset([])
   to       = module.bootstrap.aws_iam_service_linked_role.autoscaling
+  id       = each.value
+}
+
+# An account that already holds EC2 Image Builder's service-linked role, from an image built
+# by hand, adopts it.
+import {
+  for_each = var.adopt_imagebuilder_role ? toset(["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/imagebuilder.amazonaws.com/AWSServiceRoleForImageBuilder"]) : toset([])
+  to       = module.bootstrap.aws_iam_service_linked_role.imagebuilder[0]
   id       = each.value
 }
 

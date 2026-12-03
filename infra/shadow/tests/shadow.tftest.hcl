@@ -34,12 +34,25 @@ mock_provider "aws" {
     }
   }
 
-  # Canonical's image as AWS describes it.
+  # The VM's image as AWS describes one this account baked, with the tags Image Builder's
+  # distribution gives it. The parent's own description is overridden below.
   mock_data "aws_ami" {
     defaults = {
-      owner_id     = "099720109477"
+      owner_id     = "000000000000"
       architecture = "arm64"
-      name         = "ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-arm64-server-20261127"
+      name         = "ithildin-shadow-vm-0123456789abcdef-2026-12-03T00-00-00.000Z"
+      tags = {
+        "ithildin:environment"  = "shadow"
+        "ithildin:parent-image" = "ami-031e7294c1e3c8a56"
+      }
+    }
+  }
+
+  # An image of these inputs is already built, so a plan builds none. The run
+  # "an_image_is_built_only_where_none_of_its_inputs_exists" finds none.
+  mock_data "aws_ami_ids" {
+    defaults = {
+      ids = ["ami-0b4ed0000000000a1"]
     }
   }
 
@@ -61,11 +74,56 @@ mock_provider "aws" {
     }
   }
 
+  # Image Builder's records, whose ARNs the next record checks.
+  mock_resource "aws_imagebuilder_component" {
+    defaults = {
+      arn = "arn:aws:imagebuilder:us-east-1:000000000000:component/ithildin-shadow-vm-0123456789abcdef/1.0.0/1"
+    }
+  }
+
+  mock_resource "aws_imagebuilder_image_recipe" {
+    defaults = {
+      arn = "arn:aws:imagebuilder:us-east-1:000000000000:image-recipe/ithildin-shadow-vm-0123456789abcdef/1.0.0"
+    }
+  }
+
+  mock_resource "aws_imagebuilder_distribution_configuration" {
+    defaults = {
+      arn = "arn:aws:imagebuilder:us-east-1:000000000000:distribution-configuration/ithildin-shadow-vm-0123456789abcdef"
+    }
+  }
+
+  mock_resource "aws_imagebuilder_infrastructure_configuration" {
+    defaults = {
+      arn = "arn:aws:imagebuilder:us-east-1:000000000000:infrastructure-configuration/ithildin-shadow-vm"
+    }
+  }
+
+  # A build's output, the image it made.
+  mock_resource "aws_imagebuilder_image" {
+    defaults = {
+      output_resources = [{
+        amis       = [{ account_id = "000000000000", description = "", image = "ami-0b4ed0000000000b2", name = "ithildin-shadow-vm", region = "us-east-1" }]
+        containers = []
+      }]
+    }
+  }
+
   mock_resource "aws_launch_template" {
     defaults = {
       id             = "lt-0123456789abcdef0"
       latest_version = 1
     }
+  }
+}
+
+# Canonical's image as AWS describes it.
+override_data {
+  target = data.aws_ami.parent
+  values = {
+    owner_id     = "099720109477"
+    architecture = "arm64"
+    name         = "ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-arm64-server-20261127"
   }
 }
 
@@ -165,8 +223,13 @@ run "the_group_is_one_vm_from_a_numbered_template_version_held_by_its_launch_hoo
   }
 }
 
-run "the_launch_template_is_the_owners_machine_on_canonicals_image_with_imdsv2_alone" {
+run "the_launch_template_is_the_owners_machine_on_the_baked_image_with_imdsv2_alone" {
   command = plan
+
+  assert {
+    condition     = aws_launch_template.vm.image_id == "ami-0b4ed0000000000a1" && output.vm.image == "ami-0b4ed0000000000a1"
+    error_message = "The launch template does not name the image the lookup found by the inputs' key."
+  }
 
   assert {
     condition = (
@@ -242,6 +305,7 @@ run "every_ec2_resource_and_the_group_carry_the_environment_tag" {
     condition = alltrue([for tags in [
       aws_vpc.vm.tags, aws_internet_gateway.vm.tags, aws_subnet.vm.tags, aws_route_table.vm.tags,
       aws_vpc_endpoint.s3.tags, aws_security_group.vm.tags, aws_launch_template.vm.tags,
+      aws_imagebuilder_infrastructure_configuration.vm.tags,
     ] : tags["ithildin:environment"] == "shadow"])
     error_message = "An EC2 resource lacks the tag the apply role's grants require."
   }
@@ -256,7 +320,7 @@ run "an_image_of_another_ubuntu_release_is_refused" {
   command = plan
 
   override_data {
-    target = data.aws_ami.vm
+    target = data.aws_ami.parent
     values = {
       owner_id     = "099720109477"
       architecture = "arm64"
@@ -271,7 +335,7 @@ run "an_image_of_another_owner_is_refused" {
   command = plan
 
   override_data {
-    target = data.aws_ami.vm
+    target = data.aws_ami.parent
     values = {
       owner_id     = "111111111111"
       architecture = "arm64"
@@ -280,6 +344,211 @@ run "an_image_of_another_owner_is_refused" {
   }
 
   expect_failures = [aws_launch_template.vm]
+}
+
+run "an_image_baked_from_another_parent_is_refused" {
+  command = plan
+
+  override_data {
+    target = data.aws_ami.vm
+    values = {
+      architecture = "arm64"
+      tags = {
+        "ithildin:environment"  = "shadow"
+        "ithildin:parent-image" = "ami-0000000000000000f"
+      }
+    }
+  }
+
+  expect_failures = [aws_launch_template.vm]
+}
+
+run "an_image_baked_for_another_environment_is_refused" {
+  command = plan
+
+  override_data {
+    target = data.aws_ami.vm
+    values = {
+      architecture = "arm64"
+      tags = {
+        "ithildin:environment"  = "paper"
+        "ithildin:parent-image" = "ami-031e7294c1e3c8a56"
+      }
+    }
+  }
+
+  expect_failures = [aws_launch_template.vm]
+}
+
+run "an_image_for_another_architecture_is_refused" {
+  command = plan
+
+  override_data {
+    target = data.aws_ami.vm
+    values = {
+      architecture = "x86_64"
+      tags = {
+        "ithildin:environment"  = "shadow"
+        "ithildin:parent-image" = "ami-031e7294c1e3c8a56"
+      }
+    }
+  }
+
+  expect_failures = [aws_launch_template.vm]
+}
+
+run "a_found_image_builds_nothing" {
+  command = plan
+
+  assert {
+    condition = (
+      length(aws_imagebuilder_component.vm) == 0
+      && length(aws_imagebuilder_image_recipe.vm) == 0
+      && length(aws_imagebuilder_distribution_configuration.vm) == 0
+      && length(aws_imagebuilder_image.vm) == 0
+    )
+    error_message = "A plan builds an image although one of the same inputs exists."
+  }
+
+  # The lookup reads only this account's available images that carry the key and shadow's tag.
+  assert {
+    condition = (
+      data.aws_ami_ids.built.owners == tolist(["self"])
+      && { for f in data.aws_ami_ids.built.filter : f.name => toset(f.values) } == {
+        "tag:ithildin:image-key"   = toset([output.vm.image_key])
+        "tag:ithildin:environment" = toset(["shadow"])
+        "state"                    = toset(["available"])
+      }
+      && data.aws_ami.vm.owners == tolist(["self"])
+    )
+    error_message = "The image lookup reads images other than this account's, of these inputs, for shadow."
+  }
+}
+
+run "an_image_is_built_only_where_none_of_its_inputs_exists" {
+  command = plan
+
+  override_data {
+    target = data.aws_ami_ids.built
+    values = {
+      ids = []
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_imagebuilder_component.vm) == 1
+      && length(aws_imagebuilder_image_recipe.vm) == 1
+      && length(aws_imagebuilder_distribution_configuration.vm) == 1
+      && length(aws_imagebuilder_image.vm) == 1
+    )
+    error_message = "A plan with no image of its inputs builds none."
+  }
+
+  # Every record of one build is named by the key, so a build of other inputs never meets it.
+  assert {
+    condition = (
+      aws_imagebuilder_component.vm[0].name == "ithildin-shadow-vm-${output.vm.image_key}"
+      && aws_imagebuilder_image_recipe.vm[0].name == aws_imagebuilder_component.vm[0].name
+      && aws_imagebuilder_distribution_configuration.vm[0].name == aws_imagebuilder_component.vm[0].name
+      && can(regex("^[0-9a-f]{16}$", output.vm.image_key))
+    )
+    error_message = "A build's records are not named ithildin-shadow-vm-<key>."
+  }
+
+  # The component builds, then checks, with the two scripts.
+  assert {
+    condition = (
+      [for p in yamldecode(aws_imagebuilder_component.vm[0].data).phases : p.name] == ["build", "validate"]
+      && strcontains(yamldecode(aws_imagebuilder_component.vm[0].data).phases[0].steps[0].inputs.commands[0], "URIs: https://snapshot.ubuntu.com/ubuntu/20261130T000000Z\n")
+      && strcontains(yamldecode(aws_imagebuilder_component.vm[0].data).phases[0].steps[0].inputs.commands[0], "\nTypes: deb\n")
+      && strcontains(yamldecode(aws_imagebuilder_component.vm[0].data).phases[0].steps[0].inputs.commands[0], "echo \"8951c515bd53f48b5b98803441d88673651beac96cebbc07a04c3311867148e5  $gh_deb\" | sha256sum -c --quiet\ndpkg -i")
+      && strcontains(yamldecode(aws_imagebuilder_component.vm[0].data).phases[1].steps[0].inputs.commands[0], "= \"2.106.0\"")
+      && aws_imagebuilder_component.vm[0].platform == "Linux"
+    )
+    error_message = "The component does not install Docker from the snapshot and gh by its SHA-256, then check the image."
+  }
+
+  assert {
+    condition = (
+      aws_imagebuilder_image_recipe.vm[0].parent_image == "ami-031e7294c1e3c8a56"
+      && aws_imagebuilder_image_recipe.vm[0].systems_manager_agent[0].uninstall_after_build == false
+      && length(aws_imagebuilder_image_recipe.vm[0].component) == 1
+    )
+    error_message = "The recipe does not bake the one component into Canonical's pinned image."
+  }
+
+  assert {
+    condition = (
+      [for d in aws_imagebuilder_distribution_configuration.vm[0].distribution : one(d.ami_distribution_configuration).ami_tags] == [tomap({
+        Name                    = "ithildin-shadow-vm"
+        "ithildin:environment"  = "shadow"
+        "ithildin:image-key"    = output.vm.image_key
+        "ithildin:parent-image" = "ami-031e7294c1e3c8a56"
+        "ithildin:apt-snapshot" = "20261130T000000Z"
+        "ithildin:gh-version"   = "2.106.0"
+      })]
+      && [for d in aws_imagebuilder_distribution_configuration.vm[0].distribution : d.region] == ["us-east-1"]
+    )
+    error_message = "The image does not carry its key, its parent, its pins and shadow's tag, in shadow's region."
+  }
+
+  assert {
+    condition = (
+      aws_imagebuilder_image.vm[0].image_tests_configuration[0].image_tests_enabled == false
+      && aws_imagebuilder_image.vm[0].enhanced_image_metadata_enabled == false
+    )
+    error_message = "The build runs Image Builder's test phase or its inventory, which the VM's own launch hook stands in for."
+  }
+
+  assert {
+    condition     = aws_launch_template.vm.image_id == "ami-0b4ed0000000000b2"
+    error_message = "The launch template does not name the image the build made."
+  }
+}
+
+run "an_image_is_built_only_from_canonicals_image_of_the_release" {
+  command = plan
+
+  override_data {
+    target = data.aws_ami_ids.built
+    values = {
+      ids = []
+    }
+  }
+
+  override_data {
+    target = data.aws_ami.parent
+    values = {
+      owner_id     = "099720109477"
+      architecture = "arm64"
+      name         = "ubuntu/images/hvm-ssd-gp3/ubuntu-noble-24.04-arm64-server-20261127"
+    }
+  }
+
+  expect_failures = [aws_imagebuilder_image_recipe.vm]
+}
+
+run "the_image_build_runs_in_the_vms_network_on_its_machine_with_imdsv2_alone" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_imagebuilder_infrastructure_configuration.vm.instance_profile_name == "ithildin-shadow-image"
+      && aws_imagebuilder_infrastructure_configuration.vm.instance_types == toset(["t4g.large"])
+      && aws_imagebuilder_infrastructure_configuration.vm.terminate_instance_on_failure == true
+      && aws_imagebuilder_infrastructure_configuration.vm.instance_metadata_options[0].http_tokens == "required"
+      && aws_imagebuilder_infrastructure_configuration.vm.instance_metadata_options[0].http_put_response_hop_limit == 1
+      && aws_imagebuilder_infrastructure_configuration.vm.resource_tags["ithildin:environment"] == "shadow"
+    )
+    error_message = "The image build does not run on the VM's machine type, under the image build's role, with IMDSv2 alone, terminated on failure."
+  }
+
+  # The build reaches the internet through a public address, which the subnet gives it.
+  assert {
+    condition     = aws_subnet.vm.map_public_ip_on_launch == true
+    error_message = "The subnet gives the image build no public address, so it cannot reach its packages."
+  }
 }
 
 run "the_session_ready_check_is_due_on_the_releases_schedule_with_its_boundaries" {

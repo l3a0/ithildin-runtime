@@ -213,7 +213,8 @@
       "NotResource": [
         "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-due",
         "arn:aws:iam::000000000000:role/ithildin-shadow-session-ready-shadow-route",
-        "arn:aws:iam::000000000000:role/ithildin-shadow-vm"
+        "arn:aws:iam::000000000000:role/ithildin-shadow-vm",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-image"
       ],
       "Sid": "RefusePassingAnyOtherRole"
     },

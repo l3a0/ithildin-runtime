@@ -153,7 +153,24 @@ def stage(stage_name: str, name: str = "result") -> str:
 
 
 PROCESSES = ("supervisor", *WORKERS)
-EVERY_ROLE = ("apply", "deploy", "vm", *PROCESSES)
+EVERY_ROLE = ("apply", "deploy", "vm", "image", *PROCESSES)
+
+
+def imagebuilder(resource: str) -> str:
+    return f"arn:aws:imagebuilder:{REGION_ACCOUNT}:{resource}"
+
+
+# A name of the VM's image's Image Builder records, which carry the image's key.
+KEYED = "ithildin-shadow-vm-0123456789abcdef"
+
+
+def log_group(name: str) -> str:
+    return f"arn:aws:logs:{REGION_ACCOUNT}:log-group:{name}:*"
+
+
+def image(name: str = "ami-1") -> str:
+    return f"arn:aws:ec2:us-east-1::image/{name}"
+
 
 # (role, action, resource, allowed). Each allowed row is a call the code makes at the
 # commit that wrote it, and each refused row is one Rule 5 refuses.
@@ -361,10 +378,57 @@ ROWS = [
     ("apply", "scheduler:CreateScheduleGroup", schedule("schedule-group/other"), False),
     ("apply", "scheduler:CreateSchedule", schedule("schedule/other/x"), False),
     ("apply", "scheduler:UpdateSchedule", schedule("schedule/other/x"), False),
+    # The apply role builds the VM's image under the VM's name in Image Builder, and
+    # deletes none of Image Builder's records.
+    *[
+        ("apply", action, imagebuilder(resource), True)
+        for action, resource in (
+            ("imagebuilder:CreateComponent", f"component/{KEYED}/1.0.0/1"),
+            ("imagebuilder:CreateImageRecipe", f"image-recipe/{KEYED}/1.0.0"),
+            ("imagebuilder:CreateImage", f"image/{KEYED}/1.0.0/1"),
+            ("imagebuilder:GetImage", f"image/{KEYED}/1.0.0/1"),
+            (
+                "imagebuilder:UpdateInfrastructureConfiguration",
+                "infrastructure-configuration/ithildin-shadow-vm",
+            ),
+        )
+    ],
+    *[
+        ("apply", action, imagebuilder(resource), False)
+        for action, resource in (
+            ("imagebuilder:CreateComponent", "component/other/1.0.0/1"),
+            ("imagebuilder:CreateImage", "image/ithildin-paper-vm-0a/1.0.0/1"),
+            ("imagebuilder:DeleteImage", f"image/{KEYED}/1.0.0/1"),
+            ("imagebuilder:DeleteComponent", f"component/{KEYED}/1.0.0/1"),
+            ("imagebuilder:CreateImagePipeline", "image-pipeline/ithildin-shadow-vm"),
+            ("imagebuilder:UpdateComponent", f"component/{KEYED}/1.0.0/1"),
+        )
+    ],
+    *[
+        ("apply", action, image(), False)
+        for action in ("ec2:CreateImage", "ec2:DeregisterImage", "ec2:ModifyImageAttribute")
+    ],
+    # The image build's instance reads the VM's image component and takes Image Builder's
+    # steps, and reaches nothing of the environment's.
+    ("image", "imagebuilder:GetComponent", imagebuilder(f"component/{KEYED}/1.0.0/1"), True),
+    ("image", "imagebuilder:GetComponent", imagebuilder("component/other/1.0.0/1"), False),
+    ("image", "ec2messages:GetMessages", "*", True),
+    ("image", "logs:PutLogEvents", log_group("/aws/imagebuilder/x"), True),
+    *[
+        ("image", action, resource, False)
+        for action, resource in (
+            ("s3:GetObject", obj(keys.release_pin_key())),
+            ("s3:ListBucket", BUCKET),
+            ("ssm:GetParameter", parameter("/ithildin/shadow/heartbeat/push_topic")),
+            ("sts:AssumeRole", "arn:aws:iam::000000000000:role/ithildin-shadow-data"),
+            ("autoscaling:CompleteLifecycleAction", VM_GROUP),
+            ("imagebuilder:CreateImage", imagebuilder("image/ithildin-shadow-vm-0a/1.0.0/1")),
+        )
+    ],
     # The VM's role and the processes' change nothing of the VM's network or group.
     *[
         (role, action, resource, False)
-        for role in ("deploy", "vm", *PROCESSES)
+        for role in ("deploy", "vm", "image", *PROCESSES)
         for action, resource in (
             ("ec2:CreateVpc", ec2("vpc/vpc-1")),
             ("ec2:AuthorizeSecurityGroupEgress", ec2("security-group/sg-1")),
@@ -532,7 +596,7 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     assert not re.search(r"^\s*module\s", text, re.MULTILINE)
     resources = [r for r in _resources(text) if r[0].startswith("aws_iam_")]
     policies = sorted(name for kind, name in resources if kind == "aws_iam_role_policy")
-    assert policies == ["apply", "deploy", "process", "vm"]
+    assert policies == ["apply", "deploy", "image", "process", "vm"]
     managed = sorted(name for kind, name in resources if kind == "aws_iam_policy")
     assert managed == ["apply_vm", "route_boundary", "schedule_boundary"]
     # Every attachment of a managed policy, to a role, a user or a group, goes through the
@@ -568,7 +632,13 @@ BOOTSTRAPS = {
             "simulated_broker": "true",
             **_PASSED_ON,
         },
-        {"budget_limit": "50", "deploy_workflow": "publish.yml", "lake_prefix": "lake", **_ADOPTS},
+        {
+            "budget_limit": "50",
+            "deploy_workflow": "publish.yml",
+            "lake_prefix": "lake",
+            "adopt_imagebuilder_role": "false",
+            **_ADOPTS,
+        },
     ),
     "paper": (
         ["main.tf", "variables.tf"],
@@ -653,11 +723,20 @@ def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
         assert switch is not None and target is not None and key is not None
         imports.add((switch.group(1), target.group(1), key.group(1)))
     assert len(imports) == len(blocks)
-    role = (
+    service_roles = (
         "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/"
-        "autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
     )
-    assert imports == {
+    role = f"{service_roles}autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+    # Only shadow builds the VM's image, so only shadow adopts Image Builder's role.
+    builds = {
+        (
+            f'var.adopt_imagebuilder_role ? toset(["{service_roles}'
+            'imagebuilder.amazonaws.com/AWSServiceRoleForImageBuilder"]) : toset([])',
+            "module.bootstrap.aws_iam_service_linked_role.imagebuilder[0]",
+            "each.value",
+        )
+    }
+    assert imports - builds == {
         (
             "var.adopt_existing ? toset([var.state_bucket]) : toset([])",
             "module.bootstrap.aws_s3_bucket.state",
@@ -669,6 +748,7 @@ def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
             "each.value",
         ),
     }
+    assert (imports & builds == builds) == (arguments["apply_changes_vm"] == "true")
 
 
 @pytest.mark.parametrize("environment", BOOTSTRAPS)
@@ -692,7 +772,12 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
     # block is missing or wrong would be destroyed and made again, and a role made again
     # breaks the trust each worker role holds in the VM's role. A resource added to the
     # module later needs no moved block, and goes in added_after_the_move.
-    added_after_the_move: set[str] = set()
+    added_after_the_move = {
+        "aws_iam_role.image",
+        "aws_iam_instance_profile.image",
+        "aws_iam_role_policy.image",
+        "aws_iam_service_linked_role.imagebuilder",
+    }
     counted = {"aws_iam_policy.apply_vm", "aws_iam_role.deploy", "aws_iam_role_policy.deploy"}
     _, module = _configuration(MODULE)
     declared = {f"{kind}.{name}" for kind, name in _resources(module)}
@@ -715,15 +800,18 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     # environment holds and the other does not, which no input explains.
     shadow = {p.stem: json.loads(p.read_text()) for p in POLICIES.glob("*.json")}
     paper = {p.stem: json.loads(p.read_text()) for p in PAPER_POLICIES.glob("*.json")}
-    # Paper has no deploy role, and its apply role holds no managed policy of VM grants.
-    assert sorted(paper) == sorted(set(shadow) - {"deploy", "apply-vm"})
+    # Paper has no deploy role, its apply role holds no managed policy of VM grants, and it
+    # bakes no image of its own.
+    assert sorted(paper) == sorted(set(shadow) - {"deploy", "apply-vm", "image"})
     expected = {name: _papers(doc) for name, doc in shadow.items() if name in paper}
-    # Paper's apply role passes no VM role and carries the refusal of VM changes.
+    # Paper's apply role passes neither the VM's role nor the image build's, and carries
+    # the refusal of VM changes.
     apply = expected["apply"]["Statement"]
     passing = [s for s in apply if s["Sid"] == "RefusePassingAnyOtherRole"][0]
-    vm_role = "arn:aws:iam::000000000000:role/ithildin-paper-vm"
-    assert vm_role in passing["NotResource"]
-    passing["NotResource"].remove(vm_role)
+    for name in ("vm", "image"):
+        role_arn = f"arn:aws:iam::000000000000:role/ithildin-paper-{name}"
+        assert role_arn in passing["NotResource"]
+        passing["NotResource"].remove(role_arn)
     vm_changes = [s for s in expected["vm"]["Statement"] if s["Sid"] == "RefuseChangingTheVM"]
     apply.insert(apply.index(passing) + 1, *vm_changes)
     # Paper's execution role holds no grant on the simulated broker's log.
@@ -764,10 +852,26 @@ VM_CHANGES = (
     "autoscaling:CreateLaunchConfiguration",
     "autoscaling:StartInstanceRefresh",
     "autoscaling:RollbackInstanceRefresh",
+    # The apply picks the VM's image from this account's images by their tags, so making an
+    # image, by EC2 or by Image Builder, changes what the VM runs too.
+    "ec2:CreateImage",
+    "ec2:RegisterImage",
+    "ec2:CopyImage",
+    "ec2:ImportImage",
+    "imagebuilder:CreateImage",
+    "imagebuilder:CreateComponent",
+    "imagebuilder:CreateImageRecipe",
+    "imagebuilder:CreateDistributionConfiguration",
+    "imagebuilder:UpdateDistributionConfiguration",
+    "imagebuilder:CreateInfrastructureConfiguration",
+    "imagebuilder:UpdateInfrastructureConfiguration",
+    "imagebuilder:CreateImagePipeline",
+    "imagebuilder:StartImagePipelineExecution",
+    "imagebuilder:ImportVmImage",
 )
 
 
-@pytest.mark.parametrize("role", ("deploy", "vm", *PROCESSES))
+@pytest.mark.parametrize("role", ("deploy", "vm", "image", *PROCESSES))
 @pytest.mark.parametrize("action", VM_CHANGES)
 def test_every_role_but_the_apply_role_refuses_each_change_that_runs_code_on_the_vm(role, action):
     for resource in (VM_GROUP, ec2("launch-template/lt-1"), ec2("instance/i-1")):
@@ -818,8 +922,17 @@ def test_each_ec2_resource_the_apply_role_creates_carries_shadows_tag_from_its_c
 def test_the_apply_role_launches_only_published_images_from_a_launch_template() -> None:
     # Canonical's images carry the owner alias "amazon", and an aliased image gives
     # ec2:Owner its alias, so a grant on Canonical's account alone launched nothing.
-    image = _statement("apply", "LaunchOnlyImagesAWSOrCanonicalPublish")
-    assert image["Condition"] == {"StringEquals": {"ec2:Owner": ["099720109477", "amazon"]}}
+    published = _statement("apply", "LaunchOnlyImagesAWSOrCanonicalPublish")
+    assert published["Condition"] == {"StringEquals": {"ec2:Owner": ["099720109477", "amazon"]}}
+    # The image this account bakes for the VM carries shadow's tag, which no role adds later.
+    baked = _statement("apply", "LaunchTheImagesThisAccountBakesForTheVM")
+    assert baked["Resource"] == [image("*")]
+    assert baked["Condition"] == {
+        "StringEquals": {
+            "ec2:Owner": "000000000000",
+            "aws:ResourceTag/ithildin:environment": SHADOW.name,
+        }
+    }
     launched = _statement("apply", "LaunchFromALaunchTemplate")
     assert launched["Condition"] == {
         "ArnLike": {"ec2:LaunchTemplate": f"arn:aws:ec2:{REGION_ACCOUNT}:launch-template/*"}

@@ -1,0 +1,22 @@
+#!/bin/bash
+# The check of shadow's VM image, which infra/shadow/vm_image.tf hands EC2 Image Builder as
+# its component's validate step. It runs on the build instance after the build step, and a
+# failure here stops Image Builder before it makes the image.
+set -euo pipefail
+
+# Docker runs from the archive's package, and starts at boot.
+docker --version
+systemctl is-enabled --quiet docker.service
+
+# gh is the pinned release, with the command the pin check verifies with.
+test "$(dpkg-query -W -f='$${Version}' gh)" = "${gh_version}"
+gh attestation --help > /dev/null
+
+# apt reads only the snapshot, and nothing upgrades in place.
+test "$(ls /etc/apt/sources.list.d)" = "ithildin.sources"
+test ! -e /etc/apt/sources.list
+if systemctl is-enabled --quiet unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer; then
+  echo "an automatic upgrade is still enabled" >&2
+  exit 1
+fi
+echo "the image holds $(docker --version) and gh ${gh_version}"

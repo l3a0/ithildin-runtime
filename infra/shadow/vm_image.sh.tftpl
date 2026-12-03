@@ -1,0 +1,38 @@
+#!/bin/bash
+# The build of shadow's VM image, which infra/shadow/vm_image.tf hands EC2 Image Builder as
+# its component's build step. It runs once, as root, on Canonical's image that
+# .ubuntu-version names, and Image Builder makes the VM's image from the instance it ran on.
+# It stops at its first failure, and then Image Builder makes no image.
+set -euo pipefail
+
+# 1. Nothing upgrades in place, while the image is built or on a VM booted from it. An OS
+#    patch or a Docker upgrade is a new image, which rolls out by refresh. A first boot may
+#    already be running apt's daily jobs, which apt's lock timeout waits out.
+systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer || true
+systemctl stop apt-daily.service apt-daily-upgrade.service || true
+
+# 2. Docker from Ubuntu's archive at one snapshot, over HTTPS, so every build from one
+#    snapshot installs the same version. The release's codename comes from the image itself.
+codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
+rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list
+cat > /etc/apt/sources.list.d/ithildin.sources <<SOURCES
+Types: deb
+URIs: https://snapshot.ubuntu.com/ubuntu/${apt_snapshot}
+Suites: $codename $codename-updates $codename-security
+Components: main universe
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+SOURCES
+apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 update
+DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 \
+  install -y --no-install-recommends docker.io
+echo "installed $(docker --version)"
+
+# 3. gh from GitHub's release, checked against the SHA-256 vm_image.tf carries, because the
+#    archive's gh has no `gh attestation`.
+gh_dir=$(mktemp -d)
+gh_deb="$gh_dir/gh_${gh_version}_linux_arm64.deb"
+curl -fsSL --retry 3 -o "$gh_deb" "https://github.com/cli/cli/releases/download/v${gh_version}/gh_${gh_version}_linux_arm64.deb"
+echo "${gh_sha256}  $gh_deb" | sha256sum -c --quiet
+dpkg -i "$gh_deb"
+rm -rf "$gh_dir"
+echo "installed gh ${gh_version}"

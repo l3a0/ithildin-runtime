@@ -229,7 +229,15 @@
         "autoscaling:UpdateAutoScalingGroup",
         "autoscaling:CreateLaunchConfiguration",
         "autoscaling:StartInstanceRefresh",
-        "autoscaling:RollbackInstanceRefresh"
+        "autoscaling:RollbackInstanceRefresh",
+        "ec2:CreateImage",
+        "ec2:RegisterImage",
+        "ec2:CopyImage",
+        "ec2:ImportImage",
+        "imagebuilder:Create*",
+        "imagebuilder:Update*",
+        "imagebuilder:Import*",
+        "imagebuilder:StartImagePipelineExecution"
       ],
       "Effect": "Deny",
       "Resource": [

@@ -1,0 +1,20 @@
+name: ${name}
+description: Docker from Ubuntu's archive at one snapshot, and gh from its release, checked by SHA-256.
+schemaVersion: 1.0
+phases:
+  - name: build
+    steps:
+      - name: InstallDockerAndGh
+        action: ExecuteBash
+        inputs:
+          commands:
+            - |
+              ${indent(14, chomp(build))}
+  - name: validate
+    steps:
+      - name: CheckTheImage
+        action: ExecuteBash
+        inputs:
+          commands:
+            - |
+              ${indent(14, chomp(check))}

@@ -331,26 +331,80 @@ The local release file the supervisor writes holds three lines: the release, the
 | `ithildin-stop.timer` | Each weekday at 17:30 New York time, `stop_calendar()`'s line, stops `ithildin.target`, waits until each of its units has stopped, for a bound past the longest unit's own stop, then removes the run's release file, and fails and pages where a unit is still running, or keeps that file and fails where systemd cannot say which units run, so no worker started by hand before the next run starts on the last run's release |
 | `ithildin-boot.service` | At a boot on a weekday between those two times, starts the run as the start timer does, and at any other boot starts nothing |
 
+#### Where the VM's image comes from
+
+A VM that installs its packages when it boots depends, at every launch, on the services it installs from. On 2026-12-03 Ubuntu's snapshot archive answered 503, Docker could not install, and a new VM sat until its launch hook's hour ran out. So shadow's VM boots from an image of its own that already holds Docker and `gh`, and a launch reaches neither Ubuntu's archive nor GitHub's releases.
+
+EC2 Image Builder, AWS's managed service for building machine images, bakes the image, and `infra/shadow/vm_image.tf` describes the build. It builds in five steps.
+
+1. The image's inputs are Canonical's Ubuntu image of the release `.ubuntu-version` names, the snapshot of Ubuntu's archive, `gh`'s release and its SHA-256, and the two scripts that build and check the image. The first 16 hexadecimal characters of their SHA-256 are the image's key.
+2. Each plan looks for an available image this account owns that carries the key and shadow's environment as tags. Where one exists, the launch template names it, and nothing is built.
+3. Where none exists, the apply builds one. Image Builder launches Canonical's image on the VM's machine type, in the VM's subnet and behind its security group, under a role that reads the build's component, writes its log and takes Image Builder's steps, and reaches nothing of the environment's. On it, `vm_image.sh.tftpl` turns off automatic upgrades, installs Docker from the archive's snapshot over HTTPS, and installs `gh` from its release once its SHA-256 matches. Then `vm_image_check.sh.tftpl` refuses an image whose `gh`, apt sources or upgrade timers differ from what the build pins.
+4. Image Builder makes the image, tags it with the key, its parent, its two pins and shadow's environment, and terminates the build's instance. A failure in either script makes no image and fails the apply.
+5. The launch template names the new image, so the apply makes a new template version and the rollout refreshes the VM. The next plan finds the image by its key, so Image Builder's records of that build leave the state without being deleted.
+
+The figure below is a C4 dynamic diagram of an apply that finds no image of its key.
+
+```mermaid
+sequenceDiagram
+    participant Apply as Shadow's apply
+    participant EC2
+    participant IB as EC2 Image Builder
+    participant Build as Build instance
+    Apply->>EC2: looks for an image tagged with the key
+    EC2-->>Apply: finds none
+    Apply->>IB: makes the component, recipe and distribution, and starts the build
+    IB->>Build: launches Canonical's image in the VM's subnet
+    Build->>Build: installs Docker from the snapshot and gh by its SHA-256
+    Build->>Build: checks gh, the apt sources and the upgrade timers
+    IB->>EC2: makes the image, tagged with the key
+    IB->>Build: terminates it
+    IB-->>Apply: names the image
+    Apply->>EC2: makes a launch template version that names the image
+```
+
+So an image is built only when Canonical's image, the snapshot, `gh` or a script moves. A change to `host/` alone builds nothing, because the host's files still come from GitHub at the VM's first boot, as [Where the host's files come from](#where-the-hosts-files-come-from) says. The apply role deletes no image, so every earlier image stays. A revert of a pin's move finds the earlier image by its key, so a rollback by revert commit, as [What rolls back a VM image that fails after its refresh](#what-rolls-back-a-vm-image-that-fails-after-its-refresh) describes, builds nothing either. Image Builder's recipe refuses a parent that is not Canonical's arm64 image of the release `.ubuntu-version` names. The launch template refuses an image that this account did not bake for shadow from that parent, or that is not for arm64.
+
+The apply waits up to 45 minutes for a build, inside the hour its credentials last. A build that runs longer goes on in Image Builder, the apply fails, and the next apply finds the image by its key. Image Builder's own test phase is off, because the refresh tests the image on the VM itself, whose launch hook completes only once the host's checks pass.
+
+Five other routes were turned down.
+
+1. Shadow's bucket could hold the pinned packages, and a VM would install them from it at boot. The apply role would need a writer on the bucket, and every launch would still install at boot.
+2. A fallback to Ubuntu's current archive serves versions no test has run.
+3. A workflow of this repository's own could launch Canonical's image, run the script and call EC2's CreateImage. It would be a build pipeline this repository writes and keeps, and the apply role would need to terminate instances and deregister images.
+4. Packer, HashiCorp's image builder, adds a tool to CI and needs the same grants.
+5. OpenTofu's `aws_ami_from_instance` images an instance without waiting for its start-up to finish.
+
+Image Builder passes the design's rules where these do not. It is a managed service, with no charge beyond the instance it builds on and the image it keeps. The build's instance holds a role of its own that reaches nothing of the environment's, and the apply role gains Image Builder's create and read calls under the VM's name and no delete. The build's instance is terminated after each build, so no machine holds the image's state, and the key on each image is what says which inputs made it.
+
+At ten times the load, one build serves every environment. The distribution shares the image with paper's and live's accounts, so the image shadow tested is the image live runs. A shared image needs a snapshot those accounts can read, so the image is left unencrypted. It holds only public packages, and the launch template encrypts each VM's root volume.
+
+The price has four parts.
+
+1. The apply that moves a pin waits 20 to 40 minutes for the build, an estimate that the first build on shadow will measure.
+2. Each image keeps a snapshot of the blocks it uses, a few GB, at EBS's list price of 0.05 US dollars per GB a month in us-east-1. An image is never deleted by the apply, so removing an old one is the owner's, by hand.
+3. Until a VM has run on the baked image, the apply role keeps its grant to launch Canonical's images, so a rollback to a launch template version from before the bake still launches. [#457](https://github.com/l3a0/ithildin-runtime/issues/457) removes that grant afterwards.
+4. Image Builder's service-linked role must exist in shadow's account before the first build, and the bootstrap makes it, as [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) says.
+
 #### Where the host's files come from
 
 `runtime/units.py` writes every unit, the users and the directories from the release's table in `runtime/deployment.py`, one set per environment. `scripts/write_host_units.py` commits each set under `host/<environment>/`, with its units in `systemd/`, its users in `sysusers.d/`, its directories in `tmpfiles.d/` and, on AWS, the environment's values the provisioning step reads in `machine.toml`. The host's own commands, which the handlers, the watchdog, the boot and the start timer run, are `host/ithildin_host.py`, which uses the system's Python and its standard library alone, because the VM holds no copy of the runtime's package. The handler reads the environment's name and the path of the push topic's address file from `/run/ithildin/host/settings.toml`, as `host_settings` in `host/ithildin_host.py` says. Each container reads its settings file at the paths `CONTAINER_PATHS` in `runtime/units.py` names, and each unit reads the pin. `tests/test_host_units.py` fails when a committed file differs from what the table writes.
 
-On shadow the files reach the VM through its start-up data, which `infra/shadow/vm.tf` writes from `infra/shadow/vm_start.sh.tftpl`. The scripts and `host/shadow/` together run past AWS's 16 KB limit on start-up data, so the start-up data carries the commit that last changed `host/` and the SHA-256 of each file, which the apply reads from its checkout of `main`. At the VM's first boot it does six things, inside a limit of 900 seconds.
+On shadow the files reach the VM through its start-up data, which `infra/shadow/vm.tf` writes from `infra/shadow/vm_start.sh.tftpl`. The scripts and `host/shadow/` together run past AWS's 16 KB limit on start-up data, so the start-up data carries the commit that last changed `host/` and the SHA-256 of each file, which the apply reads from its checkout of `main`. Docker and `gh` are already on the VM's image, as [Where the VM's image comes from](#where-the-vms-image-comes-from) says. At the VM's first boot the start-up data does five things, inside a limit of 900 seconds.
 
 1. It turns off apt's unattended upgrades and their daily timers, and holds every snap, so nothing on the VM changes in place.
-2. It installs Docker from Ubuntu's archive at a fixed snapshot, over HTTPS, so every boot of one template version installs the same version.
-3. It installs `gh` from GitHub's release, checked against a SHA-256, because the archive's `gh` has no `gh attestation`.
-4. It fetches each host file from GitHub at that commit, refuses any whose SHA-256 differs, and installs the scripts and `machine.toml` under `/usr/lib/ithildin/` and the units, users and directories where systemd reads them, through `install` in `host/ithildin_provision.py`, which CI's units check runs on `host/ci/` too. It writes `/etc/ithildin/provision.toml`.
-5. It writes `/usr/lib/ithildin/trusted_root.jsonl` with `gh attestation trusted-root`.
-6. It starts the units a boot starts.
+2. It writes the versions of Docker and `gh` the image holds to the start-up log.
+3. It fetches each host file from GitHub at that commit, refuses any whose SHA-256 differs, and installs the scripts and `machine.toml` under `/usr/lib/ithildin/` and the units, users and directories where systemd reads them, through `install` in `host/ithildin_provision.py`, which CI's units check runs on `host/ci/` too. It writes `/etc/ithildin/provision.toml`.
+4. It writes `/usr/lib/ithildin/trusted_root.jsonl` with `gh attestation trusted-root`.
+5. It starts the units a boot starts.
 
-A failure at any step leaves the launch hook uncompleted, so the group abandons the VM. Moving the snapshot, `gh`, the image or any host file changes the start-up data, which makes a new template version, so it rolls out by refresh. `.github/workflows/infra.yml` applies on a merge that changes `host/` or `.ubuntu-version` for that reason. Three other routes were turned down.
+A failure at any step leaves the launch hook uncompleted, so the group abandons the VM. Moving any host file changes the start-up data, and moving the snapshot, `gh` or Canonical's image changes the VM's image. Either makes a new template version, so it rolls out by refresh. `.github/workflows/infra.yml` applies on a merge that changes `host/` or `.ubuntu-version` for that reason. Three other routes were turned down.
 
 1. Shadow's bucket would need a writer the apply role does not have.
-2. A machine image baked per change adds a build pipeline.
+2. Baking the host's files into the VM's image would build an image on every change to `host/`, which moves far more often than Docker or `gh`, and each build adds 20 to 40 minutes to the apply.
 3. The start-up data alone is too small.
 
-The price is that a first boot needs four outside services: Ubuntu's snapshot archive, GitHub's releases, GitHub's file server, and the trust roots `gh attestation trusted-root` reads. Pulling the image needs GitHub too. The trusted root is written once, at first boot, so a VM keeps it until the next refresh, and a root that changes before then makes every pin check refuse, which pages.
+The price is that a first boot needs two outside services: GitHub's file server, and the trust roots `gh attestation trusted-root` reads. Pulling the runtime's container image needs GitHub too. The trusted root is written once, at first boot, so a VM keeps it until the next refresh, and a root that changes before then makes every pin check refuse, which pages.
 
 The `ci` row of the release's table, which only CI's units check runs, names a folder, named pipes and a lake folder in place of AWS. So `host/ci/` differs from `host/shadow/` in three things alone, and `tests/test_host_units.py` fails when it differs in anything else.
 
@@ -360,7 +414,7 @@ The `ci` row of the release's table, which only CI's units check runs, names a f
 
 #### What the provisioning step writes, and in what order
 
-The provisioning step is `host/ithildin_provision.py`, which also uses the standard library alone. It signs each AWS call itself under the VM's own role, read from the instance metadata service. It reads the environment's values, its name, deployment, bucket, group, launch hook and parameter path, from `/usr/lib/ithildin/machine.toml`, the file `runtime/units.py` writes from the release's table as `host/<environment>/machine.toml`. It reads marketlake's bucket and prefix, which no tracked file holds and which are no secret, from `/etc/ithildin/provision.toml`. [Where the host's files come from](#where-the-hosts-files-come-from) says how Docker, the verifier, both scripts and those files reach a VM built from Canonical's image. Six units run it on an environment on AWS, and none of them runs on CI's one machine.
+The provisioning step is `host/ithildin_provision.py`, which also uses the standard library alone. It signs each AWS call itself under the VM's own role, read from the instance metadata service. It reads the environment's values, its name, deployment, bucket, group, launch hook and parameter path, from `/usr/lib/ithildin/machine.toml`, the file `runtime/units.py` writes from the release's table as `host/<environment>/machine.toml`. It reads marketlake's bucket and prefix, which no tracked file holds and which are no secret, from `/etc/ithildin/provision.toml`. [Where the host's files come from](#where-the-hosts-files-come-from) and [Where the VM's image comes from](#where-the-vms-image-comes-from) say how Docker, the verifier, both scripts and those files reach a VM. Six units run it on an environment on AWS, and none of them runs on CI's one machine.
 
 1. `ithildin-settings.service`, once a boot, writes each container's settings file, the host's settings, and the files holding the push topic's address and the dead-man check's ping address, which it reads from Parameter Store. Every worker's file and the forwarder's name `heartbeat`. The supervisor's names none, because its unit mounts no heartbeat folder.
 2. `ithildin-firewall.service`, once a boot after Docker starts, lets only root reach the instance metadata service, and drops traffic from Docker's bridges to the service's two addresses and to no other link-local address, because data, execution and monitoring ask `169.254.169.123` for the time.

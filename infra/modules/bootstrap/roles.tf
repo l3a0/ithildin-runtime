@@ -16,6 +16,8 @@
 # 2. The deploy role, for the deploy job #322 adds beside #319's publish job, in the
 #    environment's GitHub environment. Only an environment with a deploy_workflow has one.
 # 3. The VM's role, which the environment's VM holds through its instance profile.
+#    Where apply_changes_vm is set, the image build's role too, which EC2 Image Builder's
+#    build instance holds through its own instance profile while it bakes the VM's image.
 # 4. One role per process that calls AWS, each trusting only the VM's role by its exact
 #    ARN: the supervisor and the seven workers. The forwarder calls no AWS service, so it
 #    has none.
@@ -50,6 +52,8 @@ locals {
     route    = "${local.role_arn}/${local.queue_prefix}-session-ready-${local.deployment}-route"
   }
   vm_role = "${local.role_arn}/ithildin-${local.environment}-vm"
+  # The role EC2 Image Builder's build instance holds, where apply_changes_vm is set.
+  image_role = "${local.role_arn}/ithildin-${local.environment}-image"
   # The Auto Scaling group #323 creates, whose launch hook the VM completes.
   vm_group     = "ithildin-${local.environment}-vm"
   vm_group_arn = "arn:aws:autoscaling:us-east-1:${local.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.vm_group}"
@@ -68,12 +72,20 @@ locals {
   vm_launched   = [for t in ["instance", "volume", "network-interface"] : "${local.ec2}:${t}/*"]
   vm_ec2_create = ["CreateVpc", "CreateInternetGateway", "CreateSubnet", "CreateRouteTable", "CreateSecurityGroup", "CreateVpcEndpoint", "CreateLaunchTemplate", "RunInstances"]
 
-  # Canonical's account, which publishes the Ubuntu images the VM boots from. An image whose
-  # owner has an alias, as Canonical's do, gives ec2:Owner that alias, "amazon", which AWS
-  # and every publisher it verifies share, rather than the account. So the grant takes
-  # both, and infra/shadow/vm.tf pins the image and refuses it unless Canonical owns it.
+  # Canonical's account, which publishes the Ubuntu image the VM's image is baked from. An
+  # image whose owner has an alias, as Canonical's do, gives ec2:Owner that alias, "amazon",
+  # which AWS and every publisher it verifies share, rather than the account. So the grant
+  # takes both. It stays only until a VM has run on the baked image, so a rollout can still
+  # go back to a launch template version made before the image was baked, and #457 removes
+  # it then. infra/shadow/vm_image.tf refuses any parent image Canonical does not own.
   canonical    = "099720109477"
   image_owners = [local.canonical, "amazon"]
+
+  # EC2 Image Builder's records of the VM's image: its component, recipe, distribution and
+  # build, each named ithildin-<environment>-vm-<key>, and the build's infrastructure,
+  # named ithildin-<environment>-vm, as infra/shadow/vm_image.tf names them.
+  imagebuilder = "arn:aws:imagebuilder:us-east-1:${local.account_id}"
+  vm_image     = "ithildin-${local.environment}-vm"
 
   # The session-ready check's schedule group and alarms, infra/modules/session_ready's names.
   session_ready = "${local.queue_prefix}-session-ready-${local.deployment}"
@@ -173,7 +185,9 @@ locals {
   # Every role here but a VM-changing apply role is refused each change that runs code on the
   # VM, or that opens its metadata service to its containers: a launch template or a version
   # of one, an instance's user data or metadata options, a new root volume, a group, its
-  # refresh, and a VM launched outside the group. Where apply_changes_vm is set, as on shadow,
+  # refresh, a VM launched outside the group, and a machine image made in the account, by
+  # EC2 or by EC2 Image Builder, since the apply picks the VM's image from this account's
+  # images by its tags. Where apply_changes_vm is set, as on shadow,
   # the apply role is the VM change credential. Elsewhere it carries this refusal too, and
   # #397's VM change role changes the VM, and it alone is spared this refusal.
   refuse_vm_changes = {
@@ -192,6 +206,14 @@ locals {
       "autoscaling:CreateLaunchConfiguration",
       "autoscaling:StartInstanceRefresh",
       "autoscaling:RollbackInstanceRefresh",
+      "ec2:CreateImage",
+      "ec2:RegisterImage",
+      "ec2:CopyImage",
+      "ec2:ImportImage",
+      "imagebuilder:Create*",
+      "imagebuilder:Update*",
+      "imagebuilder:Import*",
+      "imagebuilder:StartImagePipelineExecution",
     ]
     Resource = ["*"]
   }
@@ -661,15 +683,15 @@ resource "aws_iam_role_policy" "apply" {
         Action = ["iam:PassRole"]
         NotResource = concat(
           [local.session_ready_roles.schedule, local.session_ready_roles.route],
-          var.apply_changes_vm ? [local.vm_role] : [],
+          var.apply_changes_vm ? [local.vm_role, local.image_role] : [],
         )
       },
     ], var.apply_changes_vm ? [] : [local.refuse_vm_changes], local.refusals)
   })
 }
 
-# The apply role's grants on the VM's network, launch template, group and refresh, made only
-# where apply_changes_vm is set. IAM caps the inline policies of one role at 10,240
+# The apply role's grants on the VM's network, image, launch template, group and refresh, made
+# only where apply_changes_vm is set. IAM caps the inline policies of one role at 10,240
 # characters, white space aside, and the apply role's grants passed that once #323 added the
 # VM group. So these sit in a managed policy of the apply role's alone, which IAM caps at
 # 6,144. The refusals every role here carries stay in the inline policy above, and a Deny
@@ -679,17 +701,52 @@ resource "aws_iam_policy" "apply_vm" {
   count = var.apply_changes_vm ? 1 : 0
 
   name        = "ithildin-${local.environment}-apply-vm"
-  description = "The ${local.environment} apply role's grants on the VM's network, launch template, group and refresh."
+  description = "The ${local.environment} apply role's grants on the VM's network, image, launch template, group and refresh."
 
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
       {
-        Sid       = "PassTheVMsRoleToEC2"
+        # The VM's role to its launch template, and the image build's role to Image
+        # Builder's infrastructure, which hands it to the build instance.
+        Sid       = "PassTheVMsAndTheImageBuildsRolesToEC2"
         Effect    = "Allow"
         Action    = ["iam:PassRole"]
-        Resource  = [local.vm_role]
+        Resource  = [local.vm_role, local.image_role]
         Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }
+      },
+      {
+        # Image Builder's records of the VM's image, of every kind, under the VM's name
+        # alone, made and read but never deleted.
+        Sid    = "BuildTheVMsImage"
+        Effect = "Allow"
+        Action = [
+          "imagebuilder:CreateComponent",
+          "imagebuilder:CreateImageRecipe",
+          "imagebuilder:CreateDistributionConfiguration",
+          "imagebuilder:CreateInfrastructureConfiguration",
+          "imagebuilder:UpdateInfrastructureConfiguration",
+          "imagebuilder:CreateImage",
+          "imagebuilder:GetComponent",
+          "imagebuilder:GetImageRecipe",
+          "imagebuilder:GetDistributionConfiguration",
+          "imagebuilder:GetInfrastructureConfiguration",
+          "imagebuilder:GetImage",
+          "imagebuilder:TagResource",
+          "imagebuilder:ListTagsForResource",
+        ]
+        Resource = ["${local.imagebuilder}:*/${local.vm_image}*"]
+      },
+      {
+        # The build's default workflow is AWS's, and Image Builder checks the build
+        # instance's profile.
+        Sid    = "ReadImageBuildersWorkflowAndTheBuildsProfile"
+        Effect = "Allow"
+        Action = ["imagebuilder:GetWorkflow", "iam:GetInstanceProfile"]
+        Resource = [
+          "arn:aws:imagebuilder:us-east-1:aws:workflow/*",
+          "arn:aws:iam::${local.account_id}:instance-profile/ithildin-${local.environment}-image",
+        ]
       },
       {
         # Reads EC2 and Auto Scaling give no narrower resource for, and the alarms' state.
@@ -804,6 +861,18 @@ resource "aws_iam_policy" "apply_vm" {
         Action    = ["ec2:RunInstances"]
         Resource  = ["arn:aws:ec2:us-east-1::image/*"]
         Condition = { StringEquals = { "ec2:Owner" = local.image_owners } }
+      },
+      {
+        # The VM's image this account's build made, which carries the environment's tag from
+        # Image Builder's distribution. No role here may make an image or add that tag later.
+        Sid      = "LaunchTheImagesThisAccountBakesForTheVM"
+        Effect   = "Allow"
+        Action   = ["ec2:RunInstances"]
+        Resource = ["arn:aws:ec2:us-east-1::image/*"]
+        Condition = { StringEquals = {
+          "ec2:Owner"                           = local.account_id
+          "aws:ResourceTag/${local.vm_tag_key}" = local.vm_tag_value
+        } }
       },
       {
         # The group, its launch hook and its tags, by its name. A group created with a hook
@@ -985,6 +1054,112 @@ resource "aws_iam_role_policy" "vm" {
   })
 }
 
+# -- the image build's role ---------------------------------------------------------
+
+# EC2 Image Builder bakes the VM's image, from infra/<environment>/vm_image.tf, on a build
+# instance that holds this role, only where apply_changes_vm is set. The build reaches the
+# internet for its packages and needs no AWS resource of the environment's.
+resource "aws_iam_role" "image" {
+  count = var.apply_changes_vm ? 1 : 0
+
+  name = "ithildin-${local.environment}-image"
+
+  assume_role_policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = local.account_id } }
+    }]
+  })
+}
+
+resource "aws_iam_instance_profile" "image" {
+  count = var.apply_changes_vm ? 1 : 0
+
+  name = "ithildin-${local.environment}-image"
+  role = aws_iam_role.image[0].name
+}
+
+# Image Builder runs the build's steps through the Systems Manager agent, so the build
+# instance takes the agent's own calls, written out as the VM's are, and the calls AWS's
+# EC2InstanceProfileForImageBuilder grants, narrowed to the VM's image: its component, the
+# key Image Builder encrypts a component with, its agent's download and its log group.
+resource "aws_iam_role_policy" "image" {
+  count = var.apply_changes_vm ? 1 : 0
+
+  name = "build-${local.environment}s-image"
+  role = aws_iam_role.image[0].name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([
+      {
+        Sid      = "ReadTheVMsImageComponent"
+        Effect   = "Allow"
+        Action   = ["imagebuilder:GetComponent"]
+        Resource = ["${local.imagebuilder}:component/${local.vm_image}-*"]
+      },
+      {
+        Sid      = "DecryptTheComponentThroughImageBuilder"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt"]
+        Resource = ["*"]
+        Condition = {
+          "ForAnyValue:StringEquals" = { "kms:EncryptionContextKeys" = "aws:imagebuilder:arn" }
+          StringEquals               = { "kms:ViaService" = "imagebuilder.us-east-1.amazonaws.com" }
+        }
+      },
+      {
+        Sid      = "DownloadImageBuildersAgent"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = ["arn:aws:s3:::ec2imagebuilder*"]
+      },
+      {
+        Sid      = "WriteTheBuildsLog"
+        Effect   = "Allow"
+        Action   = ["logs:CreateLogGroup", "logs:CreateLogStream", "logs:PutLogEvents"]
+        Resource = ["arn:aws:logs:us-east-1:${local.account_id}:log-group:/aws/imagebuilder/*"]
+      },
+      {
+        Sid      = "RegisterWithSystemsManager"
+        Effect   = "Allow"
+        Action   = ["ssm:UpdateInstanceInformation"]
+        Resource = ["arn:aws:ec2:us-east-1:${local.account_id}:instance/*"]
+      },
+      {
+        Sid    = "TakeImageBuildersSteps"
+        Effect = "Allow"
+        Action = [
+          "ec2messages:AcknowledgeMessage",
+          "ec2messages:DeleteMessage",
+          "ec2messages:FailMessage",
+          "ec2messages:GetEndpoint",
+          "ec2messages:GetMessages",
+          "ec2messages:SendReply",
+          "ssmmessages:CreateControlChannel",
+          "ssmmessages:OpenControlChannel",
+        ]
+        Resource = ["*"]
+      },
+      local.refuse_passing,
+      local.refuse_vm_changes,
+    ], local.refusals)
+  })
+}
+
+# Image Builder launches the build instance and makes the image under its service-linked
+# role, which AWS makes on first use only for a caller that may create it. The apply role
+# may not, so it is made here. An account that already holds it adopts it, with shadow's
+# root's adopt_imagebuilder_role, as docs/what-a-person-runs.md's step 3 of "Set it up" says.
+resource "aws_iam_service_linked_role" "imagebuilder" {
+  count = var.apply_changes_vm ? 1 : 0
+
+  aws_service_name = "imagebuilder.amazonaws.com"
+}
+
 # -- Auto Scaling's service-linked role ---------------------------------------------
 
 # Auto Scaling launches and replaces the VM under its service-linked role, which AWS makes on
@@ -1043,6 +1218,7 @@ locals {
       apply = { role = aws_iam_role.apply.name, policy = aws_iam_role_policy.apply.name }
       vm    = { role = aws_iam_role.vm.name, policy = aws_iam_role_policy.vm.name }
     },
+    { for r in aws_iam_role.image : "image" => { role = r.name, policy = aws_iam_role_policy.image[0].name } },
     { for d in aws_iam_role.deploy : "deploy" => { role = d.name, policy = aws_iam_role_policy.deploy[0].name } },
     { for c in local.components : c => { role = aws_iam_role.process[c].name, policy = aws_iam_role_policy.process[c].name } },
   )
