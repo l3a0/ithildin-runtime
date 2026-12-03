@@ -399,6 +399,8 @@ def test_a_note_that_is_blank_or_holds_an_id_is_refused(note: str) -> None:
         ("ran as 123456789012", "'123456789012'"),
         ("ping_0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d ok", "'0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d'"),
         ("mailed someone@example.test", "'someone@example.t'"),
+        ("ran on sha256:" + "a" * 64 + " as 123456789012", "'123456789012'"),
+        ("ran on sha256:" + "a" * 32, "'" + "a" * 32 + "'"),
     ],
 )
 def test_a_refused_note_names_what_it_found(note: str, found: str) -> None:
@@ -418,6 +420,7 @@ def test_a_refused_note_names_what_it_found(note: str, found: str) -> None:
         "fence held: 169.254.169.254/latest refused",
         "lag 0.5/1.0 s",
         "ran on sha256:" + "a" * 64,
+        "ran on sha256:5fe2fc7c" + "e" * 42 + "770347762413d1",
     ],
 )
 def test_a_note_naming_a_unit_a_time_or_a_path_is_recorded(note: str) -> None:
