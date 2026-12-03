@@ -1309,7 +1309,7 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
 ) -> None:
     from datetime import UTC, datetime
 
-    from ithildinruntime.adapters.ntfy import Refusal
+    from ithildinruntime.adapters.ntfy import PingRefused, Refusal
     from ithildinruntime.core import Kind
     from ithildinruntime.runtime.forwarder import ForwarderState
     from ithildinruntime.runtime.settings import read_monitoring_settings
@@ -1330,7 +1330,14 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
         posts.append((address, body))
         return 200
 
-    alerts = entry.monitoring_alerts(settings, FixedTimer(at), post)
+    pinged: list[str] = []
+    answer = b"OK"
+
+    def ping_post(address: str) -> tuple[int, bytes]:
+        pinged.append(address)
+        return 200, answer
+
+    alerts = entry.monitoring_alerts(settings, FixedTimer(at), post, ping_post)
     assert "secret" not in repr(alerts)
     kind = Kind("test.kind", "Alarms on operations", "A worker restarted")
     alerts.alarm(kind("one", scope="1"))
@@ -1338,11 +1345,59 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
     assert [a for a, _ in posts] == ["https://ntfy.example/secret-topic"] * 3
     assert b"188 pages went out today" in posts[-1][1]
     alerts.heartbeat()
-    assert posts[-1] == ("https://hc-ping.example/secret-uuid", b"")
+    # The ping goes through its own post, which reads the answer, and never the pager's.
+    assert pinged == ["https://hc-ping.example/secret-uuid"] and len(posts) == 3
+    answer = b"OK (not found)"
+    with pytest.raises(PingRefused, match=r"OK \(not found\)"):
+        alerts.heartbeat()
     assert entry.refused_since(settings.forwarder_state)() == at
     forwarder.refused_file.write_text("{not json")
     with pytest.raises(ValueError):
         entry.refused_since(settings.forwarder_state)()
+
+
+def test_monitorings_ping_to_an_address_no_check_holds_raises_naming_the_answer(
+    tmp_path: Path, boot: Path
+) -> None:
+    import dataclasses
+    import http.server
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import PingRefused
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    paths: list[str] = []
+
+    class NotFound(http.server.BaseHTTPRequestHandler):
+        """healthchecks.io's answer to a ping whose address names no check."""
+
+        def do_POST(self) -> None:
+            paths.append(self.path)
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Length", "14")
+            self.end_headers()
+            self.wfile.write(b"OK (not found)")
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), NotFound)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    address = f"http://127.0.0.1:{server.server_address[1]}/secret-uuid"
+    settings = dataclasses.replace(settings, dead_man_address=address)
+    # No post is passed, so the ping goes through the one monitoring's worker uses.
+    alerts = entry.monitoring_alerts(settings, FixedTimer(datetime(2026, 12, 3, tzinfo=UTC)))
+    try:
+        with pytest.raises(PingRefused) as raised:
+            alerts.heartbeat()
+    finally:
+        server.shutdown()
+    assert str(raised.value) == "the heartbeat service answered HTTP 200 OK (not found)"
+    # The ping went to the check's own address, and nowhere else.
+    assert paths == ["/secret-uuid"]
 
 
 def test_monitorings_refused_push_is_one_line_of_the_hosts_journal(

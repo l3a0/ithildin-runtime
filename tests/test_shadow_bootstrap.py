@@ -674,7 +674,7 @@ BOOTSTRAPS = {
             **_PASSED_ON,
         },
         {
-            "budget_limit": "50",
+            "budget_limit": "75",
             "deploy_workflow": "publish.yml",
             "lake_prefix": "lake",
             "adopt_imagebuilder_role": "false",
@@ -691,7 +691,7 @@ BOOTSTRAPS = {
             "simulated_broker": "false",
             **_PASSED_ON,
         },
-        {"budget_limit": "50", "lake_prefix": "lake", **_ADOPTS},
+        {"budget_limit": "75", "lake_prefix": "lake", **_ADOPTS},
     ),
 }
 
@@ -794,7 +794,7 @@ def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
 
 @pytest.mark.parametrize("environment", BOOTSTRAPS)
 def test_the_modules_tests_plan_with_the_roots_own_defaults(environment: str) -> None:
-    # The module's tests set their inputs themselves, so a budget they pin at 50 holds the
+    # The module's tests set their inputs themselves, so a budget they pin at 75 holds the
     # root's budget only while the root's default is the value the test passes.
     test = (MODULE / "tests" / f"{environment}.tftest.hcl").read_text()
     block = re.search(r"^variables \{\n(.*?)^\}", test, re.MULTILINE | re.DOTALL)

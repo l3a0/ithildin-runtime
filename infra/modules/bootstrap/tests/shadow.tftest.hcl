@@ -55,7 +55,7 @@ variables {
   environment      = "shadow"
   account          = "shadow1"
   state_bucket     = "example-state"
-  budget_limit     = "50"
+  budget_limit     = "75"
   deploy_workflow  = "publish.yml"
   apply_changes_vm = true
   simulated_broker = true
@@ -266,12 +266,12 @@ run "the_state_bucket_keeps_every_version" {
   }
 }
 
-run "the_budget_alarm_is_fifty_dollars_a_month_to_its_topic" {
+run "the_budget_alarm_is_seventy_five_dollars_a_month_to_its_topic" {
   command = plan
 
   assert {
-    condition     = aws_budgets_budget.monthly.limit_amount == "50" && aws_budgets_budget.monthly.limit_unit == "USD" && aws_budgets_budget.monthly.time_unit == "MONTHLY" && aws_budgets_budget.monthly.budget_type == "COST"
-    error_message = "The budget alarm is not 50 US dollars of cost a month."
+    condition     = aws_budgets_budget.monthly.limit_amount == "75" && aws_budgets_budget.monthly.limit_unit == "USD" && aws_budgets_budget.monthly.time_unit == "MONTHLY" && aws_budgets_budget.monthly.budget_type == "COST"
+    error_message = "The budget alarm is not 75 US dollars of cost a month."
   }
 
   assert {

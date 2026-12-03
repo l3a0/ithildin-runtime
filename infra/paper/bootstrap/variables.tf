@@ -7,9 +7,9 @@ variable "state_bucket" {
 }
 
 variable "budget_limit" {
-  description = "The monthly budget in US dollars. 50, by the owner's ruling of 2026-12-02, the same level as shadow's."
+  description = "The monthly budget in US dollars. 75, by the owner's ruling of 2026-12-03, the same level as shadow's."
   type        = string
-  default     = "50"
+  default     = "75"
   nullable    = false
 }
 
