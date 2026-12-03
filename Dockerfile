@@ -1,7 +1,7 @@
 # The runtime's one image. Every component runs as its own container from it, as
 # docs/architecture/07-deployment.md's "Rule 10: the release is one container image" says.
 #
-# It is built for linux/arm64, because shadow's VM is a t4g.medium, which is Graviton,
+# It is built for linux/arm64, because shadow's VM is a t4g.large, which is Graviton,
 # and CI builds and tests it on GitHub's ubuntu-26.04-arm runner. Its base is Ubuntu
 # 26.04, the VM's own release, so its `journalctl` is the same systemd 259 that writes
 # the host's journal, which the forwarder reads from a read-only mount.

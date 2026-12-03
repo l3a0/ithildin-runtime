@@ -1028,10 +1028,12 @@ An app release never rolls out this way, because two releases in one run write d
 
 | VM | Containers it runs | Machine | Price |
 | --- | --- | --- | --- |
-| Slice 1's one VM | 16, about 1.6 GB at an estimated 100 MB each | `t4g.medium` in unlimited CPU credit mode, with a 20 GB gp3 root volume, on shadow | 0.0336 US dollars an hour on demand in us-east-1, by AWS's price list effective 2026-11-01. With the root volume and the public address, about 29.78 US dollars a month, and CPU above the 20 percent baseline at 0.04 US dollars per vCPU-hour. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) measures the first VM's memory and disk |
+| Slice 1's one VM | 16, about 1.6 GB at an estimated 100 MB each, and about 1.9 GiB measured on shadow | `t4g.large`, 8 GiB, in unlimited CPU credit mode, with a 20 GB gp3 root volume, on shadow | 0.0672 US dollars an hour on demand in us-east-1, by the AWS Pricing API read on 2026-12-03. With the root volume and the public address, about 54.31 US dollars a month, and CPU above the 30 percent baseline at 0.04 US dollars per vCPU-hour. A `t4g.medium` with 4 GiB held 78% of its memory in use with every container idle, past the half that the sizing rule above allows, so shadow's VM is a `t4g.large`. Paper's machine is chosen in [#397](https://github.com/l3a0/ithildin-runtime/issues/397). [#11](https://github.com/l3a0/ithildin-runtime/issues/11) measures the first VM's memory and disk |
 | Each of the cluster's three VMs | 8 | A 2 GB machine such as `t4g.small` | Roughly 2 cents an hour |
 
-Both machines the table names are burstable: each earns CPU credits and spends them to run above a baseline, which [AWS's baseline table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) puts at 20% of each vCPU for both `t4g.medium` and `t4g.small`. So the measure of load counts CPU beside memory, shadow shows whether the named machine holds, and the machine stays as named.
+Both machines the table names are burstable: each earns CPU credits and spends them to run above a baseline, which [AWS's baseline table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) puts at 30% of each vCPU for `t4g.large` and 20% for `t4g.small`. So the measure of load counts CPU beside memory, shadow shows whether the named machine holds, and the machine stays as named.
+
+Monitoring judges CPU against one baseline in every environment, `CPU_BASELINE` in `src/ithildinruntime/monitoring/load.py`, which is the `t4g.large`'s 30%. A test fails when any machine type named under `infra/` has another baseline, so a VM on such a machine, such as the cluster's `t4g.small` at 20%, first needs the baseline to become a setting for each environment.
 
 #### What one VM risks until the cluster
 
