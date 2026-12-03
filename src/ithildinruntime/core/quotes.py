@@ -35,6 +35,7 @@ from .records import InstrumentId, Quote, Snapshot
 from .sessions import Session, load_sessions, require_utc
 
 __all__ = [
+    "AGED_WORDS",
     "QuoteFault",
     "maximum_faults",
     "midpoint",
@@ -44,6 +45,9 @@ __all__ = [
 ]
 
 
+# The words every fault of a quote past its maximum age carries, which the comparison with a
+# replay reads to tell an order refused for a quote's age, since the replay reads no wall clock.
+AGED_WORDS = "seconds old at"
 _MICROSECOND = timedelta(microseconds=1)
 _BOUND = CLOCK_BOUND // _MICROSECOND
 # A written maximum is ten times the clock bound or more, the margin #50 asks for.
@@ -214,7 +218,7 @@ class _Judge:
         if aged > age * _SECOND:  # type: ignore[operator]
             self.faults.append(
                 f"its {name} has the stamp {raw}, at {older.isoformat()}, which is "
-                f"{_seconds(aged - _BOUND)} seconds old at {now.isoformat()}, and with the clock "
+                f"{_seconds(aged - _BOUND)} {AGED_WORDS} {now.isoformat()}, and with the clock "
                 f"bound of {_seconds(_BOUND)} past the written maximum of {age}, and it was "
                 f"captured at {self._shown(quote.captured_at)}"
             )

@@ -805,15 +805,72 @@ The price of the report's row is that the supervisor's stop waits for it as for 
 Paper's promotion counts a shadow session toward a digest only where each decision's orders matched what a replay of the same day emits, as [The rules that keep the environments apart](07-deployment.md#the-rules-that-keep-the-environments-apart) says. Monitoring's stage `monitoring/replay`, in `monitoring/replay.py`, records that comparison in a row after the send stage, which it reads. It works in four steps.
 
 1. **It waits for the session's last decision.** At every other decision it stores an empty result at once, so the supervisor's stop waits for it as for every stage.
-2. **It compares each decision of the session** from the results the run stored.
-   1. A decision where the send stage halted and one of its inputs, data, recover, risk or portfolio construction, stored a halt is a match. The send stage plans only once it has read every input, and reading a halted one halts it, so neither the run nor a replay holds an order, and that input's halt explains the decision. A shadow run handed faults directly halts send on its own missing broker before it reads anything, and recover for the same reason, so this holds there too.
-   2. Every other decision is not compared, and so is one whose results it cannot read. Its send stage read every input and may have planned orders, and the replay that runs its stages again on its recorded inputs is [#390](https://github.com/l3a0/ithildin-runtime/issues/390)'s.
+2. **It compares each decision of the session** from the results the run stored and the account's journal, which it reads once.
+   1. A decision where the send stage halted and one of its inputs, data, recover, risk or portfolio construction, stored a halt is a match. The send stage plans only once it has read every input, and reading a halted one halts it, so neither the run nor a replay holds an order, and that input's halt explains the decision.
+   2. Every other decision is replayed, as [How a decision is replayed](#how-a-decision-is-replayed) says, and then compared, as [What the comparison reads](#what-the-comparison-reads) says.
 3. **It writes the result once**, under `runs/<deployment>/<run>/<decision>/monitoring/replay/`. The result names the session, the release digest the plan names, when the comparison started and ended, how long it took on the monotonic clock, which a stepped wall clock cannot shorten, how many decisions it replayed, and each decision's comparison with its reason. A redelivered event finds the first attempt's result and writes nothing new.
-4. **It pages**, once per session, the decisions it did not compare, and a comparison that took longer than half the hour from the close to the supervisor's stall, `REPLAY_SLOW_AFTER`. It also pages its own halt, since monitoring's stage never reads this row's result. It switches no strategy off.
+4. **It pages**, once per session, the decisions it did not compare, the decisions that differ from their replay with nothing to explain it, and a comparison that took longer than half the hour from the close to the supervisor's stall, `REPLAY_SLOW_AFTER`. It also pages its own halt, since monitoring's stage never reads this row's result. It switches no strategy off and writes no block record.
 
 Only shadow compares. A backtest is its own replay, and paper's comparison, where a found error switches the strategy off, is [#57](https://github.com/l3a0/ithildin-runtime/issues/57)'s, so in every other mode the row stores an empty result at every decision and compares nothing.
 
-Shadow builds the simulated broker, so a shadow decision whose inputs all stood can plan orders. Until [#390](https://github.com/l3a0/ithildin-runtime/issues/390) lands, every such decision reads as not compared, so the row pages each session and paper's promotion stays blocked. That is the price of building shadow's broker before its replay. A comparison that hangs, or a halt the store will not take, leaves the run with no stop, as a daily report's does.
+A comparison that hangs, or a halt the store will not take, leaves the run with no stop, as a daily report's does.
+
+#### How a decision is replayed
+
+The replay runs the decision's stages again on what shadow recorded, so a difference it finds is one in code rather than in the market. `runtime/replay.py` holds it, because it runs every stage and only `runtime` may put the modules together. The figure below is a C4 dynamic diagram of one replay.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Cmp as The comparison, monitoring/replay
+    participant Rep as The replayer, runtime/replay.py
+    participant S3 as Shadow's bucket
+    participant Dir as The replay's own folder
+    participant St as The replayed stages
+    Cmp->>S3: reads the account's journal once
+    Cmp->>Rep: hands over the decision's inputs and a judge
+    Rep->>S3: reads the caps, the release blobs, data's files and the broker's answers
+    Rep->>Dir: writes the journal as it stood, the account's blobs and data's files
+    Rep->>St: runs each model, recover, risk, portfolio construction and send
+    St->>Dir: write results and journal entries here alone
+    Rep->>Cmp: hands the judge the folder and each stage's halt
+    Cmp->>Dir: reads the replay's orders and verdicts
+    Rep->>Dir: removes the folder
+```
+
+The replayer works in six steps.
+
+1. **A folder of its own.** It makes an empty folder for each attempt under monitoring's state directory, `/run/ithildin/state`, and first removes any folder an earlier attempt left. The container's root is read-only and its `/tmp` holds 16 MB, so the state mount is the one place it can write. That mount is memory, shared with every container on the VM, so the folder takes at most `REPLAY_LIMIT`, 64 MiB, and is removed when the replay ends, however it ends. Two replays at once, as `ithildin-monitoring@1` and `@2` can run after a restart, then hold at most 128 MiB of the VM's 4 GiB. A write past the limit leaves the decision not compared.
+2. **Shadow's journal as it stood at the decision.** The folder takes every entry from the first up to the first one built at or after the decision's time, as the entries' own bytes. Recover writes nothing before then, and every view folds from entry 1. So each decision starts from what shadow held, and neither a difference nor the replay's own acknowledgements carry into the next decision. The comparison reads the journal from S3 once a session and hands each decision its part. Recover halts a second decision in one session until [#183](https://github.com/l3a0/ithildin-runtime/issues/183) copies the first's valuation, so today each session replays one decision. Once [#183](https://github.com/l3a0/ithildin-runtime/issues/183) lands, a later decision also needs the session's first `valuation.json` from shadow's run.
+3. **The account's own blobs.** Most blobs under `accounts/<account>/` hold today's state rather than the decision's, and monitoring's role reads only the caps and the release blobs there, so the folder holds four kinds alone.
+   1. The owner's caps blob, `accounts/<account>/caps.json`, read from shadow's bucket and checked against the `caps_sha256` each of the decision's `verdict` entries names. A blob rewritten since leaves the decision not compared. The caps recover stores cannot stand in for it, because they leave out `release_needs_blob` and `holding_causes`, and without the first a clear in shadow's journal would release nothing in the replay.
+   2. Each release blob a `clear` in the journal copy names, by its key under `accounts/<account>/releases/`, which names its SHA-256.
+   3. An off switch for each strategy the decision's `decision` entry names as off.
+   4. A free account lease, with no holder and no takeover owed. Where the journal holds a `sending` or a `cancel` entry, an absent lease halts new orders, so every decision after shadow's first send would halt without it. A takeover shadow made is journaled and explains its difference.
+4. **Data's result and its snapshot.** Each output data's result lists is checked against its SHA-256, and the snapshot against the one the `decision` entry names, where shadow wrote one.
+5. **The stages.** Each model's stage, then recover, risk, portfolio construction and send, run in the stage table's order on the history clock with no time server, as test 1 runs them, so each reads the decision's own time and waits for nothing. The execution worker keeps shadow's mode, so each owner step its stages write names shadow's, and takes its broker through an explicit argument, `StoredBrokers`. That broker answers recover's five reads from the `account.json` its `read` entry names and the send stage's from the `broker-read-<n>.json` its sync used, and each lookup from the stage's `lookup-<n>.json`. It acknowledges each order it is sent and fills none. A call with no stored answer leaves the decision not compared. Each stage gets the row's own `report`, and the copies report between their reads, because the receive loop stops the heartbeat once a handler goes 30 seconds without reporting.
+6. **The judge.** The replayer hands the comparison the folder and each stage's halt while the folder still exists, and removes it after.
+
+Nothing in the replay writes to shadow's bucket. The replayer reads that bucket through the store it is handed, and builds every writer over its own folder alone.
+
+#### What the comparison reads
+
+The comparison reads each side's `decision` entry for the decision, and each order's `verdict` entry, since the `decision` entry is written before the gate is asked.
+
+1. **The orders**, on all six of `OrderIntent`'s fields: `client_order_id`, `strategy`, `instrument`, the signed `qty`, `type` and `time_in_force`. Broker ids, times and sequence numbers are not compared.
+2. **Each order's verdict**, passed or refused.
+3. **Whether each replayed stage stored a halt.** A replayed stage that halts where shadow's same stage did not is a behaviour of the code, so the decision differs, with the halt as its reason, and the same holds the other way round.
+
+No difference is `matched`. A difference that one of these records explains is `explained`, which counts as a match. Each must stand at the decision, meaning it was journaled no later than the earlier of the plan's next decision and the decision's session close, and not cleared by then. A record a person cleared before the decision explains nothing, or one hold would explain every later difference.
+
+1. A halt shadow's send stage stored, where the replay's send stage halted too.
+2. In the journal, a `hold` no clear names, a kill switch pull no switch clear names, a strategy switched off and not back on, a loss stop fired and not cleared, or a takeover or a broker's own trade journaled from the decision's time on.
+3. An order shadow's gate could not pass for a quote's age, since shadow's gate read the wall clock after the decision's time and the replay's reads that time.
+4. A drill's record naming its environment, digest and time, as [How a drill counts toward a gate](../halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. No drill on shadow writes one yet, so none explains anything until a drill does.
+
+A difference nothing explains is `differs`. That session counts toward no promotion of its digest, and it pages once per session. The difference is one in code between the run and its replay, which a later digest fixes.
+
+A decision is `not compared` where the replay cannot read an input, such as a broker call with no stored answer, a caps blob rewritten since or a folder past its size, and where a result or the journal cannot be read. A decision not compared never reads as a match.
 
 ### The outcome match and the retiring check
 

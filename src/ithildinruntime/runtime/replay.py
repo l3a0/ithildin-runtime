@@ -1,0 +1,409 @@
+"""The replay of one shadow decision: its stages run again on what shadow recorded.
+
+The comparison with a replay of the same day, `monitoring/replay.py`, hands
+this replayer what shadow recorded for one decision, and the replayer runs
+that decision's stages again, as test 1 runs them in `tests/support/trading.py`,
+in a folder of its own. It works in this order.
+
+1. **A folder of its own**, made empty for each attempt under monitoring's
+   state directory, with any folder an earlier attempt left removed first. The
+   container's root is read-only and its `/tmp` holds 16 MB, so the folder
+   lives on the state mount, which is memory shared with every container. Each
+   write to it counts toward `limit`, and a write past it is refused and
+   leaves the decision not compared. The folder is removed when the replay
+   ends, however it ends.
+2. **Shadow's journal as it stood at the decision.** The folder takes every
+   entry from the first up to the first one built at or after the decision's
+   time, as the entries' own bytes. Recover writes nothing before then, and
+   every view folds from entry 1. So a decision starts from what shadow held,
+   and neither a difference nor the replay's own acknowledgements carry into
+   the next decision.
+3. **The account's own blobs.** The owner's caps blob, read from shadow's
+   bucket and checked against the SHA-256 each of the decision's `verdict`
+   entries names, so a blob rewritten since leaves the decision not compared.
+   Each release blob a `clear` in the journal copy names, by its key, which
+   names its SHA-256. An off switch for each strategy the `decision` entry
+   names as off. A free account lease, with no holder and no takeover owed, so
+   an order after shadow's first send meets a lease it can take, where an
+   absent one would halt it.
+4. **Data's result and its snapshot**, each output checked against the SHA-256
+   data's result lists, and the snapshot against the one the `decision` entry
+   names where shadow wrote one.
+5. **The stages**, each model's, then recover, risk, portfolio construction
+   and the send stage, in the table's order, on the history clock with no
+   time server, so each reads the decision's own time and waits for nothing.
+   The broker answers each call from what shadow stored, through
+   `StoredBrokers`, and a call it has no answer for leaves the decision not
+   compared. Each stage is handed the row's own `report`, and the copies above
+   report between their reads, because the receive loop stops the heartbeat
+   once a handler goes 30 seconds without reporting.
+6. **The comparison's `judge`**, handed the folder and each stage's halt while
+   the folder still exists.
+
+Nothing here writes to shadow's bucket. The replayer reads it through the
+store it is handed, and builds every writer over its own folder alone.
+Monitoring's role reads `runs/<deployment>/*` and `journal/<account>/*`, and
+the account's `caps.json` and `releases/*`, and nothing else of the account.
+"""
+
+from __future__ import annotations
+
+import secrets
+import shutil
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from pathlib import Path
+
+from ithildinruntime.adapters import FolderStore, HistoryClock
+from ithildinruntime.core import (
+    DATA_STAGE,
+    PORTFOLIO_STAGE,
+    RECOVER_STAGE,
+    RISK_STAGE,
+    SEND_STAGE,
+    AccountRead,
+    Alarm,
+    BlobMissing,
+    BlobRef,
+    BlobStore,
+    CodecError,
+    DecisionResult,
+    Halt,
+    Mode,
+    OrderLookup,
+    Progress,
+    Retry,
+    Storage,
+    StoredBlob,
+    StoreError,
+    StoreUnavailable,
+    Timer,
+    account_lease_key,
+    caps_key,
+    decode,
+    decode_output,
+    encode,
+    journal_entry_key,
+    off_switch_key,
+    release_key,
+    result_key,
+    sha256_of,
+)
+from ithildinruntime.execution.lease import free_lease
+from ithildinruntime.monitoring import (
+    DecisionCompared,
+    Replayed,
+    ReplayInputs,
+    ReplayUnreadable,
+)
+
+from .alpha_worker import alpha_handlers
+from .cost_worker import cost_handlers
+from .execution_worker import ExecutionWorker, StoredAnswers, StoredBrokers
+from .loop import Item, Table
+from .portfolio_worker import portfolio_handler
+from .risk_worker import risk_handler
+
+__all__ = ["REPLAY_LIMIT", "Replayer"]
+
+# The most bytes one replay may write to its folder. Test 1's run, the replication traded
+# through every stage, writes about 0.6 MB at its last decision, from a journal of every
+# decision since 2006 and a snapshot of two instruments. Two replays at once, as `@1` and
+# `@2` can run after a restart, then hold at most 128 MiB of the VM's 4 GiB.
+REPLAY_LIMIT = 64 * 1024 * 1024
+# How long a read of the replay's own folder is tried again, which a folder never needs.
+_RETRY = Retry(deadline=timedelta(seconds=1), pause=0.1, longest_pause=0.1)
+_OWNER_STEP = "none: the replay of a shadow decision sends nothing to any broker"
+
+
+class Replayer:
+    """Runs one shadow decision's stages again, in a folder under `root`, on what shadow stored.
+
+    `source` reads shadow's bucket and `storage` its results. `table` and
+    `stress_moves` are the run's, and `deployment`, `run` and `release` name
+    it. `limit` is the most bytes the folder may take.
+    """
+
+    def __init__(
+        self,
+        *,
+        source: BlobStore,
+        storage: Storage,
+        root: Path,
+        account: str,
+        deployment: str,
+        run: str,
+        release: str,
+        table: Table,
+        stress_moves: Path,
+        timer: Timer,
+        limit: int = REPLAY_LIMIT,
+    ) -> None:
+        self._source = source
+        self._storage = storage
+        self._root = root
+        self._account = account
+        self._deployment = deployment
+        self._run = run
+        self._release = release
+        self._table = table
+        self._stress_moves = stress_moves
+        self._timer = timer
+        self._limit = limit
+
+    def __call__(
+        self,
+        inputs: ReplayInputs,
+        report: Progress,
+        judge: Callable[[Replayed], DecisionCompared],
+    ) -> DecisionCompared:
+        self._clean()
+        folder = self._root / f"replay-{secrets.token_hex(8)}"
+        try:
+            store = _Bounded(FolderStore(folder), self._limit)
+            full = ReplayUnreadable(
+                f"the replay's folder passed its {self._limit} bytes, so the decision is not "
+                "replayed"
+            )
+            try:
+                self._seed(store, inputs, report)
+            except StoreError as error:
+                if store.past:
+                    raise full from None
+                why = f"the replay's folder refused {error.key}: {type(error).__name__}"
+                raise ReplayUnreadable(why) from None
+            answers = self._answers(inputs, report)
+            halts, missing = self._replay(store, inputs.decision_at, answers, report)
+            if store.past:
+                # A stage halted on the refused write, which says nothing of the code.
+                raise full
+            if missing:
+                raise ReplayUnreadable(
+                    f"shadow stored no answer to the broker's {', '.join(missing)} at this "
+                    "decision, so the replay could not read an input"
+                )
+            return judge(Replayed(store, halts))
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _clean(self) -> None:
+        """Remove every folder an earlier attempt left, which a killed process cannot."""
+        self._root.mkdir(parents=True, exist_ok=True)
+        for left in self._root.glob("replay-*"):
+            shutil.rmtree(left, ignore_errors=True)
+
+    def _seed(self, store: _Bounded, inputs: ReplayInputs, report: Progress) -> None:
+        """Store the journal copy, the account's own blobs and data's result in the folder."""
+        at, account = inputs.decision_at, self._account
+        for entry in inputs.journal:
+            data = encode(entry)
+            store.create(journal_entry_key(account, entry.seq), data, sha256_of(data))
+            report()
+        caps = self._read(caps_key(account))
+        if (found := sha256_of(caps)) not in inputs.caps_sha256 and inputs.caps_sha256:
+            raise ReplayUnreadable(
+                f"{caps_key(account)} has the SHA-256 {found}, not the "
+                f"{', '.join(sorted(inputs.caps_sha256))} the decision's verdicts name, so the "
+                "owner rewrote the caps since and the gate cannot read what shadow's read"
+            )
+        store.create(caps_key(account), caps, found)
+        for sha256 in inputs.releases:
+            key = release_key(account, sha256)
+            try:
+                data = self._read(key)
+            except ReplayUnreadable:
+                # A clear naming a release blob that is not stored releases nothing on shadow too.
+                continue
+            store.create(key, data, sha256_of(data))
+            report()
+        for strategy in inputs.off:
+            data = encode({"replay": True, "strategy": strategy})
+            store.create(off_switch_key(account, strategy), data, sha256_of(data))
+        lease = encode(free_lease(1, False))
+        store.create(account_lease_key(account), lease, sha256_of(lease))
+        self._data(store, at, inputs.snapshot, report)
+
+    def _data(
+        self, store: _Bounded, at: datetime, snapshot: BlobRef | None, report: Progress
+    ) -> None:
+        """Copy data's result and each output it lists, each checked against its SHA-256."""
+        key = result_key(self._deployment, self._run, at, DATA_STAGE)
+        raw = self._read(key)
+        try:
+            result = decode(raw, DecisionResult)
+        except CodecError as error:
+            raise ReplayUnreadable(f"{key} holds no result the codec reads: {error}") from None
+        listed = set(result.outputs)
+        if snapshot is not None and snapshot not in listed:
+            raise ReplayUnreadable(
+                f"{key} lists no snapshot with the SHA-256 {snapshot.sha256} that the decision "
+                "entry names, so the replay would read another snapshot than shadow's send did"
+            )
+        for ref in result.outputs:
+            data = self._read(ref.key)
+            if sha256_of(data) != ref.sha256:
+                raise ReplayUnreadable(
+                    f"{ref.key} has another SHA-256 than the {ref.sha256} {key} lists"
+                )
+            store.create(ref.key, data, ref.sha256)
+            report()
+        store.create(key, raw, sha256_of(raw))
+
+    def _answers(self, inputs: ReplayInputs, report: Progress) -> StoredAnswers:
+        """What shadow's broker answered at the decision, each file checked as it is read."""
+        reads = tuple(self._file(ref, AccountRead) for ref in inputs.captures)
+        report()
+        lookups = tuple(self._file(ref, OrderLookup) for ref in inputs.lookups)
+        report()
+        return StoredAnswers(self._account, reads, lookups)
+
+    def _file[T](self, ref: BlobRef, kind: type[T]) -> T:
+        data = self._read(ref.key)
+        if sha256_of(data) != ref.sha256:
+            raise ReplayUnreadable(f"{ref.key} has another SHA-256 than the {ref.sha256} named")
+        try:
+            (entry,) = decode_output(data, kind).entries
+        except (CodecError, ValueError) as error:
+            raise ReplayUnreadable(f"{ref.key} holds no {kind.__name__}: {error}") from None
+        return entry
+
+    def _read(self, key: str) -> bytes:
+        try:
+            return self._source.get(key)
+        except BlobMissing:
+            raise ReplayUnreadable(f"{key} is not stored") from None
+        except StoreError as error:
+            raise ReplayUnreadable(f"{key} could not be read: {type(error).__name__}") from None
+
+    def _replay(
+        self, store: _Bounded, at: datetime, answers: StoredAnswers, report: Progress
+    ) -> tuple[tuple[tuple[str, str | None], ...], tuple[str, ...]]:
+        """Run each stage the replay runs, in the table's order, and give each one's halt."""
+        storage = Storage(
+            store,
+            timer=self._timer,
+            pause=lambda seconds: None,
+            retry=_RETRY,
+            alerts=_Quiet(),
+            owner_step=_OWNER_STEP,
+        )
+        clock = HistoryClock(readings=None)
+        brokers = StoredBrokers(answers, clock)
+        made = {
+            "storage": storage,
+            "deployment": self._deployment,
+            "run": self._run,
+            "release": self._release,
+            "table": self._table,
+        }
+        worker = ExecutionWorker(
+            mode=Mode.SHADOW,
+            store=store,
+            storage=storage,
+            account=self._account,
+            clock=clock,
+            alerts=_Quiet(),
+            retry=_RETRY,
+            pause=lambda seconds: None,
+            deployment=self._deployment,
+            run=self._run,
+            release=self._release,
+            table=self._table,
+            stress_moves=self._stress_moves,
+            measured=False,
+            wait=lambda: None,
+            brokers=brokers,
+        )
+        handlers: dict[str, Callable[[Item, Progress], DecisionResult]] = {
+            **cost_handlers(**made),  # type: ignore[arg-type]
+            **alpha_handlers(**made),  # type: ignore[arg-type]
+            RECOVER_STAGE: worker.recover,
+            RISK_STAGE: risk_handler(**made, stress_moves=self._stress_moves),  # type: ignore[arg-type]
+            PORTFOLIO_STAGE: portfolio_handler(**made, stress_moves=self._stress_moves),  # type: ignore[arg-type]
+        }
+        if worker.send is not None:
+            handlers[SEND_STAGE] = worker.send
+        halts: list[tuple[str, str | None]] = []
+        for row in self._table.stages:
+            handler = handlers.get(row.name)
+            if handler is None:
+                continue
+            halts.append((row.name, _ran(storage, handler, row.name, at, report)))
+            report()
+        return tuple(halts), tuple(brokers.missing)
+
+
+def _ran(
+    storage: Storage,
+    handler: Callable[[Item, Progress], DecisionResult],
+    name: str,
+    at: datetime,
+    report: Progress,
+) -> str | None:
+    """Run one stage at `at` and store its result, as the receive loop does, and give its halt."""
+    try:
+        result = handler(Item(at, name), report)
+    except Halt as halt:
+        return halt.reason
+    except Exception as error:
+        # A stage the receive loop would store a halt for, naming the error's type alone.
+        return f"{name} raised {type(error).__name__}"
+    deployment, run = result.header.deployment, result.header.run
+    try:
+        storage.put_result(result_key(deployment, run, at, name), result)
+    except Halt as halt:
+        return halt.reason
+    return result.halt.reason if result.halt is not None else None
+
+
+class _Quiet:
+    """The alarms of the replay's stages, which are kept and sent to nobody."""
+
+    def __init__(self) -> None:
+        self.alarms: list[Alarm] = []
+
+    def alarm(self, alarm: Alarm) -> None:
+        self.alarms.append(alarm)
+
+    def heartbeat(self) -> None:
+        pass
+
+
+@dataclass
+class _Bounded:
+    """A folder store that refuses a write past `limit` bytes in all, and says it did."""
+
+    store: FolderStore
+    limit: int
+    used: int = 0
+    past: bool = False
+
+    def _count(self, key: str, data: bytes) -> None:
+        if self.used + len(data) > self.limit:
+            self.past = True
+            raise StoreUnavailable(key, "Full: the replay's folder is past its size")
+        self.used += len(data)
+
+    def create(self, key: str, data: bytes, sha256: str) -> str:
+        self._count(key, data)
+        return self.store.create(key, data, sha256)
+
+    def replace_if_match(self, key: str, data: bytes, sha256: str, etag: str) -> str:
+        self._count(key, data)
+        return self.store.replace_if_match(key, data, sha256, etag)
+
+    def get(self, key: str) -> bytes:
+        return self.store.get(key)
+
+    def head(self, key: str) -> StoredBlob:
+        return self.store.head(key)
+
+    def list(self, prefix: str, after: str | None) -> Sequence[str]:
+        return self.store.list(prefix, after)
+
+    def delete_if_match(self, key: str, etag: str) -> None:
+        raise StoreUnavailable(key, "Refused: the replay deletes nothing")
+
+    def announce(self, key: str) -> None:
+        pass
