@@ -1790,6 +1790,23 @@ def test_a_stop_whose_tag_read_meets_a_clear_writes_again(kind) -> None:
     assert named == (stands.etag, stands.stored_at)
 
 
+def test_a_switch_off_on_paper_whose_write_is_unsure_names_the_console(broker) -> None:
+    """A broker with a console has it named beside the kill switch, with no shadow step."""
+    for answer, then, want in (
+        ("503 no answer", "unread", ithildin.UNREACHABLE),
+        ("403 AccessDenied", "nothing", ithildin.REFUSED),
+    ):
+        store = Unsure(ready(PAPER.name).blobs)
+        store.key, store.then, store.answer = off_switch_key(PAPER.name, CHAN), then, answer
+        out, err = io.StringIO(), io.StringIO()
+        made = Tools(store, lambda: BY, Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
+        argv = ["strategy", "off", "--account", PAPER.name, "--strategy", CHAN]
+        assert _main_on(PAPER, argv, made, out, err) == want
+        said = err.getvalue()
+        stop = f"ithildin switch pull --account {PAPER.name}`, or cancel what rests at the broker's"
+        assert stop in said and NO_SITE[1:] not in said
+
+
 def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_fallback(
     broker,
 ) -> None:

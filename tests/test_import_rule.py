@@ -472,6 +472,17 @@ def test_the_opening_imports_the_modules_its_arrows_admit(tmp_path: Path, statem
     assert _reasons(root) == []
 
 
+@pytest.mark.parametrize("named", ["execution.openings", "execution.brokers.simulated_x"])
+def test_the_opening_imports_no_module_whose_name_only_starts_like_an_admitted_one(
+    tmp_path: Path, named: str
+) -> None:
+    root = _tree(tmp_path)
+    _plant(root, named, "")
+    _plant(root, "runtime.opening", f"from ithildinruntime.{named} import x\n")
+    (reason,) = _reasons(root)
+    assert "imports from `" in reason
+
+
 def test_the_supervisor_may_import_its_own_submodules(tmp_path: Path) -> None:
     root = _tree(tmp_path)
     _plant(root, "runtime.supervisor.leases", "from ithildinruntime.core import Lease\n")

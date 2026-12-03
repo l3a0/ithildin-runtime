@@ -33,4 +33,4 @@ def test_a_page_with_no_mode_names_both_steps_and_a_mode_names_its_own() -> None
     assert entry.owner_step(Mode.PAPER) == entry.OWNER_STEP
     assert entry.owner_step(Mode.SHADOW) == NO_SITE
     both = entry.owner_step(None)
-    assert both.startswith(entry.OWNER_STEP) and both.endswith(NO_SITE)
+    assert both == f"{entry.OWNER_STEP}, or {NO_SITE}"

@@ -238,11 +238,14 @@ def test_an_empty_journal_beside_a_log_with_a_gap_after_call_1_opens_nothing() -
     assert store.blobs == before
 
 
-def test_a_journal_past_its_opening_beside_a_log_of_call_1_alone_is_already_open() -> None:
-    """The journal's check asks for call 1 itself, so a log that never traded is whole."""
+@pytest.mark.parametrize("calls", [1, 2])
+def test_a_journal_past_its_opening_beside_its_log_is_already_open(calls: int) -> None:
+    """The journal's check asks for call 1 itself, and the log's only of an empty journal."""
     store = Wired()
     open_simulated(Mode.SHADOW, store, ACCOUNT, CASH, AT)
     add(Journal(store, ACCOUNT, WRITER), HoldEntry("risk-loss-20261102T210000Z-1", "a test"))
+    if calls == 2:
+        store.put(sim_account_key(ACCOUNT, 2), b"planted")
     before = dict(store.blobs)
     assert open_simulated(Mode.SHADOW, store, ACCOUNT, CASH, AT) is True
     assert store.blobs == before
@@ -266,5 +269,6 @@ def test_a_half_past_its_opening_beside_an_empty_half_opens_nothing(mode, moved,
     lost = f"the {moved} of bt-1 has gone past its opening while its {others} holds nothing"
     with pytest.raises(Halt, match=lost) as refused:
         open_simulated(mode, store, ACCOUNT, CASH, AT)
+    assert "flat account. Nothing was written. The store refuses" in refused.value.reason
     assert refused.value.reason.endswith("is not opened again. Tell the owner")
     assert set(store.list("", None)) == before
