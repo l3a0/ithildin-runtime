@@ -132,6 +132,8 @@ class _Reader:
     _found: dict[str, bytes | None] = field(default_factory=dict)
     _failed: dict[str, StoreError] = field(default_factory=dict)
     _heads: dict[str, StoredBlob | None | _Unread] = field(default_factory=dict)
+    _results: dict[str, DecisionResult | None] = field(default_factory=dict)
+    _missing: set[str] = field(default_factory=set)
 
     def failed(self, what: str, error: BaseException) -> None:
         if isinstance(error, StoreError):
@@ -174,9 +176,15 @@ class _Reader:
         if key not in self._heads:
             found = self._heads[key] = self.head(key, what)
             if found is None:
-                self.code = max(self.code, _REFUSED)
-                self.say(f"{what} is missing: the store now finds no blob at {key}")
+                self.missing(key, what)
         return self._heads[key]
+
+    def missing(self, key: str, what: str) -> None:
+        """Say once that the blob at a listed or journaled key is gone, which counts as refused."""
+        self.code = max(self.code, _REFUSED)
+        if key not in self._missing:
+            self._missing.add(key)
+            self.say(f"{what} is missing: the store now finds no blob at {key}")
 
     def list(self, prefix: str, after: str | None, what: str) -> list[str] | _Unread:
         try:
@@ -272,7 +280,8 @@ def halt_explain(
         read.say(
             "a decision's own halt is not listed, because it ends with its decision. "
             f"`ithildin status --account {account.name}` names each stage's latest result and "
-            "each halt stored after the newest clear, with the command that shows a halt"
+            "each halt stored after the newest clear within the runs it reads, with the command "
+            "that shows a halt"
         )
         return read.code
     read = _Reader(store, say)
@@ -640,15 +649,20 @@ def _run(
 
 
 def _decoded(read: _Reader, key: str, what: str) -> DecisionResult | None:
-    """The result at `key`, or `None` where it could not be read, which is said.
+    """The result at `key`, or `None` where it could not be read, read and said once.
 
     Each key read here was listed, and the bucket lets nobody delete one, so a `get` that
     finds none is said as a blob gone missing, and counts as refused, as `_Reader.stored` does.
     """
+    if key not in read._results:
+        read._results[key] = _read_result(read, key, what)
+    return read._results[key]
+
+
+def _read_result(read: _Reader, key: str, what: str) -> DecisionResult | None:
     data = read.get(key, what)
     if data is None:
-        read.code = max(read.code, _REFUSED)
-        read.say(f"{what} is missing: the store now finds no blob at {key}")
+        read.missing(key, what)
     if not isinstance(data, bytes):
         return None
     try:
@@ -732,27 +746,38 @@ def _since_clear(
     Every result's stored time is read, because a stage that does not keep the plan's order
     runs decisions side by side, so an earlier decision's result can land after a later one's,
     as it may in the backlog after an outage. A result whose stored time is not read cannot
-    be placed, so no result is named first, and each halt placed after the clear still is.
+    be placed, so no result is named first, and each halt placed after the clear still is. A
+    stage's latest result is said by `_run`, so a line here gives its outcome only where that
+    result could not be read.
     """
     after: list[tuple[datetime, str, str, str]] = []
     same: list[tuple[datetime, str, str, str]] = []
     unplaced = False
+    latest = results[-1][2]
     for run, decision, key in results:
         blob = read.stored(key, f"run {run}'s result of {stage}")
         if not isinstance(blob, StoredBlob):
-            why = "is missing" if blob is None else "was not read"
-            read.say(
-                f"after the clear, stage {stage}: decision {decision} of run {run} cannot be "
-                f"placed before or after it, since its stored time {why}"
-            )
             unplaced = True
+            said = (
+                f"after the clear, stage {stage}: decision {decision} of run {run} cannot be "
+                "placed before or after it, since "
+            )
+            if blob is None:
+                read.say(said + "the store no longer finds it")
+            elif key == latest:
+                read.say(said + "its stored time was not read")
+            else:
+                read.say(
+                    said
+                    + "its stored time was not read, "
+                    + _read_outcome(read, account, stage, run, decision, key)
+                )
             continue
         second = _second(blob.stored_at)
         if second > cleared:
             after.append((blob.stored_at, run, decision, key))
         elif second == cleared:
             same.append((blob.stored_at, run, decision, key))
-    latest = results[-1][2]
     for _at, run, decision, key in sorted(same):
         read.say(
             f"after the clear, stage {stage}: decision {decision} of run {run}, stored in the same "
@@ -772,6 +797,7 @@ def _since_clear(
         read.say(
             f"after the clear, stage {stage}: its first result stored after it is its latest, "
             f"decision {decision} of run {run}"
+            + _unread_latest(read, key, f"run {run}'s result of {stage}")
         )
     else:
         read.say(
@@ -781,7 +807,7 @@ def _since_clear(
         )
     # A later halt may page nothing too, until a decision succeeds, so each one is named.
     for at, run, decision, key in after if unplaced else after[1:]:
-        if key == latest:
+        if key == latest and _decoded(read, key, f"run {run}'s result of {stage}") is not None:
             continue
         said = _read_outcome(read, account, stage, run, decision, key)
         if said != "succeeded":
@@ -789,6 +815,11 @@ def _since_clear(
                 f"after the clear, stage {stage}: decision {decision} of run {run}, stored "
                 f"{_when(at, now)}, {said}"
             )
+
+
+def _unread_latest(read: _Reader, key: str, what: str) -> str:
+    """Nothing where `_run` said the latest result's outcome, or that it could not be read."""
+    return "" if _decoded(read, key, what) is not None else ", whose result could not be read"
 
 
 def _read_outcome(

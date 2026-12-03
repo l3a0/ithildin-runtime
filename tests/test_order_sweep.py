@@ -186,8 +186,14 @@ def test_3_ithildin_status_names_a_journal_entrys_key_only_to_read_its_stored_ti
         and isinstance(node.args[0].func, ast.Name)
         and node.args[0].func.id == "journal_entry_key"
     ]
-    # `_Reader.stored` asks the store's `head`, and nothing else, of the key it is given.
+    # `_Reader.stored` asks the store's `head` of the key it is given. The `status` tests hold it
+    # to that, since their store raises on every write.
     assert len(calls) == 1
+    # And the file calls none of the store's writes, so no key it holds is written, the journal
+    # entry's included.
+    writes = {"create", "replace_if_match", "delete_if_match", "announce"}
+    named = {n.attr for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Attribute)}
+    assert not named & writes
 
 
 def test_3_what_is_out_of_the_sweeps_reach() -> None:
