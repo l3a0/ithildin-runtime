@@ -181,8 +181,8 @@ class Replayer:
                 raise full
             if missing:
                 raise ReplayUnreadable(
-                    f"shadow stored no answer to the broker's {', '.join(missing)} at this "
-                    "decision, so the replay could not read an input"
+                    f"shadow stored no answer at this decision to the broker's calls: "
+                    f"{', '.join(missing)}, so the replay could not read an input"
                 )
             return judge(Replayed(store, halts))
         finally:

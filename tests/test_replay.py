@@ -256,7 +256,7 @@ def test_4_a_broker_call_with_no_stored_answer_is_not_compared(made: Replaying) 
     at = made.decide(0)
     result = made.compare(at, Changed(made.replayer, lambda i: replace(i, captures=())))
     one = only(result)
-    assert one.end is Compared.UNCOMPARED and "no answer to the broker's" in one.why
+    assert one.end is Compared.UNCOMPARED and "no answer at this decision to the broker's calls: a read of" in one.why
     assert not result.matched and pages(made) == [REPLAY_UNCOMPARED.row]
 
 

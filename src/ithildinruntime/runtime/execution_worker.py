@@ -563,19 +563,19 @@ class StoredBrokers:
 
     def positions(self) -> PositionsRead:
         self._read += 1
-        return self._stored("positions").positions
+        return self._stored("a read of positions").positions
 
     def open_orders(self) -> OrdersRead:
-        return self._stored("open_orders").open_orders
+        return self._stored("a read of open orders").open_orders
 
     def account(self) -> CashRead:
-        return self._stored("account").cash
+        return self._stored("a read of cash").cash
 
     def activities(self, since: datetime) -> RecordsRead:
-        return self._stored("activities", since).records
+        return self._stored("a read of activities", since).records
 
     def fills(self, since: datetime) -> FillsRead:
-        return self._stored("fills", since).fills
+        return self._stored("a read of fills", since).fills
 
     def find_order(self, intent: OrderIntent, since: datetime, mapped: object) -> FoundOrder:
         del mapped
@@ -587,7 +587,7 @@ class StoredBrokers:
             and one.since == since
         ]
         if not found:
-            raise self._missed("find_order")
+            raise self._missed("a search for an order")
         return found[-1]
 
     def lookup(self, broker_order_id: str) -> Ack:
@@ -600,16 +600,16 @@ class StoredBrokers:
         unnamed = [(n, a) for n, a in answers if not _names(a)]
         chosen = named[-1:] or unnamed[:1]
         if not chosen:
-            raise self._missed("lookup")
+            raise self._missed("a lookup")
         n, answer = chosen[0]
         self._used.add(n)
         return answer
 
     def orders(self, since: datetime) -> OrdersRead:
-        raise self._missed("orders")
+        raise self._missed("a list of orders")
 
     def cancel(self, broker_order_id: str) -> Ack:
-        raise self._missed("cancel")
+        raise self._missed("a cancel")
 
     def clock(self) -> datetime:
         return self._clock.now()

@@ -69,6 +69,7 @@ __all__ = [
     "DisputedFillEntry",
     "ExpiredEntry",
     "FillEntry",
+    "GateAnswer",
     "HoldEntry",
     "InDoubtEntry",
     "IntentEntry",
@@ -95,7 +96,9 @@ __all__ = [
     "UnmatchedOrderEntry",
     "UnmatchedRecordEntry",
     "VerdictEntry",
+    "abandonment",
     "body_of",
+    "gate_answer",
     "is_writer",
     "kind_of",
     "past_bounds",
@@ -1017,3 +1020,30 @@ def _shares(*orders: OrderIntent) -> Iterator[str]:
     for order in orders:
         if order.qty == 0:
             yield f"the order {order.client_order_id} is for zero shares"
+
+
+@dataclass(frozen=True)
+class GateAnswer:
+    """What a `verdict` entry says the gate answered, for a reader outside the order path."""
+
+    client_order_id: str
+    approved: bool
+    caps_sha256: str
+
+
+def gate_answer(record: Record) -> GateAnswer | None:
+    """The gate's answer a `verdict` entry records, or `None` for an entry of any other kind.
+
+    A reader outside the order path, such as monitoring's comparison with a replay, reads the
+    answer here, so it names no entry kind the order path alone records.
+    """
+    if not isinstance(record, VerdictEntry):
+        return None
+    return GateAnswer(record.client_order_id, record.verdict.approved, record.caps_sha256)
+
+
+def abandonment(record: Record) -> tuple[str, str] | None:
+    """The order and the reason an `abandoned` entry records, or `None` for any other kind."""
+    if not isinstance(record, AbandonedEntry):
+        return None
+    return record.client_order_id, record.reason

@@ -91,9 +91,9 @@ from ithildinruntime.core import (
     sha256_of,
 )
 from ithildinruntime.journal import (
-    AbandonedEntry,
     ClearEntry,
     DecisionEntry,
+    GateAnswer,
     HoldEntry,
     Journal,
     OutsideRecordEntry,
@@ -109,7 +109,8 @@ from ithildinruntime.journal import (
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
     UnmatchedRecordEntry,
-    VerdictEntry,
+    abandonment,
+    gate_answer,
     record_of,
 )
 
@@ -601,9 +602,9 @@ class _Comparing:
                     found.append(f"the takeover at entry {entry.seq}")
                 case _ if isinstance(record, _OUTSIDE) and entry.built_at >= at:
                     found.append(f"the broker's own record at entry {entry.seq}")
-                case AbandonedEntry() if _of(record.client_order_id, at):
-                    if AGED_WORDS in record.reason:
-                        found.append(f"the quote's age that ended {record.client_order_id}")
+                case _ if (gone := abandonment(record)) is not None and _of(gone[0], at):
+                    if AGED_WORDS in gone[1]:
+                        found.append(f"the quote's age that ended {gone[0]}")
         found += [f"the hold at entry {seq}" for seq in held.values()]
         found += [f"the kill switch pulled at entry {seq}" for seq in pulled.values()]
         found += [f"{name} switched off at entry {seq}" for (name, _), seq in off.items()]
@@ -661,9 +662,10 @@ def _decided(records: Sequence[Record], at: datetime) -> DecisionEntry | None:
     return found[-1] if found else None
 
 
-def _verdicts(records: Sequence[Record], at: datetime) -> list[VerdictEntry]:
-    """Every `verdict` entry of an order of the decision at `at`, in the journal's order."""
-    return [r for r in records if isinstance(r, VerdictEntry) and _of(r.client_order_id, at)]
+def _verdicts(records: Sequence[Record], at: datetime) -> list[GateAnswer]:
+    """The gate's answer on each order of the decision at `at`, in the journal's order."""
+    answers = (gate_answer(r) for r in records)
+    return [a for a in answers if a is not None and _of(a.client_order_id, at)]
 
 
 def _orders_differ(ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]) -> str | None:
@@ -686,10 +688,10 @@ def _orders_differ(ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]) -
     return None
 
 
-def _verdicts_differ(ours: Sequence[VerdictEntry], theirs: Sequence[VerdictEntry]) -> str | None:
+def _verdicts_differ(ours: Sequence[GateAnswer], theirs: Sequence[GateAnswer]) -> str | None:
     """The first order the gate answered differently on the two sides, or `None`."""
-    mine = {v.client_order_id: v.verdict.approved for v in ours}
-    other = {v.client_order_id: v.verdict.approved for v in theirs}
+    mine = {v.client_order_id: v.approved for v in ours}
+    other = {v.client_order_id: v.approved for v in theirs}
     said = {True: "passed", False: "refused", None: "gave no verdict on"}
     for name in dict.fromkeys([*mine, *other]):
         if mine.get(name) != other.get(name):
