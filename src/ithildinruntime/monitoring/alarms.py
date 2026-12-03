@@ -23,6 +23,7 @@ __all__ = [
     "MATCH_LATE",
     "MOVE_FLAG",
     "REPLAY_DIFFERS",
+    "REPLAY_FULL",
     "REPLAY_HALT",
     "REPLAY_SLOW",
     "REPLAY_UNCOMPARED",
@@ -106,6 +107,12 @@ REPLAY_HALT = Kind(
 REPLAY_DIFFERS = Kind("monitoring.replay-differs", _SAMPLES, "A decision differs from its replay")
 REPLAY_UNCOMPARED = Kind(
     "monitoring.replay-uncompared", _SAMPLES, "A decision is not compared with the replay"
+)
+# A replay folder past three quarters of its limit starts the plan for a mount of its own.
+REPLAY_FULL = Kind(
+    "monitoring.replay-full",
+    _OPERATIONS,
+    "A replay's folder passes three quarters of its limit",
 )
 REPLAY_SLOW = Kind(
     "monitoring.replay-slow",

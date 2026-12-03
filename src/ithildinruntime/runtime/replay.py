@@ -9,20 +9,23 @@ in a folder of its own. It works in this order.
    state directory, with any folder an earlier attempt left removed first. The
    container's root is read-only and its `/tmp` holds 16 MB, so the folder
    lives on the state mount, which is memory shared with every container. Each
-   write to it counts toward `limit`, and a write past it is refused and
-   leaves the decision not compared. The folder is removed when the replay
-   ends, however it ends.
+   write to it counts toward `limit` in whole 4 KiB pages, as the mount
+   allocates them, and a write past it is refused and leaves the decision not
+   compared, as does any other fault of the folder itself. The folder is
+   removed when the replay returns or raises, and a process killed before then
+   leaves it for the next attempt to remove.
 2. **Shadow's journal as it stood at the decision.** The folder takes every
-   entry from the first up to the first one built at or after the decision's
-   time, as the entries' own bytes. Recover writes nothing before then, and
-   every view folds from entry 1. So a decision starts from what shadow held,
-   and neither a difference nor the replay's own acknowledgements carry into
-   the next decision.
+   entry built before the decision's time, as the entries' own bytes. Recover
+   writes nothing before then, and every view folds from entry 1. So a
+   decision starts from what shadow held, and neither a difference nor the
+   replay's own acknowledgements carry into the next decision.
 3. **The account's own blobs.** The owner's caps blob, read from shadow's
    bucket and checked against the SHA-256 each of the decision's `verdict`
    entries names, so a blob rewritten since leaves the decision not compared.
    Each release blob a `clear` in the journal copy names, by its key, which
-   names its SHA-256. An off switch for each strategy the `decision` entry
+   names its SHA-256, checked against it. A release blob that is not stored is
+   skipped, since it releases nothing on shadow either, and one that cannot be
+   read leaves the decision not compared. An off switch for each strategy the `decision` entry
    names as off. A free account lease, with no holder and no takeover owed, so
    an order after shadow's first send meets a lease it can take, where an
    absent one would halt it.
@@ -105,14 +108,16 @@ from .loop import Item, Table
 from .portfolio_worker import portfolio_handler
 from .risk_worker import risk_handler
 
-__all__ = ["REPLAY_LIMIT", "Replayer"]
+__all__ = ["PAGE", "REPLAY_LIMIT", "Replayer", "read_by_send"]
 
-# The most bytes one replay may write to its folder. Test 1's run, the replication traded
-# through every stage, measured 105,468 bytes at its first decision, 120,606 at its second
-# and 135,342 at its third, so each decision the journal holds adds about 15 KB, and the
-# limit holds about four thousand. Shadow's own folder is not yet measured. Two replays at
-# once, as `@1` and `@2` can run after a restart, then hold at most 128 MiB of the VM's 4 GiB.
+# The most bytes one replay may write to its folder, counted in the mount's 4 KiB pages.
+# `test_the_folder_of_test_1s_first_decisions_stays_far_under_the_limit` holds what test 1's
+# run, the replication traded through every stage, uses. Shadow's own folder is not yet
+# measured. Two replays at once, as `@1` and `@2` can run after a restart, then hold at
+# most 128 MiB of the VM's 4 GiB.
 REPLAY_LIMIT = 64 * 1024 * 1024
+# The size of one page of the state mount, which is a tmpfs.
+PAGE = 4096
 # How long a read of the replay's own folder is tried again, which a folder never needs.
 _RETRY = Retry(deadline=timedelta(seconds=1), pause=0.1, longest_pause=0.1)
 _OWNER_STEP = "none: the replay of a shadow decision sends nothing to any broker"
@@ -162,7 +167,7 @@ class Replayer:
         self._clean()
         folder = self._root / f"replay-{secrets.token_hex(8)}"
         try:
-            store = _Bounded(FolderStore(folder), self._limit)
+            store = _Bounded(self._folder(folder), self._limit)
             full = ReplayUnreadable(
                 f"the replay's folder passed its {self._limit} bytes, so the decision is not "
                 "replayed"
@@ -176,17 +181,24 @@ class Replayer:
                 raise ReplayUnreadable(why) from None
             answers = self._answers(inputs, report)
             halts, missing = self._replay(store, inputs.decision_at, answers, report)
+            # A stage halted on the refused write, which says nothing of the code.
             if store.past:
-                # A stage halted on the refused write, which says nothing of the code.
                 raise full
+            if store.fault is not None:
+                why = f"the replay's folder failed during a stage: {store.fault}"
+                raise ReplayUnreadable(why)
             if missing:
                 raise ReplayUnreadable(
                     f"shadow stored no answer at this decision to the broker's calls: "
                     f"{', '.join(missing)}, so the replay could not read an input"
                 )
-            return judge(Replayed(store, halts))
+            return judge(Replayed(store, halts, store.used, self._limit))
         finally:
             shutil.rmtree(folder, ignore_errors=True)
+
+    def _folder(self, folder: Path) -> FolderStore:
+        """The store over the replay's folder, which a test may fail."""
+        return FolderStore(folder)
 
     def _clean(self) -> None:
         """Remove every folder an earlier attempt left, which a killed process cannot."""
@@ -212,11 +224,15 @@ class Replayer:
         for sha256 in inputs.releases:
             key = release_key(account, sha256)
             try:
-                data = self._read(key)
-            except ReplayUnreadable:
+                data = self._source.get(key)
+            except BlobMissing:
                 # A clear naming a release blob that is not stored releases nothing on shadow too.
                 continue
-            store.create(key, data, sha256_of(data))
+            except StoreError as error:
+                raise ReplayUnreadable(f"{key} could not be read: {type(error).__name__}") from None
+            if sha256_of(data) != sha256:
+                raise ReplayUnreadable(f"{key} has another SHA-256 than its key names")
+            store.create(key, data, sha256)
             report()
         for strategy in inputs.off:
             data = encode({"replay": True, "strategy": strategy})
@@ -325,14 +341,35 @@ class Replayer:
         }
         if worker.send is not None:
             handlers[SEND_STAGE] = worker.send
+        needed = read_by_send(self._table)
         halts: list[tuple[str, str | None]] = []
         for row in self._table.stages:
+            if row.name not in needed or row.name == DATA_STAGE:
+                # Data's result is copied, and a stage the send stage never reads changes nothing.
+                continue
             handler = handlers.get(row.name)
             if handler is None:
-                continue
+                raise ReplayUnreadable(
+                    f"the replay runs no {row.name}, which the send stage reads, so it cannot "
+                    "run the decision again"
+                )
             halts.append((row.name, _ran(storage, handler, row.name, at, report)))
             report()
         return tuple(halts), tuple(brokers.missing)
+
+
+def read_by_send(table: Table) -> frozenset[str]:
+    """The send stage and every stage it reads, directly or through another."""
+    rows = {row.name: row for row in table.stages}
+    found: set[str] = set()
+    waiting = [SEND_STAGE]
+    while waiting:
+        name = waiting.pop()
+        if name in found or name not in rows:
+            continue
+        found.add(name)
+        waiting.extend(rows[name].inputs)
+    return frozenset(found)
 
 
 def _ran(
@@ -373,35 +410,51 @@ class _Quiet:
 
 @dataclass
 class _Bounded:
-    """A folder store that refuses a write past `limit` bytes in all, and says it did."""
+    """A folder store that refuses a write past `limit` bytes in all, and says it did.
+
+    Each write counts its whole 4 KiB pages, a rewrite included, so the count
+    never falls below what the mount holds. A folder of exactly `limit` bytes is
+    allowed. `fault` keeps the first fault of the folder itself, such as a full
+    mount, so the decision reads as not compared rather than as a stage's halt.
+    """
 
     store: FolderStore
     limit: int
     used: int = 0
     past: bool = False
+    fault: str | None = None
 
     def _count(self, key: str, data: bytes) -> None:
-        if self.used + len(data) > self.limit:
+        pages = -(-len(data) // PAGE) * PAGE
+        if self.used + pages > self.limit:
             self.past = True
             raise StoreUnavailable(key, "Full: the replay's folder is past its size")
-        self.used += len(data)
+        self.used += pages
+
+    def _kept[T](self, call: Callable[[], T]) -> T:
+        try:
+            return call()
+        except StoreUnavailable as error:
+            if self.fault is None:
+                self.fault = f"{error.key}: {type(error).__name__}"
+            raise
 
     def create(self, key: str, data: bytes, sha256: str) -> str:
         self._count(key, data)
-        return self.store.create(key, data, sha256)
+        return self._kept(lambda: self.store.create(key, data, sha256))
 
     def replace_if_match(self, key: str, data: bytes, sha256: str, etag: str) -> str:
         self._count(key, data)
-        return self.store.replace_if_match(key, data, sha256, etag)
+        return self._kept(lambda: self.store.replace_if_match(key, data, sha256, etag))
 
     def get(self, key: str) -> bytes:
-        return self.store.get(key)
+        return self._kept(lambda: self.store.get(key))
 
     def head(self, key: str) -> StoredBlob:
-        return self.store.head(key)
+        return self._kept(lambda: self.store.head(key))
 
     def list(self, prefix: str, after: str | None) -> Sequence[str]:
-        return self.store.list(prefix, after)
+        return self._kept(lambda: self.store.list(prefix, after))
 
     def delete_if_match(self, key: str, etag: str) -> None:
         raise StoreUnavailable(key, "Refused: the replay deletes nothing")

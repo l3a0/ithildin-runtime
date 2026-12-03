@@ -1,0 +1,370 @@
+"""The parts of the replay of a shadow decision that run without a replay (#390).
+
+`tests/test_replay.py` runs whole replays on test 1's run. These tests hold
+the parts of it that a whole replay reaches only through a contrived run:
+
+1. which record of shadow's explains which difference, and the bound on when
+   a record stands;
+2. a difference in the gate's verdicts;
+3. the replay folder's size limit and its faults;
+4. the stored broker's answers;
+5. the worker's refusal of a stored broker outside shadow, and where the
+   monitoring worker builds a replayer.
+"""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.adapters import FolderStore, HistoryClock
+from ithildinruntime.core import (
+    AccountRead,
+    Ack,
+    BlobRef,
+    BrokerUnavailable,
+    CashRead,
+    FillsRead,
+    JournalEntry,
+    Mode,
+    OrderLookup,
+    OrdersRead,
+    Outcome,
+    PositionsRead,
+    ReceivedPage,
+    RecordsRead,
+    StoreUnavailable,
+    load_sessions,
+)
+from ithildinruntime.journal import (
+    AbandonedEntry,
+    ClearEntry,
+    GateAnswer,
+    HoldEntry,
+    Record,
+    StopClearedEntry,
+    StopFiredEntry,
+    StrategyOffEntry,
+    StrategyOnEntry,
+    SwitchClearEntry,
+    SwitchPullEntry,
+    TakeoverEntry,
+    UnmatchedOrderEntry,
+)
+from ithildinruntime.monitoring import Compared
+from ithildinruntime.monitoring.replay import (
+    _bound,
+    _Difference,
+    _explaining,
+    _Shadow,
+    _Side,
+    _verdict,
+    _verdicts_differ,
+)
+from ithildinruntime.runtime.execution_worker import StoredAnswers, StoredBrokers
+from ithildinruntime.runtime.replay import PAGE, _Bounded, read_by_send
+
+# A decision at 20:00 UTC on a Monday the market is open, and its session's close.
+AT = datetime(2026, 11, 2, 20, 0, tzinfo=UTC)
+CLOSE = load_sessions().opened_by(AT).close
+SEND = "execution/send"
+BY = "arn:aws:sts::000000000000:assumed-role/owner/session"
+ONE = f"ith-chan_bollinger-{AT:%Y%m%dT%H%M%SZ}-01"
+TWO = f"ith-other-{AT:%Y%m%dT%H%M%SZ}-02"
+
+# The three kinds of difference: shadow stopped, the replay stopped, both went on.
+SHADOW_STOPPED = _Difference(
+    "shadow planned 0 orders and the replay 1",
+    _Side.SHADOW,
+    orders=frozenset({ONE}),
+    strategies=frozenset({"chan_bollinger"}),
+)
+REPLAY_STOPPED = _Difference(
+    "shadow planned 1 orders and the replay 0",
+    _Side.REPLAY,
+    orders=frozenset({ONE}),
+    strategies=frozenset({"chan_bollinger"}),
+)
+REPLAY_HALTED = _Difference("risk stored a halt on the replay alone", _Side.REPLAY, stage="risk")
+SHADOW_HALTED = _Difference("send stored a halt on shadow alone", _Side.SHADOW, stage=SEND)
+
+
+def shadow(*records: tuple[datetime, Record]) -> _Shadow:
+    """Shadow's journal of `records`, each built at its time, numbered from 1."""
+    return _Shadow(
+        tuple(
+            (JournalEntry(seq, 1, at, {}, ""), record)
+            for seq, (at, record) in enumerate(records, 1)
+        )
+    )
+
+
+def explained(
+    found: _Shadow,
+    difference: _Difference,
+    send: tuple[str | None, str | None] = (None, None),
+) -> list[str]:
+    """What explains `difference` among the records of `found` standing at `AT`."""
+    standing = _explaining(found, AT, CLOSE, SEND, send)
+    return [one.said for one in standing if one.explains(difference)]
+
+
+BEFORE = AT - timedelta(hours=1)
+DURING = AT + timedelta(minutes=1)
+FIRING = "execution-book_differs-20261102T190000Z-1"
+PULLED = AT - timedelta(hours=2)
+STOP = StopFiredEntry("stop-1", None, None, None, None, "the loss passed its limit")
+TAKEOVER = TakeoverEntry("t", 2, None, None, AT, BlobRef("orders.json", "0" * 64), ())
+OUTSIDE = UnmatchedOrderEntry(None, 3, "an order no ack mapped")  # type: ignore[arg-type]
+
+
+# 1. Which record explains which difference
+
+
+@pytest.mark.parametrize(
+    ("standing", "cleared"),
+    [
+        (HoldEntry(FIRING, "the book differs"), ClearEntry(FIRING, None, "put right", BY)),
+        (
+            SwitchPullEntry('"p"', PULLED, "a drill", BY),
+            SwitchClearEntry('"p"', PULLED, "done", BY),
+        ),
+        (STOP, StopClearedEntry(1, "looked at", BY)),
+    ],
+    ids=["hold", "switch pull", "loss stop"],
+)
+def test_a_record_that_stops_shadow_explains_where_shadow_stopped_until_cleared(
+    standing: Record, cleared: Record
+) -> None:
+    alone = shadow((BEFORE, standing))
+    assert len(explained(alone, SHADOW_STOPPED)) == 1
+    assert len(explained(alone, SHADOW_HALTED)) == 1
+    # A record that stops shadow causes nothing where the replay stopped and shadow went on.
+    assert explained(alone, REPLAY_STOPPED) == []
+    assert explained(alone, REPLAY_HALTED) == []
+    assert explained(shadow((BEFORE, standing), (BEFORE, cleared)), SHADOW_STOPPED) == []
+
+
+def test_a_strategy_off_explains_that_strategys_orders_alone_until_back_on() -> None:
+    off = StrategyOffEntry("chan_bollinger", "tag", BEFORE, "a drill", BY)
+    on = StrategyOnEntry("chan_bollinger", "tag", BEFORE, "back", BY)
+    assert explained(shadow((BEFORE, off)), SHADOW_STOPPED) == [
+        "chan_bollinger switched off at entry 1"
+    ]
+    assert explained(shadow((BEFORE, off)), REPLAY_STOPPED) == [
+        "chan_bollinger switched off at entry 1"
+    ]
+    assert explained(shadow((BEFORE, off), (BEFORE, on)), SHADOW_STOPPED) == []
+    # A halt is no strategy's, and another strategy's switch-off explains nothing here.
+    assert explained(shadow((BEFORE, off)), SHADOW_HALTED) == []
+    retired = StrategyOffEntry("some_retired_strategy", "tag", BEFORE, "retired", BY)
+    assert explained(shadow((BEFORE, retired)), SHADOW_STOPPED) == []
+
+
+@pytest.mark.parametrize("record", [TAKEOVER, OUTSIDE], ids=["takeover", "broker's own order"])
+def test_a_takeover_or_broker_record_from_the_decision_on_explains_all_but_a_replay_stop(
+    record: Record,
+) -> None:
+    assert len(explained(shadow((DURING, record)), SHADOW_STOPPED)) == 1
+    assert len(explained(shadow((AT, record)), SHADOW_HALTED)) == 1
+    assert explained(shadow((DURING, record)), REPLAY_STOPPED) == []
+    # One journaled before the decision is in the replay's journal copy too.
+    assert explained(shadow((BEFORE, record)), SHADOW_STOPPED) == []
+
+
+def test_a_halt_both_send_stages_stored_explains_the_orders_and_no_halt() -> None:
+    both = (SEND, "a halt on each side")
+    assert explained(shadow(), SHADOW_STOPPED, both) == ["the halt shadow's send stage stored"]
+    assert explained(shadow(), REPLAY_HALTED, both) == []
+    assert explained(shadow(), SHADOW_STOPPED, (SEND, None)) == []
+    assert explained(shadow(), SHADOW_STOPPED, (None, SEND)) == []
+
+
+def test_a_quotes_age_explains_its_own_order_and_shadows_send_halt() -> None:
+    from ithildinruntime.core import AGED_WORDS
+
+    aged = AbandonedEntry(ONE, f"the order was abandoned: {AGED_WORDS} on shadow")
+    assert explained(shadow((DURING, aged)), SHADOW_STOPPED) == [
+        f"the quote's age that ended {ONE}"
+    ]
+    other = _Difference("the gate refused it", _Side.SHADOW, orders=frozenset({TWO}))
+    assert explained(shadow((DURING, aged)), other) == []
+    plain = AbandonedEntry(ONE, "the order was abandoned for another reason")
+    assert explained(shadow((DURING, plain)), SHADOW_STOPPED) == []
+    halted = (f"a quote's {AGED_WORDS}", None)
+    assert explained(shadow(), SHADOW_HALTED, halted) == [
+        "the quote's age that halted shadow's send stage"
+    ]
+    assert explained(shadow(), REPLAY_HALTED, halted) == []
+
+
+def test_a_record_past_the_bound_explains_nothing() -> None:
+    late = CLOSE + timedelta(microseconds=1)
+    assert explained(shadow((late, SwitchPullEntry('"p"', late, "late", BY))), SHADOW_STOPPED) == []
+    assert explained(shadow((CLOSE, SwitchPullEntry('"p"', CLOSE, "x", BY))), SHADOW_STOPPED)
+
+
+def test_the_bound_is_the_plans_next_decision_or_the_close_whichever_is_earlier() -> None:
+    soon, later = AT + timedelta(minutes=5), AT + timedelta(minutes=10)
+    assert _bound(AT, (later, AT - timedelta(minutes=5), soon, AT)) == soon
+    assert _bound(AT, (AT,)) == CLOSE
+    assert _bound(AT, (CLOSE + timedelta(days=1),)) == CLOSE
+
+
+def test_every_difference_needs_a_record_that_explains_it() -> None:
+    hold = shadow((BEFORE, HoldEntry(FIRING, "the book differs")))
+    standing = _explaining(hold, AT, CLOSE, SEND, (None, None))
+    one = _verdict(AT, (SHADOW_STOPPED,), standing)
+    assert one.end is Compared.EXPLAINED and "the hold at entry 1 explains" in one.why
+    two = _verdict(AT, (SHADOW_STOPPED, REPLAY_HALTED), standing)
+    assert two.end is Compared.DIFFERS and two.why == REPLAY_HALTED.said
+
+
+# 2. A difference in the gate's verdicts
+
+
+def test_a_verdict_the_gate_gave_differently_is_a_difference_with_its_side() -> None:
+    passed, refused = GateAnswer(ONE, True, "c"), GateAnswer(ONE, False, "c")
+    strategies = {ONE: "chan_bollinger"}
+    found = _verdicts_differ((refused,), (passed,), strategies)
+    assert found is not None
+    assert found.said == f"the gate refused {ONE} on shadow and passed it on the replay"
+    assert found.side is _Side.SHADOW and found.strategies == {"chan_bollinger"}
+    back = _verdicts_differ((passed,), (refused,), strategies)
+    assert back is not None and back.side is _Side.REPLAY
+    none = _verdicts_differ((), (passed,), strategies)
+    assert none is not None and "gave no verdict on" in none.said
+    assert _verdicts_differ((passed,), (passed,), strategies) is None
+
+
+# 3. The replay folder's size and its faults
+
+
+def test_the_folder_counts_whole_pages_and_allows_exactly_its_limit(tmp_path: Path) -> None:
+    folder = _Bounded(FolderStore(tmp_path), 2 * PAGE)
+    folder.create(
+        "a.json", b"1", "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    )
+    assert folder.used == PAGE
+    folder.create(
+        "b.json", b"2", "d4735e3a265e16eee03f59718b9b5d03019c07d8b6c51f90da3a666eec13ab35"
+    )
+    assert folder.used == 2 * PAGE and not folder.past
+    with pytest.raises(StoreUnavailable):
+        folder.create(
+            "c.json", b"3", "4e07408562bedb8b60ce05c1decfe3ad16b72230967de01f640b7e4729b49fce"
+        )
+    assert folder.past and folder.used == 2 * PAGE
+
+
+class _Broken(FolderStore):
+    def get(self, key: str) -> bytes:
+        raise StoreUnavailable(key, "OSError: no space left on the device")
+
+
+def test_a_fault_of_the_folder_itself_is_kept(tmp_path: Path) -> None:
+    folder = _Bounded(_Broken(tmp_path), PAGE)
+    with pytest.raises(StoreUnavailable):
+        folder.get("journal/x.json")
+    assert folder.fault == "journal/x.json: StoreUnavailable"
+
+
+# 4. The stored broker's answers
+
+
+PAGES = (ReceivedPage(b"[]", AT),)
+SINCE = AT - timedelta(days=1)
+
+
+def _read() -> AccountRead:
+    return AccountRead(
+        positions=PositionsRead({}, PAGES, True),
+        open_orders=OrdersRead((), PAGES, True),
+        cash=CashRead(Decimal(1000), PAGES, True),
+        since=SINCE,
+        records=RecordsRead((), PAGES, True),
+        fills=FillsRead((), PAGES, True),
+    )
+
+
+def _brokers(*lookups: OrderLookup) -> StoredBrokers:
+    clock = HistoryClock(readings=None)
+    return StoredBrokers(StoredAnswers("shadow1", (_read(),), lookups), clock)
+
+
+def test_a_read_asked_from_another_time_has_no_stored_answer() -> None:
+    broker = _brokers()
+    broker.positions()
+    assert broker.fills(SINCE).whole
+    with pytest.raises(BrokerUnavailable):
+        broker.fills(SINCE - timedelta(seconds=1))
+    assert broker.missing == ["a read of fills"]
+
+
+def test_a_lookup_takes_the_answer_that_names_its_id_over_one_that_names_none() -> None:
+    unnamed = Ack(Outcome.NOT_FOUND, None, None, b"", AT)
+    named = Ack(Outcome.ACCEPTED, "b-7", None, b"", AT)
+    broker = _brokers(
+        OrderLookup(ONE, None, AT, None, unnamed), OrderLookup(ONE, None, AT, None, named)
+    )
+    assert broker.lookup("b-7") is named
+    assert broker.lookup("b-9") is unnamed
+    with pytest.raises(BrokerUnavailable):
+        broker.lookup("b-9")
+    assert broker.missing == ["a lookup"]
+
+
+# 5. Where a stored broker and a replayer are built
+
+
+def _worker(mode: Mode, brokers: object) -> None:
+    """Build an execution worker handed `brokers`, which refuses before it reads anything else."""
+    from ithildinruntime.runtime.execution_worker import ExecutionWorker
+
+    nothing = None
+    ExecutionWorker(
+        mode=mode,
+        store=nothing,  # type: ignore[arg-type]
+        storage=nothing,  # type: ignore[arg-type]
+        account="shadow1",
+        clock=nothing,  # type: ignore[arg-type]
+        alerts=nothing,  # type: ignore[arg-type]
+        retry=nothing,  # type: ignore[arg-type]
+        pause=nothing,  # type: ignore[arg-type]
+        deployment="shadow",
+        run="r",
+        release="x",
+        table=nothing,  # type: ignore[arg-type]
+        stress_moves=nothing,  # type: ignore[arg-type]
+        measured=False,
+        wait=nothing,  # type: ignore[arg-type]
+        brokers=brokers,  # type: ignore[arg-type]
+    )
+
+
+@pytest.mark.parametrize("mode", [Mode.LIVE, Mode.PAPER, Mode.BACKTEST])
+def test_a_worker_refuses_a_stored_broker_outside_shadow(mode: Mode) -> None:
+    with pytest.raises(ValueError, match="on shadow alone"):
+        _worker(mode, _brokers())
+
+
+def test_a_worker_refuses_a_broker_that_is_not_a_stored_one() -> None:
+    with pytest.raises(ValueError, match="on shadow alone"):
+        _worker(Mode.SHADOW, lambda at: None)
+
+
+def test_the_replay_runs_the_send_stage_and_every_stage_it_reads_and_no_other() -> None:
+    from tests.support.trading import TABLE
+
+    assert read_by_send(TABLE) == {
+        "data",
+        "cost/chan_bollinger",
+        "alpha/chan_bollinger",
+        "execution/recover",
+        "risk",
+        "portfolio",
+        "execution/send",
+    }

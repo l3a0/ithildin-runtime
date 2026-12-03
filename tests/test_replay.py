@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    BlobRef,
     InstrumentId,
     KeyExists,
     OrderIntent,
@@ -92,6 +93,20 @@ class Changed:
 def off_in_the_replay(inputs: ReplayInputs) -> ReplayInputs:
     """The strategy switched off in the replay alone, so it plans no order shadow planned."""
     return replace(inputs, off=(NAME,))
+
+
+def on_in_the_replay(inputs: ReplayInputs) -> ReplayInputs:
+    """The strategy on in the replay alone, so it plans the orders shadow did not."""
+    return replace(inputs, off=())
+
+
+def stopped_on_shadow(made: Replaying) -> datetime:
+    """Shadow's first decision, run with the strategy switched off, so shadow plans nothing."""
+    from ithildinruntime.core import off_switch_key
+
+    off = encode({"reason": "a drill"})
+    made.made.store.create(off_switch_key(ACCOUNT, NAME), off, sha256_of(off))
+    return made.decide(0)
 
 
 def journaled(made: Replaying, record: Record, at: datetime) -> int:
@@ -188,64 +203,74 @@ def test_1_each_of_the_six_fields_is_compared(field: str, value: object) -> None
     assert field in ORDER_FIELDS and len(ORDER_FIELDS) == 6
     ours, theirs = _intent(), _intent(**{field: value})
     said = _orders_differ((ours,), (theirs,))
-    assert said is not None and f"in its {field}" in said
+    assert said is not None and f"in its {field}" in said.said
     assert _orders_differ((ours,), (ours,)) is None
 
 
 def test_1_an_order_only_one_side_planned_is_a_difference() -> None:
     said = _orders_differ((_intent(),), ())
-    assert said is not None and "shadow planned 1 orders and the replay 0" in said
+    assert said is not None and "shadow planned 1 orders and the replay 0" in said.said
 
 
 # Test 3: what explains a difference
 
 
-def test_3_a_switch_pull_standing_at_the_decision_explains_a_difference(made: Replaying) -> None:
-    at = made.decide(0)
+def test_3_a_switch_pull_standing_at_the_decision_explains_where_shadow_stopped(
+    made: Replaying,
+) -> None:
+    at = stopped_on_shadow(made)
     seq = journaled(made, SwitchPullEntry('"p"', at, "a drill", BY), at)
-    result = made.compare(at, Changed(made.replayer, off_in_the_replay))
+    result = made.compare(at, Changed(made.replayer, on_in_the_replay))
     one = only(result)
     assert one.end is Compared.EXPLAINED, one.why
     assert f"the kill switch pulled at entry {seq}" in one.why
-    assert "shadow planned 2 orders and the replay 0" in one.why
+    assert "shadow planned 0 orders and the replay 2" in one.why
     assert result.matched and pages(made) == []
 
 
-def test_3_a_hold_standing_at_the_decision_explains_a_difference(made: Replaying) -> None:
-    at = made.decide(0)
+def test_3_a_hold_standing_at_the_decision_explains_where_shadow_stopped(made: Replaying) -> None:
+    at = stopped_on_shadow(made)
     firing = f"execution-book_differs-{at:%Y%m%dT%H%M%SZ}-1"
     seq = journaled(made, HoldEntry(firing, "the book and the broker differ"), at)
-    one = only(made.compare(at, Changed(made.replayer, off_in_the_replay)))
+    one = only(made.compare(at, Changed(made.replayer, on_in_the_replay)))
     assert one.end is Compared.EXPLAINED and f"the hold at entry {seq}" in one.why
+
+
+def test_3_a_standing_pull_explains_nothing_where_the_replay_stopped(made: Replaying) -> None:
+    at = made.decide(0)
+    journaled(made, SwitchPullEntry('"p"', at, "a drill", BY), at)
+    one = only(made.compare(at, Changed(made.replayer, off_in_the_replay)))
+    assert one.end is Compared.DIFFERS, one.why
+    assert one.why.startswith("shadow planned 2 orders and the replay 0")
 
 
 def test_3_a_hold_cleared_before_the_decision_explains_nothing_and_pages_once(
     made: Replaying,
 ) -> None:
-    at = made.decide(0)
+    at = stopped_on_shadow(made)
     firing = f"execution-book_differs-{at:%Y%m%dT%H%M%SZ}-1"
     journaled(made, HoldEntry(firing, "the book and the broker differ"), at)
     journaled(made, ClearEntry(firing, None, "put right at the broker", BY), at)
-    result = made.compare(at, Changed(made.replayer, off_in_the_replay))
+    result = made.compare(at, Changed(made.replayer, on_in_the_replay))
     one = only(result)
     assert one.end is Compared.DIFFERS and not result.matched
-    assert one.why.startswith("shadow planned 2 orders and the replay 0")
+    assert one.why.startswith("shadow planned 0 orders and the replay 2")
     assert pages(made) == [REPLAY_DIFFERS.row]
     reason = made.channel.alarms[0].reason
     assert f"{at:%Y-%m-%dT%H:%M}Z" in reason and "replay.json" in reason
     assert "promotion counts none" in reason
     # The comparison's result stands, so a second run pages nothing more.
-    made.compare(at, Changed(made.replayer, off_in_the_replay))
+    made.compare(at, Changed(made.replayer, on_in_the_replay))
     assert pages(made) == [REPLAY_DIFFERS.row]
 
 
 def test_3_a_record_journaled_past_the_session_close_explains_nothing(made: Replaying) -> None:
     from ithildinruntime.core import load_sessions
 
-    at = made.decide(0)
+    at = stopped_on_shadow(made)
     later = load_sessions().opened_by(at).close.replace(microsecond=1)
     journaled(made, SwitchPullEntry('"p"', later, "after the close", BY), later)
-    one = only(made.compare(at, Changed(made.replayer, off_in_the_replay)))
+    one = only(made.compare(at, Changed(made.replayer, on_in_the_replay)))
     assert one.end is Compared.DIFFERS, one.why
 
 
@@ -375,6 +400,146 @@ def test_6_a_decision_after_shadows_first_send_takes_the_free_lease_and_sends(
     at = made.decide(1)
     assert only(made.compare(at, Changed(made.replayer, look=look))).end is Compared.MATCHED
     assert sum(a.startswith("replay-o-") for a in acks) == 2
+
+
+def _with_clear(inputs: ReplayInputs) -> ReplayInputs:
+    """A clear in the journal copy naming a release blob that is not stored."""
+    return replace(inputs, releases=("0" * 64,))
+
+
+def test_6_a_release_blob_that_is_not_stored_is_skipped(made: Replaying) -> None:
+    at = made.decide(0)
+    assert only(made.compare(at, Changed(made.replayer, _with_clear))).end is Compared.MATCHED
+
+
+def test_6_a_release_blob_that_cannot_be_read_is_not_compared(made: Replaying) -> None:
+    at = made.decide(0)
+    sha = "0" * 64
+    unreadable = _Unreadable(made.made.store, release_key(ACCOUNT, sha))
+    one = only(made.compare(at, Changed(_replayer(made, source=unreadable), _with_clear)))
+    assert one.end is Compared.UNCOMPARED, one.why
+    assert one.why == f"{release_key(ACCOUNT, sha)} could not be read: StoreUnavailable"
+
+
+class _Unreadable:
+    """Shadow's store, which cannot read one key, as during a fault of S3."""
+
+    def __init__(self, store, key: str) -> None:
+        self._store = store
+        self._key = key
+
+    def __getattr__(self, name: str):
+        return getattr(self._store, name)
+
+    def get(self, key: str) -> bytes:
+        if key == self._key:
+            raise StoreUnavailable(key, "Timeout")
+        return self._store.get(key)
+
+
+# The replay's checks of what it reads
+
+
+def test_a_snapshot_data_does_not_list_is_not_compared(made: Replaying) -> None:
+    at = made.decide(0)
+    other = BlobRef("runs/shadow/elsewhere/snapshot.json", "0" * 64)
+    one = only(made.compare(at, Changed(made.replayer, lambda i: replace(i, snapshot=other))))
+    assert one.end is Compared.UNCOMPARED and "lists no snapshot with the SHA-256" in one.why
+
+
+def test_an_output_of_data_rewritten_since_is_not_compared(made: Replaying) -> None:
+    from ithildinruntime.core import DATA_STAGE, result_key
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    at = made.decide(0)
+    found = made.made.storage.read_result(result_key(DEPLOYMENT, RUN, at, DATA_STAGE), at)
+    assert found is not None and found.outputs
+    key, store = found.outputs[0].key, made.made.store
+    store.replace_if_match(key, b"{}", sha256_of(b"{}"), store.head(key).etag)
+    one = only(made.compare(at))
+    assert one.end is Compared.UNCOMPARED
+    assert one.why.startswith(f"{key} has another SHA-256 than the")
+
+
+def test_a_capture_whose_bytes_differ_from_its_named_sha256_is_not_compared(
+    made: Replaying,
+) -> None:
+    at = made.decide(0)
+
+    def wrong(inputs: ReplayInputs) -> ReplayInputs:
+        first = replace(inputs.captures[0], sha256="0" * 64)
+        return replace(inputs, captures=(first, *inputs.captures[1:]))
+
+    one = only(made.compare(at, Changed(made.replayer, wrong)))
+    assert one.end is Compared.UNCOMPARED and "has another SHA-256 than the 000" in one.why
+
+
+def test_a_fault_of_the_folder_during_a_stage_is_not_compared(made: Replaying) -> None:
+    from ithildinruntime.adapters import FolderStore
+    from ithildinruntime.runtime.replay import Replayer
+
+    class Full(FolderStore):
+        def create(self, key: str, data: bytes, sha256: str) -> str:
+            if "/risk/" in key:
+                raise StoreUnavailable(key, "OSError: no space left on the device")
+            return super().create(key, data, sha256)
+
+    class OnAFullMount(Replayer):
+        def _folder(self, folder: Path) -> FolderStore:
+            return Full(folder)
+
+    class Moving(type(made.timer)):
+        """A timer that moves a second at each reading, so a retry reaches its deadline."""
+
+        def monotonic(self) -> float:
+            self.elapsed += 1
+            return self.elapsed
+
+    at = made.decide(0)
+    base = _replayer(made, timer=Moving(made.timer.at))
+    full = OnAFullMount.__new__(OnAFullMount)
+    full.__dict__.update(base.__dict__)
+    one = only(made.compare(at, full))
+    assert one.end is Compared.UNCOMPARED, one.why
+    assert one.why.startswith("the replay's folder failed during a stage: runs/")
+
+
+def test_a_stage_the_send_stage_reads_with_no_handler_in_the_replay_is_not_compared(
+    made: Replaying, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    at = made.decide(0)
+    monkeypatch.setattr("ithildinruntime.runtime.replay.alpha_handlers", lambda **made: {})
+    one = only(made.compare(at))
+    assert one.end is Compared.UNCOMPARED
+    assert one.why.startswith("the replay runs no alpha/chan_bollinger, which the send stage")
+
+
+def test_the_folder_of_test_1s_first_decision_stays_far_under_the_limit(made: Replaying) -> None:
+    from ithildinruntime.runtime.replay import PAGE, REPLAY_LIMIT
+
+    used: list[int] = []
+    at = made.decide(0)
+    made.compare(at, Changed(made.replayer, look=lambda i, r: used.append(r.used)))
+    (one,) = used
+    assert one % PAGE == 0 and 0 < one < REPLAY_LIMIT // 100
+    assert pages(made) == []
+
+
+def test_a_folder_past_three_quarters_of_its_limit_pages_once(every_session, tmp_path) -> None:
+    from ithildinruntime.monitoring import REPLAY_FULL
+
+    first = Replaying(every_session, tmp_path / "first")
+    used: list[int] = []
+    at = first.decide(0)
+    first.compare(at, Changed(first.replayer, look=lambda i, r: used.append(r.used)))
+    # A limit the same replay fills to five sixths, past three quarters and short of full.
+    near = Replaying(every_session, tmp_path / "near", limit=used[0] + used[0] // 5)
+    at = near.decide(0)
+    assert only(near.compare(at)).end is Compared.MATCHED
+    assert pages(near) == [REPLAY_FULL.row]
+    assert f"took {used[0]} of its folder's" in near.channel.alarms[0].reason
+    near.compare(at)
+    assert pages(near) == [REPLAY_FULL.row]
 
 
 # Test 7 and 8: the replay's own folder

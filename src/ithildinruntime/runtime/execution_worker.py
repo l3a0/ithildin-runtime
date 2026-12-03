@@ -17,6 +17,8 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    broker, `StoredBrokers`, answers each call from what shadow stored for the
    decision and acknowledges each order it is sent, filling none. The worker
    keeps the run's mode, so each owner step its stages write names shadow's.
+   The argument takes a `StoredBrokers` alone, and a worker built with it in
+   any mode but shadow raises, so it never stands in for live's refusal.
 4. Every other mode, a backtest over any other store, and a stage table whose row of
    recover is not the one this file declares, build no broker. A row of send that is
    not the one this file declares halts send alone, and one of the read after the
@@ -171,8 +173,12 @@ class ExecutionWorker:
         faults: Faults | None = None,
         decisions: tuple[datetime, ...] = (),
         closed: bool = False,
-        brokers: Callable[[datetime], Broker] | None = None,
+        brokers: StoredBrokers | None = None,
     ) -> None:
+        if brokers is not None and (
+            Mode(mode) is not Mode.SHADOW or not isinstance(brokers, StoredBrokers)
+        ):
+            raise ValueError("a replay's stored broker is built on shadow alone")
         self._owner_step = storage.owner_step
         self.storage = storage
         writer = secrets.token_hex(16)
@@ -193,8 +199,10 @@ class ExecutionWorker:
         )
         self._wait = wait
         made = (store, storage, account, clock, deployment, run, faults or Faults())
-        # The replay's broker is chosen by this argument alone, never by the mode.
-        self._brokers = _brokers(mode, *made) if brokers is None else brokers
+        # The replay's broker is chosen by this argument alone, on shadow alone.
+        self._brokers: Callable[[datetime], Broker] | Halt = (
+            _brokers(mode, *made) if brokers is None else brokers
+        )
         stage = table.stage(RECOVER_STAGE)
         if stage != RECOVER_ROW:
             # Recover would read the broker before the last send went out, or before the

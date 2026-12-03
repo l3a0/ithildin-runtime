@@ -431,3 +431,37 @@ def test_the_worker_runs_the_comparison_on_shadow_alone(
     assert [d.end for d in written.decisions] == [Compared.MATCHED, Compared.UNCOMPARED]
     assert written.release == day.plan.release and written.seconds == 29 * 60
     assert pages(world) == [REPLAY_UNCOMPARED.row]
+
+
+@pytest.mark.parametrize(
+    ("mode", "account", "root", "replays"),
+    [
+        (Mode.SHADOW, "shadow1", True, True),
+        (Mode.SHADOW, None, True, False),
+        (Mode.SHADOW, "shadow1", False, False),
+        (Mode.PAPER, "paper1", True, False),
+        (Mode.BACKTEST, "shadow1", True, False),
+    ],
+)
+def test_the_worker_builds_a_replayer_on_shadow_with_an_account_and_a_folder(
+    world: World, tmp_path: Path, mode: Mode, account: str | None, root: bool, replays: bool
+) -> None:
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    day = Day(world, times=(BeforeClose(25), BeforeClose(20)))
+    made = MonitoringWorker(
+        mode=mode,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=day.plan,
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+        account=account,
+        replay_root=tmp_path / "replay" if root else None,
+    )
+    handler = made.handlers[REPLAY_STAGE]
+    assert isinstance(handler, ReplayStage) and handler.replays is replays
