@@ -175,8 +175,7 @@ locals {
   # of one, an instance's user data or metadata options, a new root volume, a group, its
   # refresh, and a VM launched outside the group. Where apply_changes_vm is set, as on shadow,
   # the apply role is the VM change credential. Elsewhere it carries this refusal too, and
-  # #397's VM change role changes the VM. That role carries every refusal in local.refusals,
-  # and it alone is spared this one.
+  # #397's VM change role changes the VM, and it alone is spared this refusal.
   refuse_vm_changes = {
     Sid    = "RefuseChangingTheVM"
     Effect = "Deny"

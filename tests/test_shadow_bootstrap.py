@@ -552,6 +552,9 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
 _PASSED_ON = {
     name: f"var.{name}" for name in ("state_bucket", "budget_limit", "lake_bucket", "lake_prefix")
 }
+# Each root adopts the state bucket the owner creates by hand, and adopts Auto Scaling's role
+# only where the owner finds the account already holds it.
+_ADOPTS = {"adopt_existing": "true", "adopt_autoscaling_role": "false"}
 BOOTSTRAPS = {
     "shadow": (
         ["main.tf", "moved.tf", "variables.tf"],
@@ -564,7 +567,7 @@ BOOTSTRAPS = {
             "simulated_broker": "true",
             **_PASSED_ON,
         },
-        {"budget_limit": "50", "deploy_workflow": "publish.yml", "lake_prefix": "lake"},
+        {"budget_limit": "50", "deploy_workflow": "publish.yml", "lake_prefix": "lake", **_ADOPTS},
     ),
     "paper": (
         ["main.tf", "variables.tf"],
@@ -576,7 +579,7 @@ BOOTSTRAPS = {
             "simulated_broker": "false",
             **_PASSED_ON,
         },
-        {"budget_limit": "50", "lake_prefix": "lake"},
+        {"budget_limit": "50", "lake_prefix": "lake", **_ADOPTS},
     ),
 }
 
@@ -584,18 +587,19 @@ BOOTSTRAPS = {
 def test_every_root_that_calls_the_bootstrap_module_is_checked() -> None:
     # A third caller, such as live, is held by the check below only once it has a row.
     callers = {
-        p.parent.parent.name
-        for p in (ROOT / "infra").glob("*/*/*.tf")
-        if re.search(r'^\s*source\s*=\s*"\.\./\.\./modules/bootstrap"', p.read_text(), re.MULTILINE)
+        p.parent.relative_to(ROOT).as_posix()
+        for p in (ROOT / "infra").rglob("*.tf")
+        if ".terraform" not in p.parts
+        and re.search(r'^\s*source\s*=\s*"[./]*/modules/bootstrap"', p.read_text(), re.MULTILINE)
     }
-    assert callers == set(BOOTSTRAPS)
+    assert callers == {f"infra/{e}/bootstrap" for e in BOOTSTRAPS}
 
 
 def _defaults(root: Path) -> dict[str, str]:
     text = (root / "variables.tf").read_text()
     return dict(
         re.findall(
-            r'^variable\s+"([a-z_]+)"\s+\{[^}]*?^\s*default\s*=\s*"([^"]*)"',
+            r'^variable\s+"([a-z_]+)"\s+\{[^}]*?^\s*default\s*=\s*"?([^"\n]*?)"?\s*$',
             text,
             re.MULTILINE | re.DOTALL,
         )
@@ -614,21 +618,38 @@ def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
     assert re.findall(r'^module\s+"([^"]+)"', text, re.MULTILINE) == ["bootstrap"]
     call = _module_call(root)
     passed = dict(re.findall(r"^\s*([a-z_]+)\s*=\s*(\S+)\s*$", call, re.MULTILINE))
+    assert len(re.findall(r"^\s*[a-z_]+\s*=", call, re.MULTILINE)) == len(passed)
     assert {k: v.strip('"') for k, v in passed.items()} == arguments
     assert _defaults(root) == defaults
     # OpenTofu refuses an import inside a module, so each root adopts the state bucket the
     # owner creates by hand, and Auto Scaling's role where the account holds it, into the
     # module, each only behind its own switch.
-    imports = re.findall(
-        r"^import\s+\{\n\s*for_each\s*=\s*var\.([a-z_]+) \?[^\n]*\n\s*to\s*=\s*(\S+)\n",
-        text,
-        re.MULTILINE,
+    blocks = re.findall(r"^import\s+\{\n(.*?)^\}", text, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == len(re.findall(r"^import\b", text, re.MULTILINE))
+    imports = set()
+    for block in blocks:
+        switch = re.search(r"^\s*for_each\s*=\s*(.+?)\s*$", block, re.MULTILINE)
+        target = re.search(r"^\s*to\s*=\s*(\S+)\s*$", block, re.MULTILINE)
+        key = re.search(r"^\s*id\s*=\s*(\S+)\s*$", block, re.MULTILINE)
+        assert switch is not None and target is not None and key is not None
+        imports.add((switch.group(1), target.group(1), key.group(1)))
+    assert len(imports) == len(blocks)
+    role = (
+        "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/"
+        "autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
     )
-    assert len(imports) == text.count("import {")
-    assert imports == [
-        ("adopt_existing", "module.bootstrap.aws_s3_bucket.state"),
-        ("adopt_autoscaling_role", "module.bootstrap.aws_iam_service_linked_role.autoscaling"),
-    ]
+    assert imports == {
+        (
+            "var.adopt_existing ? toset([var.state_bucket]) : toset([])",
+            "module.bootstrap.aws_s3_bucket.state",
+            "each.value",
+        ),
+        (
+            f'var.adopt_autoscaling_role ? toset(["{role}"]) : toset([])',
+            "module.bootstrap.aws_iam_service_linked_role.autoscaling",
+            "each.value",
+        ),
+    }
 
 
 @pytest.mark.parametrize("environment", BOOTSTRAPS)
@@ -640,9 +661,11 @@ def test_the_modules_tests_plan_with_the_roots_own_defaults(environment: str) ->
     assert block is not None
     given = dict(re.findall(r'^\s*([a-z_]+)\s*=\s*"([^"]*)"', block.group(1), re.MULTILINE))
     defaults = _defaults(ROOT / "infra" / environment / "bootstrap")
-    assert {k: given.get(k) for k in defaults if k != "lake_prefix"} == {
-        k: v for k, v in defaults.items() if k != "lake_prefix"
-    }
+    # The module's tests leave lake_prefix to the module's own default, so that default is
+    # held equal to the root's.
+    assert _defaults(MODULE)["lake_prefix"] == defaults["lake_prefix"]
+    pinned = {"budget_limit", "deploy_workflow"} & set(defaults)
+    assert {k: given.get(k) for k in pinned} == {k: defaults[k] for k in pinned}
 
 
 def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> None:

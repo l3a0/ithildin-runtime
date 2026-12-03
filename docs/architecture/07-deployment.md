@@ -1340,7 +1340,7 @@ The promotion check and the live drill check each have a second alarm action, an
 
 ##### Which accounts send the email
 
-As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm. Test's account holds one topic, `ithildin-test-alarms`, and shadow's holds one, `ithildin-shadow-alarms`, and each carries only its account's budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) and [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) say.
+As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm. Test's account holds one topic, `ithildin-test-alarms`, shadow's holds one, `ithildin-shadow-alarms`, and paper's holds `ithildin-paper-alarms`, and each carries its account's budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) and [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) say.
 
 ##### How the email route is set up
 
@@ -1421,7 +1421,7 @@ This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11)
 | --- | --- |
 | Test | Drills that depend only on code run once, in test, and the drills whose Gate is before [#78](https://github.com/l3a0/ithildin-runtime/issues/78) or [#98](https://github.com/l3a0/ithildin-runtime/issues/98) closes run once before that issue closes |
 | Shadow | Before paper's gate. Two drills each run once before the pull request under [#323](https://github.com/l3a0/ithildin-runtime/issues/323) that adds shadow's VM group merges, which starts shadow's sessions: the rollback drill and the release's rollback drill. The VM group's rollback drill runs once, as the first step after that merge, between sessions, as [Drill the VM group's rollback](../what-a-person-runs.md#drill-the-vm-groups-rollback) says. The budget alarm's drill runs once before [#332](https://github.com/l3a0/ithildin-runtime/issues/332) closes |
-| Paper | Before paper's gate |
+| Paper | Before paper's gate. The budget alarm's drill runs once before [#427](https://github.com/l3a0/ithildin-runtime/issues/427) closes |
 | Live | Before the owner switches, in a live session started with the kill switch already set. After the switch only while no live session is open: on a fixed schedule, and after any apply in the environment's account or any host patch |
 
 ##### How often each kind of drill runs
