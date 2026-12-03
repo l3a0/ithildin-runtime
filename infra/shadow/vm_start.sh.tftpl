@@ -1,7 +1,7 @@
 #!/bin/bash
 # Shadow's VM's start-up data, which infra/shadow/vm.tf writes. cloud-init runs it once, at
-# the VM's first boot, as root. It stops at its first failure, and its failure traps then
-# complete the launch hook with ABANDON, so the group ends the VM within minutes rather than
+# the VM's first boot, as root. It stops at its first failure, and its failure traps, or
+# step 2's own stop, then complete the launch hook with ABANDON, so the group ends the VM within minutes rather than
 # at the hook's heartbeat, an hour later. docs/architecture/07-deployment.md says what the
 # group does next, and the cases that still wait for the heartbeat.
 set -euo pipefail

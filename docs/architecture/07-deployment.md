@@ -394,7 +394,7 @@ The price has four parts.
 On shadow the files reach the VM through its start-up data, which `infra/shadow/vm.tf` writes from `infra/shadow/vm_start.sh.tftpl`. The scripts and `host/shadow/` together run past AWS's 16 KB limit on start-up data, so the start-up data carries the commit that last changed `host/` and the SHA-256 of each file, which the apply reads from its checkout of `main`. Docker and `gh` are already on the VM's image, as [Where the VM's image comes from](#where-the-vms-image-comes-from) says. At the VM's first boot the start-up data does five things, inside a limit of 900 seconds.
 
 1. It turns off apt's unattended upgrades and their daily timers, and holds every snap, so nothing on the VM changes in place.
-2. It stops when the image lacks Docker or `gh`, before anything is fetched, and otherwise writes the versions the image holds to the start-up log.
+2. It stops when the image lacks Docker or `gh`, before step 3 fetches the host's files, and abandons the launch hook, and otherwise writes the versions the image holds to the start-up log.
 3. It fetches each host file from GitHub at that commit, refuses any whose SHA-256 differs, and installs the scripts and `machine.toml` under `/usr/lib/ithildin/` and the units, users and directories where systemd reads them, through `install` in `host/ithildin_provision.py`, which CI's units check runs on `host/ci/` too. It writes `/etc/ithildin/provision.toml`.
 4. It writes `/usr/lib/ithildin/trusted_root.jsonl` with `gh attestation trusted-root`.
 5. It starts the units a boot starts.
@@ -1050,9 +1050,9 @@ The VM's role may complete the hook on its own group and nothing else in Auto Sc
 
 A VM whose checks fail sets off four steps, in order.
 
-1. The VM never completes the hook. Where its start-up data failed after fetching the provisioning script, the data's own traps complete it with `ABANDON` instead, as [Where the host's files come from](#where-the-hosts-files-come-from) says.
+1. The VM never completes the hook. Where its start-up data failed after fetching the provisioning script, the data's own traps, or step 2's own stop, complete it with `ABANDON` instead, as [Where the host's files come from](#where-the-hosts-files-come-from) says.
 2. The abandon, or the hook's timeout, ends the VM.
-3. The group launches another VM in its place. During a refresh with automatic rollback, AWS keeps trying the replacements for one hour before the refresh fails, as [its rollback page](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html) says. So a VM whose start-up fails after that fetch is replaced every few minutes through that hour, and a cause that clears within it, such as an archive that stops failing, lets a later VM pass.
+3. The group launches another VM in its place. During a refresh with automatic rollback, AWS keeps trying the replacements for one hour before the refresh fails, as [its rollback page](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html) says. So a VM whose start-up fails after that fetch is replaced every few minutes through that hour, and a cause that clears within it, such as GitHub's file server answering again, lets a later VM pass.
 4. A refresh that still fails rolls back to the earlier launch template version, which the group still names because the refresh did not succeed.
 
 ##### What rolls back a VM image that fails after its refresh
