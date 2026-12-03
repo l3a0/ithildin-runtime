@@ -232,9 +232,13 @@ ROWS = [
     # The hard caps and the releases: read by every reader of the release test, written by none.
     *[
         (role, "s3:GetObject", obj(key), True)
-        for role in ("execution", "supervisor")
+        for role in ("execution", "supervisor", "monitoring")
         for key in (keys.caps_key(ACCOUNT), keys.release_key(ACCOUNT, SHA))
     ],
+    # The replay reads this account's caps and releases, and no other account's (#390).
+    ("monitoring", "s3:GetObject", obj(keys.caps_key("paper1")), False),
+    ("monitoring", "s3:GetObject", obj(keys.release_key("paper1", SHA)), False),
+    ("monitoring", "s3:GetObject", obj(keys.kill_switch_key(ACCOUNT)), False),
     *[
         (role, action, obj(key), False)
         for role in EVERY_ROLE

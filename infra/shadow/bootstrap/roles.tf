@@ -421,6 +421,17 @@ locals {
         Action   = ["s3:GetObject"]
         Resource = ["${local.bucket}/journal/${local.account}/*"]
       },
+      {
+        # The owner's caps and the release blobs a clear names, which the replay of each
+        # decision copies into its own folder and never writes back.
+        Sid    = "ReadTheCapsAndReleases"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "${local.bucket}/accounts/${local.account}/caps.json",
+          "${local.bucket}/accounts/${local.account}/releases/*",
+        ]
+      },
     ]
   })
 }

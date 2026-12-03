@@ -1030,6 +1030,16 @@ The shadow apply job's `Roll the VM out` step fails every later shadow apply, an
 
 Every shadow role but the session-ready check's two lives in the bootstrap, so a change to a grant waits for the owner's apply. Merge the change, then run step 3's `init` and `apply` again from `main`. The first apply that holds Auto Scaling's service-linked role runs step 3's sub-step 2 first, on an account set up before the role was added too. Change the bucket the same way, with step 4's. A component that starts a read or a write no grant allows halts on shadow until that apply, which costs a shadow session and no money.
 
+#### Grant monitoring the replay's reads
+
+The comparison with a replay of the same day copies the account's caps blob and the release blobs a clear names into its own folder, as [How a decision is replayed](architecture/06-runtime.md#how-a-decision-is-replayed) says. Monitoring's role reads those two keys only once the bootstrap is applied from the merge that grants them. Until then each read is refused, so each shadow decision whose send stage asked the gate reads as not compared, pages once per session, and leaves paper's promotion counting none of that session. Nothing halts, and no order changes.
+
+Run these steps once, after that merge and before shadow's next session.
+
+1. In a checkout of `main`, export the shadow role's keys as [Reach the shadow account](#reach-the-shadow-account) says, with `eval "$(aws configure export-credentials --profile ithildin-shadow --format env)"`, then `unset AWS_PROFILE` and `export AWS_REGION=us-east-1`. Check that `aws sts get-caller-identity --query Account --output text` prints the shadow account.
+2. Run step 3's `init` and `apply` of [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it), as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Expect the plan to change only the monitoring role's policy, by the statement `ReadTheCapsAndReleases`.
+3. After shadow's next session, expect no page that a decision is not compared because the replay could not read the caps blob or a release blob.
+
 #### Clear a lock a failed apply leaves on shadow
 
 1. Check in [the Infra workflow's runs](https://github.com/l3a0/ithildin-runtime/actions/workflows/infra.yml) that no `tofu apply (shadow)` job is still running.
