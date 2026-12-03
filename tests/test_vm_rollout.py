@@ -646,6 +646,24 @@ def test_the_second_leg_follows_a_refresh_only_for_what_is_left(capsys) -> None:
     assert "had not ended within 4500 seconds" in capsys.readouterr().err
 
 
+def test_a_hand_off_counts_what_earlier_legs_waited(tmp_path: Path, monkeypatch) -> None:
+    """Today's job hands on once, from 0, but a later leg must carry the whole count."""
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = refreshing("InProgress")
+    code = rollout.wait_refresh(
+        "g", "r-1", "7", 4500, aws, clock, clock.sleep, leg=100, waited=2930
+    )
+    assert code == rollout.STILL_WAITING
+    assert int(outputs(tmp_path / "output")["waited"]) > 2930
+    (tmp_path / "output").unlink()
+    clock = Clock()
+    aws = Aws({"describe-auto-scaling-groups": [group_with(("Pending:Wait", "Healthy"))]})
+    code = rollout.wait_create("g", 4500, aws, clock, clock.sleep, leg=100, waited=2930)
+    assert code == rollout.STILL_WAITING
+    assert int(outputs(tmp_path / "output")["waited"]) > 2930
+
+
 @pytest.mark.parametrize("status", ["RollbackSuccessful", "Failed"])
 def test_a_refresh_that_fails_in_the_second_leg_fails_the_job(status) -> None:
     clock = Clock()
@@ -759,7 +777,9 @@ def test_the_step_hands_a_refresh_still_running_to_the_finishing_step(tmp_path: 
     assert handed["group"] == "ithildin-shadow-vm" and handed["limit"] == "4500"
 
 
-def finish_after_a_handed_leg(tmp_path: Path, rollout_kind: str) -> tuple[int, list[list[str]]]:
+def finish_after_a_handed_leg(
+    tmp_path: Path, rollout_kind: str, then: dict[str, str] | None = None
+) -> tuple[int, list[list[str]]]:
     """Run `Roll the VM out` with a leg that ends at once, then `Finish rolling the VM out`
     with its own `${{ }}` settings read from what the first step wrote, as GitHub reads them.
     So a renamed output fails here rather than reaching the job as an empty value."""
@@ -795,9 +815,23 @@ def finish_after_a_handed_leg(tmp_path: Path, rollout_kind: str) -> tuple[int, l
         "7",
         "7",
         name="Finish rolling the VM out",
-        extra=resolved,
+        extra={**resolved, **(then or {})},
         stub=AWS_SLOW_STUB,
     )
+
+
+@pytest.mark.parametrize("status", ["RollbackSuccessful", "Failed"])
+def test_a_refresh_that_fails_in_the_finishing_step_fails_it(tmp_path: Path, status) -> None:
+    code, _ = finish_after_a_handed_leg(tmp_path, "refresh", then={"REFRESH_STATUS": status})
+    assert code != 0
+
+
+def test_a_first_vm_that_never_comes_up_fails_the_finishing_step(tmp_path: Path) -> None:
+    # Waited past the limit, so the leg ends without sleeping.
+    then = {"VM_STATE": "Pending:Wait", "WAITED": "4600"}
+    code, calls = finish_after_a_handed_leg(tmp_path, "create", then=then)
+    assert code != 0
+    assert "describe-launch-templates" not in [c[1] for c in calls]
 
 
 def test_the_finishing_step_follows_the_handed_refresh(tmp_path: Path) -> None:

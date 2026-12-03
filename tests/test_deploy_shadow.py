@@ -637,6 +637,12 @@ def test_the_job_waits_for_the_apply_before_it_takes_aws_credentials() -> None:
     )
     assert wait["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert not any("AWS" in key for key in wait["env"])
+    # It always runs, and a failure fails the job, or the wait slides back under the role.
+    assert "if" not in wait and "continue-on-error" not in wait
+    (deploy,) = [s for s in steps if s.get("name") == "Deploy the attested digest to shadow"]
+    for key in ("REPO", "SHA", "DIGEST", "RUN"):
+        assert wait["env"][key] == deploy["env"][key], key
+    assert wait["env"]["RUN"] == "${{ github.run_id }}-${{ github.run_attempt }}"
 
 
 def test_the_deploy_role_trusts_this_file() -> None:

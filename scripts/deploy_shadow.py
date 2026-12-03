@@ -1,7 +1,8 @@
 """Deploy one commit's published image to shadow, or refuse to, for #322.
 
 publish.yml's `deploy` job runs this after its `publish` job has pushed and attested the
-runtime image, in the `shadow` GitHub environment, with the deploy role's credentials.
+runtime image, in the `shadow` GitHub environment, first without AWS credentials for steps
+1 to 3, then with the deploy role's credentials for all nine.
 docs/architecture/07-deployment.md's environment rule 1 lists the steps, and this takes
 them in this order.
 
