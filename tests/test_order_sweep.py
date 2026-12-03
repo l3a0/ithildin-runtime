@@ -189,22 +189,23 @@ def test_3_ithildin_status_names_a_journal_entrys_key_only_to_read_its_stored_ti
     # `_Reader.stored` asks the store's `head` of the key it is given. The `status` tests hold it
     # to that, since their store raises on every write.
     assert len(calls) == 1
-    # And the file calls none of the store's writes, nor the journal's or a stage's, by name, and
-    # each direct call of `Journal` passes no writer, which `Journal.record` needs. A `Journal`
-    # bound to another name first passes unseen, and the `status` tests' store, which raises on
-    # every write, is what catches a write through it on a path they run.
-    writes = {"create", "replace_if_match", "delete_if_match", "announce", "record"}
-    writes |= {"put", "put_result"}
+    # And the file names none of the store's writes or a stage's, called or not, calls the
+    # journal's `record` nowhere, and builds each `Journal` it calls by name with no writer, which
+    # `record` needs. A `record` or a `Journal` bound to another name first passes unseen, and the
+    # `status` tests' store, which raises on every write, is what catches a write through either
+    # on a path they run.
+    writes = {"create", "replace_if_match", "delete_if_match", "announce", "put", "put_result"}
     tree = ast.parse(source)
+    named = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    assert not named & writes
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
-    called = {n.func.attr for n in calls if isinstance(n.func, ast.Attribute)}
-    assert not called & writes
+    assert not [n for n in calls if isinstance(n.func, ast.Attribute) and n.func.attr == "record"]
     journals = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id == "Journal"]
     assert journals
     for n in journals:
         assert len(n.args) <= 2
-        assert "writer" not in {k.arg for k in n.keywords}
-        assert all(k.arg is not None for k in n.keywords)
+        assert not [a for a in n.args if isinstance(a, ast.Starred)]
+        assert all(k.arg not in {"writer", None} for k in n.keywords)
 
 
 def test_3_what_is_out_of_the_sweeps_reach() -> None:

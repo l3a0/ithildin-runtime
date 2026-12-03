@@ -1862,7 +1862,13 @@ def test_an_older_runs_latest_first_after_the_clear_is_named_without_its_halt_ag
         stamps[key] = when + timedelta(minutes=1)
     _, out, _ = run_on(Stamped(store.blobs, stamps), "status")
     assert len([line for line in out if "a bar was missing" in line]) == 1
-    assert lines_of(out, "after the clear") == [
+    first = (
         f"{NAME} after the clear, stage data: its first result stored after it is decision "
         f"20261130T194000Z of run {old}, that run's latest"
-    ]
+    )
+    assert lines_of(out, "after the clear") == [first]
+    # Where that result cannot be read, its run has no line, so this one says so.
+    unread = result_key("shadow", old, datetime(2026, 11, 30, 19, 40, tzinfo=UTC), "data")
+    _, out, _ = run_on(Stamped(store.blobs, stamps, unread={unread}), "status")
+    assert not lines_of(out, f"run {old} stage data")
+    assert lines_of(out, "after the clear") == [f"{first}, and its result could not be read"]
