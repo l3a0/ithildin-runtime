@@ -524,7 +524,9 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
         f"printf '%s' '{version}'\n"
     )
     # The gh, docker and systemctl stubs, like dpkg-query's, answer only the calls the check
-    # makes, so a check that asks something else fails.
+    # makes, so a check that asks something else fails the test. The timers' query sits in an
+    # if, so the timer cases catch a change to it, and the closing line's check catches one to
+    # the docker --version it prints.
     (bin_ / "gh").write_text(
         '#!/bin/bash\n[ "$*" = "attestation --help" ] || exit 1\n'
         f"exit {1 if fault == 'no attestation' else 0}\n"
@@ -552,8 +554,26 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
         render_image(CHECK, {"gh_version": PINS["gh_version"]}).replace("/etc/", f"{etc}/")
     )
     env = {"PATH": f"{bin_}:/usr/bin:/bin"}
-    done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    # bash -x traces each command, so a fault is held to the check it names, not only to a
+    # failure somewhere.
+    done = subprocess.run(["bash", "-x", str(script)], env=env, capture_output=True, text=True)
     assert (done.returncode == 0) == passes, done.stderr
+    if passes:
+        assert f"the image holds Docker 28 and gh {PINS['gh_version']}" in done.stdout
+        return
+    last = [line for line in done.stderr.splitlines() if line.startswith("+")][-1]
+    if fault in timers:
+        assert "an automatic upgrade is still enabled" in done.stderr
+    else:
+        refused_by = {
+            "another gh": "+ test 2.0.0 = ",
+            "another source": "+ test 'ithildin.sources",
+            "the old source list": "+ test '!' -e ",
+            "docker off": "+ systemctl is-enabled --quiet docker.service",
+            "no docker": "+ docker --version",
+            "no attestation": "+ gh attestation --help",
+        }[fault]
+        assert refused_by in last, done.stderr
 
 
 def test_the_apply_job_outlasts_a_build_and_the_rollouts_wait() -> None:
@@ -729,7 +749,10 @@ def test_the_start_up_stops_on_an_image_without_docker_or_gh(
     bin_ = tmp_path / "bin"
     for name in ("docker", "gh"):
         if name != missing:
-            (bin_ / name).write_text(f"#!/bin/bash\necho '{name} version 1'\n")
+            # Each answers only --version, the one call step 2 makes of it.
+            (bin_ / name).write_text(
+                f"#!/bin/bash\n[ \"$*\" = --version ] || exit 1\necho '{name} version 1'\n"
+            )
             (bin_ / name).chmod(0o755)
     for tool in ("sed", "cat", "mktemp", "mv", "sha256sum"):
         if not (bin_ / tool).exists():
@@ -742,6 +765,7 @@ def test_the_start_up_stops_on_an_image_without_docker_or_gh(
     if missing is None:
         assert done.returncode == 0, done.stderr
         assert "reached step 3" in done.stdout
+        assert "the image holds docker version 1 and gh version 1" in done.stdout
         assert abandons(ran) == []
     else:
         assert done.returncode != 0
