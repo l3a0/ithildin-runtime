@@ -452,14 +452,26 @@ def test_a_note_naming_the_sessions_release_is_recorded_though_it_holds_12_digit
     assert code == ithildin.REFUSED and "--note holds '770347762413', which" in err
 
 
+# A release whose digest holds 12 decimal digits in a row, 770347762413.
+HELD = "sha256:5fe2fc7c" + "e" * 42 + "770347762413d1"
+
+
 @pytest.mark.parametrize(
-    "store", [Memory(), Unreadable(planned().blobs)], ids=["no plan", "unread"]
+    "store", [Memory(), Unreadable(planned(release=HELD).blobs)], ids=["no plan", "unread"]
 )
-def test_a_refused_sessions_note_is_checked_all_the_same(store: Memory) -> None:
+@pytest.mark.parametrize(
+    ("note", "found"),
+    [("ran as 123456789012", "123456789012"), ("ran on " + HELD, "770347762413")],
+    ids=["account id", "digest"],
+)
+def test_a_refused_sessions_note_is_checked_all_the_same(
+    store: Memory, note: str, found: str
+) -> None:
     # The runbook posts a refused session's failure on a public issue, in the form of a record.
-    argv = record("absent-switch", "--outcome", "failed", "--note", "ran as 123456789012")
+    # No plan was read, so no digest is passed over, the session's own included.
+    argv = record("absent-switch", "--outcome", "failed", "--note", note)
     code, _, err = run(store, *argv)
-    assert code == ithildin.REFUSED and "--note holds '123456789012', which" in err
+    assert code == ithildin.REFUSED and f"--note holds '{found}', which" in err
     assert not any(key.startswith("drills/") for key in store.blobs)
 
 
