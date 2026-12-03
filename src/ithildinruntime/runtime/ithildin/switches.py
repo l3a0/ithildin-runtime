@@ -718,8 +718,7 @@ def _console(account: Account, stands: bool = True) -> str:
     to tell the owner where that fails the same way. Where the pull's own write
     was refused or may not have landed, a rerun meets the same store, so its
     step is to write the switch by hand under the owner's role, the one
-    person's credential shadow's bucket admits, and to tell the owner where
-    that write is refused too.
+    person's credential shadow's bucket admits, and to tell the owner.
     """
     if account.mode is not Mode.SHADOW:
         return _CONSOLE
@@ -727,8 +726,7 @@ def _console(account: Account, stands: bool = True) -> str:
         return (
             "write the switch blob by hand under the owner's role, the one person's credential "
             "shadow's bucket admits, as docs/what-a-person-runs.md's steps under `ithildin "
-            "switch pull` for when the tool cannot run say, and tell the owner where that write "
-            f"is refused too, since {NO_SITE}"
+            f"switch pull` for when the tool cannot run say, and tell the owner, since {NO_SITE}"
         )
     return (
         f"pull the switch again with `ithildin switch pull --account {account.name}`, and tell "

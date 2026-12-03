@@ -1726,8 +1726,11 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
         got, out, err = run(store, "switch", "pull", "--account", NAME)
         said = out + err
         assert got == code and by_hand in said and "tell the owner" in said
-        assert "steps under `ithildin switch pull` for when the tool cannot run" in said
-        assert "tell the owner where that write is refused too" in said
+        assert (
+            f"{by_hand}, the one person's credential shadow's bucket admits, as "
+            "docs/what-a-person-runs.md's steps under `ithildin switch pull` for when the tool "
+            f"cannot run say, and tell the owner, since {NO_SITE}"
+        ) in said
         assert "operator" not in said
         assert again not in said and "console" not in said
     store = Unread(ready().blobs)
