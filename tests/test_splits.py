@@ -86,15 +86,25 @@ def test_1_the_tracked_file_loads_and_holds_the_seed_rows() -> None:
     assert uso.known_at == datetime(2020, 4, 22, 13, 30, tzinfo=UTC)
     # The open of the first session the press release reached, before which nothing knew it.
     assert record.known(USO, datetime(2020, 4, 22, 13, 29, 59, 999999, tzinfo=UTC)) == ()
-    spans = {
-        r.instrument: (r.first_session, r.last_session) for r in record.rows if r.kind == "covered"
-    }
-    assert spans == {
-        InstrumentId("SPY"): (date(2026, 9, 8), date(2026, 11, 19)),
-        InstrumentId("QQQ"): (date(2026, 9, 8), date(2026, 11, 19)),
-        GLD: (date(2026, 10, 30), date(2026, 11, 19)),
-        USO: (date(2026, 10, 30), date(2026, 11, 19)),
-    }
+    spans = [
+        (r.added, r.instrument, r.first_session, r.last_session)
+        for r in record.rows
+        if r.kind == "covered"
+    ]
+    spy, qqq = InstrumentId("SPY"), InstrumentId("QQQ")
+    assert spans == [
+        (added, instrument, first, last)
+        for added, last in (
+            (date(2026, 11, 27), date(2026, 11, 19)),
+            (date(2026, 12, 3), date(2026, 11, 25)),
+        )
+        for instrument, first in (
+            (spy, date(2026, 9, 8)),
+            (qqq, date(2026, 9, 8)),
+            (GLD, date(2026, 10, 30)),
+            (USO, date(2026, 10, 30)),
+        )
+    ]
 
 
 def test_1_a_good_file_reads_each_row_with_its_line(tmp_path: Path) -> None:
