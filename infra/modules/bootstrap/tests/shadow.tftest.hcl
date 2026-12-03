@@ -59,6 +59,7 @@ variables {
   deploy_workflow  = "publish.yml"
   apply_changes_vm = true
   simulated_broker = true
+  replay_reads     = true
   lake_bucket      = "example-lake"
 }
 

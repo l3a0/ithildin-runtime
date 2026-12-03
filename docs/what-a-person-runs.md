@@ -1037,7 +1037,7 @@ The comparison with a replay of the same day copies the account's caps blob and 
 Run these steps once, after that merge and before shadow's next session.
 
 1. In a checkout of `main`, export the shadow role's keys as [Reach the shadow account](#reach-the-shadow-account) says, with `eval "$(aws configure export-credentials --profile ithildin-shadow --format env)"`, then `unset AWS_PROFILE` and `export AWS_REGION=us-east-1`. Check that `aws sts get-caller-identity --query Account --output text` prints the shadow account.
-2. Run step 3's `init` and `apply` of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1), as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Expect the plan to change only the monitoring role's policy, by the statement `ReadTheCapsAndReleases`.
+2. Run step 3's `init` and `apply` of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1), as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Expect the plan to change only the monitoring role's policy, by the statement `ReadTheCapsAndReleases` that `infra/modules/bootstrap/roles.tf` adds where `replay_reads` is set, as shadow's `main.tf` sets it. Where the bootstrap has not been applied since it moved into that module, the plan also lists the moves `moved.tf` names, which change no resource.
 3. After shadow's next session, expect no page that a decision is not compared because the replay could not read the caps blob or a release blob.
 
 #### Clear a lock a failed apply leaves on shadow

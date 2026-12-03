@@ -50,6 +50,7 @@ module "bootstrap" {
   budget_limit     = var.budget_limit
   apply_changes_vm = false
   simulated_broker = false
+  replay_reads     = false
   lake_bucket      = var.lake_bucket
   lake_prefix      = var.lake_prefix
 }
