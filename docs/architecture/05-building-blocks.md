@@ -241,7 +241,12 @@ never shares the paper account's lease.
    part, or not at all, so a replay runs the stranded-leg path paper trading
    will. A fault changes an order as it enters, or what the account does, and
    none holds randomness. The account's own checks answer a repeated id, a wrong
-   type and zero shares, and `reject` gives a fixed rejection.
+   type and zero shares, and `reject` gives a fixed rejection. On shadow a drill
+   hands it one fault alone, a cancel whose confirmation is lost, through the
+   run's drill blob, ending at a UTC time no later than its order's cancel
+   cutoff, as
+   [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch)
+   says.
 5. **It is reached as any broker is.** `OrderPath` alone submits to it, in `src/`
    and in the tests, through a relay where a test needs the clock to move first,
    as [a sweep of the source](#which-calls-reach-the-broker) holds. So each order

@@ -169,7 +169,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import leg_name, pulled_step
 from ithildinruntime.journal import ENDED, ReadEntry, RowCancel, SwitchDoneEntry, View
 
-from .account import Account, StageRecord
+from .account import Account, StageRecord, broker_at
 from .controls import Where
 from .lease import LeaseHeld
 from .order_path import OrderPath
@@ -313,8 +313,8 @@ class KillSwitch:
             # What the account still owes its journal stops no cancel, as a cancel's own
             # settle says, and it joins the pass's faults.
             faults.append(halt.reason)
-        path = account.path(self._brokers(at), report)
         decision = self._run.decision(at, report)
+        path = account.path(broker_at(self._brokers, at, decision.names), report)
         # Every capture of this pass goes under the pull's own folder, at the pass's own time,
         # so the pull is told from any other and no pass runs out of keys.
         part = pull_part(*pull)

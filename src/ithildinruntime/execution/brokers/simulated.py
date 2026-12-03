@@ -85,6 +85,7 @@ from ithildinruntime.core import (
 
 from .faults import (
     CancelFault,
+    CancelUntil,
     EditCash,
     EditOrder,
     EditPosition,
@@ -138,6 +139,8 @@ def refusal(order: OrderIntent | SimOrder, at: datetime, close: datetime) -> str
 
 # A call's events, and what reads its answer once they are stored.
 type _Done[R] = tuple[SimEvents, Callable[[], R]]
+# The cancel faults under which the cancel lands and its answer is lost.
+_LOSES_ANSWER = frozenset({CancelFault.LOSE_ANSWER, CancelFault.LOSE_CONFIRMATION})
 # The reads that tell a cancel what there is to cancel.
 _OF_ORDERS = frozenset({"open_orders", "orders", "lookup"})
 
@@ -227,7 +230,7 @@ class SimulatedBroker:
                 order = self._log.orders.get(broker_order_id)
                 if order is None:
                     return _rejected("the account holds no such order", now)
-                fault = self._faults.cancels.get(order.client_order_id or "")
+                fault = self._cancel_fault(order, now)
                 if fault is CancelFault.LOSE_REQUEST:
                     raise BrokerUnavailable("answer", TimeoutError)
                 if fault is CancelFault.REFUSE:
@@ -237,7 +240,7 @@ class SimulatedBroker:
                 close = SimClose(broker_order_id, BrokerState.CANCELLED, now, None, None)
                 taken = self._log.append(SimEvents(closed=(close,)), now, clock)
                 if taken is None:
-                    if fault is CancelFault.LOSE_ANSWER:
+                    if fault in _LOSES_ANSWER:
                         raise BrokerUnavailable("answer", TimeoutError)
                     return _found(self._log.orders[broker_order_id], now)
             lost.append(taken)
@@ -300,7 +303,14 @@ class SimulatedBroker:
         now, order, _ = self._read("lookup", lambda log: log.orders.get(broker_order_id))
         if order is None:
             return Ack(Outcome.NOT_FOUND, None, None, _reason("no such order"), now)
+        if self._cancel_fault(order, now) is CancelFault.LOSE_CONFIRMATION:
+            raise BrokerUnavailable("lookup", TimeoutError)
         return _found(order, now)
+
+    def _cancel_fault(self, order: BrokerOrder, now: datetime) -> CancelFault | None:
+        """The fault on cancels of `order` that acts at `now`, its end judged by `now`."""
+        named = self._faults.cancels.get(order.client_order_id or "")
+        return named.acting(now) if isinstance(named, CancelUntil) else named
 
     def activities(self, since: datetime) -> RecordsRead:
         """No record: the simulated account books none, as Alpaca's paper account books none."""

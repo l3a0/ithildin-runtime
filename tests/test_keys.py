@@ -25,6 +25,7 @@ ROWS = [
     (core.comparison_key("paper", RUN), "runs/paper/2026-11-02/comparison.json"),
     (core.run_halt_key("paper", RUN), "runs/paper/2026-11-02/halt.json"),
     (core.run_stop_key("paper", RUN), "runs/paper/2026-11-02/stop.json"),
+    (core.drill_faults_key("shadow", RUN), "runs/shadow/2026-11-02/drills/faults.json"),
     (core.match_prefix("paper", RUN), "runs/paper/2026-11-02/match/"),
     (
         core.match_key("paper", RUN, datetime(2026, 11, 2, 21, 30, 1, 5, tzinfo=UTC)),
