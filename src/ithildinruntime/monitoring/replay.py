@@ -78,9 +78,10 @@ A halt on the replay alone is never explained, nor is a stage that halted on
 both sides for different reasons. Shadow's records hold one cause of
 a halt on the replay alone, a clear journaled between the decision's time and
 shadow's send, and it reads as `differs` too. So does a clock fault or a late
-order on shadow, which the replay, on the decision's own time, cannot raise. A
-drill's record would explain a difference too, as halts-and-drills.md's
-`### How a drill counts toward a gate` says, and #440 holds that work.
+order on shadow, which the replay, on the decision's own time, cannot raise. No
+difference is explained by a drill today. A drill's record is written after the
+drill, while this stage compares once, at the session's last decision, so #440,
+deferred, holds the reader for a drill that writes a marker before it acts.
 
 Only shadow compares. A backtest is its own replay, and paper's comparison,
 whose found error switches a strategy off, is #57's, so in every other mode the
