@@ -780,7 +780,17 @@ A ping says only that a decision finished. The jobs [Faults are expected](../des
 
 ### The time servers
 
-A machine's clock drifts, and nothing on the machine can see it. The clock dates every quote and every order, so a clock 317 seconds slow reads a quote 380 seconds old as fresh. So the platform asks two outside servers the time, over NTP, the Network Time Protocol, and halts where it cannot show that its clock is right. chrony, the program AWS's Linux images already run, sets the clock. The platform only measures it, and asks chrony nothing.
+A machine's clock drifts, and nothing on the machine can see it. The clock dates every quote and every order, so a clock 317 seconds slow reads a quote 380 seconds old as fresh. So the platform asks two outside servers the time, over NTP, the Network Time Protocol, and halts where it cannot show that its clock is right. chrony, the program AWS's Linux images already run, sets the clock. The runtime only measures it, and asks chrony nothing.
+
+#### How the VM's clock is set
+
+On a VM on AWS, chrony follows one source, AWS's time server at `169.254.169.123`, which the provisioning step's clock unit sets at each boot, as [What the provisioning step writes, and in what order](07-deployment.md#what-the-provisioning-step-writes-and-in-what-order) says. Ubuntu's image also names Ubuntu's own servers, over NTS, the authenticated form of NTP. NTS starts with a key exchange on TCP port 4460, which the VM's security group never lets out, so those servers are never reached. That alone would be harmless, except for one default. Under chrony's [`authselectmode mix`](https://chrony-project.org/doc/4.8/chrony.conf.html), the default in the chrony 4.8 that Ubuntu 26.04 ships, every NTS source gets the `require` option. chrony then sets the clock only once at least one source with that option can be reached. So on 2026-12-02 shadow's first VM reached AWS's server and never used it, its clock ran free from boot, and by the next afternoon it was 1.02 seconds fast, past the one-second bound, so every decision halted.
+
+1. **The step writes chrony's whole file.** It names `server 169.254.169.123 prefer iburst minpoll 4 maxpoll 4` and no directory of other files, so no source Ubuntu's image, a later image or a DHCP answer adds is read. Turning the default off with `authselectmode ignore` instead would leave six sources that never answer and settings no test reads.
+2. **It steps a clock that starts far off.** `makestep 1 3` has chrony jump the clock when it is more than a second off in its first three updates, rather than slew it for minutes.
+3. **It waits for chrony to report the clock synchronised to that server.** It reads `chronyc -n tracking` every 5 seconds for about two minutes, and passes when the reference is `169.254.169.123` and the leap status `Normal`. Otherwise it fails, pages its last reading, and holds the launch hook, so the VM is never put in service.
+
+The runtime's own check below stays as it is, so a clock that drifts after a VM starts still halts each decision it would misdate.
 
 #### Which servers are asked, and what is read from them
 
