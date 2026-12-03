@@ -513,7 +513,7 @@ def test_a_check_with_no_credential_file_is_unrun(monkeypatch, tmp_path: Path) -
         drill._run("switch", "execution", tmp_path, None)
 
 
-def test_the_absent_partition_is_a_key_in_marketlakes_own_layout() -> None:
+def test_the_absent_key_is_built_by_marketlakes_own_key_function() -> None:
     assert drill._ABSENT == partition_key("SPY", date(2099, 12, 31))
 
 

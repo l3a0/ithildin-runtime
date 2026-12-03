@@ -6,18 +6,22 @@ what a gate reads, so a drill with no record counts for nothing.
 
 1. It names the drill by its short name in `core.DRILLS`, and refuses any
    other, so a record always names a row and gate the doc holds.
-2. It names the session the drill ran in, by its date, and takes the digest
-   under test from that session's plan, since a drill tests the release the
-   session ran. The bucket's pin names the release the next session takes, so
-   a merge during the session would name a release nobody drilled. A session
-   with no plan, or a plan that names no digest, is refused, and nothing is
-   written.
+2. It names the account's deployment and the session the drill ran in, by its
+   date, and takes the digest under test from that session's plan, since a
+   drill tests the release the session ran. The bucket's pin names the release
+   the next session takes, so a merge during the session would name a release
+   nobody drilled. It refuses, and writes nothing, where the session has no
+   plan, where the plan names no digest or another session, or where the
+   session has no supervisor start or one started on a release the plan does
+   not name, which is how a supervisor restarted on a newer pin begins.
 3. A drill whose row sends a push needs `--push`, and one that sends none
    refuses it, and the same for `--email`, so a record never leaves out
    whether a page arrived, or claims one that no step sent.
-4. Its note is refused where it holds what looks like an account id, an ARN,
-   an instance id or an address, with or without its scheme, since a note may be
-   quoted on a public issue.
+4. Its note is refused where it holds what has the form of an account id, an
+   ARN, an instance id, a UUID such as the dead-man check's ping id, an email
+   address or a web address, since a note may be quoted on a public issue. A
+   name with no fixed form, such as the push topic's, is the person's to leave
+   out.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
 6. It runs no release check. No release reads a drill's record, and a gate
@@ -40,11 +44,13 @@ from ithildinruntime.core import (
     KeyExists,
     Plan,
     StoreError,
+    SupervisorStart,
     decode,
     drill_record_key,
     encode,
     plan_key,
     sha256_of,
+    starts_prefix,
 )
 
 from .clears import Tools
@@ -52,12 +58,16 @@ from .release_check import Refused, Unreachable, is_digest, is_run
 
 __all__ = ["drill_record"]
 
-# What a note must not hold: a 12-digit account id, dashed or not, an ARN, an instance id, an
-# email address, or a web address with or without its scheme. A unit such as `ithildin-data@1`
-# and a time written "@ 13:31" are neither, so a note may name them.
+# What a note must not hold, by the form each has: a 12-digit account id, dashed or not, an ARN,
+# an instance id, a UUID, a web address with its scheme, or one with no scheme whose host ends in
+# a word, and an email address. A unit such as `ithildin-data@1.service`, the metadata address
+# and a fraction such as 0.5/1.0 have none of these forms, so a note may name them.
 _PRIVATE = re.compile(
-    r"\b[0-9]{12}\b|\b[0-9]{4}-[0-9]{4}-[0-9]{4}\b|\barn:aws|\bi-[0-9a-f]{8,17}\b|https?://"
-    r"|[\w.+-]+@[\w-]+\.[A-Za-z]|\b[\w-]+(?:\.[\w-]+)+/\S"
+    r"(?<![0-9])[0-9]{12}(?![0-9])|(?<![0-9])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![0-9])|\barn:aws"
+    r"|\bi-[0-9a-f]{8,17}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+    r"|https?://|\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z][\w-]*/\S"
+    r"|[\w.+-]+@(?![\w.-]*\.(?:service|timer|target|socket|path)\b)[A-Za-z][\w-]*\.[A-Za-z]",
+    re.IGNORECASE,
 )
 
 
@@ -84,10 +94,11 @@ def drill_record(
             raise Refused(f"{row.row!r} sends no page that {what} could name, so leave it out")
     if not note.strip():
         raise Refused("--note says nothing. Say what the drill showed, with no address or id")
-    if _PRIVATE.search(note) is not None:
+    found = _PRIVATE.search(note)
+    if found is not None:
         raise Refused(
-            "--note holds what looks like an account id, an ARN, an instance id or an address. "
-            "Say what the drill showed without it"
+            f"--note holds {found.group()!r}, which has the form of an account id, an ARN, an "
+            "instance id, a UUID or an address. Say what the drill showed without it"
         )
     under = _session_digest(made, place, session)
     by = made.caller()
@@ -148,6 +159,39 @@ def _session_digest(made: Tools, place: Account, session: str) -> str:
         raise Unreachable(f"{key} could not be read: {error.answer}") from None
     except CodecError as error:
         raise Refused(f"{key} is no plan this checkout reads: {error}") from None
+    if (plan.deployment, plan.run, plan.mode) != (place.deployment, session, place.mode):
+        raise Refused(
+            f"{key} holds the plan of {plan.deployment}'s run of {plan.run} in {plan.mode}, "
+            "not this account's session, so nothing was written"
+        )
     if not is_digest(plan.release):
         raise Refused(f"{key} names no digest as its release, so nothing was written")
+    _started_on(made, place, session, plan.release)
     return plan.release
+
+
+def _started_on(made: Tools, place: Account, session: str, release: str) -> None:
+    """Refuse unless the session's supervisor started, and every start ran the plan's release.
+
+    A supervisor restarted on a newer pin starts on another release and halts,
+    so a drill in that session tested a release the plan does not name.
+    """
+    prefix = starts_prefix(place.deployment, session)
+    try:
+        keys = made.store.list(prefix, None)
+    except StoreError as error:
+        raise Unreachable(f"{prefix} could not be listed: {error.answer}") from None
+    if not keys:
+        raise Refused(f"{prefix} holds no supervisor start, so nothing shows the session ran")
+    for key in keys:
+        try:
+            started = decode(made.store.get(key), SupervisorStart)
+        except StoreError as error:
+            raise Unreachable(f"{key} could not be read: {error.answer}") from None
+        except CodecError as error:
+            raise Refused(f"{key} is no supervisor start this checkout reads: {error}") from None
+        if started.release != release:
+            raise Refused(
+                f"{key} started the supervisor on {started.release}, not the plan's {release}, "
+                "so the session ran a release the plan does not name. Record no drill from it"
+            )
