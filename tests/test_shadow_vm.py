@@ -307,7 +307,9 @@ def test_the_start_up_stops_on_an_image_without_docker_or_gh(
     head = START[: START.index("# 1. ")]
     step = START[START.index("# 2. ") : START.index(FETCH_STEP)]
     script = tmp_path / "start.sh"
-    script.write_text((head + step + 'echo "reached step 3"\n').replace("${install_limit}", "900"))
+    text = (head + step + 'echo "reached step 3"\n').replace("${install_limit}", "900")
+    # As tofu renders it, so an escaped reference runs as bash reads it on the VM.
+    script.write_text(text.replace("$${", "${"))
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "systemd-cat").write_text("#!/bin/bash\ncat > /dev/null\n")
@@ -427,14 +429,11 @@ def build_stubs(folder: Path) -> Path:
     return bin_
 
 
-@pytest.mark.parametrize("matches", [True, False])
-def test_a_gh_package_whose_sha256_differs_stops_the_build_before_it_installs(
-    tmp_path: Path, matches: bool
-) -> None:
-    if shutil.which("sha256sum") is None:
-        pytest.skip("this machine has no sha256sum")
-    body = "gh's package"
-    sha = hashlib.sha256((body if matches else "other bytes").encode()).hexdigest()
+def run_build(
+    tmp_path: Path, sha: str, body: str
+) -> tuple[subprocess.CompletedProcess, list[str], Path]:
+    """The build under bash, on an /etc that holds Ubuntu's own sources, with stubs for apt,
+    dpkg, systemctl, docker and curl. It returns the run, what the stubs ran, and the /etc."""
     etc = tmp_path / "etc"
     (etc / "apt" / "sources.list.d").mkdir(parents=True)
     (etc / "apt" / "sources.list.d" / "ubuntu.sources").write_text("Types: deb\n")
@@ -451,19 +450,18 @@ def test_a_gh_package_whose_sha256_differs_stops_the_build_before_it_installs(
         "TMPDIR": str(tmp_path),
     }
     done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
-    ran = log.read_text().splitlines()
-    # Docker comes from the archive, through the one source the build writes.
-    assert [p.name for p in (etc / "apt" / "sources.list.d").iterdir()] == ["ithildin.sources"]
-    sources = (etc / "apt" / "sources.list.d" / "ithildin.sources").read_text()
-    # The whole stanza: the snapshot over HTTPS, checked against Ubuntu's own key, and no
-    # line that would let apt skip that check.
-    assert sources == (
-        f"Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/{PINS['apt_snapshot']}\n"
-        "Suites: resolute resolute-updates resolute-security\n"
-        "Components: main universe\n"
-        "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
-    )
-    assert not (etc / "apt" / "sources.list").exists()
+    return done, log.read_text().splitlines(), etc
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_a_gh_package_whose_sha256_differs_stops_the_build_before_it_installs(
+    tmp_path: Path, matches: bool
+) -> None:
+    if shutil.which("sha256sum") is None:
+        pytest.skip("this machine has no sha256sum")
+    body = "gh's package"
+    sha = hashlib.sha256((body if matches else "other bytes").encode()).hexdigest()
+    done, ran, _ = run_build(tmp_path, sha, body)
     assert any(r.startswith("apt-get") and r.endswith(" docker.io") for r in ran)
     fetched = [line for line in ran if line.startswith("https://")]
     assert fetched == [
@@ -477,6 +475,25 @@ def test_a_gh_package_whose_sha256_differs_stops_the_build_before_it_installs(
     else:
         assert done.returncode != 0
         assert installed == []
+
+
+def test_the_build_leaves_one_apt_source_the_snapshot_signed_by_ubuntu(tmp_path: Path) -> None:
+    if shutil.which("sha256sum") is None:
+        pytest.skip("this machine has no sha256sum")
+    body = "gh's package"
+    done, _, etc = run_build(tmp_path, hashlib.sha256(body.encode()).hexdigest(), body)
+    assert done.returncode == 0, done.stderr
+    # Docker comes from the archive, through the one source the build writes.
+    assert [p.name for p in (etc / "apt" / "sources.list.d").iterdir()] == ["ithildin.sources"]
+    assert not (etc / "apt" / "sources.list").exists()
+    # The whole stanza: the snapshot over HTTPS, checked against Ubuntu's own key, and no
+    # line that would let apt skip that check.
+    assert (etc / "apt" / "sources.list.d" / "ithildin.sources").read_text() == (
+        f"Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/{PINS['apt_snapshot']}\n"
+        "Suites: resolute resolute-updates resolute-security\n"
+        "Components: main universe\n"
+        "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
+    )
 
 
 @pytest.mark.parametrize(
@@ -531,3 +548,14 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
     env = {"PATH": f"{bin_}:/usr/bin:/bin"}
     done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert (done.returncode == 0) == passes, done.stderr
+
+
+def test_the_apply_job_outlasts_a_build_and_the_rollouts_wait() -> None:
+    """A move of the image's inputs builds before the rollout, in the same job, so the job's
+    limit covers the build's wait, the rollout's wait and the steps before them."""
+    infra = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_text())
+    job = infra["jobs"]["apply-shadow"]
+    build = int(re.search(r'create = "(\d+)m"', IMAGE).group(1)) * 60
+    vm = (SHADOW / "vm.tf").read_text()
+    hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
+    assert job["timeout-minutes"] * 60 >= build + hook + 900 + 15 * 60

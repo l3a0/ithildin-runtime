@@ -84,9 +84,13 @@ locals {
   canonical    = "099720109477"
   image_owners = [local.canonical, "amazon"]
 
-  # EC2 Image Builder's records of the VM's image: its component, recipe, distribution and
-  # build, each named ithildin-<environment>-vm-<key>, and the build's infrastructure,
-  # named ithildin-<environment>-vm, as infra/shadow/vm_image.tf names them.
+  # EC2 Image Builder's records of the VM's image: its build settings, component, recipe,
+  # distribution and build, each named ithildin-<environment>-vm-<key>, as
+  # infra/shadow/vm_image.tf names them. Image Builder distributes the image under its own
+  # service-linked role, which may share an image or write a launch template, and no grant
+  # can name what a distribution holds. So infra/shadow/tests/shadow.tftest.hcl, which
+  # refuses a distribution that shares, copies, exports or writes anything, is the only
+  # limit on it, as the preconditions are on the parent.
   imagebuilder = "arn:aws:imagebuilder:us-east-1:${local.account_id}"
   vm_image     = "ithildin-${local.environment}-vm"
 

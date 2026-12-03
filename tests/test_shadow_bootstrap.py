@@ -950,6 +950,13 @@ def test_the_apply_role_passes_the_vms_and_the_image_builds_roles_to_ec2_alone()
         "arn:aws:iam::000000000000:role/ithildin-shadow-image",
     ]
     assert passing["Condition"] == {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}
+    # No other statement passes either role, to EC2 or to anything else.
+    for role in passing["Resource"]:
+        assert [
+            s
+            for s in _policy("apply")
+            if s["Effect"] == "Allow" and _covers(s, "iam:PassRole", role)
+        ] == [passing], role
 
 
 def test_the_image_builds_role_decrypts_only_through_image_builder() -> None:
@@ -961,7 +968,13 @@ def test_the_image_builds_role_decrypts_only_through_image_builder() -> None:
         "StringEquals": {"kms:ViaService": "imagebuilder.us-east-1.amazonaws.com"},
         "ForAnyValue:StringEquals": {"kms:EncryptionContextKeys": "aws:imagebuilder:arn"},
     }
-    kms = [s for s in _policy("image") if s["Effect"] == "Allow" and "kms:Decrypt" in s["Action"]]
+    # Matched as IAM matches an action, so kms:* or kms:Decrypt* counts too.
+    kms = [
+        s
+        for s in _policy("image")
+        if s["Effect"] == "Allow"
+        and _matches(_listed(s["Action"]), "kms:Decrypt", ignore_case=True)
+    ]
     assert kms == [decrypt]
 
 

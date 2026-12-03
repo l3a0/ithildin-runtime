@@ -354,7 +354,7 @@ sequenceDiagram
     participant Build as Build instance
     Apply->>EC2: looks for an image tagged with the key
     EC2-->>Apply: finds none
-    Apply->>IB: makes the component, recipe and distribution, and starts the build
+    Apply->>IB: makes the build settings, component, recipe and distribution, and starts the build
     IB->>Build: launches Canonical's image in the VM's subnet
     Build->>Build: installs Docker from the snapshot and gh by its SHA-256
     Build->>Build: checks gh, the apt sources and the upgrade timers
@@ -378,7 +378,7 @@ Five other routes were turned down.
 
 Image Builder passes the design's rules where these do not. It is a managed service, with no charge beyond the instance it builds on and the image it keeps. The build's instance holds a role of its own that reaches nothing of the environment's, and the apply role gains Image Builder's create, change and read calls under the VM's name and no delete. The build's instance is terminated after each build, so no machine holds the image's state, and the key on each image is what says which inputs made it.
 
-At ten times the load, this doc proposes that every environment runs an image built from the same key, so the inputs shadow tested are the inputs live runs. Each account builds its own image from that key and owns it, so each account's launch grant keeps its own `ec2:Owner`. Image Builder's distribution could instead copy shadow's image into paper's and live's accounts, where each copy is owned by the account it lands in. That needs a role in each target account that trusts shadow's account to make images there, which would let shadow reach live, so it is turned down. Nothing builds or copies an image outside shadow today.
+At ten times the load, this doc proposes that every environment runs an image built from the same key, so the inputs shadow tested are the inputs live runs. Each account builds its own image from that key and owns it, so each account's launch grant keeps its own `ec2:Owner`. Image Builder's distribution could instead copy shadow's image into paper's and live's accounts, where each copy is owned by the account it lands in. That needs a role in each target account that trusts shadow's account to make images there, which would let shadow reach live, so this doc proposes against it. [#397](https://github.com/l3a0/ithildin-runtime/issues/397), which builds paper's VM, is where the owner rules on it. Nothing builds or copies an image outside shadow today, and a test refuses a distribution that shares, copies or exports the image.
 
 The price has four parts.
 

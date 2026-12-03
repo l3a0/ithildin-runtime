@@ -504,6 +504,29 @@ run "an_image_is_built_only_where_none_of_its_inputs_exists" {
     error_message = "The image does not carry its key, its parent, its pins and shadow's tag, in shadow's region."
   }
 
+  # Image Builder distributes under its own service-linked role, which may share an image or
+  # write a launch template, and no grant can name what a distribution holds. So this is the
+  # one limit: the distribution makes the image in shadow's account and does nothing else.
+  assert {
+    condition = alltrue([
+      for d in aws_imagebuilder_distribution_configuration.vm[0].distribution : (
+        length(d.launch_template_configuration) == 0
+        && length(d.container_distribution_configuration) == 0
+        && length(d.fast_launch_configuration) == 0
+        && length(d.s3_export_configuration) == 0
+        && length(d.ssm_parameter_configuration) == 0
+        && length(coalesce(d.license_configuration_arns, [])) == 0
+        && alltrue([
+          for a in d.ami_distribution_configuration : (
+            length(a.launch_permission) == 0
+            && length(coalesce(a.target_account_ids, [])) == 0
+          )
+        ])
+      )
+    ])
+    error_message = "The distribution shares, copies, exports or writes something beyond the image in shadow's account."
+  }
+
   assert {
     condition = (
       aws_imagebuilder_image.vm[0].image_tests_configuration[0].image_tests_enabled == false
