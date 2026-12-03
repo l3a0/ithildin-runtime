@@ -269,7 +269,7 @@ class ExecutionWorker:
                 reported=self._brokers if isinstance(self._brokers, Halt) else None,
             )
         # The kill switch's pass, which the loop's kept handler runs. On shadow it builds its
-        # broker with no fault where the drill blob cannot be read, so a drill stops no cancel.
+        # broker with no fault on any error reading the drill blob, so a drill stops no cancel.
         switch_brokers = self._brokers
         if isinstance(switch_brokers, _Shadow):
             switch_brokers = switch_brokers.lenient()

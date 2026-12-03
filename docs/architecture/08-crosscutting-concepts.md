@@ -580,7 +580,7 @@ A blob that cannot be read halts every order, naming what is wrong: bytes that a
 
 #### The drill faults blob
 
-A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/faults.json`, which a person writes by hand. So `read_drill` reads it rather than the codec, and takes each time written with a `Z`, to the second or with six fractional digits. [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) gives its form.
+A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/faults.json`, which a person writes by hand. So `read_drill` reads it rather than the codec, and takes each time written with a `Z`, to the second or with up to six fractional digits. [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) gives its form.
 
 #### The stress move's record
 

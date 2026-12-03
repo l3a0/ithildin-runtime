@@ -242,8 +242,8 @@ def read_drill(data: bytes) -> Faults:
     `cancels`, which maps one client order id or more, each one the platform
     writes, to an object of two members: `fault`, which is
     `lose_confirmation`, and `until`, a UTC time written with a `Z`, to the
-    second, such as `2026-12-04T20:48:00Z`, or with six fractional digits as
-    the codec writes one. A fault that ends later than the cancel cutoff of its
+    second, such as `2026-12-04T20:48:00Z`, or with up to six fractional digits
+    as the codec writes one. A fault that ends later than the cancel cutoff of its
     order's own session is refused, so no fault outlives the session its order
     was sent in. Every other fault is refused, because the late-cancel drill
     needs no other. Under `lose_request` a lost cancel never lands and nothing
@@ -278,9 +278,9 @@ def read_drill(data: bytes) -> Faults:
         try:
             fault = CancelFault(what["fault"])
         except ValueError:
-            known = ", ".join(f.value for f in CancelFault)
             raise ValueError(
-                f"the fault of {order} is {what['fault']!r}, none of {known}"
+                f"the fault of {order} is {what['fault']!r}, "
+                "and a drill takes lose_confirmation alone"
             ) from None
         if fault is not CancelFault.LOSE_CONFIRMATION:
             raise ValueError(

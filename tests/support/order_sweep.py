@@ -88,7 +88,7 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("tests/test_row_cancel.py", "call"): frozenset({"sim.cancel"}),
     # The simulated broker's cancel under a drill's fault, which a test calls by hand to show what
     # the fault does to one cancel before the kill switch's pass meets it (#326).
-    ("tests/test_drill_faults.py", "call"): frozenset({"broker.cancel", "cancel"}),
+    ("tests/test_drill_faults.py", "call"): frozenset({"broker.cancel"}),
     ("tests/support/broken_paths.py", "call"): frozenset({"_broker", "submit", "_submit"}),
     ("tests/support/relay_broker.py", "call"): frozenset({"submit", "cancel"}),
     ("tests/test_broker_cases.py", "call"): frozenset({"cancel", "find_order"}),

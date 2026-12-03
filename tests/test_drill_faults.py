@@ -118,8 +118,7 @@ REFUSED = {
     ),
     "an order fault": (
         blob({FIRST: {"fault": "reject", "until": stamp(END)}}),
-        f"the fault of {FIRST} is 'reject', none of lose_answer, lose_request, refuse, "
-        "lose_confirmation",
+        f"the fault of {FIRST} is 'reject', and a drill takes lose_confirmation alone",
     ),
     **{
         f"a fault of {fault}": (
@@ -232,7 +231,8 @@ def test_a_fault_with_no_end_acts_at_any_time(fault: CancelFault) -> None:
     made = faulted(fault)
     made.clock.at = CLOSE
     with pytest.raises(BrokerUnavailable):
-        made.broker().cancel("sim-o-1")
+        broker = made.broker()
+        broker.cancel("sim-o-1")
 
 
 def test_a_lookup_of_an_order_no_fault_names_is_answered() -> None:
