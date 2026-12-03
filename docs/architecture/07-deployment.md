@@ -344,7 +344,7 @@ On shadow the files reach the VM through its start-up data, which `infra/shadow/
 5. It writes `/usr/lib/ithildin/trusted_root.jsonl` with `gh attestation trusted-root`.
 6. It starts the units a boot starts.
 
-A failure at any step leaves the launch hook uncompleted, so the group abandons the VM. Moving the snapshot, `gh`, the image or any host file changes the start-up data, which makes a new template version, so it rolls out by refresh. `.github/workflows/infra.yml` applies on a merge that changes `host/` or `.ubuntu-version` for that reason. Three other routes were turned down.
+Before step 1 it fetches `host/ithildin_provision.py` from GitHub at that commit and checks it against its SHA-256. A failure at any later step, or a run past the limit, then calls that script's `abandon`, which completes the launch hook with `ABANDON`, so the group ends the VM within minutes and the refresh fails without waiting for the hook's heartbeat. A failure before that script is in place, such as GitHub not answering, leaves the VM to the heartbeat, an hour later. Moving the snapshot, `gh`, the image or any host file changes the start-up data, which makes a new template version, so it rolls out by refresh. `.github/workflows/infra.yml` applies on a merge that changes `host/` or `.ubuntu-version` for that reason. Three other routes were turned down.
 
 1. Shadow's bucket would need a writer the apply role does not have.
 2. A machine image baked per change adds a build pipeline.

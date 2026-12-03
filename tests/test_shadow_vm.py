@@ -201,17 +201,29 @@ FETCH_STEP = "# 4. "
 AFTER_INSTALL = "\nrm "
 
 
+def render(text: str, files: dict[str, str]) -> str:
+    """A part of the start-up data, as tofu renders it with vm.tf's arguments."""
+    lines = "".join(f"{sha} {path}\n" for path, sha in files.items())
+    text = re.sub(r"%\{ for path, sha in files ~\}\n.*?%\{ endfor ~\}\n", lines, text, flags=re.S)
+    text = text.replace('${files["ithildin_provision.py"]}', files["ithildin_provision.py"])
+    text = text.replace("${group}", local("vm_name")).replace("${hook}", local("vm_hook"))
+    text = text.replace("${install_limit}", "900").replace("${commit}", "c" * 40)
+    # Every template argument the part reads is one this render fills.
+    assert not re.search(r"(?<!\$)\$\{", text), "the part reads an argument the render left"
+    return text.replace("$${", "${")
+
+
+def render_head(files: dict[str, str]) -> str:
+    """The start-up data's lines before its first step: its limit, its traps and its fetch."""
+    return render(START[: START.index("# 1. ")], files)
+
+
 def render_fetch(files: dict[str, str]) -> str:
     """The start-up data's first lines and its fetch-and-install step, as tofu renders them."""
     head = START[: START.index("# 1. ")]
     fetch = START[START.index(FETCH_STEP) :]
     fetch = fetch[: fetch.index(AFTER_INSTALL) + 1]
-    lines = "".join(f"{sha} {path}\n" for path, sha in files.items())
-    text = re.sub(
-        r"%\{ for path, sha in files ~\}\n.*?%\{ endfor ~\}\n", lines, head + fetch, flags=re.S
-    )
-    text = text.replace("${install_limit}", "900").replace("${commit}", "c" * 40)
-    return text.replace("$${", "${")
+    return render(head + fetch, files)
 
 
 def stubs(folder: Path) -> Path:
@@ -250,7 +262,11 @@ def test_a_host_file_whose_sha256_differs_stops_the_start_up_before_anything_ins
     body = "the file's bytes"
     sha = hashlib.sha256((body if matches else "other bytes").encode()).hexdigest()
     script = tmp_path / "start.sh"
-    script.write_text(render_fetch({"ithildin_host.py": sha, "shadow/machine.toml": sha}))
+    script.write_text(
+        render_fetch(
+            {"ithildin_host.py": sha, "ithildin_provision.py": sha, "shadow/machine.toml": sha}
+        )
+    )
     log = tmp_path / "log"
     env = {
         "PATH": f"{stubs(tmp_path)}:/usr/bin:/bin:/sbin",
@@ -272,3 +288,73 @@ def test_a_host_file_whose_sha256_differs_stops_the_start_up_before_anything_ins
         assert done.returncode != 0
         assert installed == []
         assert len(fetched) == 1, "the script went on past a file that failed its check"
+
+
+def test_the_template_is_handed_the_group_and_the_hook_its_traps_abandon() -> None:
+    assert "group         = local.vm_name" in VM
+    assert "hook          = local.vm_hook" in VM
+    # vm.tf's names are the ones the provisioning step completes the hook on.
+    assert (local("vm_name"), local("vm_hook")) == (MACHINE["group"], MACHINE["hook"])
+
+
+def run_head(tmp_path: Path, then: str, matches: bool = True) -> tuple[int, list[str]]:
+    """Run the start-up data's head and then `then`, with curl, python3 and sha256sum stubbed."""
+    if shutil.which("sha256sum") is None:
+        pytest.skip("this machine has no sha256sum")
+    body = "the provisioning script's bytes"
+    sha = hashlib.sha256((body if matches else "other bytes").encode()).hexdigest()
+    script = tmp_path / "start.sh"
+    script.write_text(render_head({"ithildin_provision.py": sha}) + then)
+    log = tmp_path / "log"
+    log.touch()
+    env = {
+        "PATH": f"{stubs(tmp_path)}:/usr/bin:/bin:/sbin",
+        "ITHILDIN_BOUNDED": "1",
+        "LOG": str(log),
+        "BODY": body,
+        "TMPDIR": str(tmp_path),
+    }
+    done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    return done.returncode, log.read_text().splitlines()
+
+
+def abandons(ran: list[str]) -> list[str]:
+    return [line for line in ran if line.startswith("python3")]
+
+
+ABANDON = f"abandon --group {MACHINE['group']} --hook {MACHINE['hook']}"
+
+
+def test_a_failure_after_the_fetch_abandons_the_launch_hook_with_the_checked_script(
+    tmp_path: Path,
+) -> None:
+    code, ran = run_head(tmp_path, 'say "a later step"\nfalse\nsay "past the failure"\n')
+    assert code != 0
+    [called] = abandons(ran)
+    script = called.split()[1]
+    assert called == f"python3 {script} {ABANDON}"
+    # The script the trap runs is the one fetched from the commit and checked.
+    assert Path(script).read_text() == "the provisioning script's bytes"
+    assert ran[0] == (
+        f"https://raw.githubusercontent.com/l3a0/ithildin-runtime/{'c' * 40}"
+        "/host/ithildin_provision.py"
+    )
+
+
+def test_a_start_up_past_its_limit_abandons_the_launch_hook(tmp_path: Path) -> None:
+    code, ran = run_head(tmp_path, "kill -TERM $$\nsleep 5\n")
+    assert code == 124
+    assert [line.split(" ", 2)[2] for line in abandons(ran)] == [ABANDON]
+
+
+def test_a_start_up_that_passes_abandons_nothing(tmp_path: Path) -> None:
+    code, ran = run_head(tmp_path, 'say "every step passed"\n')
+    assert code == 0
+    assert abandons(ran) == []
+
+
+def test_a_provisioning_script_that_fails_its_check_is_never_run(tmp_path: Path) -> None:
+    """The fetch's own failure leaves the hook to its heartbeat rather than run that file."""
+    code, ran = run_head(tmp_path, 'say "past the check"\n', matches=False)
+    assert code != 0
+    assert abandons(ran) == []

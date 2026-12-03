@@ -1,7 +1,8 @@
 #!/bin/bash
 # Shadow's VM's start-up data, which infra/shadow/vm.tf writes. cloud-init runs it once, at
-# the VM's first boot, as root. It stops at its first failure, and then the launch hook is
-# never completed, so the group abandons the VM.
+# the VM's first boot, as root. It stops at its first failure, and its failure traps then
+# complete the launch hook with ABANDON, so the group ends the VM within minutes rather than
+# at the hook's heartbeat, an hour later.
 set -euo pipefail
 
 # The whole script runs inside its own limit, which the launch hook's heartbeat covers.
@@ -11,8 +12,22 @@ if [ -z "$${ITHILDIN_BOUNDED:-}" ]; then
 fi
 
 say() { echo "ithildin-start: $*" | systemd-cat -t ithildin-start -p info; echo "ithildin-start: $*"; }
-trap 'say "failed at line $LINENO"' ERR
-trap 'say "ran past its limit of ${install_limit} seconds"; exit 124' TERM
+
+# A failure abandons the launch hook through the provisioning script, which this fetches
+# first, so a failure at any later step can reach it. A failure before it is in place, such
+# as GitHub not answering, leaves the hook to its heartbeat. The script is moved into place
+# only once its SHA-256 matches, so a trap never runs a file that failed its check.
+provision=$(mktemp -d)/ithildin_provision.py
+abandon() {
+  if [ -f "$provision" ]; then
+    python3 "$provision" abandon --group ${group} --hook ${hook} || true
+  fi
+}
+trap 'say "failed at line $LINENO"; abandon' ERR
+trap 'say "ran past its limit of ${install_limit} seconds"; abandon; exit 124' TERM
+curl -fsSL --retry 3 -o "$provision.part" "https://raw.githubusercontent.com/l3a0/ithildin-runtime/${commit}/host/ithildin_provision.py"
+echo "${files["ithildin_provision.py"]}  $provision.part" | sha256sum -c --quiet
+mv "$provision.part" "$provision"
 
 # 1. Nothing upgrades in place. An OS patch or a Docker upgrade rolls out by refresh. A
 #    first boot may already be running apt's daily jobs, and snapd may still be seeding.
