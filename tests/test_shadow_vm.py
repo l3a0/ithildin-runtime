@@ -561,13 +561,18 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
     if passes:
         assert f"the image holds Docker 28 and gh {PINS['gh_version']}" in done.stdout
         return
-    last = [line for line in done.stderr.splitlines() if line.startswith("+")][-1]
+    # The last traced command runs to the end of stderr, because bash 3.2 traces a value
+    # that holds a line break across two lines where bash 5 writes $'...\n...' on one.
+    lines = done.stderr.splitlines()
+    start = max(i for i, line in enumerate(lines) if line.startswith("+"))
+    last = "\n".join(lines[start:])
     if fault in timers:
-        assert "an automatic upgrade is still enabled" in done.stderr
+        # A line of its own, since bash's trace of the echo also holds the words.
+        assert "an automatic upgrade is still enabled" in done.stderr.splitlines()
     else:
         refused_by = {
             "another gh": "+ test 2.0.0 = ",
-            "another source": "+ test 'ithildin.sources",
+            "another source": "ubuntu.sources",
             "the old source list": "+ test '!' -e ",
             "docker off": "+ systemctl is-enabled --quiet docker.service",
             "no docker": "+ docker --version",
