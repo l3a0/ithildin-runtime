@@ -86,15 +86,38 @@ def test_1_the_tracked_file_loads_and_holds_the_seed_rows() -> None:
     assert uso.known_at == datetime(2020, 4, 22, 13, 30, tzinfo=UTC)
     # The open of the first session the press release reached, before which nothing knew it.
     assert record.known(USO, datetime(2020, 4, 22, 13, 29, 59, 999999, tzinfo=UTC)) == ()
-    spans = {
-        r.instrument: (r.first_session, r.last_session) for r in record.rows if r.kind == "covered"
-    }
-    assert spans == {
-        InstrumentId("SPY"): (date(2026, 9, 8), date(2026, 11, 19)),
-        InstrumentId("QQQ"): (date(2026, 9, 8), date(2026, 11, 19)),
-        GLD: (date(2026, 10, 30), date(2026, 11, 19)),
-        USO: (date(2026, 10, 30), date(2026, 11, 19)),
-    }
+    spans = [
+        (r.added, r.instrument, r.first_session, r.last_session)
+        for r in record.rows
+        if r.kind == "covered"
+    ]
+    spy, qqq = InstrumentId("SPY"), InstrumentId("QQQ")
+    assert spans == [
+        (added, instrument, first, last)
+        for added, last in (
+            (date(2026, 11, 27), date(2026, 11, 19)),
+            (date(2026, 12, 3), date(2026, 11, 25)),
+        )
+        for instrument, first in (
+            (spy, date(2026, 9, 8)),
+            (qqq, date(2026, 9, 8)),
+            (GLD, date(2026, 10, 30)),
+            (USO, date(2026, 10, 30)),
+        )
+    ]
+    # GLD's and USO's rows added 2026-12-03 cover each pair below, among them the two from
+    # 2026-11-19 to 2026-11-23 that shadow halted on, and win the pair the older rows also
+    # hold. Neither instrument has a covered row past 2026-11-25.
+    for instrument in (GLD, USO):
+        for earlier, later in (
+            (date(2026, 11, 18), date(2026, 11, 19)),
+            (date(2026, 11, 19), date(2026, 11, 20)),
+            (date(2026, 11, 20), date(2026, 11, 23)),
+            (date(2026, 11, 24), date(2026, 11, 25)),
+        ):
+            cover = record.covering(instrument, earlier, later)
+            assert cover is not None and cover.added == date(2026, 12, 3)
+        assert record.covering(instrument, date(2026, 11, 25), date(2026, 11, 27)) is None
 
 
 def test_1_a_good_file_reads_each_row_with_its_line(tmp_path: Path) -> None:

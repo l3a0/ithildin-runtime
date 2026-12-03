@@ -42,11 +42,12 @@ writes, so the timers, the restart caps and the mounts have one source.
 7. **The timers and the boot.** The start timer runs at `timer_calendar()`,
    the stop timer at `stop_calendar()`, and a boot inside that window on a
    weekday starts the run's units.
-8. **The provisioning step, on AWS alone.** An environment on AWS gets six
+8. **The provisioning step, on AWS alone.** An environment on AWS gets seven
    more units, which run `PROVISION_SCRIPT`, `host/ithildin_provision.py`:
    the settings writer, the firewall rules, the credential writer and its
-   timer every `CREDENTIAL_INTERVAL`, the pin check, and the launch hook, and
-   `machine.toml`, the environment's values that step reads from this table.
+   timer every `CREDENTIAL_INTERVAL`, the pin check, the launch hook, and the
+   clock's, which the hook requires, and `machine.toml`, the environment's
+   values that step reads from this table.
    The pin check is part of `ithildin.target`, and the supervisor's and the
    forwarder's units require it, so a run starts on a checked pin and keeps it
    until the stop. CI's one machine has none of them, because its units check
@@ -580,6 +581,9 @@ PROVISION_TIMEOUTS: Mapping[str, int] = {
     "credentials": 500,
     "pin": 1200,
     "hook": 1500,
+    # Runs beside the firewall's, after the settings, and under its limit, so the hook's
+    # wait on the two adds no more than the firewall's alone, as tests/test_shadow_vm.py says.
+    "clock": 500,
 }
 
 
@@ -651,14 +655,25 @@ def _provisioning() -> dict[str, str]:
         (*stays, timeout["pin"]),
     )
     hook = _oneshot(
-        "complete the group's launch hook once the release is verified and pulled",
+        "complete the group's launch hook once the release is verified and pulled and the "
+        "clock is synchronised",
         f"{_PROVISION} hook",
         (
-            "Requires=ithildin-settings.service ithildin-firewall.service docker.service",
-            "After=ithildin-settings.service ithildin-firewall.service docker.service",
+            "Requires=ithildin-settings.service ithildin-firewall.service "
+            "ithildin-clock.service docker.service",
+            "After=ithildin-settings.service ithildin-firewall.service "
+            "ithildin-clock.service docker.service",
             *limit,
         ),
         (*stays, timeout["hook"]),
+    )
+    # Wants and not Requires, because the step restarts chrony, and a restart of a unit
+    # this one required would restart this one too.
+    clock = _oneshot(
+        "make Amazon Time Sync chrony's one source and wait until the clock follows it",
+        f"{_PROVISION} clock",
+        ("Wants=chrony.service", "After=chrony.service ithildin-settings.service", *limit),
+        (*stays, timeout["clock"]),
     )
     boot = "\n[Install]\nWantedBy=multi-user.target\n"
     timer = "\n".join(
@@ -684,6 +699,7 @@ def _provisioning() -> dict[str, str]:
         "ithildin-credentials.timer": timer + "\n",
         "ithildin-pin.service": pin,
         "ithildin-hook.service": hook + boot,
+        "ithildin-clock.service": clock,
     }
 
 

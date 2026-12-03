@@ -18,7 +18,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.runtime import units
-from ithildinruntime.runtime.deployment import ready_schedule
+from ithildinruntime.runtime.deployment import ENVIRONMENTS, ready_schedule
 
 ROOT = Path(__file__).resolve().parents[1]
 VM = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
@@ -47,10 +47,20 @@ def test_the_group_and_its_hook_are_the_names_the_provisioning_step_reads() -> N
 def test_the_hooks_heartbeat_outlasts_the_install_and_every_unit_the_hook_waits_on() -> None:
     """A slow VM that would pass is not abandoned.
 
-    The hook's unit waits on the settings and the firewall units, one after another, so
-    their limits add up, after the start-up data's own limit.
+    The hook's unit waits on the settings unit, then on the firewall and the clock units,
+    which run side by side, so the settings', the longer of those two and the hook's own
+    limits add up, after the start-up data's own limit.
     """
-    chain = sum(units.PROVISION_TIMEOUTS[u] for u in ("settings", "firewall", "hook"))
+    timeouts = units.PROVISION_TIMEOUTS
+    firewall, clock = (
+        units.host_files(ENVIRONMENTS["shadow"])[f"systemd/ithildin-{name}.service"]
+        for name in ("firewall", "clock")
+    )
+    # Each waits on the settings, and neither on the other.
+    for unit, other in ((firewall, "clock"), (clock, "firewall")):
+        after = " ".join(line for line in unit.splitlines() if line.startswith("After="))
+        assert "ithildin-settings.service" in after and f"ithildin-{other}" not in after
+    chain = timeouts["settings"] + max(timeouts["firewall"], timeouts["clock"]) + timeouts["hook"]
     assert chain == 2400
     assert int(local("hook_timeout")) > chain + int(local("install_limit"))
     assert "heartbeat_timeout    = local.hook_timeout" in VM

@@ -245,7 +245,8 @@ def outcome(state: Mapping[str, str]) -> str:
 # The provisioning step's units. Its script writes one line saying why it failed, which
 # names no secret and no account, so the page carries that line.
 PROVISIONING = frozenset(
-    f"ithildin-{name}.service" for name in ("settings", "firewall", "credentials", "pin", "hook")
+    f"ithildin-{name}.service"
+    for name in ("settings", "firewall", "credentials", "pin", "hook", "clock")
 )
 PROVISION_SAYS = "ithildin-provision: "
 # A unit its own timer starts again, whose failure repeats each run while its cause lasts.
@@ -305,6 +306,13 @@ def alarm_text(
         again = (
             "run `systemctl start ithildin-stop.service`, then `systemctl start "
             "ithildin-start.service`, which checks the pin again and starts the run."
+        )
+    elif unit == "ithildin-clock.service":
+        # The launch hook requires the clock step, and starting the step alone starts no hook.
+        again = (
+            "run `systemctl reset-failed ithildin-clock.service`, then `systemctl restart "
+            "ithildin-hook.service`, which runs the clock step again before the hook. At a "
+            "launch, the group replaces the VM if the hook's heartbeat runs out first."
         )
     body = (
         f"{unit} {headline}, {then}.{why}{first} Its result is {result}, its main process last "
