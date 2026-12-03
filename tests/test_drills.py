@@ -457,9 +457,9 @@ def test_a_note_naming_the_sessions_release_is_recorded_though_it_holds_12_digit
 BEFORE_A_PLAN = {
     "no plan": "is not stored",
     "unread": "could not be read",
-    "other deployment": "not this account's session",
-    "other run": "not this account's session",
-    "other mode": "not this account's session",
+    "other deployment": "holds the plan of other's run",
+    "other run": "run of 2026-12-02 in",
+    "other mode": "in paper, not this account's session",
     "no digest": "names no digest",
     "no plan bytes": "is no plan this checkout reads",
     "bad date": "is no session date",
@@ -484,7 +484,9 @@ def _refused(how: str) -> tuple[Memory, str]:
         plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.PAPER, TWELVE_DIGITS, (), ())
         store.blobs[key] = encode(plan)
     elif how == "no digest":
-        plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.SHADOW, TWELVE_DIGITS + "x", (), ())
+        # A release the digest note holds, so passing it over would hide the 12 digits.
+        bare = TWELVE_DIGITS.removeprefix("sha256:")
+        plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.SHADOW, bare, (), ())
         store.blobs[key] = encode(plan)
     elif how == "no plan bytes":
         store.blobs[key] = json.dumps({"release": TWELVE_DIGITS}).encode()
