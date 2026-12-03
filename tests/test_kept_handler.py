@@ -437,17 +437,33 @@ def test_a_holder_held_for_exactly_the_bound_does_not_alarm(tmp_path) -> None:
     assert (TAKEN + timedelta(minutes=1)).isoformat() in alarm.reason
 
 
-@pytest.mark.parametrize("late", [False, True], ids=["a wait", "a late piece with a wait"])
-def test_a_wait_comes_back_after_wake_after_and_not_again_after(tmp_path, late) -> None:
-    """A late piece found while the run waits on a lease reruns as the wait does."""
+@pytest.mark.parametrize(
+    "ends",
+    ["wait", "late", "fault"],
+    ids=["a wait", "a late piece with a wait", "a fault with a wait"],
+)
+def test_a_wait_comes_back_after_wake_after_and_not_again_after(tmp_path, ends) -> None:
+    """A late piece, or a fault with no late piece, found while the run waits on a lease reruns
+    as the wait does.
+
+    #327 item 1: the fault pages once, under the key's scope, as a halt's does.
+    """
     wait = waiting(TAKEN, 1)
-    script = Script(
-        Overdue((("o-1", "the cancel of o-1 is late"),), None, wait) if late else wait, True
-    )
+    fault = "the kill switch's cancels are not done: a fault met before the wait"
+    first = {
+        "wait": wait,
+        "late": Overdue((("o-1", "the cancel of o-1 is late"),), None, wait),
+        "fault": Overdue((), fault, wait),
+    }[ends]
+    script = Script(first, True)
     made, queue, alarms, *_ = made_loop(tmp_path, script, wake_after=0.05, again_after=30.0)
     thread, failures = in_thread(made)
     assert until(lambda: script.calls == 2, timeout=5.0)
     stopped(made, thread, failures)
+    if ends == "fault":
+        (alarm,) = alarms.alarms
+        assert alarm.cause.removesuffix(":alpha") == f"{FAILED.cause}:{KEY}"
+        assert fault in alarm.reason
 
 
 @pytest.mark.parametrize(

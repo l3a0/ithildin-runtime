@@ -154,8 +154,8 @@ How the loop runs, in order.
     again the same way, and alarms each late piece it names under a scope of
     its own, the key and the piece's, beside its fault where it names one, so
     a late piece is never hidden behind a fault already paging. One carrying a
-    wait is run again, and counted toward the alarm on a lease held too long,
-    as a wait is. One that
+    wait is run again `wake_after` later, and counted toward the alarm on a
+    lease held too long, as a wait is, whether or not it names a late piece. One that
     raises `core.Waiting` is run again `wake_after` later, and alarms once
     for each lease `taken` it has waited past `held_after`, counted from the
     lease's own `taken` to the handler's clock at the take, so no wall clock

@@ -115,7 +115,8 @@ class Overdue(Exception):
     already paging.
 
     - `late` holds one pair for each late piece: a scope of its own, such as an
-      order's client order id, and the words its page gives.
+      order's client order id, and the words its page gives. It is empty where
+      the run met a fault and then a wait, and no piece is late.
     - `fault` is the run's other faults, as a halt's reason would give them, or
       `None` where it met none.
     - `waiting` is the wait on a lease another holds that ended the run, or

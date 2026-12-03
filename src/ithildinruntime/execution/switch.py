@@ -74,7 +74,8 @@ sixth ends the pass early.
    of the broker's is left unjournaled. The pass after the wait reads the
    journal again, and an order whose cancel is pending is not sent again, while
    step 4's rule decides one the broker refused. Where a cancel is already
-   late, the pass ends instead with `core.Overdue` carrying the wait, as below.
+   late, or the pass met a fault before the take, it ends instead with
+   `core.Overdue` carrying the wait, as below.
 7. **It reads the broker again where it tried any cancel**, and looks up by
    the broker's id each order left `CancelSent` that the read no longer lists,
    and each row whose cancel by its id is pending, where the read came whole,
@@ -108,7 +109,12 @@ order its lookups show working. The loop pages each order under a scope of
 its own, so one late cancel is never hidden behind another, or behind a fault
 the pass collects that is already paging, or behind a wait on the lease
 another holds, which the `core.Overdue` then carries so the loop wakes the pass
-as it wakes a wait. A fault that ends the pass before
+as it wakes a wait. A fault the pass met before such a wait pages in the same
+`core.Overdue`, with no late piece where none is late, so the wait never drops
+it, and the loop runs the pass again 2 seconds later rather than 10. The pass
+judges a cancel late on the journal read again at the wait, so one the lease's
+holder settled meanwhile does not page, and a read that fails there is a fault
+beside the earlier view's late cancel. A fault that ends the pass before
 it reaches its end, such as a switch it cannot read, pages alone.
 
 The pass whose refused cancel spends the limit halts, naming the refusal,
@@ -247,12 +253,13 @@ class KillSwitch:
     def __call__(self, report: Callable[[], None]) -> bool:
         """Run one pass, and say whether the switch is absent or its cancels are done.
 
-        It raises `core.Waiting` on a lease another handler holds,
-        `core.Overdue` where a cancel it waits on is past its deadline, carrying
-        the wait where it also waits on that lease, and
-        `Halt` on any other fault. Every halt that leaves the pass ends with the
-        person's step at the broker's own site, since a pass that halts may have
-        cancelled nothing, and so does an overdue's fault and each late cancel.
+        It raises `core.Waiting` on a lease another handler holds where it met
+        no fault and no cancel is late, `core.Overdue` where a cancel it waits on
+        is past its deadline or it met a fault before such a wait, carrying the
+        wait where it waits on that lease, and `Halt` on any other fault. Every
+        halt that leaves the pass ends with the person's step at the broker's
+        own site, since a pass that halts may have cancelled nothing, and so
+        does an overdue's fault and each late cancel.
         """
         try:
             return self._pass(report)
@@ -344,11 +351,21 @@ class KillSwitch:
                     or cancelled
                 )
         except Waiting as waiting:
-            # A lease another holder keeps renewing would hold a late cancel's page back for as
-            # long as it is held, so a cancel already late pages now, beside the pass's other
-            # faults, and the loop wakes the pass as it wakes a wait.
-            late = _late(view, self._clock.now(), self._account.site)
-            if not late:
+            # A lease another holder keeps renewing would hold a late cancel's page back, and a
+            # fault the pass met before the take, for as long as it is held. So each pages now,
+            # and the loop wakes the pass as it wakes a wait.
+            now = self._clock.now()
+            late = _late(view, now, self._account.site)
+            if late:
+                # The view was read before the cancels, and the lease's holder may have settled
+                # the late order since, so a late cancel is judged again on the journal as it
+                # stands. A read that fails is a fault, and the earlier view's late cancel
+                # still pages, so the wait still reaches the loop.
+                try:
+                    late = _late(account.view(report), now, self._account.site)
+                except Halt as halt:
+                    faults.append(halt.reason)
+            if not late and not faults:
                 raise
             console = self._account.site(_CONSOLE)
             told = f"the kill switch's cancels are not done: {'; '.join(faults)}. {console}"

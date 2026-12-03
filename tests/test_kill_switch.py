@@ -37,7 +37,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import NO_SITE, pulled_step
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
-from ithildinruntime.execution.lease import Holder
+from ithildinruntime.execution.lease import Holder, LeaseHeld
 from ithildinruntime.execution.order_path import OrderPath
 from ithildinruntime.execution.switch import KillSwitch
 from ithildinruntime.journal import ReadEntry, SwitchDoneEntry, record_of
@@ -900,11 +900,13 @@ def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
     """A lease another holder keeps does not hold a late cancel's page back.
 
     The cancel of the leg the pass meets first is lost, and another holder then
-    takes the account's lease, so the next pass waits on it before it reaches
-    the other leg. At the deadline the wait is all the pass raises, and past it
-    the late cancel pages, carrying the wait so the loop wakes it as a wait,
-    beside a fault the pass met before the wait, such as a broker that could
-    not list its open orders.
+    takes the account's lease, so the pass waits on it before it reaches the
+    other leg. That first pass spent the lost cancel's repeats, and #327 item 1
+    pages that fault beside the wait. At the deadline the wait is all the pass
+    raises where it met no fault, and a fault it met, such as a broker that
+    could not list its open orders, pages beside the wait. Past it the late
+    cancel pages too, each carrying the wait so the loop wakes the pass as a
+    wait.
     """
     first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
     made = SendWorld(CLOSES, faults=Faults(cancels={first: CancelFault.LOSE_REQUEST}))
@@ -927,9 +929,17 @@ def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
         return outcome
 
     monkeypatch.setattr(OrderPath, "cancel", cancel_then_hold)
-    with pytest.raises(Waiting):
+    with pytest.raises(Overdue) as spent:
         stage(lambda: None)
     monkeypatch.setattr(OrderPath, "cancel", real)
+    assert spent.value.late == ()
+    assert spent.value.fault is not None
+    assert spent.value.fault.startswith("the kill switch's cancels are not done: ")
+    assert f"cancels of {first}" in spent.value.fault
+    assert "so no more go out" in spent.value.fault
+    assert spent.value.fault.endswith("leave the kill switch pulled")
+    assert spent.value.waiting is not None
+    assert spent.value.waiting.key == account_lease_key(ACCOUNT)
     assert made.states() == {first: "CancelSent", second: "Acknowledged"}
     # The other holder is live, and holds the lease again as the clock reaches the deadline.
     made.clock.at = sent + CANCEL_LIMIT + timedelta(microseconds=step)
@@ -940,14 +950,18 @@ def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
             raise BrokerUnavailable("open_orders", TimeoutError)
 
         monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
-    if not step:
-        with pytest.raises(Waiting):
+    if not step and not unread:
+        with pytest.raises(Waiting) as waited:
             stage(lambda: None)
+        assert not isinstance(waited.value, Overdue)
         return
     with pytest.raises(Overdue) as late:
         stage(lambda: None)
-    ((name, reason),) = late.value.late
-    assert name == first and reason.startswith(f"the cancel of {first},")
+    if step:
+        ((name, reason),) = late.value.late
+        assert name == first and reason.startswith(f"the cancel of {first},")
+    else:
+        assert late.value.late == ()
     fault = late.value.fault
     if unread:
         assert fault is not None
@@ -960,6 +974,169 @@ def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
     waited = late.value.waiting
     assert waited is not None and waited.key == account_lease_key(ACCOUNT)
     assert waited.reason.startswith(f"the kill switch's cancel of {second} waits on the account's")
+    assert made.states() == {first: "CancelSent", second: "Acknowledged"}
+
+
+def test_a_refusal_that_spends_the_limit_pages_while_the_pass_waits_on_a_held_lease(
+    monkeypatch, pass_order
+) -> None:
+    """#327 item 1: the pass whose refused cancel spends the limit pages it beside the wait.
+
+    The broker refuses every cancel of the leg the pass meets first, and another holder
+    takes the account's lease after each, so the pass waits before it reaches the other
+    leg. Below the limit a refusal is no fault, so the wait is all the pass raises.
+    """
+    first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
+    made = SendWorld(CLOSES, faults=Faults(cancels={first: CancelFault.REFUSE}))
+    made.ready(DECIDED, PAIR)
+    assert made.send_stage().halt is None
+    pull(made)
+    shared = made.account._held()
+    real = OrderPath.cancel
+    taken: list = []
+
+    def cancel_then_hold(path, name, *args, **kwargs):
+        outcome = real(path, name, *args, **kwargs)
+        other = Holder("f" * 32 + "-other")
+        tries = shared.patience.tries(lambda: None)
+        taken.append(shared.lease.take(other, tries, True, lambda: Halt("held")))
+        return outcome
+
+    monkeypatch.setattr(OrderPath, "cancel", cancel_then_hold)
+    for _ in range(1, KILL_SWITCH_CANCELS):
+        with pytest.raises(Waiting) as waited:
+            switch(made)(lambda: None)
+        assert not isinstance(waited.value, Overdue)
+        shared.lease.release(taken.pop().held, shared.patience.tries(lambda: None))
+    with pytest.raises(Overdue) as spent:
+        switch(made)(lambda: None)
+    assert spent.value.late == ()
+    fault = spent.value.fault
+    assert fault is not None
+    assert fault.startswith("the kill switch's cancels are not done: ")
+    assert f"the cancel of {first}" in fault and "was refused" in fault
+    assert f"the kill switch has sent {KILL_SWITCH_CANCELS} cancels of {first}" in fault
+    assert fault.endswith("leave the kill switch pulled")
+    waited = spent.value.waiting
+    assert waited is not None and waited.key == account_lease_key(ACCOUNT)
+    assert waited.reason.startswith(f"the kill switch's cancel of {second} waits on the account's")
+    assert made.states() == {first: "Acknowledged", second: "Acknowledged"}
+
+
+def test_a_late_cancel_the_holder_settled_before_the_wait_pages_nothing(
+    monkeypatch, pass_order
+) -> None:
+    """#327 item 2: a late cancel is judged on the journal as it stands when the pass waits.
+
+    The pass reads the late order before its cancels, and the lease's holder settles it
+    as cancelled before the take that waits, so the wait is all the pass raises.
+    """
+    first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
+    made = SendWorld(CLOSES, faults=Faults(cancels={first: CancelFault.LOSE_REQUEST}))
+    made.ready(DECIDED, PAIR)
+    assert made.send_stage().halt is None
+    pull(made)
+    shared = made.account._held()
+    stage = switch(made)
+    sent = made.clock.at
+    real = OrderPath.cancel
+    tries = lambda: shared.patience.tries(lambda: None)  # noqa: E731
+    holder = Holder("f" * 32 + "-other")
+    held: list = []
+
+    def cancel_then_hold(path, name, *args, **kwargs):
+        outcome = real(path, name, *args, **kwargs)
+        held.append(shared.lease.take(holder, tries(), True, lambda: Halt("held")))
+        return outcome
+
+    monkeypatch.setattr(OrderPath, "cancel", cancel_then_hold)
+    with pytest.raises(Overdue):
+        stage(lambda: None)
+    assert made.states() == {first: "CancelSent", second: "Acknowledged"}
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(seconds=1)
+    # The broker cancels the order where the platform cannot see it, and the lease's holder
+    # looks it up and journals its end before the pass's take of the other leg.
+    sim = made.broker()
+    sim._faults = replace(sim._faults, cancels={})
+    sim.cancel("sim-o-1" if first == FIRST else "sim-o-2")
+    keep = lambda found: BlobRef("unused", "0" * 64)  # noqa: E731
+
+    def settle_then_cancel(path, name, *args, **kwargs):
+        if name == second:
+            shared.lease.release(held.pop().held, tries())
+            other = made.account.path(made.broker(), lambda: None)
+            state, _ = other.cancel_lookup(first, keep, "execution/send", DECIDED)
+            assert state is OrderState.CANCELLED
+            held.append(shared.lease.take(holder, tries(), True, lambda: Halt("held")))
+        return real(path, name, *args, **kwargs)
+
+    monkeypatch.setattr(OrderPath, "cancel", settle_then_cancel)
+    with pytest.raises(Waiting) as waited:
+        stage(lambda: None)
+    assert not isinstance(waited.value, Overdue)
+    assert made.states() == {first: "Cancelled", second: "Acknowledged"}
+
+
+def test_a_failed_second_read_still_pages_the_late_cancel_and_its_fault(
+    monkeypatch, pass_order
+) -> None:
+    """#327 item 2: a journal read again in the wait branch that fails joins the faults, and the
+    late cancel the earlier view holds still pages, carrying the wait."""
+    first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
+    made = SendWorld(CLOSES, faults=Faults(cancels={first: CancelFault.LOSE_REQUEST}))
+    made.ready(DECIDED, PAIR)
+    assert made.send_stage().halt is None
+    pull(made)
+    shared = made.account._held()
+    stage = switch(made)
+    sent = made.clock.at
+    real = OrderPath.cancel
+    holder = Holder("f" * 32 + "-other")
+    armed: list[bool] = []
+
+    def cancel_then_hold(path, name, *args, **kwargs):
+        outcome = real(path, name, *args, **kwargs)
+        tries = shared.patience.tries(lambda: None)
+        shared.lease.take(holder, tries, True, lambda: Halt("held"))
+        return outcome
+
+    monkeypatch.setattr(OrderPath, "cancel", cancel_then_hold)
+    with pytest.raises(Overdue):
+        stage(lambda: None)
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(seconds=1)
+    # The other holder is live, and holds the lease again as the clock passes the deadline.
+    again = Holder("f" * 32 + "-again")
+    shared.lease.take(again, shared.patience.tries(lambda: None), True, lambda: Halt("held"))
+
+    def arm_on_wait(path, name, *args, **kwargs):
+        # The order path raises the held lease, which the pass turns into its wait.
+        try:
+            return real(path, name, *args, **kwargs)
+        except LeaseHeld:
+            armed.append(True)
+            raise
+
+    real_view = made.account.view
+
+    def view(report):
+        if armed:
+            raise Halt("the journal could not be read: a probe")
+        return real_view(report)
+
+    monkeypatch.setattr(OrderPath, "cancel", arm_on_wait)
+    monkeypatch.setattr(made.account, "view", view)
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    assert armed
+    ((name, reason),) = late.value.late
+    assert name == first and reason.startswith(f"the cancel of {first},")
+    fault = late.value.fault
+    assert fault is not None
+    assert fault.startswith("the kill switch's cancels are not done: ")
+    assert "the journal could not be read: a probe" in fault
+    assert fault.endswith("leave the kill switch pulled")
+    waited = late.value.waiting
+    assert waited is not None and waited.key == account_lease_key(ACCOUNT)
     assert made.states() == {first: "CancelSent", second: "Acknowledged"}
 
 
