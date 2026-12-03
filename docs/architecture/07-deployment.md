@@ -1340,7 +1340,7 @@ The promotion check and the live drill check each have a second alarm action, an
 
 ##### Which accounts send the email
 
-As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm. Test's account holds one topic, `ithildin-test-alarms`, shadow's holds one, `ithildin-shadow-alarms`, and paper's holds `ithildin-paper-alarms`, and each carries its account's budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) and [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) say.
+As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm. Test's account holds one topic, `ithildin-test-alarms`, and shadow's holds one, `ithildin-shadow-alarms`, and each carries only its account's budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) and [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) say. Paper's holds `ithildin-paper-alarms`, which carries its budget alarm and, once it is built, the promotion check's email.
 
 ##### How the email route is set up
 

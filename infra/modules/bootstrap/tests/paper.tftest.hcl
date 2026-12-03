@@ -345,6 +345,66 @@ run "an_account_of_digits_alone_is_refused" {
   expect_failures = [var.account]
 }
 
+run "an_account_with_a_capital_is_refused" {
+  command = plan
+
+  variables {
+    account = "Paper1"
+  }
+
+  expect_failures = [var.account]
+}
+
+run "an_account_with_a_hyphen_is_refused" {
+  command = plan
+
+  variables {
+    account = "pa-per1"
+  }
+
+  expect_failures = [var.account]
+}
+
+run "an_account_with_an_underscore_is_refused" {
+  command = plan
+
+  variables {
+    account = "pa_per1"
+  }
+
+  expect_failures = [var.account]
+}
+
+run "an_environment_with_an_underscore_is_refused" {
+  command = plan
+
+  variables {
+    environment = "pa_per"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "an_environment_with_a_dot_is_refused" {
+  command = plan
+
+  variables {
+    environment = "pa.per"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "a_budget_with_no_whole_dollars_is_refused" {
+  command = plan
+
+  variables {
+    budget_limit = ".5"
+  }
+
+  expect_failures = [var.budget_limit]
+}
+
 run "a_budget_of_zero_dollars_is_refused" {
   command = plan
 
@@ -383,6 +443,19 @@ run "a_budget_finer_than_a_cent_is_refused" {
   }
 
   expect_failures = [var.budget_limit]
+}
+
+run "a_budget_of_dollars_and_dimes_is_accepted" {
+  command = plan
+
+  variables {
+    budget_limit = "12.5"
+  }
+
+  assert {
+    condition     = aws_budgets_budget.monthly.limit_amount == "12.5"
+    error_message = "The budget check refuses 12.5 US dollars, which it says it admits."
+  }
 }
 
 # The budget alarm's drill lowers the limit to 0.01 for a month, so the check admits it.

@@ -10,7 +10,7 @@ variable "environment" {
 }
 
 variable "account" {
-  description = "The one account alias runtime/deployment.py's deployment for this environment names, such as shadow1. Its journal, its controls and its lease live under this name in the bucket. The module serves one deployment per environment, named after the environment, so a second deployment in one environment, which design.md's scale-out path plans, changes this interface and every policy file the tests pin."
+  description = "The one account alias runtime/deployment.py's deployment for this environment names, such as shadow1. Its journal, its controls and its lease live under this name in the bucket. The module serves one deployment per environment, named after the environment, so a second deployment in one environment changes this interface and every policy file the tests pin."
   type        = string
   nullable    = false
 

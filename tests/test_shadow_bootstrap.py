@@ -511,8 +511,9 @@ def test_the_session_ready_grants_name_the_namespace_the_supervisor_writes() -> 
 
 def _configuration(folder: Path) -> tuple[list[str], str]:
     """The files OpenTofu reads in a folder, and the text of its .tf files."""
-    # OpenTofu also reads .tofu and .json files, so each must be one the test reads.
-    suffixes = (".tf", ".tofu", ".tf.json", ".tofu.json")
+    # OpenTofu also reads .tofu and .json files, and a root's own .tfvars files set its
+    # inputs, so each must be one the test reads.
+    suffixes = (".tf", ".tofu", ".tf.json", ".tofu.json", ".tfvars", ".tfvars.json")
     read = sorted(p.name for p in folder.iterdir() if p.name.endswith(suffixes))
     return read, "\n".join(p.read_text() for p in sorted(folder.glob("*.tf")))
 
@@ -588,22 +589,35 @@ def test_every_root_that_calls_the_bootstrap_module_is_checked() -> None:
     # A third caller, such as live, is held by the check below only once it has a row.
     callers = {
         p.parent.relative_to(ROOT).as_posix()
-        for p in (ROOT / "infra").rglob("*.tf")
-        if ".terraform" not in p.parts
-        and re.search(r'^\s*source\s*=\s*"[./]*/modules/bootstrap"', p.read_text(), re.MULTILINE)
+        for p in (ROOT / "infra").rglob("*")
+        if p.name.endswith((".tf", ".tofu", ".tf.json", ".tofu.json"))
+        and ".terraform" not in p.parts
+        and any(
+            (p.parent / source).resolve() == MODULE.resolve()
+            for source in re.findall(r'\bsource"?\s*[:=]\s*"([^"]+)"', p.read_text())
+        )
     }
     assert callers == {f"infra/{e}/bootstrap" for e in BOOTSTRAPS}
 
 
 def _defaults(root: Path) -> dict[str, str]:
     text = (root / "variables.tf").read_text()
-    return dict(
+    found = dict(
         re.findall(
-            r'^variable\s+"([a-z_]+)"\s+\{[^}]*?^\s*default\s*=\s*"?([^"\n]*?)"?\s*$',
+            r'^variable\s+"([a-z_]+)"\s+\{[^}]*?'
+            r'^\s*default\s*=\s*"?([^"\s#]*)"?[ \t]*(?:#[^\n]*)?$',
             text,
             re.MULTILINE | re.DOTALL,
         )
     )
+    # A default the pattern cannot read, such as one after a brace, fails here by name.
+    declared = {
+        name
+        for name, block in re.findall(r'^variable\s+"([a-z_]+)"\s+\{\n(.*?)^\}', text, re.M | re.S)
+        if re.search(r"^\s*default\s*=", block, re.MULTILINE)
+    }
+    assert set(found) == declared, declared - set(found)
+    return found
 
 
 @pytest.mark.parametrize("environment", BOOTSTRAPS)
