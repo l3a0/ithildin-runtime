@@ -279,9 +279,9 @@ def halt_explain(
                 _run_halt(read, account, run, keys, now)
         read.say(
             "a decision's own halt is not listed, because it ends with its decision. "
-            f"`ithildin status --account {account.name}` names each stage's latest result and "
-            "each halt stored after the newest clear within the runs it reads, from yesterday on "
-            "in UTC, with the command that shows a halt"
+            f"`ithildin status --account {account.name}` names each stage's latest result in each "
+            "run and each halt stored after the newest clear within the runs it reads, from "
+            "yesterday on in UTC, with the command that shows a halt"
         )
         return read.code
     read = _Reader(store, say)
@@ -537,7 +537,8 @@ def _why_released_nothing(
 
 
 def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
-    """The pin, and each run from yesterday on: its end, its digests and each stage's results.
+    """The pin, and each run from yesterday on in UTC: its end, its digests and each stage's
+    results.
 
     Returns each stage's results across those runs, oldest first, or `None` where the runs
     could not be listed.
@@ -799,6 +800,12 @@ def _since_clear(
         read.say(
             f"after the clear, stage {stage}: its first result stored after it is its latest, "
             f"decision {decision} of run {run}"
+            + _unread_latest(read, key, f"run {run}'s result of {stage}")
+        )
+    elif key in run_latest:
+        read.say(
+            f"after the clear, stage {stage}: its first result stored after it is decision "
+            f"{decision} of run {run}, that run's latest"
             + _unread_latest(read, key, f"run {run}'s result of {stage}")
         )
     else:

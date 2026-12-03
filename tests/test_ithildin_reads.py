@@ -442,9 +442,9 @@ def test_halt_explain_with_no_id_lists_every_open_halt(argv: list[str]) -> None:
 
 END = (
     f"{NAME} a decision's own halt is not listed, because it ends with its decision. `ithildin "
-    f"status --account {NAME}` names each stage's latest result and each halt stored after the "
-    "newest clear within the runs it reads, from yesterday on in UTC, with the command that shows "
-    "a halt"
+    f"status --account {NAME}` names each stage's latest result in each run and each halt stored "
+    "after the newest clear within the runs it reads, from yesterday on in UTC, with the command "
+    "that shows a halt"
 )
 
 
@@ -1564,8 +1564,7 @@ def test_the_first_result_after_a_clear_of_yesterday_is_found_across_two_runs() 
     _, out, _ = run_on(Stamped(store.blobs, stamps), "status")
     assert lines_of(out, "after the clear") == [
         f"{NAME} after the clear, stage data: its first result stored after it is decision "
-        "20261130T194000Z of run 2026-11-30, stored 2026-11-30T19:41:00Z, 1 day 19 minutes ago, "
-        "succeeded"
+        "20261130T194000Z of run 2026-11-30, that run's latest"
     ]
 
 
@@ -1650,16 +1649,22 @@ def test_a_result_whose_stored_time_is_unread_still_names_its_halt_and_hides_no_
         store,
         "data",
         (decided(9, 0), "a bar was missing", at(9, 1)),
+        (decided(9, 10), None, at(9, 11)),
+        (decided(9, 20), None, at(9, 21)),
         (decided(19, 10), "the store did not answer", at(19, 11)),
         (decided(19, 40), None, at(19, 41)),
     )
-    old = result_key("shadow", RUN, decided(9, 0), "data")
-    _, out, _ = run_on(Stamped(store.blobs, stamps, refused={old}), "status")
+    old, done, unread = (result_key("shadow", RUN, decided(9, m), "data") for m in (0, 10, 20))
+    frozen = Stamped(store.blobs, stamps, refused={old, done, unread}, unread={unread})
+    _, out, _ = run_on(frozen, "status")
+    placed = f"of run {RUN} cannot be placed before or after it, since its stored time was not read"
     assert lines_of(out, "after the clear") == [
-        f"{NAME} after the clear, stage data: decision 20261201T090000Z of run {RUN} cannot be "
-        "placed before or after it, since its stored time was not read, and its result halted: a "
-        "bar was "
-        f"missing. Read it with {explain('20261201T090000Z', 'data')}",
+        f"{NAME} after the clear, stage data: decision 20261201T090000Z {placed}, and its result "
+        f"halted: a bar was missing. Read it with {explain('20261201T090000Z', 'data')}",
+        f"{NAME} after the clear, stage data: decision 20261201T091000Z {placed}, and its result "
+        "succeeded",
+        f"{NAME} after the clear, stage data: decision 20261201T092000Z {placed}, and its result "
+        "could not be read",
         f"{NAME} after the clear, stage data: decision 20261201T191000Z of run {RUN}, stored "
         "2026-12-01T19:11:00Z, 49 minutes ago, which halted: the store did not answer. Read it "
         f"with {explain('20261201T191000Z', 'data')}",
@@ -1839,3 +1844,25 @@ def test_each_runs_latest_result_after_the_clear_is_said_once_across_two_runs() 
                 f"20261130T192000Z of run {old}, stored 2026-11-30T19:21:00Z, 1 day 39 minutes "
                 "ago, succeeded"
             ]
+
+
+def test_an_older_runs_latest_first_after_the_clear_is_named_without_its_halt_again() -> None:
+    old = "2026-11-30"
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    stamps = {journal_entry_key(NAME, clear): datetime(2026, 11, 30, 19, 30, tzinfo=UTC)}
+    for run_of, when, halt in (
+        (old, datetime(2026, 11, 30, 19, 20, tzinfo=UTC), None),
+        (old, datetime(2026, 11, 30, 19, 40, tzinfo=UTC), "a bar was missing"),
+        (RUN, decided(19, 40), None),
+    ):
+        key = result_key("shadow", run_of, when, "data")
+        put(store, key, result("data", halt and record(halt)))
+        stamps[key] = when + timedelta(minutes=1)
+    _, out, _ = run_on(Stamped(store.blobs, stamps), "status")
+    assert len([line for line in out if "a bar was missing" in line]) == 1
+    assert lines_of(out, "after the clear") == [
+        f"{NAME} after the clear, stage data: its first result stored after it is decision "
+        f"20261130T194000Z of run {old}, that run's latest"
+    ]
