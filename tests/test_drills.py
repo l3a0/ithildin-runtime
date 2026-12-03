@@ -25,6 +25,7 @@ from ithildinruntime.core import (
     DrillRecord,
     Mode,
     Plan,
+    StoreUnavailable,
     decode,
     drill_record_key,
     encode,
@@ -131,6 +132,7 @@ def test_a_drill_that_held_is_recorded_on_the_digest_its_session_ran() -> None:
         "An absent switch",
         "paper",
         "shadow",
+        "shadow",
         SESSION,
         DIGEST,
         NOW,
@@ -155,16 +157,19 @@ def test_a_drill_that_failed_and_a_push_that_never_came_are_recorded_so() -> Non
     assert "the outcome did not hold, the push did not arrive" in out
 
 
-def test_the_record_names_the_accounts_environment_not_its_mode() -> None:
+def test_the_record_names_the_accounts_environment_and_deployment_not_its_mode() -> None:
     shadow = ACCOUNTS["shadow1"]
     place = type(shadow)(
-        "ci1", "ci", shadow.mode, shadow.deployment, shadow.region, shadow.bucket, shadow.strategies
+        "ci1", "ci", shadow.mode, "ci-run", shadow.region, shadow.bucket, shadow.strategies
     )
-    store = planned()
+    store = Memory()
+    plan = Plan(PLAN_FORMAT, "ci-run", SESSION, Mode.SHADOW, DIGEST, (), ())
+    store.blobs[plan_key("ci-run", SESSION)] = encode(plan)
     made = Tools(store, lambda: BY, Hub(), lambda: NOW)
     said: list[str] = []
     drill_record(made, place, "absent-switch", SESSION, True, None, None, "no blob", said.append)
-    assert stored(store, "absent-switch").environment == "ci"
+    written = stored(store, "absent-switch")
+    assert (written.environment, written.deployment, written.digest) == ("ci", "ci-run", DIGEST)
     assert "on ci at" in said[0]
 
 
@@ -193,6 +198,26 @@ def test_a_record_that_would_mislead_is_refused_and_nothing_is_written(
     assert not any(key.startswith("drills/") for key in store.blobs)
 
 
+class Unreadable(Memory):
+    def get(self, key: str) -> bytes:
+        raise StoreUnavailable(key, "no answer")
+
+
+def test_a_plan_the_store_cannot_read_is_unreachable_and_nothing_is_written() -> None:
+    store = Unreadable(planned().blobs)
+    code, out, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert (code, out) == (ithildin.UNREACHABLE, "") and "could not be read" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_bytes_at_the_plan_key_that_are_no_plan_are_refused() -> None:
+    store = planned()
+    store.blobs[plan_key("shadow", SESSION)] = json.dumps({"release": DIGEST}).encode()
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and "is no plan this checkout reads" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
 @pytest.mark.parametrize("release", [DIGEST + "0", "sha256:" + "a" * 63, "sha256:" + "A" * 64])
 def test_a_plan_that_names_no_digest_is_refused(release: str) -> None:
     store = planned(release=release)
@@ -209,6 +234,9 @@ def test_a_plan_that_names_no_digest_is_refused(release: str) -> None:
         "denied to arn:aws:sts::x:assumed-role/y",
         "on i-0123456789abcdef0",
         "posted to https://example.test/hook",
+        "posted to ntfy.example/topic",
+        "pinged hc-ping.example/0b1c",
+        "ran as 1234-5678-9012",
         "mailed someone@example.test",
     ],
 )
@@ -217,6 +245,22 @@ def test_a_note_that_is_blank_or_holds_an_id_is_refused(note: str) -> None:
     code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
     assert code == ithildin.REFUSED and "--note" in err
     assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "killed the supervisor, and ithildin-data@1 and ithildin-alpha@2 kept beating",
+        "push arrived @ 13:31 on the phone",
+        "journald showed warn: restart limit not reached",
+        "read infra/shadow/bucket before the drill",
+    ],
+)
+def test_a_note_naming_a_unit_a_time_or_a_path_is_recorded(note: str) -> None:
+    store = planned()
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
+    assert (code, err) == (0, "")
+    assert stored(store, "absent-switch").note == note
 
 
 def test_a_record_is_never_written_over() -> None:

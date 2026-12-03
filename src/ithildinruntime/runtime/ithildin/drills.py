@@ -16,7 +16,8 @@ what a gate reads, so a drill with no record counts for nothing.
    refuses it, and the same for `--email`, so a record never leaves out
    whether a page arrived, or claims one that no step sent.
 4. Its note is refused where it holds what looks like an account id, an ARN,
-   an instance id or an address, since a note may be quoted on a public issue.
+   an instance id or an address, with or without its scheme, since a note may be
+   quoted on a public issue.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
 6. It runs no release check. No release reads a drill's record, and a gate
@@ -51,8 +52,13 @@ from .release_check import Refused, Unreachable, is_digest, is_run
 
 __all__ = ["drill_record"]
 
-# What a note must not hold: a 12-digit account id, an ARN, an instance id or an address.
-_PRIVATE = re.compile(r"\b[0-9]{12}\b|arn:|\bi-[0-9a-f]{8,17}\b|https?://|@")
+# What a note must not hold: a 12-digit account id, dashed or not, an ARN, an instance id, an
+# email address, or a web address with or without its scheme. A unit such as `ithildin-data@1`
+# and a time written "@ 13:31" are neither, so a note may name them.
+_PRIVATE = re.compile(
+    r"\b[0-9]{12}\b|\b[0-9]{4}-[0-9]{4}-[0-9]{4}\b|\barn:aws|\bi-[0-9a-f]{8,17}\b|https?://"
+    r"|[\w.+-]+@[\w-]+\.[A-Za-z]|\b[\w-]+(?:\.[\w-]+)+/\S"
+)
 
 
 def drill_record(
@@ -92,6 +98,7 @@ def drill_record(
         row.row,
         row.gate,
         place.environment,
+        place.deployment,
         session,
         under,
         at,

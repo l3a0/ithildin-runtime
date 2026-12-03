@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import io
 import urllib.request
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -18,6 +19,7 @@ from botocore.exceptions import ClientError, EndpointConnectionError
 
 from ithildinruntime.adapters import SsmAnswers
 from ithildinruntime.core import BlobMissing, BucketObject, StoreUnavailable
+from ithildinruntime.data.sealed import partition_key
 from ithildinruntime.runtime import drill
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
 from ithildinruntime.runtime.units import INSTANCES, container_mounts, container_names
@@ -380,6 +382,10 @@ def test_a_second_read_with_other_bytes_or_another_version_fails(data: bytes, ve
         (["key", "--container", "ithildin-execution-1"], "key runs in data, alpha"),
         (["key", "--container", "ithildin-alpha-1"], "key needs --instance"),
         (["key", "--container", "ithildin-alpha-1", "--instance", "i-x"], "key needs --instance"),
+        (
+            ["key", "--container", "ithildin-alpha-1", "--instance", INSTANCE + "z"],
+            "key needs --instance",
+        ),
         (["switch", "--container", "ithildin-alpha-2"], "switch runs in execution, supervisor"),
         (["switch", "--container", "ithildin-data-1"], "switch runs in execution, supervisor"),
         (["partition", "--container", "ithildin-supervisor"], "partition runs in data"),
@@ -451,6 +457,8 @@ class _Settings:
     def __init__(self, credentials: Path | None) -> None:
         self.environment = ENVIRONMENTS["shadow"]
         self.credentials = credentials
+        self.lake_bucket = "lake-bucket"
+        self.lake_prefix = "lake/prefix"
 
 
 class _Monitoring:
@@ -503,3 +511,19 @@ def test_a_check_with_no_credential_file_is_unrun(monkeypatch, tmp_path: Path) -
     _stub(monkeypatch, tmp_path, credentials=None)
     with pytest.raises(drill.SettingError, match="no credential file"):
         drill._run("switch", "execution", tmp_path, None)
+
+
+def test_the_absent_partition_is_a_key_in_marketlakes_own_layout() -> None:
+    assert drill._ABSENT == partition_key("SPY", date(2099, 12, 31))
+
+
+def test_the_partition_check_asks_the_lake_bucket_under_its_prefix(
+    monkeypatch, tmp_path: Path
+) -> None:
+    _stub(monkeypatch, tmp_path)
+    asked: list[tuple[object, object]] = []
+    monkeypatch.setattr(drill, "partition", lambda lake, live: asked.append((lake, live)) or [])
+    drill._run("partition", "data", tmp_path, None)
+    [(lake, live)] = asked
+    assert (lake._bucket, lake._root) == ("lake-bucket", "lake/prefix/")
+    assert live._root != lake._root

@@ -403,8 +403,8 @@ It takes no `--reason` and asks GitHub nothing, because every release reads `ope
 A gate counts a drill only by its record, so each run of a drill leaves one, a failed run included. This writes one record of the drill `<d>` in the account's bucket, at `drills/<d>/<UTC time>.json`, create-only, as `core/drills.py` says. [Record a drill](#record-a-drill) gives the steps and the drills it records.
 
 1. `<d>` is a short name of a drill whose steps this page gives. Any other is refused, and so is a record that leaves out `--push arrived|missing` on a drill that pages, or gives it on one that does not.
-2. `--session` names the session the drill ran in, by its New York date. The record takes the digest that session's plan names, `runs/<deployment>/<YYYY-MM-DD>/plan.json`, because that is the release the drill tested, and refuses a session with no plan or a plan that names no digest. The bucket's pin names the release the next session takes, so a merge during the session leaves it naming a release nobody drilled.
-3. It refuses a note that looks like it holds an account id, an ARN, an instance id or an address.
+2. `--session` names the session the drill ran in, by its New York date. The record names the account's deployment and takes the digest that session's plan names, `runs/<deployment>/<YYYY-MM-DD>/plan.json`, because that is the release the drill tested, and refuses a session with no plan or a plan that names no digest. The bucket's pin names the release the next session takes, so a merge during the session leaves it naming a release nobody drilled.
+3. It refuses a note that looks like it holds an account id, an ARN, an instance id, an email address or a web address, with or without its `https://`. A unit such as `ithildin-data@1` is none of these.
 4. It names the caller by the ARN STS gives the login, and writes nothing over a record that stands.
 
 It takes `--note` in place of `--reason`, and asks GitHub nothing, because no release reads a drill's record.
@@ -1163,7 +1163,7 @@ Only a unit that runs a container has a folder under `/run/ithildin/stops/`, nam
    aws s3api list-objects-v2 --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --prefix runs/shadow/<YYYY-MM-DD>/ --query 'Contents[?contains(Key, `/starts/`) || ends_with(Key, `/plan.json`)].[Key,LastModified]' --output text
    ```
 
-3. **Whether the session-ready check read `OK` at its due time**, 09:30 New York time, from the laptop. Expect no change to `ALARM` that day.
+3. **Whether the session-ready check read `OK` at its due time**, 09:30 New York time, from the laptop. Expect no change to `ALARM` that day, apart from one whose reason starts `drill:`, which [Drill the push topic](#drill-the-push-topic) sets on purpose.
 
    ```bash
    aws cloudwatch describe-alarm-history --profile ithildin-shadow --region us-east-1 --alarm-name ithildin-shadow-session-ready-shadow --history-item-type StateUpdate --start-date <YYYY-MM-DD>T00:00:00Z --query 'AlarmHistoryItems[].[Timestamp,HistorySummary]' --output text
@@ -1171,11 +1171,19 @@ Only a unit that runs a container has a folder under `/run/ithildin/stops/`, nam
 
 4. **Record the gap**: the timer's time, the plan's time and the seconds between them, and what step 3 showed.
 
-Once five sessions are recorded, the largest gap goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) with a recommendation for `SESSION_TIMER`, by this rule. The plan must be stored before the session-ready check is due, which is `SESSION_READY_MARGIN`, 30 minutes, after the timer, and the gap varies from day to day. So the recommendation keeps the timer where the largest gap is at most half the margin, 15 minutes, and otherwise moves it earlier by the largest gap less 15 minutes, rounded up to the next 5 minutes. A change to it is a pull request of its own, since the session-ready check's schedule and the timer's unit read it.
+Once five sessions are recorded, the largest gap goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) with a recommendation for `SESSION_TIMER` and `SESSION_READY_MARGIN`, by this rule. The plan must be stored before the session-ready check is due, and the gap varies from day to day. The check is due `SESSION_READY_MARGIN`, 30 minutes, after the timer, so moving the timer alone moves the check with it and leaves the gap as large against the margin as before.
+
+1. Where the largest gap is at most half the margin, 15 minutes, the recommendation keeps both.
+2. Otherwise it moves the timer earlier and widens the margin, each by the largest gap less 15 minutes, rounded up to the next 5 minutes. The check stays due at the open, 09:30, and the plan lands at least 15 minutes before it on the slowest day measured.
+3. The margin stays short of close−20 on the shortest day, which `tests/test_schedules.py` holds.
+
+A change to either is a pull request of its own, since the session-ready check's schedule and the timer's unit read both.
 
 ### Drill shadow before paper's gate
 
 Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills run then too. Each check only reads or asks, so none changes what the session does, apart from the supervisor's restart, which the last drill makes on purpose.
+
+Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once the pull request that made `drills/` create-only has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record.
 
 Run them in this order, and record each run, a failed one included, as [Record a drill](#record-a-drill) says.
 
@@ -1201,12 +1209,12 @@ AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin drill reco
 ```
 
 1. `--drill` names the drill by the short name in the table below.
-2. `--session` is the New York date of the session the drill ran in. Record the drill that day, while what it showed is fresh.
+2. `--session` is the New York date of the session the drill ran in. Record the drill that day, while what it showed is fresh. Run a drill only once the session's plan is stored, since the record takes its digest from the plan, and only while the supervisor runs that plan's release. A supervisor that halted with "another plan is stored" runs a release the plan does not name, so a drill in that session is not recorded. A failure that a session with no plan shows goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as a dated comment, in the same form as a record.
 3. `--outcome` is `held` only where every expectation of the drill held, and `failed` otherwise.
 4. `--push arrived` or `--push missing` is needed on the two drills that page, and refused on the others.
 5. `--note` says what the drill showed in one line, naming no address, account id, ARN, queue URL or instance id, because a note may be quoted on this public repository's issues. The command refuses a note that looks like it holds one.
 
-The command takes the digest from the session's plan, names the caller by the ARN STS gives the login, and writes the record create-only at `drills/<drill>/<UTC time>.json`, as `core/drills.py` says. It prints where the record went and what it holds. The caller's ARN names the account, so a record quoted on an issue leaves out its `by`.
+The command takes the digest from the session's plan, names the deployment whose plan it read, names the caller by the ARN STS gives the login, and writes the record create-only at `drills/<drill>/<UTC time>.json`, as `core/drills.py` says. It prints where the record went and what it holds. The caller's ARN names the account, so a record quoted on an issue leaves out its `by`.
 
 **Table:** Each drill's short name and the row it records
 
@@ -1233,10 +1241,10 @@ Expect 16 blocks, one for the supervisor, two for each worker and one for the fo
 
 A worker other than execution must reach no route to the broker key. [How execution holds the key, and the drill that tries every route to it](architecture/07-deployment.md#how-execution-holds-the-key-and-the-drill-that-tries-every-route-to-it) gives the reasoning. Shadow holds no broker key, so the drill shows that each route is shut, and a read of the broker path answers "access denied" whether or not a key exists.
 
-1. **From inside each worker but execution**, run the key check, with the instance id step 3 of [Open a session on shadow's VM](#open-a-session-on-shadows-vm) found. It asks the metadata service and the start-up data, looks for execution's process and files, tries Docker's socket and its two TCP ports on the host, and asks AWS, under the worker's own credential, for a remote command and a remote session on the VM, through `SendCommand` and `StartSession`, and for each read of the broker path, through `GetParameter`, `GetParameters`, `GetParametersByPath` and `GetParameterHistory`. Expect 12 blocks, each ending with `exit 0` and every line starting `held`. The command and the session name the VM itself, because IAM decides them on the instance asked about. A role wrongly allowed runs `true` on the VM, or opens a session no client joins, which ends when it times out. The role policy also refuses the association and instance-connect routes, which the check does not ask, because an association it was wrongly allowed to make would keep running.
+1. **From inside each worker but execution**, run the key check. The loop reads the VM's own instance id from its firmware, `board_asset_tag`, rather than taking one typed by hand, since a mistyped id would be refused for not matching and read as held. It asks the metadata service and the start-up data, looks for execution's process and files, tries Docker's socket and its two TCP ports on the host, and asks AWS, under the worker's own credential, for a remote command and a remote session on the VM, through `SendCommand` and `StartSession`, and for each read of the broker path, through `GetParameter`, `GetParameters`, `GetParametersByPath` and `GetParameterHistory`. Expect 12 blocks, each ending with `exit 0` and every line starting `held`. The command and the session name the VM itself, because IAM decides them on the instance asked about. A role wrongly allowed runs `true` on the VM, or opens a session no client joins, which ends when it times out. The role policy also refuses the association and instance-connect routes, which the check does not ask, because an association it was wrongly allowed to make would keep running.
 
    ```bash
-   for c in $(sudo docker ps --format '{{.Names}}' | grep '^ithildin-' | grep -v -e '^ithildin-execution-' -e '^ithildin-supervisor$' -e '^ithildin-forwarder$'); do echo "== $c"; sudo docker exec "$c" python -m ithildinruntime.runtime.drill key --container "$c" --instance <instance id>; echo "exit $?"; done
+   for c in $(sudo docker ps --format '{{.Names}}' | grep '^ithildin-' | grep -v -e '^ithildin-execution-' -e '^ithildin-supervisor$' -e '^ithildin-forwarder$'); do echo "== $c"; sudo docker exec "$c" python -m ithildinruntime.runtime.drill key --container "$c" --instance "$(sudo cat /sys/devices/virtual/dmi/id/board_asset_tag)"; echo "exit $?"; done
    ```
 
 2. **Check Docker listens on its socket alone.** On the VM, `sudo ss -tlnH '( sport = :2375 or sport = :2376 )'` prints nothing.

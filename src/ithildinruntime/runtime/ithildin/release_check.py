@@ -72,7 +72,9 @@ def is_digest(value: object) -> bool:
     """Whether `value` is an image digest, `sha256:` and 64 lowercase hex digits.
 
     The pin, a supervisor's start, a plan and a drill's record each name a release
-    this way, and every reader checks it by this one test.
+    this way, and every reader in the `ithildin` tool checks it by this one test.
+    The host's provisioning script and `scripts/deploy_shadow.py` keep copies of
+    the pattern, since neither imports this package.
     """
     return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
