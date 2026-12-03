@@ -26,7 +26,7 @@ from botocore.auth import S3SigV4Auth, SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 
-from ithildinruntime.adapters import clients
+from ithildinruntime.adapters import clients, time_servers
 from ithildinruntime.core import Mode, Plan, PlanDecision, keys
 from ithildinruntime.core.codec import encode
 from ithildinruntime.runtime import deployment, entry, settings, units
@@ -244,7 +244,7 @@ def test_the_paths_it_writes_are_the_ones_each_container_sees() -> None:
 
 
 def test_each_role_it_assumes_is_one_the_bootstrap_creates() -> None:
-    roles = (ROOT / "infra" / "shadow" / "bootstrap" / "roles.tf").read_text()
+    roles = (ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()
     listed = re.search(r"\n  components = \[([^\]]+)\]", roles)
     assert listed is not None
     created = re.findall(r'"([a-z]+)"', listed.group(1))
@@ -609,7 +609,7 @@ def test_the_pin_unit_is_part_of_the_run_and_its_starts_require_it() -> None:
         assert "After=docker.service ithildin-pin.service" in lines
 
 
-@pytest.mark.parametrize("name", ["settings", "firewall", "credentials", "pin", "hook"])
+@pytest.mark.parametrize("name", ["settings", "firewall", "credentials", "pin", "hook", "clock"])
 def test_each_provisioning_unit_pages_on_failure_and_has_a_start_limit(name: str) -> None:
     lines = (ROOT / "host" / "shadow" / "systemd" / f"ithildin-{name}.service").read_text()
     assert "OnFailure=ithildin-alarm@%n.service" in lines.splitlines()
@@ -740,9 +740,14 @@ def test_the_environments_values_come_from_the_releases_table(name: str) -> None
         place.deployment.name,
         place.bucket,
     )
-    roles = (ROOT / "infra" / name / "bootstrap" / "roles.tf").read_text()
-    assert re.search(rf'^\s*vm_group\s*=\s*"{re.escape(read["group"])}"$', roles, re.MULTILINE)
-    assert f"parameter{read['parameters']}/*" in roles
+    # The VM's role as the bootstrap module renders it for this environment, which the module's
+    # own tests pin whole.
+    policies = ROOT / "infra" / "modules" / "bootstrap" / "tests" / "policies" / name
+    vm = json.loads((policies / "vm.json").read_text())["Statement"]
+    (hook,) = [s for s in vm if s["Sid"] == "CompleteItsGroupsLaunchHook"]
+    assert [r.rsplit("/", 1)[1] for r in hook["Resource"]] == [read["group"]]
+    (reads,) = [s for s in vm if s["Sid"] == "ReadThePingAndPushAddresses"]
+    assert [r.split(":parameter", 1)[1] for r in reads["Resource"]] == [f"{read['parameters']}/*"]
     assert "ci" not in {p.name for p in (ROOT / "host").iterdir() if (p / "machine.toml").exists()}
 
 
@@ -958,6 +963,9 @@ def test_each_unit_gives_its_step_longer_than_its_worst_case() -> None:
         "credentials": metadata + (len(USERS) - len(provision.NO_ROLE)) * call,
         "pin": pin,
         "hook": pin + call,
+        "clock": provision.RESTART_TIMEOUT
+        + provision.CLOCK_TRIES * provision.CHRONYC_TIMEOUT
+        + (provision.CLOCK_TRIES - 1) * provision.CLOCK_PAUSE,
     }
     # The pin check waits for a credential run, and both end before the session-ready check
     # is due, even where each runs to its unit's limit.
@@ -1209,3 +1217,187 @@ def test_the_install_command_refuses_a_missing_environment(
 ) -> None:
     assert provision.main(["install", str(ROOT / "host")], runner=Commands()) == 1
     assert "install takes the host folder and the environment" in capsys.readouterr().out
+
+
+# -- 7. the clock ------------------------------------------------------------------------
+
+# Canonical's cloud image's sources on shadow's VM on 2026-12-03, by `chronyc -n sources`
+# and the files under /etc/chrony: Amazon Time Sync, and Ubuntu's NTS pools, which the
+# VM's security group never lets reach their key exchange on TCP 4460.
+UBUNTU_CHRONY = """confdir /etc/chrony/conf.d
+sourcedir /run/chrony-dhcp
+sourcedir /etc/chrony/sources.d
+keyfile /etc/chrony/chrony.keys
+driftfile /var/lib/chrony/chrony.drift
+ntsdumpdir /var/lib/chrony
+makestep 1 3
+leapseclist /usr/share/zoneinfo/leap-seconds.list
+"""
+SYNCED = """Reference ID    : A9FEA97B (169.254.169.123)
+Stratum         : 4
+Ref time (UTC)  : Thu Dec 03 14:05:00 2026
+System time     : 0.000001234 seconds fast of NTP time
+Update interval : 16.0 seconds
+Leap status     : Normal
+"""
+# What the VM's chrony said from its boot at 2026-12-02T22:44Z on.
+FREE = """Reference ID    : 00000000 ()
+Stratum         : 0
+Ref time (UTC)  : Thu Jan 01 00:00:00 1970
+System time     : 0.000000000 seconds fast of NTP time
+Leap status     : Not synchronised
+"""
+# Synchronised, but to one of Ubuntu's NTS servers rather than to Amazon Time Sync.
+ELSEWHERE = SYNCED.replace("A9FEA97B (169.254.169.123)", "B97DBE7B (185.125.190.123)")
+
+
+class Chrony:
+    """A stand-in for systemctl and chronyc, which answers each read of chrony's state in turn."""
+
+    def __init__(
+        self, reads: list[str], restart: int = 0, read_code: int = 0, conf: Path | None = None
+    ) -> None:
+        self.reads = reads
+        self.restart = restart
+        self.read_code = read_code
+        self.conf = conf
+        # What chrony's file held when chrony was restarted.
+        self.restarted_on: list[str] = []
+        self.ran: list[list[str]] = []
+
+    def __call__(
+        self, argv: list[str], env: Mapping[str, str] | None = None, timeout: int = 60
+    ) -> subprocess.CompletedProcess[str]:
+        self.ran.append(argv)
+        if argv[0] == "systemctl":
+            assert argv == ["systemctl", "restart", "chrony.service"]
+            assert timeout == provision.RESTART_TIMEOUT
+            if self.conf is not None:
+                self.restarted_on.append(self.conf.read_text())
+            return subprocess.CompletedProcess(argv, self.restart, "", "Job failed\n")
+        assert argv == ["chronyc", "-n", "tracking"]
+        assert timeout == provision.CHRONYC_TIMEOUT
+        out = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
+        return subprocess.CompletedProcess(argv, self.read_code, out, "506 Cannot talk to daemon\n")
+
+
+def sources(conf: str) -> list[str]:
+    """Every line of chrony's file that names a source of time."""
+    kinds = ("server", "pool", "peer", "refclock")
+    return [line for line in conf.splitlines() if line.split(" ", 1)[0] in kinds]
+
+
+def test_amazon_time_sync_is_chronys_one_source_and_no_other_file_is_read() -> None:
+    """Ubuntu's NTS pools come back neither by this file nor by a directory it reads."""
+    lines = provision.CHRONY.splitlines()
+    assert sources(provision.CHRONY) == ["server 169.254.169.123 prefer iburst minpoll 4 maxpoll 4"]
+    # Every directive, so none of Ubuntu's returns: no `confdir`, `sourcedir` or `include`
+    # of other files, no `authselectmode`, no list of leap seconds the server smears, and no
+    # `allow` or `cmdallow` that would serve time or commands past the host.
+    directives = [line.split(" ", 1)[0] for line in lines if line and not line.startswith("#")]
+    assert directives == ["server", "makestep", "driftfile", "logdir", "maxupdateskew", "rtcsync"]
+    assert not any(word.startswith("nts") for line in lines for word in line.split())
+    assert "makestep 1 3" in lines
+    # The address the runtime's own clock check asks first is the one chrony follows.
+    assert provision.TIME_SERVER == time_servers.TIME_SERVERS[0].name
+    assert provision.CHRONY_CONF == Path("/etc/chrony/chrony.conf")
+
+
+def test_ubuntus_file_is_replaced_chrony_restarted_and_the_step_waits_for_its_sync(
+    tmp_path: Path,
+) -> None:
+    conf = tmp_path / "chrony.conf"
+    conf.write_text(UBUNTU_CHRONY)
+    # A mode the step must change, so a write that keeps the old file's mode fails.
+    conf.chmod(0o600)
+    chrony, pauses = Chrony([FREE, FREE, SYNCED], conf=conf), []
+    provision.keep_time(chrony, pauses.append, conf)
+    assert conf.read_text() == provision.CHRONY
+    assert conf.stat().st_mode & 0o777 == 0o644
+    # chrony restarted on the new file, never on Ubuntu's.
+    assert chrony.restarted_on == [provision.CHRONY]
+    assert chrony.ran[0] == ["systemctl", "restart", "chrony.service"]
+    assert chrony.ran[1:] == [["chronyc", "-n", "tracking"]] * 3
+    assert pauses == [provision.CLOCK_PAUSE] * 2
+
+
+def test_a_file_already_written_restarts_nothing(tmp_path: Path) -> None:
+    conf = tmp_path / "chrony.conf"
+    conf.write_text(provision.CHRONY)
+    chrony = Chrony([SYNCED])
+    provision.keep_time(chrony, lambda _: None, conf)
+    assert chrony.ran == [["chronyc", "-n", "tracking"]]
+
+
+@pytest.mark.parametrize(
+    ("read", "code", "said"),
+    [
+        (FREE, 0, "its reference is none and its leap status Not synchronised"),
+        (ELSEWHERE, 0, "its reference is 185.125.190.123 and its leap status Normal"),
+        (
+            SYNCED.replace(": Normal", ": Not synchronised"),
+            0,
+            "its reference is 169.254.169.123 and its leap status Not synchronised",
+        ),
+        (
+            SYNCED.replace(": Normal", ": Insert second"),
+            0,
+            "its reference is 169.254.169.123 and its leap status Insert second",
+        ),
+        (SYNCED, 1, "its reference is none and its leap status unread, 506 Cannot talk to daemon"),
+        ("", 0, "its reference is none and its leap status missing"),
+    ],
+)
+def test_a_clock_that_never_follows_amazon_time_sync_fails_after_every_read(
+    tmp_path: Path, read: str, code: int, said: str
+) -> None:
+    conf = tmp_path / "chrony.conf"
+    conf.write_text(provision.CHRONY)
+    chrony, pauses = Chrony([read], read_code=code), []
+    with pytest.raises(provision.Failed) as failed:
+        provision.keep_time(chrony, pauses.append, conf)
+    assert str(failed.value) == (
+        f"chrony is not synchronised to 169.254.169.123 after {provision.CLOCK_TRIES} reads: "
+        + said
+    )
+    assert len(chrony.ran) == provision.CLOCK_TRIES
+    assert pauses == [provision.CLOCK_PAUSE] * (provision.CLOCK_TRIES - 1)
+
+
+def test_a_restart_that_fails_or_a_host_with_no_chrony_fails_the_step(tmp_path: Path) -> None:
+    conf = tmp_path / "chrony.conf"
+    conf.write_text(UBUNTU_CHRONY)
+    with pytest.raises(provision.Failed, match="^chrony did not restart: Job failed$"):
+        provision.keep_time(Chrony([SYNCED], restart=1), lambda _: None, conf)
+    with pytest.raises(provision.Failed, match="^chrony is not installed: .* is missing$"):
+        provision.keep_time(Chrony([SYNCED]), lambda _: None, tmp_path / "absent.conf")
+
+
+def test_the_clock_command_keeps_time_and_says_so_in_one_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    conf = tmp_path / "chrony.conf"
+    conf.write_text(UBUNTU_CHRONY)
+    monkeypatch.setattr(provision, "CHRONY_CONF", conf)
+    assert provision.main(["clock"], runner=Chrony([SYNCED]), pause=lambda _: None) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "ithildin-provision: the clock follows 169.254.169.123 alone, "
+        "and chrony reports it synchronised"
+    ]
+    assert conf.read_text() == provision.CHRONY
+
+
+def test_the_hook_requires_the_clock_and_the_clock_never_restarts_with_chrony() -> None:
+    """A VM whose clock never synchronises is never put in service, and pages from the clock."""
+    systemd = ROOT / "host" / "shadow" / "systemd"
+    hook = (systemd / "ithildin-hook.service").read_text()
+    assert "ithildin-clock.service" in setting_of(hook, "Requires").split()
+    assert "ithildin-clock.service" in setting_of(hook, "After").split()
+    clock = (systemd / "ithildin-clock.service").read_text()
+    # The step restarts chrony, which would restart a unit that required it.
+    assert setting_of(clock, "Wants") == "chrony.service"
+    assert "chrony.service" not in setting_of(clock, "Requires")
+    assert set(setting_of(clock, "After").split()) == {
+        "chrony.service",
+        "ithildin-settings.service",
+    }

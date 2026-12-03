@@ -1,7 +1,7 @@
 """The load alarms: near the 1x limit, and at the level where the rewrite's planning starts.
 
 `docs/halts-and-drills.md`'s rows "Load nears the 1x limit" and "Load reaches the
-level where the rewrite's planning starts" drill these in CI. They hold five things.
+level where the rewrite's planning starts" drill these in CI. They hold six things.
 
 1. `release_load` judges the day's decisions for each session, their shortest
    gap, the portfolios in an environment and the deployments on a VM group,
@@ -16,6 +16,8 @@ level where the rewrite's planning starts" drill these in CI. They hold five thi
    claim left unsent under `load/` is pushed again and holds the ping.
 5. `parts_for` and `serve` hand monitoring the release's load and the `/proc`
    reader, and `MonitoringWorker` hands both to its watch.
+6. The CPU baseline the watch judges against is AWS's baseline for every machine
+   named under `infra/`, so a change of machine moves it too.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ from ithildinruntime.monitoring import (
     cpu_times,
     memory_of,
 )
+from ithildinruntime.monitoring.load import CPU_BASELINE
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
     PLANNING_LEVEL,
@@ -341,7 +344,7 @@ def test_a_memory_reading_that_fails_pages_and_never_reads_as_zero(world: World)
     assert json.loads(lines[0][5:])["memory"] == {"failed": "FileNotFoundError"}
 
 
-def test_cpu_pages_only_once_a_whole_hour_averages_past_15_percent(world: World) -> None:
+def test_cpu_pages_only_once_a_whole_hour_averages_past_its_limit(world: World) -> None:
     host = FakeHost()
     made, lines = watch_of(world, host=host, boot=BOOT)
     host.run(10, 0.5)
@@ -355,7 +358,8 @@ def test_cpu_pages_only_once_a_whole_hour_averages_past_15_percent(world: World)
     assert made.tick() == [Paged.SENT]
     (alarm,) = world.channel.alarms
     assert alarm.cause == f"monitoring.load-near:cpu:{BOOT}"
-    assert "averaged 50.0%" in alarm.reason and f"{CPU_LIMIT:.0%}" in alarm.reason
+    assert "averaged 50.0%" in alarm.reason and "past its limit of 22.5%" in alarm.reason
+    assert "baseline of 30%" in alarm.reason
     assert f"read at {FIRST + timedelta(hours=1):%Y-%m-%dT%H:%M}Z" in alarm.reason
     assert json.loads(lines[-1][5:])["cpu"]["hour"] == 0.5
 
@@ -363,13 +367,13 @@ def test_cpu_pages_only_once_a_whole_hour_averages_past_15_percent(world: World)
 def test_cpu_one_tick_in_a_thousand_past_its_limit_pages(world: World) -> None:
     host = FakeHost()
     made, _ = watch_of(world, host=host, boot=BOOT)
-    host.run(10, 0.151)
+    host.run(10, 0.226)
     made.tick()
     for _ in range(360):
         world.timer.move(10)
-        host.run(10, 0.151)
+        host.run(10, 0.226)
         found = made.tick()
-    assert found == [Paged.SENT] and "averaged 15.1%" in world.channel.alarms[0].reason
+    assert found == [Paged.SENT] and "averaged 22.6%" in world.channel.alarms[0].reason
 
 
 def test_the_cpu_window_moves_so_a_busy_hour_stops_paging_once_it_has_passed(
@@ -396,7 +400,7 @@ def test_the_cpu_window_moves_so_a_busy_hour_stops_paging_once_it_has_passed(
     assert len(world.channel.alarms) == paged
 
 
-@pytest.mark.parametrize(("steady", "burst"), [(0.15, 0.15), (0.10, 1.0)])
+@pytest.mark.parametrize(("steady", "burst"), [(0.225, 0.225), (0.15, 1.0)])
 def test_cpu_at_its_limit_or_a_minutes_burst_pages_nothing(
     world: World, steady: float, burst: float
 ) -> None:
@@ -643,3 +647,122 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
     assert entry.sent is False
     owed = made.pages.owed
     assert len(owed) == 1 and owed_part in owed[0], owed
+
+
+# AWS's baseline for each burstable machine shadow could run, as a share of each vCPU, from
+# https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html,
+# read 2026-12-03. A machine missing here fails the test below until its row is added.
+BASELINES = {"t4g.small": 0.20, "t4g.medium": 0.20, "t4g.large": 0.30, "t4g.xlarge": 0.40}
+
+
+# A quoted EC2 machine type: a family, which may hold a hyphen as `m7i-flex` does, then a size,
+# which may be a metal size such as `metal-24xl`. The whole quoted string must be the type, so a
+# sentence that names one is not read, and neither is an RDS or cache type such as `db.t4g.large`.
+MACHINE_TYPE = re.compile(
+    r'"([a-z][a-z0-9-]*\.(?:nano|micro|small|medium|large|[0-9]*xlarge|metal(?:-[0-9]+xl)?))"'
+)
+
+# Every file OpenTofu reads configuration or inputs from. A `.tftest.hcl` file is left out,
+# because `tofu test` launches no VM that monitoring watches.
+TOFU_FILES = ("*.tf", "*.tofu", "*.tfvars", "*.tf.json", "*.tofu.json", "*.tfvars.json")
+
+
+def machines_named_under(folder: Path) -> dict[str, list[str]]:
+    """Every quoted machine type in every OpenTofu file under `folder`, by file.
+
+    It reads a type wherever it sits: a resource, a module input, a variable's default, a value,
+    a list of allowed types or a comment, so each counts as a machine. It skips `.terraform/`,
+    which holds modules and providers that `tofu init` downloaded rather than this repository's own.
+    """
+    named = {}
+    for path in sorted(path for form in TOFU_FILES for path in folder.rglob(form)):
+        if ".terraform" in path.relative_to(folder).parts:
+            continue
+        found = MACHINE_TYPE.findall(path.read_text(encoding="utf-8"))
+        if found:
+            named[path.relative_to(folder).as_posix()] = found
+    return named
+
+
+def test_the_machine_scan_reads_every_place_a_type_can_be_named(tmp_path: Path) -> None:
+    files = {
+        "env/vm.tf": 'resource "x" "y" {\n  instance_type = "t4g.large"\n}\n',
+        "env/main.tf": 'module "m" {\n  machine = "m7i-flex.large"\n}\n',
+        "mod/variables.tf": 'variable "v" {\n  default = "c7i.metal-24xl"\n}\n',
+        "env/live.tfvars": 'machine = "t4g.2xlarge"\n',
+        "env/main.tofu": 'locals {\n  m = "c7g.xlarge"\n}\n',
+        "env/vars.tfvars.json": '{"machine": "t4g.small"}\n',
+        "env/main.tf.json": '{"locals": {"m": "t4g.medium"}}\n',
+        "env/.terraform/modules/x/main.tf": 'default = "m7g.large"\n',
+        "env/notes.tf": 'variable "n" {\n  description = "Was a t4g.medium, now a t4g.large."\n}\n',
+        "env/db.tf": 'resource "x" "db" {\n  instance_class = "db.t4g.large"\n}\n',
+        "env/README.md": '"t4g.nano"\n',
+        "env/allowed.tf": (
+            'variable "a" {\n'
+            "  validation {\n"
+            '    condition = contains(["t4g.large", "t4g.small"], var.a)\n'
+            "  }\n"
+            "}\n"
+            '# was "t4g.medium"\n'
+        ),
+        "env/main.tofu.json": '{"locals": {"m": "t4g.micro"}}\n',
+        "env/sizes.tf": 'locals {\n  a = "t4g.nano"\n  b = "c7i.metal"\n}\n',
+        "env/big.tfvars": 'machine = "c7g.12xlarge"\n',
+        "env/says.tf": 'variable "s" {\n  description = "t4g.large is the machine"\n}\n',
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert machines_named_under(tmp_path) == {
+        "env/allowed.tf": ["t4g.large", "t4g.small", "t4g.medium"],
+        "env/big.tfvars": ["c7g.12xlarge"],
+        "env/live.tfvars": ["t4g.2xlarge"],
+        "env/main.tf": ["m7i-flex.large"],
+        "env/main.tf.json": ["t4g.medium"],
+        "env/main.tofu": ["c7g.xlarge"],
+        "env/main.tofu.json": ["t4g.micro"],
+        "env/sizes.tf": ["t4g.nano", "c7i.metal"],
+        "env/vars.tfvars.json": ["t4g.small"],
+        "env/vm.tf": ["t4g.large"],
+        "mod/variables.tf": ["c7i.metal-24xl"],
+    }
+
+
+def test_the_cpu_baseline_is_the_baseline_of_every_machine_named_under_infra() -> None:
+    """One `CPU_BASELINE` serves every environment's monitoring, so every machine must match it.
+
+    `machines_named_under` reads every machine type named under `infra/`. A change of machine
+    type that leaves `CPU_BASELINE` behind fails here, and so does a second environment's VM on
+    a machine with another baseline.
+    """
+    root = Path(__file__).resolve().parents[1]
+    named = machines_named_under(root / "infra")
+    assert named.get("shadow/vm.tf") == ["t4g.large"], named
+    for where, machines in named.items():
+        for machine in machines:
+            assert machine in BASELINES, f"add {machine}'s baseline from AWS's table to BASELINES"
+            assert CPU_BASELINE == BASELINES[machine], (where, machine)
+    assert CPU_LIMIT == round(0.75 * CPU_BASELINE, 9) == 0.225
+    # The runbook's load row, the page on where each VM runs and load.py's own account of the
+    # limit quote the limit and the baseline, so they move with them.
+    shadow = named["shadow/vm.tf"][0]
+    quoted = {
+        "docs/halts-and-drills.md": [
+            f"passes {CPU_LIMIT:.1%}, which is 75% of the baseline of {CPU_BASELINE:.0%} "
+            f"a `{shadow}` earns credits at",
+        ],
+        "docs/architecture/07-deployment.md": [
+            f"which is the `{shadow}`'s {CPU_BASELINE:.0%}.",
+            f"CPU above the {CPU_BASELINE * 100:.0f} percent baseline",
+            f"puts at {BASELINES[shadow]:.0%} of each vCPU for `{shadow}` and "
+            f"{BASELINES['t4g.small']:.0%} for `t4g.small`",
+        ],
+        "src/ithildinruntime/monitoring/load.py": [
+            f"names `{shadow}`, whose baseline is {CPU_BASELINE:.0%} of each vCPU",
+            f"the baseline, {CPU_LIMIT:.1%} of the VM.",
+        ],
+    }
+    for page, sentences in quoted.items():
+        text = (root / page).read_text(encoding="utf-8")
+        for words in sentences:
+            assert words in text, (page, words)

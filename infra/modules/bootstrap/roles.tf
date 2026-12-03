@@ -1,23 +1,28 @@
-# Every role shadow runs, the two permissions boundaries the session-ready check's roles
-# take, and the apply role's managed policy of VM grants. Each process role's grant comes
-# from 07-deployment.md's "Rule 5: the runtime's credential does only what the rules
-# need", narrowed to the calls its code makes at the commit that last changed it. A row of
-# that table no code calls yet is left out, so a component that starts a new read or write
-# halts on shadow until the owner applies the grant here. The deploy role and the VM's
-# role hold what the steps #322 and #323 plan need, by #321's plan, before any code calls
-# them. Every policy is a jsonencode() literal rather than an aws_iam_policy_document,
-# because under tofu test's mock provider that data source returns a random string and no
-# test could read the document. tests/bootstrap.tftest.hcl holds each policy whole.
+# Every role an environment runs, the two permissions boundaries the session-ready check's
+# roles take, and, where the apply role changes the VM, its managed policy of VM grants. Each
+# process role's grant comes from 07-deployment.md's "Rule 5: the runtime's credential does
+# only what the rules need", narrowed to the calls its code makes at the commit that last
+# changed it. A row of that table no code calls yet is left out, so a component that starts a
+# new read or write halts until the owner applies the grant here, on every environment that
+# calls this module. The deploy role and the VM's role hold what the steps #322 and #323 plan
+# need, by #321's plan, before any code calls them. Every policy is a jsonencode() literal
+# rather than an aws_iam_policy_document, because under tofu test's mock provider that data
+# source returns a random string and no test could read the document. tests/shadow.tftest.hcl
+# and tests/paper.tftest.hcl hold each environment's policies whole.
 #
-# 1. The apply role, for .github/workflows/infra.yml's shadow apply job, in the `shadow`
-#    GitHub environment. It plans and applies infra/shadow. Its IAM writes reach only the
+# 1. The apply role, for .github/workflows/infra.yml's apply job in the environment's GitHub
+#    environment. It plans and applies infra/<environment>. Its IAM writes reach only the
 #    session-ready check's two roles, each created only with its boundary attached.
 # 2. The deploy role, for the deploy job #322 adds beside #319's publish job, in the
-#    `shadow` GitHub environment.
-# 3. The VM's role, which shadow's VM holds through its instance profile.
+#    environment's GitHub environment. Only an environment with a deploy_workflow has one.
+# 3. The VM's role, which the environment's VM holds through its instance profile.
 # 4. One role per process that calls AWS, each trusting only the VM's role by its exact
 #    ARN: the supervisor and the seven workers. The forwarder calls no AWS service, so it
 #    has none.
+#
+# Two inputs set how an environment differs. apply_changes_vm makes the apply role the VM
+# change credential, as on shadow, and simulated_broker grants execution the simulated
+# broker's log, as shadow builds it. Paper sets neither.
 
 locals {
   # The repository's subject template includes repo, context and job_workflow_ref, as
@@ -25,11 +30,11 @@ locals {
   github_subject_prefix = "repo:l3a0@5200900/ithildin-runtime@1437672674"
   workflows             = "l3a0/ithildin-runtime/.github/workflows"
 
-  apply_subject  = "${local.github_subject_prefix}:environment:shadow:job_workflow_ref:${local.workflows}/infra.yml@refs/heads/main"
-  deploy_subject = "${local.github_subject_prefix}:environment:shadow:job_workflow_ref:${local.workflows}/${var.deploy_workflow}@refs/heads/main"
+  apply_subject  = "${local.github_subject_prefix}:environment:${local.environment}:job_workflow_ref:${local.workflows}/infra.yml@refs/heads/main"
+  deploy_subject = "${local.github_subject_prefix}:environment:${local.environment}:job_workflow_ref:${local.workflows}/${coalesce(var.deploy_workflow, "none")}@refs/heads/main"
 
-  # The one account alias runtime/deployment.py's shadow deployment names.
-  account = "shadow1"
+  # The one account alias runtime/deployment.py's deployment for the environment names.
+  account = var.account
 
   bucket = "arn:aws:s3:::${local.bucket_name}"
   runs   = "${local.bucket}/runs/${local.deployment}"
@@ -44,18 +49,18 @@ locals {
     schedule = "${local.role_arn}/${local.queue_prefix}-session-ready-${local.deployment}-due"
     route    = "${local.role_arn}/${local.queue_prefix}-session-ready-${local.deployment}-route"
   }
-  vm_role = "${local.role_arn}/ithildin-shadow-vm"
+  vm_role = "${local.role_arn}/ithildin-${local.environment}-vm"
   # The Auto Scaling group #323 creates, whose launch hook the VM completes.
-  vm_group     = "ithildin-shadow-vm"
+  vm_group     = "ithildin-${local.environment}-vm"
   vm_group_arn = "arn:aws:autoscaling:us-east-1:${local.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.vm_group}"
 
-  # infra/shadow tags every EC2 resource it creates for the VM with this tag, at creation. The
-  # apply role may tag a resource only while creating it, so it can change no resource that
-  # infra/shadow did not create.
+  # infra/<environment> tags every EC2 resource it creates for the VM with this tag, at
+  # creation. The VM change credential may tag a resource only while creating it, so it can
+  # change no resource that its environment's configuration did not create.
   vm_tag_key   = "ithildin:environment"
   vm_tag_value = local.environment
 
-  # The EC2 resources infra/shadow creates for the VM: its network and its launch template.
+  # The EC2 resources infra/<environment> creates for the VM: its network and its launch template.
   ec2           = "arn:aws:ec2:us-east-1:${local.account_id}"
   vm_network    = [for t in ["vpc", "internet-gateway", "subnet", "route-table", "security-group", "vpc-endpoint"] : "${local.ec2}:${t}/*"]
   vm_template   = "${local.ec2}:launch-template/*"
@@ -77,8 +82,8 @@ locals {
   components = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"]
 
   # Every role here carries these, by 07-deployment.md's "What guards the key inside each
-  # environment's account" and environment rule 5. Shadow holds no broker key, and the
-  # refusal stands for the day a key path is written by mistake.
+  # environment's account" and environment rule 5. No environment here holds a broker key
+  # yet, and the refusal stands for the day a key path is written by mistake.
   refusals = [
     {
       Sid      = "RefuseTheBrokerKey"
@@ -109,10 +114,10 @@ locals {
       Resource = ["arn:aws:ssm:us-east-1:${local.account_id}:parameter/ithildin/*"]
     },
     {
-      # The owner's role alone opens a session on shadow's VM. A command, an association and
-      # an Instance Connect key are refused too. A change to the VM's user data, its launch
-      # template or its group also runs code on it, which refuse_vm_changes below refuses to
-      # every role but the apply role.
+      # The owner's role alone opens a session on the environment's VM. A command, an
+      # association and an Instance Connect key are refused too. A change to the VM's user
+      # data, its launch template or its group also runs code on it, which refuse_vm_changes
+      # below refuses to every role here but a VM-changing apply role.
       Sid    = "RefuseRemoteSessionsAndCommands"
       Effect = "Deny"
       Action = [
@@ -132,7 +137,7 @@ locals {
       # The tag naming the environment goes on an EC2 resource only in the call that creates
       # it. Once made, no role adds it or changes it, in any case of its key, because IAM
       # matches a ResourceTag key without regard to case. So no resource can be tagged
-      # into the apply role's grants.
+      # into the VM change credential's grants.
       Sid      = "RefuseChangingTheEnvironmentTag"
       Effect   = "Deny"
       Action   = ["ec2:CreateTags"]
@@ -165,10 +170,12 @@ locals {
     Resource = ["*"]
   }
 
-  # Every role but the apply role is refused each change that runs code on the VM, or that
-  # opens its metadata service to its containers: a launch template or a version of one, an
-  # instance's user data or metadata options, a new root volume, a group, its refresh, and
-  # a VM launched outside the group. On shadow the apply role is the VM change credential.
+  # Every role here but a VM-changing apply role is refused each change that runs code on the
+  # VM, or that opens its metadata service to its containers: a launch template or a version
+  # of one, an instance's user data or metadata options, a new root volume, a group, its
+  # refresh, and a VM launched outside the group. Where apply_changes_vm is set, as on shadow,
+  # the apply role is the VM change credential. Elsewhere it carries this refusal too, and
+  # #397's VM change role changes the VM, and it alone is spared this refusal.
   refuse_vm_changes = {
     Sid    = "RefuseChangingTheVM"
     Effect = "Deny"
@@ -330,7 +337,7 @@ locals {
         Condition = { StringLike = { "s3:prefix" = ["${var.lake_prefix}/*", "${var.lake_prefix}-live/*"] } }
       },
     ]
-    execution = [
+    execution = concat([
       local.list_the_bucket,
       local.reads_runs,
       local.refuse_monitoring_pages,
@@ -355,6 +362,7 @@ locals {
           "${local.bucket}/accounts/${local.account}/stop.json",
         ]
       },
+      ], var.simulated_broker ? [
       {
         # The simulated broker's log, one blob per call to it. The bucket refuses every
         # write under sim/ without If-None-Match, so a call is created once and never
@@ -364,6 +372,7 @@ locals {
         Action   = ["s3:PutObject", "s3:GetObject"]
         Resource = ["${local.bucket}/sim/${local.account}/*"]
       },
+      ] : [], [
       {
         # Taken, renewed and released with If-Match, and created with If-None-Match only
         # where none exists. The bucket refuses a lease write with neither.
@@ -383,7 +392,7 @@ locals {
           "${local.bucket}/accounts/${local.account}/strategies/*",
         ]
       },
-    ]
+    ])
     monitoring = [
       local.list_the_bucket,
       local.reads_runs,
@@ -442,7 +451,7 @@ locals {
 # boundary the apply must attach and can never remove, so a merged commit that writes a
 # wider inline policy gains nothing.
 resource "aws_iam_policy" "schedule_boundary" {
-  name        = "ithildin-shadow-session-ready-schedule-boundary"
+  name        = "ithildin-${local.environment}-session-ready-schedule-boundary"
   description = "The most the session-ready check's schedule role may ever do: write the Ithildin/SessionReady namespace."
 
   policy = jsonencode({
@@ -458,7 +467,7 @@ resource "aws_iam_policy" "schedule_boundary" {
 }
 
 resource "aws_iam_policy" "route_boundary" {
-  name        = "ithildin-shadow-session-ready-route-boundary"
+  name        = "ithildin-${local.environment}-session-ready-route-boundary"
   description = "The most the session-ready check's route role may ever do: invoke the push topic's API destination."
 
   # docs/what-a-person-runs.md's "Write the session-ready route's address" names the
@@ -469,7 +478,7 @@ resource "aws_iam_policy" "route_boundary" {
       Sid      = "InvokeThePushDestination"
       Effect   = "Allow"
       Action   = ["events:InvokeApiDestination"]
-      Resource = ["arn:aws:events:us-east-1:${local.account_id}:api-destination/ithildin-shadow-push/*"]
+      Resource = ["arn:aws:events:us-east-1:${local.account_id}:api-destination/ithildin-${local.environment}-push/*"]
     }]
   })
 }
@@ -477,7 +486,7 @@ resource "aws_iam_policy" "route_boundary" {
 # -- the apply role -----------------------------------------------------------------
 
 resource "aws_iam_role" "apply" {
-  name = "ithildin-shadow-apply"
+  name = "ithildin-${local.environment}-apply"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -498,17 +507,18 @@ resource "aws_iam_role" "apply" {
 }
 
 # It carries the plan credential's limits, as test's does: no ReadOnlyAccess and no
-# ssm:Get*, with every read listed. It holds no grant on shadow's bucket, whose settings and
-# objects are the owner's and the runtime's. It creates, reads and changes the VM's group,
-# its network, its launch template and its refresh, through aws_iam_policy.apply_vm below,
-# and the session-ready check, each named by shadow's own names, or tagged at creation with
-# shadow's tag where EC2 gives the name only after the create, and it deletes none of them. The calls are those hashicorp/aws
-# 6.73.0, which infra/shadow/.terraform.lock.hcl pins, makes for each resource #323 adds, read
-# from the provider's source at that tag, and those the shadow apply job makes to start and
-# watch a refresh. On shadow it is the VM change credential: every other role carries
-# refuse_vm_changes.
+# ssm:Get*, with every read listed. It holds no grant on the environment's bucket, whose
+# settings and objects are the owner's and the runtime's. It creates, reads and changes the
+# session-ready check, and, where apply_changes_vm is set, the VM's group, its network, its
+# launch template and its refresh, through aws_iam_policy.apply_vm below, each named by the
+# environment's own names, or tagged at creation with its tag where EC2 gives the name only
+# after the create, and it deletes none of them. The calls are those hashicorp/aws 6.73.0,
+# which infra/shadow/.terraform.lock.hcl pins, makes for each resource #323 adds, read from
+# the provider's source at that tag, and those the shadow apply job makes to start and watch
+# a refresh. Where apply_changes_vm is set it is the VM change credential, and every other
+# role carries refuse_vm_changes. Elsewhere it carries refuse_vm_changes too.
 resource "aws_iam_role_policy" "apply" {
-  name = "apply-infra-shadow"
+  name = "apply-infra-${local.environment}"
   role = aws_iam_role.apply.name
 
   policy = jsonencode({
@@ -521,22 +531,22 @@ resource "aws_iam_role_policy" "apply" {
         Resource = ["arn:aws:s3:::${var.state_bucket}"]
       },
       {
-        Sid    = "ReadAndWriteInfraShadowsStateAndLock"
+        Sid    = "ReadAndWriteInfra${local.titled}sStateAndLock"
         Effect = "Allow"
         Action = ["s3:GetObject", "s3:PutObject"]
         Resource = [
-          "arn:aws:s3:::${var.state_bucket}/shadow/terraform.tfstate",
-          "arn:aws:s3:::${var.state_bucket}/shadow/terraform.tfstate.tflock",
+          "arn:aws:s3:::${var.state_bucket}/${local.environment}/terraform.tfstate",
+          "arn:aws:s3:::${var.state_bucket}/${local.environment}/terraform.tfstate.tflock",
         ]
       },
       {
         Sid      = "ReleaseTheLock"
         Effect   = "Allow"
         Action   = ["s3:DeleteObject"]
-        Resource = ["arn:aws:s3:::${var.state_bucket}/shadow/terraform.tfstate.tflock"]
+        Resource = ["arn:aws:s3:::${var.state_bucket}/${local.environment}/terraform.tfstate.tflock"]
       },
       {
-        Sid    = "ManageTheShadowQueues"
+        Sid    = "ManageThe${local.titled}Queues"
         Effect = "Allow"
         Action = [
           "sqs:CreateQueue",
@@ -549,7 +559,7 @@ resource "aws_iam_role_policy" "apply" {
         Resource = [local.queues]
       },
       {
-        Sid    = "ManageTheShadowRules"
+        Sid    = "ManageThe${local.titled}Rules"
         Effect = "Allow"
         Action = [
           "events:PutRule",
@@ -641,7 +651,7 @@ resource "aws_iam_role_policy" "apply" {
         Resource = ["*"]
       },
       {
-        # Rules only grow on shadow. infra.yml's shadow apply job refuses a plan that
+        # Rules only grow. infra.yml's apply job for the environment refuses a plan that
         # removes or disables one before it applies, and this refusal backs that step. A
         # disable through PutRule carries no condition key IAM can refuse, so only the
         # job's step stops that one. The session-ready check's own rules and dead-letter
@@ -660,25 +670,27 @@ resource "aws_iam_role_policy" "apply" {
         Sid    = "RefusePassingAnyOtherRole"
         Effect = "Deny"
         Action = ["iam:PassRole"]
-        NotResource = [
-          local.session_ready_roles.schedule,
-          local.session_ready_roles.route,
-          local.vm_role,
-        ]
+        NotResource = concat(
+          [local.session_ready_roles.schedule, local.session_ready_roles.route],
+          var.apply_changes_vm ? [local.vm_role] : [],
+        )
       },
-    ], local.refusals)
+    ], var.apply_changes_vm ? [] : [local.refuse_vm_changes], local.refusals)
   })
 }
 
-# The apply role's grants on the VM's network, launch template, group and refresh. IAM caps
-# the inline policies of one role at 10,240 characters, white space aside, and the apply
-# role's grants passed that once #323 added the VM group. So these sit in a managed policy
-# of the apply role's alone, which IAM caps at 6,144. The refusals every shadow role carries
-# stay in the inline policy above, and a Deny there refuses across both.
-# tests/policies/apply-vm.json pins this policy as apply.json pins the inline one.
+# The apply role's grants on the VM's network, launch template, group and refresh, made only
+# where apply_changes_vm is set. IAM caps the inline policies of one role at 10,240
+# characters, white space aside, and the apply role's grants passed that once #323 added the
+# VM group. So these sit in a managed policy of the apply role's alone, which IAM caps at
+# 6,144. The refusals every role here carries stay in the inline policy above, and a Deny
+# there refuses across both. tests/policies/shadow/apply-vm.json pins this policy as
+# apply.json pins the inline one.
 resource "aws_iam_policy" "apply_vm" {
-  name        = "ithildin-shadow-apply-vm"
-  description = "The shadow apply role's grants on the VM's network, launch template, group and refresh."
+  count = var.apply_changes_vm ? 1 : 0
+
+  name        = "ithildin-${local.environment}-apply-vm"
+  description = "The ${local.environment} apply role's grants on the VM's network, launch template, group and refresh."
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -722,17 +734,17 @@ resource "aws_iam_policy" "apply_vm" {
         Resource = ["*"]
       },
       {
-        # Each resource a create makes must carry shadow's tag from the start. The VPC has a
+        # Each resource a create makes must carry the environment's tag from the start. The VPC has a
         # statement of its own, so a create inside a VPC that carries no tag, which names
         # that VPC too, finds no grant here.
-        Sid       = "CreateTheVMsVPCWithShadowsTag"
+        Sid       = "CreateTheVMsVPCWith${local.titled}sTag"
         Effect    = "Allow"
         Action    = ["ec2:CreateVpc"]
         Resource  = ["${local.ec2}:vpc/*"]
         Condition = { StringEquals = { "aws:RequestTag/${local.vm_tag_key}" = local.vm_tag_value } }
       },
       {
-        Sid    = "CreateTheVMsNetworkAndTemplateWithShadowsTag"
+        Sid    = "CreateTheVMsNetworkAndTemplateWith${local.titled}sTag"
         Effect = "Allow"
         Action = [
           "ec2:CreateInternetGateway",
@@ -754,7 +766,7 @@ resource "aws_iam_policy" "apply_vm" {
       },
       {
         # Each change to a resource already made, and each create inside one, names
-        # resources that carry shadow's tag. A launch from the template names the template,
+        # resources that carry the environment's tag. A launch from the template names the template,
         # the subnet and the security group here.
         Sid    = "ChangeTheVMsNetworkAndTemplateWhereTagged"
         Effect = "Allow"
@@ -838,7 +850,9 @@ resource "aws_iam_policy" "apply_vm" {
 # -- the deploy role ----------------------------------------------------------------
 
 resource "aws_iam_role" "deploy" {
-  name = "ithildin-shadow-deploy"
+  count = var.deploy_workflow == null ? 0 : 1
+
+  name = "ithildin-${local.environment}-deploy"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -861,8 +875,10 @@ resource "aws_iam_role" "deploy" {
 # Environment rule 5: put the pin, create a deploy record, read its own deploy records, which
 # a re-run reads back, and read the block records.
 resource "aws_iam_role_policy" "deploy" {
-  name = "deploy-to-shadow"
-  role = aws_iam_role.deploy.name
+  count = var.deploy_workflow == null ? 0 : 1
+
+  name = "deploy-to-${local.environment}"
+  role = aws_iam_role.deploy[0].name
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -895,7 +911,7 @@ resource "aws_iam_role_policy" "deploy" {
 # -- the VM's role ------------------------------------------------------------------
 
 resource "aws_iam_role" "vm" {
-  name = "ithildin-shadow-vm"
+  name = "ithildin-${local.environment}-vm"
 
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
@@ -909,16 +925,16 @@ resource "aws_iam_role" "vm" {
 }
 
 resource "aws_iam_instance_profile" "vm" {
-  name = "ithildin-shadow-vm"
+  name = "ithildin-${local.environment}-vm"
   role = aws_iam_role.vm.name
 }
 
-# What #323's host steps need, each on shadow's own resources, and nothing else. The
+# What #323's host steps need, each on the environment's own resources, and nothing else. The
 # Session Manager agent's own calls are written out rather than taken from AWS's
 # AmazonSSMManagedInstanceCore, which also grants reading every parameter and receiving
 # remote commands.
 resource "aws_iam_role_policy" "vm" {
-  name = "run-shadows-host"
+  name = "run-${local.environment}s-host"
   role = aws_iam_role.vm.name
 
   policy = jsonencode({
@@ -943,13 +959,13 @@ resource "aws_iam_role_policy" "vm" {
         Sid      = "ReadThePingAndPushAddresses"
         Effect   = "Allow"
         Action   = ["ssm:GetParameter", "ssm:GetParameters"]
-        Resource = ["arn:aws:ssm:us-east-1:${local.account_id}:parameter/ithildin/shadow/heartbeat/*"]
+        Resource = ["arn:aws:ssm:us-east-1:${local.account_id}:parameter/ithildin/${local.environment}/heartbeat/*"]
       },
       {
         Sid      = "AssumeEachProcesssRole"
         Effect   = "Allow"
         Action   = ["sts:AssumeRole"]
-        Resource = [for c in local.components : "${local.role_arn}/ithildin-shadow-${c}"]
+        Resource = [for c in local.components : "${local.role_arn}/ithildin-${local.environment}-${c}"]
       },
       {
         Sid      = "CompleteItsGroupsLaunchHook"
@@ -984,14 +1000,10 @@ resource "aws_iam_role_policy" "vm" {
 
 # Auto Scaling launches and replaces the VM under its service-linked role, which AWS makes on
 # an account's first group only for a caller that may create it. The apply role may not, so it
-# is made here. An account that already holds it, from a group made by hand, adopts it with
-# adopt_autoscaling_role. AWS writes its one managed policy, so it takes no grant from here.
-import {
-  for_each = var.adopt_autoscaling_role ? toset(["arn:aws:iam::${local.account_id}:role/aws-service-role/autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"]) : toset([])
-  to       = aws_iam_service_linked_role.autoscaling
-  id       = each.value
-}
-
+# is made here, on every environment, so the VM group's first create finds it whichever role
+# makes the group. An account that already holds it, from a group made by hand, adopts it
+# with the root's adopt_autoscaling_role. AWS writes its one managed policy, so it takes no
+# grant from here.
 resource "aws_iam_service_linked_role" "autoscaling" {
   aws_service_name = "autoscaling.amazonaws.com"
 }
@@ -1001,7 +1013,7 @@ resource "aws_iam_service_linked_role" "autoscaling" {
 resource "aws_iam_role" "process" {
   for_each = toset(local.components)
 
-  name = "ithildin-shadow-${each.key}"
+  name = "ithildin-${local.environment}-${each.key}"
 
   # The VM's credential writer replaces each file at half of a one-hour session, as #323
   # says.
@@ -1032,17 +1044,17 @@ resource "aws_iam_role_policy" "process" {
   })
 }
 
-# -- each role holds its one inline policy, and the apply role one managed policy ----
+# -- each role holds its one inline policy, and the apply role at most one managed one --
 
 # A policy added outside OpenTofu, inline or attached, is removed at the owner's next apply.
 # tests/test_shadow_bootstrap.py refuses any other policy resource in this configuration.
 locals {
   inline_policies = merge(
     {
-      apply  = { role = aws_iam_role.apply.name, policy = aws_iam_role_policy.apply.name }
-      deploy = { role = aws_iam_role.deploy.name, policy = aws_iam_role_policy.deploy.name }
-      vm     = { role = aws_iam_role.vm.name, policy = aws_iam_role_policy.vm.name }
+      apply = { role = aws_iam_role.apply.name, policy = aws_iam_role_policy.apply.name }
+      vm    = { role = aws_iam_role.vm.name, policy = aws_iam_role_policy.vm.name }
     },
+    { for d in aws_iam_role.deploy : "deploy" => { role = d.name, policy = aws_iam_role_policy.deploy[0].name } },
     { for c in local.components : c => { role = aws_iam_role.process[c].name, policy = aws_iam_role_policy.process[c].name } },
   )
 }
@@ -1058,32 +1070,5 @@ resource "aws_iam_role_policy_attachments_exclusive" "each" {
   for_each = local.inline_policies
 
   role_name   = each.value.role
-  policy_arns = each.key == "apply" ? [aws_iam_policy.apply_vm.arn] : []
-}
-
-# -- outputs ------------------------------------------------------------------------
-
-output "apply_role_arn" {
-  description = "The apply role's ARN, for the shadow environment's AWS_SHADOW_APPLY_ROLE_ARN secret."
-  value       = aws_iam_role.apply.arn
-}
-
-output "deploy_role_arn" {
-  description = "The deploy role's ARN, for the shadow environment's AWS_SHADOW_DEPLOY_ROLE_ARN secret."
-  value       = aws_iam_role.deploy.arn
-}
-
-output "data_role_arn" {
-  description = "The data worker's role, which marketlake's RUNTIME_READERS secret and live.tfvars name for shadow."
-  value       = aws_iam_role.process["data"].arn
-}
-
-output "schedule_boundary_arn" {
-  description = "The boundary the session-ready check's schedule role must take, which #323 hands infra/modules/session_ready."
-  value       = aws_iam_policy.schedule_boundary.arn
-}
-
-output "route_boundary_arn" {
-  description = "The boundary the session-ready check's route role must take, which #323 hands infra/modules/session_ready."
-  value       = aws_iam_policy.route_boundary.arn
+  policy_arns = each.key == "apply" ? aws_iam_policy.apply_vm[*].arn : []
 }

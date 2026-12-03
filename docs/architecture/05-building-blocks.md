@@ -2260,7 +2260,7 @@ An arrow means "may import". The diagram draws four rules.
    These live in `core`:
 
    - the types that cross modules, such as `Forecast`, `Constraints` and `TargetPortfolio`;
-   - the `Halt` exception, and `Stopped`, which ends a handler's wait on the clock when its loop is asked to stop, and `Overdue`, which ends a kept handler's run that holds work past its deadline, so the loop pages each late piece apart;
+   - the `Halt` exception, and `Stopped`, which ends a handler's wait on the clock when its loop is asked to stop, and `Overdue`, which ends a kept handler's run that holds work past its deadline, or that met a fault before it waits on a lease another holds, so the loop pages each late piece apart and the fault beside them;
    - every `Protocol`, including `RiskGate`;
    - the storage contract every worker uses:
      - the `BlobStore` port, writing a blob S3 refuses to replace, and the refusals every store gives;

@@ -1,0 +1,14 @@
+[Unit]
+Description=ithildin: make Amazon Time Sync chrony's one source and wait until the clock follows it
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+Wants=chrony.service
+After=chrony.service ithildin-settings.service
+StartLimitIntervalSec=1d
+StartLimitBurst=4
+OnFailure=ithildin-alarm@%n.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=500s
+ExecStart=/usr/bin/python3 /usr/lib/ithildin/ithildin_provision.py clock
