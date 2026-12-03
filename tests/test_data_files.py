@@ -323,6 +323,62 @@ SPLIT_ROWS = [
         "split of 2020-04-29 from 8 to 1 alone. Each answer is saved as the connector returned it"
         " under ~/.config/ithildin-runtime/splits/2026-11-27/"
     ),
+    (
+        "2026-12-03,covered,SPY,2026-09-08,2026-11-25,,,,Alpha Vantage's SPLITS function read "
+        "over HTTPS from 2026-12-03T14:07:49Z to 2026-12-03T14:07:55Z: GLD at sha256 "
+        "df181903e9b16338c5eaca9b4332fdf01dbb5c4ee2b4923eb048d6603c831e44 and SPY at sha256 "
+        "c4d814407a9943001aee549fbb73a4e286a32c7380590a0c4057e674e90cfc0c list no split. USO at "
+        "sha256 cb6f1867eeaa604d49ee30c01b05a9a673c1fed57c23066bce51b5331374e7df lists "
+        "2020-04-29 at a factor of 0.1250 alone and QQQ at sha256 "
+        "2c1b4fe92c271d30650d18aa54f4468cb7955fd7ec30af372c6b8003cbc1abb5 lists 2000-03-20 at "
+        "2.0000 alone. Massive's GET /stocks/v1/splits for GLD USO SPY and QQQ read through its "
+        "connector between 2026-12-03T14:07:56Z and 2026-12-03T14:08:05Z at sha256 "
+        "aea349d40de211b9fe5f18c09b6227df8639692fe839924f25d246cc99ab33cc lists USO's reverse "
+        "split of 2020-04-29 from 8 to 1 alone. Each answer is saved as fetched under "
+        "~/.config/ithildin-runtime/splits/2026-12-03/"
+    ),
+    (
+        "2026-12-03,covered,QQQ,2026-09-08,2026-11-25,,,,Alpha Vantage's SPLITS function read "
+        "over HTTPS from 2026-12-03T14:07:49Z to 2026-12-03T14:07:55Z: GLD at sha256 "
+        "df181903e9b16338c5eaca9b4332fdf01dbb5c4ee2b4923eb048d6603c831e44 and SPY at sha256 "
+        "c4d814407a9943001aee549fbb73a4e286a32c7380590a0c4057e674e90cfc0c list no split. USO at "
+        "sha256 cb6f1867eeaa604d49ee30c01b05a9a673c1fed57c23066bce51b5331374e7df lists "
+        "2020-04-29 at a factor of 0.1250 alone and QQQ at sha256 "
+        "2c1b4fe92c271d30650d18aa54f4468cb7955fd7ec30af372c6b8003cbc1abb5 lists 2000-03-20 at "
+        "2.0000 alone. Massive's GET /stocks/v1/splits for GLD USO SPY and QQQ read through its "
+        "connector between 2026-12-03T14:07:56Z and 2026-12-03T14:08:05Z at sha256 "
+        "aea349d40de211b9fe5f18c09b6227df8639692fe839924f25d246cc99ab33cc lists USO's reverse "
+        "split of 2020-04-29 from 8 to 1 alone. Each answer is saved as fetched under "
+        "~/.config/ithildin-runtime/splits/2026-12-03/"
+    ),
+    (
+        "2026-12-03,covered,GLD,2026-10-30,2026-11-25,,,,Alpha Vantage's SPLITS function read "
+        "over HTTPS from 2026-12-03T14:07:49Z to 2026-12-03T14:07:55Z: GLD at sha256 "
+        "df181903e9b16338c5eaca9b4332fdf01dbb5c4ee2b4923eb048d6603c831e44 and SPY at sha256 "
+        "c4d814407a9943001aee549fbb73a4e286a32c7380590a0c4057e674e90cfc0c list no split. USO at "
+        "sha256 cb6f1867eeaa604d49ee30c01b05a9a673c1fed57c23066bce51b5331374e7df lists "
+        "2020-04-29 at a factor of 0.1250 alone and QQQ at sha256 "
+        "2c1b4fe92c271d30650d18aa54f4468cb7955fd7ec30af372c6b8003cbc1abb5 lists 2000-03-20 at "
+        "2.0000 alone. Massive's GET /stocks/v1/splits for GLD USO SPY and QQQ read through its "
+        "connector between 2026-12-03T14:07:56Z and 2026-12-03T14:08:05Z at sha256 "
+        "aea349d40de211b9fe5f18c09b6227df8639692fe839924f25d246cc99ab33cc lists USO's reverse "
+        "split of 2020-04-29 from 8 to 1 alone. Each answer is saved as fetched under "
+        "~/.config/ithildin-runtime/splits/2026-12-03/"
+    ),
+    (
+        "2026-12-03,covered,USO,2026-10-30,2026-11-25,,,,Alpha Vantage's SPLITS function read "
+        "over HTTPS from 2026-12-03T14:07:49Z to 2026-12-03T14:07:55Z: GLD at sha256 "
+        "df181903e9b16338c5eaca9b4332fdf01dbb5c4ee2b4923eb048d6603c831e44 and SPY at sha256 "
+        "c4d814407a9943001aee549fbb73a4e286a32c7380590a0c4057e674e90cfc0c list no split. USO at "
+        "sha256 cb6f1867eeaa604d49ee30c01b05a9a673c1fed57c23066bce51b5331374e7df lists "
+        "2020-04-29 at a factor of 0.1250 alone and QQQ at sha256 "
+        "2c1b4fe92c271d30650d18aa54f4468cb7955fd7ec30af372c6b8003cbc1abb5 lists 2000-03-20 at "
+        "2.0000 alone. Massive's GET /stocks/v1/splits for GLD USO SPY and QQQ read through its "
+        "connector between 2026-12-03T14:07:56Z and 2026-12-03T14:08:05Z at sha256 "
+        "aea349d40de211b9fe5f18c09b6227df8639692fe839924f25d246cc99ab33cc lists USO's reverse "
+        "split of 2020-04-29 from 8 to 1 alone. Each answer is saved as fetched under "
+        "~/.config/ithildin-runtime/splits/2026-12-03/"
+    ),
 ]
 
 
@@ -384,6 +440,37 @@ ANSWER_ROWS = [
         "tten in the same batch that saved them, before this file replaced it. Its time i"
         's the modification time the folder records",2026-11-27T04:26:30Z,2026-11-27T04:2'
         "6:30Z,98b464fba2042c162297760cb50bb9df1fcad57221340cbc05ed105564dd080b"
+    ),
+    (
+        "2026-12-03,alphavantage-splits-GLD.json,\"Alpha Vantage's SPLITS function for sym"
+        'bol GLD with datatype json, read over HTTPS from www.alphavantage.co",2026-12-03'
+        "T14:07:49Z,2026-12-03T14:07:49Z,df181903e9b16338c5eaca9b4332fdf01dbb5c4ee2b4923e"
+        "b048d6603c831e44"
+    ),
+    (
+        "2026-12-03,alphavantage-splits-USO.json,\"Alpha Vantage's SPLITS function for sym"
+        'bol USO with datatype json, read over HTTPS from www.alphavantage.co",2026-12-03'
+        "T14:07:51Z,2026-12-03T14:07:51Z,cb6f1867eeaa604d49ee30c01b05a9a673c1fed57c23066b"
+        "ce51b5331374e7df"
+    ),
+    (
+        "2026-12-03,alphavantage-splits-SPY.json,\"Alpha Vantage's SPLITS function for sym"
+        'bol SPY with datatype json, read over HTTPS from www.alphavantage.co",2026-12-03'
+        "T14:07:53Z,2026-12-03T14:07:53Z,c4d814407a9943001aee549fbb73a4e286a32c7380590a0c"
+        "4057e674e90cfc0c"
+    ),
+    (
+        "2026-12-03,alphavantage-splits-QQQ.json,\"Alpha Vantage's SPLITS function for sym"
+        'bol QQQ with datatype json, read over HTTPS from www.alphavantage.co",2026-12-03'
+        "T14:07:55Z,2026-12-03T14:07:55Z,2c1b4fe92c271d30650d18aa54f4468cb7955fd7ec30af37"
+        "2c6b8003cbc1abb5"
+    ),
+    (
+        "2026-12-03,massive-stocks-v1-splits-GLD-USO-SPY-QQQ.csv,\"Massive's GET /stocks/v"
+        "1/splits with ticker.any_of=GLD,USO,SPY,QQQ, limit 5000, sorted by execution_dat"
+        "e ascending, read through the Massive connector, which returned the answer as CS"
+        'V",2026-12-03T14:07:56Z,2026-12-03T14:08:05Z,aea349d40de211b9fe5f18c09b6227df863'
+        "9692fe839924f25d246cc99ab33cc"
     ),
 ]
 

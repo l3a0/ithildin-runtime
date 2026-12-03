@@ -1,8 +1,8 @@
 [Unit]
-Description=ithildin: complete the group's launch hook once the release is verified and pulled
+Description=ithildin: complete the group's launch hook once the release is verified and pulled and the clock is synchronised
 Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
-Requires=ithildin-settings.service ithildin-firewall.service docker.service
-After=ithildin-settings.service ithildin-firewall.service docker.service
+Requires=ithildin-settings.service ithildin-firewall.service ithildin-clock.service docker.service
+After=ithildin-settings.service ithildin-firewall.service ithildin-clock.service docker.service
 StartLimitIntervalSec=1d
 StartLimitBurst=4
 OnFailure=ithildin-alarm@%n.service
