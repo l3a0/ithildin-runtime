@@ -21,6 +21,7 @@ from ithildinruntime.core import (
     BrokerState,
     BrokerUnavailable,
     Halt,
+    Mode,
     OrderIntent,
     OrderRecord,
     OrderState,
@@ -35,6 +36,7 @@ from ithildinruntime.core import (
     off_switch_key,
     order_id,
 )
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.execution.alarms import LEGS_STAND
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, OrderFault
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
@@ -891,6 +893,26 @@ def test_a_page_with_no_read_names_a_first_leg_whose_partner_was_never_sent(monk
     assert made.submits() == [FIRST]
     assert f"{FIRST} not known, {SECOND} not sent, since the journal could not be read" in page
     assert step_of(*legs_of()) in page
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_leg_page_names_no_site_on_shadow_and_the_brokers_step_elsewhere(
+    monkeypatch, mode: Mode
+) -> None:
+    """Shadow's simulated broker has no site, so the step at the broker gives way to `NO_SITE`."""
+    made = SendWorld(CLOSES, mode=mode)
+    made.ready(close_of(FULL), PAIR)
+    _unread_after(monkeypatch, made, FIRST)
+    made.send_attempt()
+    page = made.alarms.sent[-1]
+    assert f"{FIRST} not known, {SECOND} not sent, since the journal could not be read" in page
+    if mode is Mode.SHADOW:
+        shown = NO_SITE[0].upper() + NO_SITE[1:]
+        assert f"{shown}. The plan's orders stand so" in page
+        assert "On the broker's site" not in page
+    else:
+        assert step_of(*legs_of()) in page
+        assert NO_SITE[1:] not in page
 
 
 def test_a_one_order_plan_with_no_read_gets_no_step_at_the_broker(monkeypatch) -> None:

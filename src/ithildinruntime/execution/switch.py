@@ -257,9 +257,10 @@ class KillSwitch:
         try:
             return self._pass(report)
         except Halt as halt:
-            if halt.reason.endswith(_CONSOLE):
+            console = self._account.site(_CONSOLE)
+            if halt.reason.endswith(console):
                 raise
-            raise Halt(f"{halt.reason}. {_CONSOLE}") from None
+            raise Halt(f"{halt.reason}. {console}") from None
         except (Waiting, Overdue):
             raise
         except Exception as error:
@@ -271,7 +272,7 @@ class KillSwitch:
             sys.stderr.write(textwrap.indent(told, "| ", lambda line: True))
             raise Halt(
                 f"the kill switch's pass raised {error_name(error)}, whose traceback is in the "
-                f"host's journal, under execution's unit. {_CONSOLE}"
+                f"host's journal, under execution's unit. {self._account.site(_CONSOLE)}"
             ) from None
 
     def _pass(self, report: Callable[[], None]) -> bool:
@@ -346,10 +347,11 @@ class KillSwitch:
             # A lease another holder keeps renewing would hold a late cancel's page back for as
             # long as it is held, so a cancel already late pages now, beside the pass's other
             # faults, and the loop wakes the pass as it wakes a wait.
-            late = _late(view, self._clock.now())
+            late = _late(view, self._clock.now(), self._account.site)
             if not late:
                 raise
-            told = f"the kill switch's cancels are not done: {'; '.join(faults)}. {_CONSOLE}"
+            console = self._account.site(_CONSOLE)
+            told = f"the kill switch's cancels are not done: {'; '.join(faults)}. {console}"
             raise Overdue(late, told if faults else None, waiting) from None
         if cancelled:
             view = account.view(report)
@@ -371,9 +373,10 @@ class KillSwitch:
         if done and seq is not None and pull not in view.switched:
             recorded(account, view, lambda v: _done(v, pull, seq), report)
         fault = f"the kill switch's cancels are not done: {'; '.join(faults)}" if faults else None
-        late = _late(view, self._clock.now())
+        late = _late(view, self._clock.now(), self._account.site)
         if late:
-            raise Overdue(late, None if fault is None else f"{fault}. {_CONSOLE}")
+            console = self._account.site(_CONSOLE)
+            raise Overdue(late, None if fault is None else f"{fault}. {console}")
         if fault is not None:
             raise Halt(fault)
         return done
@@ -742,8 +745,10 @@ class KillSwitch:
             )
 
 
-def _late(view: View, now: datetime) -> tuple[tuple[str, str], ...]:
+def _late(view: View, now: datetime, site: Callable[[str], str]) -> tuple[tuple[str, str], ...]:
     """Each order whose cancel is pending past its deadline, by its name, with its page's words.
+
+    `site` gives a step at the broker's site as the account's mode gives it.
 
     The deadline is the one the supervisor's halt on an unsettled cancel reads,
     so the two pages fire at one time, and the step is the supervisor's under a
@@ -768,16 +773,16 @@ def _late(view: View, now: datetime) -> tuple[tuple[str, str], ...]:
                 f"switch's pass waits on, has been pending since "
                 f"{order.cancel_at:%Y-%m-%d %H:%M:%S} UTC, past its deadline "
                 f"of {deadline:%Y-%m-%d %H:%M:%S} UTC. The account's kill switch is pulled, so "
-                f"{pulled_step(shown)}, and leave the kill switch pulled. The platform's cancel "
-                f"cutoff is {cutoff:%Y-%m-%d %H:%M} UTC",
+                f"{site(pulled_step(shown))}, and leave the kill switch pulled. The platform's "
+                f"cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC",
             )
         )
     for row in view.pending_rows:
-        late.extend(_row_late(row, now))
+        late.extend(_row_late(row, now, site))
     return tuple(late)
 
 
-def _row_late(row: RowCancel, now: datetime) -> list[tuple[str, str]]:
+def _row_late(row: RowCancel, now: datetime, site: Callable[[str], str]) -> list[tuple[str, str]]:
     """The page of a cancel by the broker's id pending past its deadline, or nothing.
 
     Its deadline counts from its own `row_cancel` entry, bounded by the cancel
@@ -800,8 +805,8 @@ def _row_late(row: RowCancel, now: datetime) -> list[tuple[str, str]]:
             f"the cancel by its id of the broker's {broker}, {whose}, which the kill switch's "
             f"pass waits on, has been pending since {row.at:%Y-%m-%d %H:%M:%S} UTC, past its "
             f"deadline of {deadline:%Y-%m-%d %H:%M:%S} UTC. The account's kill switch is pulled, "
-            f"so {pulled_step(broker)}, and leave the kill switch pulled. The platform's cancel "
-            f"cutoff is {cutoff:%Y-%m-%d %H:%M} UTC",
+            f"so {site(pulled_step(broker))}, and leave the kill switch pulled. The platform's "
+            f"cancel cutoff is {cutoff:%Y-%m-%d %H:%M} UTC",
         )
     ]
 

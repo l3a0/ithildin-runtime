@@ -49,7 +49,8 @@ The five figures each show on the report and page nothing of their own.
 A figure it cannot compute shows as missing, with why, on a report that still
 completes. On a backtest or on shadow, a figure missing by construction pages
 nobody: the journal holds no `opening` entry, or recover stored the halt that
-shadow builds no broker. Any other cause pages, and the halt behind each of the
+shadow builds no broker, which only a release from before #207 or a shadow run
+handed faults stores. Any other cause pages, and the halt behind each of the
 two already pages through monitoring's halt route.
 
 Reading the journal reads the release test's blobs where a `clear` names an

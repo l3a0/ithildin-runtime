@@ -903,8 +903,10 @@ def test_a_journal_with_no_entry_has_a_view_and_no_book() -> None:
     for view in (journal.view(), journal.view(through=0)):
         assert (view.through.seq, view.through.entry_hash) == (0, FIRST_PREV_HASH)
         assert (dict(view.orders), dict(view.fills), view.opened_at) == ({}, {}, None)
-        with pytest.raises(Halt, match="holds no entry, so there is no book"):
+        with pytest.raises(Halt, match="holds no entry, so there is no book") as halted:
             _ = view.book
+        # The halt names the command that writes the opening, as shadow's runbook says.
+        assert f"`ithildin account open --account {ACCOUNT} --cash <cash>`" in str(halted.value)
     with pytest.raises(Halt, match="holds no entry"):
         journal.replay()
     assert journal.in_doubt() == ()

@@ -500,7 +500,11 @@ class View:
         until `releases` says the release test released it.
         """
         if self.through.seq == 0:
-            raise Halt(f"journal {self.account}: it holds no entry, so there is no book")
+            raise Halt(
+                f"journal {self.account}: it holds no entry, so there is no book. An account's "
+                "first entry is its opening, which on shadow a person writes with `ithildin "
+                f"account open --account {self.account} --cash <cash>`"
+            )
         held = [one for one in self.unmatched if self.releases.get(one.seq, "") is not None]
         if self.disputes or held:
             said = [

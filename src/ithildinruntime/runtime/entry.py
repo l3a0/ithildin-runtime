@@ -146,6 +146,7 @@ from ithildinruntime.core import (
     run_part,
     run_stop_key,
 )
+from ithildinruntime.core.broker_step import NO_SITE, site_step
 from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.splits import SplitRecord
 from ithildinruntime.monitoring import LoadFinding
@@ -221,6 +222,18 @@ PLAN_EVERY = 5.0
 # nothing while it tries a read again, as runtime/execution_worker.py says.
 RETRY = Retry(timedelta(seconds=20), 0.5, 4.0)
 OWNER_STEP = "check the account's orders and positions on the broker's own site"
+
+
+def owner_step(mode: Mode | str | None) -> str:
+    """The owner's step where something may be left at the broker, as `mode`'s broker has it.
+
+    With no mode, as when a setting stops a command before it reads one, it names both.
+    """
+    if mode is None:
+        return f"{OWNER_STEP}, or {NO_SITE}"
+    return site_step(mode, OWNER_STEP)
+
+
 # How long a process that judges its clock waits for both time servers' first answers
 # before its first decision, or execution's send stage before each decision, so the first
 # decision does not halt on "no answer yet".
@@ -334,7 +347,7 @@ def _serve(
             PLAN_UNRUN(
                 f"{component}@{worker.deployment}: {halt.reason}, so it runs nothing. Correct the "
                 "plan or the settings' environment, then start the unit again"
-                + _serves_no_cancel(component),
+                + _serves_no_cancel(component, worker.mode),
                 scope=f"{component}@{worker.deployment}",
             )
         )
@@ -642,13 +655,13 @@ def _with_servers(servers: TimeServers | None, serve: Callable[[], int], wait: b
 # The commands
 
 
-def _serves_no_cancel(component: str) -> str:
+def _serves_no_cancel(component: str, mode: Mode | None = None) -> str:
     """What execution's alarm adds where it ends before its loop: nothing serves a cancel."""
     if component != "execution":
         return ""
     return (
         ". Execution serves no cancel and no kill switch on this machine until the cause is "
-        f"fixed, though its unit restarts on its own, so {OWNER_STEP}"
+        f"fixed, though its unit restarts on its own. Meanwhile, {owner_step(mode)}"
     )
 
 
@@ -773,7 +786,12 @@ def parts_for(
             visibility_timeout=place.visibility,
         )
     storage = Storage(
-        store, timer=timer, pause=time.sleep, retry=RETRY, alerts=alerts, owner_step=OWNER_STEP
+        store,
+        timer=timer,
+        pause=time.sleep,
+        retry=RETRY,
+        alerts=alerts,
+        owner_step=owner_step(place.mode),
     )
     day = trading_day(timer.now())
     worker = Worker(
@@ -833,7 +851,12 @@ def supervisor_for(
         store = S3Store(clients.s3(), place.bucket)
         ready = CloudWatchReady(clients.cloudwatch(), place.deployment.name)
     storage = Storage(
-        store, timer=timer, pause=time.sleep, retry=RETRY, alerts=alerts, owner_step=OWNER_STEP
+        store,
+        timer=timer,
+        pause=time.sleep,
+        retry=RETRY,
+        alerts=alerts,
+        owner_step=owner_step(place.mode),
     )
     return Supervisor(
         mode=place.mode,

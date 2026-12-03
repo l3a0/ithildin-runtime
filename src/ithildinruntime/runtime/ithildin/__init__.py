@@ -11,20 +11,23 @@
         [--reason <why>]
     uv run --locked --extra ithildin ithildin strategy on --account <a> --strategy <s> \
         --reason <why>
+    uv run --locked --extra ithildin ithildin account open --account <a> --cash <c>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
-`reads.py`, its two clears in `clears.py` and its four switch commands in
-`switches.py`, and the commands #354 to #356 add join it here. The two stops in
+`reads.py`, its two clears in `clears.py`, its four switch commands in
+`switches.py` and the opening of a shadow account in `accounts.py`, and the
+commands #354 to #356 add join it here. The two stops in
 `switches.py` write their blob before anything else, so a stop never waits on
 STS, GitHub or the journal.
 
 1. **One tool, off the VM.** It runs under the person's own AWS login, as
    `runtime.save_answer` does, and reaches an account's bucket through
-   `adapters.S3Store`. It may import only `core`, `adapters` and `journal`, so
-   it reads the account's bucket and region from `core.ACCOUNTS`, and refuses
-   an account that table does not name. The table names no live account, so
-   no command reaches live.
+   `adapters.S3Store`. It may import only `core`, `adapters`, `journal` and
+   `runtime.opening`, the opening a backtest calls too, so a backtest and
+   shadow open an account the same way. It reaches no part of the order path.
+   It reads the account's bucket and region from `core.ACCOUNTS`, and refuses
+   an account that table does not name. The table names no live account, so no command reaches live.
 2. **Each entry names who wrote it.** Every entry of a kind only a person
    writes, `journal.PERSON_KINDS`, carries `by`, the ARN AWS's STS gives the
    login, read before any write but the two stops' blobs, which name no caller
@@ -49,11 +52,13 @@ from __future__ import annotations
 import argparse
 import sys
 from collections.abc import Callable, Sequence
+from decimal import Decimal, InvalidOperation
 from typing import NoReturn, TextIO
 
 from ithildinruntime.adapters import AwsClients, S3Store, SystemTimer
 from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
+from .accounts import account_open
 from .clears import Tools, halt_clear, stop_clear
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
@@ -106,6 +111,10 @@ def _parser() -> argparse.ArgumentParser:
         command = switch.add_parser(name, allow_abbrev=False)
         command.add_argument("--account", required=True)
         _reason(command, needed)
+    opening = groups.add_parser("account").add_subparsers(dest="command", required=True)
+    opened = opening.add_parser("open", allow_abbrev=False)
+    opened.add_argument("--account", required=True)
+    opened.add_argument("--cash", required=True, type=_cash)
     strategy = groups.add_parser("strategy").add_subparsers(dest="command", required=True)
     for name, needed in (("off", False), ("on", True)):
         command = strategy.add_parser(name, allow_abbrev=False)
@@ -121,6 +130,17 @@ def _reason(command: argparse.ArgumentParser, needed: bool) -> None:
         command.add_argument("--reason", required=True)
     else:
         command.add_argument("--reason", default=STOP_REASON)
+
+
+def _cash(text: str) -> Decimal:
+    """An opening's cash: a number of dollars above zero, as `--cash 100000`."""
+    try:
+        cash = Decimal(text)
+    except InvalidOperation:
+        cash = Decimal("NaN")
+    if not cash.is_finite() or cash <= 0:
+        raise argparse.ArgumentTypeError(f"{text!r} is no cash above zero")
+    return cash
 
 
 def _entry(text: str) -> int:
@@ -186,6 +206,9 @@ def main(
 
             return _each(places, tools, explain, err)
         place = _place(given.account)
+        if given.group == "account":
+            account_open(tools(place), place, given.cash, say)
+            return DONE
         reason = given.reason.strip()
         if not reason and (given.group, given.command) in _STOPS:
             # A stop never waits on its reason, so a blank one reads as none given.

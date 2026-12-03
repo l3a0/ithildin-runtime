@@ -83,6 +83,7 @@ import sys
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
+from functools import partial
 from pathlib import Path
 
 from ithildinruntime.core import (
@@ -128,7 +129,7 @@ from ithildinruntime.core import (
     strategy_halts_prefix,
     supervisor_start_key,
 )
-from ithildinruntime.core.broker_step import leg_name
+from ithildinruntime.core.broker_step import leg_name, site_step
 from ithildinruntime.journal import DOUBTFUL, Journal, View
 from ithildinruntime.runtime.loop import Table
 
@@ -588,8 +589,8 @@ class Supervisor:
         decisions = [d.at for d in plan.decisions]
         end = _end(plan, self._sessions)
         close = _close(plan, self._sessions)
-        # The time past which a match run lets the stop be stored, once an order on the close
-        # has left flight, or `None` for a plan with no decision.
+        # The time past which a match run lets the stop be stored, or `None` for a plan with no
+        # decision. A request still in flight then is left for a later run, as `match` says.
         last = None if close is None else close + IN_FLIGHT_AFTER_CLOSE
         first_open = dict.fromkeys(stages, 0)
         unrecorded = list(plan.pings)
@@ -807,8 +808,10 @@ class Supervisor:
                 for order, _ in doubtful
                 if order.state is OrderState.CANCEL_SENT
             }
-            late = past_deadline(doubtful, now, self._sessions, partners, self._switched)
-            return late + rows_past_deadline(view.pending_rows, now, self._sessions, self._switched)
+            site = partial(site_step, self._mode)
+            late = past_deadline(doubtful, now, self._sessions, partners, self._switched, site)
+            rows = view.pending_rows
+            return late + rows_past_deadline(rows, now, self._sessions, self._switched, site)
         except Exception as error:
             # Whatever fails, no order in doubt can be ruled out, so the run halts.
             return [

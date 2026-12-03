@@ -171,9 +171,22 @@ class SimulatedBroker:
         self._read_quotes: dict[InstrumentId, Quote | None] = {}
 
     @staticmethod
-    def open(store: BlobStore, account: str, cash: Decimal) -> None:
-        """Open an account flat with `cash`, which no other call does. It is safe to repeat."""
-        SimulatedAccount.open(store, account, cash)
+    def open(store: BlobStore, account: str, cash: Decimal) -> bool:
+        """Open an account flat with `cash`, which no other call does, and say whether it wrote.
+
+        It is safe to repeat: `SimulatedAccount.open` says how.
+        """
+        return SimulatedAccount.open(store, account, cash)
+
+    @staticmethod
+    def holds(store: BlobStore, account: str, number: int) -> bool:
+        """Whether account `account`'s log holds its call `number`, which an opening checks."""
+        return SimulatedAccount.holds(store, account, number)
+
+    @staticmethod
+    def past_opening(store: BlobStore, account: str) -> bool:
+        """Whether account `account`'s log holds any call after its call 1."""
+        return SimulatedAccount.past_opening(store, account)
 
     @property
     def alias(self) -> str:

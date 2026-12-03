@@ -33,8 +33,10 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    the close and the plan's last ping-only entry, so execution still serves a
    cancel until the last moment one could land, and monitoring has pinged at
    the full day's time. It also waits for a run of the outcome match at or after
-   `IN_FLIGHT_AFTER_CLOSE` past the close, once an order on the close has left
-   flight, so a lost request pages the same evening.
+   `IN_FLIGHT_AFTER_CLOSE` past the close, so a lost request pages the same
+   evening. A request still in flight then, such as an order on the close the
+   broker still holds working, is judged by a later run, which reads how far
+   this one judged from its record, up to `core.runs.MATCH_LOOK_BACK` back.
 3. **A stalled run alarms.** At `STALL_AFTER_CLOSE` past the close, a result
    still missing alarms, naming each stage and decision without one, and so
    do an outcome match that has not run since `IN_FLIGHT_AFTER_CLOSE` past the
@@ -92,8 +94,9 @@ __all__ = [
 ]
 
 IN_DOUBT_LIMIT = timedelta(minutes=30)
-# How long past its session's close a market-on-close order's request stays in flight, which the
-# outcome match reads and the run's stop waits for. The read after the close waits five minutes and
+# How long past its session's close a market-on-close order's request stays in flight, or past the
+# next session's close for one the broker still holds working, which the outcome match reads and
+# the run's stop waits for a match run after. The read after the close waits five minutes and
 # the stop five, so this leaves the close's fills room to post, and the stall at 60 comes after it.
 IN_FLIGHT_AFTER_CLOSE = timedelta(minutes=30)
 STOP_AFTER_CLOSE = timedelta(minutes=5)
@@ -126,8 +129,12 @@ def past_deadline(
     sessions: SessionTable,
     partners: Mapping[str, list[str]],
     switched: Callable[[], str | None] = lambda: None,
+    site: Callable[[str], str] = lambda step: step,
 ) -> list[str]:
     """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says.
+
+    `site` gives a step at the broker's site as the account's mode gives it, so on
+    shadow, whose simulated broker has none, the page says so.
 
     `partners` names, by an unsettled cancel's client order id, each other leg
     of its strategy's decision as a step names it, by broker id where the
@@ -164,10 +171,10 @@ def past_deadline(
                 # #272 cancel legs of a whole pair on purpose too, and change this step.
                 pair = name.rsplit("-", 1)[0] + "-"
                 shown = leg_name(order.intent, str(order.broker_order_id))
-                pair_rule = pair_step(
-                    [shown, *partners.get(name, [])], [str(order.broker_order_id)]
+                pair_rule = site(
+                    pair_step([shown, *partners.get(name, [])], [str(order.broker_order_id)])
                 )
-                every = pulled_step(shown)
+                every = site(pulled_step(shown))
                 state = switch()
                 if state is None:
                     rule = pair_rule
@@ -205,8 +212,11 @@ def rows_past_deadline(
     now: datetime,
     sessions: SessionTable,
     switched: Callable[[], str | None] = lambda: None,
+    site: Callable[[str], str] = lambda step: step,
 ) -> list[str]:
     """Each cancel by the broker's id still pending whose deadline `now` is past.
+
+    `site` gives a step at the broker's site as `past_deadline`'s does.
 
     Only the kill switch's pass sends one, so the step is the pulled switch's:
     cancel the order and every other order still open at the broker's site.
@@ -230,7 +240,7 @@ def rows_past_deadline(
             if row.entry.client_order_id is not None
             else "an order the journal holds no open order for"
         )
-        every = pulled_step(broker)
+        every = site(pulled_step(broker))
         if state == "pulled":
             rule = f"The account's kill switch is pulled, so {every}"
         elif state is None:

@@ -356,6 +356,15 @@ locals {
         ]
       },
       {
+        # The simulated broker's log, one blob per call to it. The bucket refuses every
+        # write under sim/ without If-None-Match, so a call is created once and never
+        # changed, and the role reads each call back to rebuild the broker's book.
+        Sid      = "CreateAndReadTheSimulatedBrokersCalls"
+        Effect   = "Allow"
+        Action   = ["s3:PutObject", "s3:GetObject"]
+        Resource = ["${local.bucket}/sim/${local.account}/*"]
+      },
+      {
         # Taken, renewed and released with If-Match, and created with If-None-Match only
         # where none exists. The bucket refuses a lease write with neither.
         Sid      = "HoldTheAccountsLease"

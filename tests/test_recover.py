@@ -43,6 +43,7 @@ from ithildinruntime.core import (
     HardCaps,
     InstrumentId,
     Limit,
+    Mode,
     OrderLookup,
     OrdersRead,
     OrderState,
@@ -70,6 +71,7 @@ from ithildinruntime.core import (
     sha256_of,
     sim_account_key,
 )
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.brokers.faults import (
     EditCash,
@@ -820,8 +822,8 @@ STUCK = {
 }
 
 
-def planned_pair(*steps: tuple[str, int]) -> RecoverWorld:
-    world = RecoverWorld(flat_prices())
+def planned_pair(*steps: tuple[str, int], mode: Mode | None = None) -> RecoverWorld:
+    world = RecoverWorld(flat_prices(), mode=mode)
     at = close_of(DAYS[1])
     world.decide(at, world.orders(at, [(10, GLD), (-20, USO)]))
     journaled(world, *steps)
@@ -904,8 +906,19 @@ def test_2_every_unfinished_plan_is_settled_not_the_newest_alone() -> None:
     assert (orders[ONE].state, orders[TWO].state) == (_S.LOST, _S.ABANDONED)
 
 
-def test_2_a_store_that_stops_answering_mid_settle_pages_once_and_names_every_order() -> None:
-    world = planned_pair(*SENT, *((kind, 2) for kind, _ in SENT))
+@pytest.mark.parametrize(
+    ("mode", "step"),
+    [
+        (None, "Look each up on the broker's site"),
+        (Mode.PAPER, "Look each up on the broker's site"),
+        # Shadow's simulated broker has no site, so the page says so instead.
+        (Mode.SHADOW, NO_SITE[0].upper() + NO_SITE[1:]),
+    ],
+)
+def test_2_a_store_that_stops_answering_mid_settle_pages_once_and_names_every_order(
+    mode, step
+) -> None:
+    world = planned_pair(*SENT, *((kind, 2) for kind, _ in SENT), mode=mode)
 
     def find_order(*args):
         world.store.refuse(("*", "journal/"))
@@ -922,7 +935,7 @@ def test_2_a_store_that_stops_answering_mid_settle_pages_once_and_names_every_or
     assert sum("could not be read" in a for a in world.alarms.sent) == 1
     (names,) = [a for a in world.alarms.sent if "a store stopped answering" in a]
     assert ONE in names and TWO in names
-    assert names.endswith("Look each up on the broker's site")
+    assert names.endswith(step)
 
 
 def test_2_a_store_that_stops_answering_while_a_lookup_is_stored_pages_once() -> None:

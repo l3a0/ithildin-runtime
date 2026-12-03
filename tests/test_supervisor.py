@@ -68,7 +68,7 @@ from ithildinruntime.core import (
     to_utc,
     utc_time_part,
 )
-from ithildinruntime.core.broker_step import pair_step
+from ithildinruntime.core.broker_step import NO_SITE, pair_step
 from ithildinruntime.core.strategy import STRATEGIES
 from ithildinruntime.execution.controls import Controls
 from ithildinruntime.journal import (
@@ -2671,6 +2671,35 @@ def test_an_unsettled_cancel_with_no_switch_keeps_the_pairs_rule(world: World) -
     assert "kill switch" not in alarm
     assert "leave the rest to fill" in alarm
     assert kill_switch_key(ACCOUNT) in heads
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_an_unsettled_cancels_page_names_no_site_on_shadow_and_the_pairs_rule_elsewhere(
+    world: World, mode: Mode
+) -> None:
+    """Shadow's simulated broker has no site, so the step at the broker is `NO_SITE` there."""
+    at = DECIDED[TODAY]
+    order, partner = planned(1, 5, at=at), planned(2, 3, at=at)
+    world.opened()
+    world.ran()
+    add(world.journal, decision(order, partner, at=at, read=2))
+    decided = world.journal.head().seq
+    for one, broker in ((order, "b1"), (partner, "b2")):
+        for record in route("Acknowledged", one, decided=decided, broker=broker):
+            world.journal.record(world.journal.view(), placed(world.journal, record), at)
+    asked = cancel(order.client_order_id, "b1", 1, decided)
+    world.journal.record(world.journal.view(), asked, CLOSE - timedelta(minutes=20))
+    world.timer.at = CLOSE - timedelta(minutes=17)
+    world.most_ticks = 1
+    world.supervisor(mode=mode).run(TODAY)
+    (alarm,) = [one for one in world.alarms() if "the cancel of" in one]
+    if mode is Mode.SHADOW:
+        shown = NO_SITE[0].upper() + NO_SITE[1:]
+        assert f"{shown}. Every order of the pair has a client order id" in alarm
+        assert "On the broker's site" not in alarm
+    else:
+        assert pair_step(["b1 to buy 5 GLD", "b2 to buy 3 GLD"], ["b1"]) in alarm
+        assert NO_SITE[1:] not in alarm
 
 
 def test_an_unsettled_cancel_names_each_other_leg_of_its_pair(world: World) -> None:

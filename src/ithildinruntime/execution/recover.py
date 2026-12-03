@@ -286,7 +286,7 @@ class RecoverStage:
                 left = (
                     f"nothing more is settled of the decisions at {when}, whose orders are {names}"
                 )
-                step = "Look each up on the broker's site"
+                step = self._account.site("Look each up on the broker's site")
                 page = f"a store stopped answering, so {left}. {step}"
                 added = self._alarm(NOT_SETTLED(page, scope=name), report) or added
                 said = [*failed, outage.reason, left[0].upper() + left[1:]]

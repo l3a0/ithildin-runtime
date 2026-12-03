@@ -35,6 +35,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 - [What a missing daily report pages](06-runtime.md#what-a-missing-daily-report-pages)
 - [The comparison with a replay of the same day](06-runtime.md#the-comparison-with-a-replay-of-the-same-day)
+- [When a request leaves flight](06-runtime.md#when-a-request-leaves-flight)
 - [When the match cannot run](06-runtime.md#when-the-match-cannot-run)
 - [How the day's loss is measured](06-runtime.md#how-the-days-loss-is-measured)
 - [How a firing is written](06-runtime.md#how-a-firing-is-written)
@@ -130,4 +131,5 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [2026-11-30](../design.md#2026-11-30)
 - [2026-12-01](../design.md#2026-12-01)
 - [2026-12-02](../design.md#2026-12-02)
+- [2026-12-03](../design.md#2026-12-03)
 - [Considered and rejected](../design.md#considered-and-rejected)

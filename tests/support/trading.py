@@ -68,9 +68,9 @@ from ithildinruntime.runtime.execution_worker import (
     RECOVER_ROW,
     SEND_ROW,
     ExecutionWorker,
-    open_backtest,
 )
 from ithildinruntime.runtime.loop import Item, Table
+from ithildinruntime.runtime.opening import open_simulated
 from ithildinruntime.runtime.portfolio_worker import portfolio_handler, portfolio_row
 from ithildinruntime.runtime.risk_worker import RISK_ROW, risk_handler
 from tests.support import gates
@@ -227,7 +227,7 @@ def set_up(every_session: Snapshot, root: Path, store: FolderStore | None = None
     days = [bar.session for bar in every_session.bars[GLD]["1d"]]
     first = days.index(FIRST_DECISION)
     opened = SESSIONS.session(days[first - 1]).close
-    open_backtest(Mode.BACKTEST, store, ACCOUNT, CASH, opened)
+    open_simulated(Mode.BACKTEST, store, ACCOUNT, CASH, opened)
     made = dict(storage=storage, deployment=DEPLOYMENT, run=RUN, release=RELEASE, table=TABLE)
     models: dict[str, Callable] = {**cost_handlers(**made), **alpha_handlers(**made)}
     handlers = {

@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     strategy_halt_key,
 )
 from ithildinruntime.core.accounts import Account
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.journal import (
     REASON_LIMIT,
     IntentEntry,
@@ -56,6 +57,21 @@ STOPS = {
 }
 
 
+# The modes whose runs build no broker, as the release holds them, before any test sets its own.
+REAL_NO_BROKER = switches._NO_BROKER
+
+
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    """Shadow1 as if its runs built no broker, so a stop there owes no wait for execution.
+
+    Most tests here are of the stops' writes and their lines, which every mode shares,
+    so they run on shadow1 where no wait is owed. The tests of the wait set their own,
+    and tests/test_ithildin_switches.py's test of the real set reads `REAL_NO_BROKER`.
+    """
+    monkeypatch.setattr(switches, "_NO_BROKER", frozenset({Mode.SHADOW, Mode.PAPER}))
+
+
 def ready(name: str = NAME) -> Memory:
     """A store whose releases read every kind, and whose journal holds its opening."""
     store = Memory()
@@ -67,7 +83,7 @@ def ready(name: str = NAME) -> Memory:
 
 
 def run(store, *argv: str, hub: Hub | None = None, caller=lambda: BY):
-    """Run one command on shadow1, where no wait is owed, since shadow builds no broker."""
+    """Run one command on shadow1, where `no_wait` owes no wait."""
     out, err = io.StringIO(), io.StringIO()
     made = Tools(store, caller, hub or Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
     code = ithildin.main(list(argv), tools=lambda _: made, out=out, err=err)
@@ -239,6 +255,7 @@ def test_a_pull_no_entry_serves_by_the_deadline_names_the_console_with_its_own_c
     assert code == ithildin.UNSERVED and slept == [90.0]
     assert "no entry says this pull's cancels are done" in out
     assert "cancel each order still open at the broker's own console" in out
+    assert NO_SITE[1:] not in out
 
 
 def test_a_pull_past_its_two_minutes_and_before_the_cutoff_reads_at_once(broker) -> None:
@@ -295,14 +312,36 @@ def test_a_wait_stopped_by_the_person_says_the_pull_stands(broker) -> None:
 
 
 def test_the_modes_with_no_broker_are_the_ones_execution_builds_none_for() -> None:
+    from ithildinruntime.execution.brokers.faults import Faults
     from ithildinruntime.runtime.execution_worker import _brokers
 
     built = {
         mode
         for mode in (Mode.SHADOW, Mode.PAPER)
-        if not isinstance(_brokers(mode, None, None, "a", None, "d", "r", None), Halt)
+        if not isinstance(_brokers(mode, None, None, "a", None, "d", "r", Faults()), Halt)
     }
-    assert switches._NO_BROKER == {Mode.SHADOW, Mode.PAPER} - built
+    assert REAL_NO_BROKER == {Mode.SHADOW, Mode.PAPER} - built
+    assert built == {Mode.SHADOW}
+
+
+def test_a_pull_on_shadow_waits_for_executions_entry(monkeypatch) -> None:
+    """Shadow builds the simulated broker, so a pull there reads the journal for its cancels."""
+    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
+    store = ready()
+    slept: list[float] = []
+    out, err = io.StringIO(), io.StringIO()
+    made = Tools(store, lambda: BY, Hub(), lambda: AT, writer=WRITER, sleep=slept.append)
+    code = ithildin.main(
+        ["switch", "pull", "--account", NAME], tools=lambda _: made, out=out, err=err
+    )
+    assert code == ithildin.UNSERVED and slept == [120.0]
+    said = out.getvalue() + err.getvalue()
+    assert "no entry says this pull's cancels are done" in said
+    assert "builds no broker yet" not in said
+    # Shadow's simulated broker has no console, so the step left to a person is another pull.
+    again = f"so pull the switch again with `ithildin switch pull --account {NAME}`, and tell"
+    assert again in said and f"fails the same way, since {NO_SITE}" in said
+    assert "at the broker's own console" not in said
 
 
 # switch clear
@@ -416,6 +455,9 @@ def test_a_strategy_off_creates_its_switch_journals_it_and_lists_its_orders() ->
     assert f"{order.client_order_id} (GLD, 1, Intended)" in out and "No sort runs yet" in out
     assert other.client_order_id not in out
     assert "beside a switch-off already set" not in out
+    # Shadow's simulated broker has no console, so only the kill switch cancels what rests.
+    assert "the kill switch cancels what rests, since shadow's simulated broker" in out
+    assert "broker's console" not in out
 
 
 def test_a_second_strategy_off_writes_a_version_of_its_own_and_journals_it() -> None:
@@ -1665,9 +1707,43 @@ def test_a_pull_on_an_account_with_a_broker_whose_write_is_unsure_names_the_cons
         assert "cancel each order still open at the broker's own console" in out
 
 
+def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -> None:
+    """Shadow's simulated broker has no console, so a pull it cannot confirm names its own step.
+
+    A write that was refused or may not have landed meets the same store on a
+    rerun, so it names the switch written by hand. A pull that stands names
+    another pull.
+    """
+    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
+    again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}`"
+    by_hand = "Meanwhile, write the switch blob by hand under the owner's role"
+    for answer, code in (
+        ("503 no answer", ithildin.UNREACHABLE),
+        ("403 AccessDenied", ithildin.REFUSED),
+    ):
+        store = Unsure(ready().blobs)
+        store.key, store.answer = SWITCH, answer
+        got, out, err = run(store, "switch", "pull", "--account", NAME)
+        said = out + err
+        assert got == code and by_hand in said and "tell the owner" in said
+        assert (
+            f"{by_hand}, the one person's credential shadow's bucket admits, as "
+            "docs/what-a-person-runs.md's steps under `ithildin switch pull` for when the tool "
+            f"cannot run say, and tell the owner, since {NO_SITE}"
+        ) in said
+        assert "operator" not in said
+        assert again not in said and "console" not in said
+    store = Unread(ready().blobs)
+    store.key = SWITCH
+    got, out, err = run(store, "switch", "pull", "--account", NAME)
+    assert got == ithildin.UNSERVED and "could not be read back" in out + err
+    assert again in out + err and "console" not in out + err
+
+
 @pytest.mark.parametrize(
     ("broker_built", "where"),
-    [(False, "no order rests there"), (True, "the broker's own console")],
+    # NAME is shadow's account, whose simulated broker has no console, so the step says so.
+    [(False, "no order rests there"), (True, NO_SITE)],
 )
 def test_a_journaled_switch_off_whose_orders_cannot_be_listed_says_where_they_are(
     broker_built, where, monkeypatch
@@ -1677,6 +1753,20 @@ def test_a_journaled_switch_off_whose_orders_cannot_be_listed_says_where_they_ar
     store = Afterwards(ready().blobs)
     code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
     assert code == ithildin.UNREACHABLE and where in err and "ithildin status" not in err
+    # On shadow the kill switch alone cancels what rests, so the line names it.
+    assert (f"ithildin switch pull --account {NAME}" in err) is broker_built
+
+
+def test_a_journaled_switch_off_on_paper_whose_orders_cannot_be_listed_names_the_console(
+    broker,
+) -> None:
+    store = Afterwards(ready(PAPER.name).blobs)
+    out, err = io.StringIO(), io.StringIO()
+    made = Tools(store, lambda: BY, Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
+    argv = ["strategy", "off", "--account", PAPER.name, "--strategy", CHAN]
+    assert _main_on(PAPER, argv, made, out, err) == ithildin.UNREACHABLE
+    said = err.getvalue()
+    assert f"Meanwhile, read and {switches._RESTING}" in said and NO_SITE[1:] not in said
 
 
 def test_a_stops_tag_read_that_is_refused_says_it_was_the_read() -> None:
@@ -1718,6 +1808,23 @@ def test_a_stop_whose_tag_read_meets_a_clear_writes_again(kind) -> None:
     assert named == (stands.etag, stands.stored_at)
 
 
+def test_a_switch_off_on_paper_whose_write_is_unsure_names_the_console(broker) -> None:
+    """A broker with a console has it named beside the kill switch, with no shadow step."""
+    for answer, then, want in (
+        ("503 no answer", "unread", ithildin.UNREACHABLE),
+        ("403 AccessDenied", "nothing", ithildin.REFUSED),
+    ):
+        store = Unsure(ready(PAPER.name).blobs)
+        store.key, store.then, store.answer = off_switch_key(PAPER.name, CHAN), then, answer
+        out, err = io.StringIO(), io.StringIO()
+        made = Tools(store, lambda: BY, Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
+        argv = ["strategy", "off", "--account", PAPER.name, "--strategy", CHAN]
+        assert _main_on(PAPER, argv, made, out, err) == want
+        said = err.getvalue()
+        stop = f"ithildin switch pull --account {PAPER.name}`, or cancel what rests at the broker's"
+        assert stop in said and NO_SITE[1:] not in said
+
+
 def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_fallback(
     broker,
 ) -> None:
@@ -1730,7 +1837,9 @@ def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_
         store.key, store.then, store.answer = OFF, then, answer
         code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
         assert code == want
-        assert f"ithildin switch pull --account {NAME}" in err and "broker's own console" in err
+        # The stop ends its sentence, and shadow's step stands as a sentence of its own.
+        assert f"ithildin switch pull --account {NAME}`. {NO_SITE[0].upper()}{NO_SITE[1:]}" in err
+        assert "broker's own console" not in err
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))

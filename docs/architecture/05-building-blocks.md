@@ -2208,6 +2208,7 @@ flowchart TB
     loop["runtime.loop<br/>the receive loop and the stage table"]
     supervisor["runtime.supervisor<br/>the supervisor"]
     tool["runtime.ithildin<br/>the ithildin tool"]
+    opening["runtime.opening<br/>opens a simulated account"]
 
     data --> core
     alpha --> core
@@ -2241,6 +2242,11 @@ flowchart TB
     tool --> core
     tool --> adapters
     tool --> journal
+    tool --> opening
+    opening --> core
+    opening --> adapters
+    opening --> execution
+    opening --> brokers
 ```
 
 An arrow means "may import". The diagram draws four rules.
@@ -2300,7 +2306,7 @@ An arrow means "may import". The diagram draws four rules.
 
      The one exception is its report to the session-ready check in CloudWatch, which goes through `adapters`.
    - Only the entry points read the plan's mode, and a module is handed only the decisions.
-3. **Only `runtime` imports `execution.brokers`**, and only the execution worker's entry point builds a broker, which it hands to `OrderPath` alone.
+3. **Only `runtime` imports `execution.brokers`**, and only the execution worker's entry point builds a broker, which it hands to `OrderPath` alone. `runtime.opening` imports the simulated broker only to write an account's first call and to check which calls its log holds, and builds no broker.
 4. **Only `runtime` imports `adapters`**, which holds the S3 and memory-backed folder stores, the S3 and folder read-only buckets, the SQS and named-pipe queues, the history and wall clocks, the sampler that asks the time servers, the alerts, which write an alarm line to the host's journal or post a page to the push topic, the reader of the VM's own memory and CPU, which monitoring's watch judges, and the supervisor's report to the session-ready check in CloudWatch. So each of the outside libraries in the table below is imported in one module.
 
    **Table:** The one module that imports each of five outside libraries
@@ -2313,7 +2319,7 @@ An arrow means "may import". The diagram draws four rules.
    | Alpaca's SDK | `execution.brokers` |
    | rfc8785, the one codec's canonical JSON | `core` |
 
-   The `ithildin` tool, which lives in `runtime.ithildin`, imports only `core`, `adapters` and `journal`. The supervisor imports those three and `runtime.loop`, as rule 2 says. The import test gives each of them that narrower arrow of its own and allows nothing more.
+   The `ithildin` tool, which lives in `runtime.ithildin`, imports only `core`, `adapters`, `journal` and `runtime.opening`. The supervisor imports the first three and `runtime.loop`, as rule 2 says. `runtime.opening` opens a backtest's or shadow's account in its journal and its simulated broker, so the tool's `account open` and a backtest open an account the same way. It imports `core`, `adapters`, `execution`'s opening and the simulated broker. The import test admits only those two modules of `execution` and its brokers, so the tool reaches no send, no kill switch and no risk gate through it. The import test gives each of the three that narrower arrow of its own and allows nothing more.
 
 ### How tests hold the rule
 

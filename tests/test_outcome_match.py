@@ -47,6 +47,7 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halts_prefix,
 )
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.journal import DecisionEntry, Journal
 from ithildinruntime.monitoring import MATCH_LATE, JobAges, MatchJob, Unread
 from ithildinruntime.runtime.supervisor.alarms import OUTCOME_MISMATCH, raised
@@ -136,11 +137,13 @@ class Case:
         self.mono += 0.5
         return self.mono
 
-    def match(self, run: str = TODAY.isoformat(), today: date = TODAY) -> Match:
+    def match(
+        self, run: str = TODAY.isoformat(), today: date = TODAY, mode: Mode = Mode.PAPER
+    ) -> Match:
         return Match(
             store=self.store,
             storage=self.storage,
-            mode=Mode.PAPER,
+            mode=mode,
             deployment="paper",
             account=ACCOUNT,
             run=run,
@@ -217,6 +220,12 @@ def test_a_market_order_is_in_flight_for_its_limit_and_one_on_close_to_close_plu
     assert in_flight_until(TimeInForce.DAY, AT, SESSIONS) == AT + IN_DOUBT_LIMIT
     assert in_flight_until(TimeInForce.CLS, AT, SESSIONS) == CLOSE + IN_FLIGHT_AFTER_CLOSE
     assert IN_FLIGHT_AFTER_CLOSE == timedelta(minutes=30)
+    # One the broker holds working on the close waits for the next session's close.
+    following = SESSIONS.after(AT.date()).close
+    assert in_flight_until(TimeInForce.CLS, AT, SESSIONS, working=True) == (
+        following + IN_FLIGHT_AFTER_CLOSE
+    )
+    assert in_flight_until(TimeInForce.DAY, AT, SESSIONS, working=True) == AT + IN_DOUBT_LIMIT
 
 
 @pytest.mark.parametrize(
@@ -237,16 +246,50 @@ def test_a_request_counts_as_unmatched_from_exactly_its_written_time(
     assert match.through == (case.journal.head().seq if halted else DECIDED - 1)
 
 
-def test_an_order_on_close_stays_in_flight_to_thirty_minutes_past_the_close(case: Case) -> None:
+@pytest.mark.parametrize("state", ["none", "Intended", "Approved"])
+def test_an_order_on_close_the_broker_never_took_leaves_flight_thirty_minutes_past_the_close(
+    case: Case, state: str
+) -> None:
     order = _moc(1, 5)
     case.decide(order, ref=case.publish())
-    case.route("Acknowledged", order)
+    case.route(state, order)
     case.at = CLOSE + IN_FLIGHT_AFTER_CLOSE - timedelta(seconds=1)
     case.match().run()
     assert case.halts() == []
     case.at += timedelta(seconds=1)
     case.match().run()
     assert len(case.halts()) == 1
+
+
+@pytest.mark.parametrize("state", ["Acknowledged", "PartlyFilled"])
+def test_an_order_on_close_the_broker_holds_working_stays_in_flight_to_the_next_close(
+    case: Case, state: str
+) -> None:
+    order = _moc(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route(state, order)
+    following = SESSIONS.after(AT.date()).close
+    case.at = following + IN_FLIGHT_AFTER_CLOSE - timedelta(seconds=1)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and case.raised == []
+    assert match.through == DECIDED - 1
+    case.at += timedelta(seconds=1)
+    case.match().run()
+    assert len(case.halts()) == 1
+
+
+def test_an_order_on_close_the_broker_ends_the_next_session_is_matched_at_once(
+    case: Case,
+) -> None:
+    order = _moc(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Filled", order)
+    case.at = CLOSE + IN_FLIGHT_AFTER_CLOSE + timedelta(hours=20)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and case.raised == []
+    assert match.through == case.journal.head().seq
 
 
 def test_an_order_in_doubt_stays_pending_under_its_own_deadline(case: Case) -> None:
@@ -309,6 +352,31 @@ def test_a_dropped_outcome_halts_that_strategy_alone_and_pages(case: Case) -> No
     assert "The operator clears it" in page.reason
     [record] = case.records()
     assert record.unmatched == 1
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_mismatchs_page_names_no_site_on_shadow_for_the_working_orders(
+    case: Case, mode: Mode
+) -> None:
+    """Shadow's simulated broker has no site, so the step for its working orders is `NO_SITE`."""
+    dropped = planned(1, 5)
+    ref = case.publish(_target(), _target(OTHER))
+    case.decide(dropped, targets=(_target(), _target(OTHER)), ref=ref)
+    case.route("Acknowledged", dropped)
+    case.at = AT + timedelta(hours=1)
+    case.match(mode=mode).run()
+    [page] = case.raised
+    orders = f"{dropped.client_order_id} (the broker's b1)"
+    if mode is Mode.SHADOW:
+        shown = NO_SITE[0].upper() + NO_SITE[1:]
+        assert f"Working orders that add to a position: {orders}. {shown}" in page.reason
+        assert "for a person to cancel at the broker" not in page.reason
+    else:
+        said = (
+            f"Working orders that add to a position, for a person to cancel at the broker: {orders}"
+        )
+        assert said in page.reason
+        assert NO_SITE[1:] not in page.reason
 
 
 @pytest.mark.parametrize(
