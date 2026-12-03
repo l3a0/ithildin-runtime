@@ -15,6 +15,7 @@ import pytest
 
 from ithildinruntime.adapters.ntfy import (
     PAGE_BYTES,
+    PING_ANSWER_BYTES,
     RUNBOOK,
     DayCount,
     Load,
@@ -28,6 +29,7 @@ from ithildinruntime.adapters.ntfy import (
     SummedDayCount,
     anchor,
     dead_man_ping,
+    https_ping,
     https_post,
     page_of,
 )
@@ -66,6 +68,22 @@ class Topic:
     @property
     def bodies(self) -> list[str]:
         return [body for _, body, _ in self.posts]
+
+
+class Heartbeats:
+    """A stand-in heartbeat service: each address pinged, and the status and body it answers."""
+
+    def __init__(self) -> None:
+        self.pinged: list[str] = []
+        self.status = 200
+        self.body = b"OK"
+        self.error: BaseException | None = None
+
+    def __call__(self, address: str) -> tuple[int, bytes]:
+        if self.error is not None:
+            raise self.error
+        self.pinged.append(address)
+        return self.status, self.body
 
 
 def pager(topic: Topic, refused: list | None = None, load: Load | None = None) -> Pager:
@@ -410,25 +428,61 @@ def test_a_count_with_another_writers_pages_added_warns_once_as_it_crosses() -> 
 
 
 def test_the_dead_man_ping_raises_on_any_answer_but_200_and_shows_no_address() -> None:
-    topic = Topic()
-    ping = dead_man_ping("https://hc-ping.example/secret-uuid", topic)
+    service = Heartbeats()
+    ping = dead_man_ping("https://hc-ping.example/secret-uuid", service)
     ping()
-    assert topic.posts == [("https://hc-ping.example/secret-uuid", "", {})]
+    assert service.pinged == ["https://hc-ping.example/secret-uuid"]
+    # Whitespace around the body is no part of the answer.
+    service.body = b"OK\r\n"
+    ping()
     for status in (201, 204, 302):
-        topic.status = status
+        service.status = status
         with pytest.raises(PingRefused, match=f"HTTP {status}"):
             ping()
-    topic.status = 404
+    service.status = 404
     with pytest.raises(PingRefused, match="HTTP 404") as raised:
         ping()
-    topic.error = OSError("https://hc-ping.example/secret-uuid is down")
+    service.error = OSError("https://hc-ping.example/secret-uuid is down")
     with pytest.raises(PingRefused, match="OSError") as again:
         ping()
     assert "secret-uuid" not in f"{raised.value} {again.value}"
-    alerts = NtfyAlerts(pager(Topic()), lambda: START, ping=ping)
+    # The channel's heartbeat sends the ping it holds, and nothing to the push topic.
+    topic = Topic()
+    alerts = NtfyAlerts(pager(topic), lambda: START, ping=ping)
     with pytest.raises(PingRefused):
         alerts.heartbeat()
+    assert topic.posts == []
     NtfyAlerts(pager(Topic()), lambda: START).heartbeat()
+
+
+@pytest.mark.parametrize("answer", ["OK (not found)", "OK (rate limited)"])
+def test_a_200_healthchecks_did_not_record_raises_naming_its_answer(answer: str) -> None:
+    service = Heartbeats()
+    service.body = f"{answer}\n".encode()
+    ping = dead_man_ping("https://hc-ping.example/secret-uuid", service)
+    with pytest.raises(PingRefused) as raised:
+        ping()
+    assert str(raised.value) == f"the heartbeat service answered HTTP 200 {answer}"
+
+
+def test_any_other_200_raises_naming_its_length_and_never_its_words() -> None:
+    service = Heartbeats()
+    ping = dead_man_ping("https://hc-ping.example/secret-uuid", service)
+    told = []
+    for body in (b"", b"ok", b"OK OK", b"hc-ping.example/secret-uuid", b"x" * PING_ANSWER_BYTES):
+        service.body = body
+        with pytest.raises(PingRefused) as raised:
+            ping()
+        told.append(str(raised.value))
+    assert told == [
+        "the heartbeat service answered HTTP 200 with 0 bytes that are not OK",
+        "the heartbeat service answered HTTP 200 with 2 bytes that are not OK",
+        "the heartbeat service answered HTTP 200 with 5 bytes that are not OK",
+        "the heartbeat service answered HTTP 200 with 27 bytes that are not OK",
+        f"the heartbeat service answered HTTP 200 with {PING_ANSWER_BYTES} bytes or more "
+        "that are not OK",
+    ]
+    assert not any("secret" in said for said in told)
 
 
 def test_the_count_of_pages_starts_again_each_utc_day() -> None:
@@ -510,6 +564,59 @@ class _Server(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, *args) -> None:
         pass
+
+
+class _Heartbeat(http.server.BaseHTTPRequestHandler):
+    taken: list[tuple[str, bytes]] = []
+    status = 200
+    body = b"OK"
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        _Heartbeat.taken.append((self.path, body))
+        self.send_response(_Heartbeat.status)
+        if _Heartbeat.status == 302:
+            self.send_header("Location", "/elsewhere")
+        self.send_header("Content-Length", str(len(_Heartbeat.body)))
+        self.end_headers()
+        self.wfile.write(_Heartbeat.body)
+
+    def do_GET(self) -> None:
+        _Heartbeat.taken.append((self.path, b""))
+        self.send_response(200)
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, *args) -> None:
+        pass
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "answer"),
+    [
+        (200, b"OK", (200, b"OK")),
+        (200, b"OK (not found)", (200, b"OK (not found)")),
+        (200, b"x" * 1000, (200, b"x" * PING_ANSWER_BYTES)),
+        (302, b"", (302, b"")),
+        (404, b"not found", (404, b"")),
+    ],
+)
+def test_https_ping_returns_the_status_and_no_more_of_the_body_than_its_bound(
+    status: int, body: bytes, answer: tuple[int, bytes]
+) -> None:
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Heartbeat)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    _Heartbeat.taken.clear()
+    _Heartbeat.status, _Heartbeat.body = status, body
+    try:
+        address = f"http://127.0.0.1:{server.server_address[1]}/check"
+        assert https_ping(address) == answer
+    finally:
+        server.shutdown()
+    # One empty post, and a redirect not followed.
+    assert _Heartbeat.taken == [("/check", b"")]
 
 
 @pytest.mark.parametrize("status", [200, 429, 302])

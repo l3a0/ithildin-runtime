@@ -116,11 +116,13 @@ from ithildinruntime.adapters.ntfy import (
     Load,
     NtfyAlerts,
     Pager,
+    PingPost,
     Post,
     Refusal,
     Repeats,
     SummedDayCount,
     dead_man_ping,
+    https_ping,
     https_post,
 )
 from ithildinruntime.core import (
@@ -1006,7 +1008,10 @@ def refused_since(forwarder_state: Path) -> Callable[[], datetime | None]:
 
 
 def monitoring_alerts(
-    settings: MonitoringSettings, timer: Timer, post: Post = https_post
+    settings: MonitoringSettings,
+    timer: Timer,
+    post: Post = https_post,
+    ping_post: PingPost = https_ping,
 ) -> NtfyAlerts:
     """Monitoring's channel: the push topic, with its count beside the forwarder's, and its ping.
 
@@ -1015,7 +1020,9 @@ def monitoring_alerts(
     push the server refuses is one `MONITORING` line of the host's journal, unless
     the journal cannot take it, naming
     the cause, the time and the answer and never the address, which is where the
-    dead-man check's description sends the owner.
+    dead-man check's description sends the owner. The ping goes through
+    `ping_post`, which returns the answer's body too, so a ping healthchecks.io
+    did not record reads as refused.
     """
     count = SummedDayCount(
         FileDayCount(settings.state / "pages.json"),
@@ -1031,7 +1038,7 @@ def monitoring_alerts(
             pass
 
     pager = _pager(settings.worker.environment.name, settings.push_address, post, count, refused)
-    return NtfyAlerts(pager, timer.now, ping=dead_man_ping(settings.dead_man_address, post))
+    return NtfyAlerts(pager, timer.now, ping=dead_man_ping(settings.dead_man_address, ping_post))
 
 
 def monitoring_main() -> None:

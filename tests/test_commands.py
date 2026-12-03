@@ -1309,7 +1309,7 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
 ) -> None:
     from datetime import UTC, datetime
 
-    from ithildinruntime.adapters.ntfy import Refusal
+    from ithildinruntime.adapters.ntfy import PingRefused, Refusal
     from ithildinruntime.core import Kind
     from ithildinruntime.runtime.forwarder import ForwarderState
     from ithildinruntime.runtime.settings import read_monitoring_settings
@@ -1330,7 +1330,14 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
         posts.append((address, body))
         return 200
 
-    alerts = entry.monitoring_alerts(settings, FixedTimer(at), post)
+    pinged: list[str] = []
+    answer = b"OK"
+
+    def ping_post(address: str) -> tuple[int, bytes]:
+        pinged.append(address)
+        return 200, answer
+
+    alerts = entry.monitoring_alerts(settings, FixedTimer(at), post, ping_post)
     assert "secret" not in repr(alerts)
     kind = Kind("test.kind", "Alarms on operations", "A worker restarted")
     alerts.alarm(kind("one", scope="1"))
@@ -1338,7 +1345,11 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
     assert [a for a, _ in posts] == ["https://ntfy.example/secret-topic"] * 3
     assert b"188 pages went out today" in posts[-1][1]
     alerts.heartbeat()
-    assert posts[-1] == ("https://hc-ping.example/secret-uuid", b"")
+    # The ping goes through its own post, which reads the answer, and never the pager's.
+    assert pinged == ["https://hc-ping.example/secret-uuid"] and len(posts) == 3
+    answer = b"OK (not found)"
+    with pytest.raises(PingRefused, match=r"OK \(not found\)"):
+        alerts.heartbeat()
     assert entry.refused_since(settings.forwarder_state)() == at
     forwarder.refused_file.write_text("{not json")
     with pytest.raises(ValueError):
