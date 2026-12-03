@@ -1,7 +1,8 @@
 """Deploy one commit's published image to shadow, or refuse to, for #322.
 
 publish.yml's `deploy` job runs this after its `publish` job has pushed and attested the
-runtime image, in the `shadow` GitHub environment, with the deploy role's credentials.
+runtime image, in the `shadow` GitHub environment, first without AWS credentials for steps
+1 to 3, then with the deploy role's credentials for all nine.
 docs/architecture/07-deployment.md's environment rule 1 lists the steps, and this takes
 them in this order.
 
@@ -18,8 +19,8 @@ them in this order.
    rollback leaves for the digest it replaced. A read that fails refuses, rather than
    reading as no block.
 5. **The attestation names `sign.yml` on `main`, built from this commit.**
-6. **The commit is still `main`'s head**, checked again, because the wait in step 3 can
-   be long.
+6. **The commit is still `main`'s head**, checked again, because a merge can land while
+   steps 4 and 5 run.
 7. **The digest is still not blocked**, checked again, because a rollback's block can
    land while the deploy runs.
 8. **The deploy record exists.** It is created only where none exists, which the bucket
@@ -37,8 +38,11 @@ that passed, a line naming the step that failed, what that step requires and why
 failed, in words of its own, and a count. It never prints what the
 AWS CLI or gh printed, which can name the account.
 
-Usage: `python3 scripts/deploy_shadow.py <owner/repo> <commit> <digest>`, with the run's
-id and attempt in `RUN`.
+Usage: `python3 scripts/deploy_shadow.py [--wait-for-apply] <owner/repo> <commit> <digest>`,
+with the run's id and attempt in `RUN`. `--wait-for-apply` takes steps 1 to 3 alone, which
+read GitHub and make no AWS call. The job runs them first, before it takes the deploy
+role's credentials, so a wait for the apply that outlasts the role's one-hour session
+leaves the full run a whole session for its AWS calls.
 """
 
 from __future__ import annotations
@@ -295,9 +299,9 @@ class Deploy:
             ("shadow's pin names the digest", self.pin),
         ]
 
-    def __call__(self) -> int:
+    def __call__(self, upto: int | None = None) -> int:
         steps = self.steps()
-        for count, (name, step) in enumerate(steps, start=1):
+        for count, (name, step) in enumerate(steps[:upto], start=1):
             try:
                 step()
             except Refused as why:
@@ -315,13 +319,25 @@ class Deploy:
                 print(f"{count - 1} of {len(steps)} steps passed. {left}")
                 return 1
             print(f"pass: {name}")
+        if upto is not None:
+            print(f"{upto} of {len(steps)} steps passed, before the job takes AWS credentials.")
+            return 0
         print(f"{len(steps)} of {len(steps)} steps passed. Shadow's pin names {self.digest}.")
         return 0
 
 
+# Steps 1 to 3 read GitHub alone, so the job runs them before it takes AWS credentials.
+# The wait for the apply can outlast the deploy role's one-hour session, and the full run
+# that follows finds the apply already passed.
+WAIT_STEPS = 3
+
+
 def main(argv: list[str], **seams) -> int:
+    upto = None
+    if argv[:1] == ["--wait-for-apply"]:
+        argv, upto = argv[1:], WAIT_STEPS
     if len(argv) != 3:
-        print("::error::Usage: deploy_shadow.py <owner/repo> <commit> <digest>")
+        print("::error::Usage: deploy_shadow.py [--wait-for-apply] <owner/repo> <commit> <digest>")
         return 1
     repo, commit, digest = argv
     if not COMMIT.fullmatch(commit):
@@ -334,7 +350,7 @@ def main(argv: list[str], **seams) -> int:
     if not run_id:
         print("::error::RUN, the run's id and attempt, is empty.")
         return 1
-    return Deploy(repo, commit, digest, run_id, **seams)()
+    return Deploy(repo, commit, digest, run_id, **seams)(upto)
 
 
 if __name__ == "__main__":

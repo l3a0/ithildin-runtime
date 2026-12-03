@@ -323,12 +323,19 @@ def vm_output() -> dict:
 
 
 def run_step(
-    tmp_path: Path, rollout_kind: str, before: str, named: str, newest: str
+    tmp_path: Path,
+    rollout_kind: str,
+    before: str,
+    named: str,
+    newest: str,
+    name: str = "Roll the VM out",
+    extra: dict[str, str] | None = None,
+    stub: str | None = None,
 ) -> tuple[int, list[list[str]]]:
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     (bin_ / "tofu").write_text(f"#!/bin/bash\necho '{json.dumps(vm_output())}'\n")
-    (bin_ / "aws").write_text(AWS_STUB)
+    (bin_ / "aws").write_text(stub or AWS_STUB)
     for stub in bin_.iterdir():
         stub.chmod(0o755)
     calls = tmp_path / "calls"
@@ -341,13 +348,19 @@ def run_step(
         "CALLS": str(calls),
         "NAMED": named,
         "NEWEST": newest,
+        "GITHUB_OUTPUT": str(tmp_path / "output"),
+        # The step's own settings that name no expression, such as LEG.
+        **{k: str(v) for k, v in step(name).get("env", {}).items() if "${{" not in str(v)},
+        **(extra or {}),
     }
     done = subprocess.run(
-        ["bash", "-e", "-o", "pipefail", "-c", step("Roll the VM out")["run"]],
+        ["bash", "-e", "-o", "pipefail", "-c", step(name)["run"]],
         cwd=ROOT,
         env=env,
         capture_output=True,
         text=True,
+        # A leg the step drops would sleep for real, so a regression fails rather than hangs.
+        timeout=60,
     )
     return done.returncode, [json.loads(line) for line in calls.read_text().splitlines()]
 
@@ -389,10 +402,10 @@ def test_the_plan_step_reads_the_saved_plan() -> None:
 
 def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
     seen = []
-    monkeypatch.setattr(rollout, "wait_create", lambda *a: seen.append(("wait", a)) or 0)
+    monkeypatch.setattr(rollout, "wait_create", lambda *a, **k: seen.append(("wait", a, k)) or 0)
     monkeypatch.setattr(rollout, "check", lambda *a: seen.append(("check", a)) or 0)
     monkeypatch.setattr(rollout, "refresh", lambda *a, **k: seen.append(("refresh", a, k)) or 0)
-    rollout.main(["wait-create", "--group", "g", "--limit", "9"])
+    rollout.main(["wait-create", "--group", "g", "--limit", "9", "--leg", "4"])
     rollout.main(["check", "--group", "g", "--template", "lt"])
     rollout.main(
         [
@@ -407,12 +420,31 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
             "9",
             "--before",
             "6",
+            "--leg",
+            "4",
+        ]
+    )
+    monkeypatch.setattr(rollout, "wait_refresh", lambda *a, **k: seen.append(("resume", a, k)) or 0)
+    rollout.main(
+        [
+            "wait-refresh",
+            "--group",
+            "g",
+            "--refresh-id",
+            "r-1",
+            "--version",
+            "7",
+            "--limit",
+            "9",
+            "--waited",
+            "5",
         ]
     )
     assert seen == [
-        ("wait", ("g", 9.0)),
+        ("wait", ("g", 9.0), {"leg": 4.0, "waited": 0.0}),
         ("check", ("g", "lt")),
-        ("refresh", ("g", "lt", "7", 9.0), {"before": 6}),
+        ("refresh", ("g", "lt", "7", 9.0), {"before": 6, "leg": 4.0}),
+        ("resume", ("g", "r-1", "7", 9.0), {"waited": 5.0}),
     ]
 
 
@@ -460,6 +492,7 @@ def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple
         ["bash", "-e", "-o", "pipefail", "-c", step("Read what the plan does to the VM")["run"]],
         cwd=ROOT,
         env=env,
+        timeout=60,
         capture_output=True,
         text=True,
     )
@@ -532,4 +565,327 @@ def test_the_step_fails_a_raised_capacity_that_comes_up_on_an_older_version(
     assert [c[1] for c in calls][-2:] == [
         "describe-auto-scaling-groups",
         "describe-launch-templates",
+    ]
+
+
+# -- a wait that outlasts one session of the apply role --------------------------------------
+
+
+def outputs(path: Path) -> dict[str, str]:
+    return dict(line.split("=", 1) for line in path.read_text().splitlines())
+
+
+def test_a_first_vm_still_coming_up_at_the_legs_end_hands_the_wait_on(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = Aws({"describe-auto-scaling-groups": [group_with(("Pending:Wait", "Healthy"))]})
+    assert (
+        rollout.wait_create("g", 4500, aws, clock, clock.sleep, leg=2900) == rollout.STILL_WAITING
+    )
+    assert 2900 < clock.now <= 2900 + rollout.POLL
+    assert outputs(tmp_path / "output") == {"again": "true", "waited": str(int(clock.now))}
+
+
+def test_the_second_leg_waits_only_what_is_left_and_fails_at_the_whole_limit(capsys) -> None:
+    clock = Clock()
+    aws = Aws({"describe-auto-scaling-groups": [group_with(("Pending:Wait", "Healthy"))]})
+    assert rollout.wait_create("g", 4500, aws, clock, clock.sleep, waited=2930) == 1
+    assert 1570 < clock.now <= 1570 + rollout.POLL
+    assert "within 4500 seconds" in capsys.readouterr().err
+
+
+def test_a_leg_that_reaches_the_whole_limit_fails_rather_than_handing_on(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = refreshing("InProgress")
+    assert rollout.refresh("g", "lt-1", "7", 2000, aws, clock, clock.sleep, leg=2900) == 1
+    assert not (tmp_path / "output").exists()
+    # The wait ends at the limit, not at the longer leg.
+    assert 2000 < clock.now <= 2000 + rollout.POLL
+
+
+def test_a_first_vm_leg_that_reaches_the_whole_limit_fails_at_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = Aws({"describe-auto-scaling-groups": [group_with(("Pending:Wait", "Healthy"))]})
+    assert rollout.wait_create("g", 2000, aws, clock, clock.sleep, leg=2900) == 1
+    assert not (tmp_path / "output").exists()
+    assert 2000 < clock.now <= 2000 + rollout.POLL
+
+
+def test_a_refresh_still_running_at_the_legs_end_hands_its_id_on(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = refreshing("InProgress")
+    assert (
+        rollout.refresh("g", "lt-1", "7", 4500, aws, clock, clock.sleep, leg=2900)
+        == rollout.STILL_WAITING
+    )
+    handed = outputs(tmp_path / "output")
+    assert handed["again"] == "true" and handed["refresh"] == "r-1"
+    assert 2900 < int(handed["waited"]) <= 2900 + rollout.POLL
+
+
+def test_the_second_leg_follows_the_same_refresh_to_its_end() -> None:
+    clock = Clock()
+    aws = refreshing("InProgress", "Successful")
+    assert rollout.wait_refresh("g", "r-1", "7", 4500, aws, clock, clock.sleep, waited=2930) == 0
+    assert not [c for c in aws.calls if c[1] == "start-instance-refresh"]
+    assert all(c[c.index("--instance-refresh-ids") + 1] == "r-1" for c in aws.calls)
+
+
+def test_the_second_leg_follows_a_refresh_only_for_what_is_left(capsys) -> None:
+    clock = Clock()
+    aws = refreshing("InProgress")
+    assert rollout.wait_refresh("g", "r-1", "7", 4500, aws, clock, clock.sleep, waited=2930) == 1
+    assert 1570 < clock.now <= 1570 + rollout.POLL
+    assert "had not ended within 4500 seconds" in capsys.readouterr().err
+
+
+def test_a_hand_off_counts_what_earlier_legs_waited(tmp_path: Path, monkeypatch) -> None:
+    """Today's job hands on once, from 0, but a later leg must carry the whole count."""
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = refreshing("InProgress")
+    code = rollout.wait_refresh(
+        "g", "r-1", "7", 4500, aws, clock, clock.sleep, leg=100, waited=2930
+    )
+    assert code == rollout.STILL_WAITING
+    assert int(outputs(tmp_path / "output")["waited"]) > 2930
+    (tmp_path / "output").unlink()
+    clock = Clock()
+    aws = Aws({"describe-auto-scaling-groups": [group_with(("Pending:Wait", "Healthy"))]})
+    code = rollout.wait_create("g", 4500, aws, clock, clock.sleep, leg=100, waited=2930)
+    assert code == rollout.STILL_WAITING
+    assert int(outputs(tmp_path / "output")["waited"]) > 2930
+
+
+@pytest.mark.parametrize("status", ["RollbackSuccessful", "Failed"])
+def test_a_refresh_that_fails_in_the_second_leg_fails_the_job(status) -> None:
+    clock = Clock()
+    aws = refreshing("InProgress", status)
+    assert rollout.wait_refresh("g", "r-1", "7", 4500, aws, clock, clock.sleep, waited=2930) == 1
+
+
+@pytest.mark.parametrize(
+    ("stderr", "said"),
+    [
+        (
+            "\nAn error occurred (ExpiredToken) when calling the DescribeInstanceRefreshes "
+            "operation: The security token included in the request is expired for "
+            "arn:aws:sts::123456789012:assumed-role/x\n",
+            ", ExpiredToken",
+        ),
+        # The newer CLI's form, as a refused cancel printed it on 2026-12-03.
+        (
+            "aws: [ERROR]: An error occurred (ActiveInstanceRefreshNotFound) when calling the "
+            "CancelInstanceRefresh operation: none for group x in 123456789012\n",
+            ", ActiveInstanceRefreshNotFound",
+        ),
+        ("An error occurred (403) when calling the HeadObject operation: Forbidden\n", ", 403"),
+        # A later parenthesis holding an ARN stays out of what is printed.
+        (
+            "An error occurred (AccessDenied) when calling the X operation: User "
+            "(arn:aws:sts::123456789012:assumed-role/x) is not authorized\n",
+            ", AccessDenied",
+        ),
+        # A number the length of an account id is no code, so nothing follows the exit code.
+        ("An error occurred (123456789012) when calling X: y\n", ""),
+    ],
+)
+def test_a_refused_aws_call_names_awss_error_code_and_never_the_account(
+    monkeypatch, stderr: str, said: str
+) -> None:
+    refused = subprocess.CompletedProcess([], 254, "", stderr)
+    monkeypatch.setattr(rollout.subprocess, "run", lambda *a, **k: refused)
+    with pytest.raises(SystemExit) as error:
+        rollout.aws(["autoscaling", "describe-instance-refreshes"])
+    assert str(error.value) == (
+        f"aws autoscaling describe-instance-refreshes failed with exit code 254{said}"
+    )
+
+
+def test_a_leg_with_nowhere_to_hand_on_fails(monkeypatch, capsys) -> None:
+    """The job reads 75 as handed on, so a leg that cannot write the hand-off fails."""
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    clock = Clock()
+    aws = refreshing("InProgress")
+    assert rollout.refresh("g", "lt-1", "7", 4500, aws, clock, clock.sleep, leg=2900) == 1
+    assert "no GITHUB_OUTPUT to hand the wait on to" in capsys.readouterr().out
+
+
+def test_each_leg_fits_in_one_session_of_the_apply_role_and_together_they_cover_the_wait() -> None:
+    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
+    limit = hook + 900
+    roles = (ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()
+    apply = roles[roles.index('resource "aws_iam_role" "apply"') :]
+    apply = apply[: apply.index("\nresource ")]
+    # No limit of its own, so IAM's default of an hour holds.
+    assert "max_session_duration" not in apply
+    session = 3600
+    # A step with no leg waits the whole limit in one session, which is the fault itself.
+    leg = int(step("Roll the VM out").get("env", {}).get("LEG", limit))
+    # Each leg leaves ten minutes of its session for the calls around the wait.
+    assert leg + rollout.POLL + 600 <= session
+    assert limit - leg + rollout.POLL + 600 <= session
+    names = [s.get("name") for s in JOB["steps"]]
+    renew = names.index("Renew the credentials for the rollout")
+    assert names[renew + 1 : renew + 4] == [
+        "Roll the VM out",
+        "Renew the credentials for the rest of the rollout",
+        "Finish rolling the VM out",
+    ]
+    first = next(s for s in JOB["steps"] if "configure-aws-credentials" in s.get("uses", ""))
+    for name in (
+        "Renew the credentials for the rollout",
+        "Renew the credentials for the rest of the rollout",
+    ):
+        assert step(name)["uses"] == first["uses"]
+        assert step(name)["with"] == first["with"]
+    for name in ("Renew the credentials for the rest of the rollout", "Finish rolling the VM out"):
+        assert step(name)["if"] == "steps.roll.outputs.again == 'true'"
+
+
+AWS_SLOW_STUB = AWS_STUB.replace(
+    'refreshes = [{"Status": "Successful"}]',
+    'refreshes = [{"Status": os.environ.get("REFRESH_STATUS", "Successful")}]',
+).replace(
+    '"LifecycleState": "InService"', '"LifecycleState": os.environ.get("VM_STATE", "InService")'
+)
+
+
+def test_the_step_hands_a_refresh_still_running_to_the_finishing_step(tmp_path: Path) -> None:
+    """Under bash, a leg that ends with time left passes the step and names the refresh.
+    A leg of -1 ends before the first read, so the test waits for nothing."""
+    code, _ = run_step(
+        tmp_path,
+        "refresh",
+        "6",
+        "6",
+        "7",
+        extra={"REFRESH_STATUS": "InProgress", "LEG": "-1"},
+        stub=AWS_SLOW_STUB,
+    )
+    assert code == 0
+    handed = outputs(tmp_path / "output")
+    assert handed["again"] == "true" and handed["refresh"] == "r-1"
+    assert handed["group"] == "ithildin-shadow-vm" and handed["limit"] == "4500"
+
+
+def finish_after_a_handed_leg(
+    tmp_path: Path, rollout_kind: str, then: dict[str, str] | None = None
+) -> tuple[int, list[list[str]]]:
+    """Run `Roll the VM out` with a leg that ends at once, then `Finish rolling the VM out`
+    with its own `${{ }}` settings read from what the first step wrote, as GitHub reads them.
+    So a renamed output fails here rather than reaching the job as an empty value."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    before = "0" if rollout_kind == "create" else "6"
+    code, _ = run_step(first, rollout_kind, before, "7", "7", extra={"LEG": "-1"})
+    assert code == 0
+    written = outputs(first / "output")
+    resolved = {}
+    for key, value in step("Finish rolling the VM out")["env"].items():
+        found = re.fullmatch(r"\$\{\{ steps\.(\w+)\.outputs\.(\w+) \}\}", str(value))
+        if not found:
+            continue
+        source, name = found.groups()
+        if source == "vm":
+            assert name == "rollout"
+            resolved[key] = rollout_kind
+        else:
+            assert source == "roll", value
+            # GitHub reads an output nobody wrote as empty, which a create's `refresh` is.
+            assert name in written or (name == "refresh" and rollout_kind == "create"), name
+            resolved[key] = written.get(name, "")
+    condition = re.fullmatch(
+        r"steps\.roll\.outputs\.(\w+) == '(\w+)'", step("Finish rolling the VM out")["if"]
+    )
+    assert written[condition.group(1)] == condition.group(2)
+    return run_step(
+        second,
+        rollout_kind,
+        before,
+        "7",
+        "7",
+        name="Finish rolling the VM out",
+        extra={**resolved, **(then or {})},
+        stub=AWS_SLOW_STUB,
+    )
+
+
+@pytest.mark.parametrize("status", ["RollbackSuccessful", "Failed"])
+def test_a_refresh_that_fails_in_the_finishing_step_fails_it(tmp_path: Path, status) -> None:
+    code, _ = finish_after_a_handed_leg(tmp_path, "refresh", then={"REFRESH_STATUS": status})
+    assert code != 0
+
+
+def test_a_finishing_step_past_the_limit_fails_without_checking(tmp_path: Path) -> None:
+    # Waited past the limit, so the leg ends before any read. A VM still coming up with time
+    # left is the fake-clock case of the second leg's own test.
+    then = {"WAITED": "4600"}
+    code, calls = finish_after_a_handed_leg(tmp_path, "create", then=then)
+    assert code != 0
+    assert "describe-launch-templates" not in [c[1] for c in calls]
+
+
+def test_the_finishing_step_follows_the_handed_refresh(tmp_path: Path) -> None:
+    code, calls = finish_after_a_handed_leg(tmp_path, "refresh")
+    assert code == 0
+    assert [c[1] for c in calls] == ["describe-instance-refreshes"]
+    assert calls[0][calls[0].index("--instance-refresh-ids") + 1] == "r-1"
+
+
+@pytest.mark.parametrize("status", ["RollbackSuccessful", "Failed"])
+def test_a_refresh_that_fails_within_the_first_leg_fails_the_step(tmp_path: Path, status) -> None:
+    code, _ = run_step(
+        tmp_path, "refresh", "6", "6", "7", extra={"REFRESH_STATUS": status}, stub=AWS_SLOW_STUB
+    )
+    assert code != 0
+    assert "again" not in outputs(tmp_path / "output")
+
+
+def test_the_step_hands_a_first_vm_still_coming_up_to_the_finishing_step(tmp_path: Path) -> None:
+    code, calls = run_step(
+        tmp_path,
+        "create",
+        "0",
+        "7",
+        "7",
+        extra={"LEG": "-1", "VM_STATE": "Pending:Wait"},
+        stub=AWS_SLOW_STUB,
+    )
+    assert code == 0
+    handed = outputs(tmp_path / "output")
+    assert handed["again"] == "true" and handed["template"] == "lt-1"
+    # The check waits for the finishing step, once the VM is in service.
+    assert "describe-launch-templates" not in [c[1] for c in calls]
+
+
+def test_each_wait_in_the_job_names_its_leg_or_what_the_first_leg_waited() -> None:
+    """A wait with no leg, or a second leg that does not count the first, would run past
+    one session of the apply role. The step tests end a leg at once, so they cannot see it."""
+    roll = step("Roll the VM out")["run"]
+    finish = step("Finish rolling the VM out")["run"]
+    # Each command runs from its name to the next python3 call.
+    for command in ("vm_rollout.py wait-create", "vm_rollout.py refresh"):
+        line = roll[roll.index(command) :].split("python3")[0]
+        assert '--leg "$LEG"' in line and "|| code=$?" in line, command
+    for command in ("vm_rollout.py wait-create", "vm_rollout.py wait-refresh"):
+        line = finish[finish.index(command) :].split("python3")[0]
+        assert '--waited "$WAITED"' in line, command
+
+
+def test_the_finishing_step_waits_for_a_first_vm_and_checks(tmp_path: Path) -> None:
+    code, calls = finish_after_a_handed_leg(tmp_path, "create")
+    assert code == 0
+    assert [c[1] for c in calls][-2:] == [
+        "describe-launch-templates",
+        "describe-auto-scaling-groups",
     ]

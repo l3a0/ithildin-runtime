@@ -55,6 +55,7 @@ __all__ = [
     "CostModel",
     "DataSource",
     "Host",
+    "PingRefused",
     "Progress",
     "Queue",
     "RiskGate",
@@ -352,6 +353,14 @@ class Bucket(Protocol):
         ...
 
 
+class PingRefused(Exception):
+    """A dead-man ping the heartbeat service did not take, or did not answer.
+
+    Its words name the answer and never the check's address, which is the check's
+    only password, so monitoring writes them to the host's journal as they are.
+    """
+
+
 class Alerts(Protocol):
     """Where an alarm goes: the host's journal, or the environment's push topic.
 
@@ -362,4 +371,10 @@ class Alerts(Protocol):
 
     def alarm(self, alarm: Alarm) -> None: ...
 
-    def heartbeat(self) -> None: ...
+    def heartbeat(self) -> None:
+        """Ping the dead-man check, raising `PingRefused` when the service did not take it.
+
+        A `PingRefused`'s words carry no address. Any other error an adapter
+        raises may, so a caller names it by its type alone.
+        """
+        ...

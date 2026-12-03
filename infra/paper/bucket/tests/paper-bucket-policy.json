@@ -43,7 +43,8 @@
         "arn:aws:s3:::ithildin-runtime-paper/journal/*",
         "arn:aws:s3:::ithildin-runtime-paper/sim/*",
         "arn:aws:s3:::ithildin-runtime-paper/release/deploys/*",
-        "arn:aws:s3:::ithildin-runtime-paper/accounts/*/halts/*"
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/*/halts/*",
+        "arn:aws:s3:::ithildin-runtime-paper/drills/*"
       ],
       "Sid": "RefuseCreateOnlyWritesWithoutIfNoneMatch"
     },
@@ -59,7 +60,8 @@
         "arn:aws:s3:::ithildin-runtime-paper/journal/*",
         "arn:aws:s3:::ithildin-runtime-paper/sim/*",
         "arn:aws:s3:::ithildin-runtime-paper/release/deploys/*",
-        "arn:aws:s3:::ithildin-runtime-paper/accounts/*/halts/*"
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/*/halts/*",
+        "arn:aws:s3:::ithildin-runtime-paper/drills/*"
       ],
       "Sid": "RefuseCreateOnlyDeletes"
     },

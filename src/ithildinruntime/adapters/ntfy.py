@@ -50,10 +50,19 @@ writes it as a marker, timed by the forwarder's own clock as it learns of the
 refusal, that monitoring reads before each dead-man ping.
 
 **Monitoring's own channel.** `NtfyAlerts` is monitoring's `Alerts`, and its
-`heartbeat` sends the dead-man ping `dead_man_ping` makes, which raises
-`PingRefused` on any answer but 200. Monitoring posts from the forwarder's
-address, so its count is a `SummedDayCount`, which adds the forwarder's pages,
-and the warning goes out once as the sum crosses `Load.warn_at`.
+`heartbeat` sends the dead-man ping `dead_man_ping` makes. Monitoring posts
+from the forwarder's address, so its count is a `SummedDayCount`, which adds the
+forwarder's pages, and the warning goes out once as the sum crosses
+`Load.warn_at`.
+
+**A ping that did not land.** healthchecks.io answers a ping it recorded with
+200 and the body `OK`. It answers 200 with `OK (not found)` for an address that
+names no check, and with `OK (rate limited)` for a check pinged more than 5
+times a minute, and records neither. So `https_ping` returns the body's first
+`PING_ANSWER_BYTES` beside the status, and `dead_man_ping` raises `PingRefused`
+on any answer but 200 with `OK`. Its words name either of those two bodies, and
+any other body by its length alone, since a server that is not healthchecks.io
+could answer with anything, the address included.
 """
 
 from __future__ import annotations
@@ -66,25 +75,28 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 
-from ithildinruntime.core import Alarm, Kind
+from ithildinruntime.core import Alarm, Kind, PingRefused
 
 __all__ = [
     "PAGE_BYTES",
     "PAGES_NEAR_LIMIT",
+    "PING_ANSWER_BYTES",
     "RUNBOOK",
     "DayCount",
     "Load",
     "NtfyAlerts",
     "Page",
     "Pager",
-    "Post",
+    "PingPost",
     "PingRefused",
+    "Post",
     "PushRefused",
     "Refusal",
     "Repeats",
     "Sent",
     "SummedDayCount",
     "dead_man_ping",
+    "https_ping",
     "https_post",
     "page_of",
 ]
@@ -101,6 +113,15 @@ PAGES_NEAR_LIMIT = Kind(
 # Who posts and how: the address, the body, the headers, and the status the server answered.
 # An error raised means no answer.
 Post = Callable[[str, bytes, Mapping[str, str]], int]
+
+# How the dead-man ping posts: the address, then the status and the body's first bytes.
+# An error raised means no answer.
+PingPost = Callable[[str], tuple[int, bytes]]
+
+# The most of a ping's answer read. healthchecks.io's longest, `OK (rate limited)`, is 17 bytes.
+PING_ANSWER_BYTES = 64
+# The answers healthchecks.io's Pinging API gives with status 200 for a ping it did not record.
+_NOT_RECORDED = (b"OK (not found)", b"OK (rate limited)")
 
 
 @dataclass(frozen=True)
@@ -237,6 +258,20 @@ def https_post(address: str, body: bytes, headers: Mapping[str, str], timeout: f
         return int(error.code)
 
 
+def https_ping(address: str, timeout: float = 10.0) -> tuple[int, bytes]:
+    """Post an empty body to `address`, and return the status and the answer's first bytes.
+
+    It reads at most `PING_ANSWER_BYTES` of the answer, and follows no redirect,
+    so a redirect reads as its own status, as `https_post`'s does.
+    """
+    request = urllib.request.Request(address, data=b"", method="POST")
+    try:
+        with _OPENER.open(request, timeout=timeout) as answer:
+            return int(answer.status), answer.read(PING_ANSWER_BYTES)
+    except urllib.error.HTTPError as error:
+        return int(error.code), b""
+
+
 class Pager:
     """Pages each alarm's cause once and again at its interval, through `post` to `address`."""
 
@@ -365,25 +400,32 @@ class Pager:
         return Sent.REFUSED
 
 
-class PingRefused(Exception):
-    """A dead-man ping the heartbeat service did not take, or did not answer."""
+def dead_man_ping(address: str, post: PingPost = https_ping) -> Callable[[], None]:
+    """The ping of one healthchecks.io check, raising `PingRefused` on any answer but 200 `OK`.
 
-
-def dead_man_ping(address: str, post: Post = https_post) -> Callable[[], None]:
-    """The ping of one healthchecks.io check, which raises `PingRefused` on any answer but 200.
-
-    The address is the check's only password, so no error here shows it.
+    The address is the check's only password, so no error here shows it. A body
+    is named only when it is one of the two healthchecks.io gives for a ping it
+    did not record, and any other by its length as read, whitespace included.
     """
 
     def ping() -> None:
         try:
-            status = post(address, b"", {})
+            status, body = post(address)
         except Exception as error:
             raise PingRefused(
                 f"the heartbeat service gave no answer: {type(error).__name__}"
             ) from None
         if status != 200:
             raise PingRefused(f"the heartbeat service answered HTTP {status}")
+        said = body.strip()
+        if said == b"OK":
+            return
+        if said in _NOT_RECORDED:
+            raise PingRefused(f"the heartbeat service answered HTTP 200 {said.decode()}")
+        more = " or more" if len(body) >= PING_ANSWER_BYTES else ""
+        raise PingRefused(
+            f"the heartbeat service answered HTTP 200 with {len(body)} bytes{more} that are not OK"
+        )
 
     return ping
 

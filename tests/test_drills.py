@@ -1,0 +1,544 @@
+"""`ithildin drill record`: a drill's record, its key, its format and the rows it may name.
+
+Each command runs against a store in memory and a caller named by a fixed ARN,
+so nothing here reaches AWS. docs/halts-and-drills.md is read for each row a
+drill names, so a renamed row or a moved gate fails here before a record names
+a row no gate reads, and docs/what-a-person-runs.md for the short names it gives
+steps for, so the tool records no drill the page has no steps for.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from ithildinruntime.core import (
+    ACCOUNTS,
+    DRILL_RECORD_FORMAT,
+    DRILLS,
+    PLAN_FORMAT,
+    DrillRecord,
+    Mode,
+    Plan,
+    StoreUnavailable,
+    SupervisorStart,
+    decode,
+    drill_record_key,
+    encode,
+    plan_key,
+    release_pin_key,
+    supervisor_start_key,
+)
+from ithildinruntime.runtime import ithildin
+from ithildinruntime.runtime.ithildin.clears import Tools
+from ithildinruntime.runtime.ithildin.drills import drill_record
+from tests.support.journals import BY, Memory
+
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+DOC = DOCS / "halts-and-drills.md"
+RUNBOOK = DOCS / "what-a-person-runs.md"
+NOW = datetime(2026, 12, 3, 22, 0, tzinfo=UTC)
+SESSION = "2026-12-03"
+DIGEST = "sha256:" + "a" * 64
+OTHER = "sha256:" + "b" * 64
+# A release whose digest holds 12 decimal digits in a row, 770347762413, which the account-id
+# form refuses wherever the digest is not passed over.
+TWELVE_DIGITS = "sha256:5fe2fc7c" + "e" * 42 + "770347762413d1"
+
+
+class Hub:
+    def merge_commit(self, pull_request: int) -> str | None:
+        raise AssertionError("a drill's record runs no release check")
+
+    def contains(self, commit: str, reader: str) -> bool:
+        raise AssertionError("a drill's record runs no release check")
+
+
+def started(
+    store: Memory,
+    release: str,
+    count: int = 1,
+    deployment: str = "shadow",
+    boot: str = "boot1",
+    at: datetime = NOW,
+) -> None:
+    """Store one supervisor start of the session, on `release`."""
+    start = SupervisorStart(1, deployment, SESSION, boot, count, release, at)
+    store.blobs[supervisor_start_key(deployment, SESSION, boot, count)] = encode(start)
+    store._keys = sorted(store.blobs)
+
+
+def planned(release: str = DIGEST, pin: str = OTHER) -> Memory:
+    """A store holding the session's plan and its supervisor's start, which ran `release`.
+
+    It holds a pin naming `pin` too. The pin names the release the next session
+    takes, so it differs from the session's by default, as it does after a
+    merge during the session.
+    """
+    store = Memory()
+    plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.SHADOW, release, (), ())
+    store.blobs[plan_key("shadow", SESSION)] = encode(plan)
+    started(store, release)
+    store.blobs[release_pin_key()] = json.dumps({"digest": pin}).encode()
+    store._keys = sorted(store.blobs)
+    return store
+
+
+def run(store: Memory, *argv: str) -> tuple[int, str, str]:
+    out, err = io.StringIO(), io.StringIO()
+    made = Tools(store, lambda: BY, Hub(), lambda: NOW)
+    code = ithildin.main(list(argv), tools=lambda _: made, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def record(drill: str, *more: str, session: str = SESSION) -> list[str]:
+    return [
+        "drill",
+        "record",
+        "--account",
+        "shadow1",
+        "--drill",
+        drill,
+        "--session",
+        session,
+        *more,
+    ]
+
+
+def stored(store: Memory, drill: str) -> DrillRecord:
+    return decode(store.blobs[drill_record_key(drill, NOW)], DrillRecord)
+
+
+def _rows() -> set[tuple[str, str]]:
+    """Each row of the doc's tables, by its first cell and its last, the gate."""
+    found = set()
+    for line in DOC.read_text().splitlines():
+        if line.startswith("| ") and not line.startswith("| ---"):
+            cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+            found.add((cells[0], cells[-1]))
+    return found
+
+
+@pytest.mark.parametrize("drill", sorted(DRILLS))
+def test_each_drill_names_a_row_the_doc_holds_with_its_gate(drill: str) -> None:
+    row = DRILLS[drill]
+    assert (row.row, row.gate) in _rows(), f"{row.row!r} with gate {row.gate!r} is no row"
+    assert re.fullmatch(r"[a-z]+(-[a-z]+)*", drill)
+
+
+def test_the_tool_records_exactly_the_drills_the_runbook_gives_steps_for() -> None:
+    text = RUNBOOK.read_text()
+    table = text.split("**Table:** Each drill's short name and the row it records", 1)[1]
+    rows = re.findall(
+        r"^\| `([a-z-]+)` \| ([^|]+?) \| (Yes|No) \|$", table.split("\n\n", 2)[1], re.M
+    )
+    assert {name: (row, push == "Yes") for name, row, push in rows} == {
+        name: (drill.row, drill.push) for name, drill in DRILLS.items()
+    }
+
+
+def test_a_drill_that_held_is_recorded_on_the_digest_its_session_ran() -> None:
+    store = planned()
+    code, out, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "no blob"))
+    assert (code, err) == (0, "")
+    made = stored(store, "absent-switch")
+    assert made == DrillRecord(
+        DRILL_RECORD_FORMAT,
+        "absent-switch",
+        "An absent switch",
+        "paper",
+        "shadow",
+        "shadow",
+        SESSION,
+        DIGEST,
+        NOW,
+        True,
+        None,
+        None,
+        BY,
+        "no blob",
+    )
+    assert decode(encode(made), DrillRecord) == made
+    said = "drills/absent-switch/20261203T220000.000000Z.json: the outcome held, in the session"
+    assert f"{said} of {SESSION} on {DIGEST}" in out
+
+
+def test_a_drill_that_failed_and_a_push_that_never_came_are_recorded_so() -> None:
+    store = planned()
+    argv = record("supervisor-restarted", "--outcome", "failed", "--push", "missing")
+    code, out, _ = run(store, *argv, "--note", "no page")
+    assert code == 0
+    made = stored(store, "supervisor-restarted")
+    assert (made.held, made.push, made.email) == (False, False, None)
+    assert "the outcome did not hold, the push did not arrive" in out
+
+
+def test_the_record_names_the_accounts_environment_and_deployment_not_its_mode() -> None:
+    shadow = ACCOUNTS["shadow1"]
+    place = type(shadow)(
+        "ci1", "ci", shadow.mode, "ci-run", shadow.region, shadow.bucket, shadow.strategies
+    )
+    store = Memory()
+    plan = Plan(PLAN_FORMAT, "ci-run", SESSION, Mode.SHADOW, DIGEST, (), ())
+    store.blobs[plan_key("ci-run", SESSION)] = encode(plan)
+    started(store, DIGEST, deployment="ci-run")
+    made = Tools(store, lambda: BY, Hub(), lambda: NOW)
+    said: list[str] = []
+    drill_record(made, place, "absent-switch", SESSION, True, None, None, "no blob", said.append)
+    written = stored(store, "absent-switch")
+    assert (written.environment, written.deployment, written.digest) == ("ci", "ci-run", DIGEST)
+    assert "on ci at" in said[0]
+
+
+@pytest.mark.parametrize(
+    ("argv", "said"),
+    [
+        (record("no-such", "--outcome", "held"), "names no drill this tool records"),
+        (record("push-topic", "--outcome", "held"), "sends a page, so give --push"),
+        (record("absent-switch", "--outcome", "held", "--push", "arrived"), "sends no page"),
+        (
+            record("push-topic", "--outcome", "held", "--push", "arrived", "--email", "arrived"),
+            ("sends no page that --email"),
+        ),
+        (record("absent-switch", "--outcome", "held", session="2026-12-02"), "is not stored"),
+        (record("absent-switch", "--outcome", "held", session="2026-13-01"), "no session date"),
+        (record("absent-switch", "--outcome", "held", session="2026-12-3"), "no session date"),
+        (record("absent-switch", "--outcome", "held", session="today"), "no session date"),
+    ],
+)
+def test_a_record_that_would_mislead_is_refused_and_nothing_is_written(
+    argv: list[str], said: str
+) -> None:
+    store = planned()
+    code, out, err = run(store, *argv, "--note", "what it showed")
+    assert code == ithildin.REFUSED and out == "" and said in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+class Unreadable(Memory):
+    def get(self, key: str) -> bytes:
+        raise StoreUnavailable(key, "no answer")
+
+
+def test_a_plan_the_store_cannot_read_is_unreachable_and_nothing_is_written() -> None:
+    store = Unreadable(planned().blobs)
+    code, out, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert (code, out) == (ithildin.UNREACHABLE, "") and "could not be read" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_a_session_whose_supervisor_restarted_on_another_release_is_refused() -> None:
+    store = planned()
+    started(store, DIGEST, count=1)
+    started(store, OTHER, count=2)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and f"started the supervisor on {OTHER}" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_the_restart_drills_own_session_is_recorded() -> None:
+    store = planned()
+    started(store, DIGEST, count=2, at=NOW + timedelta(minutes=5))
+    started(store, DIGEST, boot="boot2", at=NOW + timedelta(hours=1))
+    argv = record("supervisor-restarted", "--outcome", "held", "--push", "arrived")
+    code, _, err = run(store, *argv, "--note", "one restart, then beats")
+    assert (code, err) == (0, "")
+    assert stored(store, "supervisor-restarted").digest == DIGEST
+
+
+def test_a_start_before_the_plan_on_another_release_is_passed_over() -> None:
+    store = planned()
+    started(store, OTHER, boot="boot0", at=NOW - timedelta(minutes=10))
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert (code, err) == (0, "")
+    assert stored(store, "absent-switch").digest == DIGEST
+
+
+def test_a_start_on_another_release_at_the_same_instant_as_the_plans_is_refused() -> None:
+    store = planned()
+    started(store, OTHER, boot="boot0", at=NOW)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and f"started the supervisor on {OTHER}" in err
+
+
+def test_another_release_between_two_starts_on_the_plans_is_refused() -> None:
+    store = planned()
+    started(store, OTHER, count=2, at=NOW + timedelta(minutes=5))
+    started(store, DIGEST, count=3, at=NOW + timedelta(minutes=10))
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and f"started the supervisor on {OTHER}" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_a_session_whose_starts_all_ran_another_release_is_refused() -> None:
+    store = planned()
+    for key in [key for key in store.blobs if "/starts/" in key]:
+        del store.blobs[key]
+    started(store, OTHER)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and f"holds no supervisor start on {DIGEST}" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+class StartsUnlisted(Memory):
+    def list(self, prefix: str, after: str | None) -> list[str]:
+        if "/starts/" in prefix:
+            raise StoreUnavailable(prefix, "no answer")
+        return super().list(prefix, after)
+
+
+class StartUnread(Memory):
+    def get(self, key: str) -> bytes:
+        if "/starts/" in key:
+            raise StoreUnavailable(key, "no answer")
+        return super().get(key)
+
+
+@pytest.mark.parametrize(
+    ("kind", "said"), [(StartsUnlisted, "could not be listed"), (StartUnread, "could not be read")]
+)
+def test_starts_the_store_cannot_list_or_read_are_unreachable(kind: type, said: str) -> None:
+    store = kind(planned().blobs)
+    code, out, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert (code, out) == (ithildin.UNREACHABLE, "") and said in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_a_start_that_is_no_supervisor_start_is_refused() -> None:
+    store = planned()
+    store.blobs[supervisor_start_key("shadow", SESSION, "boot1", 2)] = b'{"release": "x"}'
+    store._keys = sorted(store.blobs)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and "is no supervisor start this checkout reads" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_a_session_with_no_supervisor_start_is_refused() -> None:
+    store = planned()
+    for key in [key for key in store.blobs if "/starts/" in key]:
+        del store.blobs[key]
+    store._keys = sorted(store.blobs)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and "holds no supervisor start" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+@pytest.mark.parametrize(
+    ("deployment", "session", "mode"),
+    [
+        ("other", SESSION, Mode.SHADOW),
+        ("shadow", "2026-12-02", Mode.SHADOW),
+        ("shadow", SESSION, Mode.PAPER),
+    ],
+)
+def test_a_plan_of_another_session_at_the_key_is_refused(
+    deployment: str, session: str, mode: Mode
+) -> None:
+    store = planned()
+    plan = Plan(PLAN_FORMAT, deployment, session, mode, DIGEST, (), ())
+    store.blobs[plan_key("shadow", SESSION)] = encode(plan)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and "not this account's session" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_bytes_at_the_plan_key_that_are_no_plan_are_refused() -> None:
+    store = planned()
+    store.blobs[plan_key("shadow", SESSION)] = json.dumps({"release": DIGEST}).encode()
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and "is no plan this checkout reads" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+@pytest.mark.parametrize("release", [DIGEST + "0", "sha256:" + "a" * 63, "sha256:" + "A" * 64])
+def test_a_plan_that_names_no_digest_is_refused(release: str) -> None:
+    store = planned(release=release)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and "names no digest" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "  ",
+        "ran as 123456789012",
+        "denied to arn:aws:sts::x:assumed-role/y",
+        "on i-0123456789abcdef0",
+        "posted to https://example.test/hook",
+        "posted to https://hooks.example",
+        "pinged 0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+        "pinged 0B1C2D3E-4F50-4A6B-8C7D-9E0F1A2B3C4D",
+        "ping_0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+        "vm_i-0123456789abcdef0",
+        "on i-0123456789abcdef0_vm",
+        "pinged 0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d_ok",
+        "boot 3f2a9c1e4b5d4e6f8a7b9c0d1e2f3a4b restarted",
+        "posted to HTTPS://hooks.example",
+        "denied to ARN:AWS:sts::x",
+        "bucket ithildin_123456789012 read",
+        "posted to ntfy.example/topic",
+        "pinged hc-ping.example/0b1c",
+        "ran as 1234-5678-9012",
+        "mailed someone@example.test",
+    ],
+)
+def test_a_note_that_is_blank_or_holds_an_id_is_refused(note: str) -> None:
+    store = planned()
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
+    assert code == ithildin.REFUSED and "--note" in err
+    assert note.strip() == "" or "which has the form of" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+@pytest.mark.parametrize(
+    ("note", "found"),
+    [
+        ("ran as 123456789012", "'123456789012'"),
+        ("ping_0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d ok", "'0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d'"),
+        ("mailed someone@example.test", "'someone@example.t'"),
+        ("ran on sha256:" + "a" * 64 + " as 123456789012", "'123456789012'"),
+        ("ran on sha256:" + "a" * 32, "'" + "a" * 32 + "'"),
+        ("ran on " + DIGEST + "123456789012", "'123456789012'"),
+        # The underscore the code puts in place of the digest is what the person sees.
+        ("pulled registry.example.test/" + DIGEST, "'registry.example.test/_'"),
+        ("ran on " + DIGEST + "b" * 32, "'" + "b" * 32 + "'"),
+        ("ran on " + DIGEST + "i-0123456789abcdef0", "'i-0123456789abcdef0'"),
+        ("ran on " + DIGEST + "arn:aws:s3:::x", "'arn:aws'"),
+        ("read the_arn:aws:s3:::x", "'arn:aws'"),
+        ("read thearn:aws:s3:::x", "'arn:aws'"),
+        ("ran on sha256:" + "a" * 58 + "123456789012", "'123456789012'"),
+        ("ran on sha256:" + "a" * 40 + "123456789012" + "a" * 12, "'123456789012'"),
+    ],
+)
+def test_a_refused_note_names_what_it_found(note: str, found: str) -> None:
+    code, _, err = run(planned(), *record("absent-switch", "--outcome", "held", "--note", note))
+    assert code == ithildin.REFUSED and f"--note holds {found}, which" in err
+
+
+@pytest.mark.parametrize(
+    "note",
+    [
+        "killed the supervisor, and ithildin-data@1 and ithildin-alpha@2 kept beating",
+        "push arrived @ 13:31 on the phone",
+        "journald showed warn: restart limit not reached",
+        "read infra/shadow/bucket before the drill",
+        "ithildin-data@1.service kept beating",
+        "ithildin-alarm@ithildin-supervisor.service.service paged",
+        "fence held: 169.254.169.254/latest refused",
+        "lag 0.5/1.0 s",
+        "ran on " + DIGEST,
+    ],
+)
+def test_a_note_naming_a_unit_a_time_or_a_path_is_recorded(note: str) -> None:
+    store = planned()
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
+    assert (code, err) == (0, "")
+    assert stored(store, "absent-switch").note == note
+
+
+def test_a_note_naming_the_sessions_release_is_recorded_though_it_holds_12_digits() -> None:
+    note = "ran on " + TWELVE_DIGITS
+    store = planned(release=TWELVE_DIGITS)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
+    assert (code, err) == (0, "")
+    assert stored(store, "absent-switch").note == note
+    code, _, err = run(planned(), *record("absent-switch", "--outcome", "held", "--note", note))
+    assert code == ithildin.REFUSED and "--note holds '770347762413', which" in err
+
+
+# What the command says for each session it refuses, or whose plan it cannot read, before it
+# accepts a plan.
+BEFORE_A_PLAN = {
+    "no plan": "is not stored",
+    "unread": "could not be read",
+    "other deployment": "holds the plan of other's run",
+    "other run": "run of 2026-12-02 in",
+    "other mode": "in paper, not this account's session",
+    "no digest": "names no digest",
+    "no plan bytes": "is no plan this checkout reads",
+    "bad date": "is no session date",
+}
+
+
+def _refused(how: str) -> tuple[Memory, str]:
+    """A store and a session the command refuses, or cannot read the plan of, by `how`."""
+    store = planned(release=TWELVE_DIGITS)
+    key = plan_key("shadow", SESSION)
+    if how == "no plan":
+        return Memory(), SESSION
+    if how == "unread":
+        return Unreadable(store.blobs), SESSION
+    if how == "other deployment":
+        plan = Plan(PLAN_FORMAT, "other", SESSION, Mode.SHADOW, TWELVE_DIGITS, (), ())
+        store.blobs[key] = encode(plan)
+    elif how == "other run":
+        plan = Plan(PLAN_FORMAT, "shadow", "2026-12-02", Mode.SHADOW, TWELVE_DIGITS, (), ())
+        store.blobs[key] = encode(plan)
+    elif how == "other mode":
+        plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.PAPER, TWELVE_DIGITS, (), ())
+        store.blobs[key] = encode(plan)
+    elif how == "no digest":
+        # A release the digest note holds, so passing it over would hide the 12 digits.
+        bare = TWELVE_DIGITS.removeprefix("sha256:")
+        plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.SHADOW, bare, (), ())
+        store.blobs[key] = encode(plan)
+    elif how == "no plan bytes":
+        store.blobs[key] = json.dumps({"release": TWELVE_DIGITS}).encode()
+    elif how == "bad date":
+        return store, "2026-13-01"
+    else:
+        raise AssertionError(f"no refusal named {how!r}")
+    return store, SESSION
+
+
+@pytest.mark.parametrize("how", sorted(BEFORE_A_PLAN))
+@pytest.mark.parametrize(
+    ("note", "found"),
+    [("ran as 123456789012", "123456789012"), ("ran on " + TWELVE_DIGITS, "770347762413")],
+    ids=["account id", "digest"],
+)
+def test_a_refused_sessions_note_is_checked_all_the_same(how: str, note: str, found: str) -> None:
+    # The runbook posts a refused session's failure on a public issue, in the form of a record.
+    # No plan of this session was accepted, so no digest is passed over, even one a plan names.
+    store, session = _refused(how)
+    clean = record("absent-switch", "--outcome", "failed", "--note", "x", session=session)
+    assert BEFORE_A_PLAN[how] in run(store, *clean)[2]
+    argv = record("absent-switch", "--outcome", "failed", "--note", note, session=session)
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and f"--note holds '{found}', which" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_a_session_refused_on_its_starts_has_its_note_checked_past_its_own_digest() -> None:
+    # The plan is read before the starts, so the note naming the session's release is checked
+    # as on a session that is recorded, and the person sees why the starts refuse it.
+    store = planned(release=TWELVE_DIGITS)
+    for key in [key for key in store.blobs if "/starts/" in key]:
+        del store.blobs[key]
+    started(store, OTHER)
+    argv = record("absent-switch", "--outcome", "failed", "--note", "ran on " + TWELVE_DIGITS)
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and "holds no supervisor start on" in err
+    argv = record("absent-switch", "--outcome", "failed", "--note", "ran as 123456789012")
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and "--note holds '123456789012', which" in err
+
+
+def test_a_record_is_never_written_over() -> None:
+    store = planned()
+    argv = record("absent-switch", "--outcome", "failed", "--note", "a blob came back")
+    assert run(store, *argv)[0] == 0
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and "already holds a record" in err
+    assert stored(store, "absent-switch").held is False
+
+
+def test_an_outcome_other_than_held_or_failed_is_a_usage_error() -> None:
+    code, _, err = run(planned(), *record("absent-switch", "--outcome", "passed", "--note", "x"))
+    assert code == ithildin.USAGE and "--outcome" in err

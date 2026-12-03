@@ -789,6 +789,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A heartbeat | `heartbeats/<deployment>/<writer>/<UTC time>.json` |
 | A restart record | `restarts/<deployment>/<run>/<worker>/<boot>/<count>.json`, with the count padded to six digits |
 | The release pin, deploy records, block records, promotion records and pin changes | `release/pin.json`, `release/deploys/<digest>.json`, `release/blocked/<digest>.json`, `release/promotions/<digest>.json`, `release/changes/<UTC time>.json` |
+| A drill's record, which `ithildin drill record` writes create-only, one for each run of a drill | `drills/<drill>/<UTC time>.json` |
 
 #### What each part of a key stands for
 
