@@ -25,8 +25,10 @@ what a gate reads, so a drill with no record counts for nothing.
    address or a web address, since a note may be quoted on a public issue. The
    session's own release digest, from its plan, is passed over first, so a note
    may name it, and any other digest is searched like the rest. A session it
-   refuses has its note checked too, with nothing passed over. A name with no
-   fixed form, such as the push topic's, is the person's to leave out.
+   refuses, or whose plan it cannot read, has its note checked too, with
+   nothing passed over where no plan of the session was read. Its starts are
+   read after the note is checked. A name with no fixed form, such as the push
+   topic's, is the person's to leave out.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
 6. It runs no release check. No release reads a drill's record, and a gate
@@ -71,7 +73,8 @@ __all__ = ["drill_record"]
 # can hold 12 decimal digits in a row. An underscore, unlike a space, ends a host's path the way
 # the digest did, and unlike a letter it leaves an id glued after the digest standing alone, so
 # both are still refused. Any other digest is searched like any other text. An ARN is found
-# wherever `arn:aws` stands, since a word glued before it would hide a word boundary.
+# wherever `arn:aws` stands, since a word glued before it would hide a word boundary, so a word
+# ending in "arn" before `:aws` is refused too.
 _PRIVATE = re.compile(
     r"(?<![0-9])[0-9]{12}(?![0-9])|(?<![0-9])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![0-9])|arn:aws"
     r"|(?<![0-9a-z])i-[0-9a-f]{8,17}(?![0-9a-z])"
@@ -109,10 +112,12 @@ def drill_record(
     try:
         under = _session_digest(made, place, session)
     except (Refused, Unreachable):
-        # A refused session's note goes on a public issue, so it is checked all the same.
+        # A refused session's note goes on a public issue, so it is checked all the same, and
+        # so is one whose plan could not be read.
         _check_note(note)
         raise
     _check_note(note.replace(under, "_"))
+    _started_on(made, place, session, under)
     by = made.caller()
     at = made.now()
     record = DrillRecord(
@@ -189,7 +194,6 @@ def _session_digest(made: Tools, place: Account, session: str) -> str:
         )
     if not is_digest(plan.release):
         raise Refused(f"{key} names no digest as its release, so nothing was written")
-    _started_on(made, place, session, plan.release)
     return plan.release
 
 

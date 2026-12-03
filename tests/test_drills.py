@@ -408,6 +408,7 @@ def test_a_note_that_is_blank_or_holds_an_id_is_refused(note: str) -> None:
         ("ran on " + DIGEST + "i-0123456789abcdef0", "'i-0123456789abcdef0'"),
         ("ran on " + DIGEST + "arn:aws:s3:::x", "'arn:aws'"),
         ("read the_arn:aws:s3:::x", "'arn:aws'"),
+        ("read thearn:aws:s3:::x", "'arn:aws'"),
         ("ran on sha256:" + "a" * 58 + "123456789012", "'123456789012'"),
         ("ran on sha256:" + "a" * 40 + "123456789012" + "a" * 12, "'123456789012'"),
     ],
@@ -460,6 +461,22 @@ def test_a_refused_sessions_note_is_checked_all_the_same(store: Memory) -> None:
     code, _, err = run(store, *argv)
     assert code == ithildin.REFUSED and "--note holds '123456789012', which" in err
     assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_a_session_refused_on_its_starts_has_its_note_checked_past_its_own_digest() -> None:
+    # The plan is read before the starts, so the note naming the session's release is checked
+    # as on a session that is recorded, and the person sees why the starts refuse it.
+    release = "sha256:5fe2fc7c" + "e" * 42 + "770347762413d1"
+    store = planned(release=release)
+    for key in [key for key in store.blobs if "/starts/" in key]:
+        del store.blobs[key]
+    started(store, OTHER)
+    argv = record("absent-switch", "--outcome", "failed", "--note", "ran on " + release)
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and "holds no supervisor start on" in err
+    argv = record("absent-switch", "--outcome", "failed", "--note", "ran as 123456789012")
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and "--note holds '123456789012', which" in err
 
 
 def test_a_record_is_never_written_over() -> None:
