@@ -1716,7 +1716,7 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
     """
     monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
     again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}`"
-    by_hand = "Meanwhile, write the switch blob by hand under a credential that may pull it"
+    by_hand = "Meanwhile, write the switch blob by hand under the owner's role"
     for answer, code in (
         ("503 no answer", ithildin.UNREACHABLE),
         ("403 AccessDenied", ithildin.REFUSED),
@@ -1726,8 +1726,9 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
         got, out, err = run(store, "switch", "pull", "--account", NAME)
         said = out + err
         assert got == code and by_hand in said and "tell the owner" in said
-        assert "docs/what-a-person-runs.md's steps for when the tool cannot run" in said
-        assert "another one than this login's after a refusal" in said
+        assert "steps under `ithildin switch pull` for when the tool cannot run" in said
+        assert "tell the owner where that write is refused too" in said
+        assert "operator" not in said
         assert again not in said and "console" not in said
     store = Unread(ready().blobs)
     store.key = SWITCH

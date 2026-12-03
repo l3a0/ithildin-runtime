@@ -239,10 +239,15 @@ def test_an_empty_journal_beside_a_log_with_a_gap_after_call_1_opens_nothing() -
 
 
 def test_another_accounts_log_past_its_opening_does_not_block_this_opening() -> None:
-    """The log's listing stays inside its own account's folder."""
+    """The log's listing stays inside its own account's folder.
+
+    One account's name is the other's with a digit added, so a listing that
+    dropped the folder's closing slash would reach the other account's log.
+    """
     store = Wired()
-    SimulatedBroker.open(store, "bt-2", CASH)
-    store.put(sim_account_key("bt-2", 2), b"planted")
+    for other in ("bt-2", f"{ACCOUNT}0"):
+        SimulatedBroker.open(store, other, CASH)
+        store.put(sim_account_key(other, 2), b"planted")
     assert open_simulated(Mode.SHADOW, store, ACCOUNT, CASH, AT) is False
     assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
 
@@ -279,5 +284,8 @@ def test_a_half_past_its_opening_beside_an_empty_half_opens_nothing(mode, moved,
     with pytest.raises(Halt, match=lost) as refused:
         open_simulated(mode, store, ACCOUNT, CASH, AT)
     assert "flat account. Nothing was written. Tell the owner. On shadow" in refused.value.reason
+    assert "the way out is another account, as docs/what-a-person-runs.md's" in (
+        refused.value.reason
+    )
     assert refused.value.reason.endswith("a backtest starts again from an empty folder")
     assert set(store.list("", None)) == before

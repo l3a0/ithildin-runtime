@@ -1338,7 +1338,7 @@ sequenceDiagram
     M->>J: are the cancels done within the deadline of the pull?
     M->>A: raises a second alarm if not,<br/>naming the broker's own console
     K->>J: reads once, two minutes after the pull<br/>or at the cancel cutoff, for the cancels-done entry
-    K->>P: if it is missing or cannot be read,<br/>names the broker's own console
+    K->>P: if it is missing or cannot be read,<br/>names the broker's own console,<br/>or on shadow says to pull again
     Note over M,J: Monitoring's check of the deadline is issue 11's,<br/>and is not built yet
     Note over F,X: Every worker checks the switch when it starts and whenever an event wakes it,<br/>and execution right before every broker call
 
@@ -1422,9 +1422,9 @@ A `row_cancel` no answer has settled or refused is pending. Where a later whole 
 
 ##### What happens when the journal cannot be read or take a write
 
-A pull sends no cancel the journal cannot hold, because an outside write with no record cannot be matched afterwards. Where the journal's entries cannot be read, or the store cannot take a write, execution sends no cancel and alarms, and `ithildin switch pull` names the broker's own console, where a person cancels by hand, or on shadow, whose simulated broker has no console, says to pull the switch again and tell the owner if that fails the same way. Monitoring's second alarm at the pull's deadline waits on [#11](https://github.com/l3a0/ithildin-runtime/issues/11), as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. [Rule 10: the kill switch is a blob](../design.md#rule-10-the-kill-switch-is-a-blob) and the [2026-11-07](../design.md#2026-11-07) entries in design.md hold the rule.
+A pull sends no cancel the journal cannot hold, because an outside write with no record cannot be matched afterwards. Where the journal's entries cannot be read, or the store cannot take a write, execution sends no cancel and alarms, and `ithildin switch pull` names the broker's own console, where a person cancels by hand. On shadow, whose simulated broker has no console, it gives the step [`ithildin switch pull`](../what-a-person-runs.md#ithildin-switch-pull---account-a) names for shadow, which depends on whether the pull's own write landed. Monitoring's second alarm at the pull's deadline waits on [#11](https://github.com/l3a0/ithildin-runtime/issues/11), as [Rule 10](../design.md#rule-10-the-kill-switch-is-a-blob) says. [Rule 10: the kill switch is a blob](../design.md#rule-10-the-kill-switch-is-a-blob) and the [2026-11-07](../design.md#2026-11-07) entries in design.md hold the rule.
 
-The same holds where the entries read and do not replay, because [every entry is recorded on a view](05-building-blocks.md#nothing-is-stored-that-a-replay-would-refuse) and there is none. Execution sends no cancel and alarms, and a person cancels at the broker's console, as entry 6 of [2026-11-25](../design.md#2026-11-25) says. `test_a_journal_that_does_not_replay_sends_no_cancel_and_names_the_console` in `tests/test_kill_switch.py` holds it for an entry of a kind this release does not know, for bytes that are not an entry, and for a store that refuses the read.
+The same holds where the entries read and do not replay, because [every entry is recorded on a view](05-building-blocks.md#nothing-is-stored-that-a-replay-would-refuse) and there is none. Execution sends no cancel and alarms, and a person cancels at the broker's console, or on shadow the page says no step waits at a broker, as entry 6 of [2026-11-25](../design.md#2026-11-25) says. `test_a_journal_that_does_not_replay_sends_no_cancel_and_names_the_console` in `tests/test_kill_switch.py` holds it for an entry of a kind this release does not know, for bytes that are not an entry, and for a store that refuses the read.
 
 ##### What happens when execution is down at the pull
 
