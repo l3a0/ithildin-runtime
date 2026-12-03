@@ -51,6 +51,7 @@ variables {
   budget_limit     = "75"
   apply_changes_vm = false
   simulated_broker = false
+  replay_reads     = false
   lake_bucket      = "example-lake"
 }
 

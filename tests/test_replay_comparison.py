@@ -2,10 +2,10 @@
 
 `monitoring/replay.py` says what the comparison holds and when it is written.
 The tests store the results the send stage and its inputs would store, run the
-comparison's stage on them, and read what it stored and paged. A decision whose
-send stage read every input is not compared until #390's replay lands, so these
-tests hold only the match from a halted input, and every way a decision reads
-as not compared.
+comparison's stage on them, and read what it stored and paged. These stages are
+built with no replayer, so a decision whose send stage read every input is not
+compared, and these tests hold the match from a halted input and every way a
+decision reads as not compared. `tests/test_replay.py` holds the replay itself.
 """
 
 from __future__ import annotations
@@ -237,7 +237,8 @@ def test_a_send_stage_that_read_every_input_is_not_compared_and_pages_once(
     assert day.compare(day.last).halt is None
     written = day.written(day.last)
     (only,) = written.decisions
-    assert only.end is Compared.UNCOMPARED and "#390" in only.why and not written.matched
+    assert only.end is Compared.UNCOMPARED and not written.matched
+    assert "names no account or no folder to replay the decision in" in only.why
     assert pages(world) == [REPLAY_UNCOMPARED.row]
     reason = world.channel.alarms[0].reason
     assert "did not compare 1 of 1 decisions" in reason and "promotion counts none" in reason
@@ -430,3 +431,37 @@ def test_the_worker_runs_the_comparison_on_shadow_alone(
     assert [d.end for d in written.decisions] == [Compared.MATCHED, Compared.UNCOMPARED]
     assert written.release == day.plan.release and written.seconds == 29 * 60
     assert pages(world) == [REPLAY_UNCOMPARED.row]
+
+
+@pytest.mark.parametrize(
+    ("mode", "account", "root", "replays"),
+    [
+        (Mode.SHADOW, "shadow1", True, True),
+        (Mode.SHADOW, None, True, False),
+        (Mode.SHADOW, "shadow1", False, False),
+        (Mode.PAPER, "paper1", True, False),
+        (Mode.BACKTEST, "shadow1", True, False),
+    ],
+)
+def test_the_worker_builds_a_replayer_on_shadow_with_an_account_and_a_folder(
+    world: World, tmp_path: Path, mode: Mode, account: str | None, root: bool, replays: bool
+) -> None:
+    from ithildinruntime.runtime.monitoring_worker import MonitoringWorker
+
+    day = Day(world, times=(BeforeClose(25), BeforeClose(20)))
+    made = MonitoringWorker(
+        mode=mode,
+        storage=world.storage,
+        store=world.store,
+        alerts=world.channel,
+        timer=world.timer,
+        clock=None,
+        plan=day.plan,
+        deployment=DEPLOYMENT,
+        table=TABLE,
+        record=world.lines.append,
+        account=account,
+        replay_root=tmp_path / "replay" if root else None,
+    )
+    handler = made.handlers[REPLAY_STAGE]
+    assert isinstance(handler, ReplayStage) and handler.replays is replays

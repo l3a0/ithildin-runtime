@@ -22,7 +22,11 @@ neither, since its one run spans many sessions and runs no match.
 It runs the comparison with a replay of the same day, `REPLAY_ROW`, where the
 table holds it, after the send stage. Its bound is half of the supervisor's
 `STALL_AFTER_CLOSE`. Only shadow compares: a backtest is its own replay, and
-paper's comparison is #57's.
+paper's comparison is #57's. The worker hands that stage a `Replayer`, which
+runs a decision's stages again in a folder under `replay_root`, monitoring's
+own state directory, and reads the account's journal and blobs through the
+worker's store. A worker that names no account or no folder replays nothing,
+so each decision whose send stage read every input is not compared.
 """
 
 from __future__ import annotations
@@ -65,6 +69,7 @@ from ithildinruntime.monitoring import (
 )
 
 from .loop import Stage, Table
+from .replay import Replayer
 from .supervisor.deadline import STALL_AFTER_CLOSE
 
 __all__ = ["REPLAY_ROW", "REPLAY_SLOW_AFTER", "REPORT_ROW", "MonitoringWorker", "monitoring_row"]
@@ -114,6 +119,7 @@ class MonitoringWorker:
         boot: str | None = None,
         account: str | None = None,
         stress_moves: Path = STRESS_MOVES,
+        replay_root: Path | None = None,
     ) -> None:
         """`account` is the deployment's account, whose journal the daily report reads.
 
@@ -238,6 +244,22 @@ class MonitoringWorker:
             )
         if REPLAY_STAGE in {stage.name for stage in table.stages}:
             replayed = table.stage(REPLAY_STAGE)
+            compares = Mode(mode) is Mode.SHADOW
+            replayer = (
+                Replayer(
+                    source=store,
+                    root=replay_root,
+                    account=account,
+                    deployment=deployment,
+                    run=plan.run,
+                    release=plan.release,
+                    table=table,
+                    stress_moves=stress_moves,
+                    timer=timer,
+                )
+                if compares and account is not None and replay_root is not None
+                else None
+            )
             self.handlers[REPLAY_STAGE] = ReplayStage(
                 storage,
                 pages=self.pages,
@@ -253,7 +275,10 @@ class MonitoringWorker:
                 now=timer.now,
                 monotonic=timer.monotonic,
                 slow_after=REPLAY_SLOW_AFTER,
-                compares=Mode(mode) is Mode.SHADOW,
+                compares=compares,
+                store=store,
+                account=account,
+                replayer=replayer,
             )
 
 

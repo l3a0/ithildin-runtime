@@ -12,7 +12,14 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    returns none until #326 reads the run's own drill blob there. A shadow run
    handed faults through the constructor halts instead, so a fault meant for a
    test never reaches shadow by that route.
-3. Every other mode, a backtest over any other store, and a stage table whose row of
+3. The replay of a shadow decision, `runtime/replay.py`, hands the worker its
+   broker through `brokers`, an explicit argument that no mode chooses. That
+   broker, `StoredBrokers`, answers each call from what shadow stored for the
+   decision and acknowledges each order it is sent, filling none. The worker
+   keeps the run's mode, so each owner step its stages write names shadow's.
+   The argument takes a `StoredBrokers` alone, and a worker built with it in
+   any mode but shadow raises, so it never stands in for live's refusal.
+4. Every other mode, a backtest over any other store, and a stage table whose row of
    recover is not the one this file declares, build no broker. A row of send that is
    not the one this file declares halts send alone, and one of the read after the
    close halts that read alone. Each decision of recover and send, and the read
@@ -33,6 +40,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -45,15 +53,30 @@ from ithildinruntime.core import (
     RISK_STAGE,
     SEND_STAGE,
     SHADOW_NO_BROKER,
+    AccountRead,
+    Ack,
     Alerts,
     BlobStore,
     Broker,
+    BrokerOrder,
+    BrokerState,
+    BrokerUnavailable,
+    CashRead,
     Clock,
+    FillsRead,
+    FoundOrder,
     Halt,
     Mode,
+    OrderIntent,
+    OrderLookup,
+    OrdersRead,
+    Outcome,
+    PositionsRead,
+    RecordsRead,
     Retry,
     StageKind,
     Storage,
+    encode,
     read_records,
 )
 from ithildinruntime.execution.account import Account
@@ -83,6 +106,8 @@ __all__ = [
     "RECOVER_ROW",
     "SEND_ROW",
     "ExecutionWorker",
+    "StoredAnswers",
+    "StoredBrokers",
 ]
 
 # Recover follows the read after the close too, so a session's first read of the broker
@@ -148,7 +173,12 @@ class ExecutionWorker:
         faults: Faults | None = None,
         decisions: tuple[datetime, ...] = (),
         closed: bool = False,
+        brokers: StoredBrokers | None = None,
     ) -> None:
+        if brokers is not None and (
+            Mode(mode) is not Mode.SHADOW or type(brokers) is not StoredBrokers
+        ):
+            raise ValueError("a replay's stored broker is built on shadow alone")
         self._owner_step = storage.owner_step
         self.storage = storage
         writer = secrets.token_hex(16)
@@ -169,7 +199,10 @@ class ExecutionWorker:
         )
         self._wait = wait
         made = (store, storage, account, clock, deployment, run, faults or Faults())
-        self._brokers = _brokers(mode, *made)
+        # The replay's broker is chosen by this argument alone, on shadow alone.
+        self._brokers: Callable[[datetime], Broker] | Halt = (
+            _brokers(mode, *made) if brokers is None else brokers
+        )
         stage = table.stage(RECOVER_STAGE)
         if stage != RECOVER_ROW:
             # Recover would read the broker before the last send went out, or before the
@@ -466,3 +499,146 @@ def _drilled(storage: Storage, run: str) -> Faults:
     """
     del storage, run
     return Faults()
+
+
+@dataclass(frozen=True)
+class StoredAnswers:
+    """What shadow's broker answered at one decision, as shadow stored it.
+
+    - `reads` holds the five reads of each capture shadow's stages made, in the
+      order the stages read the broker: recover's `account.json`, then the
+      `broker-read-<n>.json` the send stage's sync used.
+    - `lookups` holds each `lookup-<n>.json` either stage stored, in the order
+      they were stored.
+    """
+
+    account: str
+    reads: tuple[AccountRead, ...]
+    lookups: tuple[OrderLookup, ...]
+
+
+class StoredBrokers:
+    """The replay's broker, which answers each call of one decision from `StoredAnswers`.
+
+    Called with a decision time, it gives the same broker each time, so the
+    send stage's reads follow recover's. Each call of `positions` starts the
+    next stored read, since every sync asks the positions first, and the other
+    four reads of a sync answer from that one. A read of the records or the
+    fills asked from another time than the stored read's has no stored answer.
+    A lookup by the broker's id answers from the stored lookup that names that
+    id, and else from the first unused one that names no id, in the order they
+    were stored. A search for an order answers from the newest stored search
+    for its id from the same time.
+
+    Each order sent is acknowledged as working under a replay id, and nothing
+    fills it. A call with no stored answer fails as an unanswered call,
+    which the order path turns into a halt, and `missing` names it, so the
+    replay reads the decision as one it could not replay rather than as a
+    difference.
+    """
+
+    def __init__(self, answers: StoredAnswers, clock: Clock) -> None:
+        self._answers = answers
+        self._clock = clock
+        self._read = -1
+        self._used: set[int] = set()
+        self.missing: list[str] = []
+        self.sent: list[OrderIntent] = []
+
+    def __call__(self, at: datetime) -> Broker:
+        del at
+        return self  # type: ignore[return-value]
+
+    @property
+    def alias(self) -> str:
+        return self._answers.account
+
+    def submit(self, intent: OrderIntent) -> Ack:
+        now = self._clock.now()
+        self.sent.append(intent)
+        order = BrokerOrder(
+            broker_order_id=f"replay-o-{len(self.sent)}",
+            client_order_id=intent.client_order_id,
+            instrument=intent.instrument,
+            qty=intent.qty,
+            filled=intent.qty - intent.qty,
+            type=intent.type,
+            time_in_force=intent.time_in_force,
+            state=BrokerState.WORKING,
+            submitted_at=now,
+        )
+        return Ack(Outcome.ACCEPTED, order.broker_order_id, order, encode(order), now)
+
+    def positions(self) -> PositionsRead:
+        self._read += 1
+        return self._stored("a read of positions").positions
+
+    def open_orders(self) -> OrdersRead:
+        return self._stored("a read of open orders").open_orders
+
+    def account(self) -> CashRead:
+        return self._stored("a read of cash").cash
+
+    def activities(self, since: datetime) -> RecordsRead:
+        return self._stored("a read of activities", since).records
+
+    def fills(self, since: datetime) -> FillsRead:
+        return self._stored("a read of fills", since).fills
+
+    def find_order(self, intent: OrderIntent, since: datetime, mapped: object) -> FoundOrder:
+        del mapped
+        found = [
+            one.found
+            for one in self._answers.lookups
+            if one.found is not None
+            and one.client_order_id == intent.client_order_id
+            and one.since == since
+        ]
+        if not found:
+            raise self._missed("a search for an order")
+        return found[-1]
+
+    def lookup(self, broker_order_id: str) -> Ack:
+        answers = [
+            (n, one.answer)
+            for n, one in enumerate(self._answers.lookups)
+            if one.answer is not None and n not in self._used
+        ]
+        named = [(n, a) for n, a in answers if _names(a, broker_order_id)]
+        unnamed = [(n, a) for n, a in answers if not _names(a)]
+        chosen = named[-1:] or unnamed[:1]
+        if not chosen:
+            raise self._missed("a lookup")
+        n, answer = chosen[0]
+        self._used.add(n)
+        return answer
+
+    def orders(self, since: datetime) -> OrdersRead:
+        raise self._missed("a list of orders")
+
+    def cancel(self, broker_order_id: str) -> Ack:
+        raise self._missed("a cancel")
+
+    def clock(self) -> datetime:
+        return self._clock.now()
+
+    def _stored(self, call: str, since: datetime | None = None) -> AccountRead:
+        reads = self._answers.reads
+        if not 0 <= self._read < len(reads):
+            raise self._missed(call)
+        read = reads[self._read]
+        if since is not None and since != read.since:
+            raise self._missed(call)
+        return read
+
+    def _missed(self, call: str) -> BrokerUnavailable:
+        """The failure of a call with no stored answer, named in `missing`."""
+        self.missing.append(call)
+        return BrokerUnavailable(call, LookupError)
+
+
+def _names(answer: Ack, broker_order_id: str | None = None) -> bool:
+    """Whether `answer` names a broker's id, or `broker_order_id` where one is given."""
+    named = {answer.broker_order_id, answer.order.broker_order_id if answer.order else None}
+    named.discard(None)
+    return bool(named) if broker_order_id is None else broker_order_id in named

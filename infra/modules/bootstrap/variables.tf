@@ -65,6 +65,12 @@ variable "simulated_broker" {
   nullable    = false
 }
 
+variable "replay_reads" {
+  description = "Whether monitoring's role reads the account's caps.json and releases/*, which the replay of each decision copies into its own folder, as on shadow, the one environment whose monitoring compares with a replay. Where false, monitoring's role reads nothing under accounts/."
+  type        = bool
+  nullable    = false
+}
+
 variable "lake_bucket" {
   description = "marketlake's bucket the data worker reads, the machine value runtime/settings.py's lake_bucket names. It has no default, so an apply without it fails rather than grant a read of another bucket."
   type        = string
