@@ -8,12 +8,14 @@
 # 2. The plan looks for an available image this account owns that carries the key as a tag.
 #    Where one exists, the launch template names it and nothing is built.
 # 3. Where none exists, the apply makes Image Builder's component, recipe, distribution and
-#    infrastructure configuration under the key's name, and builds the image. The build launches Canonical's image in the
-#    VM's subnet, runs vm_image.sh.tftpl, then vm_image_check.sh.tftpl, makes the image with
-#    the key and the environment's tag, and terminates the build instance.
+#    infrastructure configuration under the key's name, and builds the image. The build
+#    launches Canonical's image in the VM's subnet, runs vm_image.sh.tftpl, then
+#    vm_image_check.sh.tftpl, makes the image with the key and the environment's tag, and
+#    terminates the build instance.
 # 4. The next plan finds the image by its key, so those records leave the state without
-#    being deleted. The apply role deletes nothing, and every image it made stays, so a
-#    rollout can roll back to a launch template version that names an earlier image.
+#    being deleted. The apply role deletes nothing, and every image it made stays until the
+#    owner deregisters it, so a rollout can roll back to a launch template version that
+#    names an earlier image while that image is still registered.
 #
 # A change to host/ alone changes none of the inputs, so it builds no image.
 

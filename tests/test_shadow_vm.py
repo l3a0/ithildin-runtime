@@ -552,10 +552,12 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
 
 def test_the_apply_job_outlasts_a_build_and_the_rollouts_wait() -> None:
     """A move of the image's inputs builds before the rollout, in the same job, so the job's
-    limit covers the build's wait, the rollout's wait and the steps before them."""
+    limit covers the build's wait, the rollout's wait and the steps before them. Those steps get
+    the same 30 minutes that tests/test_vm_rollout.py's test_the_job_outlasts_the_rollouts_wait
+    allows them, so the two tests agree."""
     infra = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_text())
     job = infra["jobs"]["apply-shadow"]
     build = int(re.search(r'create = "(\d+)m"', IMAGE).group(1)) * 60
     vm = (SHADOW / "vm.tf").read_text()
     hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
-    assert job["timeout-minutes"] * 60 >= build + hook + 900 + 15 * 60
+    assert job["timeout-minutes"] * 60 > build + hook + 900 + 30 * 60

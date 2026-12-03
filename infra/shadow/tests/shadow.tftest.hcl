@@ -504,9 +504,12 @@ run "an_image_is_built_only_where_none_of_its_inputs_exists" {
     error_message = "The image does not carry its key, its parent, its pins and shadow's tag, in shadow's region."
   }
 
-  # Image Builder distributes under its own service-linked role, which may share an image or
-  # write a launch template, and no grant can name what a distribution holds. So this is the
-  # one limit: the distribution makes the image in shadow's account and does nothing else.
+  # Image Builder distributes under its own service-linked role, which may share an image,
+  # write a launch template or encrypt under another account's key, and no grant can name
+  # what a distribution holds. So this is the one limit on a share with a named account, a
+  # copy, an export, a write and a key: the distribution makes the image in shadow's account,
+  # under the default key, and does nothing else. The account's block on public sharing of
+  # images also stops a public share.
   assert {
     condition = alltrue([
       for d in aws_imagebuilder_distribution_configuration.vm[0].distribution : (
@@ -520,11 +523,12 @@ run "an_image_is_built_only_where_none_of_its_inputs_exists" {
           for a in d.ami_distribution_configuration : (
             length(a.launch_permission) == 0
             && length(coalesce(a.target_account_ids, [])) == 0
+            && a.kms_key_id == null
           )
         ])
       )
     ])
-    error_message = "The distribution shares, copies, exports or writes something beyond the image in shadow's account."
+    error_message = "The distribution shares, copies, exports, writes or encrypts under a named key, beyond the image in shadow's account."
   }
 
   assert {

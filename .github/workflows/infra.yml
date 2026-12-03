@@ -211,8 +211,9 @@ jobs:
     needs: [fmt, validate]
     runs-on: ubuntu-26.04
     # Past a build of the VM's image, which infra/shadow/vm_image.tf waits 45 minutes for,
-    # and the VM's rollout wait, which outlasts the launch hook's heartbeat of an hour.
-    timeout-minutes: 140
+    # and the VM's rollout wait, which outlasts the launch hook's heartbeat of an hour, with
+    # 30 minutes for the steps around them.
+    timeout-minutes: 155
     # The apply role trusts any job of this file on main in the `shadow` environment. This
     # is the only job here that runs in `shadow`, and a job added there later reaches the
     # role too.

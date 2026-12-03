@@ -968,13 +968,21 @@ def test_the_image_builds_role_decrypts_only_through_image_builder() -> None:
         "StringEquals": {"kms:ViaService": "imagebuilder.us-east-1.amazonaws.com"},
         "ForAnyValue:StringEquals": {"kms:EncryptionContextKeys": "aws:imagebuilder:arn"},
     }
-    # Matched as IAM matches an action, so kms:* or kms:Decrypt* counts too.
-    kms = [
-        s
-        for s in _policy("image")
-        if s["Effect"] == "Allow"
-        and _matches(_listed(s["Action"]), "kms:Decrypt", ignore_case=True)
-    ]
+
+    # Every KMS action counts, not Decrypt alone, because kms:CreateGrant or
+    # kms:ReEncryptFrom reaches decryption another way. A pattern counts when the text
+    # before its first wildcard could begin a KMS action, as `*`, `k*` and `KMS:Create*` do,
+    # and an Allow of NotAction counts whatever it names.
+    def reaches_kms(statement: dict) -> bool:
+        if "NotAction" in statement:
+            return True
+        for pattern in _listed(statement["Action"]):
+            prefix = re.split(r"[*?]", pattern, maxsplit=1)[0].lower()
+            if "kms:".startswith(prefix) or prefix.startswith("kms:"):
+                return True
+        return False
+
+    kms = [s for s in _policy("image") if s["Effect"] == "Allow" and reaches_kms(s)]
     assert kms == [decrypt]
 
 

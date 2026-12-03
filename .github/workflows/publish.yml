@@ -202,10 +202,10 @@ jobs:
     # Ubuntu 26.04, the VM's own release. Its runner image carries python3, Docker, the
     # AWS CLI and gh, which is all the step runs.
     runs-on: ubuntu-26.04-arm
-    # Above infra.yml's 140-minute shadow apply, which waits for the VM's rollout and which
+    # Above infra.yml's 155-minute shadow apply, which waits for the VM's rollout and which
     # step 3 of the script may wait for. Time spent waiting for the concurrency group does
     # not count.
-    timeout-minutes: 155
+    timeout-minutes: 170
     environment: shadow
     # Deploys run one at a time, and none is cancelled halfway. GitHub keeps one waiting
     # and a newer merge replaces it, whose head check would refuse it anyway.

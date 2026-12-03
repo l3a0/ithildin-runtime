@@ -87,10 +87,13 @@ locals {
   # EC2 Image Builder's records of the VM's image: its build settings, component, recipe,
   # distribution and build, each named ithildin-<environment>-vm-<key>, as
   # infra/shadow/vm_image.tf names them. Image Builder distributes the image under its own
-  # service-linked role, which may share an image or write a launch template, and no grant
-  # can name what a distribution holds. So infra/shadow/tests/shadow.tftest.hcl, which
-  # refuses a distribution that shares, copies, exports or writes anything, is the only
-  # limit on it, as the preconditions are on the parent.
+  # service-linked role, which may share an image, write a launch template or encrypt under
+  # another account's key, and no grant can name what a distribution holds. So
+  # infra/shadow/tests/shadow.tftest.hcl, which refuses a distribution that shares, copies,
+  # exports, writes anything or names a key, is the only limit on a share with a named
+  # account and on the rest, as the preconditions are on the parent. The account's block on
+  # public sharing of images, which docs/what-a-person-runs.md's setup checks, also stops a
+  # public share.
   imagebuilder = "arn:aws:imagebuilder:us-east-1:${local.account_id}"
   vm_image     = "ithildin-${local.environment}-vm"
 
