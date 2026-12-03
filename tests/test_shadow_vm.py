@@ -510,7 +510,8 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
     sources.mkdir(parents=True)
     (sources / "ithildin.sources").write_text("Types: deb\n")
     if fault == "another source":
-        (sources / "ubuntu.sources").write_text("Types: deb\n")
+        # A name no check would spell out, so only a check of the whole listing refuses it.
+        (sources / "other.list").write_text("deb http://example.com x main\n")
     if fault == "the old source list":
         (etc / "apt" / "sources.list").write_text("deb http://archive.ubuntu.com/ubuntu x main\n")
     bin_ = tmp_path / "bin"
@@ -572,7 +573,7 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
     else:
         refused_by = {
             "another gh": "+ test 2.0.0 = ",
-            "another source": "ubuntu.sources",
+            "another source": "other.list",
             "the old source list": "+ test '!' -e ",
             "docker off": "+ systemctl is-enabled --quiet docker.service",
             "no docker": "+ docker --version",
