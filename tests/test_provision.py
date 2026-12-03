@@ -863,6 +863,11 @@ def test_the_hook_completes_nothing_unless_the_release_is_verified_and_pulled(
         == 0
     )
     assert ran_hook(fake)
+    # The hook command puts a verified VM in service. It never abandons one.
+    [completed] = [r for r in fake.asked if r.full_url.startswith("https://autoscaling.")]
+    assert dict(urllib.parse.parse_qsl(completed.data.decode()))["LifecycleActionResult"] == (
+        "CONTINUE"
+    )
 
 
 def test_a_pull_that_keeps_failing_writes_no_pin_after_every_try(tmp_path: Path) -> None:

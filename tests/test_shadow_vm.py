@@ -394,15 +394,19 @@ def test_a_start_up_past_its_limit_abandons_the_launch_hook(tmp_path: Path) -> N
             while not up.exists():
                 assert proc.poll() is None and time.monotonic() - began < 10, out.read_text()
                 time.sleep(0.05)
+            signalled = time.monotonic()
             os.killpg(proc.pid, signal.SIGTERM)
             code = proc.wait(timeout=10)
+            waited = time.monotonic() - signalled
         finally:
             # Nothing the test started outlives it, whatever failed.
-            if proc.poll() is None:
+            try:
                 os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
+            except ProcessLookupError:
+                pass
+            proc.wait()
     assert code == 124
-    assert time.monotonic() - began < 15, "the trap waited for the step to end"
+    assert waited < 5, "the trap waited for the step to end"
     ran = (tmp_path / "log").read_text().splitlines()
     assert [line.split(" ", 2)[2] for line in abandons(ran)] == [ABANDON]
     assert out.read_text().splitlines()[-1] == "ithildin-start: ran past its limit of 900 seconds"

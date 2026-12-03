@@ -995,9 +995,9 @@ The VM's role may complete the hook on its own group and nothing else in Auto Sc
 
 A VM whose checks fail sets off four steps, in order.
 
-1. The VM never completes the hook. Where its start-up data failed, the data's own traps complete it with `ABANDON` instead, as [Where the host's files come from](#where-the-hosts-files-come-from) says.
+1. The VM never completes the hook. Where its start-up data failed after fetching the provisioning script, the data's own traps complete it with `ABANDON` instead, as [Where the host's files come from](#where-the-hosts-files-come-from) says.
 2. The abandon, or the hook's timeout, ends the VM.
-3. The group launches another VM in its place. During a refresh with automatic rollback, AWS keeps trying the replacements for one hour before the refresh fails, as [its rollback page](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html) says. So a VM that fails its start-up is replaced every few minutes through that hour, and a cause that clears within it, such as an archive that stops failing, lets a later VM pass.
+3. The group launches another VM in its place. During a refresh with automatic rollback, AWS keeps trying the replacements for one hour before the refresh fails, as [its rollback page](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html) says. So a VM whose start-up fails after that fetch is replaced every few minutes through that hour, and a cause that clears within it, such as an archive that stops failing, lets a later VM pass.
 4. A refresh that still fails rolls back to the earlier launch template version, which the group still names because the refresh did not succeed.
 
 ##### What rolls back a VM image that fails after its refresh
