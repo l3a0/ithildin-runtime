@@ -81,10 +81,11 @@ EXCEPTIONS = {
         "the token. It holds no token, no write and no environment, so it reaches no role."
     ),
     "board.yml": (
-        "The build board's caller, copied from l3a0/repo-template. It runs on issue, "
-        "comment and pull request events to rebuild the page, and its reusable workflow "
-        "checks out no pull request's code and reads no event payload. Its token reaches "
-        "Pages alone, through the github-pages environment, which admits main alone."
+        "The build board's caller, copied from l3a0/repo-template. It runs on issue and "
+        "comment events and on CI completing to rebuild the page, and its reusable "
+        "workflow checks out no pull request's code and reads no event payload. Its token "
+        "reaches Pages alone, through the github-pages environment, which admits main "
+        "alone."
     ),
 }
 
@@ -205,6 +206,10 @@ def test_each_exception_keeps_the_shape_its_reason_rests_on() -> None:
     # One job, calling the template's reusable workflow by commit, with no steps here.
     assert "steps" not in board and SHA_PIN.fullmatch(board["uses"])
     assert board["uses"].startswith("l3a0/repo-template/.github/workflows/build-board.yml@")
+    # GitHub blocks pull_request_target on a public repository by default, so a run it
+    # started would end in startup_failure, and it is the one unsafe trigger whose run
+    # holds main's token on a stranger's pull request.
+    assert "pull_request_target" not in _triggers(loaded["board.yml"])
 
 
 def _publish() -> dict:

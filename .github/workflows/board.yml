@@ -2,10 +2,12 @@ name: Board
 
 # Copied into l3a0/ithildin-runtime from .github/workflows/board.yml in
 # l3a0/repo-template at commit fd8317e537a3d85423757c56c034ace623878a81,
-# the merge of l3a0/repo-template#68. Apart from this paragraph, the only
-# changes are the ref on the `uses:` line, pinned to that commit, and the
-# `with:` block naming this repository's tab icon and setting two inputs,
-# whose own descriptions in the reusable workflow say exactly what each reads.
+# the merge of l3a0/repo-template#68. Apart from this paragraph, the changes
+# are the ref on the `uses:` line, pinned to that commit, the `with:` block
+# naming this repository's tab icon and setting two inputs, whose own
+# descriptions in the reusable workflow say exactly what each reads, and the
+# removal of the pull_request_target trigger with the comments that explained
+# it, which the paragraph on triggers below gives the reason for.
 # `settled-rollup` is on because infra.yml's `tofu apply (test)` runs only on main,
 # so every pull request shows it as skipped, and without it no pull request here
 # ever read as green to the board.
@@ -25,29 +27,36 @@ name: Board
 # `title` or `icon`. The template itself calls `main`, so its own board runs
 # the shared path before any seeded repository pins it.
 #
-# Provenance: the triggers, permissions and concurrency group of
-# .github/workflows/board.yml in l3a0/quantitative-trading at commit 6da0ee3,
-# landed here by the pull request that closes l3a0/repo-template#24. The jobs
+# Provenance: the triggers, less pull_request_target, the permissions and the
+# concurrency group of .github/workflows/board.yml in
+# l3a0/quantitative-trading at commit 6da0ee3, landed here by the pull request
+# that closes l3a0/repo-template#24. The jobs
 # moved into the reusable workflow, and the job here grants the scopes both of
 # them need, because a called workflow can only narrow what its caller grants.
 #
-# A label, a body edit or a comment starts a run through `issues` and
-# `issue_comment`. A "blocked by" link and a sub-issue start none, because
-# GitHub Actions lists no trigger for either, so the session that sets one
-# dispatches this workflow on main through workflow_dispatch. The l3a0
+# A label, an edit to an issue's body or a comment starts a run through
+# `issues` and `issue_comment`. A comment in a pull request's conversation is
+# an issue comment too, so a `## Review complete` comment starts one, while a
+# submitted review starts none. A "blocked by" link and a sub-issue start none,
+# because GitHub Actions lists no trigger for either, so the session that sets
+# one dispatches this workflow on main through workflow_dispatch. The l3a0
 # plugin's update-build-board skill names the command and the moments that
 # need it.
 #
 # Every trigger below except workflow_dispatch fires only once this file is on
 # main, and every one of them runs on the default branch, which is the only
-# branch the github-pages environment lets deploy. Since 2025-12-08 that holds
-# for pull_request_target too, whatever a pull request's base, as GitHub's
-# changelog of 2025-11-07 states. Its filter admits only pull requests into
-# main, because GitHub registers a closing link only on a pull request into
-# the default branch. One into another base still reaches the board, through
-# its Part of line, on the next run of any kind. pull_request and
-# pull_request_review run on a merge ref instead, and check_suite never fires
-# for a suite GitHub Actions created, so neither is here.
+# branch the github-pages environment lets deploy. No pull request event starts
+# a run. Since 2026-12-02 GitHub blocks pull_request_target on a public
+# repository by default, so a run it starts ends in startup_failure. The board
+# took no Actions policy to allow it back, and dropped the trigger instead.
+# pull_request and pull_request_review run on a merge ref, which github-pages
+# refuses, and check_suite never fires for a suite GitHub Actions created.
+#
+# So a pull request reaches the board through workflow_run, once CI settles on
+# it. CI runs when a pull request opens, reopens or gains a commit, and on each
+# push to main, so a merge reaches the board the same way. A body edit, such as
+# a corrected closing link, and a pull request closed without merging start no
+# run, and reach the board on its next run of any kind.
 #
 # The reusable workflow checks out no pull request's code, no step reads the
 # event payload, and every action it runs is named by a commit SHA, which its
@@ -55,12 +64,6 @@ name: Board
 on:
   issues:
   issue_comment:
-  # Its default types are opened, synchronize and reopened. A merged Part of
-  # pull request closes no issue, so without `closed` it would read as open
-  # until the cron run, and without `edited` so would a corrected closing link.
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, closed, edited]
   # The only event that fires when ci.yml's checks settle. CodeQL's default
   # setup has no workflow file here, so its result reaches the board on the
   # next run of any kind.
