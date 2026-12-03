@@ -401,6 +401,12 @@ def test_a_note_that_is_blank_or_holds_an_id_is_refused(note: str) -> None:
         ("mailed someone@example.test", "'someone@example.t'"),
         ("ran on sha256:" + "a" * 64 + " as 123456789012", "'123456789012'"),
         ("ran on sha256:" + "a" * 32, "'" + "a" * 32 + "'"),
+        ("ran on " + DIGEST + "123456789012", "'123456789012'"),
+        ("pulled registry.example.test/" + DIGEST, "'registry.example.test/_'"),
+        ("ran on " + DIGEST + "b" * 32, "'" + "b" * 32 + "'"),
+        ("ran on " + DIGEST + "i-0123456789abcdef0", "'i-0123456789abcdef0'"),
+        ("ran on sha256:" + "a" * 58 + "123456789012", "'123456789012'"),
+        ("ran on sha256:" + "a" * 40 + "123456789012" + "a" * 12, "'123456789012'"),
     ],
 )
 def test_a_refused_note_names_what_it_found(note: str, found: str) -> None:
@@ -419,8 +425,7 @@ def test_a_refused_note_names_what_it_found(note: str, found: str) -> None:
         "ithildin-alarm@ithildin-supervisor.service.service paged",
         "fence held: 169.254.169.254/latest refused",
         "lag 0.5/1.0 s",
-        "ran on sha256:" + "a" * 64,
-        "ran on sha256:5fe2fc7c" + "e" * 42 + "770347762413d1",
+        "ran on " + DIGEST,
     ],
 )
 def test_a_note_naming_a_unit_a_time_or_a_path_is_recorded(note: str) -> None:
@@ -428,6 +433,19 @@ def test_a_note_naming_a_unit_a_time_or_a_path_is_recorded(note: str) -> None:
     code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
     assert (code, err) == (0, "")
     assert stored(store, "absent-switch").note == note
+
+
+def test_a_note_naming_the_sessions_release_is_recorded_though_it_holds_12_digits() -> None:
+    # The digest holds 770347762413, 12 decimal digits in a row, which the account-id form
+    # refuses wherever the digest is not the session's own.
+    release = "sha256:5fe2fc7c" + "e" * 42 + "770347762413d1"
+    note = "ran on " + release
+    store = planned(release=release)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
+    assert (code, err) == (0, "")
+    assert stored(store, "absent-switch").note == note
+    code, _, err = run(planned(), *record("absent-switch", "--outcome", "held", "--note", note))
+    assert code == ithildin.REFUSED and "--note holds '770347762413', which" in err
 
 
 def test_a_record_is_never_written_over() -> None:

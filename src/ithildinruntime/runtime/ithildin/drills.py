@@ -22,8 +22,9 @@ what a gate reads, so a drill with no record counts for nothing.
 4. Its note is refused where it holds what has the form of an account id, an
    ARN, an instance id, a UUID such as the dead-man check's ping id, 32 hex
    digits standing alone such as a boot id with its dashes taken out, an email
-   address or a web address, since a note may be quoted on a public issue. A
-   release's `sha256:` digest is passed over first, so a note may name it. A
+   address or a web address, since a note may be quoted on a public issue. The
+   session's own release digest, from its plan, is passed over first, so a note
+   may name it, and any other digest is searched like the rest. A
    name with no fixed form, such as the push topic's, is the person's to leave
    out.
 5. It reads the caller's ARN from STS before it writes, so the record names
@@ -66,9 +67,10 @@ __all__ = ["drill_record"]
 # an instance id, a UUID, dashed or not, a web address with its scheme, or one with no scheme
 # whose host ends in a word, and an email address. A unit such as `ithildin-data@1.service`, the
 # metadata address and a fraction such as 0.5/1.0 have none of these forms, so a note may name
-# them. A release's digest is blanked before the search, since its hex digits can hold 12
-# decimal digits in a row.
-_RELEASE = re.compile(r"\bsha256:[0-9a-f]{64}", re.IGNORECASE)
+# them. The session's own release digest becomes `_` before the search, since its hex digits
+# can hold 12 decimal digits in a row. An underscore, unlike a space, ends a host's path the way
+# the digest did, and unlike a letter it leaves an id glued after the digest standing alone, so
+# both are still refused. Any other digest is searched like any other text.
 _PRIVATE = re.compile(
     r"(?<![0-9])[0-9]{12}(?![0-9])|(?<![0-9])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![0-9])|\barn:aws"
     r"|(?<![0-9a-z])i-[0-9a-f]{8,17}(?![0-9a-z])"
@@ -103,14 +105,14 @@ def drill_record(
             raise Refused(f"{row.row!r} sends no page that {what} could name, so leave it out")
     if not note.strip():
         raise Refused("--note says nothing. Say what the drill showed, with no address or id")
-    found = _PRIVATE.search(_RELEASE.sub(" ", note))
+    under = _session_digest(made, place, session)
+    found = _PRIVATE.search(note.replace(under, "_"))
     if found is not None:
         raise Refused(
             f"--note holds {found.group()!r}, which has the form of an account id, an ARN, an "
             "instance id, a UUID, dashed or not, or an address. Say what the drill showed "
             "without it"
         )
-    under = _session_digest(made, place, session)
     by = made.caller()
     at = made.now()
     record = DrillRecord(
