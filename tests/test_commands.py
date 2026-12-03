@@ -1367,10 +1367,13 @@ def test_monitorings_ping_to_an_address_no_check_holds_raises_naming_the_answer(
     from ithildinruntime.adapters.ntfy import PingRefused
     from ithildinruntime.runtime.settings import read_monitoring_settings
 
+    paths: list[str] = []
+
     class NotFound(http.server.BaseHTTPRequestHandler):
         """healthchecks.io's answer to a ping whose address names no check."""
 
         def do_POST(self) -> None:
+            paths.append(self.path)
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
             self.send_response(200)
             self.send_header("Content-Length", "14")
@@ -1393,6 +1396,8 @@ def test_monitorings_ping_to_an_address_no_check_holds_raises_naming_the_answer(
     finally:
         server.shutdown()
     assert str(raised.value) == "the heartbeat service answered HTTP 200 OK (not found)"
+    # The ping went to the check's own address, and nowhere else.
+    assert paths == ["/secret-uuid"]
 
 
 def test_monitorings_refused_push_is_one_line_of_the_hosts_journal(
