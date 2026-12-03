@@ -46,6 +46,7 @@ from ithildinruntime.core import (
     HardCaps,
     Heartbeat,
     Limit,
+    PingRefused,
     Retry,
     Sizing,
     Snapshot,
@@ -2314,6 +2315,19 @@ def test_a_ping_the_heartbeat_service_refuses_is_named_and_withholds_nothing(
     assert (said["ping"], said["why"]) == ("failed", "the ping failed: RuntimeError")
     del world.channel.heartbeat
     assert world.dead_man.finish([]).sent is True and world.channel.pings == 1
+
+
+def test_a_ping_the_heartbeat_service_did_not_record_names_its_answer(world: World) -> None:
+    def not_found() -> None:
+        raise PingRefused("the heartbeat service answered HTTP 200 OK (not found)")
+
+    world.channel.heartbeat = not_found  # type: ignore[method-assign]
+    world.decide(FIRST)
+    said = json.loads(world.lines[-1].removeprefix("MONITORING "))
+    assert (said["ping"], said["why"]) == (
+        "failed",
+        "the ping failed: the heartbeat service answered HTTP 200 OK (not found)",
+    )
 
 
 def test_a_restart_within_the_hour_still_withholds_for_a_refused_unclaimed_push(

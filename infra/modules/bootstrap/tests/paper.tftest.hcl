@@ -48,7 +48,7 @@ variables {
   environment      = "paper"
   account          = "paper1"
   state_bucket     = "example-state"
-  budget_limit     = "50"
+  budget_limit     = "75"
   apply_changes_vm = false
   simulated_broker = false
   replay_reads     = false
@@ -227,12 +227,12 @@ run "the_session_ready_boundaries_name_papers_push_destination" {
   }
 }
 
-run "the_budget_alarm_is_fifty_dollars_a_month_to_papers_topic" {
+run "the_budget_alarm_is_seventy_five_dollars_a_month_to_papers_topic" {
   command = plan
 
   assert {
-    condition     = aws_budgets_budget.monthly.name == "ithildin-paper-monthly" && aws_budgets_budget.monthly.limit_amount == "50" && aws_budgets_budget.monthly.time_unit == "MONTHLY" && aws_budgets_budget.monthly.cost_types[0].include_credit == false
-    error_message = "Paper's budget alarm is not 50 US dollars of cost a month, before credits."
+    condition     = aws_budgets_budget.monthly.name == "ithildin-paper-monthly" && aws_budgets_budget.monthly.limit_amount == "75" && aws_budgets_budget.monthly.time_unit == "MONTHLY" && aws_budgets_budget.monthly.cost_types[0].include_credit == false
+    error_message = "Paper's budget alarm is not 75 US dollars of cost a month, before credits."
   }
 
   assert {
