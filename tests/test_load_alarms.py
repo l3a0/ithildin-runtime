@@ -662,7 +662,8 @@ MACHINE_TYPE = re.compile(
     r'"([a-z][a-z0-9-]*\.(?:nano|micro|small|medium|large|[0-9]*xlarge|metal(?:-[0-9]+xl)?))"'
 )
 
-# Every file OpenTofu reads configuration or inputs from.
+# Every file OpenTofu reads configuration or inputs from. A `.tftest.hcl` file is left out,
+# because `tofu test` launches no VM that monitoring watches.
 TOFU_FILES = ("*.tf", "*.tofu", "*.tfvars", "*.tf.json", "*.tofu.json", "*.tfvars.json")
 
 
@@ -696,15 +697,31 @@ def test_the_machine_scan_reads_every_place_a_type_can_be_named(tmp_path: Path) 
         "env/notes.tf": 'variable "n" {\n  description = "Was a t4g.medium, now a t4g.large."\n}\n',
         "env/db.tf": 'resource "x" "db" {\n  instance_class = "db.t4g.large"\n}\n',
         "env/README.md": '"t4g.nano"\n',
+        "env/allowed.tf": (
+            'variable "a" {\n'
+            "  validation {\n"
+            '    condition = contains(["t4g.large", "t4g.small"], var.a)\n'
+            "  }\n"
+            "}\n"
+            '# was "t4g.medium"\n'
+        ),
+        "env/main.tofu.json": '{"locals": {"m": "t4g.micro"}}\n',
+        "env/sizes.tf": 'locals {\n  a = "t4g.nano"\n  b = "c7i.metal"\n}\n',
+        "env/big.tfvars": 'machine = "c7g.12xlarge"\n',
+        "env/says.tf": 'variable "s" {\n  description = "t4g.large is the machine"\n}\n',
     }
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text, encoding="utf-8")
     assert machines_named_under(tmp_path) == {
+        "env/allowed.tf": ["t4g.large", "t4g.small", "t4g.medium"],
+        "env/big.tfvars": ["c7g.12xlarge"],
         "env/live.tfvars": ["t4g.2xlarge"],
         "env/main.tf": ["m7i-flex.large"],
         "env/main.tf.json": ["t4g.medium"],
         "env/main.tofu": ["c7g.xlarge"],
+        "env/main.tofu.json": ["t4g.micro"],
+        "env/sizes.tf": ["t4g.nano", "c7i.metal"],
         "env/vars.tfvars.json": ["t4g.small"],
         "env/vm.tf": ["t4g.large"],
         "mod/variables.tf": ["c7i.metal-24xl"],
