@@ -403,7 +403,7 @@ It takes no `--reason` and asks GitHub nothing, because every release reads `ope
 A gate counts a drill only by its record, so each run of a drill leaves one, a failed run included, apart from the sessions the command refuses, as [Record a drill](#record-a-drill) says. This writes one record of the drill `<d>` in the account's bucket, at `drills/<d>/<UTC time>.json`, create-only, as `core/drills.py` says. [Record a drill](#record-a-drill) gives the steps and the drills it records.
 
 1. `<d>` is a short name of a drill whose steps this page gives. Any other is refused, and so is a record that leaves out `--push arrived|missing` on a drill that pages, or gives it on one that does not.
-2. `--session` names the session the drill ran in, by its New York date. The record names the account's deployment and takes the digest that session's plan names, `runs/<deployment>/<YYYY-MM-DD>/plan.json`, because that is the release the drill tested, and refuses a session with no plan, a plan that names no digest or another session, a session with no supervisor start on the plan's release, and one where a later start ran another release. The bucket's pin names the release the next session takes, so a merge during the session leaves it naming a release nobody drilled.
+2. `--session` names the session the drill ran in, by its New York date. The record names the account's deployment and takes the digest that session's plan names, `runs/<deployment>/<YYYY-MM-DD>/plan.json`, because that is the release the drill tested, and refuses a session with no plan, a plan that names no digest, or holds another deployment, session or mode, a session with no supervisor start on the plan's release, and one where a start from the first on the plan's release on ran another release. The bucket's pin names the release the next session takes, so a merge during the session leaves it naming a release nobody drilled.
 3. It refuses a note that holds what has the form of an account id, an ARN, an instance id, a UUID, an email address or a web address, and names what it found. A unit such as `ithildin-data@1.service` has none of these forms.
 4. It names the caller by the ARN STS gives the login, and writes nothing over a record that stands.
 
@@ -1136,12 +1136,12 @@ sudo -u ithildin-monitoring rm /run/ithildin/state/ithildin-monitoring@1/refused
 
 #### Read a unit that failed or reached its start limit
 
-A page of the row "A unit or the Docker daemon failed, restarts or reached its limit" in [Alarms on operations](halts-and-drills.md#alarms-on-operations) names the unit. Read it in this order, then clear a unit at its limit as [What each exit code means](#what-each-exit-code-means) says. Two units are cleared otherwise, and their pages name how: the pin check, which the run's stop and start run again, and the clock step, which takes `sudo systemctl reset-failed ithildin-clock.service` and then `sudo systemctl restart ithildin-hook.service`, since starting the clock step alone starts no hook. The VM's clock is UTC, so `today` starts at midnight UTC.
+A page of the row "A unit or the Docker daemon failed, restarts or reached its limit" in [Alarms on operations](halts-and-drills.md#alarms-on-operations) names the unit. Read it in this order, then clear a unit at its limit as [What each exit code means](#what-each-exit-code-means) says. Two units are cleared otherwise, and their pages name how: the pin check, which the run's stop and start run again, and the clock step, which takes `sudo systemctl reset-failed ithildin-clock.service` and then `sudo systemctl restart ithildin-hook.service`, since starting the clock step alone starts no hook. The VM's clock is UTC, so the journal reads from midnight UTC of the date the page names.
 
 ```bash
 sudo systemctl status <unit>
 sudo systemctl is-system-running
-sudo journalctl -u <unit> --since today --output short-iso
+sudo journalctl -u <unit> --since <the page's UTC date> --output short-iso
 sudo ls -l /run/ithildin/stops/<unit without .service>/
 ```
 
@@ -1213,7 +1213,7 @@ AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin drill reco
 ```
 
 1. `--drill` names the drill by the short name in the table below.
-2. `--session` is the New York date of the session the drill ran in. Record the drill that day, while what it showed is fresh. Run a drill only once the session's plan is stored, since the record takes its digest from the plan. The command refuses a session with no plan, a plan of another deployment, session or mode, a session with no supervisor start on the plan's release, and one where a start from the first on the plan's release on ran another release. The host's pin step takes the plan's release once a plan is stored, so that last case needs a pin set by hand. A start before the plan was stored released no worker, so the command passes it over. A failure that a refused session shows goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as a dated comment, in the same form as a record, leaving out `by` and naming nothing item 5 rules out of a note.
+2. `--session` is the New York date of the session the drill ran in. Record the drill that day, while what it showed is fresh. Run a drill only once the session's plan is stored, since the record takes its digest from the plan. The command refuses a session with no plan, a plan of another deployment, session or mode, a session with no supervisor start on the plan's release, and one where a start from the first on the plan's release on ran another release. A start before that first one released no worker, so the command passes it over. A failure that a refused session shows goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as a dated comment, in the same form as a record, leaving out `by` and naming nothing item 5 rules out of a note.
 3. `--outcome` is `held` only where every expectation of the drill held, and `failed` otherwise.
 4. `--push arrived` or `--push missing` is needed on the two drills that page, and refused on the others.
 5. `--note` says what the drill showed in one line, naming no address, account id, ARN, queue URL, instance id, the push topic's name, the dead-man check's ping id or a boot id, because a note may be quoted on this public repository's issues. The command refuses a note that holds what has the form of one of these, and names what it found. A name with no fixed form, such as the push topic's, it cannot tell from other words, so leave it out.

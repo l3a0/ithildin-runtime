@@ -256,6 +256,13 @@ def test_a_start_before_the_plan_on_another_release_is_passed_over() -> None:
     assert stored(store, "absent-switch").digest == DIGEST
 
 
+def test_a_start_on_another_release_at_the_same_instant_as_the_plans_is_refused() -> None:
+    store = planned()
+    started(store, OTHER, boot="boot0", at=NOW)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and f"started the supervisor on {OTHER}" in err
+
+
 def test_another_release_between_two_starts_on_the_plans_is_refused() -> None:
     store = planned()
     started(store, OTHER, count=2, at=NOW + timedelta(minutes=5))
@@ -366,6 +373,9 @@ def test_a_plan_that_names_no_digest_is_refused(release: str) -> None:
         "pinged 0B1C2D3E-4F50-4A6B-8C7D-9E0F1A2B3C4D",
         "ping_0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
         "vm_i-0123456789abcdef0",
+        "on i-0123456789abcdef0_vm",
+        "pinged 0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d_ok",
+        "boot 3f2a9c1e4b5d4e6f8a7b9c0d1e2f3a4b restarted",
         "posted to HTTPS://hooks.example",
         "denied to ARN:AWS:sts::x",
         "bucket ithildin_123456789012 read",

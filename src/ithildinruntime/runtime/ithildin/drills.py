@@ -12,19 +12,18 @@ what a gate reads, so a drill with no record counts for nothing.
    the next session takes, so a merge during the session would name a release
    nobody drilled. It refuses, and writes nothing, where the session has no
    plan, where the plan names no digest or another session, or where no
-   supervisor start of the session ran the plan's release. It refuses too where
-   a start from the first one on the plan's release on ran another release.
-   The host's pin step takes the plan's release once a plan is stored, so that
-   needs a pin set by hand. A start before that first one stored no plan and
-   released no worker, so it is passed over.
+   supervisor start of the session ran the plan's release, or where a start
+   from the first one on the plan's release on ran another release. A start
+   before that first one stored no plan and released no worker, so it is
+   passed over.
 3. A drill whose row sends a push needs `--push`, and one that sends none
    refuses it, and the same for `--email`, so a record never leaves out
    whether a page arrived, or claims one that no step sent.
 4. Its note is refused where it holds what has the form of an account id, an
-   ARN, an instance id, a UUID such as the dead-man check's ping id, an email
-   address or a web address, since a note may be quoted on a public issue. A
-   name with no fixed form, such as the push topic's, is the person's to leave
-   out.
+   ARN, an instance id, a UUID such as the dead-man check's ping id, a boot id
+   with its dashes taken out, an email address or a web address, since a note
+   may be quoted on a public issue. A name with no fixed form, such as the push
+   topic's, is the person's to leave out.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
 6. It runs no release check. No release reads a drill's record, and a gate
@@ -62,13 +61,15 @@ from .release_check import Refused, Unreachable, is_digest, is_run
 __all__ = ["drill_record"]
 
 # What a note must not hold, by the form each has: a 12-digit account id, dashed or not, an ARN,
-# an instance id, a UUID, a web address with its scheme, or one with no scheme whose host ends in
-# a word, and an email address. A unit such as `ithildin-data@1.service`, the metadata address
-# and a fraction such as 0.5/1.0 have none of these forms, so a note may name them.
+# an instance id, a UUID, dashed or not, a web address with its scheme, or one with no scheme
+# whose host ends in a word, and an email address. A unit such as `ithildin-data@1.service`, the
+# metadata address and a fraction such as 0.5/1.0 have none of these forms, so a note may name
+# them.
 _PRIVATE = re.compile(
     r"(?<![0-9])[0-9]{12}(?![0-9])|(?<![0-9])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![0-9])|\barn:aws"
     r"|(?<![0-9a-z])i-[0-9a-f]{8,17}(?![0-9a-z])"
     r"|(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])"
+    r"|(?<![0-9a-z])[0-9a-f]{32}(?![0-9a-z])"
     r"|https?://|\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z][\w-]*/\S"
     r"|[\w.+-]+@(?![\w.-]*\.(?:service|timer|target|socket|path)\b)[A-Za-z][\w-]*\.[A-Za-z]",
     re.IGNORECASE,

@@ -10,7 +10,7 @@ format is written here once and kept.
    recorded, whether the row's expected outcome held, and for a row that sends
    a push or an email, whether each arrived. It also names who recorded it, by
    the ARN AWS's STS gives the login, and what was seen, in a line that holds
-   no address, account id, ARN, instance id, queue URL, ping id or topic name.
+   no address, account id, ARN, instance id, queue URL, ping id, boot id or topic name.
 2. **Create-only.** Each record is a blob of its own at
    `drills/<drill>/<UTC time>.json`, written only where no blob stands, so a
    failed run is never written over by a passing one.
