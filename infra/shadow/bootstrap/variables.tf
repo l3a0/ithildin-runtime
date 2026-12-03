@@ -7,9 +7,9 @@ variable "state_bucket" {
 }
 
 variable "budget_limit" {
-  description = "The monthly budget in US dollars. 50, by the owner's ruling of 2026-12-01, against an estimate of about 30 a month for shadow's VM and services."
+  description = "The monthly budget in US dollars. 75, by the owner's ruling of 2026-12-03, against about 54.31 a month for shadow's t4g.large VM with its root volume and public address, before shadow's other services."
   type        = string
-  default     = "50"
+  default     = "75"
   nullable    = false
 }
 
