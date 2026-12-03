@@ -443,7 +443,8 @@ def test_halt_explain_with_no_id_lists_every_open_halt(argv: list[str]) -> None:
 END = (
     f"{NAME} a decision's own halt is not listed, because it ends with its decision. `ithildin "
     f"status --account {NAME}` names each stage's latest result and each halt stored after the "
-    "newest clear within the runs it reads, with the command that shows a halt"
+    "newest clear within the runs it reads, from yesterday on in UTC, with the command that shows "
+    "a halt"
 )
 
 
@@ -1332,7 +1333,8 @@ def test_a_stage_whose_stored_time_cannot_be_read_says_one_line_and_hides_no_lat
     code, out, _ = run_on(frozen, "status")
     assert code == ithildin.UNREACHABLE
     assert [line for line in out if data in line] == [
-        f"{NAME} run {RUN}'s result of data could not be read: {data}: 503 SlowDown"
+        f"{NAME} the stored time of run {RUN}'s result of data could not be read: {data}: "
+        "503 SlowDown"
     ]
     assert frozen.heads.count(data) == 1
     assert lines_of(out, f"run {RUN} stage") == [
@@ -1467,7 +1469,7 @@ def test_a_clear_older_than_the_runs_read_or_unread_names_no_result_after_it() -
         f"{NAME} newest clear: entry {clear}, a clear of {HALT}, by {WHO}, stored at a time "
         "unread, so no result after it is named"
     ]
-    assert lines_of(out, f"entry {clear} could not be read")
+    assert lines_of(out, f"the stored time of entry {clear} could not be read")
 
 
 def test_with_the_journal_or_the_runs_unread_no_result_after_a_clear_is_named() -> None:
@@ -1655,7 +1657,8 @@ def test_a_result_whose_stored_time_is_unread_still_names_its_halt_and_hides_no_
     _, out, _ = run_on(Stamped(store.blobs, stamps, refused={old}), "status")
     assert lines_of(out, "after the clear") == [
         f"{NAME} after the clear, stage data: decision 20261201T090000Z of run {RUN} cannot be "
-        "placed before or after it, since its stored time was not read, which halted: a bar was "
+        "placed before or after it, since its stored time was not read, and its result halted: a "
+        "bar was "
         f"missing. Read it with {explain('20261201T090000Z', 'data')}",
         f"{NAME} after the clear, stage data: decision 20261201T191000Z of run {RUN}, stored "
         "2026-12-01T19:11:00Z, 49 minutes ago, which halted: the store did not answer. Read it "
@@ -1767,10 +1770,72 @@ def test_a_latest_result_after_the_clear_that_cannot_be_read_is_said_after_it() 
     assert not lines_of(out, f"run {RUN} stage")
     assert lines_of(out, "after the clear") == [
         f"{NAME} after the clear, stage data: its first result stored after it is its latest, "
-        f"decision 20261201T194000Z of run {RUN}, whose result could not be read",
+        f"decision 20261201T194000Z of run {RUN}, and its result could not be read",
         f"{NAME} after the clear, stage monitoring: its first result stored after it is decision "
         f"20261201T190000Z of run {RUN}, stored 2026-12-01T19:05:00Z, 55 minutes ago, succeeded",
         f"{NAME} after the clear, stage monitoring: decision 20261201T194000Z of run {RUN}, stored "
         "2026-12-01T19:45:00Z, 15 minutes ago, its result could not be read",
     ]
     assert len([line for line in out if "could not be read: " in line]) == 2
+
+
+def test_a_latest_result_neither_placed_nor_read_says_its_result_could_not_be_read() -> None:
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    stamps = {journal_entry_key(NAME, clear): at(18, 50)}
+    stamps |= results_of(
+        store,
+        "data",
+        (decided(19, 0), None, at(19, 1)),
+        (decided(19, 40), "the store did not answer", at(19, 41)),
+    )
+    latest = result_key("shadow", RUN, decided(19, 40), "data")
+    frozen = Stamped(store.blobs, stamps, refused={latest}, unread={latest})
+    code, out, _ = run_on(frozen, "status")
+    assert code == ithildin.UNREACHABLE
+    assert not lines_of(out, f"run {RUN} stage data")
+    assert lines_of(out, "after the clear") == [
+        f"{NAME} after the clear, stage data: decision 20261201T194000Z of run {RUN} cannot be "
+        "placed before or after it, since its stored time was not read, and its result could not "
+        "be read"
+    ]
+
+
+def test_each_runs_latest_result_after_the_clear_is_said_once_across_two_runs() -> None:
+    old = "2026-11-30"
+    for refused in (False, True):
+        store, journal = base()
+        hold(store)
+        clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+        stamps = {journal_entry_key(NAME, clear): datetime(2026, 11, 30, 19, 0, tzinfo=UTC)}
+        for run_of, minute, halt in (
+            (old, 20, None),
+            (old, 40, "a bar was missing"),
+            (RUN, 40, None),
+        ):
+            when = datetime(
+                int(run_of[:4]), int(run_of[5:7]), int(run_of[8:]), 19, minute, tzinfo=UTC
+            )
+            key = result_key("shadow", run_of, when, "data")
+            put(store, key, result("data", halt and record(halt)))
+            stamps[key] = when + timedelta(minutes=1)
+        halted = result_key("shadow", old, datetime(2026, 11, 30, 19, 40, tzinfo=UTC), "data")
+        frozen = Stamped(store.blobs, stamps, refused={halted} if refused else set())
+        _, out, _ = run_on(frozen, "status")
+        assert len([line for line in out if "a bar was missing" in line]) == 1
+        assert lines_of(out, f"run {old} stage data")[0].endswith(
+            f"which halted: a bar was missing. Read it with `ithildin halt explain --account "
+            f"{NAME} shadow/{old}/20261130T194000Z/data`"
+        )
+        if refused:
+            assert lines_of(out, "after the clear") == [
+                f"{NAME} after the clear, stage data: decision 20261130T194000Z of run {old} "
+                "cannot be placed before or after it, since its stored time was not read"
+            ]
+        else:
+            assert lines_of(out, "after the clear") == [
+                f"{NAME} after the clear, stage data: its first result stored after it is decision "
+                f"20261130T192000Z of run {old}, stored 2026-11-30T19:21:00Z, 1 day 39 minutes "
+                "ago, succeeded"
+            ]

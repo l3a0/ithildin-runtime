@@ -189,11 +189,20 @@ def test_3_ithildin_status_names_a_journal_entrys_key_only_to_read_its_stored_ti
     # `_Reader.stored` asks the store's `head` of the key it is given. The `status` tests hold it
     # to that, since their store raises on every write.
     assert len(calls) == 1
-    # And the file calls none of the store's writes, so no key it holds is written, the journal
-    # entry's included.
-    writes = {"create", "replace_if_match", "delete_if_match", "announce"}
-    named = {n.attr for n in ast.walk(ast.parse(source)) if isinstance(n, ast.Attribute)}
+    # And the file calls none of the store's writes, nor the journal's or a stage's, and builds
+    # each `Journal` with no writer, which `Journal.record` needs, so it writes no journal entry.
+    writes = {"create", "replace_if_match", "delete_if_match", "announce", "record"}
+    writes |= {"put", "put_result"}
+    tree = ast.parse(source)
+    named = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert not named & writes
+    journals = [
+        n
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "Journal"
+    ]
+    assert journals
+    assert all(len(n.args) == 2 and not n.keywords for n in journals)
 
 
 def test_3_what_is_out_of_the_sweeps_reach() -> None:
