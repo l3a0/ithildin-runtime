@@ -215,6 +215,7 @@ ROWS = [
     ("execution", "s3:GetObject", obj(keys.sim_account_key(ACCOUNT, 1)), True),
     ("execution", "s3:DeleteObject", obj(keys.sim_account_key(ACCOUNT, 1)), False),
     ("execution", "s3:PutObject", obj(keys.sim_account_key("paper1", 1)), False),
+    ("execution", "s3:GetObject", obj(keys.sim_account_key("paper1", 1)), False),
     *[
         (role, action, obj(keys.sim_account_key(ACCOUNT, 1)), False)
         for role in ("data", "alpha", "cost", "risk", "portfolio", "monitoring", "supervisor")
