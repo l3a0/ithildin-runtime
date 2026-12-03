@@ -38,10 +38,11 @@ name: Board
 # `issues` and `issue_comment`. A comment in a pull request's conversation is
 # an issue comment too, so a `## Review complete` comment starts one, while a
 # submitted review starts none. A "blocked by" link and a sub-issue start none,
-# because GitHub Actions lists no trigger for either, so the session that sets
-# one dispatches this workflow on main through workflow_dispatch. The l3a0
-# plugin's update-build-board skill names the command and the moments that
-# need it.
+# because GitHub Actions lists no trigger for either, and neither do the pull
+# request changes the paragraphs below name. So the session that makes one of
+# these changes dispatches this workflow on main through workflow_dispatch. The
+# l3a0 plugin's update-build-board skill names the command and the moments
+# that need it.
 #
 # Every trigger below except workflow_dispatch fires only once this file is on
 # main, and every one of them runs on the default branch, which is the only
@@ -54,10 +55,11 @@ name: Board
 #
 # So a pull request reaches the board through workflow_run, once CI settles on
 # it. CI runs when a pull request opens, reopens or gains a commit, and on each
-# push to main, so a merge reaches the board the same way. A body edit, such as
-# a corrected closing link, and a pull request closed without merging start no
-# run, and reach the board on its next run of any kind. So does a pull request
-# that conflicts with main, because GitHub creates no CI run for it.
+# push to main, so a merge reaches the board the same way. An edit to a pull
+# request's title, body or base, such as a corrected closing link, and a pull
+# request closed without merging start no run, and reach the board on its next
+# run of any kind. So does a pull request that conflicts with main, because
+# GitHub creates no CI run for it.
 #
 # The reusable workflow checks out no pull request's code, no step reads the
 # event payload, and every action it runs is named by a commit SHA, which its
