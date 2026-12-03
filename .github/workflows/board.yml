@@ -38,11 +38,11 @@ name: Board
 # `issues` and `issue_comment`. A comment in a pull request's conversation is
 # an issue comment too, so a `## Review complete` comment starts one, while a
 # submitted review starts none. A "blocked by" link and a sub-issue start none,
-# because GitHub Actions lists no trigger for either, and neither do the pull
-# request changes the paragraphs below name. So the session that makes one of
-# these changes dispatches this workflow on main through workflow_dispatch. The
-# l3a0 plugin's update-build-board skill names the command and the moments
-# that need it.
+# because GitHub Actions lists no trigger for either, and neither do an edit to
+# a pull request's title, body or base and a pull request closed without
+# merging. So the session that makes one of these four changes dispatches this
+# workflow on main through workflow_dispatch. The l3a0 plugin's
+# update-build-board skill names the command.
 #
 # Every trigger below except workflow_dispatch fires only once this file is on
 # main, and every one of them runs on the default branch, which is the only

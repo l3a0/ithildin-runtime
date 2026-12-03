@@ -208,8 +208,8 @@ def test_each_exception_keeps_the_shape_its_reason_rests_on() -> None:
     assert board["uses"].startswith("l3a0/repo-template/.github/workflows/build-board.yml@")
     # The board's own triggers are exactly these, so adding one to board.yml is a change
     # to this lint, which a review reads. workflow_run matches CI by its name, so a
-    # trigger added to ci.yml, or another workflow named CI, also starts the board, and
-    # this check does not see it. issues, issue_comment and workflow_run each run main's code
+    # trigger added to ci.yml other than the four the line above refuses, or another
+    # workflow named CI, also starts the board, and this check does not see it. issues, issue_comment and workflow_run each run main's code
     # with main's token on a stranger's act, which is safe only because the reusable
     # workflow checks out no pull request's code and reads no event payload.
     # pull_request_target is left out because GitHub blocks it on a public repository
