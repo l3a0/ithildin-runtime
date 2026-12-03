@@ -516,7 +516,13 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     version = "2.0.0" if fault == "another gh" else PINS["gh_version"]
-    (bin_ / "dpkg-query").write_text(f"#!/bin/bash\nprintf '%s' '{version}'\n")
+    # The stub answers only the query the check makes, so a wrong format, or a template whose
+    # escaped $${ the render left, reads as a wrong version.
+    (bin_ / "dpkg-query").write_text(
+        "#!/bin/bash\n"
+        '[ "$#" = 3 ] && [ "$1" = -W ] && [ "$2" = "-f=\\${Version}" ] && [ "$3" = gh ] || exit 1\n'
+        f"printf '%s' '{version}'\n"
+    )
     (bin_ / "gh").write_text(f"#!/bin/bash\nexit {1 if fault == 'no attestation' else 0}\n")
     # A runner may hold its own docker, so a missing one is a stub that fails as bash does.
     (bin_ / "docker").write_text(
