@@ -271,8 +271,8 @@ def halt_explain(
                 _run_halt(read, account, run, keys, now)
         read.say(
             "a decision's own halt is not listed, because it ends with its decision. "
-            f"`ithildin status --account {account.name}` names each stage's latest result, with "
-            "the command that shows a halt"
+            f"`ithildin status --account {account.name}` names each stage's latest result and "
+            "each halt stored after the newest clear, with the command that shows a halt"
         )
         return read.code
     read = _Reader(store, say)
@@ -640,8 +640,15 @@ def _run(
 
 
 def _decoded(read: _Reader, key: str, what: str) -> DecisionResult | None:
-    """The result at `key`, or `None` where it could not be read, which is said."""
+    """The result at `key`, or `None` where it could not be read, which is said.
+
+    Each key read here was listed, and the bucket lets nobody delete one, so a `get` that
+    finds none is said as a blob gone missing, and counts as refused, as `_Reader.stored` does.
+    """
     data = read.get(key, what)
+    if data is None:
+        read.code = max(read.code, _REFUSED)
+        read.say(f"{what} is missing: the store now finds no blob at {key}")
     if not isinstance(data, bytes):
         return None
     try:
@@ -720,22 +727,26 @@ def _since_clear(
     now: datetime,
 ) -> None:
     """Say `stage`'s first result stored in a second after `cleared`, each later one that
-    halted, and each stored in that second, with its halt.
+    halted or could not be read, and each stored in that second, with its halt.
 
     Every result's stored time is read, because a stage that does not keep the plan's order
     runs decisions side by side, so an earlier decision's result can land after a later one's,
-    as it may in the backlog after an outage.
+    as it may in the backlog after an outage. A result whose stored time is not read cannot
+    be placed, so no result is named first, and each halt placed after the clear still is.
     """
     after: list[tuple[datetime, str, str, str]] = []
     same: list[tuple[datetime, str, str, str]] = []
+    unplaced = False
     for run, decision, key in results:
         blob = read.stored(key, f"run {run}'s result of {stage}")
         if not isinstance(blob, StoredBlob):
+            why = "is missing" if blob is None else "was not read"
             read.say(
-                f"after the clear, stage {stage}: not known, since the stored time of decision "
-                f"{decision} of run {run} was not read"
+                f"after the clear, stage {stage}: decision {decision} of run {run} cannot be "
+                f"placed before or after it, since its stored time {why}"
             )
-            return
+            unplaced = True
+            continue
         second = _second(blob.stored_at)
         if second > cleared:
             after.append((blob.stored_at, run, decision, key))
@@ -748,12 +759,16 @@ def _since_clear(
             "second as the clear and so counted neither before nor after it, "
             + _read_outcome(read, account, stage, run, decision, key)
         )
-    if not after:
-        read.say(f"after the clear, stage {stage}: no result stored after it")
-        return
     after.sort()
+    if not after:
+        if not unplaced:
+            read.say(f"after the clear, stage {stage}: no result stored after it")
+        return
     at, run, decision, key = after[0]
-    if key == latest:
+    if unplaced:
+        # The first is not known, so every result placed after the clear is a later one.
+        pass
+    elif key == latest:
         read.say(
             f"after the clear, stage {stage}: its first result stored after it is its latest, "
             f"decision {decision} of run {run}"
@@ -765,7 +780,7 @@ def _since_clear(
             + _read_outcome(read, account, stage, run, decision, key)
         )
     # A later halt may page nothing too, until a decision succeeds, so each one is named.
-    for at, run, decision, key in after[1:]:
+    for at, run, decision, key in after if unplaced else after[1:]:
         if key == latest:
             continue
         said = _read_outcome(read, account, stage, run, decision, key)
