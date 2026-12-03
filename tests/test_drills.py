@@ -402,9 +402,12 @@ def test_a_note_that_is_blank_or_holds_an_id_is_refused(note: str) -> None:
         ("ran on sha256:" + "a" * 64 + " as 123456789012", "'123456789012'"),
         ("ran on sha256:" + "a" * 32, "'" + "a" * 32 + "'"),
         ("ran on " + DIGEST + "123456789012", "'123456789012'"),
+        # The underscore the code puts in place of the digest is what the person sees.
         ("pulled registry.example.test/" + DIGEST, "'registry.example.test/_'"),
         ("ran on " + DIGEST + "b" * 32, "'" + "b" * 32 + "'"),
         ("ran on " + DIGEST + "i-0123456789abcdef0", "'i-0123456789abcdef0'"),
+        ("ran on " + DIGEST + "arn:aws:s3:::x", "'arn:aws'"),
+        ("read the_arn:aws:s3:::x", "'arn:aws'"),
         ("ran on sha256:" + "a" * 58 + "123456789012", "'123456789012'"),
         ("ran on sha256:" + "a" * 40 + "123456789012" + "a" * 12, "'123456789012'"),
     ],
@@ -446,6 +449,17 @@ def test_a_note_naming_the_sessions_release_is_recorded_though_it_holds_12_digit
     assert stored(store, "absent-switch").note == note
     code, _, err = run(planned(), *record("absent-switch", "--outcome", "held", "--note", note))
     assert code == ithildin.REFUSED and "--note holds '770347762413', which" in err
+
+
+@pytest.mark.parametrize(
+    "store", [Memory(), Unreadable(planned().blobs)], ids=["no plan", "unread"]
+)
+def test_a_refused_sessions_note_is_checked_all_the_same(store: Memory) -> None:
+    # The runbook posts a refused session's failure on a public issue, in the form of a record.
+    argv = record("absent-switch", "--outcome", "failed", "--note", "ran as 123456789012")
+    code, _, err = run(store, *argv)
+    assert code == ithildin.REFUSED and "--note holds '123456789012', which" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
 
 
 def test_a_record_is_never_written_over() -> None:

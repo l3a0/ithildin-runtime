@@ -24,9 +24,9 @@ what a gate reads, so a drill with no record counts for nothing.
    digits standing alone such as a boot id with its dashes taken out, an email
    address or a web address, since a note may be quoted on a public issue. The
    session's own release digest, from its plan, is passed over first, so a note
-   may name it, and any other digest is searched like the rest. A
-   name with no fixed form, such as the push topic's, is the person's to leave
-   out.
+   may name it, and any other digest is searched like the rest. A session it
+   refuses has its note checked too, with nothing passed over. A name with no
+   fixed form, such as the push topic's, is the person's to leave out.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
 6. It runs no release check. No release reads a drill's record, and a gate
@@ -70,9 +70,10 @@ __all__ = ["drill_record"]
 # them. The session's own release digest becomes `_` before the search, since its hex digits
 # can hold 12 decimal digits in a row. An underscore, unlike a space, ends a host's path the way
 # the digest did, and unlike a letter it leaves an id glued after the digest standing alone, so
-# both are still refused. Any other digest is searched like any other text.
+# both are still refused. Any other digest is searched like any other text. An ARN is found
+# wherever `arn:aws` stands, since a word glued before it would hide a word boundary.
 _PRIVATE = re.compile(
-    r"(?<![0-9])[0-9]{12}(?![0-9])|(?<![0-9])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![0-9])|\barn:aws"
+    r"(?<![0-9])[0-9]{12}(?![0-9])|(?<![0-9])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![0-9])|arn:aws"
     r"|(?<![0-9a-z])i-[0-9a-f]{8,17}(?![0-9a-z])"
     r"|(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])"
     r"|(?<![0-9a-z])[0-9a-f]{32}(?![0-9a-z])"
@@ -105,14 +106,13 @@ def drill_record(
             raise Refused(f"{row.row!r} sends no page that {what} could name, so leave it out")
     if not note.strip():
         raise Refused("--note says nothing. Say what the drill showed, with no address or id")
-    under = _session_digest(made, place, session)
-    found = _PRIVATE.search(note.replace(under, "_"))
-    if found is not None:
-        raise Refused(
-            f"--note holds {found.group()!r}, which has the form of an account id, an ARN, an "
-            "instance id, a UUID, dashed or not, or an address. Say what the drill showed "
-            "without it"
-        )
+    try:
+        under = _session_digest(made, place, session)
+    except (Refused, Unreachable):
+        # A refused session's note goes on a public issue, so it is checked all the same.
+        _check_note(note)
+        raise
+    _check_note(note.replace(under, "_"))
     by = made.caller()
     at = made.now()
     record = DrillRecord(
@@ -149,6 +149,17 @@ def drill_record(
         f"recorded {row.row!r} on {place.environment} at {key}: the outcome {outcome}{pages}, "
         f"in the session of {session} on {under}"
     )
+
+
+def _check_note(text: str) -> None:
+    """Refuse `text` where it holds what has the form of an id or an address."""
+    found = _PRIVATE.search(text)
+    if found is not None:
+        raise Refused(
+            f"--note holds {found.group()!r}, which has the form of an account id, an ARN, an "
+            "instance id, a UUID, dashed or not, or an address. Say what the drill showed "
+            "without it"
+        )
 
 
 def _session_digest(made: Tools, place: Account, session: str) -> str:
