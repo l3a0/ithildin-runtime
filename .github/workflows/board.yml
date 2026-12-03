@@ -6,8 +6,8 @@ name: Board
 # are the ref on the `uses:` line, pinned to that commit, the `with:` block
 # naming this repository's tab icon and setting two inputs, whose own
 # descriptions in the reusable workflow say exactly what each reads, and the
-# removal of the pull_request_target trigger with the comments that explained
-# it, which the paragraph on triggers below gives the reason for.
+# removal of the pull_request_target trigger, with the comments on triggers
+# rewritten to match, as the paragraph on triggers below explains.
 # `settled-rollup` is on because infra.yml's `tofu apply (test)` runs only on main,
 # so every pull request shows it as skipped, and without it no pull request here
 # ever read as green to the board.
@@ -56,7 +56,8 @@ name: Board
 # it. CI runs when a pull request opens, reopens or gains a commit, and on each
 # push to main, so a merge reaches the board the same way. A body edit, such as
 # a corrected closing link, and a pull request closed without merging start no
-# run, and reach the board on its next run of any kind.
+# run, and reach the board on its next run of any kind. So does a pull request
+# that conflicts with main, because GitHub creates no CI run for it.
 #
 # The reusable workflow checks out no pull request's code, no step reads the
 # event payload, and every action it runs is named by a commit SHA, which its
