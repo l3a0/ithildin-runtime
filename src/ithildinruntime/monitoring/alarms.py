@@ -1,9 +1,9 @@
 """Each kind of alarm monitoring raises.
 
 `core.alarms` says what a `Kind` carries. Each names the opening words of its
-row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A flag
-and the clock name the rows their own sections already held, and the rest are
-under `### Alarms of monitoring`.
+row in `docs/halts-and-drills.md`, which `tests/test_alarms.py` checks. A flag,
+the clock and a cut target name the rows their own sections already held, and
+the rest are under `### Alarms of monitoring`.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ __all__ = [
     "CLAIM_UNREAD",
     "CLOCK_FAULT",
     "CLOCK_NEAR",
+    "CUT_TARGET",
     "HALT_STORED",
     "JOB_UNREAD",
     "LOAD_NEAR",
@@ -36,6 +37,7 @@ _DATA = "Alarms on data"
 _OPERATIONS = "Alarms on operations"
 _SAMPLES = "Alarms on strategy samples"
 _FILLS = "Alarms on a fill and a quote"
+_ORDERS = "Alarms on the order path"
 
 HALT_STORED = Kind(
     "monitoring.halt",
@@ -50,6 +52,10 @@ MOVE_FLAG = Kind(
     "A close, or a quote's midpoint, past the written multiple",
 )
 BELOW_LOW_FLAG = Kind("monitoring.below-low", _DATA, "A close below its bar's low")
+# An alert and no halt, so nothing waits on a clear.
+CUT_TARGET = Kind(
+    "monitoring.cut-target", _ORDERS, "A limit cut a target to less than its strategy holds"
+)
 SUPERVISOR_STALE = Kind(
     "monitoring.supervisor-stale", _OPERATIONS, "No supervisor instance's heartbeat is fresh"
 )

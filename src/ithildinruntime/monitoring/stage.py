@@ -4,8 +4,8 @@ Monitoring's row in the stage table reads every other stage's result for the
 decision but execution's read after the close, the daily report and the
 comparison with a replay of the same day, which page their own halts, so it
 starts only once each is stored, a halt included, and it keeps the plan's
-order, so it reads its own result for the decision before. Its
-handler takes five steps, in order.
+order, so it reads its own result for the decision before. Its handler takes
+six steps, in order.
 
 1. **Read every stage's result** for the decision, and its own last status.
 2. **Page each stored halt that names no earlier one.** A result's `cause` is
@@ -23,8 +23,19 @@ handler takes five steps, in order.
    rule, under `flags/`, and it pages once. A flag whose instrument or field no
    key can name halts monitoring's decision once every other flag has paged, and
    that halt pages.
-4. **Store its status**: whether this decision succeeded, and the last one that did.
-5. **Ping the dead-man check**, last, unless a page is owed, a refused push
+4. **Page each target a limit cut below what its strategy holds**, from
+   portfolio's targets and sizings and recover's book and caps, as
+   `monitoring/cut.py` says. A portfolio that halted sized nothing, and its
+   halt pages. One that did not has stored both files and read the book and
+   the caps, so a file it lists that monitoring cannot read halts monitoring,
+   and that halt pages. A strategy's cut pages once in a run for each set of
+   limits that cut it and each depth, light or deep, where deep leaves a leg
+   under half of the smaller of what is held and what no limit gives. So a cap
+   that holds all
+   session pages once that session, and a deeper cut by the same limits pages
+   again. It is an alert and no halt, and the gate decides each order.
+5. **Store its status**: whether this decision succeeded, and the last one that did.
+6. **Ping the dead-man check**, last, unless a page is owed, a refused push
    holds it back or monitoring's claims could not be listed as it started, as
    `monitoring/ping.py` says, and record a withheld or failed ping as one
    `MONITORING` line of the host's journal with its reason. A watch gone silent pages here
@@ -55,21 +66,32 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from typing import Protocol
 
 from ithildinruntime.core import (
+    BOOK_OUTPUT,
+    CAPS_OUTPUT,
     DATA_STAGE,
+    PORTFOLIO_STAGE,
+    RECOVER_STAGE,
+    SIZING_OUTPUT,
     SNAPSHOT_OUTPUT,
+    TARGET_OUTPUT,
     BlobRef,
+    Book,
     Clears,
     DecisionResult,
     Halt,
+    HardCaps,
     Outage,
+    Sizing,
     Snapshot,
     SpikeFlag,
     StageKind,
     StageRun,
     Storage,
+    TargetPortfolio,
     decision_part,
     encode,
     flag_claim_key,
@@ -82,7 +104,8 @@ from ithildinruntime.core import (
     utc_time_part,
 )
 
-from .alarms import BELOW_LOW_FLAG, HALT_STORED, MOVE_FLAG, WATCH_SILENT
+from .alarms import BELOW_LOW_FLAG, CUT_TARGET, HALT_STORED, MOVE_FLAG, WATCH_SILENT
+from .cut import CutTarget, cut_targets
 from .entries import ping_last
 from .jobs import JobAges
 from .pages import NOT_KEPT, Paged, Pages
@@ -245,6 +268,7 @@ class MonitoringStage:
             )
             outcomes = self._page_halts(results, at, since)
             outcomes += self._page_flags(snapshot)
+            outcomes += self._page_cuts(self._cut(decision, results, at), at)
             stored = decision.put(STATUS_OUTPUT, MonitoringStatus, (status,))
         except Halt as halt:
             # Its own halt pages, so the owner learns why no ping comes, and sends no ping.
@@ -337,6 +361,49 @@ class MonitoringStage:
         decision.names(listed[0])
         return file.entries[0] if len(file.entries) == 1 else None
 
+    def _cut(
+        self,
+        decision,  # noqa: ANN001
+        results: Mapping[str, DecisionResult],
+        at: datetime,
+    ) -> list[CutTarget]:
+        """Each strategy a limit cut below what it holds, or none where portfolio halted."""
+        portfolio = results.get(PORTFOLIO_STAGE)
+        recover = results.get(RECOVER_STAGE)
+        if portfolio is None or recover is None:
+            # A table whose monitoring row leaves either out could not tell a cut from none.
+            raise Halt(
+                f"monitoring does not read both {PORTFOLIO_STAGE}'s targets and "
+                f"{RECOVER_STAGE}'s book, so it cannot tell whether a limit cut a target"
+            )
+        if portfolio.halt is not None:
+            return []
+        targets = self._entries(
+            decision, portfolio, PORTFOLIO_STAGE, TARGET_OUTPUT, at, TargetPortfolio
+        )
+        sizings = self._entries(decision, portfolio, PORTFOLIO_STAGE, SIZING_OUTPUT, at, Sizing)
+        books = self._entries(decision, recover, RECOVER_STAGE, BOOK_OUTPUT, at, Book)
+        caps = self._entries(decision, recover, RECOVER_STAGE, CAPS_OUTPUT, at, HardCaps)
+        if len(books) != 1 or len(caps) != 1:
+            raise Halt(
+                f"{RECOVER_STAGE}'s book and caps files hold {len(books)} and {len(caps)} "
+                "entries, not one each"
+            )
+        return cut_targets(targets, sizings, books[0], caps[0].share_step)
+
+    def _entries[T](  # noqa: ANN001
+        self, decision, result: DecisionResult, stage: str, name: str, at: datetime, entry: type[T]
+    ) -> tuple[T, ...]:
+        """The entries of one output file a result lists, halting where it lists none or two."""
+        key = result_key(self._deployment, self._plan_run, at, stage)
+        want = output_key(self._deployment, self._plan_run, at, stage, name)
+        listed = [ref for ref in result.outputs if ref.key == want]
+        if len(listed) != 1:
+            raise Halt(f"{key} lists {want} {len(listed)} times, not once, and monitoring reads it")
+        file = self._storage.read_output(key, result, listed[0], at, entry)
+        decision.names(listed[0])
+        return tuple(file.entries)
+
     # Paging
 
     def _page_halts(
@@ -393,6 +460,41 @@ class MonitoringStage:
             )
         return outcomes
 
+    def _page_cuts(self, cuts: list[CutTarget], at: datetime) -> list[Paged]:
+        outcomes = []
+        for cut in cuts:
+            # A cut that `cut` names no limit for came from the check after rounding.
+            limits = "-".join(cut.limits) or "after-rounding"
+            depth = _depth(cut)
+            # A digest of a fixed length ends the name, so no two strategies' names meet.
+            digest = hashlib.sha256(f"{limits}:{depth}".encode()).hexdigest()[:16]
+            name = f"cut-{cut.strategy}-{digest}"
+            if not is_name(name):
+                raise Halt(
+                    f"strategy {cut.strategy!r} cannot form a storage key, so its cut target's "
+                    "page cannot be claimed once"
+                )
+            legs = "; ".join(
+                f"{leg.instrument} held {_shares(leg.held)}, {_shares(leg.uncut)} with no limit "
+                f"and targeted {_shares(leg.targeted)}"
+                for leg in cut.legs
+            )
+            by = (
+                ", ".join(cut.limits)
+                if cut.limits
+                else "a limit that refused the rounded target, which sent every leg toward zero,"
+            )
+            alarm = CUT_TARGET(
+                f"{by} cut {cut.strategy}'s target at the decision of {at:%Y-%m-%dT%H:%M}Z to "
+                "less than it holds, so the decision asks to trade away part of a position its "
+                f"forecast holds: {legs}. It is an alert and no halt, and the gate decides each "
+                "order",
+                scope=f"{cut.strategy}:{limits}:{depth}",
+            )
+            claim = page_claim_key(self._deployment, self._plan_run, name)
+            outcomes.append(self._pages.page(alarm, claim))
+        return outcomes
+
     def _finish(self, at: datetime, outcomes: list[Paged]) -> None:
         silence = self._watch_silence()
         if silence is not None and silence[0] > WATCH_SILENT_AFTER:
@@ -416,3 +518,20 @@ class MonitoringStage:
 
 def _day(session: date) -> str:
     return session.isoformat()
+
+
+def _depth(cut: CutTarget) -> str:
+    """`deep` where a leg's target is under half of the smaller of held and no limit's count.
+
+    A cut pages once a run for each set of limits and each depth, so a cap that
+    trims a leg all day pages once, and a deeper cut by the same limits, such as
+    a V read 100 times low later that session, pages again.
+    """
+    deep = any(2 * abs(leg.targeted) < min(abs(leg.held), abs(leg.uncut)) for leg in cut.legs)
+    return "deep" if deep else "light"
+
+
+def _shares(qty: Decimal) -> str:
+    """A share count as written, with no trailing zeros, so 4.000000000 reads as 4."""
+    text = format(qty.normalize(), "f")
+    return "0" if text in ("-0", "0") else text

@@ -1177,7 +1177,8 @@ def test_5_a_held_direction_sized_to_nothing_halts_naming_g_and_what_cut_it(
 
 
 def test_5_a_v_read_low_that_leaves_one_share_is_sized_to_it() -> None:
-    """Left standing: the gate approves both sales this asks for, and #11's alert reports it.
+    """Left standing: the gate approves both sales this asks for, and monitoring's alert on a
+    cut target reports it, which `tests/test_monitoring.py`'s drill holds.
 
     A true V of 250,000 read as 2,500 caps net at 0.02 × 2,500 ÷ 0.25 = 200. Both legs are on
     one side, at 90 dollars a basket, and 200 ÷ 1.25 ÷ 90 is 1.7777… baskets.
