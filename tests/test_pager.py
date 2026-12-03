@@ -433,8 +433,9 @@ def test_the_dead_man_ping_raises_on_any_answer_but_200_and_shows_no_address() -
     ping()
     assert service.pinged == ["https://hc-ping.example/secret-uuid"]
     # Whitespace around the body is no part of the answer.
-    service.body = b"OK\r\n"
-    ping()
+    for body in (b"OK\r\n", b" OK\n", b"\tOK"):
+        service.body = body
+        ping()
     for status in (201, 204, 302):
         service.status = status
         with pytest.raises(PingRefused, match=f"HTTP {status}"):
@@ -469,20 +470,38 @@ def test_any_other_200_raises_naming_its_length_and_never_its_words() -> None:
     service = Heartbeats()
     ping = dead_man_ping("https://hc-ping.example/secret-uuid", service)
     told = []
-    for body in (b"", b"ok", b"OK OK", b"hc-ping.example/secret-uuid", b"x" * PING_ANSWER_BYTES):
+    bodies = (
+        b"",
+        b"ok\n",
+        b"OK OK",
+        b"hc-ping.example/secret-uuid",
+        b"x" * (PING_ANSWER_BYTES - 1),
+        b"x" * PING_ANSWER_BYTES,
+    )
+    for body in bodies:
         service.body = body
         with pytest.raises(PingRefused) as raised:
             ping()
         told.append(str(raised.value))
     assert told == [
         "the heartbeat service answered HTTP 200 with 0 bytes that are not OK",
-        "the heartbeat service answered HTTP 200 with 2 bytes that are not OK",
+        # The length is of the body as read, whitespace and all.
+        "the heartbeat service answered HTTP 200 with 3 bytes that are not OK",
         "the heartbeat service answered HTTP 200 with 5 bytes that are not OK",
         "the heartbeat service answered HTTP 200 with 27 bytes that are not OK",
+        f"the heartbeat service answered HTTP 200 with {PING_ANSWER_BYTES - 1} bytes that are "
+        "not OK",
         f"the heartbeat service answered HTTP 200 with {PING_ANSWER_BYTES} bytes or more "
         "that are not OK",
     ]
     assert not any("secret" in said for said in told)
+
+
+def test_the_ping_raises_the_one_refusal_monitoring_names_by_its_words() -> None:
+    from ithildinruntime import core
+
+    # monitoring may import only core, so the class the ping raises must be core's own.
+    assert PingRefused is core.PingRefused
 
 
 def test_the_count_of_pages_starts_again_each_utc_day() -> None:

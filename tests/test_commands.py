@@ -1356,6 +1356,45 @@ def test_monitorings_channel_counts_its_pages_beside_the_forwarders_and_pings(
         entry.refused_since(settings.forwarder_state)()
 
 
+def test_monitorings_ping_to_an_address_no_check_holds_raises_naming_the_answer(
+    tmp_path: Path, boot: Path
+) -> None:
+    import dataclasses
+    import http.server
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters.ntfy import PingRefused
+    from ithildinruntime.runtime.settings import read_monitoring_settings
+
+    class NotFound(http.server.BaseHTTPRequestHandler):
+        """healthchecks.io's answer to a ping whose address names no check."""
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            self.send_response(200)
+            self.send_header("Content-Length", "14")
+            self.end_headers()
+            self.wfile.write(b"OK (not found)")
+
+        def log_message(self, *args: object) -> None:
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), NotFound)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    settings = read_monitoring_settings(_write(tmp_path, _monitoring_values(tmp_path)), boot)
+    address = f"http://127.0.0.1:{server.server_address[1]}/secret-uuid"
+    settings = dataclasses.replace(settings, dead_man_address=address)
+    # No post is passed, so the ping goes through the one monitoring's worker uses.
+    alerts = entry.monitoring_alerts(settings, FixedTimer(datetime(2026, 12, 3, tzinfo=UTC)))
+    try:
+        with pytest.raises(PingRefused) as raised:
+            alerts.heartbeat()
+    finally:
+        server.shutdown()
+    assert str(raised.value) == "the heartbeat service answered HTTP 200 OK (not found)"
+
+
 def test_monitorings_refused_push_is_one_line_of_the_hosts_journal(
     tmp_path: Path, boot: Path, capsys
 ) -> None:

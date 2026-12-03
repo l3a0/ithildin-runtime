@@ -405,7 +405,7 @@ def dead_man_ping(address: str, post: PingPost = https_ping) -> Callable[[], Non
 
     The address is the check's only password, so no error here shows it. A body
     is named only when it is one of the two healthchecks.io gives for a ping it
-    did not record, and any other by its length.
+    did not record, and any other by its length as read, whitespace included.
     """
 
     def ping() -> None:
