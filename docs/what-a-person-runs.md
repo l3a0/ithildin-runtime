@@ -1356,7 +1356,7 @@ The drill runs from the laptop, in a weekday session whose plan sends an order, 
 | close−11 | 20:49 UTC | 17:49 UTC | Clear the switch, once the pass has settled the order |
 | close−10 | 20:50 UTC | 17:50 UTC | The cancel cutoff, the latest end the blob takes |
 
-Before close−20, check out the commit shadow's release was built from, so step 2's check reads the blob as shadow will. The run's plan names the release from the session's start. The bucket's pin does not, because a merge can move it during the session. Read the plan's `release`, then that release's deploy record's `commit`, and make a worktree at that commit with the `ithildin` extra installed.
+Before close−20, check out the commit shadow's release was built from, so step 2's check reads the blob as shadow will. The run's plan names the release from the session's start. The bucket's pin does not, because a merge can move it during the session. Read the plan's `release`, then that release's deploy record's `commit`, and make a worktree at that commit with the `ithildin` extra installed, from the `main` checkout. However the drill ends, recorded or not, remove the worktree from the `main` checkout once it is over, with `git worktree remove ../shadow-release-<commit>`, so the next drill on that release can make it again.
 
 ```bash
 aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/plan.json - | jq -r .release
@@ -1377,7 +1377,7 @@ git fetch origin && git worktree add ../shadow-release-<commit> <commit> && cd .
    uv run --locked python -c 'import sys; from ithildinruntime.execution.brokers.faults import read_drill; print(read_drill(open(sys.argv[1], "rb").read()))' "$f"
    ```
 
-3. **Write the blob, then pull at once, by close−15.** The write is create-only, so `PreconditionFailed` means the run holds a blob already, and the drill stops there.
+3. **Write the blob, then pull at once, by close−15.** The write is create-only, so `PreconditionFailed` means the run holds a blob already, the drill stops there, and nothing is recorded.
 
    ```bash
    aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*' \
@@ -1403,7 +1403,7 @@ git fetch origin && git worktree add ../shadow-release-<commit> <commit> && cd .
    AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin halt clear --account shadow1 <haltid> --reason "drill of the late cancel page"
    ```
 
-Record with `--drill switch-cancel-late --session <YYYY-MM-DD> --outcome held --push arrived` where every page of step 4 came in that order and the first clear of step 5 said an entry says the cancels were done, and with `--outcome failed` otherwise, with `--push missing` where the late-cancel page never arrived. The note says which pages came and when the order settled, or where it never settled, the order's client order id and the second clear's line, as step 5 says. Record from the `main` checkout, as [Record a drill](#record-a-drill) says. However the drill ends, recorded or not, as where step 1 finds no order or step 3's write is refused, remove the release's worktree from the `main` checkout with `git worktree remove ../shadow-release-<commit>`, so the next drill on that release can make it again.
+Record with `--drill switch-cancel-late --session <YYYY-MM-DD> --outcome held --push arrived` where every page of step 4 came in that order and the first clear of step 5 said an entry says the cancels were done, and with `--outcome failed` otherwise, with `--push missing` where the late-cancel page never arrived. The note says which pages came and when the order settled, or where it never settled, the order's client order id and the second clear's line, as step 5 says. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree.
 
 ### Publish the runtime's image
 
