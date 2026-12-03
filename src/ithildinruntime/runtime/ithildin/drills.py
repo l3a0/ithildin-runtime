@@ -26,7 +26,7 @@ what a gate reads, so a drill with no record counts for nothing.
    session's own release digest, from its plan, is passed over first, so a note
    may name it, and any other digest is searched like the rest. A session it
    refuses, or whose plan it cannot read, has its note checked too, with
-   nothing passed over where no plan of the session was read. Its starts are
+   nothing passed over where no plan of the session was accepted. Its starts are
    read after the note is checked. A name with no fixed form, such as the push
    topic's, is the person's to leave out.
 5. It reads the caller's ARN from STS before it writes, so the record names

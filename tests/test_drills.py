@@ -452,25 +452,50 @@ def test_a_note_naming_the_sessions_release_is_recorded_though_it_holds_12_digit
     assert code == ithildin.REFUSED and "--note holds '770347762413', which" in err
 
 
+# What the command says for each session it refuses, or whose plan it cannot read, before it
+# accepts a plan.
+BEFORE_A_PLAN = {
+    "no plan": "is not stored",
+    "unread": "could not be read",
+    "other deployment": "not this account's session",
+    "other run": "not this account's session",
+    "other mode": "not this account's session",
+    "no digest": "names no digest",
+    "no plan bytes": "is no plan this checkout reads",
+    "bad date": "is no session date",
+}
+
+
 def _refused(how: str) -> tuple[Memory, str]:
-    """A store and a session the record command refuses before it accepts a plan, by `how`."""
+    """A store and a session the command refuses, or cannot read the plan of, by `how`."""
     store = planned(release=TWELVE_DIGITS)
     key = plan_key("shadow", SESSION)
     if how == "no plan":
         return Memory(), SESSION
     if how == "unread":
         return Unreadable(store.blobs), SESSION
-    if how == "other mode":
+    if how == "other deployment":
+        plan = Plan(PLAN_FORMAT, "other", SESSION, Mode.SHADOW, TWELVE_DIGITS, (), ())
+        store.blobs[key] = encode(plan)
+    elif how == "other run":
+        plan = Plan(PLAN_FORMAT, "shadow", "2026-12-02", Mode.SHADOW, TWELVE_DIGITS, (), ())
+        store.blobs[key] = encode(plan)
+    elif how == "other mode":
         plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.PAPER, TWELVE_DIGITS, (), ())
+        store.blobs[key] = encode(plan)
+    elif how == "no digest":
+        plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.SHADOW, TWELVE_DIGITS + "x", (), ())
         store.blobs[key] = encode(plan)
     elif how == "no plan bytes":
         store.blobs[key] = json.dumps({"release": TWELVE_DIGITS}).encode()
     elif how == "bad date":
         return store, "2026-13-01"
+    else:
+        raise AssertionError(f"no refusal named {how!r}")
     return store, SESSION
 
 
-@pytest.mark.parametrize("how", ["no plan", "unread", "other mode", "no plan bytes", "bad date"])
+@pytest.mark.parametrize("how", sorted(BEFORE_A_PLAN))
 @pytest.mark.parametrize(
     ("note", "found"),
     [("ran as 123456789012", "123456789012"), ("ran on " + TWELVE_DIGITS, "770347762413")],
@@ -480,6 +505,8 @@ def test_a_refused_sessions_note_is_checked_all_the_same(how: str, note: str, fo
     # The runbook posts a refused session's failure on a public issue, in the form of a record.
     # No plan of this session was accepted, so no digest is passed over, even one a plan names.
     store, session = _refused(how)
+    clean = record("absent-switch", "--outcome", "failed", "--note", "x", session=session)
+    assert BEFORE_A_PLAN[how] in run(store, *clean)[2]
     argv = record("absent-switch", "--outcome", "failed", "--note", note, session=session)
     code, _, err = run(store, *argv)
     assert code == ithildin.REFUSED and f"--note holds '{found}', which" in err
