@@ -209,6 +209,17 @@ ROWS = [
         (role, "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False)
         for role in ("data", "alpha", "cost", "risk", "portfolio")
     ],
+    # The simulated broker's log is execution's alone: it creates each call and reads them back,
+    # and deletes none. Another account's log is nobody's here (#207).
+    ("execution", "s3:PutObject", obj(keys.sim_account_key(ACCOUNT, 1)), True),
+    ("execution", "s3:GetObject", obj(keys.sim_account_key(ACCOUNT, 1)), True),
+    ("execution", "s3:DeleteObject", obj(keys.sim_account_key(ACCOUNT, 1)), False),
+    ("execution", "s3:PutObject", obj(keys.sim_account_key("paper1", 1)), False),
+    *[
+        (role, action, obj(keys.sim_account_key(ACCOUNT, 1)), False)
+        for role in ("data", "alpha", "cost", "risk", "portfolio", "monitoring", "supervisor")
+        for action in ("s3:PutObject", "s3:GetObject")
+    ],
     # The account's lease is execution's, and the plans' leases nobody's here.
     ("execution", "s3:PutObject", obj(keys.account_lease_key(ACCOUNT)), True),
     ("execution", "s3:PutObject", obj(keys.plan_lease_key(DEPLOYMENT, RUN)), False),

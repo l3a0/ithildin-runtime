@@ -126,8 +126,12 @@ def past_deadline(
     sessions: SessionTable,
     partners: Mapping[str, list[str]],
     switched: Callable[[], str | None] = lambda: None,
+    site: Callable[[str], str] = lambda step: step,
 ) -> list[str]:
     """Each order in doubt or unsettled cancel whose deadline `now` is past, as its halt says.
+
+    `site` gives a step at the broker's site as the account's mode gives it, so on
+    shadow, whose simulated broker has none, the page says so.
 
     `partners` names, by an unsettled cancel's client order id, each other leg
     of its strategy's decision as a step names it, by broker id where the
@@ -164,10 +168,10 @@ def past_deadline(
                 # #272 cancel legs of a whole pair on purpose too, and change this step.
                 pair = name.rsplit("-", 1)[0] + "-"
                 shown = leg_name(order.intent, str(order.broker_order_id))
-                pair_rule = pair_step(
-                    [shown, *partners.get(name, [])], [str(order.broker_order_id)]
+                pair_rule = site(
+                    pair_step([shown, *partners.get(name, [])], [str(order.broker_order_id)])
                 )
-                every = pulled_step(shown)
+                every = site(pulled_step(shown))
                 state = switch()
                 if state is None:
                     rule = pair_rule
@@ -205,8 +209,11 @@ def rows_past_deadline(
     now: datetime,
     sessions: SessionTable,
     switched: Callable[[], str | None] = lambda: None,
+    site: Callable[[str], str] = lambda step: step,
 ) -> list[str]:
     """Each cancel by the broker's id still pending whose deadline `now` is past.
+
+    `site` gives a step at the broker's site as `past_deadline`'s does.
 
     Only the kill switch's pass sends one, so the step is the pulled switch's:
     cancel the order and every other order still open at the broker's site.
@@ -230,7 +237,7 @@ def rows_past_deadline(
             if row.entry.client_order_id is not None
             else "an order the journal holds no open order for"
         )
-        every = pulled_step(broker)
+        every = site(pulled_step(broker))
         if state == "pulled":
             rule = f"The account's kill switch is pulled, so {every}"
         elif state is None:

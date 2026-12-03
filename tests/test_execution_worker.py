@@ -11,6 +11,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import boto3
@@ -52,7 +53,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
-from ithildinruntime.journal import Journal, OpeningEntry, StopFiredEntry
+from ithildinruntime.journal import Journal, OpeningEntry, StopFiredEntry, record_of
 from ithildinruntime.runtime import execution_worker
 from ithildinruntime.runtime.data_worker import DATA_ROW
 from ithildinruntime.runtime.execution_worker import CLOSE_ROW, RECOVER_ROW, ExecutionWorker
@@ -60,7 +61,9 @@ from ithildinruntime.runtime.loop import Item, ReceiveLoop, Stage, Table, routes
 from tests.support import gates
 from tests.support.order_world import Wired, caps_blob, order
 from tests.support.queues import Alarms, SystemTimer, running
+from tests.support.sim_world import ACCOUNT as SIM_ACCOUNT
 from tests.support.sim_world import CASH, SimWorld, after, close_of
+from tests.support.sim_world import DEPLOYMENT as SIM_DEPLOYMENT
 from tests.test_risk import CHAN, MOVES
 
 ACCOUNT, DEPLOYMENT, RELEASE = "bt-1", "ci", "sha256:release"
@@ -273,9 +276,16 @@ def s3_store() -> S3Store:
     return S3Store(client, "no-bucket")
 
 
+# The fault a shadow run is handed through the constructor, which only a backtest takes.
+DRILLED = Faults(events={1: EditCash(Decimal(5))})
+
 MODES = {
     # Each names the parts still open. A part that closes is taken out here and in the reason.
-    "shadow": (Mode.SHADOW, f"no broker is built on shadow until {SHADOW} is closed"),
+    "shadow handed a fault": (
+        Mode.SHADOW,
+        "no broker is built on shadow for a run handed faults, which only a backtest takes. A "
+        "drill on shadow reads them from the run's own blob (#326)",
+    ),
     "paper": (
         Mode.PAPER,
         f"no broker is built on paper until #153 is, once {SHADOW} is closed",
@@ -318,7 +328,9 @@ def test_9_every_other_mode_halts_each_decision_and_builds_no_broker(
     monkeypatch.setattr(execution_worker.SimulatedAccount, "load", built)
     case.opened()
     stores = {"a backtest over s3": s3_store, "a backtest over another store": Wired}
-    changes = {"store": stores[name]()} if name in stores else {}
+    changes: dict[str, object] = {"store": stores[name]()} if name in stores else {}
+    if name == "shadow handed a fault":
+        changes["faults"] = DRILLED
     worker = case.worker(mode, **changes)
     assert isinstance(worker._brokers, Halt) and worker._brokers.reason == reason
     case.data(0)
@@ -332,6 +344,48 @@ def test_9_every_other_mode_halts_each_decision_and_builds_no_broker(
     # Nothing was journaled, and no page of the loop's own went out.
     assert case.alarms.reasons == []
     assert [p.name for p in (case.folder / "journal" / ACCOUNT).iterdir()] == ["000000000001.json"]
+
+
+def test_9_shadow_trades_through_the_simulated_broker_over_a_store_that_is_not_a_folder() -> None:
+    """A shadow decision's order goes through the gate, is journaled first, and fills.
+
+    Shadow's run is one session, so the fill lands at the next session's run,
+    which builds its broker afresh over the same log, as shadow's next process does.
+    """
+    days = [DAYS[0], DAYS[1], DAYS[2]]
+    world = SimWorld({gates.GLD: dict.fromkeys(days, 100)})
+    assert not isinstance(world.store, FolderStore)
+
+    def built() -> Callable[[datetime], object]:
+        made = execution_worker._brokers(
+            Mode.SHADOW,
+            world.store,  # type: ignore[arg-type]
+            world.storage(),
+            SIM_ACCOUNT,
+            world.clock,  # type: ignore[arg-type]
+            SIM_DEPLOYMENT,
+            world.run,
+            Faults(),
+        )
+        assert not isinstance(made, Halt), made
+        return made
+
+    first = close_of(DAYS[1]) - timedelta(minutes=20)
+    (buy,) = world.decide(first, world.orders(first, [(5, gates.GLD)]))
+    assert world.send(buy, broker=built()(first)) is OrderState.ACKNOWLEDGED
+    # The intent is journaled before the order is sent, and the gate approved it between.
+    kinds = [type(record_of(e)).__name__ for e in Journal(world.store, SIM_ACCOUNT).read()][-4:]
+    assert kinds == ["IntentEntry", "VerdictEntry", "SendingEntry", "AckEntry"], kinds
+    # The next session's run reads the close the first one could not, and the order fills.
+    second = close_of(DAYS[2]) - timedelta(minutes=20)
+    world.decide(second, recover=False)
+    found = world.path(built()(second)).fills(first - timedelta(days=1)).fills
+    assert [(f.client_order_id, f.qty, f.price) for f in found] == [
+        (buy.client_order_id, Decimal(5), Decimal(100))
+    ]
+    world.recover()
+    assert world.view().orders[buy.client_order_id].state is OrderState.FILLED
+    assert world.blobs()
 
 
 def test_9_the_reason_of_each_mode_names_parts_that_are_parts_of_execution() -> None:
@@ -650,11 +704,11 @@ def test_9_a_read_after_the_close_that_finds_a_difference_pages_once(case: Case)
 
 def test_9_with_no_broker_the_read_after_the_close_halts_and_pages_nothing(case: Case) -> None:
     case.opened()
-    worker = case.worker(mode=Mode.SHADOW)
+    worker = case.worker(mode=Mode.PAPER)
     assert worker.close is not None
     result = worker.close(Item(AT[0], CLOSE_STAGE), _Quiet())
     assert result.halt is not None
-    assert result.halt.reason == "no broker is built on shadow until #150 is closed"
+    assert result.halt.reason == "no broker is built on paper until #153 is, once #150 is closed"
     assert not [a for a in case.alarms.alarms if a.cause.startswith("execution.close-read")]
 
 

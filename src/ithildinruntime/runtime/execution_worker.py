@@ -1,12 +1,18 @@
 """The execution worker's rows, its one account and its broker, which `runtime.entry` starts.
 
-The mode builds the broker, and this is the one file that does. It also hands a
-backtest's opening of its account the simulated broker's own, through
-`open_backtest`, since `execution` imports no broker.
+The mode builds the broker, and this is the one file that does. It also hands
+the opening of a backtest's or shadow's account the simulated broker's own,
+through `open_simulated`, since `execution` imports no broker.
 
 1. A backtest over a folder trades through the simulated broker, with the faults
    it is handed and none by default. Test 2 of #4 hands it the ones it replays.
-2. Every other mode, a backtest over any other store, and a stage table whose row of
+2. Shadow trades through the same simulated broker, over the store the entry
+   point hands it, which is `S3Store`. It takes its faults at each build of the
+   broker, for each decision and each kill switch pass, from `_drilled`, which
+   returns none until #326 reads the run's own drill blob there. A shadow run
+   handed faults through the constructor halts instead, so a fault meant for a
+   test never reaches shadow by that route.
+3. Every other mode, a backtest over any other store, and a stage table whose row of
    recover is not the one this file declares, build no broker. A row of send that is
    not the one this file declares halts send alone, and one of the read after the
    close halts that read alone. Each decision of recover and send, and the read
@@ -14,11 +20,9 @@ backtest's opening of its account the simulated broker's own, through
    worker starts all the same, because a start that fails only restarts it. The
    reason names the parts of #10 that lift it.
 
-A deploy to shadow starts on a merge, and nothing yet serves a second instance
-there, and the kill switch's pass has no broker to cancel through, so shadow
-waits for the parts that do. A
-backtest's account goes to no real store, where its opening entry and its
-simulated fills could never be deleted.
+A backtest's account goes to no real store, where its opening entry and its
+simulated fills could never be deleted. Shadow's account lives in its bucket for
+good, which is why a person opens it, with `ithildin account open`.
 
 `core.Storage` reports nothing while it tries a read again, so the retry's
 deadline has to be below the loop's heartbeat limit. `runtime.entry.RETRY`
@@ -81,7 +85,7 @@ __all__ = [
     "RECOVER_ROW",
     "SEND_ROW",
     "ExecutionWorker",
-    "open_backtest",
+    "open_simulated",
 ]
 
 # Recover follows the read after the close too, so a session's first read of the broker
@@ -111,7 +115,7 @@ CLOSE_ROW = Stage(CLOSE_STAGE, StageKind.CAPTURING, inputs=(SEND_STAGE,), keeps_
 # send, and at most 35 seconds before a dead holder's lease can be taken over, twice over.
 HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
-# The part of #10 that shadow waits for, and the one paper waits for beside it.
+# The parts of #10 paper waits for: its own, and all of #150, which shadow needed only part of.
 _SHADOW = "#150"
 _PAPER = "#153"
 
@@ -164,6 +168,7 @@ class ExecutionWorker:
             measured=measured,
             release=release,
             run=run,
+            mode=mode,
         )
         self._wait = wait
         made = (store, storage, account, clock, deployment, run, faults or Faults())
@@ -402,7 +407,8 @@ def _brokers(
 ) -> Callable[[datetime], Broker] | Halt:
     """One decision's broker as the mode builds it, or why this run has none.
 
-    `faults` is what a backtest's simulated broker fails by, and no other mode builds one.
+    `faults` is what a backtest's simulated broker fails by. Shadow takes its own from
+    `_drilled` at each build, and halts where it is handed any here.
     """
     try:
         known = Mode(mode)
@@ -410,7 +416,14 @@ def _brokers(
         return Halt("no broker is built: the mode is none of backtest, shadow, paper and live")
     match known:
         case Mode.SHADOW:
-            return Halt(f"{SHADOW_NO_BROKER} until {_SHADOW} is closed")
+            if faults != Faults():
+                return Halt(
+                    f"{SHADOW_NO_BROKER} for a run handed faults, which only a backtest takes. "
+                    "A drill on shadow reads them from the run's own blob (#326)"
+                )
+            return _simulated(
+                store, storage, account, clock, deployment, run, lambda: _drilled(storage, run)
+            )
         case Mode.PAPER:
             return Halt(f"no broker is built on paper until {_PAPER} is, once {_SHADOW} is closed")
         case Mode.LIVE:
@@ -422,31 +435,54 @@ def _brokers(
             "no broker is built for a backtest over any store but a folder, since nothing its "
             "account stores elsewhere can be deleted"
         )
+    return _simulated(store, storage, account, clock, deployment, run, lambda: faults)
+
+
+def _simulated(
+    store: BlobStore,
+    storage: Storage,
+    account: str,
+    clock: Clock,
+    deployment: str,
+    run: str,
+    faults: Callable[[], Faults],
+) -> Callable[[datetime], Broker]:
+    """The simulated broker over one log, built afresh for each decision with `faults()`."""
     log = SimulatedAccount.load(store, account, secrets.token_hex(16))
 
     def broker(at: datetime) -> Broker:
         prices = StoredPrices(storage, deployment, run, at)
-        return SimulatedBroker(log, clock, prices, faults)
+        return SimulatedBroker(log, clock, prices, faults())
 
     return broker
 
 
-def open_backtest(
+def _drilled(storage: Storage, run: str) -> Faults:
+    """The faults shadow's run `run` is drilled with: none, until #326 reads its drill blob."""
+    del storage, run
+    return Faults()
+
+
+def open_simulated(
     mode: Mode | str, store: BlobStore, account: str, cash: Decimal, at: datetime
 ) -> None:
-    """Open a backtest's account with `cash`, in its journal and its simulated broker at once.
+    """Open a backtest's or shadow's account with `cash`, in its journal and its simulated broker.
 
-    `at` is the close of the session before the backtest's first decision. Every
-    other mode halts, since a person opens a shadow or paper account (#11), and
-    so does a store that is not a folder, where nothing the account stores could
-    be deleted.
+    For a backtest, `at` is the close of the session before its first decision,
+    and the store must be a folder, where everything the account stores can be
+    deleted. For shadow, `ithildin account open` calls it with the command's own
+    UTC time, over shadow's bucket. Paper and live halt, since paper takes its
+    opening from its broker's cash (#153) and nothing here reaches live.
     """
     try:
         known = Mode(mode)
     except ValueError:
         known = None
-    if known is not Mode.BACKTEST:
-        raise Halt(f"an account is opened here only for a backtest, and the mode is {mode}")
-    if not isinstance(store, FolderStore):
+    if known not in (Mode.BACKTEST, Mode.SHADOW):
+        raise Halt(
+            "an account is opened here only for a backtest or shadow, which trade through the "
+            f"simulated broker, and the mode is {mode}"
+        )
+    if known is Mode.BACKTEST and not isinstance(store, FolderStore):
         raise Halt("a backtest's account is opened only over a folder")
     open_account(store, SimulatedBroker.open, account, cash, at, secrets.token_hex(16))

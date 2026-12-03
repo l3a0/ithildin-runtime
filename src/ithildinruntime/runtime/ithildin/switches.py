@@ -54,6 +54,7 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halts_prefix,
 )
+from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import (
     REASON_LIMIT,
     Journal,
@@ -76,9 +77,12 @@ STOP_REASON = "stopped from the command line, with no reason given"
 # How many views one command's entry is tried on, since another writer can take each number.
 _VIEWS = 8
 # The modes whose runs build no broker yet, so no order rests there: `runtime/execution_worker.py`'s
-# `_brokers` halts on each, and tests/test_ithildin_switches.py holds the two the same. #207
-# builds shadow's broker. The tool reaches no live account.
-_NO_BROKER = frozenset({Mode.SHADOW, Mode.PAPER})
+# `_brokers` halts on each, and tests/test_ithildin_switches.py holds the two the same. Shadow
+# builds the simulated broker, and paper waits on #153. The tool reaches no live account.
+_NO_BROKER = frozenset({Mode.PAPER})
+# A person's steps at the broker's own console, which shadow's simulated broker has none of.
+_CONSOLE = "cancel each order still open at the broker's own console"
+_RESTING = "cancel what rests at the broker's own console"
 
 
 def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
@@ -111,9 +115,7 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         if account.mode in _NO_BROKER:
             raise
         # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
-        raise type(error)(
-            f"{error}. Meanwhile, cancel each order still open at the broker's own console"
-        ) from None
+        raise type(error)(f"{error}. Meanwhile, {site_step(account.mode, _CONSOLE)}") from None
     pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
     say(f"{pulled}, beside a pull already set" if replaced else pulled)
     try:
@@ -132,9 +134,7 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         )
         if account.mode in _NO_BROKER:
             raise _said(error, said) from None
-        raise Unserved(
-            f"{said}. Meanwhile, cancel each order still open at the broker's own console"
-        ) from None
+        raise Unserved(f"{said}. Meanwhile, {site_step(account.mode, _CONSOLE)}") from None
     if stored.etag != written:
         say(
             "a later pull replaced this run's version before its stored time was read, so this "
@@ -244,7 +244,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             raise
         raise type(error)(
             f"{error}. Meanwhile, stop the whole account with `ithildin switch pull --account "
-            f"{account.name}`, or cancel what rests at the broker's own console"
+            f"{account.name}`, or {site_step(account.mode, _RESTING)}"
         ) from None
     off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
@@ -293,7 +293,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
         where = (
             f"{account.environment} builds no broker yet, so no order rests there"
             if account.mode in _NO_BROKER
-            else "read and cancel what rests at the broker's own console"
+            else site_step(account.mode, f"read and {_RESTING}")
         )
         raise type(error)(
             f"{stays}, and entry {seq} journals it, but its open orders could not be listed: "
@@ -642,7 +642,7 @@ def _served(
     entry is not found, it raises `Unserved`, and where the pull's own entry
     was not journaled, it raises that failure after saying what the read found.
     """
-    console = "cancel each order still open at the broker's own console"
+    console = site_step(account.mode, _CONSOLE)
     if account.mode in _NO_BROKER:
         say(
             f"{account.environment} builds no broker yet, so no order rests there. Execution's "
@@ -708,10 +708,8 @@ def _cancels(view: View, account: Account, pull: tuple[str, datetime]) -> str:
         return f"entry {seq} says execution's cancels for this pull were done"
     if account.mode in _NO_BROKER:
         return f"{account.environment} builds no broker yet, so no order rests there"
-    return (
-        "no entry says this pull's cancels are done, so check the broker's own console for an "
-        "order still open"
-    )
+    step = site_step(account.mode, "check the broker's own console for an order still open")
+    return f"no entry says this pull's cancels are done, so {step}"
 
 
 def _resting(view: View, strategy: str) -> str:

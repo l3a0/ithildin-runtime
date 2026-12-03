@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     DecisionResult,
     HardCaps,
     InstrumentId,
+    Mode,
     OrderIntent,
     OrderState,
     Retry,
@@ -106,6 +107,8 @@ class SimWorld:
     share_step: Decimal = Decimal(1)
     # The caps blob's top-level fields beside `limits`, such as `order_world.SHADOW_TOP`.
     caps_top: Mapping[str, object] = field(default_factory=dict)
+    # The account's mode, which sets the step a page names for a person at the broker.
+    mode: Mode | None = None
 
     def __post_init__(self) -> None:
         self.clock = Clock(datetime.min)
@@ -148,6 +151,7 @@ class SimWorld:
             retry=Retry(timedelta(seconds=10), 1.0, 4.0),
             pause=self.clock.wait,
             measured=False,
+            mode=self.mode,
         )
 
     def storage(self) -> Storage:

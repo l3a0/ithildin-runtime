@@ -155,6 +155,24 @@ def test_the_session_before_one_skips_a_holiday_and_a_weekend() -> None:
     assert _table(SMALL).before(date(2026, 11, 30)).day == date(2026, 11, 27)
 
 
+def test_the_session_after_one_skips_a_holiday_and_a_weekend() -> None:
+    assert _table(SMALL).after(date(2026, 11, 25)).day == date(2026, 11, 27)
+    assert _table(SMALL).after(date(2026, 11, 27)).day == date(2026, 11, 30)
+
+
+@pytest.mark.parametrize(
+    ("day", "reason"),
+    [
+        (date(2026, 11, 30), "holds no session after 2026-11-30"),
+        (date(2026, 11, 26), "holds no session on 2026-11-26"),
+        (date(2026, 12, 2), "outside the session table's range"),
+    ],
+)
+def test_a_day_with_no_session_after_it_halts(day: date, reason: str) -> None:
+    with pytest.raises(Halt, match=reason):
+        _table(SMALL).after(day)
+
+
 @pytest.mark.parametrize(
     ("day", "reason"),
     [

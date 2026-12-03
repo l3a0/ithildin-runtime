@@ -1,0 +1,121 @@
+"""`ithildin account open`, which opens shadow's account in its journal and its simulated broker.
+
+#207's test 1.3 names these cases. Each runs against a store in memory, as
+tests/test_ithildin.py's do, and reads back what the journal and the simulated
+broker's log hold, so a half-made opening shows as one. Every figure is made up.
+"""
+
+from __future__ import annotations
+
+import io
+from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
+
+import pytest
+
+from ithildinruntime.core import Mode, account, sim_account_key
+from ithildinruntime.execution.brokers.simulated import SimulatedBroker
+from ithildinruntime.journal import Journal, OpeningEntry, record_of
+from ithildinruntime.runtime import ithildin
+from ithildinruntime.runtime.ithildin.accounts import account_open
+from ithildinruntime.runtime.ithildin.clears import Tools
+from ithildinruntime.runtime.ithildin.release_check import Refused
+from tests.support.journals import BY, Memory
+
+NAME = "shadow1"
+NOW = datetime(2026, 12, 3, 15, 0, tzinfo=UTC)
+CASH = Decimal(100_000)
+
+
+def run(store: Memory, *argv: str):
+    out, err = io.StringIO(), io.StringIO()
+    made = Tools(store, lambda: BY, None, lambda: NOW)  # type: ignore[arg-type]
+    code = ithildin.main(list(argv), tools=lambda _: made, out=out, err=err)
+    return code, out.getvalue(), err.getvalue()
+
+
+def opened(store: Memory) -> tuple[list[object], bool]:
+    """The journal's entries, and whether the simulator's call 1 is stored."""
+    entries = [record_of(e) for e in Journal(store, NAME).read()]
+    return entries, sim_account_key(NAME, 1) in store.blobs
+
+
+def test_it_opens_both_halves_at_its_own_time_in_one_line() -> None:
+    store = Memory()
+    code, out, err = run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    assert (code, err) == (ithildin.DONE, "")
+    assert out == (
+        "shadow1 is open with 100000 of cash, in its journal's entry 1 and its simulated "
+        "broker's call 1\n"
+    )
+    assert opened(store) == ([OpeningEntry(NAME, CASH)], True)
+    assert Journal(store, NAME).view().opened_at == NOW
+
+
+def test_the_same_cash_again_is_done_and_writes_nothing() -> None:
+    store = Memory()
+    run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    before = dict(store.blobs)
+    code, out, err = run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    assert (code, err) == (ithildin.DONE, "")
+    assert "already open with 100000 of cash" in out and "nothing was written" in out
+    assert store.blobs == before
+
+
+def test_other_cash_is_refused_in_one_line_naming_entry_ones_cash() -> None:
+    store = Memory()
+    run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    before = dict(store.blobs)
+    code, out, err = run(store, "account", "open", "--account", NAME, "--cash", "250000")
+    assert (code, out) == (ithildin.REFUSED, "")
+    assert err == (
+        "ithildin: refused: the journal of shadow1's entry 1 opens it with 100000 of cash, not "
+        "250000, so it is not opened again\n"
+    )
+    assert store.blobs == before
+
+
+def test_a_run_cut_after_the_brokers_half_is_finished_by_a_rerun() -> None:
+    store = Memory()
+    SimulatedBroker.open(store, NAME, CASH)
+    assert opened(store) == ([], True)
+    code, out, _ = run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    assert code == ithildin.DONE and "already" not in out
+    assert opened(store) == ([OpeningEntry(NAME, CASH)], True)
+
+
+def test_a_brokers_half_with_other_cash_is_refused_and_the_journal_stays_empty() -> None:
+    store = Memory()
+    SimulatedBroker.open(store, NAME, CASH + 1)
+    before = dict(store.blobs)
+    code, _, err = run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    assert code == ithildin.REFUSED and "holds another opening" in err
+    assert store.blobs == before
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER])
+def test_an_account_whose_broker_is_not_simulated_is_refused(mode: Mode) -> None:
+    store = Memory()
+    paper = replace(account(NAME), name="paper1", environment="paper", mode=mode)
+    made = Tools(store, lambda: BY, None, lambda: NOW)  # type: ignore[arg-type]
+    with pytest.raises(Refused, match="paper1 is a paper account"):
+        account_open(made, paper, CASH, print)
+    assert store.blobs == {}
+
+
+def test_an_account_the_table_does_not_name_is_refused() -> None:
+    store = Memory()
+    code, out, err = run(store, "account", "open", "--account", "live1", "--cash", "100000")
+    assert (code, out) == (ithildin.REFUSED, "")
+    assert "knows no account 'live1'" in err
+    assert store.blobs == {}
+
+
+@pytest.mark.parametrize("cash", ["0", "-5", "NaN", "Infinity", "lots"])
+def test_cash_that_is_not_above_zero_is_a_usage_error(cash: str) -> None:
+    store = Memory()
+    code, out, err = run(store, "account", "open", "--account", NAME, "--cash", cash)
+    assert (code, out) == (ithildin.USAGE, "")
+    assert err.count("\n") == 1
+    assert store.blobs == {}

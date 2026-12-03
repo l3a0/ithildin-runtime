@@ -34,13 +34,31 @@ working alone where the partner did not go. The platform cancels only where the
 journal holds the partner in doubt, rejected, lost, abandoned or unsent, so one in doubt that
 the broker in fact took is the one case where cancelling breaks a pair that
 filling would have kept.
+
+On shadow the broker is the simulated one, which has no site a person can
+check or act at. So every page that would send a person to the broker's site
+gives `NO_SITE` there instead, through `site_step`.
 """
 
 from __future__ import annotations
 
-from .records import OrderIntent
+from .records import Mode, OrderIntent
 
-__all__ = ["leg_name", "pair_step", "pulled_step"]
+__all__ = ["NO_SITE", "leg_name", "pair_step", "pulled_step", "site_step"]
+
+# The step a page gives on shadow in place of one at the broker's site.
+NO_SITE = (
+    "tell the owner, since shadow's broker is the simulated one, which has no site to check or "
+    "cancel at, and each of its orders fills at its session's close, fills at once or is missed "
+    "with no person's step"
+)
+
+
+def site_step(mode: Mode | str | None, step: str) -> str:
+    """`step`, a person's step at the broker's site, or `NO_SITE` on shadow, in `step`'s case."""
+    if mode != Mode.SHADOW:
+        return step
+    return NO_SITE[0].upper() + NO_SITE[1:] if step[:1].isupper() else NO_SITE
 
 
 def pair_step(names: list[str], unanswered: list[str] | tuple[str, ...] = ()) -> str:

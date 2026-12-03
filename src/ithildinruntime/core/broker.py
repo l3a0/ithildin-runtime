@@ -12,7 +12,9 @@ import re
 
 __all__ = ["SHADOW_NO_BROKER", "BrokerUnavailable", "error_name"]
 
-# How the halt starts that a shadow run stores at every decision while it builds no broker. The
+# How the halt starts that a shadow run stores at every decision while it builds no broker. Shadow
+# builds the simulated broker since #207, so a shadow run stores it only when handed faults, which
+# only a backtest takes, or under a release from before #207, which a rollback brings back. The
 # daily report reads a figure that halt leaves missing as missing by construction.
 SHADOW_NO_BROKER = "no broker is built on shadow"
 

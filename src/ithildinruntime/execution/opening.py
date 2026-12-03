@@ -4,8 +4,9 @@ An empty journal must never read as an account that holds nothing, so an
 account's first entry says its cash and that it is flat, and nothing but this
 function writes it. A backtest's starting code calls it with the simulated
 broker's own opening, which `runtime/execution_worker.py` hands it, so this
-module imports no broker. On shadow and paper a person opens the account with a
-command (#11).
+module imports no broker. On shadow a person opens the account with
+`ithildin account open`, which calls it the same way. Paper takes its opening from
+its broker's cash (#153).
 
 The cash goes to both halves in one call, and the call is safe to repeat.
 
@@ -58,8 +59,13 @@ def _same(journal: Journal, account: str, cash: Decimal) -> None:
     """Halt unless the journal's entry 1 opens the account flat with `cash`."""
     first = journal.view(through=1)
     book = first.book
-    if first.opened_at is None or book.cash != cash or book.positions_by_strategy:
+    if first.opened_at is None:
         raise Halt(
-            f"the journal of {account} opens with another entry than {cash} of cash, so it is not "
+            f"the journal of {account} starts with another entry than an opening, so it is not "
             "opened again"
+        )
+    if book.cash != cash or book.positions_by_strategy:
+        raise Halt(
+            f"the journal of {account}'s entry 1 opens it with {book.cash} of cash, not {cash}, "
+            "so it is not opened again"
         )

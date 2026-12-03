@@ -16,7 +16,7 @@ from ithildinruntime.core import Halt, Mode, Retry, Storage, journal_entry_key, 
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.opening import open_account
 from ithildinruntime.journal import Journal, OpeningEntry, record_of
-from ithildinruntime.runtime.execution_worker import open_backtest
+from ithildinruntime.runtime.execution_worker import open_simulated
 from tests.support.order_world import Alarms, Clock, Wired
 
 AT = datetime(2026, 11, 2, 21, tzinfo=UTC)
@@ -51,7 +51,7 @@ def test_another_cash_is_refused_and_appends_nothing() -> None:
     store = Wired()
     open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER)
     before = dict(store.blobs)
-    with pytest.raises(Halt, match="opens with another entry"):
+    with pytest.raises(Halt, match="entry 1 opens it with 1000000 of cash"):
         open_account(store, SimulatedBroker.open, ACCOUNT, CASH + 1, AT, WRITER)
     assert store.blobs == before
 
@@ -98,24 +98,30 @@ def test_a_half_with_another_cash_refuses_and_leaves_the_other_untouched(first) 
     assert store.blobs == before
 
 
-@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.PAPER, Mode.LIVE, "nonsense"])
-def test_every_mode_but_a_backtest_opens_nothing(mode, tmp_path) -> None:
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.LIVE, "nonsense"])
+def test_every_mode_but_a_backtest_and_shadow_opens_nothing(mode, tmp_path) -> None:
     store = FolderStore(tmp_path / "store")
-    with pytest.raises(Halt, match="only for a backtest"):
-        open_backtest(mode, store, ACCOUNT, CASH, AT)
+    with pytest.raises(Halt, match="only for a backtest or shadow"):
+        open_simulated(mode, store, ACCOUNT, CASH, AT)
     assert store.list("", None) == []
+
+
+def test_shadow_opens_both_halves_over_a_store_that_is_not_a_folder() -> None:
+    store = Wired()
+    open_simulated(Mode.SHADOW, store, ACCOUNT, CASH, AT)
+    assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
 
 
 def test_a_backtest_over_another_store_than_a_folder_opens_nothing() -> None:
     store = Wired()
     with pytest.raises(Halt, match="only over a folder"):
-        open_backtest(Mode.BACKTEST, store, ACCOUNT, CASH, AT)
+        open_simulated(Mode.BACKTEST, store, ACCOUNT, CASH, AT)
     assert store.blobs == {}
 
 
 def test_a_backtest_over_a_folder_opens_both_halves(tmp_path) -> None:
     store = FolderStore(tmp_path / "store")
-    open_backtest(Mode.BACKTEST, store, ACCOUNT, CASH, AT)
+    open_simulated(Mode.BACKTEST, store, ACCOUNT, CASH, AT)
     keys = set(store.list("", None))
     assert {journal_entry_key(ACCOUNT, 1), sim_account_key(ACCOUNT, 1)} <= keys
 

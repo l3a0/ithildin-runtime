@@ -116,6 +116,14 @@ class SessionTable:
             raise Halt(f"the session table holds no session before {day.isoformat()}")
         return self.sessions[max(earlier)]
 
+    def after(self, day: date) -> Session:
+        """The session after `day`, which must itself be a session."""
+        self.session(day)
+        later = [d for d in self.sessions if d > day]
+        if not later:
+            raise Halt(f"the session table holds no session after {day.isoformat()}")
+        return self.sessions[min(later)]
+
     def opened_by(self, at: datetime) -> Session:
         """The latest session whose open is at or before `at`, which is a UTC time.
 

@@ -553,10 +553,13 @@ def test_on_shadow_recovers_no_broker_halt_pages_nobody(world: World) -> None:
     (buy,) = account.decide(MON, (GLD, 1))
     account.send(MON, buy)
     account.fill(MON, buy, 1, "200")
-    # The halt the execution worker builds on shadow, as recover stores it.
+    # The halt the execution worker builds on shadow for a run handed faults, as recover stores
+    # it. A rollback past #207 brings back the same halt for every shadow run.
+    from ithildinruntime.execution.brokers.faults import EditCash, Faults
     from ithildinruntime.runtime.execution_worker import _brokers
 
-    built = _brokers(Mode.SHADOW, *[None] * 7)  # type: ignore[arg-type]
+    drilled = Faults(events={1: EditCash(Decimal(5))})
+    built = _brokers(Mode.SHADOW, *[None] * 6, drilled)  # type: ignore[arg-type]
     assert isinstance(built, Halt) and built.reason.startswith(SHADOW_NO_BROKER)
     halt = built.reason
     Session(world, MON).stored(recover_halt=halt).report()

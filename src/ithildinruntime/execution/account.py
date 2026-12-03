@@ -31,12 +31,14 @@ from ithildinruntime.core import (
     Clock,
     Halt,
     LossReading,
+    Mode,
     Retry,
     RiskGate,
     Storage,
     StoreError,
     StrategyConfig,
 )
+from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import (
     DecisionEntry,
     DisputedFillEntry,
@@ -106,8 +108,10 @@ class Account:
         measured: bool,
         release: str | None = None,
         run: str | None = None,
+        mode: Mode | str | None = None,
     ) -> None:
         self.alias = account
+        self._mode = mode
         self._clock = clock
         self._measured = measured
         self._shared: Shared | Halt
@@ -137,6 +141,10 @@ class Account:
                 measured=measured,
                 lock=lock,
             )
+
+    def site(self, step: str) -> str:
+        """`step`, a person's step at the broker's site, or on shadow, one saying it has none."""
+        return site_step(self._mode, step) if self._mode is not None else step
 
     def path(self, broker: Broker, report: Callable[[], None]) -> OrderPath:
         """The order path for one decision's broker, calling `report` as it works."""

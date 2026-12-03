@@ -765,7 +765,7 @@ class SendStage:
         # as far as it fits, and a plan of many orders would push the step past the cut.
         what = f"The plan's orders stand so: {legs}. {'. '.join(said)}"
         if step:
-            what = f"{step}. {what}"
+            what = f"{self._account.site(step)}. {what}"
         # The one alarm that names every leg, beside the outage's own where there was one.
         scope = orders[0].client_order_id if orders else self._run.run
         added = self._account.alarm(LEGS_STAND(what, scope=scope), report)

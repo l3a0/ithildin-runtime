@@ -332,7 +332,8 @@ class SimulatedAccount:
         if not self.number:
             raise Halt(
                 f"the simulated account {self.account} has no call: it was never opened, or its "
-                "log is lost"
+                "log is lost. On shadow a person opens it with `ithildin account open --account "
+                f"{self.account} --cash <cash>`"
             )
         self._listed = True
 

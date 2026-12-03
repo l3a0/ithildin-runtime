@@ -217,6 +217,12 @@ def test_a_market_order_is_in_flight_for_its_limit_and_one_on_close_to_close_plu
     assert in_flight_until(TimeInForce.DAY, AT, SESSIONS) == AT + IN_DOUBT_LIMIT
     assert in_flight_until(TimeInForce.CLS, AT, SESSIONS) == CLOSE + IN_FLIGHT_AFTER_CLOSE
     assert IN_FLIGHT_AFTER_CLOSE == timedelta(minutes=30)
+    # One the broker holds working on the close waits for the next session's close.
+    following = SESSIONS.after(AT.date()).close
+    assert in_flight_until(TimeInForce.CLS, AT, SESSIONS, working=True) == (
+        following + IN_FLIGHT_AFTER_CLOSE
+    )
+    assert in_flight_until(TimeInForce.DAY, AT, SESSIONS, working=True) == AT + IN_DOUBT_LIMIT
 
 
 @pytest.mark.parametrize(
@@ -237,16 +243,50 @@ def test_a_request_counts_as_unmatched_from_exactly_its_written_time(
     assert match.through == (case.journal.head().seq if halted else DECIDED - 1)
 
 
-def test_an_order_on_close_stays_in_flight_to_thirty_minutes_past_the_close(case: Case) -> None:
+@pytest.mark.parametrize("state", ["none", "Intended", "Approved"])
+def test_an_order_on_close_the_broker_never_took_leaves_flight_thirty_minutes_past_the_close(
+    case: Case, state: str
+) -> None:
     order = _moc(1, 5)
     case.decide(order, ref=case.publish())
-    case.route("Acknowledged", order)
+    case.route(state, order)
     case.at = CLOSE + IN_FLIGHT_AFTER_CLOSE - timedelta(seconds=1)
     case.match().run()
     assert case.halts() == []
     case.at += timedelta(seconds=1)
     case.match().run()
     assert len(case.halts()) == 1
+
+
+@pytest.mark.parametrize("state", ["Acknowledged", "PartlyFilled"])
+def test_an_order_on_close_the_broker_holds_working_stays_in_flight_to_the_next_close(
+    case: Case, state: str
+) -> None:
+    order = _moc(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route(state, order)
+    following = SESSIONS.after(AT.date()).close
+    case.at = following + IN_FLIGHT_AFTER_CLOSE - timedelta(seconds=1)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and case.raised == []
+    assert match.through == DECIDED - 1
+    case.at += timedelta(seconds=1)
+    case.match().run()
+    assert len(case.halts()) == 1
+
+
+def test_an_order_on_close_the_broker_ends_the_next_session_is_matched_at_once(
+    case: Case,
+) -> None:
+    order = _moc(1, 5)
+    case.decide(order, ref=case.publish())
+    case.route("Filled", order)
+    case.at = CLOSE + IN_FLIGHT_AFTER_CLOSE + timedelta(hours=20)
+    match = case.match()
+    match.run()
+    assert case.halts() == [] and case.raised == []
+    assert match.through == case.journal.head().seq
 
 
 def test_an_order_in_doubt_stays_pending_under_its_own_deadline(case: Case) -> None:

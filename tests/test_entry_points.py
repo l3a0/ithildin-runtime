@@ -48,7 +48,7 @@ from ithildinruntime.journal import FillEntry, Journal, record_of
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.data_worker import DataBuckets
 from ithildinruntime.runtime.deployment import WORKERS, stage_table
-from ithildinruntime.runtime.execution_worker import open_backtest
+from ithildinruntime.runtime.execution_worker import open_simulated
 from ithildinruntime.runtime.loop import routes
 from ithildinruntime.runtime.supervisor import EXIT_STOPPED, Supervisor
 from tests.support import gates, segments
@@ -131,7 +131,7 @@ class Run:
         self.ended: dict[str, int] = {}
         self.errors: dict[str, BaseException] = {}
         opened = SESSIONS.session(SESSIONS.before(DAYS[0]).day).close
-        open_backtest(Mode.BACKTEST, self.store, ACCOUNT, Decimal(1_000_000), opened)
+        open_simulated(Mode.BACKTEST, self.store, ACCOUNT, Decimal(1_000_000), opened)
         caps = gates.caps(
             share=gates.d("0.99"),
             stress_move=gates.d("0.347"),

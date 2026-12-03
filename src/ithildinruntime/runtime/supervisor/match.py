@@ -20,7 +20,9 @@ against what execution journaled for that decision.
 2. **Each order the entry planned ends.** Each has its intent journaled and has
    reached an ended state once its request leaves flight. An order in doubt, or
    with a cancel sent and not settled, stays pending under the supervisor's own
-   deadline for it, as `deadline` says, and holds the request in flight.
+   deadline for it, as `deadline` says, and holds the request in flight. So does
+   a market-on-close order the broker acknowledged and still holds working,
+   until the time below.
 3. **Each order traces to a target.** An order whose strategy portfolio's file
    does not name is unmatched. An order another entry plans, such as a close
    after a broker's trade, is the check of orders back to their causes', which
@@ -33,8 +35,14 @@ it and every reader's view halts.
 
 **When a request leaves flight.** A market-on-close order's request is in flight
 until `IN_FLIGHT_AFTER_CLOSE` past its session's close, and any other order's
-until its decision plus `IN_DOUBT_LIMIT`. A request exactly at its time counts
-as unmatched. A decision whose orders have all ended is judged at once.
+until its decision plus `IN_DOUBT_LIMIT`. A market-on-close order the broker
+acknowledged and has not ended, `Acknowledged` or `PartlyFilled`, stays in
+flight until `IN_FLIGHT_AFTER_CLOSE` past the next session's close, in every
+mode. The simulated broker fills one only at the first call after the close
+that reads the close's price, which on shadow is the next decision's recover,
+so on shadow the next decision ends it. A broker that fills at the close has
+ended it by then. A request exactly at its time counts as unmatched. A decision
+whose orders have all ended is judged at once.
 
 **One run, in order.**
 
@@ -97,6 +105,7 @@ from ithildinruntime.core import (
     output_key,
     sha256_of,
 )
+from ithildinruntime.core.broker_step import site_step
 from ithildinruntime.journal import DOUBTFUL, ENDED, OPEN, DecisionEntry, Journal, View
 
 from .alarms import OUTCOME_MISMATCH
@@ -118,6 +127,9 @@ MATCH_CAUSE = "outcome_match"
 RETIRING = "nothing: no strategy has a registration, which #41 builds, so it halts nothing"
 # The states an order waits in under the supervisor's own deadline, so its request stays in flight.
 _PENDING = DOUBTFUL | {OrderState.CANCEL_SENT}
+# The states of an order the broker acknowledged and holds working, whose request on the close stays
+# in flight to the next session's close.
+_WORKING = frozenset({OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED})
 
 
 @dataclass(frozen=True)
@@ -131,10 +143,18 @@ class Unmatched:
     why: str
 
 
-def in_flight_until(tif: TimeInForce, decided: datetime, sessions: SessionTable) -> datetime:
-    """When a request whose order stands for `tif` leaves flight, for a decision at `decided`."""
+def in_flight_until(
+    tif: TimeInForce, decided: datetime, sessions: SessionTable, *, working: bool = False
+) -> datetime:
+    """When a request whose order stands for `tif` leaves flight, for a decision at `decided`.
+
+    `working` says the broker acknowledged the order and holds it working.
+    """
     if tif is TimeInForce.CLS:
-        return sessions.opened_by(decided).close + IN_FLIGHT_AFTER_CLOSE
+        session = sessions.opened_by(decided)
+        if working:
+            session = sessions.after(session.day)
+        return session.close + IN_FLIGHT_AFTER_CLOSE
     return decided + IN_DOUBT_LIMIT
 
 
@@ -161,7 +181,10 @@ def judge(
             continue
         if order is not None and order.state in _PENDING:
             return None
-        if now < in_flight_until(intent.time_in_force, entry.decision_at, sessions):
+        working = order is not None and order.state in _WORKING
+        if now < in_flight_until(
+            intent.time_in_force, entry.decision_at, sessions, working=working
+        ):
             return None
     published, everyone = _published(entry, read)
     copied = {target.strategy: target for target in entry.targets}
@@ -354,18 +377,22 @@ class Match:
             # Scoped by strategy, so a pager holds no strategy's page as a repeat of another's,
             # while a fault that repeats at every decision pages each strategy at the pager's
             # interval rather than once a decision. The first page's halt already holds it.
+            held = _held(view, strategy, self._mode)
             self._alarm(
                 OUTCOME_MISMATCH,
                 f"{self._deployment}: {reason}. A halt holds {strategy}, so it sends no new "
-                f"order, and each strategy no mismatch halts trades on. {_held(view, strategy)}. "
+                f"order, and each strategy no mismatch halts trades on. {held}. "
                 f"{who(self._mode)}, with `ithildin halt clear` once the cause is found, and "
                 "`ithildin halt explain` names the halt",
                 strategy,
             )
 
 
-def _held(view: View, strategy: str) -> str:
-    """`strategy`'s open positions, and its working orders that add to one, for the page."""
+def _held(view: View, strategy: str, mode: Mode) -> str:
+    """`strategy`'s open positions, and its working orders that add to one, for the page.
+
+    On shadow, whose simulated broker has no site, it names the orders and says so.
+    """
     held = view.book.positions_by_strategy.get(strategy, {})
     positions = [f"{instrument} {qty:+f}" for instrument, qty in sorted(held.items()) if qty]
     adding = []
@@ -378,7 +405,13 @@ def _held(view: View, strategy: str) -> str:
         if left and (not position or (left > 0) == (position > 0)):
             shown = f" (the broker's {order.broker_order_id})" if order.broker_order_id else ""
             adding.append(f"{intent.client_order_id}{shown}")
+    orders = "; ".join(adding) or "none"
+    if mode is Mode.SHADOW:
+        return (
+            f"Open positions of {strategy}: {'; '.join(positions) or 'none'}. Working orders that "
+            f"add to a position: {orders}. {site_step(mode, 'For a person to cancel')}"
+        )
     return (
         f"Open positions of {strategy}: {'; '.join(positions) or 'none'}. Working orders that add "
-        f"to a position, for a person to cancel at the broker: {'; '.join(adding) or 'none'}"
+        f"to a position, for a person to cancel at the broker: {orders}"
     )

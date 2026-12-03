@@ -192,7 +192,7 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
 
 Writing commands take more friction the more they can resume trading, so they are grouped by what they do to trading.
 
-**Table:** The ten writing commands, grouped by what they do to trading
+**Table:** The eleven writing commands, grouped by what they do to trading
 
 | # | Group | Command | What it does |
 | --- | --- | --- | --- |
@@ -206,6 +206,7 @@ Writing commands take more friction the more they can resume trading, so they ar
 | 8 | Recover from a dead host | `ithildin lease clear` | Rewrites a lease another VM holds to clear its holder |
 | 9 | Change the release | `ithildin pin set` | Rolls an environment back |
 | 10 | Change the release | `ithildin pin unblock` | Removes a block record |
+| 11 | Open an account | `ithildin account open` | Writes a shadow account's opening, in its journal and its simulated broker |
 
 ##### Stop trading
 
@@ -217,18 +218,18 @@ This is one command with a default reason, because stopping should never be slow
 
 1. The tool writes the kill switch blob as a new version, even where the switch is already set, so each run is a pull of its own. The blob holds the reason and a random value, so two pulls never share a tag, and names no caller, because it is written before STS is asked. Then it journals a `switch_pull` naming the version by its tag and stored time, with `by` and the reason, which defaults to one that says none was given. This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that on live the operator's credential creates no journal entry, so what journals an operator's pull there is open on that issue.
 2. The blob's own event wakes execution.
-3. Execution reads the switch itself and cancels every resting order in the account, stamped or not, as [The kill switch is a blob](design.md#rule-10-the-kill-switch-is-a-blob) says. The platform cannot cancel an order the broker lists under an id the journal refuses, and the page says so without the id. Cancel each order still open at the broker's own site, as the page says.
+3. Execution reads the switch itself and cancels every resting order in the account, stamped or not, as [The kill switch is a blob](design.md#rule-10-the-kill-switch-is-a-blob) says. The platform cannot cancel an order the broker lists under an id the journal refuses, and the page says so without the id. Cancel each order still open at the broker's own site, as the page says. On shadow the simulated broker has no site, so the page says to tell the owner instead.
 4. The tool waits until two minutes after the pull's stored time, or the session's [cancel cutoff](architecture/06-runtime.md#the-cancel-cutoff) where that comes first, and reads the journal once for execution's `switch_done` naming this pull's version, so an entry left by an earlier pull never counts.
-5. If that entry is not there or cannot be read, the tool tells the person to cancel at the broker's own console, and exits with code 4. It reads for the entry even where the pull itself could not be journaled, and stopping the wait with Ctrl-C leaves the pull standing and names the console.
+5. If that entry is not there or cannot be read, the tool tells the person to cancel at the broker's own console, or on shadow to tell the owner, and exits with code 4. It reads for the entry even where the pull itself could not be journaled, and stopping the wait with Ctrl-C leaves the pull standing and names the console.
 
-A pull stored past the cutoff names the console at once, and one the run reaches after its two minutes is read for without a wait. A pull that cannot be read back names the console too, since its version cannot be told apart. On an account with a broker, a pull whose own write was refused or may not have landed names the console too, and keeps the exit code of its failure, 1 or 3, because code 4 means a pull stands. Shadow and paper build no broker yet, so there the tool waits for nothing and says no order rests there. Its pass pages that the run has no broker each time it runs while the switch stays pulled, and on shadow that page means telling the owner.
+A pull stored past the cutoff names the console at once, and one the run reaches after its two minutes is read for without a wait. A pull that cannot be read back names the console too, since its version cannot be told apart. On an account with a broker, a pull whose own write was refused or may not have landed names the console too, and keeps the exit code of its failure, 1 or 3, because code 4 means a pull stands. Wherever this paragraph names the console, shadow's line tells the owner instead, since the simulated broker has none, and each of its orders fills at its session's close, fills at once or is missed with no person's step. Paper builds no broker yet, so there the tool waits for nothing and says no order rests there. Its pass pages that the run has no broker each time it runs while the switch stays pulled.
 
 The tool runs off the VM and raises no alarm itself. A page on a pull waits on monitoring's reader of `switch_pull`, and on its alarm on a late `switch_done`, both [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s. Until then, only the person who ran the command learns whether the pull was served.
 
 Where the tool cannot run, a person pulls the switch in two steps.
 
 1. Write the switch blob with your own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. `<bucket>` is the bucket of the account's environment and `<account>` is the account's alias, never the broker's number, both as `ACCOUNTS` in `src/ithildinruntime/core/accounts.py` names them, such as `ithildin-runtime-shadow` and `shadow1` on shadow, the one environment it lists today. Write a body of its own for each pull, such as `f=$(mktemp); uuidgen > "$f"`, then run `aws s3api put-object --bucket <bucket> --key accounts/<account>/switch.json --body "$f"`. Any body pulls the switch, but two pulls with the same bytes share a tag, and a clear deletes on the tag alone, so a clear meant for the first could delete the second. Then run `aws s3api head-object --bucket <bucket> --key accounts/<account>/switch.json` and check that the `VersionId` it prints is the one `put-object` printed, because a switch already pulled answers `head-object` even when the new write was refused. A write to another bucket or key pulls nothing, and nothing says so. Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. The write itself journals no pull and raises no alarm, so tell the owner. Execution's pass still journals each cancel, journals `switch_done` once its cancels are done, naming the pull by the blob's tag and stored time, and pages any fault it meets.
-2. On paper and live, then cancel any order still open at the broker's own site, because no page says whether the pull was served. On shadow, tell the owner, as above.
+2. On paper and live, then cancel any order still open at the broker's own site, because no page says whether the pull was served. On shadow, whose simulated broker has no site, tell the owner.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
 
@@ -236,7 +237,7 @@ This writes a new version of the strategy's off switch with a default reason and
 
 A decision that finds the off switch already set plans no orders for the strategy, as [Prepare, once per decision](architecture/06-runtime.md#prepare-once-per-decision) says. For a switch set later, execution reads the off switch right before each of that strategy's orders, abandons them, and keeps sending the account's other strategies' orders. It never reads as a target of zero, so nothing is flattened. The strategy's cancels still go out.
 
-It refuses a strategy the account's `strategies` in `ACCOUNTS` does not name, because execution reads only those strategies' off switches. Every run writes a version of its own, over any that stands, as `switch pull` does, and journals that version. Where that write is refused or may not have landed, on an account with a broker the line also names `ithildin switch pull` and the broker's own console, and keeps the exit code of its failure. So a `strategy on` that read an earlier version deletes nothing, and the switch-off it missed stays. A version an earlier run left unjournaled, after a run that died between its two writes or a blob written by hand, is replaced and stays unjournaled. It writes the blob before the release check, as [How to run the tool](#how-to-run-the-tool) says.
+It refuses a strategy the account's `strategies` in `ACCOUNTS` does not name, because execution reads only those strategies' off switches. Every run writes a version of its own, over any that stands, as `switch pull` does, and journals that version. Where that write is refused or may not have landed, on an account with a broker the line also names `ithildin switch pull` and the broker's own console, or on shadow says to tell the owner, and keeps the exit code of its failure. So a `strategy on` that read an earlier version deletes nothing, and the switch-off it missed stays. A version an earlier run left unjournaled, after a run that died between its two writes or a blob written by hand, is replaced and stays unjournaled. It writes the blob before the release check, as [How to run the tool](#how-to-run-the-tool) says.
 
 No sort is built yet, since [#306](https://github.com/l3a0/ithildin-runtime/issues/306) builds it. So today the command prints the orders the journal holds open for the strategy and says none is cancelled. Where the journal cannot be read for that list after the switch-off is journaled, the line says so, and names the broker's own console as the place to read what rests, or says no order rests where the environment builds no broker. Execution abandons each new order of the strategy before it sends, and the kill switch or the broker's console cancels an order that rests.
 
@@ -377,6 +378,19 @@ The owner rolls back, or on shadow and paper the operator, in three steps. [A ro
 ###### `ithildin pin unblock --environment <e> --digest <d>`
 
 This removes a block record, so a digest blocked by mistake can be promoted again. Only the owner runs it. Until then a stray block holds paper on its current digest, which keeps trading, and stalls promotion.
+
+##### Open an account
+
+###### `ithildin account open --account <a> --cash <c>`
+
+An empty journal never reads as an account that holds nothing, so every decision on shadow halts until its account is opened. This writes the opening once, before the account's first session, in two halves: the journal's `opening` entry and the simulated broker's first call, both with `<c>` of cash and the command's own UTC time. Only the owner runs it, once, as [Open shadow's account](#open-shadows-account) says.
+
+1. It opens only an account whose broker is the simulated one, which today is shadow's. Paper's opening comes from its broker's cash, which [#153](https://github.com/l3a0/ithildin-runtime/issues/153) builds, and the account table names no live account.
+2. `<c>` is a decimal above zero. Anything else is a usage error, with exit code 2.
+3. Run again with the same cash, it says the account is already open and writes nothing. A run cut between its two halves finishes the opening when run again.
+4. With other cash than the journal's entry 1 holds, it refuses, names that cash, and writes nothing. The bucket refuses a delete under `journal/` and `sim/`, so the way to another opening is another account.
+
+It takes no `--reason` and asks GitHub nothing, because every release reads `opening`, so no release check stands between it and the journal.
 
 #### What a command outside the stop group asks of a person
 
@@ -963,6 +977,15 @@ Two checks follow the merge.
 2. In a checkout of `main`, run step 3's and step 4's `init`, then `plan` for each of `infra/shadow/bootstrap` and `infra/shadow/bucket` with the same variables, and expect no changes. Both were applied from the build's branch, and no workflow compares either with what merged.
 
 After every apply of the bootstrap, check that the alarm topic still has its confirmed subscription, as test's section says.
+
+#### Open shadow's account
+
+Shadow trades through the simulated broker, whose account the platform never opens on its own. Until a person opens it, every shadow decision halts on a journal with no opening, and the halt names the command below. Run these steps once, after the merge of [#207](https://github.com/l3a0/ithildin-runtime/issues/207)'s pull request and before shadow's next session, in this order.
+
+1. **Re-apply the bootstrap from `main`.** That merge gives execution's role create and read on `sim/shadow1/*`, which no workflow applies. In a checkout of `main`, run step 3's `init` and `apply` of [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it), as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Without the grant every call of the simulated broker is refused, and every decision halts.
+2. **Check the hard caps blob.** Read `accounts/shadow1/caps.json` back and run step 7's check on the copy, expecting `False True`. Its dollar limits, `max_gross` and each `max_position`, are set for an account of 100,000 US dollars, the cash paper's account will hold, so a strategy sizes the same on both. A cap the owner has changed since needs the opening's cash to match it.
+3. **Open the account** with `uv run --locked --extra ithildin ithildin account open --account shadow1 --cash 100000`. Expect `shadow1 is open with 100000 of cash, in its journal's entry 1 and its simulated broker's call 1`.
+4. **Check the first session.** After it, `ithildin status --account shadow1` shows recover, send and the read after the close with results and no halt that shadow builds no broker, and the journal holds the session's orders.
 
 #### Drill shadow's budget alarm
 

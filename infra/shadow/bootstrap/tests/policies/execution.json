@@ -73,6 +73,17 @@
       ],
       "Effect": "Allow",
       "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/sim/shadow1/*"
+      ],
+      "Sid": "CreateAndReadTheSimulatedBrokersCalls"
+    },
+    {
+      "Action": [
+        "s3:PutObject",
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
         "arn:aws:s3:::ithildin-runtime-shadow/leases/accounts/shadow1.json"
       ],
       "Sid": "HoldTheAccountsLease"

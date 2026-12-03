@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     strategy_halt_key,
 )
 from ithildinruntime.core.accounts import Account
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.journal import (
     REASON_LIMIT,
     IntentEntry,
@@ -56,6 +57,21 @@ STOPS = {
 }
 
 
+# The modes whose runs build no broker, as the release holds them, before any test sets its own.
+REAL_NO_BROKER = switches._NO_BROKER
+
+
+@pytest.fixture(autouse=True)
+def no_wait(monkeypatch):
+    """Shadow1 as if its runs built no broker, so a stop there owes no wait for execution.
+
+    Most tests here are of the stops' writes and their lines, which every mode shares,
+    so they run on shadow1 where no wait is owed. The tests of the wait set their own,
+    and tests/test_ithildin_switches.py's test of the real set reads `REAL_NO_BROKER`.
+    """
+    monkeypatch.setattr(switches, "_NO_BROKER", frozenset({Mode.SHADOW, Mode.PAPER}))
+
+
 def ready(name: str = NAME) -> Memory:
     """A store whose releases read every kind, and whose journal holds its opening."""
     store = Memory()
@@ -67,7 +83,7 @@ def ready(name: str = NAME) -> Memory:
 
 
 def run(store, *argv: str, hub: Hub | None = None, caller=lambda: BY):
-    """Run one command on shadow1, where no wait is owed, since shadow builds no broker."""
+    """Run one command on shadow1, where `no_wait` owes no wait."""
     out, err = io.StringIO(), io.StringIO()
     made = Tools(store, caller, hub or Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
     code = ithildin.main(list(argv), tools=lambda _: made, out=out, err=err)
@@ -295,14 +311,32 @@ def test_a_wait_stopped_by_the_person_says_the_pull_stands(broker) -> None:
 
 
 def test_the_modes_with_no_broker_are_the_ones_execution_builds_none_for() -> None:
+    from ithildinruntime.execution.brokers.faults import Faults
     from ithildinruntime.runtime.execution_worker import _brokers
 
     built = {
         mode
         for mode in (Mode.SHADOW, Mode.PAPER)
-        if not isinstance(_brokers(mode, None, None, "a", None, "d", "r", None), Halt)
+        if not isinstance(_brokers(mode, None, None, "a", None, "d", "r", Faults()), Halt)
     }
-    assert switches._NO_BROKER == {Mode.SHADOW, Mode.PAPER} - built
+    assert REAL_NO_BROKER == {Mode.SHADOW, Mode.PAPER} - built
+    assert built == {Mode.SHADOW}
+
+
+def test_a_pull_on_shadow_waits_for_executions_entry(monkeypatch) -> None:
+    """Shadow builds the simulated broker, so a pull there reads the journal for its cancels."""
+    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
+    store = ready()
+    slept: list[float] = []
+    out, err = io.StringIO(), io.StringIO()
+    made = Tools(store, lambda: BY, Hub(), lambda: AT, writer=WRITER, sleep=slept.append)
+    code = ithildin.main(
+        ["switch", "pull", "--account", NAME], tools=lambda _: made, out=out, err=err
+    )
+    assert code == ithildin.UNSERVED and slept == [120.0]
+    said = out.getvalue() + err.getvalue()
+    assert "no entry says this pull's cancels are done" in said
+    assert "builds no broker yet" not in said
 
 
 # switch clear
@@ -1667,7 +1701,8 @@ def test_a_pull_on_an_account_with_a_broker_whose_write_is_unsure_names_the_cons
 
 @pytest.mark.parametrize(
     ("broker_built", "where"),
-    [(False, "no order rests there"), (True, "the broker's own console")],
+    # NAME is shadow's account, whose simulated broker has no console, so the step says so.
+    [(False, "no order rests there"), (True, NO_SITE)],
 )
 def test_a_journaled_switch_off_whose_orders_cannot_be_listed_says_where_they_are(
     broker_built, where, monkeypatch
@@ -1730,7 +1765,8 @@ def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_
         store.key, store.then, store.answer = OFF, then, answer
         code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
         assert code == want
-        assert f"ithildin switch pull --account {NAME}" in err and "broker's own console" in err
+        assert f"ithildin switch pull --account {NAME}" in err and NO_SITE in err
+        assert "broker's own console" not in err
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))
