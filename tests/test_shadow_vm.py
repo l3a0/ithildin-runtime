@@ -382,16 +382,25 @@ def test_the_provisioning_script_is_fetched_with_retries() -> None:
 def test_a_start_up_past_its_limit_abandons_the_launch_hook(tmp_path: Path) -> None:
     """timeout signals the script's whole process group while a step runs, as GNU's does."""
     env = head_env(tmp_path)
-    script = write_head(tmp_path, 'say "a long step"\nsleep 30\n')
+    # The step says it is running from its own process, which then becomes the sleep, so the
+    # signal never lands before the step exists to receive it.
+    up = tmp_path / "up"
+    script = write_head(tmp_path, f"bash -c 'echo up > {up}; exec sleep 30'\n")
     out = tmp_path / "out"
     began = time.monotonic()
     with out.open("w") as sink:
         proc = subprocess.Popen(["bash", str(script)], env=env, stdout=sink, start_new_session=True)
-        while "a long step" not in out.read_text():
-            assert proc.poll() is None and time.monotonic() - began < 10, out.read_text()
-            time.sleep(0.05)
-        os.killpg(proc.pid, signal.SIGTERM)
-        code = proc.wait(timeout=10)
+        try:
+            while not up.exists():
+                assert proc.poll() is None and time.monotonic() - began < 10, out.read_text()
+                time.sleep(0.05)
+            os.killpg(proc.pid, signal.SIGTERM)
+            code = proc.wait(timeout=10)
+        finally:
+            # Nothing the test started outlives it, whatever failed.
+            if proc.poll() is None:
+                os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
     assert code == 124
     assert time.monotonic() - began < 15, "the trap waited for the step to end"
     ran = (tmp_path / "log").read_text().splitlines()

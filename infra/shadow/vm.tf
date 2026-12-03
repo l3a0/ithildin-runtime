@@ -14,8 +14,8 @@
 #    apply job starts the refresh itself, with the version its own plan made, as
 #    infra/ci/vm_rollout.py says.
 # 4. The launch hook holds each new VM out of service until ithildin-hook.service completes
-#    it. A failed start-up abandons it at once, and the hook's heartbeat abandons a VM that
-#    never completes it for any other reason.
+#    it. A start-up that fails once it has fetched the provisioning script abandons the VM
+#    within minutes, and the hook's heartbeat abandons any other VM that never completes it.
 #
 # Every EC2 resource here carries the tag `ithildin:environment` from the call that creates
 # it, because the apply role may change only resources that carry it, as
