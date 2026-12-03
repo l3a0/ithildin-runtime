@@ -169,7 +169,8 @@ run "each_role_holds_exactly_its_reviewed_policy" {
   }
 
   # A managed policy's description cannot change in place, so a new one replaces the policy,
-  # and IAM refuses to delete a policy a role still holds. Each stays the text shadow applied.
+  # and IAM refuses to delete a policy a role still holds. Each stays the text shadow applied,
+  # as it stood at 1d552736.
   assert {
     condition = [
       aws_iam_policy.apply_vm[0].description,
