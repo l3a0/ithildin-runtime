@@ -523,10 +523,17 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
         '[ "$#" = 3 ] && [ "$1" = -W ] && [ "$2" = "-f=\\${Version}" ] && [ "$3" = gh ] || exit 1\n'
         f"printf '%s' '{version}'\n"
     )
-    (bin_ / "gh").write_text(f"#!/bin/bash\nexit {1 if fault == 'no attestation' else 0}\n")
+    # The gh, docker and systemctl stubs, like dpkg-query's, answer only the calls the check
+    # makes, so a check that asks something else fails.
+    (bin_ / "gh").write_text(
+        '#!/bin/bash\n[ "$*" = "attestation --help" ] || exit 1\n'
+        f"exit {1 if fault == 'no attestation' else 0}\n"
+    )
     # A runner may hold its own docker, so a missing one is a stub that fails as bash does.
     (bin_ / "docker").write_text(
-        "#!/bin/bash\nexit 127\n" if fault == "no docker" else "#!/bin/bash\necho 'Docker 28'\n"
+        "#!/bin/bash\nexit 127\n"
+        if fault == "no docker"
+        else "#!/bin/bash\n[ \"$*\" = --version ] || exit 1\necho 'Docker 28'\n"
     )
     timers = ("unattended-upgrades.service", "apt-daily.timer", "apt-daily-upgrade.timer")
     enabled = {"docker off": ""}.get(
@@ -534,7 +541,7 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
     )
     # is-enabled answers 0 when any unit named is enabled, as systemd's does.
     (bin_ / "systemctl").write_text(
-        "#!/bin/bash\n"
+        '#!/bin/bash\n[ "$1 $2" = "is-enabled --quiet" ] || exit 1\nshift 2\n'
         f'for unit in "$@"; do for on in {enabled}; do [ "$unit" = "$on" ] && exit 0; done; done\n'
         "exit 1\n"
     )
