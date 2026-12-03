@@ -108,9 +108,10 @@ from .risk_worker import risk_handler
 __all__ = ["REPLAY_LIMIT", "Replayer"]
 
 # The most bytes one replay may write to its folder. Test 1's run, the replication traded
-# through every stage, writes about 0.6 MB at its last decision, from a journal of every
-# decision since 2006 and a snapshot of two instruments. Two replays at once, as `@1` and
-# `@2` can run after a restart, then hold at most 128 MiB of the VM's 4 GiB.
+# through every stage, measured 105,468 bytes at its first decision, 120,606 at its second
+# and 135,342 at its third, so each decision the journal holds adds about 15 KB, and the
+# limit holds about four thousand. Shadow's own folder is not yet measured. Two replays at
+# once, as `@1` and `@2` can run after a restart, then hold at most 128 MiB of the VM's 4 GiB.
 REPLAY_LIMIT = 64 * 1024 * 1024
 # How long a read of the replay's own folder is tried again, which a folder never needs.
 _RETRY = Retry(deadline=timedelta(seconds=1), pause=0.1, longest_pause=0.1)
