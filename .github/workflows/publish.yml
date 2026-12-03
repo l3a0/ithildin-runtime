@@ -235,6 +235,18 @@ jobs:
             exit 1
           fi
 
+      # Steps 1 to 3 read GitHub alone, and step 3 can wait about as long as infra.yml's
+      # apply, past the deploy role's one-hour session. So they run before the role's
+      # credentials are taken, and the next step's step 3 finds the apply already passed.
+      - name: Wait for the merge's apply to shadow
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+        run: python3 scripts/deploy_shadow.py --wait-for-apply "$REPO" "$SHA" "$DIGEST"
+
       - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
         with:
           role-to-assume: ${{ secrets.AWS_SHADOW_DEPLOY_ROLE_ARN }}
