@@ -926,7 +926,7 @@ The bucket module carries OpenTofu's `prevent_destroy`, and other environments w
 
 Shadow is the first environment a merge deploys to, so nothing it runs can start until its account holds a bucket, roles and routes. [#321](https://github.com/l3a0/ithildin-runtime/issues/321) holds the plan they were built from, and [What an environment holds](architecture/07-deployment.md#what-an-environment-holds) says what shadow is for. The configuration sits under `infra/shadow/`, in three parts.
 
-1. `infra/shadow/bootstrap/` holds what a merge needs before it can apply or deploy to shadow: the state bucket, GitHub's OIDC provider, every role shadow runs, Auto Scaling's service-linked role where the account lacks it, the two permissions boundaries the session-ready check's roles must take, and a budget alarm at 50 US dollars a month with the account's alarm topic. The owner applies it.
+1. `infra/shadow/bootstrap/` holds what a merge needs before it can apply or deploy to shadow: the state bucket, GitHub's OIDC provider, every role shadow runs, Auto Scaling's service-linked role where the account lacks it, the two permissions boundaries the session-ready check's roles must take, and a budget alarm at 75 US dollars a month with the account's alarm topic. The owner applies it.
 2. `infra/shadow/bucket/` holds shadow's bucket, from `infra/modules/bucket`. Its settings are the owner's alone, so the owner applies it and no workflow does.
 3. `infra/shadow/` holds the queues and rules `infra/shadow/routes.json` lists, shadow's VM with its group, network and launch template, and the session-ready check. `.github/workflows/infra.yml` applies it after each merge that changes `infra/`, `host/`, `.ubuntu-version` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds it.
 
@@ -1006,7 +1006,7 @@ Shadow trades through the simulated broker, whose account the platform never ope
 
 #### Drill shadow's budget alarm
 
-Run this once, once the month's spend has passed 0.01 US dollars, and record the result on [#332](https://github.com/l3a0/ithildin-runtime/issues/332), as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Follow [Drill the budget alarm](#drill-the-budget-alarm) with three changes: the budget is `ithildin-shadow-monthly` in the shadow account, the `init` and the `apply` are step 3's, check for `moved.tf` included, with step 3's variables and `-var budget_limit=0.01`, and the limit put back reads 50, which AWS prints as `50.0`. AWS Budgets emails on actual spend once a month, so the drill leaves the alarm unable to email for the rest of that month. The record names no address, account id, ARN or queue URL.
+Run this once, once the month's spend has passed 0.01 US dollars, and record the result on [#332](https://github.com/l3a0/ithildin-runtime/issues/332), as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. Follow [Drill the budget alarm](#drill-the-budget-alarm) with three changes: the budget is `ithildin-shadow-monthly` in the shadow account, the `init` and the `apply` are step 3's, check for `moved.tf` included, with step 3's variables and `-var budget_limit=0.01`, and the limit put back reads 75, which AWS prints as `75.0`. AWS Budgets emails on actual spend once a month, so the drill leaves the alarm unable to email for the rest of that month. The record names no address, account id, ARN or queue URL.
 
 #### Drill shadow's rollback
 
