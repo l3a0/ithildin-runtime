@@ -90,7 +90,7 @@ tofu -chdir=infra/modules/bootstrap init -backend=false && tofu -chdir=infra/mod
 tofu -chdir=infra/modules/bucket init -backend=false && tofu -chdir=infra/modules/bucket test
 tofu -chdir=infra/modules/routes init -backend=false && tofu -chdir=infra/modules/routes test
 tofu -chdir=infra/modules/session_ready init -backend=false && tofu -chdir=infra/modules/session_ready test
-tofu -chdir=infra/shadow/bootstrap init -backend=false && tofu -chdir=infra/shadow/bootstrap test
+tofu -chdir=infra/shadow/bootstrap init -backend=false && tofu -chdir=infra/shadow/bootstrap validate
 tofu -chdir=infra/shadow/bucket init -backend=false && tofu -chdir=infra/shadow/bucket test
 tofu -chdir=infra/shadow init -backend=false && tofu -chdir=infra/shadow test
 tofu -chdir=infra/paper/bootstrap init -backend=false && tofu -chdir=infra/paper/bootstrap validate

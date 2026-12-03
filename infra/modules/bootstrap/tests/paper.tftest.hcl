@@ -274,7 +274,7 @@ run "an_account_that_is_not_letters_then_digits_is_refused" {
   expect_failures = [var.account]
 }
 
-run "a_budget_that_is_not_a_whole_number_of_dollars_is_refused" {
+run "a_budget_of_zero_dollars_is_refused" {
   command = plan
 
   variables {
@@ -282,6 +282,30 @@ run "a_budget_that_is_not_a_whole_number_of_dollars_is_refused" {
   }
 
   expect_failures = [var.budget_limit]
+}
+
+run "a_budget_that_is_not_a_number_is_refused" {
+  command = plan
+
+  variables {
+    budget_limit = "fifty"
+  }
+
+  expect_failures = [var.budget_limit]
+}
+
+# The budget alarm's drill lowers the limit to 0.01 for a month, so the check admits it.
+run "the_drills_budget_of_one_cent_is_accepted" {
+  command = plan
+
+  variables {
+    budget_limit = "0.01"
+  }
+
+  assert {
+    condition     = aws_budgets_budget.monthly.limit_amount == "0.01"
+    error_message = "The budget alarm's drill cannot set a limit of 0.01 US dollars."
+  }
 }
 
 run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {

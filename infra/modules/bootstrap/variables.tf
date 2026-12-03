@@ -10,7 +10,7 @@ variable "environment" {
 }
 
 variable "account" {
-  description = "The one account alias runtime/deployment.py's deployment for this environment names, such as shadow1. Its journal, its controls and its lease live under this name in the bucket."
+  description = "The one account alias runtime/deployment.py's deployment for this environment names, such as shadow1. Its journal, its controls and its lease live under this name in the bucket. The module serves one deployment per environment, named after the environment, so a second deployment in one environment, which #364 plans, changes this interface and every policy file the tests pin."
   type        = string
   nullable    = false
 
@@ -37,8 +37,8 @@ variable "budget_limit" {
   nullable    = false
 
   validation {
-    condition     = can(regex("^[1-9][0-9]*$", var.budget_limit))
-    error_message = "budget_limit is a whole number of US dollars above zero."
+    condition     = can(regex("^[0-9]+(\\.[0-9]+)?$", var.budget_limit)) && try(tonumber(var.budget_limit) > 0, false)
+    error_message = "budget_limit is a number of US dollars above zero, such as 50, or 0.01 for the budget alarm's drill."
   }
 }
 

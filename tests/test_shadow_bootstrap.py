@@ -545,29 +545,77 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     assert "managed_policy_arns" not in text
 
 
-BOOTSTRAPS = {
-    # Each root that calls the module, the files it holds, and what it hands the module.
-    "shadow": (["main.tf", "moved.tf", "variables.tf"], "true", "true"),
-    "paper": (["main.tf", "variables.tf"], "false", "false"),
+# Each root that calls the module: the files it holds, every argument it hands the module,
+# and the defaults of the variables it passes on. The module's own tests pass their inputs
+# as literals, so only this table holds what each root hands it. A dropped deploy_workflow
+# would make shadow's next apply destroy its deploy role, and a budget is an owner's ruling.
+_PASSED_ON = {
+    name: f"var.{name}" for name in ("state_bucket", "budget_limit", "lake_bucket", "lake_prefix")
 }
+BOOTSTRAPS = {
+    "shadow": (
+        ["main.tf", "moved.tf", "variables.tf"],
+        {
+            "source": "../../modules/bootstrap",
+            "environment": "shadow",
+            "account": "shadow1",
+            "deploy_workflow": "var.deploy_workflow",
+            "apply_changes_vm": "true",
+            "simulated_broker": "true",
+            **_PASSED_ON,
+        },
+        {"budget_limit": "50", "deploy_workflow": "publish.yml", "lake_prefix": "lake"},
+    ),
+    "paper": (
+        ["main.tf", "variables.tf"],
+        {
+            "source": "../../modules/bootstrap",
+            "environment": "paper",
+            "account": "paper1",
+            "apply_changes_vm": "false",
+            "simulated_broker": "false",
+            **_PASSED_ON,
+        },
+        {"budget_limit": "50", "lake_prefix": "lake"},
+    ),
+}
+
+
+def test_every_root_that_calls_the_bootstrap_module_is_checked() -> None:
+    # A third caller, such as live, is held by the check below only once it has a row.
+    callers = {
+        p.parent.parent.name
+        for p in (ROOT / "infra").glob("*/*/*.tf")
+        if re.search(r'^\s*source\s*=\s*"\.\./\.\./modules/bootstrap"', p.read_text(), re.MULTILINE)
+    }
+    assert callers == set(BOOTSTRAPS)
+
+
+def _defaults(root: Path) -> dict[str, str]:
+    text = (root / "variables.tf").read_text()
+    return dict(
+        re.findall(
+            r'^variable\s+"([a-z_]+)"\s+\{[^}]*?^\s*default\s*=\s*"([^"]*)"',
+            text,
+            re.MULTILINE | re.DOTALL,
+        )
+    )
 
 
 @pytest.mark.parametrize("environment", BOOTSTRAPS)
 def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
     # A role or a policy made in the root would escape every check above, so a root makes
-    # no resource of its own and calls the module once.
-    files, changes_vm, simulated = BOOTSTRAPS[environment]
+    # no resource of its own and calls the module once, with exactly the listed arguments.
+    files, arguments, defaults = BOOTSTRAPS[environment]
     root = ROOT / "infra" / environment / "bootstrap"
     read, text = _configuration(root)
     assert read == files
     assert _resources(text) == []
     assert re.findall(r'^module\s+"([^"]+)"', text, re.MULTILINE) == ["bootstrap"]
     call = _module_call(root)
-    assert _argument(call, "source") == "../../modules/bootstrap"
-    assert _argument(call, "environment") == environment
-    assert _argument(call, "account") == f"{environment}1"
-    assert _argument(call, "apply_changes_vm") == changes_vm
-    assert _argument(call, "simulated_broker") == simulated
+    passed = dict(re.findall(r"^\s*([a-z_]+)\s*=\s*(\S+)\s*$", call, re.MULTILINE))
+    assert {k: v.strip('"') for k, v in passed.items()} == arguments
+    assert _defaults(root) == defaults
     # OpenTofu refuses an import inside a module, so each adoption lands in the module here.
     imports = re.findall(r"^\s*to\s*=\s*(\S+)\s*$", text, re.MULTILINE)
     assert [i for i in imports if not i.startswith("module.bootstrap.")] == []
