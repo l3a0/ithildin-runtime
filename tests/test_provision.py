@@ -244,7 +244,7 @@ def test_the_paths_it_writes_are_the_ones_each_container_sees() -> None:
 
 
 def test_each_role_it_assumes_is_one_the_bootstrap_creates() -> None:
-    roles = (ROOT / "infra" / "shadow" / "bootstrap" / "roles.tf").read_text()
+    roles = (ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()
     listed = re.search(r"\n  components = \[([^\]]+)\]", roles)
     assert listed is not None
     created = re.findall(r'"([a-z]+)"', listed.group(1))
@@ -740,9 +740,14 @@ def test_the_environments_values_come_from_the_releases_table(name: str) -> None
         place.deployment.name,
         place.bucket,
     )
-    roles = (ROOT / "infra" / name / "bootstrap" / "roles.tf").read_text()
-    assert re.search(rf'^\s*vm_group\s*=\s*"{re.escape(read["group"])}"$', roles, re.MULTILINE)
-    assert f"parameter{read['parameters']}/*" in roles
+    # The VM's role as the bootstrap module renders it for this environment, which the module's
+    # own tests pin whole.
+    policies = ROOT / "infra" / "modules" / "bootstrap" / "tests" / "policies" / name
+    vm = json.loads((policies / "vm.json").read_text())["Statement"]
+    (hook,) = [s for s in vm if s["Sid"] == "CompleteItsGroupsLaunchHook"]
+    assert [r.rsplit("/", 1)[1] for r in hook["Resource"]] == [read["group"]]
+    (reads,) = [s for s in vm if s["Sid"] == "ReadThePingAndPushAddresses"]
+    assert [r.split(":parameter", 1)[1] for r in reads["Resource"]] == [f"{read['parameters']}/*"]
     assert "ci" not in {p.name for p in (ROOT / "host").iterdir() if (p / "machine.toml").exists()}
 
 

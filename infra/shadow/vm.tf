@@ -18,7 +18,7 @@
 #
 # Every EC2 resource here carries the tag `ithildin:environment` from the call that creates
 # it, because the apply role may change only resources that carry it, as
-# infra/shadow/bootstrap/roles.tf says.
+# infra/modules/bootstrap/roles.tf says.
 
 locals {
   vm_name = "ithildin-shadow-vm"

@@ -1,0 +1,302 @@
+# Plan-mode checks on the module as infra/paper/bootstrap calls it, against literals. Every
+# run plans, because test cleanup cannot destroy a prevent_destroy resource.
+#
+# Each paper role's policy is written out whole under tests/policies/paper/.
+# tests/test_shadow_bootstrap.py holds each of those files equal to shadow's with shadow's
+# names made paper's, apart from the differences the module's inputs make: no deploy role, no
+# managed policy of VM grants, an apply role that passes no VM role and carries the refusal of
+# VM changes, and an execution role with no grant on the simulated broker's log. The checks
+# shadow.tftest.hcl makes of the inputs' validation hold here too, since both run one module.
+
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "000000000000"
+    }
+  }
+
+  mock_resource "aws_sns_topic" {
+    defaults = {
+      arn = "arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"
+    }
+  }
+
+  mock_resource "aws_iam_policy" {
+    defaults = {
+      arn = "arn:aws:iam::000000000000:policy/mock"
+    }
+  }
+}
+
+override_resource {
+  target = aws_iam_policy.schedule_boundary
+  values = { arn = "arn:aws:iam::000000000000:policy/ithildin-paper-session-ready-schedule-boundary" }
+}
+
+override_resource {
+  target = aws_iam_policy.route_boundary
+  values = { arn = "arn:aws:iam::000000000000:policy/ithildin-paper-session-ready-route-boundary" }
+}
+
+override_resource {
+  target = aws_iam_role.vm
+  values = { arn = "arn:aws:iam::000000000000:role/ithildin-paper-vm" }
+}
+
+# infra/paper/bootstrap's inputs, with example buckets.
+variables {
+  environment      = "paper"
+  account          = "paper1"
+  state_bucket     = "example-state"
+  budget_limit     = "50"
+  apply_changes_vm = false
+  simulated_broker = false
+  lake_bucket      = "example-lake"
+}
+
+run "the_apply_role_trusts_infra_yml_in_the_paper_environment_on_main_and_paper_has_no_deploy_role" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role.apply.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Federated = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com" }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:l3a0@5200900/ithildin-runtime@1437672674:environment:paper:job_workflow_ref:l3a0/ithildin-runtime/.github/workflows/infra.yml@refs/heads/main"
+        }
+      }
+    }]
+    error_message = "Paper's apply role's trust is not exactly infra.yml in the paper environment on main."
+  }
+
+  assert {
+    condition     = aws_iam_role.apply.name == "ithildin-paper-apply"
+    error_message = "Paper's apply role is not named ithildin-paper-apply."
+  }
+
+  # Paper's pin is written only by the promotion job, which #398 adds.
+  assert {
+    condition     = length(aws_iam_role.deploy) == 0 && length(aws_iam_role_policy.deploy) == 0
+    error_message = "Paper has a deploy role."
+  }
+}
+
+run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role.vm.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = "000000000000" } }
+    }]
+    error_message = "Paper's VM role is not trusted by EC2 in this account alone."
+  }
+
+  assert {
+    condition     = aws_iam_instance_profile.vm.role == "ithildin-paper-vm" && aws_iam_instance_profile.vm.name == "ithildin-paper-vm"
+    error_message = "Paper's VM instance profile does not carry the VM's role."
+  }
+
+  assert {
+    condition = alltrue([for k, r in aws_iam_role.process :
+      r.name == "ithildin-paper-${k}"
+      && r.max_session_duration == 3600
+      && jsondecode(r.assume_role_policy).Statement == [{
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::000000000000:role/ithildin-paper-vm" }
+        Action    = "sts:AssumeRole"
+      }]
+    ]) && length(aws_iam_role.process) == 8
+    error_message = "A paper process's role is not trusted by the VM's role alone, by its exact ARN, for sessions of an hour."
+  }
+}
+
+run "each_role_holds_exactly_its_reviewed_policy" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.apply.policy) == jsondecode(file("${path.module}/tests/policies/paper/apply.json"))
+    error_message = "Paper's apply role's policy differs from tests/policies/paper/apply.json."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.vm.policy) == jsondecode(file("${path.module}/tests/policies/paper/vm.json"))
+    error_message = "Paper's VM role's policy differs from tests/policies/paper/vm.json."
+  }
+
+  assert {
+    condition = alltrue([for k, p in aws_iam_role_policy.process :
+      jsondecode(p.policy) == jsondecode(file("${path.module}/tests/policies/paper/${k}.json"))
+    ])
+    error_message = "A paper process's policy differs from its file under tests/policies/paper/."
+  }
+}
+
+run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_changes" {
+  command = plan
+
+  # Pinned apart from the whole files, so an edit that drops a refusal from one file and the
+  # policy together still fails. On paper the apply role is no VM change credential, so it
+  # carries RefuseChangingTheVM like every other role.
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy],
+      [for v in values(aws_iam_role_policy.process) : v.policy],
+      ) : length(setsubtract([
+        "RefuseTheBrokerKey",
+        "RefuseRecursiveParameterReads",
+        "RefuseParameterWrites",
+        "RefuseRemoteSessionsAndCommands",
+        "RefuseChangingTheEnvironmentTag",
+        "RefuseRemovingTags",
+        "RefuseOtherAccountsRoles",
+        "RefuseChangingTheVM",
+    ], [for s in jsondecode(p).Statement : s.Sid if s.Effect == "Deny"])) == 0])
+    error_message = "A paper role lacks one of the refusals every paper role carries."
+  }
+
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy],
+      [for v in values(aws_iam_role_policy.process) : v.policy],
+      ) : alltrue([for s in jsondecode(p).Statement :
+        alltrue([for a in s.Action : a != "*" && a != "ssm:StartSession" && a != "ssm:SendCommand" && a != "ssm:GetParametersByPath" && !startswith(a, "iam:Attach")]) if s.Effect == "Allow"
+    ])])
+    error_message = "A paper role allows every action, a remote session or command, a recursive parameter read, or attaching a managed policy."
+  }
+
+  # The apply role may pass only the session-ready check's two roles, and never the VM's.
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_role_policy.apply.policy).Statement :
+      alltrue([for r in s.Resource : !endswith(r, ":role/ithildin-paper-vm")]) if s.Effect == "Allow" && contains(s.Action, "iam:PassRole")
+    ])
+    error_message = "Paper's apply role may pass the VM's role."
+  }
+}
+
+run "the_apply_role_holds_no_managed_policy_and_no_role_holds_one" {
+  command = plan
+
+  assert {
+    condition     = length(aws_iam_policy.apply_vm) == 0
+    error_message = "Paper has a managed policy of VM grants."
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "vm", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"]))
+    error_message = "A paper role is missing from the exclusive list of inline policies, or a deploy role is on it."
+  }
+
+  assert {
+    condition = alltrue([for k, v in aws_iam_role_policies_exclusive.each :
+      v.role_name == "ithildin-paper-${k}" && length(v.policy_names) == 1
+    ])
+    error_message = "A paper role's exclusive list names another role, or more or fewer than its one inline policy."
+  }
+
+  assert {
+    condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
+      v.role_name == "ithildin-paper-${k}" && length(v.policy_arns) == 0
+    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 10
+    error_message = "A paper role may hold an attached managed policy."
+  }
+}
+
+run "the_session_ready_boundaries_name_papers_push_destination" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_policy.route_boundary.policy).Statement == [{
+      Sid      = "InvokeThePushDestination"
+      Effect   = "Allow"
+      Action   = ["events:InvokeApiDestination"]
+      Resource = ["arn:aws:events:us-east-1:000000000000:api-destination/ithildin-paper-push/*"]
+    }]
+    error_message = "Paper's route boundary allows more than invoking paper's push destination."
+  }
+
+  assert {
+    condition     = aws_iam_policy.schedule_boundary.name == "ithildin-paper-session-ready-schedule-boundary" && aws_iam_policy.route_boundary.name == "ithildin-paper-session-ready-route-boundary"
+    error_message = "Paper's boundaries are not named for paper."
+  }
+}
+
+run "the_budget_alarm_is_fifty_dollars_a_month_to_papers_topic" {
+  command = plan
+
+  assert {
+    condition     = aws_budgets_budget.monthly.name == "ithildin-paper-monthly" && aws_budgets_budget.monthly.limit_amount == "50" && aws_budgets_budget.monthly.time_unit == "MONTHLY" && aws_budgets_budget.monthly.cost_types[0].include_credit == false
+    error_message = "Paper's budget alarm is not 50 US dollars of cost a month, before credits."
+  }
+
+  assert {
+    condition     = aws_sns_topic.alarms.name == "ithildin-paper-alarms"
+    error_message = "Paper's alarm topic is not named ithildin-paper-alarms."
+  }
+
+  assert {
+    condition     = aws_s3_bucket.state.bucket == "example-state" && aws_s3_bucket_versioning.state.versioning_configuration[0].status == "Enabled"
+    error_message = "Paper's state bucket is not versioned."
+  }
+}
+
+run "auto_scaling_gets_its_service_linked_role_on_paper_too" {
+  command = plan
+
+  assert {
+    condition     = aws_iam_service_linked_role.autoscaling.aws_service_name == "autoscaling.amazonaws.com"
+    error_message = "Paper's bootstrap does not create Auto Scaling's service-linked role, which paper's VM group's first create needs."
+  }
+}
+
+run "an_environment_that_is_not_one_lowercase_word_is_refused" {
+  command = plan
+
+  variables {
+    environment = "paper/*"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "an_account_that_is_not_letters_then_digits_is_refused" {
+  command = plan
+
+  variables {
+    account = "*"
+  }
+
+  expect_failures = [var.account]
+}
+
+run "a_budget_that_is_not_a_whole_number_of_dollars_is_refused" {
+  command = plan
+
+  variables {
+    budget_limit = "0"
+  }
+
+  expect_failures = [var.budget_limit]
+}
+
+run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
+  command = plan
+
+  variables {
+    state_bucket = "s123456789012345678901234567890123456789012345678901234567890ab"
+    lake_bucket  = "l123456789012345678901234567890123456789012345678901234567890ab"
+  }
+
+  assert {
+    condition = alltrue([for p in concat(
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy],
+      [for v in values(aws_iam_role_policy.process) : v.policy],
+    ) : length(replace(p, "/\\s/", "")) <= 10240])
+    error_message = "A paper role's inline policy passes IAM's 10,240 characters."
+  }
+}

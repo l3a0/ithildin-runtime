@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config: [test/bootstrap, test, shadow/bootstrap, shadow/bucket, shadow, modules/bucket, modules/routes, modules/session_ready]
+        config: [test/bootstrap, test, shadow/bootstrap, shadow/bucket, shadow, paper/bootstrap, paper/bucket, modules/bootstrap, modules/bucket, modules/routes, modules/session_ready]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
