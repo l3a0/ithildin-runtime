@@ -1424,6 +1424,7 @@ def test_a_result_stored_in_the_clears_second_counts_neither_before_nor_after_it
         store,
         "data",
         (decided(18, 40), None, at(18, 59, 59, 999999)),
+        (decided(18, 45), None, at(19, 0, 0, 200000)),
         (decided(18, 50), "in its second", at(19, 0, 0, 100000)),
         (decided(19, 0), None, at(19, 0, 1)),
         (decided(19, 40), None, at(19, 41)),
@@ -1434,6 +1435,8 @@ def test_a_result_stored_in_the_clears_second_counts_neither_before_nor_after_it
         f"{NAME} after the clear, stage data: decision 20261201T185000Z of run {RUN}, stored in "
         "the same second as the clear and so counted neither before nor after it, which halted: "
         f"in its second. Read it with {explain('20261201T185000Z', 'data')}",
+        f"{NAME} after the clear, stage data: decision 20261201T184500Z of run {RUN}, stored in "
+        "the same second as the clear and so counted neither before nor after it, succeeded",
         f"{NAME} after the clear, stage data: its first result stored after it is decision "
         f"20261201T190000Z of run {RUN}, stored 2026-12-01T19:00:01Z, 59 minutes ago, succeeded",
         f"{NAME} after the clear, stage monitoring: decision 20261201T185000Z of run {RUN}, "
@@ -1497,6 +1500,7 @@ def test_a_result_stored_after_the_clear_out_of_its_decisions_order_is_found() -
     stamps |= results_of(
         store,
         "data",
+        (decided(18, 30), None, at(19, 10)),
         (decided(18, 40), "the store did not answer", at(19, 5)),
         (decided(18, 50), None, at(18, 55)),
         (decided(19, 40), None, at(19, 41)),
@@ -1574,4 +1578,21 @@ def test_a_listed_or_journaled_blob_the_store_no_longer_finds_is_said_and_ends_w
     assert lines_of(out, "newest clear") == [
         f"{NAME} newest clear: entry {clear}, a clear of {HALT}, by {WHO}, stored at a time "
         "unread, so no result after it is named"
+    ]
+
+
+def test_a_clear_stored_at_the_first_second_of_the_runs_read_names_what_came_after_it() -> None:
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    stamps = results_of(store, "data", (decided(19, 40), None, at(19, 41)))
+    stamps[journal_entry_key(NAME, clear)] = datetime(2026, 11, 30, tzinfo=UTC)
+    _, out, _ = run_on(Stamped(store.blobs, stamps), "status")
+    assert lines_of(out, "newest clear") == [
+        f"{NAME} newest clear: entry {clear}, a clear of {HALT}, by {WHO}, stored "
+        "2026-11-30T00:00:00Z, 1 day 20 hours ago"
+    ]
+    assert lines_of(out, "after the clear") == [
+        f"{NAME} after the clear, stage data: its first result stored after it is its latest, "
+        f"decision 20261201T194000Z of run {RUN}"
     ]
