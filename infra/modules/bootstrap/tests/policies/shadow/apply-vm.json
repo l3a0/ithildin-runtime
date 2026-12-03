@@ -23,6 +23,7 @@
         "imagebuilder:CreateDistributionConfiguration",
         "imagebuilder:CreateInfrastructureConfiguration",
         "imagebuilder:UpdateInfrastructureConfiguration",
+        "imagebuilder:UpdateDistributionConfiguration",
         "imagebuilder:CreateImage",
         "imagebuilder:GetComponent",
         "imagebuilder:GetImageRecipe",
@@ -30,6 +31,7 @@
         "imagebuilder:GetInfrastructureConfiguration",
         "imagebuilder:GetImage",
         "imagebuilder:TagResource",
+        "imagebuilder:UntagResource",
         "imagebuilder:ListTagsForResource"
       ],
       "Effect": "Allow",

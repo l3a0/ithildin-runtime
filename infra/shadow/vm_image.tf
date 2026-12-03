@@ -7,8 +7,8 @@
 #    and the build and check scripts. Their hash is the image's key.
 # 2. The plan looks for an available image this account owns that carries the key as a tag.
 #    Where one exists, the launch template names it and nothing is built.
-# 3. Where none exists, the apply makes Image Builder's component, recipe and distribution
-#    under the key's name, and builds the image. The build launches Canonical's image in the
+# 3. Where none exists, the apply makes Image Builder's component, recipe, distribution and
+#    infrastructure configuration under the key's name, and builds the image. The build launches Canonical's image in the
 #    VM's subnet, runs vm_image.sh.tftpl, then vm_image_check.sh.tftpl, makes the image with
 #    the key and the environment's tag, and terminates the build instance.
 # 4. The next plan finds the image by its key, so those records leave the state without
@@ -92,9 +92,13 @@ data "aws_ami" "parent" {
 
 # Where the build runs: the VM's own machine type, subnet and security group, which lets out
 # HTTPS and the time server alone. The build instance holds the image build's role from
-# infra/shadow/bootstrap, requires IMDSv2, and is terminated when its build fails.
+# infra/shadow/bootstrap, requires IMDSv2, and is terminated when its build fails. Like every
+# record of a build, it is named by the key and forgotten rather than deleted, so a revert of
+# this file, or an apply that finds the image, deletes nothing the apply role may not delete.
 resource "aws_imagebuilder_infrastructure_configuration" "vm" {
-  name                          = local.vm_name
+  count = local.image_built ? 0 : 1
+
+  name                          = local.image_name
   description                   = "Where shadow's VM image is built."
   instance_profile_name         = "ithildin-shadow-image"
   instance_types                = [local.instance_type]
@@ -109,6 +113,10 @@ resource "aws_imagebuilder_infrastructure_configuration" "vm" {
 
   resource_tags = merge(local.vm_tags, { Name = "${local.vm_name}-image-build" })
   tags          = local.vm_tags
+
+  lifecycle {
+    destroy = false
+  }
 }
 
 resource "aws_imagebuilder_component" "vm" {
@@ -194,7 +202,7 @@ resource "aws_imagebuilder_image" "vm" {
   count = local.image_built ? 0 : 1
 
   image_recipe_arn                 = aws_imagebuilder_image_recipe.vm[0].arn
-  infrastructure_configuration_arn = aws_imagebuilder_infrastructure_configuration.vm.arn
+  infrastructure_configuration_arn = aws_imagebuilder_infrastructure_configuration.vm[0].arn
   distribution_configuration_arn   = aws_imagebuilder_distribution_configuration.vm[0].arn
   enhanced_image_metadata_enabled  = false
 

@@ -301,11 +301,19 @@ run "the_security_group_lets_in_nothing_and_out_https_and_ntp_alone" {
 run "every_ec2_resource_and_the_group_carry_the_environment_tag" {
   command = plan
 
+  # With no image of its inputs, the plan also makes the build's infrastructure configuration.
+  override_data {
+    target = data.aws_ami_ids.built
+    values = {
+      ids = []
+    }
+  }
+
   assert {
     condition = alltrue([for tags in [
       aws_vpc.vm.tags, aws_internet_gateway.vm.tags, aws_subnet.vm.tags, aws_route_table.vm.tags,
       aws_vpc_endpoint.s3.tags, aws_security_group.vm.tags, aws_launch_template.vm.tags,
-      aws_imagebuilder_infrastructure_configuration.vm.tags,
+      aws_imagebuilder_infrastructure_configuration.vm[0].tags,
     ] : tags["ithildin:environment"] == "shadow"])
     error_message = "An EC2 resource lacks the tag the apply role's grants require."
   }
@@ -406,6 +414,7 @@ run "a_found_image_builds_nothing" {
       && length(aws_imagebuilder_image_recipe.vm) == 0
       && length(aws_imagebuilder_distribution_configuration.vm) == 0
       && length(aws_imagebuilder_image.vm) == 0
+      && length(aws_imagebuilder_infrastructure_configuration.vm) == 0
     )
     error_message = "A plan builds an image although one of the same inputs exists."
   }
@@ -441,6 +450,7 @@ run "an_image_is_built_only_where_none_of_its_inputs_exists" {
       && length(aws_imagebuilder_image_recipe.vm) == 1
       && length(aws_imagebuilder_distribution_configuration.vm) == 1
       && length(aws_imagebuilder_image.vm) == 1
+      && length(aws_imagebuilder_infrastructure_configuration.vm) == 1
     )
     error_message = "A plan with no image of its inputs builds none."
   }
@@ -451,6 +461,7 @@ run "an_image_is_built_only_where_none_of_its_inputs_exists" {
       aws_imagebuilder_component.vm[0].name == "ithildin-shadow-vm-${output.vm.image_key}"
       && aws_imagebuilder_image_recipe.vm[0].name == aws_imagebuilder_component.vm[0].name
       && aws_imagebuilder_distribution_configuration.vm[0].name == aws_imagebuilder_component.vm[0].name
+      && aws_imagebuilder_infrastructure_configuration.vm[0].name == aws_imagebuilder_component.vm[0].name
       && can(regex("^[0-9a-f]{16}$", output.vm.image_key))
     )
     error_message = "A build's records are not named ithildin-shadow-vm-<key>."
@@ -529,17 +540,49 @@ run "an_image_is_built_only_from_canonicals_image_of_the_release" {
   expect_failures = [aws_imagebuilder_image_recipe.vm]
 }
 
+run "an_image_is_built_only_from_a_parent_canonical_owns" {
+  command = plan
+
+  override_data {
+    target = data.aws_ami_ids.built
+    values = {
+      ids = []
+    }
+  }
+
+  override_data {
+    target = data.aws_ami.parent
+    values = {
+      owner_id     = "111111111111"
+      architecture = "arm64"
+      name         = "ubuntu/images/hvm-ssd-gp3/ubuntu-resolute-26.04-arm64-server-20261127"
+    }
+  }
+
+  expect_failures = [aws_imagebuilder_image_recipe.vm]
+}
+
 run "the_image_build_runs_in_the_vms_network_on_its_machine_with_imdsv2_alone" {
   command = plan
 
+  override_data {
+    target = data.aws_ami_ids.built
+    values = {
+      ids = []
+    }
+  }
+
   assert {
     condition = (
-      aws_imagebuilder_infrastructure_configuration.vm.instance_profile_name == "ithildin-shadow-image"
-      && aws_imagebuilder_infrastructure_configuration.vm.instance_types == toset(["t4g.large"])
-      && aws_imagebuilder_infrastructure_configuration.vm.terminate_instance_on_failure == true
-      && aws_imagebuilder_infrastructure_configuration.vm.instance_metadata_options[0].http_tokens == "required"
-      && aws_imagebuilder_infrastructure_configuration.vm.instance_metadata_options[0].http_put_response_hop_limit == 1
-      && aws_imagebuilder_infrastructure_configuration.vm.resource_tags["ithildin:environment"] == "shadow"
+      aws_imagebuilder_infrastructure_configuration.vm[0].instance_profile_name == "ithildin-shadow-image"
+      && aws_imagebuilder_infrastructure_configuration.vm[0].instance_types == toset(["t4g.large"])
+      && aws_imagebuilder_infrastructure_configuration.vm[0].terminate_instance_on_failure == true
+      && aws_imagebuilder_infrastructure_configuration.vm[0].instance_metadata_options[0].http_tokens == "required"
+      && aws_imagebuilder_infrastructure_configuration.vm[0].instance_metadata_options[0].http_put_response_hop_limit == 1
+      && aws_imagebuilder_infrastructure_configuration.vm[0].resource_tags["ithildin:environment"] == "shadow"
+      && aws_imagebuilder_infrastructure_configuration.vm[0].subnet_id == aws_subnet.vm.id
+      && aws_imagebuilder_infrastructure_configuration.vm[0].security_group_ids == toset([aws_security_group.vm.id])
+      && aws_imagebuilder_infrastructure_configuration.vm[0].name == "ithildin-shadow-vm-${output.vm.image_key}"
     )
     error_message = "The image build does not run on the VM's machine type, under the image build's role, with IMDSv2 alone, terminated on failure."
   }

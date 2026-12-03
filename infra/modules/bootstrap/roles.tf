@@ -77,7 +77,10 @@ locals {
   # which AWS and every publisher it verifies share, rather than the account. So the grant
   # takes both. It stays only until a VM has run on the baked image, so a rollout can still
   # go back to a launch template version made before the image was baked, and #457 removes
-  # it then. infra/shadow/vm_image.tf refuses any parent image Canonical does not own.
+  # it then. Image Builder launches the parent image under its own service-linked role, and
+  # no grant can name the parent a recipe takes, so the preconditions in
+  # infra/shadow/vm_image.tf and vm.tf, which refuse any parent Canonical does not own, are
+  # the only limit on what the VM's image is baked from.
   canonical    = "099720109477"
   image_owners = [local.canonical, "amazon"]
 
@@ -185,9 +188,9 @@ locals {
   # Every role here but a VM-changing apply role is refused each change that runs code on the
   # VM, or that opens its metadata service to its containers: a launch template or a version
   # of one, an instance's user data or metadata options, a new root volume, a group, its
-  # refresh, a VM launched outside the group, and a machine image made in the account, by
-  # EC2 or by EC2 Image Builder, since the apply picks the VM's image from this account's
-  # images by its tags. Where apply_changes_vm is set, as on shadow,
+  # refresh, a VM launched outside the group, and a machine image made, copied, restored,
+  # enabled or undeprecated in the account, by EC2 or by EC2 Image Builder, since the apply picks the VM's image from
+  # this account's images by its tags. Where apply_changes_vm is set, as on shadow,
   # the apply role is the VM change credential. Elsewhere it carries this refusal too, and
   # #397's VM change role changes the VM, and it alone is spared this refusal.
   refuse_vm_changes = {
@@ -210,10 +213,18 @@ locals {
       "ec2:RegisterImage",
       "ec2:CopyImage",
       "ec2:ImportImage",
+      "ec2:CreateRestoreImageTask",
+      "ec2:RestoreImageFromRecycleBin",
+      "ec2:EnableImage",
+      "ec2:DisableImageDeprecation",
       "imagebuilder:Create*",
       "imagebuilder:Update*",
       "imagebuilder:Import*",
       "imagebuilder:StartImagePipelineExecution",
+      "imagebuilder:DistributeImage",
+      "imagebuilder:RetryImage",
+      "imagebuilder:StartResourceStateUpdate",
+      "imagebuilder:SendWorkflowStepAction",
     ]
     Resource = ["*"]
   }
@@ -717,7 +728,9 @@ resource "aws_iam_policy" "apply_vm" {
       },
       {
         # Image Builder's records of the VM's image, of every kind, under the VM's name
-        # alone, made and read but never deleted.
+        # alone, made, read and changed but never deleted. A failed build leaves its records
+        # in OpenTofu's state, so a later apply that moves a setting outside the image's key,
+        # such as the machine type or a tag, changes them in place.
         Sid    = "BuildTheVMsImage"
         Effect = "Allow"
         Action = [
@@ -726,6 +739,7 @@ resource "aws_iam_policy" "apply_vm" {
           "imagebuilder:CreateDistributionConfiguration",
           "imagebuilder:CreateInfrastructureConfiguration",
           "imagebuilder:UpdateInfrastructureConfiguration",
+          "imagebuilder:UpdateDistributionConfiguration",
           "imagebuilder:CreateImage",
           "imagebuilder:GetComponent",
           "imagebuilder:GetImageRecipe",
@@ -733,6 +747,7 @@ resource "aws_iam_policy" "apply_vm" {
           "imagebuilder:GetInfrastructureConfiguration",
           "imagebuilder:GetImage",
           "imagebuilder:TagResource",
+          "imagebuilder:UntagResource",
           "imagebuilder:ListTagsForResource",
         ]
         Resource = ["${local.imagebuilder}:*/${local.vm_image}*"]

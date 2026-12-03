@@ -54,7 +54,7 @@ variable "deploy_workflow" {
 }
 
 variable "apply_changes_vm" {
-  description = "Whether the apply role is the environment's VM change credential, as on shadow: it then passes the VM's role to EC2, holds the managed policy of VM grants, and is the one role spared refuse_vm_changes. Where false, as on paper, the apply role carries that refusal like every other role here."
+  description = "Whether the apply role is the environment's VM change credential, as on shadow: it then passes the VM's role and the image build's role to EC2, builds the VM's image, holds the managed policy of VM grants, and is the one role spared refuse_vm_changes. Where false, as on paper, the apply role carries that refusal like every other role here."
   type        = bool
   nullable    = false
 }

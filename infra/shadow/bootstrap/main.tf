@@ -1,7 +1,8 @@
 # What shadow's account needs before a merge can apply or deploy to it, from
 # infra/modules/bootstrap: the OpenTofu state bucket, GitHub's OIDC provider, every role shadow
-# runs, Auto Scaling's service-linked role, the two permissions boundaries the session-ready
-# check's roles must take, and a budget alarm with the account's alarm topic.
+# runs, the role its VM image's build runs under, Auto Scaling's and EC2 Image Builder's
+# service-linked roles, the two permissions boundaries the session-ready check's roles must
+# take, and a budget alarm with the account's alarm topic.
 # The owner applies this from the laptop, through OrganizationAccountAccessRole, because the
 # roles it creates cannot apply it. docs/what-a-person-runs.md's "Set up the shadow
 # environment" carries the steps, and infra/modules/bootstrap/roles.tf says where each grant

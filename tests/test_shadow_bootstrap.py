@@ -378,8 +378,8 @@ ROWS = [
     ("apply", "scheduler:CreateScheduleGroup", schedule("schedule-group/other"), False),
     ("apply", "scheduler:CreateSchedule", schedule("schedule/other/x"), False),
     ("apply", "scheduler:UpdateSchedule", schedule("schedule/other/x"), False),
-    # The apply role builds the VM's image under the VM's name in Image Builder, and
-    # deletes none of Image Builder's records.
+    # The apply role builds the VM's image under the VM's name in Image Builder, changes a
+    # failed build's records in place, and deletes none of Image Builder's records.
     *[
         ("apply", action, imagebuilder(resource), True)
         for action, resource in (
@@ -387,9 +387,16 @@ ROWS = [
             ("imagebuilder:CreateImageRecipe", f"image-recipe/{KEYED}/1.0.0"),
             ("imagebuilder:CreateImage", f"image/{KEYED}/1.0.0/1"),
             ("imagebuilder:GetImage", f"image/{KEYED}/1.0.0/1"),
+            ("imagebuilder:CreateDistributionConfiguration", f"distribution-configuration/{KEYED}"),
+            ("imagebuilder:UpdateDistributionConfiguration", f"distribution-configuration/{KEYED}"),
             (
                 "imagebuilder:UpdateInfrastructureConfiguration",
-                "infrastructure-configuration/ithildin-shadow-vm",
+                f"infrastructure-configuration/{KEYED}",
+            ),
+            ("imagebuilder:UntagResource", f"component/{KEYED}/1.0.0/1"),
+            (
+                "imagebuilder:CreateInfrastructureConfiguration",
+                f"infrastructure-configuration/{KEYED}",
             ),
         )
     ],
@@ -402,12 +409,46 @@ ROWS = [
             ("imagebuilder:DeleteComponent", f"component/{KEYED}/1.0.0/1"),
             ("imagebuilder:CreateImagePipeline", "image-pipeline/ithildin-shadow-vm"),
             ("imagebuilder:UpdateComponent", f"component/{KEYED}/1.0.0/1"),
+            (
+                "imagebuilder:UpdateInfrastructureConfiguration",
+                "infrastructure-configuration/other",
+            ),
+            (
+                "imagebuilder:DeleteInfrastructureConfiguration",
+                f"infrastructure-configuration/{KEYED}",
+            ),
         )
     ],
     *[
         ("apply", action, image(), False)
         for action in ("ec2:CreateImage", "ec2:DeregisterImage", "ec2:ModifyImageAttribute")
     ],
+    # Image Builder reads AWS's own build workflow and checks the build instance's profile, and
+    # the apply role reads no other account's workflow and no other profile.
+    (
+        "apply",
+        "imagebuilder:GetWorkflow",
+        "arn:aws:imagebuilder:us-east-1:aws:workflow/build/build-image/1.0.0/1",
+        True,
+    ),
+    (
+        "apply",
+        "imagebuilder:GetWorkflow",
+        f"arn:aws:imagebuilder:{REGION_ACCOUNT}:workflow/build/build-image/1.0.0/1",
+        False,
+    ),
+    (
+        "apply",
+        "iam:GetInstanceProfile",
+        "arn:aws:iam::000000000000:instance-profile/ithildin-shadow-image",
+        True,
+    ),
+    (
+        "apply",
+        "iam:GetInstanceProfile",
+        "arn:aws:iam::000000000000:instance-profile/ithildin-shadow-vm",
+        False,
+    ),
     # The image build's instance reads the VM's image component and takes Image Builder's
     # steps, and reaches nothing of the environment's.
     ("image", "imagebuilder:GetComponent", imagebuilder(f"component/{KEYED}/1.0.0/1"), True),
@@ -858,6 +899,11 @@ VM_CHANGES = (
     "ec2:RegisterImage",
     "ec2:CopyImage",
     "ec2:ImportImage",
+    # Copying, retrying, restoring, enabling or undeprecating an image puts one among them too.
+    "ec2:CreateRestoreImageTask",
+    "ec2:RestoreImageFromRecycleBin",
+    "ec2:EnableImage",
+    "ec2:DisableImageDeprecation",
     "imagebuilder:CreateImage",
     "imagebuilder:CreateComponent",
     "imagebuilder:CreateImageRecipe",
@@ -868,6 +914,10 @@ VM_CHANGES = (
     "imagebuilder:CreateImagePipeline",
     "imagebuilder:StartImagePipelineExecution",
     "imagebuilder:ImportVmImage",
+    "imagebuilder:DistributeImage",
+    "imagebuilder:RetryImage",
+    "imagebuilder:StartResourceStateUpdate",
+    "imagebuilder:SendWorkflowStepAction",
 )
 
 
@@ -888,6 +938,31 @@ def _statement(role: str, sid: str) -> dict:
     found = [s for s in _policy(role) if s.get("Sid") == sid]
     assert len(found) == 1, f"{role} holds {len(found)} statements named {sid}"
     return found[0]
+
+
+def test_the_apply_role_passes_the_vms_and_the_image_builds_roles_to_ec2_alone() -> None:
+    # Image Builder starts the build's instance with the image build's role, so the apply
+    # role passes it, and the VM's role, to EC2 and to no other service.
+    passing = _statement("apply", "PassTheVMsAndTheImageBuildsRolesToEC2")
+    assert passing["Action"] == ["iam:PassRole"]
+    assert passing["Resource"] == [
+        "arn:aws:iam::000000000000:role/ithildin-shadow-vm",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-image",
+    ]
+    assert passing["Condition"] == {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}
+
+
+def test_the_image_builds_role_decrypts_only_through_image_builder() -> None:
+    # The build's instance decrypts the component Image Builder hands it, and no other key
+    # use reaches it, such as a SecureString read through Systems Manager.
+    decrypt = _statement("image", "DecryptTheComponentThroughImageBuilder")
+    assert decrypt["Action"] == ["kms:Decrypt"]
+    assert decrypt["Condition"] == {
+        "StringEquals": {"kms:ViaService": "imagebuilder.us-east-1.amazonaws.com"},
+        "ForAnyValue:StringEquals": {"kms:EncryptionContextKeys": "aws:imagebuilder:arn"},
+    }
+    kms = [s for s in _policy("image") if s["Effect"] == "Allow" and "kms:Decrypt" in s["Action"]]
+    assert kms == [decrypt]
 
 
 def test_each_ec2_resource_the_apply_role_creates_carries_shadows_tag_from_its_create() -> None:

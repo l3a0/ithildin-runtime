@@ -234,10 +234,18 @@
         "ec2:RegisterImage",
         "ec2:CopyImage",
         "ec2:ImportImage",
+        "ec2:CreateRestoreImageTask",
+        "ec2:RestoreImageFromRecycleBin",
+        "ec2:EnableImage",
+        "ec2:DisableImageDeprecation",
         "imagebuilder:Create*",
         "imagebuilder:Update*",
         "imagebuilder:Import*",
-        "imagebuilder:StartImagePipelineExecution"
+        "imagebuilder:StartImagePipelineExecution",
+        "imagebuilder:DistributeImage",
+        "imagebuilder:RetryImage",
+        "imagebuilder:StartResourceStateUpdate",
+        "imagebuilder:SendWorkflowStepAction"
       ],
       "Effect": "Deny",
       "Resource": [

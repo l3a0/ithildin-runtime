@@ -299,6 +299,38 @@ def test_a_host_file_whose_sha256_differs_stops_the_start_up_before_anything_ins
         assert len(fetched) == 1, "the script went on past a file that failed its check"
 
 
+@pytest.mark.parametrize("missing", [None, "docker", "gh"])
+def test_the_start_up_stops_on_an_image_without_docker_or_gh(
+    tmp_path: Path, missing: str | None
+) -> None:
+    """Step 2 stops an image that is not the baked one before step 3 fetches anything."""
+    head = START[: START.index("# 1. ")]
+    step = START[START.index("# 2. ") : START.index(FETCH_STEP)]
+    script = tmp_path / "start.sh"
+    script.write_text((head + step + 'echo "reached step 3"\n').replace("${install_limit}", "900"))
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "systemd-cat").write_text("#!/bin/bash\ncat > /dev/null\n")
+    for name in ("docker", "gh"):
+        if name != missing:
+            (bin_ / name).write_text(f"#!/bin/bash\necho '{name} version 1'\n")
+    for stub in bin_.iterdir():
+        stub.chmod(0o755)
+    for tool in ("sed", "cat"):
+        (bin_ / tool).symlink_to(shutil.which(tool) or f"/bin/{tool}")
+    # PATH holds the stubs alone, so a runner's own docker or gh is out of reach.
+    env = {"PATH": str(bin_), "ITHILDIN_BOUNDED": "1"}
+    bash = shutil.which("bash") or "/bin/bash"
+    done = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True)
+    if missing is None:
+        assert done.returncode == 0, done.stderr
+        assert "reached step 3" in done.stdout
+    else:
+        assert done.returncode != 0
+        assert "reached step 3" not in done.stdout
+        assert "lacks docker or gh" in done.stdout
+
+
 # -- the VM image's build and check, run under bash ---------------------------------------
 
 PINS = {
@@ -368,6 +400,7 @@ def image_block(kind: str) -> str:
 @pytest.mark.parametrize(
     "kind",
     [
+        "aws_imagebuilder_infrastructure_configuration",
         "aws_imagebuilder_component",
         "aws_imagebuilder_image_recipe",
         "aws_imagebuilder_distribution_configuration",
@@ -405,6 +438,8 @@ def test_a_gh_package_whose_sha256_differs_stops_the_build_before_it_installs(
     etc = tmp_path / "etc"
     (etc / "apt" / "sources.list.d").mkdir(parents=True)
     (etc / "apt" / "sources.list.d" / "ubuntu.sources").write_text("Types: deb\n")
+    (etc / "apt" / "sources.list.d" / "other.list").write_text("deb http://example.com x main\n")
+    (etc / "apt" / "sources.list").write_text("deb http://archive.ubuntu.com/ubuntu x main\n")
     (etc / "os-release").write_text('NAME="Ubuntu"\nVERSION_CODENAME=resolute\n')
     script = tmp_path / "build.sh"
     script.write_text(render(BUILD, {**PINS, "gh_sha256": sha}).replace("/etc/", f"{etc}/"))
@@ -420,10 +455,15 @@ def test_a_gh_package_whose_sha256_differs_stops_the_build_before_it_installs(
     # Docker comes from the archive, through the one source the build writes.
     assert [p.name for p in (etc / "apt" / "sources.list.d").iterdir()] == ["ithildin.sources"]
     sources = (etc / "apt" / "sources.list.d" / "ithildin.sources").read_text()
-    assert sources.startswith(
+    # The whole stanza: the snapshot over HTTPS, checked against Ubuntu's own key, and no
+    # line that would let apt skip that check.
+    assert sources == (
         f"Types: deb\nURIs: https://snapshot.ubuntu.com/ubuntu/{PINS['apt_snapshot']}\n"
         "Suites: resolute resolute-updates resolute-security\n"
+        "Components: main universe\n"
+        "Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n"
     )
+    assert not (etc / "apt" / "sources.list").exists()
     assert any(r.startswith("apt-get") and r.endswith(" docker.io") for r in ran)
     fetched = [line for line in ran if line.startswith("https://")]
     assert fetched == [
@@ -446,8 +486,12 @@ def test_a_gh_package_whose_sha256_differs_stops_the_build_before_it_installs(
         ("another gh", False),
         ("another source", False),
         ("the old source list", False),
-        ("upgrades on", False),
+        ("unattended-upgrades.service", False),
+        ("apt-daily.timer", False),
+        ("apt-daily-upgrade.timer", False),
         ("docker off", False),
+        ("no docker", False),
+        ("no attestation", False),
     ],
 )
 def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
@@ -465,10 +509,14 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
     bin_.mkdir()
     version = "2.0.0" if fault == "another gh" else PINS["gh_version"]
     (bin_ / "dpkg-query").write_text(f"#!/bin/bash\nprintf '%s' '{version}'\n")
-    (bin_ / "gh").write_text("#!/bin/bash\nexit 0\n")
-    (bin_ / "docker").write_text("#!/bin/bash\necho 'Docker version 28'\n")
-    enabled = {"upgrades on": "docker.service apt-daily.timer", "docker off": ""}.get(
-        fault, "docker.service"
+    (bin_ / "gh").write_text(f"#!/bin/bash\nexit {1 if fault == 'no attestation' else 0}\n")
+    # A runner may hold its own docker, so a missing one is a stub that fails as bash does.
+    (bin_ / "docker").write_text(
+        "#!/bin/bash\nexit 127\n" if fault == "no docker" else "#!/bin/bash\necho 'Docker 28'\n"
+    )
+    timers = ("unattended-upgrades.service", "apt-daily.timer", "apt-daily-upgrade.timer")
+    enabled = {"docker off": ""}.get(
+        fault, f"docker.service {fault}" if fault in timers else "docker.service"
     )
     # is-enabled answers 0 when any unit named is enabled, as systemd's does.
     (bin_ / "systemctl").write_text(
