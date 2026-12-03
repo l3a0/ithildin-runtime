@@ -1,7 +1,8 @@
-# Plan-mode checks on shadow's bootstrap, against literals. Every run plans, because test
-# cleanup cannot destroy a prevent_destroy resource.
+# Plan-mode checks on the module as infra/shadow/bootstrap calls it, against literals. Every
+# run plans, because test cleanup cannot destroy a prevent_destroy resource. paper.tftest.hcl
+# checks the module as infra/paper/bootstrap calls it.
 #
-# Each role's policy is written out whole under tests/policies/, so a widened action, a
+# Each role's policy is written out whole under tests/policies/shadow/, so a widened action, a
 # wider resource, a dropped refusal or a new statement fails here. Read a change to one of
 # those files against 07-deployment.md's "Rule 5: the runtime's credential does only what
 # the rules need" and the code that calls the grant before updating it.
@@ -40,7 +41,7 @@ override_resource {
 }
 
 override_resource {
-  target = aws_iam_policy.apply_vm
+  target = aws_iam_policy.apply_vm[0]
   values = { arn = "arn:aws:iam::000000000000:policy/ithildin-shadow-apply-vm" }
 }
 
@@ -49,10 +50,16 @@ override_resource {
   values = { arn = "arn:aws:iam::000000000000:role/ithildin-shadow-vm" }
 }
 
+# infra/shadow/bootstrap's inputs, with example buckets.
 variables {
-  state_bucket   = "example-state"
-  lake_bucket    = "example-lake"
-  adopt_existing = false
+  environment      = "shadow"
+  account          = "shadow1"
+  state_bucket     = "example-state"
+  budget_limit     = "50"
+  deploy_workflow  = "publish.yml"
+  apply_changes_vm = true
+  simulated_broker = true
+  lake_bucket      = "example-lake"
 }
 
 run "each_github_trust_names_the_shadow_environment_and_one_workflow_file_on_main" {
@@ -74,7 +81,7 @@ run "each_github_trust_names_the_shadow_environment_and_one_workflow_file_on_mai
   }
 
   assert {
-    condition = jsondecode(aws_iam_role.deploy.assume_role_policy).Statement == [{
+    condition = jsondecode(aws_iam_role.deploy[0].assume_role_policy).Statement == [{
       Effect    = "Allow"
       Principal = { Federated = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com" }
       Action    = "sts:AssumeRoleWithWebIdentity"
@@ -135,30 +142,30 @@ run "each_role_holds_exactly_its_reviewed_policy" {
   command = plan
 
   assert {
-    condition     = jsondecode(aws_iam_role_policy.apply.policy) == jsondecode(file("${path.module}/tests/policies/apply.json"))
-    error_message = "The apply role's policy differs from tests/policies/apply.json."
+    condition     = jsondecode(aws_iam_role_policy.apply.policy) == jsondecode(file("${path.module}/tests/policies/shadow/apply.json"))
+    error_message = "The apply role's policy differs from tests/policies/shadow/apply.json."
   }
 
   assert {
-    condition     = jsondecode(aws_iam_policy.apply_vm.policy) == jsondecode(file("${path.module}/tests/policies/apply-vm.json"))
-    error_message = "The apply role's managed policy differs from tests/policies/apply-vm.json."
+    condition     = jsondecode(aws_iam_policy.apply_vm[0].policy) == jsondecode(file("${path.module}/tests/policies/shadow/apply-vm.json"))
+    error_message = "The apply role's managed policy differs from tests/policies/shadow/apply-vm.json."
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role_policy.deploy.policy) == jsondecode(file("${path.module}/tests/policies/deploy.json"))
-    error_message = "The deploy role's policy differs from tests/policies/deploy.json."
+    condition     = jsondecode(aws_iam_role_policy.deploy[0].policy) == jsondecode(file("${path.module}/tests/policies/shadow/deploy.json"))
+    error_message = "The deploy role's policy differs from tests/policies/shadow/deploy.json."
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role_policy.vm.policy) == jsondecode(file("${path.module}/tests/policies/vm.json"))
-    error_message = "The VM's role's policy differs from tests/policies/vm.json."
+    condition     = jsondecode(aws_iam_role_policy.vm.policy) == jsondecode(file("${path.module}/tests/policies/shadow/vm.json"))
+    error_message = "The VM's role's policy differs from tests/policies/shadow/vm.json."
   }
 
   assert {
     condition = alltrue([for k, p in aws_iam_role_policy.process :
-      jsondecode(p.policy) == jsondecode(file("${path.module}/tests/policies/${k}.json"))
+      jsondecode(p.policy) == jsondecode(file("${path.module}/tests/policies/shadow/${k}.json"))
     ])
-    error_message = "A process's policy differs from its file under tests/policies/."
+    error_message = "A process's policy differs from its file under tests/policies/shadow/."
   }
 }
 
@@ -169,7 +176,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
   # policy together still fails.
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : length(setsubtract([
         "RefuseTheBrokerKey",
@@ -185,7 +192,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_policy.apply_vm.policy, aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_policy.apply_vm[0].policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : alltrue([for s in jsondecode(p).Statement :
         alltrue([for a in s.Action : a != "*" && a != "ssm:StartSession" && a != "ssm:SendCommand" && a != "ssm:GetParametersByPath" && !startswith(a, "iam:Attach")]) if s.Effect == "Allow"
@@ -195,7 +202,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : alltrue([for s in jsondecode(p).Statement :
         alltrue([for a in s.Action : !startswith(a, "iam:")]) if s.Effect == "Allow"
@@ -398,7 +405,7 @@ run "auto_scaling_gets_its_service_linked_role_here_since_the_apply_role_may_not
   }
 
   assert {
-    condition = alltrue([for p in [aws_iam_role_policy.apply.policy, aws_iam_policy.apply_vm.policy] :
+    condition = alltrue([for p in [aws_iam_role_policy.apply.policy, aws_iam_policy.apply_vm[0].policy] :
       alltrue([for s in jsondecode(p).Statement :
         alltrue([for a in s.Action : a != "iam:CreateServiceLinkedRole"]) if s.Effect == "Allow"
     ])])
@@ -423,14 +430,14 @@ run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy.policy, aws_iam_role_policy.vm.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
     ) : length(replace(p, "/\\s/", "")) <= 10240])
     error_message = "A role's inline policy passes IAM's 10,240 characters."
   }
 
   assert {
-    condition = alltrue([for p in [aws_iam_policy.apply_vm.policy, aws_iam_policy.schedule_boundary.policy, aws_iam_policy.route_boundary.policy] :
+    condition = alltrue([for p in [aws_iam_policy.apply_vm[0].policy, aws_iam_policy.schedule_boundary.policy, aws_iam_policy.route_boundary.policy] :
       length(replace(p, "/\\s/", "")) <= 6144
     ])
     error_message = "A managed policy passes IAM's 6,144 characters."

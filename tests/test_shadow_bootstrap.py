@@ -1,13 +1,17 @@
 """Shadow's bootstrap agrees with the release's table, and each role does what Rule 5 asks.
 
-`infra/shadow/bootstrap/tests/bootstrap.tftest.hcl` pins each role's whole policy to a file
-under `tests/policies/`, which were rendered from the code, so a policy and its file agree
-by construction. The apply role's grants pass IAM's limit on one role's inline policies, so
-its VM grants sit in a managed policy, `apply-vm.json`, and the apply role is read here as
-both files together. These tests judge the files from the other side: a small evaluator of
-IAM's allow and deny reads each file and answers whether a role may make one call on one
-key, which `core/keys.py` builds, so a grant too narrow for a call the code makes, or wide
-enough for one Rule 5 refuses, fails here. The evaluator shares nothing with `roles.tf`.
+Shadow's and paper's bootstraps both call `infra/modules/bootstrap`, whose
+`tests/shadow.tftest.hcl` pins each shadow role's whole policy to a file under
+`tests/policies/shadow/`, which were rendered from the code, so a policy and its file agree
+by construction. Paper's files under `tests/policies/paper/` are held here equal to shadow's
+with shadow's names made paper's, apart from the differences the module's inputs make. The
+evaluator below reads shadow's files, because paper's join the release's table later. The
+apply role's grants pass IAM's limit on one role's inline policies, so its VM grants sit in a
+managed policy, `apply-vm.json`, and the apply role is read here as both files together.
+These tests judge the files from the other side: a small evaluator of IAM's allow and deny
+reads each file and answers whether a role may make one call on one key, which
+`core/keys.py` builds, so a grant too narrow for a call the code makes, or wide enough for
+one Rule 5 refuses, fails here. The evaluator shares nothing with `roles.tf`.
 
 It reads only what these policies use: an action or resource with `*` and `?`, a
 `NotResource`, and Allow and Deny. IAM decides a condition on the request, so a statement
@@ -36,8 +40,11 @@ from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
 SHADOW = ENVIRONMENTS["shadow"]
 ACCOUNT = SHADOW.deployment.account
 DEPLOYMENT = SHADOW.deployment.name
-INFRA = Path(__file__).parents[1] / "infra" / "shadow"
-POLICIES = INFRA / "bootstrap" / "tests" / "policies"
+ROOT = Path(__file__).parents[1]
+INFRA = ROOT / "infra" / "shadow"
+MODULE = ROOT / "infra" / "modules" / "bootstrap"
+POLICIES = MODULE / "tests" / "policies" / "shadow"
+PAPER_POLICIES = MODULE / "tests" / "policies" / "paper"
 BUCKET = f"arn:aws:s3:::{SHADOW.bucket}"
 REGION_ACCOUNT = "us-east-1:000000000000"
 
@@ -453,13 +460,35 @@ def _list(path: Path, name: str) -> list[str]:
     return re.findall(r'"([^"]+)"', found[0])
 
 
+def _module_call(root: Path) -> str:
+    """The one module block a bootstrap root holds, as text."""
+    text = (root / "main.tf").read_text()
+    blocks = re.findall(r'^module\s+"bootstrap"\s+\{\n(.*?)^\}', text, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == 1, f"{root} calls the bootstrap module {len(blocks)} times, not once"
+    return blocks[0]
+
+
+def _argument(block: str, name: str) -> str:
+    found = re.findall(rf"^\s*{name}\s*=\s*(\S+)\s*$", block, re.MULTILINE)
+    assert len(found) == 1, f"the module call sets {name} {len(found)} times, not once"
+    return found[0].strip('"')
+
+
 def test_the_bootstrap_names_what_the_release_names() -> None:
-    main = INFRA / "bootstrap" / "main.tf"
-    roles = INFRA / "bootstrap" / "roles.tf"
-    assert _local(main, "bucket_name") == SHADOW.bucket
-    assert _local(main, "deployment") == SHADOW.deployment.name
-    assert _local(main, "queue_prefix") == SHADOW.queue_prefix
-    assert _local(roles, "account") == SHADOW.deployment.account
+    call = _module_call(INFRA / "bootstrap")
+    assert _argument(call, "environment") == SHADOW.name
+    assert _argument(call, "account") == SHADOW.deployment.account
+    # The module makes the other names from the environment's.
+    main = MODULE / "main.tf"
+    made = {
+        name: _local(main, name).replace("${var.environment}", SHADOW.name)
+        for name in ("bucket_name", "queue_prefix")
+    }
+    assert made == {"bucket_name": SHADOW.bucket, "queue_prefix": SHADOW.queue_prefix}
+    assert re.search(r"^\s*deployment\s*=\s*var\.environment\s*$", main.read_text(), re.MULTILINE)
+    assert SHADOW.deployment.name == SHADOW.name
+    roles = MODULE / "roles.tf"
+    assert re.search(r"^\s*account\s*=\s*var\.account\s*$", roles.read_text(), re.MULTILINE)
     assert sorted(_list(roles, "components")) == sorted(PROCESSES)
 
 
@@ -476,8 +505,21 @@ def test_the_session_ready_grants_name_the_namespace_the_supervisor_writes() -> 
     assert [s["Condition"]["StringEquals"]["cloudwatch:namespace"] for s in supervisor] == [
         NAMESPACE
     ]
-    roles = (INFRA / "bootstrap" / "roles.tf").read_text()
+    roles = (MODULE / "roles.tf").read_text()
     assert roles.count(f'"cloudwatch:namespace" = "{NAMESPACE}"') == 2
+
+
+def _configuration(folder: Path) -> tuple[list[str], str]:
+    """The files OpenTofu reads in a folder, and the text of its .tf files."""
+    # OpenTofu also reads .tofu and .json files, and a root's own .tfvars files set its
+    # inputs, so each must be one the test reads.
+    suffixes = (".tf", ".tofu", ".tf.json", ".tofu.json", ".tfvars", ".tfvars.json")
+    read = sorted(p.name for p in folder.iterdir() if p.name.endswith(suffixes))
+    return read, "\n".join(p.read_text() for p in sorted(folder.glob("*.tf")))
+
+
+def _resources(text: str) -> list[tuple[str, str]]:
+    return re.findall(r'^resource\s+"([a-z0-9_]+)"\s+"([A-Za-z0-9_-]+)"', text, re.MULTILINE)
 
 
 def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one() -> None:
@@ -485,17 +527,10 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     # resource they do not name, so a second inline policy, or a managed policy other than
     # the apply role's VM grants and the two boundaries, is refused here, where the
     # configuration is read as text.
-    # OpenTofu also reads .tofu and .json files and a module's own folder, so the
-    # configuration is these three files and calls no module.
-    folder = INFRA / "bootstrap"
-    suffixes = (".tf", ".tofu", ".tf.json", ".tofu.json")
-    read = sorted(p.name for p in folder.iterdir() if p.name.endswith(suffixes))
-    assert read == ["main.tf", "roles.tf", "variables.tf"]
-    text = "\n".join(p.read_text() for p in sorted(folder.glob("*.tf")))
+    read, text = _configuration(MODULE)
+    assert read == ["main.tf", "outputs.tf", "roles.tf", "variables.tf"]
     assert not re.search(r"^\s*module\s", text, re.MULTILINE)
-    resources = re.findall(
-        r'^resource\s+"(aws_iam_[a-z_]+)"\s+"([A-Za-z0-9_-]+)"', text, re.MULTILINE
-    )
+    resources = [r for r in _resources(text) if r[0].startswith("aws_iam_")]
     policies = sorted(name for kind, name in resources if kind == "aws_iam_role_policy")
     assert policies == ["apply", "deploy", "process", "vm"]
     managed = sorted(name for kind, name in resources if kind == "aws_iam_policy")
@@ -506,9 +541,212 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     exclusive = "aws_iam_role_policy_attachments_exclusive"
     assert [r for r in resources if "attachment" in r[0]] == [(exclusive, "each")]
     assert ("aws_iam_role_policies_exclusive", "each") in resources
-    assert len(re.findall(r"aws_iam_policy\.apply_vm\.", text)) == 1
-    assert text.count("ithildin-shadow-apply-vm") == 1
+    assert len(re.findall(r"aws_iam_policy\.apply_vm\[", text)) == 1
+    assert text.count("-apply-vm") == 1
     assert "managed_policy_arns" not in text
+
+
+# Each root that calls the module: the files it holds, every argument it hands the module,
+# and the defaults of the variables it passes on. The module's own tests pass their inputs
+# as literals, so only this table holds what each root hands it. A dropped deploy_workflow
+# would make shadow's next apply destroy its deploy role, and a budget is an owner's ruling.
+_PASSED_ON = {
+    name: f"var.{name}" for name in ("state_bucket", "budget_limit", "lake_bucket", "lake_prefix")
+}
+# Each root adopts the state bucket the owner creates by hand, and adopts Auto Scaling's role
+# only where the owner finds the account already holds it.
+_ADOPTS = {"adopt_existing": "true", "adopt_autoscaling_role": "false"}
+BOOTSTRAPS = {
+    "shadow": (
+        ["main.tf", "moved.tf", "variables.tf"],
+        {
+            "source": "../../modules/bootstrap",
+            "environment": "shadow",
+            "account": "shadow1",
+            "deploy_workflow": "var.deploy_workflow",
+            "apply_changes_vm": "true",
+            "simulated_broker": "true",
+            **_PASSED_ON,
+        },
+        {"budget_limit": "50", "deploy_workflow": "publish.yml", "lake_prefix": "lake", **_ADOPTS},
+    ),
+    "paper": (
+        ["main.tf", "variables.tf"],
+        {
+            "source": "../../modules/bootstrap",
+            "environment": "paper",
+            "account": "paper1",
+            "apply_changes_vm": "false",
+            "simulated_broker": "false",
+            **_PASSED_ON,
+        },
+        {"budget_limit": "50", "lake_prefix": "lake", **_ADOPTS},
+    ),
+}
+
+
+def test_every_root_that_calls_the_bootstrap_module_is_checked() -> None:
+    # A third caller, such as live, is held by the check below only once it has a row.
+    callers = {
+        p.parent.relative_to(ROOT).as_posix()
+        for p in (ROOT / "infra").rglob("*")
+        if p.name.endswith((".tf", ".tofu", ".tf.json", ".tofu.json"))
+        and ".terraform" not in p.parts
+        and any(
+            (p.parent / source).resolve() == MODULE.resolve()
+            for source in re.findall(
+                r'\bsource"?\s*[:=]\s*"([^"]+)"',
+                re.sub(r"^\s*(#|//).*$", "", p.read_text(), flags=re.M),
+            )
+        )
+    }
+    assert callers == {f"infra/{e}/bootstrap" for e in BOOTSTRAPS}
+
+
+def _defaults(root: Path, *, every: bool = True) -> dict[str, str]:
+    text = (root / "variables.tf").read_text()
+    found = dict(
+        re.findall(
+            r'^variable\s+"([a-z_]+)"\s+\{[^}]*?'
+            r'^\s*default\s*=\s*"?([^"\s#]*)"?[ \t]*(?:#[^\n]*)?$',
+            text,
+            re.MULTILINE | re.DOTALL,
+        )
+    )
+    if not every:
+        return found
+    # A default the pattern cannot read, such as one after a brace, fails here by name.
+    declared = {
+        name
+        for name, block in re.findall(r'^variable\s+"([a-z_]+)"\s+\{\n(.*?)^\}', text, re.M | re.S)
+        if re.search(r"^\s*default\s*=", block, re.MULTILINE)
+    }
+    assert set(found) == declared, declared - set(found)
+    return found
+
+
+@pytest.mark.parametrize("environment", BOOTSTRAPS)
+def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
+    # A role or a policy made in the root would escape every check above, so a root makes
+    # no resource of its own and calls the module once, with exactly the listed arguments.
+    files, arguments, defaults = BOOTSTRAPS[environment]
+    root = ROOT / "infra" / environment / "bootstrap"
+    read, text = _configuration(root)
+    assert read == files
+    assert _resources(text) == []
+    assert re.findall(r'^module\s+"([^"]+)"', text, re.MULTILINE) == ["bootstrap"]
+    call = _module_call(root)
+    passed = dict(re.findall(r"^\s*([a-z_]+)\s*=\s*(\S+)\s*$", call, re.MULTILINE))
+    assert len(re.findall(r"^\s*[a-z_]+\s*=", call, re.MULTILINE)) == len(passed)
+    assert {k: v.strip('"') for k, v in passed.items()} == arguments
+    assert _defaults(root) == defaults
+    # OpenTofu refuses an import inside a module, so each root adopts the state bucket the
+    # owner creates by hand, and Auto Scaling's role where the account holds it, into the
+    # module, each only behind its own switch.
+    blocks = re.findall(r"^import\s+\{\n(.*?)^\}", text, re.MULTILINE | re.DOTALL)
+    assert len(blocks) == len(re.findall(r"^import\b", text, re.MULTILINE))
+    imports = set()
+    for block in blocks:
+        switch = re.search(r"^\s*for_each\s*=\s*(.+?)\s*$", block, re.MULTILINE)
+        target = re.search(r"^\s*to\s*=\s*(\S+)\s*$", block, re.MULTILINE)
+        key = re.search(r"^\s*id\s*=\s*(\S+)\s*$", block, re.MULTILINE)
+        assert switch is not None and target is not None and key is not None
+        imports.add((switch.group(1), target.group(1), key.group(1)))
+    assert len(imports) == len(blocks)
+    role = (
+        "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/"
+        "autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
+    )
+    assert imports == {
+        (
+            "var.adopt_existing ? toset([var.state_bucket]) : toset([])",
+            "module.bootstrap.aws_s3_bucket.state",
+            "each.value",
+        ),
+        (
+            f'var.adopt_autoscaling_role ? toset(["{role}"]) : toset([])',
+            "module.bootstrap.aws_iam_service_linked_role.autoscaling",
+            "each.value",
+        ),
+    }
+
+
+@pytest.mark.parametrize("environment", BOOTSTRAPS)
+def test_the_modules_tests_plan_with_the_roots_own_defaults(environment: str) -> None:
+    # The module's tests set their inputs themselves, so a budget they pin at 50 holds the
+    # root's budget only while the root's default is the value the test passes.
+    test = (MODULE / "tests" / f"{environment}.tftest.hcl").read_text()
+    block = re.search(r"^variables \{\n(.*?)^\}", test, re.MULTILINE | re.DOTALL)
+    assert block is not None
+    given = dict(re.findall(r'^\s*([a-z_]+)\s*=\s*"([^"]*)"', block.group(1), re.MULTILINE))
+    defaults = _defaults(ROOT / "infra" / environment / "bootstrap")
+    # The module's tests leave lake_prefix to the module's own default, so that default is
+    # held equal to the root's.
+    assert _defaults(MODULE, every=False)["lake_prefix"] == defaults["lake_prefix"]
+    pinned = {"budget_limit", "deploy_workflow"} & set(defaults)
+    assert {k: given.get(k) for k in pinned} == {k: defaults[k] for k in pinned}
+
+
+def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> None:
+    # The owner's first apply after the move must plan no change. A resource whose moved
+    # block is missing or wrong would be destroyed and made again, and a role made again
+    # breaks the trust each worker role holds in the VM's role. A resource added to the
+    # module later needs no moved block, and goes in added_after_the_move.
+    added_after_the_move: set[str] = set()
+    counted = {"aws_iam_policy.apply_vm", "aws_iam_role.deploy", "aws_iam_role_policy.deploy"}
+    _, module = _configuration(MODULE)
+    declared = {f"{kind}.{name}" for kind, name in _resources(module)}
+    text = (INFRA / "bootstrap" / "moved.tf").read_text()
+    moved = re.findall(
+        r"^moved\s+\{\n\s*from\s*=\s*(\S+)\n\s*to\s*=\s*(\S+)\n\}", text, re.MULTILINE
+    )
+    assert len(moved) == text.count("moved {")
+    assert {f for f, _ in moved} == declared - added_after_the_move
+    for source, target in moved:
+        assert target == f"module.bootstrap.{source}" + ("[0]" if source in counted else "")
+
+
+def _papers(doc: dict) -> dict:
+    return json.loads(json.dumps(doc).replace("shadow", "paper").replace("Shadow", "Paper"))
+
+
+def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
+    # Both files sets come from one module, so any other difference is a grant one
+    # environment holds and the other does not, which no input explains.
+    shadow = {p.stem: json.loads(p.read_text()) for p in POLICIES.glob("*.json")}
+    paper = {p.stem: json.loads(p.read_text()) for p in PAPER_POLICIES.glob("*.json")}
+    # Paper has no deploy role, and its apply role holds no managed policy of VM grants.
+    assert sorted(paper) == sorted(set(shadow) - {"deploy", "apply-vm"})
+    expected = {name: _papers(doc) for name, doc in shadow.items() if name in paper}
+    # Paper's apply role passes no VM role and carries the refusal of VM changes.
+    apply = expected["apply"]["Statement"]
+    passing = [s for s in apply if s["Sid"] == "RefusePassingAnyOtherRole"][0]
+    vm_role = "arn:aws:iam::000000000000:role/ithildin-paper-vm"
+    assert vm_role in passing["NotResource"]
+    passing["NotResource"].remove(vm_role)
+    vm_changes = [s for s in expected["vm"]["Statement"] if s["Sid"] == "RefuseChangingTheVM"]
+    apply.insert(apply.index(passing) + 1, *vm_changes)
+    # Paper's execution role holds no grant on the simulated broker's log.
+    execution = expected["execution"]["Statement"]
+    sim = [s for s in execution if s["Sid"] == "CreateAndReadTheSimulatedBrokersCalls"]
+    assert len(sim) == 1
+    execution.remove(sim[0])
+    assert paper == expected
+
+
+def test_papers_bucket_differs_from_shadows_only_in_the_roles_it_admits() -> None:
+    folder = ROOT / "infra"
+    shadow = json.loads((folder / "shadow/bucket/tests/shadow-bucket-policy.json").read_text())
+    paper = json.loads((folder / "paper/bucket/tests/paper-bucket-policy.json").read_text())
+    expected = _papers(shadow)
+    unlisted = [s for s in expected["Statement"] if s["Sid"] == "RefuseUnlistedPrincipals"][0]
+    roles = unlisted["Condition"]["StringNotLike"]["aws:PrincipalArn"]
+    role = "arn:aws:iam::000000000000:role/ithildin-paper-"
+    # Paper has no deploy role, and admits #397's VM change role and #398's promotion role
+    # by name before either exists.
+    at = roles.index(f"{role}deploy")
+    roles[at : at + 2] = [f"{role}apply", f"{role}vm-change", f"{role}promotion"]
+    assert paper == expected
 
 
 # The VM's own changes: what runs code on it is the apply role's alone.

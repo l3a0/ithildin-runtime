@@ -1,0 +1,89 @@
+variable "environment" {
+  description = "The environment's name, which runtime/deployment.py's table and the GitHub environment share, such as shadow. Every name here is made from it: the roles, the bucket, the queues' prefix, the deployment and the alarm topic."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z]+$", var.environment))
+    error_message = "environment is one word of lowercase letters, such as shadow or paper."
+  }
+}
+
+variable "account" {
+  description = "The one account alias runtime/deployment.py's deployment for this environment names, such as shadow1. Its journal, its controls and its lease live under this name in the bucket. The module serves one deployment per environment, named after the environment, so a second deployment in one environment changes this interface and every policy file the tests pin."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z]+[0-9]+$", var.account))
+    error_message = "account is lowercase letters then digits, such as shadow1."
+  }
+}
+
+variable "state_bucket" {
+  description = "The S3 bucket that holds the state of the environment's configurations under infra/, the root that calls this one included."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.state_bucket))
+    error_message = "state_bucket must be an S3 bucket name."
+  }
+}
+
+variable "budget_limit" {
+  description = "The monthly budget in US dollars, which each root sets from its owner's ruling."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[0-9]+(\\.[0-9]{1,2})?$", var.budget_limit)) && try(tonumber(var.budget_limit) > 0, false)
+    error_message = "budget_limit is US dollars above zero, in whole dollars or cents, such as 50, or 0.01 for the budget alarm's drill."
+  }
+}
+
+variable "deploy_workflow" {
+  description = "The one workflow file whose job in the environment's GitHub environment deploys to it. Null makes no deploy role, as on paper, whose pin only the promotion job writes."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.deploy_workflow == null || can(regex("^[a-z0-9][a-z0-9_-]*\\.yml$", var.deploy_workflow))
+    error_message = "deploy_workflow is a workflow file's name under .github/workflows, such as publish.yml."
+  }
+}
+
+variable "apply_changes_vm" {
+  description = "Whether the apply role is the environment's VM change credential, as on shadow: it then passes the VM's role to EC2, holds the managed policy of VM grants, and is the one role spared refuse_vm_changes. Where false, as on paper, the apply role carries that refusal like every other role here."
+  type        = bool
+  nullable    = false
+}
+
+variable "simulated_broker" {
+  description = "Whether execution builds the simulated broker over the bucket's sim/ prefix, as shadow does. Where false, execution's role holds no grant on sim/."
+  type        = bool
+  nullable    = false
+}
+
+variable "lake_bucket" {
+  description = "marketlake's bucket the data worker reads, the machine value runtime/settings.py's lake_bucket names. It has no default, so an apply without it fails rather than grant a read of another bucket."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.lake_bucket))
+    error_message = "lake_bucket must be an S3 bucket name."
+  }
+}
+
+variable "lake_prefix" {
+  description = "The lake's root in that bucket, runtime/settings.py's lake_prefix. The data worker reads <prefix>/ and the live segments under <prefix>-live/."
+  type        = string
+  default     = "lake"
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[a-z0-9][a-z0-9-]*$", var.lake_prefix))
+    error_message = "lake_prefix is one folder name of lowercase letters, digits and hyphens."
+  }
+}

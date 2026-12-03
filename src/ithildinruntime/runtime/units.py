@@ -561,7 +561,7 @@ def _machine(place: Environment) -> str:
         "environment": place.name,
         "deployment": place.deployment.name,
         "bucket": place.bucket,
-        # infra/shadow/bootstrap/roles.tf names the group and grants the parameters' path,
+        # infra/modules/bootstrap/roles.tf names the group and grants the parameters' path,
         # and tests/test_provision.py holds them equal.
         "group": f"ithildin-{place.name}-vm",
         "hook": f"ithildin-{place.name}-launch",
