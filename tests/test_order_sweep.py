@@ -191,9 +191,10 @@ def test_3_ithildin_status_names_a_journal_entrys_key_only_to_read_its_stored_ti
     assert len(calls) == 1
     # And the file names none of the store's writes or a stage's, called or not, calls the
     # journal's `record` nowhere, and builds each `Journal` it calls by name with no writer, which
-    # `record` needs. A `record` or a `Journal` bound to another name first passes unseen, and the
-    # `status` tests' store, which raises on every write, is what catches a write through either
-    # on a path they run.
+    # `record` needs. The check reads names in the source, so a write reached another way passes
+    # it, such as through a helper imported by a bare name, a method named in a string, or a
+    # `record` or a `Journal` bound to another name first. The `status` tests' store, which raises
+    # on every write, is what catches such a write, and only on a path those tests run.
     writes = {"create", "replace_if_match", "delete_if_match", "announce", "put", "put_result"}
     tree = ast.parse(source)
     named = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
