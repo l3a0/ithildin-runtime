@@ -34,6 +34,7 @@ __all__ = [
     "comparison_key",
     "decision_part",
     "deploy_record_key",
+    "drill_record_key",
     "flag_claim_key",
     "flag_sent_key",
     "flags_prefix",
@@ -594,3 +595,7 @@ def promotion_record_key(digest: str) -> str:
 
 def pin_change_key(at: datetime) -> str:
     return f"release/changes/{utc_time_part(at)}.json"
+
+
+def drill_record_key(drill: str, at: datetime) -> str:
+    return f"drills/{_name(drill, 'drill')}/{utc_time_part(at)}.json"

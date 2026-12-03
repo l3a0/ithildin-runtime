@@ -511,6 +511,33 @@ def test_an_order_in_doubt_halts_the_run_only_past_its_deadline(
     assert "halts 2026-10-02" in alarm and held in alarm
 
 
+def test_a_deadline_that_lapses_while_the_supervisor_is_down_halts_the_run_once_it_is_back(
+    world: World,
+) -> None:
+    # halts-and-drills.md's row "A supervisor restarted mid-run": with one supervisor, the run goes
+    # unwatched while it restarts, so a deadline that lapses in the gap halts the run once it is
+    # back, and the restart, on the same boot, holds nothing.
+    world.opened()
+    world.ran()
+    held = _doubtful(world, DECIDED[TODAY])
+    deadline = _deadline(DECIDED[TODAY])
+    world.timer.at = deadline - timedelta(minutes=1)
+    world.most_ticks = 1
+    first = world.supervisor(boot="boot-a").run(TODAY)
+    assert first.code == EXIT_ASKED, first.line
+    assert world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())) is None
+    # The host restarts the killed supervisor on the same boot, after the deadline has passed.
+    world.timer.at = deadline + timedelta(seconds=30)
+    world.ticks = 0
+    outcome = world.supervisor(boot="boot-a").run(TODAY)
+    assert outcome.code == EXIT_HALTED, outcome.line
+    halt = decode(world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())), RunHalt)
+    assert held in halt.reason and f"{deadline:%H:%M:%S}" in halt.reason
+    assert world.held() == [] and world.pauses() == []
+    run = TODAY.isoformat()
+    assert world.blob(supervisor_start_key(DEPLOYMENT, run, "boot-a", 2)) is not None
+
+
 def test_the_deadline_sits_inside_the_heartbeat_grace() -> None:
     # #200's comment on #149, item 2: the unsettled cancel's deadline joins the order in doubt's.
     assert max(IN_DOUBT_LIMIT, CANCEL_LIMIT) < HEARTBEAT_GRACE
