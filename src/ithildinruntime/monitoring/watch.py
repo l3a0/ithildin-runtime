@@ -447,7 +447,7 @@ class Watch:
                         "cpu",
                         f"the VM's CPU use averaged {hour:.1%} over the last "
                         f"{CPU_WINDOW.total_seconds() / 3600:.0f} hour, past its limit of "
-                        f"{CPU_LIMIT:.0%}, which is 75% of the machine's baseline of "
+                        f"{CPU_LIMIT:.1%}, which is 75% of the machine's baseline of "
                         f"{CPU_BASELINE:.0%}. Above the baseline it spends its CPU credits "
                         "and then bills for more",
                     )

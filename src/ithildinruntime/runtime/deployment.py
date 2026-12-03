@@ -150,8 +150,8 @@ DECISIONS_A_MINUTE = 1
 # design promises, rounded up, as design.md's `## Design for 10x, plan the rewrite before
 # 100x, build at 1x` proposes.
 PLANNING_LEVEL = 8
-# Deployments a VM group holds. design.md proposes it for #11, to be measured on paper, and
-# at the estimate of 100 MB a process it is one, so a second listed for a group pages.
+# Deployments a VM group holds. design.md proposes it for #11, to be measured on paper. It
+# stays one until that measurement, so a second listed for a group pages.
 GROUP_LIMIT = 1
 
 
