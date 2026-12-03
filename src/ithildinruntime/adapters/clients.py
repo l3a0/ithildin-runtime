@@ -50,6 +50,7 @@ __all__ = [
     "AwsClients",
     "CallerUnknown",
     "CredentialFileError",
+    "SsmAnswers",
 ]
 
 # How often the credential file is read again. botocore refreshes a credential
@@ -148,6 +149,11 @@ class AwsClients:
         except (BotoCoreError, ClientError, KeyError) as error:
             raise CallerUnknown(f"STS did not name the caller ({type(error).__name__})") from None
 
+    def ssm(self) -> SsmAnswers:
+        """What SSM answers each call of the broker key's drill, which sends each call once."""
+        client = self._session.client("ssm", config=Config(retries={"total_max_attempts": 1}))
+        return SsmAnswers(client)
+
     def sqs(self) -> Any:
         return self._session.client(
             "sqs", config=Config(read_timeout=LONGEST_WAIT + READ_MARGIN // 2)
@@ -171,3 +177,24 @@ class AwsClients:
     def queue_url(self, sqs: Any, name: str) -> str:
         """The URL of the queue `name`, which carries the account's id and so is never tracked."""
         return sqs.get_queue_url(QueueName=name)["QueueUrl"]
+
+
+class SsmAnswers:
+    """What SSM answers a call, for `runtime/drill.py`'s drill on the routes to the broker key.
+
+    The drill asks for what a role must be refused, so the answer it needs is the
+    error's code, `allowed` where SSM answered with no error, or that no answer came.
+    """
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def answer(self, call: str, **given: Any) -> str:
+        try:
+            getattr(self._client, call)(**given)
+        except ClientError as error:
+            code = str(error.response.get("Error", {}).get("Code", ""))
+            return code or "an error with no code"
+        except BotoCoreError as error:
+            return f"no answer ({type(error).__name__})"
+        return "allowed"
