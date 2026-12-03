@@ -162,6 +162,7 @@ class SendWorld(RecoverWorld):
             retry=self.retry,
             pause=self.clock.wait,
             measured=self.measured,
+            mode=self.mode,
         )
         return made
 

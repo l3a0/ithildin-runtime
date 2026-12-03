@@ -660,6 +660,31 @@ def test_each_command_wires_its_environments_adapters(
         assert parts.lake is None
 
 
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_each_commands_storage_names_the_owners_step_its_environments_broker_has(
+    tmp_path: Path, boot: Path, mode: Mode
+) -> None:
+    """Shadow's simulated broker has no site, so a storage page's owner's step is `NO_SITE`."""
+    import dataclasses
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.core.broker_step import NO_SITE
+
+    settings = _settings_of(tmp_path, boot)
+    place = dataclasses.replace(settings.environment, mode=mode)
+    settings = dataclasses.replace(settings, environment=place)
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    parts = entry.parts_for(
+        settings, "alpha", threading.Event(), clients=StandInClients(), timer=timer
+    )
+    said = parts.worker.storage.owner_step
+    if mode is Mode.SHADOW:
+        assert said == NO_SITE and entry.OWNER_STEP not in said
+    else:
+        assert said == entry.OWNER_STEP and NO_SITE[1:] not in said
+
+
 def test_the_supervisors_command_wires_its_environment(tmp_path: Path, boot: Path) -> None:
     import threading
     from datetime import UTC, datetime

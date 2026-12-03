@@ -21,6 +21,7 @@ from ithildinruntime.core import (
     BlobRef,
     BrokerUnavailable,
     Halt,
+    Mode,
     OrderState,
     Overdue,
     StoreUnavailable,
@@ -33,7 +34,7 @@ from ithildinruntime.core import (
     order_id,
     sha256_of,
 )
-from ithildinruntime.core.broker_step import pulled_step
+from ithildinruntime.core.broker_step import NO_SITE, pulled_step
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.lease import Holder
@@ -70,9 +71,12 @@ def pass_order(request, monkeypatch) -> str:
     return request.param
 
 
-def resting() -> SendWorld:
-    """A pair the send stage sent, each leg acknowledged and resting at the broker."""
-    made = SendWorld(CLOSES)
+def resting(mode: Mode | None = None) -> SendWorld:
+    """A pair the send stage sent, each leg acknowledged and resting at the broker.
+
+    `mode` is the account's, which sets the step a page names for a person at the broker.
+    """
+    made = SendWorld(CLOSES, mode=mode)
     made.ready(DECIDED, PAIR)
     result = made.send_stage()
     assert result.halt is None, result.halt.reason
@@ -329,6 +333,23 @@ def test_no_broker_halts_the_pass_naming_the_console() -> None:
     assert "no broker is built on shadow" in halted.value.reason
     assert "at the broker's own site" in halted.value.reason
     assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_halt_of_the_pass_names_no_site_on_shadow_and_the_console_elsewhere(mode: Mode) -> None:
+    """Shadow's simulated broker has no site, so the halt's step at the broker is `NO_SITE`."""
+    made = resting(mode)
+    pull(made)
+    with pytest.raises(Halt) as halted:
+        switch(made, Halt("no broker is built"))(lambda: None)
+    reason = halted.value.reason
+    assert "no broker is built" in reason
+    if mode is Mode.SHADOW:
+        assert reason.endswith(NO_SITE[0].upper() + NO_SITE[1:])
+        assert "at the broker's own site" not in reason
+    else:
+        assert reason.endswith("at the broker's own site, and leave the kill switch pulled")
+        assert NO_SITE[1:] not in reason
 
 
 # A weekday market holiday's run, whose plan holds ping-only entries and no decision

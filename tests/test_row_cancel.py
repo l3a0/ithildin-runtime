@@ -28,6 +28,7 @@ from ithildinruntime.core import (
     BrokerState,
     BrokerUnavailable,
     Halt,
+    Mode,
     OrderState,
     Outcome,
     Overdue,
@@ -37,7 +38,7 @@ from ithildinruntime.core import (
     load_sessions,
     order_id,
 )
-from ithildinruntime.core.broker_step import pulled_step
+from ithildinruntime.core.broker_step import NO_SITE, pulled_step
 from ithildinruntime.execution.brokers.faults import CancelFault, Faults, ForeignOrder, OrderFault
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.lease import Holder
@@ -399,6 +400,31 @@ def test_a_cancel_by_the_brokers_id_left_pending_pages_only_past_its_deadline(
     assert f"deadline of {sent + CANCEL_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in reason
     assert pulled_step(foreign) in reason
     assert late.value.fault is not None
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_late_page_of_a_cancel_by_the_brokers_id_names_no_site_on_shadow(mode: Mode) -> None:
+    """Shadow's simulated broker has no site, so the step under the pulled switch is `NO_SITE`."""
+    made = resting(mode)
+    (foreign,) = planted(
+        made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.LOSE_REQUEST}
+    )
+    pull(made)
+    stage = switch(made)
+    sent = made.clock.at
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(seconds=1)
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((scope, reason),) = late.value.late
+    assert scope == f"row-{foreign}"
+    if mode is Mode.SHADOW:
+        assert f"The account's kill switch is pulled, so {NO_SITE}, and leave" in reason
+        assert pulled_step(foreign) not in reason
+    else:
+        assert f"so {pulled_step(foreign)}, and leave" in reason
+        assert NO_SITE[1:] not in reason
 
 
 @pytest.mark.parametrize(

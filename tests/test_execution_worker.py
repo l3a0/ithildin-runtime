@@ -51,6 +51,7 @@ from ithildinruntime.core import (
     result_key,
     sha256_of,
 )
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.execution.brokers.faults import EditCash, Faults
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.journal import Journal, OpeningEntry, StopFiredEntry, record_of
@@ -420,6 +421,20 @@ def test_the_worker_hands_its_account_whether_it_measures_and_its_send_stage_the
     assert worker.send is not None
     worker.send._wait()
     assert waits == ["waited"]
+
+
+@pytest.mark.parametrize("mode", [Mode.BACKTEST, Mode.PAPER, Mode.SHADOW])
+def test_the_worker_hands_its_account_the_mode_that_sets_a_pages_step_at_the_broker(
+    case: Case, mode: Mode
+) -> None:
+    """Shadow's simulated broker has no site, so its account names `NO_SITE` for a step there."""
+    case.opened()
+    step = "Cancel each order still open in the account at the broker's own site"
+    worker = case.worker(mode)
+    if mode is Mode.SHADOW:
+        assert worker.account.site(step) == NO_SITE[0].upper() + NO_SITE[1:]
+    else:
+        assert worker.account.site(step) == step
 
 
 def test_9_no_account_has_a_default() -> None:

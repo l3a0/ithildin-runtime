@@ -255,6 +255,7 @@ def test_a_pull_no_entry_serves_by_the_deadline_names_the_console_with_its_own_c
     assert code == ithildin.UNSERVED and slept == [90.0]
     assert "no entry says this pull's cancels are done" in out
     assert "cancel each order still open at the broker's own console" in out
+    assert NO_SITE[1:] not in out
 
 
 def test_a_pull_past_its_two_minutes_and_before_the_cutoff_reads_at_once(broker) -> None:
@@ -337,6 +338,9 @@ def test_a_pull_on_shadow_waits_for_executions_entry(monkeypatch) -> None:
     said = out.getvalue() + err.getvalue()
     assert "no entry says this pull's cancels are done" in said
     assert "builds no broker yet" not in said
+    # Shadow's simulated broker has no site, so the step left to a person is `NO_SITE`.
+    assert f"so {NO_SITE}" in said
+    assert "at the broker's own console" not in said
 
 
 # switch clear

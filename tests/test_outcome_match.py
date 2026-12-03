@@ -47,6 +47,7 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halts_prefix,
 )
+from ithildinruntime.core.broker_step import NO_SITE
 from ithildinruntime.journal import DecisionEntry, Journal
 from ithildinruntime.monitoring import MATCH_LATE, JobAges, MatchJob, Unread
 from ithildinruntime.runtime.supervisor.alarms import OUTCOME_MISMATCH, raised
@@ -136,11 +137,13 @@ class Case:
         self.mono += 0.5
         return self.mono
 
-    def match(self, run: str = TODAY.isoformat(), today: date = TODAY) -> Match:
+    def match(
+        self, run: str = TODAY.isoformat(), today: date = TODAY, mode: Mode = Mode.PAPER
+    ) -> Match:
         return Match(
             store=self.store,
             storage=self.storage,
-            mode=Mode.PAPER,
+            mode=mode,
             deployment="paper",
             account=ACCOUNT,
             run=run,
@@ -349,6 +352,31 @@ def test_a_dropped_outcome_halts_that_strategy_alone_and_pages(case: Case) -> No
     assert "The operator clears it" in page.reason
     [record] = case.records()
     assert record.unmatched == 1
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_mismatchs_page_names_no_site_on_shadow_for_the_working_orders(
+    case: Case, mode: Mode
+) -> None:
+    """Shadow's simulated broker has no site, so the step for its working orders is `NO_SITE`."""
+    dropped = planned(1, 5)
+    ref = case.publish(_target(), _target(OTHER))
+    case.decide(dropped, targets=(_target(), _target(OTHER)), ref=ref)
+    case.route("Acknowledged", dropped)
+    case.at = AT + timedelta(hours=1)
+    case.match(mode=mode).run()
+    [page] = case.raised
+    orders = f"{dropped.client_order_id} (the broker's b1)"
+    if mode is Mode.SHADOW:
+        shown = NO_SITE[0].upper() + NO_SITE[1:]
+        assert f"Working orders that add to a position: {orders}. {shown}" in page.reason
+        assert "for a person to cancel at the broker" not in page.reason
+    else:
+        said = (
+            f"Working orders that add to a position, for a person to cancel at the broker: {orders}"
+        )
+        assert said in page.reason
+        assert NO_SITE[1:] not in page.reason
 
 
 @pytest.mark.parametrize(
