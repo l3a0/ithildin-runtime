@@ -329,9 +329,15 @@ def test_4_shadows_send_halt_reaches_the_record_that_explains_it(made: Replaying
     [
         (KeyError("SPY"), None, "risk raised KeyError"),
         (KeyError("SPY"), "risk's own halt", "risk raised KeyError"),
+        (ValueError("SPY"), None, "risk raised ValueError"),
         (Halt("the caps are stale"), None, "the caps are stale"),
     ],
-    ids=["its code raised, shadow went on", "its code raised, shadow halted", "it halted"],
+    ids=[
+        "its code raised, shadow went on",
+        "its code raised, shadow halted",
+        "another error",
+        "it halted",
+    ],
 )
 def test_4_a_replayed_stage_that_raises_differs_in_its_own_words(
     made: Replaying,
@@ -410,6 +416,7 @@ def test_4_a_switch_off_journaled_before_the_decision_explains_no_send_halt(
     _send_halted(made, second, "the broker refused the call")
     one = only(made.compare(second, made.replayer))
     assert one.end is Compared.DIFFERS, one.why
+    assert one.why == "execution/send stored a halt on shadow alone: the broker refused the call"
 
 
 def _replayer(made: Replaying, **changes: object):
@@ -431,6 +438,27 @@ def _replayer(made: Replaying, **changes: object):
 
 
 # Test 5: each decision starts from shadow's journal at its own time
+
+
+def test_5_the_journal_copy_ends_at_the_first_entry_built_from_the_decision_on(
+    made: Replaying,
+) -> None:
+    from datetime import timedelta
+
+    from ithildinruntime.journal import StrategyOffEntry
+
+    first = made.decide(0)
+    # After a clock step, an entry built from the second decision on is followed by one stamped
+    # before it. The copy ends before the first, in the journal's order, so it holds neither.
+    later = first + timedelta(days=30)
+    ahead = journaled(made, StrategyOffEntry("another", "a", later, "a drill", BY), later)
+    behind = journaled(made, StrategyOffEntry("another", "b", first, "a drill", BY), first)
+    second = made.decide(1)
+    spy = Changed(made.replayer)
+    made.compare(second, spy)
+    [inputs] = spy.seen
+    assert [e.seq for e in inputs.journal] == list(range(1, ahead))
+    assert behind > ahead
 
 
 def test_5_two_decisions_in_a_row_each_start_from_shadows_journal(made: Replaying) -> None:

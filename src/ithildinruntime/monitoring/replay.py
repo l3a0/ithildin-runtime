@@ -170,9 +170,17 @@ _LOOKUP = re.compile(r"lookup-[0-9]+\.json")
 # What a halt's words hold that differs between shadow and its replay, which `_plain` sets
 # aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.
 _NOISE = (
-    (re.compile(r"(\. The alarm|, and that alarm) could not be sent.*\Z", re.S), ""),
+    # Each form a halt adds where its alarm could not be sent, and only that, so what follows
+    # it in the halt's words is still compared.
+    (
+        re.compile(
+            r"(\. The alarm|, and that alarm|\. An alarm about it) could not be sent"
+            r"(: \w+|, and is tried again at the next stage's start)?"
+        ),
+        "",
+    ),
     (re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?"), "<time>"),
-    (re.compile(r"\d+(\.\d+)? seconds old"), "<age> seconds old"),
+    (re.compile(rf"\d+(\.\d+)? {re.escape(AGED_WORDS)}"), f"<age> {AGED_WORDS}"),
 )
 # The kinds of entry a broker's own trade or order leaves, which the journal keeps unmatched.
 _OUTSIDE = (UnmatchedRecordEntry, UnmatchedFillEntry, UnmatchedOrderEntry)
@@ -685,8 +693,9 @@ def _halts_differ(name: str, ours: str | None, theirs: str | None) -> _Differenc
     if ours == theirs:
         return None
     if ours is not None and theirs is not None:
-        # Two halts agree only where their words do, once the times they read and whether their
-        # alarm went out are set aside. Any other pair differs, so a form missed here pages.
+        # Two halts agree only where their words do, once the times they read, a quote's age and
+        # whether their alarm went out are set aside. Any other pair differs, even one with a
+        # single cause, so a form missed here pages.
         if _plain(ours) == _plain(theirs):
             return None
         said = f"{name} halted on both sides: {ours} on shadow, {theirs} on the replay"

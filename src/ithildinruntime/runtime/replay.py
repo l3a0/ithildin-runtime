@@ -403,7 +403,8 @@ def _ran(
     except Halt as halt:
         return halt.reason
     except Exception as error:
-        # A stage the receive loop would store a halt for, naming the error's type alone.
+        # A stage the receive loop would store a halt for. The replay's own halt names the
+        # error's type alone, so it never reads as agreeing with the loop's.
         return f"{name} raised {type(error).__name__}"
     deployment, run = result.header.deployment, result.header.run
     try:

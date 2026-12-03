@@ -404,6 +404,16 @@ def test_a_halt_differs_where_one_side_alone_halted_or_both_halted_for_different
     assert _halts_differ(SEND, unsent, "the order is refused") is None
     unsent = "the capture is held, and that alarm could not be sent: TimeoutError"
     assert _halts_differ(SEND, unsent, "the capture is held") is None
+    unsent = "the order O-1 could not be sent to the broker. An alarm about it could not be sent"
+    assert _halts_differ(SEND, unsent, "the order O-1 could not be sent to the broker") is None
+    retried = "the fill is held. The alarm could not be sent, and is tried again at the next stage"
+    retried += "'s start"
+    assert _halts_differ(SEND, retried, "the fill is held") is None
+    # What follows the suffix is still compared, so a second fault after it differs.
+    held = ". The loss stop's firing is held, and not wholly stored: put raised StoreError"
+    after = f"the loss stop fired. The alarm could not be sent: AlertError{held}"
+    assert _halts_differ(SEND, after, "the loss stop fired") is not None
+    assert _halts_differ(SEND, after, f"the loss stop fired{held}") is None
     # Any other pair differs: a fault of either side's code, and a halt on another order.
     on_shadow = f"execution-1 failed in stage {SEND} at decision d with an error it did not handle"
     ours = _halts_differ(SEND, on_shadow, "the broker refused")
