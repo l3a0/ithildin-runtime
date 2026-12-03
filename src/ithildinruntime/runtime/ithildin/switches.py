@@ -299,7 +299,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             f"{stays}, and entry {seq} journals it, but its open orders could not be listed: "
             f"{error}. Meanwhile, {where}"
         ) from None
-    say(_resting(view, strategy))
+    say(_resting(view, strategy, account.mode))
 
 
 def strategy_on(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:
@@ -712,8 +712,8 @@ def _cancels(view: View, account: Account, pull: tuple[str, datetime]) -> str:
     return f"no entry says this pull's cancels are done, so {step}"
 
 
-def _resting(view: View, strategy: str) -> str:
-    """The orders the journal holds open for `strategy`, and what happens to them."""
+def _resting(view: View, strategy: str, mode: Mode) -> str:
+    """The orders the journal holds open for `strategy`, and what happens to them in `mode`."""
     held = [o for o in view.live.values() if o.intent.strategy == strategy]
     where = (
         "; ".join(
@@ -722,10 +722,15 @@ def _resting(view: View, strategy: str) -> str:
         )
         or "none"
     )
+    cancels = (
+        "the kill switch cancels what rests, since shadow's simulated broker has no console"
+        if mode is Mode.SHADOW
+        else "the kill switch or the broker's console cancels what rests"
+    )
     return (
         f"the journal holds these open orders of {strategy}: {where}. No sort runs yet, since "
         "#306 builds it, so none is cancelled. Execution abandons each new order of the strategy "
-        "before it sends, and the kill switch or the broker's console cancels what rests"
+        f"before it sends, and {cancels}"
     )
 
 

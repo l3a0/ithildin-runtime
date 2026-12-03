@@ -50,9 +50,10 @@ __all__ = ["NO_SITE", "leg_name", "pair_step", "pulled_step", "site_step"]
 
 # The step a page gives on shadow in place of one at the broker's site.
 NO_SITE = (
-    "tell the owner, since shadow's broker is the simulated one, which has no site to check or "
-    "cancel at, and each of its orders fills at its session's closing price by the next "
-    "decision, fills at once or is missed, with no person's step"
+    "no step waits at a broker on shadow, whose broker is the simulated one, with no site to "
+    "check or cancel at: each of its orders fills at its session's closing price by the next "
+    "decision, fills at once or is missed, and the next decision's recover settles the journal "
+    "against it"
 )
 
 

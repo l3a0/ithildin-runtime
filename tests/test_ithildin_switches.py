@@ -450,6 +450,9 @@ def test_a_strategy_off_creates_its_switch_journals_it_and_lists_its_orders() ->
     assert f"{order.client_order_id} (GLD, 1, Intended)" in out and "No sort runs yet" in out
     assert other.client_order_id not in out
     assert "beside a switch-off already set" not in out
+    # Shadow's simulated broker has no console, so only the kill switch cancels what rests.
+    assert "the kill switch cancels what rests, since shadow's simulated broker" in out
+    assert "broker's console" not in out
 
 
 def test_a_second_strategy_off_writes_a_version_of_its_own_and_journals_it() -> None:
