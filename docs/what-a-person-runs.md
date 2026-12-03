@@ -176,12 +176,18 @@ Neither an account halt's name nor an entry's number names its account, so `ithi
    - who holds the account's lease, and when it expires
    - every open halt, with its reason, its age, why it still holds, and the `ithildin halt explain` that shows it
    - each `clear` that released nothing, and why, such as a release blob that names another firing
-   - the pin, and for each run from yesterday on whether it is open, stopped or halted, the digest its supervisor's starts used, and the latest result of each stage, monitoring's included
+   - the pin, and for each run from yesterday on whether it is open, stopped or halted, the digest its supervisor's starts used, and the latest result of each stage, monitoring's included, with the time the store stored it in UTC
+   - the account's newest `clear` or `stop_cleared`, with the time the store stored its entry, and for each stage its first result stored in a later second, or that none was. Where that result is not the stage's latest, its line gives its stored time, whether it halted and the `ithildin halt explain` that shows it. A result stored in the same second as the entry is named as such, since S3 gives a stored time to the second. An account with neither entry says so, and so does one whose newest such entry was stored before the runs `status` reads
    - the supervisor's last heartbeat
    - monitoring's newest ping record, which it writes before each ping to the heartbeat service
    - each level of load monitoring claimed, with its date and "no issue filed"
 
-   Its last line names what nothing stores yet, so it cannot show it: a worker's heartbeat and restart count, the last sort's outcome for a strategy switched off, any pair leg left open since the last close, and the next gate's rows with no passing record. How `ithildin status` shows that a store outage is over is [#368](https://github.com/l3a0/ithildin-runtime/issues/368)'s.
+   Its last line names what nothing stores yet, so it cannot show it: a worker's heartbeat and restart count, the last sort's outcome for a strategy switched off, any pair leg left open since the last close, and the next gate's rows with no passing record. It also names two things of a store outage no line shows.
+
+   1. When the last outage page went. The host's forwarder sends each process's page past the store, and monitoring's claim of its own outage page lands only where the store takes it, so a person takes the time from the page itself.
+   2. Whether the store takes a key written only on an event, under an account's or a strategy's halts folder, because that write is tried again only at its next event.
+
+   [The store outage row](halts-and-drills.md#alarms-on-storage-and-backups) says how these lines show that an outage is over.
 
 2. **`ithildin halt explain [--account <a> [<haltid>]]`** with no id lists every open halt, of every account or of the one `--account` names, as `ithildin status` does, and each run's halt from yesterday on, which stops every new order of its run while its cancels still go out. Its last line names the `ithildin status --account <a>` that shows each stage's latest result. This is the bare command an alarm's second line names, since a page names no halt's id. Given an id, it shows that halt, open or released:
 

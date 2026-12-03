@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     LossReading,
     RunHalt,
     StopBlob,
+    StoredBlob,
     StoreUnavailable,
     StrategyHalt,
     SupervisorStart,
@@ -82,8 +83,9 @@ from tests.support.journals import (
 NAME = "shadow1"
 SHADOW = account(NAME)
 NOW = datetime(2026, 12, 1, 20, 0, tzinfo=UTC)
-# What `Memory.head` gives as every blob's stored time.
+# What `Memory.head` gives as every blob's stored time, and how `status` says it at `NOW`.
 STORED = datetime(2026, 10, 1, 19, 40, tzinfo=UTC)
+AGO = "2026-10-01T19:40:00Z, 61 days 20 minutes ago"
 DIGEST = "sha256:" + "a" * 64
 RUN = "2026-12-01"
 DECISION = datetime(2026, 12, 1, 19, 40, tzinfo=UTC)
@@ -198,11 +200,17 @@ def test_status_on_a_quiet_account_says_each_item_in_a_line_naming_the_account()
         "supervisor's last heartbeat: none stored since 2026-11-30T20:00:00Z",
         "newest ping record: none stored since 2026-11-30T20:00:00Z",
         "load: no level claimed",
+        "newest clear: none, since the journal holds no clear or stop_cleared",
     ):
         assert f"{NAME} {said}" in out
     assert out[-1] == (
         f"{NAME} not recorded, since nothing stores it yet: a worker's heartbeat and restart "
-        "count, the last sort's outcome, any pair leg left open, and the next gate's rows"
+        "count, the last sort's outcome, any pair leg left open, and the next gate's rows. Not "
+        "shown: when the last store outage page went, which the page itself gives, because the "
+        "host's forwarder sends it past the store and monitoring's claim of it lands only where "
+        "the store takes it, and whether the store takes a key written only on an event, under an "
+        "account's or a strategy's halts folder, since that write is tried again only at its next "
+        "event"
     )
 
 
@@ -342,9 +350,9 @@ def test_status_shows_each_recent_run_its_digests_and_each_stages_latest_result(
     assert code == ithildin.DONE
     assert lines_of(out, f"run {RUN}") == [
         f"{NAME} run {RUN}: halted: a fault. Its supervisor's starts used {DIGEST}",
-        f"{NAME} run {RUN} stage data: decision 20261201T194000Z succeeded",
-        f"{NAME} run {RUN} stage monitoring: decision 20261201T194000Z, which halted: the store "
-        f"did not answer. Read it with `ithildin halt explain --account {NAME} "
+        f"{NAME} run {RUN} stage data: decision 20261201T194000Z, stored {AGO}, succeeded",
+        f"{NAME} run {RUN} stage monitoring: decision 20261201T194000Z, stored {AGO}, which "
+        f"halted: the store did not answer. Read it with `ithildin halt explain --account {NAME} "
         f"shadow/{RUN}/20261201T194000Z/monitoring`",
     ]
     assert (
@@ -936,7 +944,7 @@ def test_a_stage_shows_only_its_latest_result() -> None:
         put(store, result_key("shadow", RUN, at, "data"), result("data", halt and record(halt)))
     _, out, _ = run(store, "status")
     assert lines_of(out, f"run {RUN} stage data") == [
-        f"{NAME} run {RUN} stage data: decision 20261201T184000Z succeeded"
+        f"{NAME} run {RUN} stage data: decision 20261201T184000Z, stored {AGO}, succeeded"
     ]
 
 
@@ -1215,7 +1223,7 @@ def test_a_stage_whose_result_cannot_be_read_hides_no_later_stage(failing: bool,
     )
     assert any(line.startswith(said) for line in out), out
     assert lines_of(out, f"run {RUN} stage monitoring") == [
-        f"{NAME} run {RUN} stage monitoring: decision 20261201T194000Z succeeded"
+        f"{NAME} run {RUN} stage monitoring: decision 20261201T194000Z, stored {AGO}, succeeded"
     ]
 
 
@@ -1240,3 +1248,230 @@ def test_a_login_that_needs_the_extra_installed_says_to_run_with_it(monkeypatch)
         "(MissingDependencyException). Run the tool with uv run --locked --extra ithildin, which "
         "installs what an aws login needs\n"
     )
+
+
+# What #368 adds: when each stage's latest result was stored, and each stage's first result after
+# the account's newest clear, which tell a person a store outage is over.
+
+
+class Stamped(ReadOnly):
+    """A store that refuses writes and gives each key its own stored time, to the microsecond.
+
+    `Memory.head` gives every blob `STORED`, so a test that compares stored times on it would
+    compare equal times and pass or fail by accident. `refused` names keys whose `head` fails.
+    """
+
+    def __init__(self, blobs, stamps: dict[str, datetime], refused=()) -> None:
+        super().__init__(blobs)
+        self.stamps, self.refused, self.heads = stamps, set(refused), []
+
+    def head(self, key: str) -> StoredBlob:
+        self.heads.append(key)
+        if key in self.refused:
+            raise StoreUnavailable(key, "503 SlowDown")
+        blob = super().head(key)
+        return StoredBlob(blob.ref, blob.etag, self.stamps.get(key, STORED))
+
+
+def at(hour: int, minute: int, second: int = 0, micro: int = 0) -> datetime:
+    return datetime(2026, 12, 1, hour, minute, second, micro, tzinfo=UTC)
+
+
+def decided(hour: int, minute: int) -> datetime:
+    return datetime(2026, 12, 1, hour, minute, tzinfo=UTC)
+
+
+def results_of(store: Memory, stage: str, *made: tuple[datetime, str | None, datetime]) -> dict:
+    """Store `stage`'s results, each (decision, its halt or None, stored at), and stamp each."""
+    stamps = {}
+    for when, halt, stored in made:
+        key = result_key("shadow", RUN, when, stage)
+        put(store, key, result(stage, halt and record(halt)))
+        stamps[key] = stored
+    return stamps
+
+
+def explain(decision: str, stage: str) -> str:
+    return f"`ithildin halt explain --account {NAME} shadow/{RUN}/{decision}/{stage}`"
+
+
+def test_each_stages_latest_result_says_when_the_store_stored_it() -> None:
+    store, _ = base()
+    stamps = results_of(store, "data", (decided(19, 40), None, at(19, 41, 2, 999999)))
+    stamps |= results_of(store, "monitoring", (decided(19, 40), "late", at(19, 44, 59)))
+    code, out, _ = run_on(Stamped(store.blobs, stamps), "status")
+    assert code == ithildin.DONE
+    assert lines_of(out, f"run {RUN} stage") == [
+        f"{NAME} run {RUN} stage data: decision 20261201T194000Z, stored 2026-12-01T19:41:02Z, "
+        "18 minutes ago, succeeded",
+        f"{NAME} run {RUN} stage monitoring: decision 20261201T194000Z, stored "
+        f"2026-12-01T19:44:59Z, 15 minutes ago, which halted: late. Read it with "
+        f"{explain('20261201T194000Z', 'monitoring')}",
+    ]
+
+
+def test_a_stage_whose_stored_time_cannot_be_read_says_one_line_and_hides_no_later_stage() -> None:
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    stamps = {journal_entry_key(NAME, clear): at(18, 50)}
+    stamps |= results_of(store, "data", (decided(19, 40), None, at(19, 41)))
+    stamps |= results_of(store, "monitoring", (decided(19, 40), None, at(19, 45)))
+    data = result_key("shadow", RUN, decided(19, 40), "data")
+    frozen = Stamped(store.blobs, stamps, refused={data})
+    code, out, _ = run_on(frozen, "status")
+    assert code == ithildin.UNREACHABLE
+    assert [line for line in out if data in line] == [
+        f"{NAME} run {RUN}'s result of data could not be read: {data}: 503 SlowDown"
+    ]
+    assert frozen.heads.count(data) == 1
+    assert lines_of(out, f"run {RUN} stage") == [
+        f"{NAME} run {RUN} stage data: decision 20261201T194000Z, stored at a time unread, "
+        "succeeded",
+        f"{NAME} run {RUN} stage monitoring: decision 20261201T194000Z, stored "
+        "2026-12-01T19:45:00Z, 15 minutes ago, succeeded",
+    ]
+    assert lines_of(out, "after the clear") == [
+        f"{NAME} after the clear, stage data: not known, since the stored time of decision "
+        f"20261201T194000Z of run {RUN} was not read",
+        f"{NAME} after the clear, stage monitoring: its first result stored after it is its "
+        f"latest, decision 20261201T194000Z of run {RUN}",
+    ]
+    assert out[-1].startswith(f"{NAME} not recorded")
+
+
+def test_a_first_result_after_the_clear_that_halted_is_named_behind_a_later_success() -> None:
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    stamps = {journal_entry_key(NAME, clear): at(18, 50, 30)}
+    stamps |= results_of(
+        store,
+        "data",
+        (decided(18, 20), None, at(18, 21)),
+        (decided(18, 40), "the store did not answer", at(18, 41)),
+        (decided(19, 0), "the store did not answer", at(19, 1, 7)),
+        (decided(19, 40), None, at(19, 41)),
+    )
+    stamps |= results_of(store, "monitoring", (decided(18, 40), "late", at(18, 45)))
+    frozen = Stamped(store.blobs, stamps)
+    _, out, _ = run_on(frozen, "status")
+    # The walk back stops at the first result stored before the clear, so it reads no older one.
+    assert result_key("shadow", RUN, decided(18, 20), "data") not in frozen.heads
+    assert result_key("shadow", RUN, decided(18, 40), "data") in frozen.heads
+    assert lines_of(out, "newest clear") == [
+        f"{NAME} newest clear: entry {clear}, a clear of {HALT}, by {WHO}, stored "
+        "2026-12-01T18:50:30Z, 1 hour 9 minutes ago"
+    ]
+    assert lines_of(out, "after the clear") == [
+        f"{NAME} after the clear, stage data: its first result stored after it is decision "
+        f"20261201T190000Z of run {RUN}, stored 2026-12-01T19:01:07Z, 58 minutes ago, which "
+        f"halted: the store did not answer. Read it with {explain('20261201T190000Z', 'data')}",
+        f"{NAME} after the clear, stage monitoring: no result stored after it",
+    ]
+
+
+def test_a_stop_cleared_newer_than_a_clear_is_the_newest_clear() -> None:
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    reading = LossReading(Decimal("101"), Decimal("100"), True, NOW.date())
+    fired = add(journal, StopFiredEntry("a" * 32, None, None, None, reading, "past it"))
+    add(journal, StopStoredEntry(fired, '"tag"'))
+    cleared = add(journal, StopClearedEntry(fired, "confirmed", BY))
+    stamps = {
+        journal_entry_key(NAME, clear): at(18, 50),
+        journal_entry_key(NAME, cleared): at(19, 20),
+    }
+    stamps |= results_of(
+        store, "data", (decided(19, 0), None, at(19, 1)), (decided(19, 40), None, at(19, 41))
+    )
+    _, out, _ = run_on(Stamped(store.blobs, stamps), "status")
+    assert lines_of(out, "newest clear") == [
+        f"{NAME} newest clear: entry {cleared}, a stop_cleared of the firing at entry {fired}, "
+        f"by {WHO}, stored 2026-12-01T19:20:00Z, 40 minutes ago"
+    ]
+    assert lines_of(out, "after the clear") == [
+        f"{NAME} after the clear, stage data: its first result stored after it is its latest, "
+        f"decision 20261201T194000Z of run {RUN}"
+    ]
+
+
+def test_a_persons_entry_that_is_no_clear_is_not_the_newest_clear() -> None:
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    add(journal, StrategyOffEntry("chan_bollinger", '"o"', STORED, "a found error", BY))
+    stamps = {journal_entry_key(NAME, clear): at(18, 50)}
+    _, out, _ = run_on(Stamped(store.blobs, stamps), "status")
+    assert lines_of(out, "newest clear") == [
+        f"{NAME} newest clear: entry {clear}, a clear of {HALT}, by {WHO}, stored "
+        "2026-12-01T18:50:00Z, 1 hour 10 minutes ago"
+    ]
+
+
+def test_a_result_stored_in_the_clears_second_counts_neither_before_nor_after_it() -> None:
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    stamps = {journal_entry_key(NAME, clear): at(19, 0, 0, 900000)}
+    stamps |= results_of(
+        store,
+        "data",
+        (decided(18, 40), None, at(18, 59, 59, 999999)),
+        (decided(18, 50), None, at(19, 0, 0, 100000)),
+        (decided(19, 0), None, at(19, 0, 1)),
+        (decided(19, 40), None, at(19, 41)),
+    )
+    stamps |= results_of(store, "monitoring", (decided(18, 50), None, at(19, 0, 0, 950000)))
+    _, out, _ = run_on(Stamped(store.blobs, stamps), "status")
+    assert lines_of(out, "after the clear") == [
+        f"{NAME} after the clear, stage data: decision 20261201T185000Z of run {RUN} was stored "
+        "in the same second as the clear, so it counts neither before nor after it",
+        f"{NAME} after the clear, stage data: its first result stored after it is decision "
+        f"20261201T190000Z of run {RUN}, stored 2026-12-01T19:00:01Z, 59 minutes ago, succeeded",
+        f"{NAME} after the clear, stage monitoring: decision 20261201T185000Z of run {RUN} was "
+        "stored in the same second as the clear, so it counts neither before nor after it",
+        f"{NAME} after the clear, stage monitoring: no result stored after it",
+    ]
+
+
+def test_a_clear_older_than_the_runs_read_or_unread_names_no_first_result() -> None:
+    store, journal = base()
+    hold(store)
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    key = journal_entry_key(NAME, clear)
+    stamps = results_of(store, "data", (decided(19, 40), None, at(19, 41)))
+    old = stamps | {key: datetime(2026, 11, 29, 23, 59, 59, tzinfo=UTC)}
+    _, out, _ = run_on(Stamped(store.blobs, old), "status")
+    assert lines_of(out, "newest clear") == [
+        f"{NAME} newest clear: entry {clear}, a clear of {HALT}, by {WHO}, stored "
+        "2026-11-29T23:59:59Z, 1 day 20 hours ago, before the runs read here, which start "
+        "2026-11-30, so no first result after it is named"
+    ]
+    assert not lines_of(out, "after the clear")
+    code, out, _ = run_on(Stamped(store.blobs, stamps, refused={key}), "status")
+    assert code == ithildin.UNREACHABLE
+    assert lines_of(out, "newest clear") == [
+        f"{NAME} newest clear: entry {clear}, a clear of {HALT}, by {WHO}, stored at a time "
+        "unread, so no first result after it is named"
+    ]
+    assert lines_of(out, f"entry {clear} could not be read")
+
+
+def test_with_the_journal_or_the_runs_unread_no_first_result_after_a_clear_is_named() -> None:
+    store, journal = base()
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    put(store, journal_entry_key(NAME, clear + 1), b"not json")
+    _, out, _ = run_on(Stamped(store.blobs, {}), "status")
+    assert lines_of(out, "newest clear") == [
+        f"{NAME} newest clear: not known, since the journal could not be read"
+    ]
+    store, journal = base()
+    clear = add(journal, ClearEntry(HALT, None, "the store answers again", BY))
+    frozen = Failing(store.blobs, "503 SlowDown", lists={"runs/shadow/"})
+    frozen.head = Stamped(store.blobs, {journal_entry_key(NAME, clear): at(19, 0)}).head
+    _, out, _ = run_on(frozen, "status")
+    assert lines_of(out, "after the clear") == [
+        f"{NAME} after the clear: not known, since the runs could not be listed"
+    ]
