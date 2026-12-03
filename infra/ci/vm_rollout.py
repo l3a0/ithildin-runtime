@@ -58,7 +58,9 @@ ENDED = {"Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFai
 STILL_WAITING = 75
 # An AWS CLI error names its code in parentheses, as in "An error occurred (ExpiredToken)
 # when calling ...". The code names no account, while the rest of the message can.
-ERROR_CODE = re.compile(r"An error occurred \(([A-Za-z0-9.]+)\)")
+# A code is a name, or an HTTP status of three digits, so no account id can match.
+# The newer CLI puts "aws: [ERROR]: " before it, so the pattern holds to no line's start.
+ERROR_CODE = re.compile(r"An error occurred \(([A-Za-z][A-Za-z0-9.]*|\d{3})\)")
 
 Aws = Callable[[Sequence[str]], dict]
 
@@ -139,9 +141,12 @@ def carry_on(group: str, waited: float, **more: str) -> int:
     """Hand the wait on to the job's next step, which renews the credentials first."""
     outputs = {"again": "true", "waited": str(int(waited)), **more}
     path = os.environ.get("GITHUB_OUTPUT")
-    if path:
-        with open(path, "a") as out:
-            out.writelines(f"{k}={v}\n" for k, v in outputs.items())
+    if not path:
+        # The job reads 75 as handed on, so with nowhere to write the hand-off it fails.
+        print(f"{group}: still waiting, with no GITHUB_OUTPUT to hand the wait on to")
+        return 1
+    with open(path, "a") as out:
+        out.writelines(f"{k}={v}\n" for k, v in outputs.items())
     print(f"{group}: still waiting after {int(waited)} seconds, so the job renews its credentials")
     return STILL_WAITING
 

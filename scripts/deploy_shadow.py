@@ -37,8 +37,11 @@ that passed, a line naming the step that failed, what that step requires and why
 failed, in words of its own, and a count. It never prints what the
 AWS CLI or gh printed, which can name the account.
 
-Usage: `python3 scripts/deploy_shadow.py <owner/repo> <commit> <digest>`, with the run's
-id and attempt in `RUN`.
+Usage: `python3 scripts/deploy_shadow.py [--wait-for-apply] <owner/repo> <commit> <digest>`,
+with the run's id and attempt in `RUN`. `--wait-for-apply` takes steps 1 to 3 alone, which
+read GitHub and make no AWS call. The job runs them first, before it takes the deploy
+role's credentials, so a wait for the apply that outlasts the role's one-hour session
+leaves the full run a whole session for its AWS calls.
 """
 
 from __future__ import annotations
@@ -295,9 +298,9 @@ class Deploy:
             ("shadow's pin names the digest", self.pin),
         ]
 
-    def __call__(self) -> int:
+    def __call__(self, upto: int | None = None) -> int:
         steps = self.steps()
-        for count, (name, step) in enumerate(steps, start=1):
+        for count, (name, step) in enumerate(steps[:upto], start=1):
             try:
                 step()
             except Refused as why:
@@ -315,13 +318,25 @@ class Deploy:
                 print(f"{count - 1} of {len(steps)} steps passed. {left}")
                 return 1
             print(f"pass: {name}")
+        if upto is not None:
+            print(f"{upto} of {len(steps)} steps passed, before the job takes AWS credentials.")
+            return 0
         print(f"{len(steps)} of {len(steps)} steps passed. Shadow's pin names {self.digest}.")
         return 0
 
 
+# Steps 1 to 3 read GitHub alone, so the job runs them before it takes AWS credentials.
+# The wait for the apply can outlast the deploy role's one-hour session, and the full run
+# that follows finds the apply already passed.
+WAIT_STEPS = 3
+
+
 def main(argv: list[str], **seams) -> int:
+    upto = None
+    if argv[:1] == ["--wait-for-apply"]:
+        argv, upto = argv[1:], WAIT_STEPS
     if len(argv) != 3:
-        print("::error::Usage: deploy_shadow.py <owner/repo> <commit> <digest>")
+        print("::error::Usage: deploy_shadow.py [--wait-for-apply] <owner/repo> <commit> <digest>")
         return 1
     repo, commit, digest = argv
     if not COMMIT.fullmatch(commit):
@@ -334,7 +349,7 @@ def main(argv: list[str], **seams) -> int:
     if not run_id:
         print("::error::RUN, the run's id and attempt, is empty.")
         return 1
-    return Deploy(repo, commit, digest, run_id, **seams)()
+    return Deploy(repo, commit, digest, run_id, **seams)(upto)
 
 
 if __name__ == "__main__":

@@ -631,21 +631,45 @@ def test_a_refresh_that_fails_in_the_second_leg_fails_the_job(status) -> None:
     assert rollout.wait_refresh("g", "r-1", "7", 4500, aws, clock, clock.sleep, waited=2930) == 1
 
 
-def test_a_refused_aws_call_names_awss_error_code_and_never_the_account(monkeypatch) -> None:
-    refused = subprocess.CompletedProcess(
-        [],
-        254,
-        "",
-        "\nAn error occurred (ExpiredToken) when calling the DescribeInstanceRefreshes "
-        "operation: The security token included in the request is expired for "
-        "arn:aws:sts::123456789012:assumed-role/x\n",
-    )
+@pytest.mark.parametrize(
+    ("stderr", "said"),
+    [
+        (
+            "\nAn error occurred (ExpiredToken) when calling the DescribeInstanceRefreshes "
+            "operation: The security token included in the request is expired for "
+            "arn:aws:sts::123456789012:assumed-role/x\n",
+            ", ExpiredToken",
+        ),
+        # The newer CLI's form, as a refused cancel printed it on 2026-12-03.
+        (
+            "aws: [ERROR]: An error occurred (ActiveInstanceRefreshNotFound) when calling the "
+            "CancelInstanceRefresh operation: none for group x in 123456789012\n",
+            ", ActiveInstanceRefreshNotFound",
+        ),
+        ("An error occurred (403) when calling the HeadObject operation: Forbidden\n", ", 403"),
+        # A number the length of an account id is no code, so nothing follows the exit code.
+        ("An error occurred (123456789012) when calling X: y\n", ""),
+    ],
+)
+def test_a_refused_aws_call_names_awss_error_code_and_never_the_account(
+    monkeypatch, stderr: str, said: str
+) -> None:
+    refused = subprocess.CompletedProcess([], 254, "", stderr)
     monkeypatch.setattr(rollout.subprocess, "run", lambda *a, **k: refused)
     with pytest.raises(SystemExit) as error:
         rollout.aws(["autoscaling", "describe-instance-refreshes"])
     assert str(error.value) == (
-        "aws autoscaling describe-instance-refreshes failed with exit code 254, ExpiredToken"
+        f"aws autoscaling describe-instance-refreshes failed with exit code 254{said}"
     )
+
+
+def test_a_leg_with_nowhere_to_hand_on_fails(monkeypatch, capsys) -> None:
+    """The job reads 75 as handed on, so a leg that cannot write the hand-off fails."""
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    clock = Clock()
+    aws = refreshing("InProgress")
+    assert rollout.refresh("g", "lt-1", "7", 4500, aws, clock, clock.sleep, leg=2900) == 1
+    assert "no GITHUB_OUTPUT to hand the wait on to" in capsys.readouterr().out
 
 
 def test_each_leg_fits_in_one_session_of_the_apply_role_and_together_they_cover_the_wait() -> None:
@@ -704,45 +728,56 @@ def test_the_step_hands_a_refresh_still_running_to_the_finishing_step(tmp_path: 
     assert handed["group"] == "ithildin-shadow-vm" and handed["limit"] == "4500"
 
 
-def test_the_finishing_step_follows_the_handed_refresh(tmp_path: Path) -> None:
-    code, calls = run_step(
-        tmp_path,
-        "refresh",
-        "6",
+def finish_after_a_handed_leg(tmp_path: Path, rollout_kind: str) -> tuple[int, list[list[str]]]:
+    """Run `Roll the VM out` with a leg that ends at once, then `Finish rolling the VM out`
+    with its own `${{ }}` settings read from what the first step wrote, as GitHub reads them.
+    So a renamed output fails here rather than reaching the job as an empty value."""
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    before = "0" if rollout_kind == "create" else "6"
+    code, _ = run_step(first, rollout_kind, before, "7", "7", extra={"LEG": "-1"})
+    assert code == 0
+    written = outputs(first / "output")
+    resolved = {}
+    for key, value in step("Finish rolling the VM out")["env"].items():
+        found = re.fullmatch(r"\$\{\{ steps\.(\w+)\.outputs\.(\w+) \}\}", str(value))
+        if not found:
+            continue
+        source, name = found.groups()
+        if source == "vm":
+            assert name == "rollout"
+            resolved[key] = rollout_kind
+        else:
+            assert source == "roll", value
+            # GitHub reads an output nobody wrote as empty, which a create's `refresh` is.
+            assert name in written or (name == "refresh" and rollout_kind == "create"), name
+            resolved[key] = written.get(name, "")
+    condition = re.fullmatch(
+        r"steps\.roll\.outputs\.(\w+) == '(\w+)'", step("Finish rolling the VM out")["if"]
+    )
+    assert written[condition.group(1)] == condition.group(2)
+    return run_step(
+        second,
+        rollout_kind,
+        before,
         "7",
         "7",
         name="Finish rolling the VM out",
-        extra={
-            "GROUP": "ithildin-shadow-vm",
-            "TEMPLATE": "lt-1",
-            "VERSION": "7",
-            "LIMIT": "4500",
-            "WAITED": "2930",
-            "REFRESH": "r-1",
-        },
+        extra=resolved,
+        stub=AWS_SLOW_STUB,
     )
+
+
+def test_the_finishing_step_follows_the_handed_refresh(tmp_path: Path) -> None:
+    code, calls = finish_after_a_handed_leg(tmp_path, "refresh")
     assert code == 0
     assert [c[1] for c in calls] == ["describe-instance-refreshes"]
     assert calls[0][calls[0].index("--instance-refresh-ids") + 1] == "r-1"
 
 
 def test_the_finishing_step_waits_for_a_first_vm_and_checks(tmp_path: Path) -> None:
-    code, calls = run_step(
-        tmp_path,
-        "create",
-        "0",
-        "7",
-        "7",
-        name="Finish rolling the VM out",
-        extra={
-            "GROUP": "ithildin-shadow-vm",
-            "TEMPLATE": "lt-1",
-            "VERSION": "7",
-            "LIMIT": "4500",
-            "WAITED": "2930",
-            "REFRESH": "",
-        },
-    )
+    code, calls = finish_after_a_handed_leg(tmp_path, "create")
     assert code == 0
     assert [c[1] for c in calls][-2:] == [
         "describe-launch-templates",
