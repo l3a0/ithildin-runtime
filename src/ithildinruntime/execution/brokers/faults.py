@@ -303,7 +303,7 @@ def read_drill(data: bytes) -> Faults:
 
 
 def _utc_second(value: object, order: str) -> datetime:
-    """`value` read as a UTC time written with a `Z`, to the second or to the microsecond."""
+    """`value` read as a UTC time written with a `Z`, with up to six fractional digits or none."""
     if isinstance(value, str):
         for form in (_UTC_SECOND, _UTC_MICROSECOND):
             try:

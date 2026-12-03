@@ -1356,13 +1356,20 @@ The drill runs from the laptop, in a weekday session whose plan sends an order, 
 | close−11 | 20:49 UTC | 17:49 UTC | Clear the switch, once the pass has settled the order |
 | close−10 | 20:50 UTC | 17:50 UTC | The cancel cutoff, the latest end the blob takes |
 
+Before close−20, check out the commit shadow's release was built from, so step 2's check reads the blob as shadow will. The run's plan names the release from the session's start. The bucket's pin does not, because a merge can move it during the session. Read the plan's `release`, then that release's deploy record's `commit`, and make a worktree at that commit and run `uv sync --locked` in it.
+
+```bash
+aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/plan.json - | jq -r .release
+aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/release/deploys/<release>.json - | jq -r .commit
+```
+
 1. **Find a resting order.** After the decision, read the send stage's outcome, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`, and expect at least one client order id. None means the plan sent no order, so the session is no drill, and nothing is recorded.
 
    ```bash
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | select(.state == "Acknowledged") | .client_order_id'
    ```
 
-2. **Write the fault in a file and check it.** Name one of those ids, with the end at close−12 from the table, as a UTC time such as `20:48:00` on a full December day. The check prints the fault, or why the blob would be refused. Run it from a checkout of the commit shadow's release was built from, so it reads the blob as shadow will. That release is the digest the run's `runs/shadow/<YYYY-MM-DD>/plan.json` names, not the bucket's pin, which a merge can move during the session. Sub-step 3 of the pin by hand, in [Roll shadow back](#roll-shadow-back), reads a digest's deploy record, whose `commit` names the commit. A blob under `runs/` cannot be rewritten, and one shadow refuses halts each later decision of that run, so check before writing.
+2. **Write the fault in a file and check it.** Name one of those ids, with the end at close−12 from the table, as a UTC time such as `20:48:00` on a full December day. The check prints the fault, or why the blob would be refused. Run it from the worktree of shadow's release. A blob under `runs/` cannot be rewritten, and one shadow refuses halts each later decision of that run, so check before writing.
 
    ```bash
    f=$(mktemp); printf '{"format": 1, "cancels": {"<client order id>": {"fault": "lose_confirmation", "until": "<YYYY-MM-DD>T<close−12 as HH:MM:SS>Z"}}}' > "$f"
@@ -1380,9 +1387,9 @@ The drill runs from the laptop, in a weekday session whose plan sends an order, 
 4. **Expect the pages in this order.**
    1. Within seconds, that the kill switch's cancels are not done, naming the failed lookup of the order the blob names. The other orders' cancels land.
    2. No late-cancel page before the deadline, 2 minutes after the pull's first cancel.
-   3. Past the deadline, the late-cancel page, which names the order's client order id and its broker id, and the supervisor's page that it halted the run on a cancel left `CancelSent` past its deadline. The supervisor then exits with code 3, which the host does not restart, so the host also pages that `ithildin-supervisor.service` failed and stays down. Do not clear and start the unit as that page's row says, because the run's halt still stands and a start in this session stops again. Step 6 takes its place.
+   3. Past the deadline, the late-cancel page, which names the order's client order id and its broker id, and the supervisor's page that it halted the run on a cancel left `CancelSent` past its deadline. The supervisor then exits with code 3, which the host does not restart, so the host also pages that `ithildin-supervisor.service` failed and stays down. Do not start the unit again, because the run's halt still stands and a start in this session stops again. Step 6 takes its place.
    4. From the fault's end, no new page. The pass's lookup settles the order as cancelled and journals `switch_done`, and no cancel is sent again.
-5. **Clear the switch at close−11, a minute after the fault's end.** The pass looks the order up again every 10 seconds, so by then it has settled the order and journaled `switch_done`, and the clear's line says an entry "says execution's cancels for this pull were done". Where it says instead that "no entry says this pull's cancels are done", pull the switch again at once, wait 10 seconds, and clear it again. A pull at or after the cancel cutoff at close−10 says it is past the cutoff and exits with code 4, and the pass still settles the order, so read the second clear's line rather than the pull's. Where that clear still finds no entry, record the drill as failed. A cancel left `CancelSent` past the run halts every later run at its first tick, before recover's lookup can settle it, and nothing a person runs settles it, as [the alarms on the order path](halts-and-drills.md#alarms-on-the-order-path) say.
+5. **Clear the switch at close−11, a minute after the fault's end.** The pass looks the order up again every 10 seconds, so by then it has settled the order and journaled `switch_done`, and the clear's line says an entry "says execution's cancels for this pull were done". Where it says instead that "no entry says this pull's cancels are done", the pass has not settled the order, and the drill has failed whatever follows. Pull the switch again at once, so the pass looks the order up again, and run nothing else until the pull returns. Before close−10 the pull waits until the cutoff, and its line says whether the cancels are done. At or after close−10 it says at once that it is past the cutoff and exits with code 4, and the pass still settles the order. Ignore the pull's advice to pull again, and clear once it returns. Where the second clear also finds no entry, tell the owner the order's client order id. A cancel left `CancelSent` past the run halts every later run at its first tick, before recover's lookup can settle it, and nothing a person runs settles it, as [the alarms on the order path](halts-and-drills.md#alarms-on-the-order-path) say.
 
    ```bash
    AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin switch clear --account shadow1 --reason "drill of the late cancel page, done"
@@ -1395,7 +1402,7 @@ The drill runs from the laptop, in a weekday session whose plan sends an order, 
    AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin halt clear --account shadow1 <haltid> --reason "drill of the late cancel page"
    ```
 
-Record with `--drill switch-cancel-late --session <YYYY-MM-DD> --outcome held --push arrived` where every page of step 4 came in that order and the order settled from the end, and with `--outcome failed` otherwise, with `--push missing` where the late-cancel page never arrived. The note says which pages came and when the order settled.
+Record with `--drill switch-cancel-late --session <YYYY-MM-DD> --outcome held --push arrived` where every page of step 4 came in that order and the first clear of step 5 found the order settled, and with `--outcome failed` otherwise, with `--push missing` where the late-cancel page never arrived. The note says which pages came and when the order settled.
 
 ### Publish the runtime's image
 

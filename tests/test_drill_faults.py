@@ -82,7 +82,9 @@ def test_a_drill_blob_names_each_lost_confirmation_with_its_end() -> None:
     assert read_drill(blob()) == Faults(
         cancels={FIRST: CancelUntil(CancelFault.LOSE_CONFIRMATION, END)}
     )
-    # The codec's form of a time, with six fractional digits, is read too.
+    # The codec's form of a time, with six fractional digits, is read too, and so is a shorter one.
+    half = {FIRST: {"fault": "lose_confirmation", "until": stamp(END).replace("Z", ".5Z")}}
+    assert read_drill(blob(half)).cancels[FIRST].until == END + timedelta(milliseconds=500)
     both = {
         FIRST: {"fault": "lose_confirmation", "until": END.strftime("%Y-%m-%dT%H:%M:%S.%fZ")},
         SECOND: {"fault": "lose_confirmation", "until": stamp(CUTOFF)},
