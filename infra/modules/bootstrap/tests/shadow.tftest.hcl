@@ -168,6 +168,21 @@ run "each_role_holds_exactly_its_reviewed_policy" {
     error_message = "The apply role's managed policy differs from tests/policies/shadow/apply-vm.json."
   }
 
+  # A managed policy's description cannot change in place, so a new one replaces the policy,
+  # and IAM refuses to delete a policy a role still holds. Each stays the text shadow applied.
+  assert {
+    condition = [
+      aws_iam_policy.apply_vm[0].description,
+      aws_iam_policy.schedule_boundary.description,
+      aws_iam_policy.route_boundary.description,
+      ] == [
+      "The shadow apply role's grants on the VM's network, launch template, group and refresh.",
+      "The most the session-ready check's schedule role may ever do: write the Ithildin/SessionReady namespace.",
+      "The most the session-ready check's route role may ever do: invoke the push topic's API destination.",
+    ]
+    error_message = "A managed policy's description differs from the text shadow applied, which would replace the policy."
+  }
+
   assert {
     condition     = jsondecode(aws_iam_role_policy.deploy[0].policy) == jsondecode(file("${path.module}/tests/policies/shadow/deploy.json"))
     error_message = "The deploy role's policy differs from tests/policies/shadow/deploy.json."

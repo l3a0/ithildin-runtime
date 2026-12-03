@@ -727,12 +727,14 @@ resource "aws_iam_role_policy" "apply" {
 # VM group. So these sit in a managed policy of the apply role's alone, which IAM caps at
 # 6,144. The refusals every role here carries stay in the inline policy above, and a Deny
 # there refuses across both. tests/policies/shadow/apply-vm.json pins this policy as
-# apply.json pins the inline one.
+# apply.json pins the inline one. The description names no image, because a change to a
+# managed policy's description replaces the policy, which IAM refuses while a role holds it,
+# so tests/shadow.tftest.hcl pins it to the text shadow has applied.
 resource "aws_iam_policy" "apply_vm" {
   count = var.apply_changes_vm ? 1 : 0
 
   name        = "ithildin-${local.environment}-apply-vm"
-  description = "The ${local.environment} apply role's grants on the VM's network, image, launch template, group and refresh."
+  description = "The ${local.environment} apply role's grants on the VM's network, launch template, group and refresh."
 
   policy = jsonencode({
     Version = "2012-10-17"
