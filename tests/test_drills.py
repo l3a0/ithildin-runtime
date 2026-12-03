@@ -46,6 +46,9 @@ NOW = datetime(2026, 12, 3, 22, 0, tzinfo=UTC)
 SESSION = "2026-12-03"
 DIGEST = "sha256:" + "a" * 64
 OTHER = "sha256:" + "b" * 64
+# A release whose digest holds 12 decimal digits in a row, 770347762413, which the account-id
+# form refuses wherever the digest is not passed over.
+TWELVE_DIGITS = "sha256:5fe2fc7c" + "e" * 42 + "770347762413d1"
 
 
 class Hub:
@@ -440,11 +443,8 @@ def test_a_note_naming_a_unit_a_time_or_a_path_is_recorded(note: str) -> None:
 
 
 def test_a_note_naming_the_sessions_release_is_recorded_though_it_holds_12_digits() -> None:
-    # The digest holds 770347762413, 12 decimal digits in a row, which the account-id form
-    # refuses wherever the digest is not the session's own.
-    release = "sha256:5fe2fc7c" + "e" * 42 + "770347762413d1"
-    note = "ran on " + release
-    store = planned(release=release)
+    note = "ran on " + TWELVE_DIGITS
+    store = planned(release=TWELVE_DIGITS)
     code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
     assert (code, err) == (0, "")
     assert stored(store, "absent-switch").note == note
@@ -452,24 +452,35 @@ def test_a_note_naming_the_sessions_release_is_recorded_though_it_holds_12_digit
     assert code == ithildin.REFUSED and "--note holds '770347762413', which" in err
 
 
-# A release whose digest holds 12 decimal digits in a row, 770347762413.
-HELD = "sha256:5fe2fc7c" + "e" * 42 + "770347762413d1"
+def _refused(how: str) -> tuple[Memory, str]:
+    """A store and a session the record command refuses before it accepts a plan, by `how`."""
+    store = planned(release=TWELVE_DIGITS)
+    key = plan_key("shadow", SESSION)
+    if how == "no plan":
+        return Memory(), SESSION
+    if how == "unread":
+        return Unreadable(store.blobs), SESSION
+    if how == "other mode":
+        plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.PAPER, TWELVE_DIGITS, (), ())
+        store.blobs[key] = encode(plan)
+    elif how == "no plan bytes":
+        store.blobs[key] = json.dumps({"release": TWELVE_DIGITS}).encode()
+    elif how == "bad date":
+        return store, "2026-13-01"
+    return store, SESSION
 
 
-@pytest.mark.parametrize(
-    "store", [Memory(), Unreadable(planned(release=HELD).blobs)], ids=["no plan", "unread"]
-)
+@pytest.mark.parametrize("how", ["no plan", "unread", "other mode", "no plan bytes", "bad date"])
 @pytest.mark.parametrize(
     ("note", "found"),
-    [("ran as 123456789012", "123456789012"), ("ran on " + HELD, "770347762413")],
+    [("ran as 123456789012", "123456789012"), ("ran on " + TWELVE_DIGITS, "770347762413")],
     ids=["account id", "digest"],
 )
-def test_a_refused_sessions_note_is_checked_all_the_same(
-    store: Memory, note: str, found: str
-) -> None:
+def test_a_refused_sessions_note_is_checked_all_the_same(how: str, note: str, found: str) -> None:
     # The runbook posts a refused session's failure on a public issue, in the form of a record.
-    # No plan was read, so no digest is passed over, the session's own included.
-    argv = record("absent-switch", "--outcome", "failed", "--note", note)
+    # No plan of this session was accepted, so no digest is passed over, even one a plan names.
+    store, session = _refused(how)
+    argv = record("absent-switch", "--outcome", "failed", "--note", note, session=session)
     code, _, err = run(store, *argv)
     assert code == ithildin.REFUSED and f"--note holds '{found}', which" in err
     assert not any(key.startswith("drills/") for key in store.blobs)
@@ -478,12 +489,11 @@ def test_a_refused_sessions_note_is_checked_all_the_same(
 def test_a_session_refused_on_its_starts_has_its_note_checked_past_its_own_digest() -> None:
     # The plan is read before the starts, so the note naming the session's release is checked
     # as on a session that is recorded, and the person sees why the starts refuse it.
-    release = "sha256:5fe2fc7c" + "e" * 42 + "770347762413d1"
-    store = planned(release=release)
+    store = planned(release=TWELVE_DIGITS)
     for key in [key for key in store.blobs if "/starts/" in key]:
         del store.blobs[key]
     started(store, OTHER)
-    argv = record("absent-switch", "--outcome", "failed", "--note", "ran on " + release)
+    argv = record("absent-switch", "--outcome", "failed", "--note", "ran on " + TWELVE_DIGITS)
     code, _, err = run(store, *argv)
     assert code == ithildin.REFUSED and "holds no supervisor start on" in err
     argv = record("absent-switch", "--outcome", "failed", "--note", "ran as 123456789012")
