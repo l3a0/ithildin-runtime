@@ -1380,8 +1380,8 @@ git fetch origin && git worktree add ../shadow-release-<commit> <commit> && cd .
 3. **Write the blob, then pull at once, by close−15.** The write is create-only, so `PreconditionFailed` means the run holds a blob already, and the drill stops there.
 
    ```bash
-   aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*'
-   AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin switch pull --account shadow1
+   aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*' \
+     && AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin switch pull --account shadow1
    ```
 
    The tool waits two minutes for `switch_done`, finds none, says to pull the switch again and exits with code 4. Do not pull again: the drill expects the cancel unconfirmed.
@@ -1403,7 +1403,7 @@ git fetch origin && git worktree add ../shadow-release-<commit> <commit> && cd .
    AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin halt clear --account shadow1 <haltid> --reason "drill of the late cancel page"
    ```
 
-Record with `--drill switch-cancel-late --session <YYYY-MM-DD> --outcome held --push arrived` where every page of step 4 came in that order and the first clear of step 5 said an entry says the cancels were done, and with `--outcome failed` otherwise, with `--push missing` where the late-cancel page never arrived. The note says which pages came and when the order settled, or where it never settled, the order's client order id and the second clear's line, as step 5 says. Record from the `main` checkout, as [Record a drill](#record-a-drill) says, then remove the release's worktree with `git worktree remove ../shadow-release-<commit>`.
+Record with `--drill switch-cancel-late --session <YYYY-MM-DD> --outcome held --push arrived` where every page of step 4 came in that order and the first clear of step 5 said an entry says the cancels were done, and with `--outcome failed` otherwise, with `--push missing` where the late-cancel page never arrived. The note says which pages came and when the order settled, or where it never settled, the order's client order id and the second clear's line, as step 5 says. Record from the `main` checkout, as [Record a drill](#record-a-drill) says. However the drill ends, recorded or not, as where step 1 finds no order or step 3's write is refused, remove the release's worktree from the `main` checkout with `git worktree remove ../shadow-release-<commit>`, so the next drill on that release can make it again.
 
 ### Publish the runtime's image
 
