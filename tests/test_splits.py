@@ -105,9 +105,9 @@ def test_1_the_tracked_file_loads_and_holds_the_seed_rows() -> None:
             (USO, date(2026, 10, 30)),
         )
     ]
-    # Shadow halted on the pairs from 2026-11-19 to 2026-11-23 until the rows of 2026-12-03
-    # reached them. Those rows hold every pair up to 2026-11-25, the one added last covers a
-    # pair both rows hold, and no covered row reaches past 2026-11-25 yet.
+    # GLD's and USO's rows added 2026-12-03 cover each pair below, among them the two from
+    # 2026-11-19 to 2026-11-23 that shadow halted on, and win the pair the older rows also
+    # hold. Neither instrument has a covered row past 2026-11-25.
     for instrument in (GLD, USO):
         for earlier, later in (
             (date(2026, 11, 18), date(2026, 11, 19)),
