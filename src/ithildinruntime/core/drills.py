@@ -5,9 +5,10 @@ record holds and when it passes. A gate reads these records later, so their
 format is written here once and kept.
 
 1. **One record per drill run.** It names the row of halts-and-drills.md the
-   drill ran, the row's gate, the environment, the digest under test, the UTC
-   time, whether the row's expected outcome held, and for a row that sends a
-   push or an email, whether each arrived. It also names who recorded it, by
+   drill ran, the row's gate, the environment, the session the drill ran in, the
+   digest that session ran, the UTC time it was recorded, whether the row's
+   expected outcome held, and for a row that sends a push or an email, whether
+   each arrived. It also names who recorded it, by
    the ARN AWS's STS gives the login, and what was seen, in a line that holds
    no address, account id or queue URL.
 2. **Create-only.** Each record is a blob of its own at
@@ -54,7 +55,10 @@ class DrillRecord(_Record):
     row: str
     gate: str
     environment: str
+    # The session the drill ran in, by its date, and the digest that session's plan names.
+    session: str
     digest: str
+    # When the record was written, in UTC.
     at: datetime
     # Whether the row's expected outcome was asserted and held.
     held: bool

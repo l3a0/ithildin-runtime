@@ -13,8 +13,8 @@
         --reason <why>
     uv run --locked --extra ithildin ithildin account open --account <a> --cash <c>
     uv run --locked --extra ithildin ithildin drill record --account <a> --drill <d> \
-        --outcome held|failed [--push arrived|missing] [--email arrived|missing] \
-        [--digest <d>] --note <what it showed>
+        --session <YYYY-MM-DD> --outcome held|failed [--push arrived|missing] \
+        [--email arrived|missing] --note <what it showed>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
@@ -124,10 +124,10 @@ def _parser() -> argparse.ArgumentParser:
     recorded = drills.add_parser("record", allow_abbrev=False)
     recorded.add_argument("--account", required=True)
     recorded.add_argument("--drill", required=True)
+    recorded.add_argument("--session", required=True)
     recorded.add_argument("--outcome", required=True, choices=("held", "failed"))
     recorded.add_argument("--push", choices=("arrived", "missing"))
     recorded.add_argument("--email", choices=("arrived", "missing"))
-    recorded.add_argument("--digest")
     recorded.add_argument("--note", required=True)
     strategy = groups.add_parser("strategy").add_subparsers(dest="command", required=True)
     for name, needed in (("off", False), ("on", True)):
@@ -229,10 +229,10 @@ def main(
                 tools(place),
                 place,
                 given.drill,
+                given.session,
                 given.outcome == "held",
                 arrived[given.push],
                 arrived[given.email],
-                given.digest,
                 given.note,
                 say,
             )

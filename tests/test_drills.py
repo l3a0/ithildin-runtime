@@ -3,7 +3,8 @@
 Each command runs against a store in memory and a caller named by a fixed ARN,
 so nothing here reaches AWS. docs/halts-and-drills.md is read for each row a
 drill names, so a renamed row or a moved gate fails here before a record names
-a row no gate reads.
+a row no gate reads, and docs/what-a-person-runs.md for the short names it gives
+steps for, so the tool records no drill the page has no steps for.
 """
 
 from __future__ import annotations
@@ -17,20 +18,29 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    ACCOUNTS,
     DRILL_RECORD_FORMAT,
     DRILLS,
+    PLAN_FORMAT,
     DrillRecord,
+    Mode,
+    Plan,
     decode,
     drill_record_key,
     encode,
+    plan_key,
     release_pin_key,
 )
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin.clears import Tools
+from ithildinruntime.runtime.ithildin.drills import drill_record
 from tests.support.journals import BY, Memory
 
-DOC = Path(__file__).resolve().parents[1] / "docs" / "halts-and-drills.md"
+DOCS = Path(__file__).resolve().parents[1] / "docs"
+DOC = DOCS / "halts-and-drills.md"
+RUNBOOK = DOCS / "what-a-person-runs.md"
 NOW = datetime(2026, 12, 3, 22, 0, tzinfo=UTC)
+SESSION = "2026-12-03"
 DIGEST = "sha256:" + "a" * 64
 OTHER = "sha256:" + "b" * 64
 
@@ -43,9 +53,16 @@ class Hub:
         raise AssertionError("a drill's record runs no release check")
 
 
-def pinned(digest: object = DIGEST) -> Memory:
+def planned(release: str = DIGEST, pin: str = OTHER) -> Memory:
+    """A store holding the session's plan, which ran `release`, and a pin naming `pin`.
+
+    The pin names the release the next session takes, so it differs from the
+    session's by default, as it does after a merge during the session.
+    """
     store = Memory()
-    store.blobs[release_pin_key()] = json.dumps({"digest": digest}).encode()
+    plan = Plan(PLAN_FORMAT, "shadow", SESSION, Mode.SHADOW, release, (), ())
+    store.blobs[plan_key("shadow", SESSION)] = encode(plan)
+    store.blobs[release_pin_key()] = json.dumps({"digest": pin}).encode()
     store._keys = sorted(store.blobs)
     return store
 
@@ -57,8 +74,18 @@ def run(store: Memory, *argv: str) -> tuple[int, str, str]:
     return code, out.getvalue(), err.getvalue()
 
 
-def record(drill: str, *more: str) -> list[str]:
-    return ["drill", "record", "--account", "shadow1", "--drill", drill, *more]
+def record(drill: str, *more: str, session: str = SESSION) -> list[str]:
+    return [
+        "drill",
+        "record",
+        "--account",
+        "shadow1",
+        "--drill",
+        drill,
+        "--session",
+        session,
+        *more,
+    ]
 
 
 def stored(store: Memory, drill: str) -> DrillRecord:
@@ -82,8 +109,19 @@ def test_each_drill_names_a_row_the_doc_holds_with_its_gate(drill: str) -> None:
     assert re.fullmatch(r"[a-z]+(-[a-z]+)*", drill)
 
 
-def test_a_drill_that_held_is_recorded_on_the_pins_digest() -> None:
-    store = pinned()
+def test_the_tool_records_exactly_the_drills_the_runbook_gives_steps_for() -> None:
+    text = RUNBOOK.read_text()
+    table = text.split("**Table:** Each drill's short name and the row it records", 1)[1]
+    rows = re.findall(
+        r"^\| `([a-z-]+)` \| ([^|]+?) \| (Yes|No) \|$", table.split("\n\n", 2)[1], re.M
+    )
+    assert {name: (row, push == "Yes") for name, row, push in rows} == {
+        name: (drill.row, drill.push) for name, drill in DRILLS.items()
+    }
+
+
+def test_a_drill_that_held_is_recorded_on_the_digest_its_session_ran() -> None:
+    store = planned()
     code, out, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "no blob"))
     assert (code, err) == (0, "")
     made = stored(store, "absent-switch")
@@ -93,6 +131,7 @@ def test_a_drill_that_held_is_recorded_on_the_pins_digest() -> None:
         "An absent switch",
         "paper",
         "shadow",
+        SESSION,
         DIGEST,
         NOW,
         True,
@@ -102,13 +141,12 @@ def test_a_drill_that_held_is_recorded_on_the_pins_digest() -> None:
         "no blob",
     )
     assert decode(encode(made), DrillRecord) == made
-    assert f"drills/absent-switch/20261203T220000.000000Z.json: the outcome held, on {DIGEST}" in (
-        out
-    )
+    said = "drills/absent-switch/20261203T220000.000000Z.json: the outcome held, in the session"
+    assert f"{said} of {SESSION} on {DIGEST}" in out
 
 
 def test_a_drill_that_failed_and_a_push_that_never_came_are_recorded_so() -> None:
-    store = pinned()
+    store = planned()
     argv = record("supervisor-restarted", "--outcome", "failed", "--push", "missing")
     code, out, _ = run(store, *argv, "--note", "no page")
     assert code == 0
@@ -117,12 +155,17 @@ def test_a_drill_that_failed_and_a_push_that_never_came_are_recorded_so() -> Non
     assert "the outcome did not hold, the push did not arrive" in out
 
 
-def test_a_named_digest_stands_in_for_the_pin() -> None:
-    store = pinned(digest=None)
-    argv = record("push-topic", "--outcome", "held", "--push", "arrived", "--digest", OTHER)
-    code, _, err = run(store, *argv, "--note", "arrived on shadow's topic")
-    assert (code, err) == (0, "")
-    assert stored(store, "push-topic").digest == OTHER
+def test_the_record_names_the_accounts_environment_not_its_mode() -> None:
+    shadow = ACCOUNTS["shadow1"]
+    place = type(shadow)(
+        "ci1", "ci", shadow.mode, shadow.deployment, shadow.region, shadow.bucket, shadow.strategies
+    )
+    store = planned()
+    made = Tools(store, lambda: BY, Hub(), lambda: NOW)
+    said: list[str] = []
+    drill_record(made, place, "absent-switch", SESSION, True, None, None, "no blob", said.append)
+    assert stored(store, "absent-switch").environment == "ci"
+    assert "on ci at" in said[0]
 
 
 @pytest.mark.parametrize(
@@ -135,29 +178,49 @@ def test_a_named_digest_stands_in_for_the_pin() -> None:
             record("push-topic", "--outcome", "held", "--push", "arrived", "--email", "arrived"),
             ("sends no page that --email"),
         ),
-        (record("absent-switch", "--outcome", "held", "--digest", "sha256:AB"), "is no digest"),
+        (record("absent-switch", "--outcome", "held", session="2026-12-02"), "is not stored"),
+        (record("absent-switch", "--outcome", "held", session="2026-13-01"), "no session date"),
+        (record("absent-switch", "--outcome", "held", session="2026-12-3"), "no session date"),
+        (record("absent-switch", "--outcome", "held", session="today"), "no session date"),
     ],
 )
 def test_a_record_that_would_mislead_is_refused_and_nothing_is_written(
     argv: list[str], said: str
 ) -> None:
-    store = pinned()
+    store = planned()
     code, out, err = run(store, *argv, "--note", "what it showed")
     assert code == ithildin.REFUSED and out == "" and said in err
     assert not any(key.startswith("drills/") for key in store.blobs)
 
 
-def test_a_blank_note_and_a_pin_with_no_digest_are_refused() -> None:
-    code, _, err = run(pinned(), *record("absent-switch", "--outcome", "held", "--note", "  "))
-    assert code == ithildin.REFUSED and "--note says nothing" in err
-    store = pinned(digest=None)
+@pytest.mark.parametrize("release", [DIGEST + "0", "sha256:" + "a" * 63, "sha256:" + "A" * 64])
+def test_a_plan_that_names_no_digest_is_refused(release: str) -> None:
+    store = planned(release=release)
     code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
     assert code == ithildin.REFUSED and "names no digest" in err
     assert not any(key.startswith("drills/") for key in store.blobs)
 
 
+@pytest.mark.parametrize(
+    "note",
+    [
+        "  ",
+        "ran as 123456789012",
+        "denied to arn:aws:sts::x:assumed-role/y",
+        "on i-0123456789abcdef0",
+        "posted to https://example.test/hook",
+        "mailed someone@example.test",
+    ],
+)
+def test_a_note_that_is_blank_or_holds_an_id_is_refused(note: str) -> None:
+    store = planned()
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", note))
+    assert code == ithildin.REFUSED and "--note" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
 def test_a_record_is_never_written_over() -> None:
-    store = pinned()
+    store = planned()
     argv = record("absent-switch", "--outcome", "failed", "--note", "a blob came back")
     assert run(store, *argv)[0] == 0
     code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
@@ -166,5 +229,5 @@ def test_a_record_is_never_written_over() -> None:
 
 
 def test_an_outcome_other_than_held_or_failed_is_a_usage_error() -> None:
-    code, _, err = run(pinned(), *record("absent-switch", "--outcome", "passed", "--note", "x"))
+    code, _, err = run(planned(), *record("absent-switch", "--outcome", "passed", "--note", "x"))
     assert code == ithildin.USAGE and "--outcome" in err

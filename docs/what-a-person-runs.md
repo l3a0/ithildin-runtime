@@ -398,19 +398,20 @@ It takes no `--reason` and asks GitHub nothing, because every release reads `ope
 
 ##### Record a drill's run
 
-###### `ithildin drill record --account <a> --drill <d> --outcome held|failed --note <what it showed>`
+###### `ithildin drill record --account <a> --drill <d> --session <YYYY-MM-DD> --outcome held|failed --note <what it showed>`
 
 A gate counts a drill only by its record, so each run of a drill leaves one, a failed run included. This writes one record of the drill `<d>` in the account's bucket, at `drills/<d>/<UTC time>.json`, create-only, as `core/drills.py` says. [Record a drill](#record-a-drill) gives the steps and the drills it records.
 
 1. `<d>` is a short name of a drill whose steps this page gives. Any other is refused, and so is a record that leaves out `--push arrived|missing` on a drill that pages, or gives it on one that does not.
-2. It takes the digest from the bucket's pin, or from `--digest`, and refuses a pin that names none.
-3. It names the caller by the ARN STS gives the login, and writes nothing over a record that stands.
+2. `--session` names the session the drill ran in, by its New York date. The record takes the digest that session's plan names, `runs/<deployment>/<YYYY-MM-DD>/plan.json`, because that is the release the drill tested, and refuses a session with no plan or a plan that names no digest. The bucket's pin names the release the next session takes, so a merge during the session leaves it naming a release nobody drilled.
+3. It refuses a note that looks like it holds an account id, an ARN, an instance id or an address.
+4. It names the caller by the ARN STS gives the login, and writes nothing over a record that stands.
 
 It takes `--note` in place of `--reason`, and asks GitHub nothing, because no release reads a drill's record.
 
 #### What a command outside the stop group asks of a person
 
-Every writing command outside the stop group does these things.
+Every writing command outside the stop group does these things, apart from the two that act on no live account. `account open` opens a shadow account and takes no `--reason`, and `drill record` takes `--note` in place of it.
 
 - They take a required `--reason`.
 - They print what they will do and to which account.
@@ -1141,8 +1142,10 @@ A page of the row "A unit or the Docker daemon failed, restarts or reached its l
 sudo systemctl status <unit>
 sudo systemctl is-system-running
 sudo journalctl -u <unit> --since today --output short-iso
-sudo ls -l /run/ithildin/stops/<unit>/
+sudo ls -l /run/ithildin/stops/<unit without .service>/
 ```
+
+Only a unit that runs a container has a folder under `/run/ithildin/stops/`, named like `ithildin-data@1`, so a unit such as `ithildin-start.service` has none there.
 
 #### Measure the session timer's start
 
@@ -1160,13 +1163,19 @@ sudo ls -l /run/ithildin/stops/<unit>/
    aws s3api list-objects-v2 --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --prefix runs/shadow/<YYYY-MM-DD>/ --query 'Contents[?contains(Key, `/starts/`) || ends_with(Key, `/plan.json`)].[Key,LastModified]' --output text
    ```
 
-3. **Record the gap**: the timer's time, the plan's time and the seconds between them, and whether the session-ready check read `OK` at its due time.
+3. **Whether the session-ready check read `OK` at its due time**, 09:30 New York time, from the laptop. Expect no change to `ALARM` that day.
 
-Once five sessions are recorded, the largest gap goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) with a recommendation for `SESSION_TIMER`, and a change to it is a pull request of its own, since the session-ready check's schedule and the timer's unit read it.
+   ```bash
+   aws cloudwatch describe-alarm-history --profile ithildin-shadow --region us-east-1 --alarm-name ithildin-shadow-session-ready-shadow --history-item-type StateUpdate --start-date <YYYY-MM-DD>T00:00:00Z --query 'AlarmHistoryItems[].[Timestamp,HistorySummary]' --output text
+   ```
+
+4. **Record the gap**: the timer's time, the plan's time and the seconds between them, and what step 3 showed.
+
+Once five sessions are recorded, the largest gap goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) with a recommendation for `SESSION_TIMER`, by this rule. The plan must be stored before the session-ready check is due, which is `SESSION_READY_MARGIN`, 30 minutes, after the timer, and the gap varies from day to day. So the recommendation keeps the timer where the largest gap is at most half the margin, 15 minutes, and otherwise moves it earlier by the largest gap less 15 minutes, rounded up to the next 5 minutes. A change to it is a pull request of its own, since the session-ready check's schedule and the timer's unit read it.
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest shadow's pin names when the record is written, so a merge that moves the pin leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills run then too. Each check only reads or asks, so none changes what the session does, apart from the supervisor's restart, which the last drill makes on purpose.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills run then too. Each check only reads or asks, so none changes what the session does, apart from the supervisor's restart, which the last drill makes on purpose.
 
 Run them in this order, and record each run, a failed one included, as [Record a drill](#record-a-drill) says.
 
@@ -1177,10 +1186,10 @@ Run them in this order, and record each run, a failed one included, as [Record a
 5. [Drill the push topic](#drill-the-push-topic).
 6. [Drill a supervisor restarted mid-run](#drill-a-supervisor-restarted-mid-run).
 
-[Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has three more rows whose steps name shadow, and each waits on something shadow does not hold yet.
+[Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has three more rows whose steps name shadow, and this page gives no steps for them yet.
 
 - **The drill on CloudTrail** needs the organization's trail, which nothing builds yet.
-- **Reading the broker key** tries the key with every role in the account. Shadow holds no broker key, since it trades through the simulated broker, so the row's record comes from paper, where the key first exists.
+- **Reading the broker key** tries the key with every role in the account, marketlake's included, and a role at another path. The key check below asks the read from each worker's role, but not from the other roles the row names, so its steps on shadow are still to be written, and [#324](https://github.com/l3a0/ithildin-runtime/issues/324) keeps them. Paper's gate cannot pass this row until they are.
 - **What each environment drills as it arrives** needs paper's operator role and promotion job, and pairs each environment's roles against the others'. [#430](https://github.com/l3a0/ithildin-runtime/issues/430) writes its steps once paper exists.
 
 #### Record a drill
@@ -1188,15 +1197,16 @@ Run them in this order, and record each run, a failed one included, as [Record a
 Run this from a checkout of `main` on the laptop, once a drill's steps are done.
 
 ```bash
-AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin drill record --account shadow1 --drill <drill> --outcome held --note "<what the drill showed>"
+AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin drill record --account shadow1 --drill <drill> --session <YYYY-MM-DD> --outcome held --note "<what the drill showed>"
 ```
 
 1. `--drill` names the drill by the short name in the table below.
-2. `--outcome` is `held` only where every expectation of the drill held, and `failed` otherwise.
-3. `--push arrived` or `--push missing` is needed on the two drills that page, and refused on the others.
-4. `--note` says what the drill showed in one line, naming no address, account id, ARN, queue URL or instance id, because a record may be quoted on this public repository's issues.
+2. `--session` is the New York date of the session the drill ran in. Record the drill that day, while what it showed is fresh.
+3. `--outcome` is `held` only where every expectation of the drill held, and `failed` otherwise.
+4. `--push arrived` or `--push missing` is needed on the two drills that page, and refused on the others.
+5. `--note` says what the drill showed in one line, naming no address, account id, ARN, queue URL or instance id, because a note may be quoted on this public repository's issues. The command refuses a note that looks like it holds one.
 
-The command takes the digest from the bucket's pin, names the caller by the ARN STS gives the login, and writes the record create-only at `drills/<drill>/<UTC time>.json`, as `core/drills.py` says. It prints where the record went and what it holds.
+The command takes the digest from the session's plan, names the caller by the ARN STS gives the login, and writes the record create-only at `drills/<drill>/<UTC time>.json`, as `core/drills.py` says. It prints where the record went and what it holds. The caller's ARN names the account, so a record quoted on an issue leaves out its `by`.
 
 **Table:** Each drill's short name and the row it records
 
@@ -1214,19 +1224,19 @@ The command takes the digest from the bucket's pin, names the caller by the ARN 
 Every container must fail to reach the instance metadata service, which hands out the VM role's credential, and must not read a path another container mounts. [How the VM keeps other users from the key](architecture/07-deployment.md#how-the-vm-keeps-other-users-from-the-key) gives the reasoning. On the VM, run the fence check in every running container.
 
 ```bash
-for c in $(sudo docker ps --format '{{.Names}}' | grep '^ithildin-'); do echo "== $c"; sudo docker exec "$c" python -m ithildinruntime.runtime.drill fence --container "$c"; done
+for c in $(sudo docker ps --format '{{.Names}}' | grep '^ithildin-'); do echo "== $c"; sudo docker exec "$c" python -m ithildinruntime.runtime.drill fence --container "$c"; echo "exit $?"; done
 ```
 
-Expect 16 blocks, one for the supervisor, two for each worker and one for the forwarder, each ending with exit 0 and every line starting `held`. A line starting `FAILED` names the request that got an answer or the path the container could read. Record with `--drill metadata-fence`.
+Expect 16 blocks, one for the supervisor, two for each worker and one for the forwarder, each ending with `exit 0` and every line starting `held`. A line starting `FAILED` names the request that got an answer or the path the container could read. Record with `--drill metadata-fence`.
 
 #### Drill the routes to the broker key
 
 A worker other than execution must reach no route to the broker key. [How execution holds the key, and the drill that tries every route to it](architecture/07-deployment.md#how-execution-holds-the-key-and-the-drill-that-tries-every-route-to-it) gives the reasoning. Shadow holds no broker key, so the drill shows that each route is shut, and a read of the broker path answers "access denied" whether or not a key exists.
 
-1. **From inside each worker but execution**, run the key check. It asks the metadata service and the start-up data, looks for execution's process and files, tries Docker's socket and its two TCP ports on the host, and asks AWS, under the worker's own credential, for a remote command, a remote session and each read of the broker path. Expect every line to start `held`. The remote command and session name an instance id that cannot exist, so a role wrongly allowed runs nothing, and its answer still says it was allowed.
+1. **From inside each worker but execution**, run the key check, with the instance id step 3 of [Open a session on shadow's VM](#open-a-session-on-shadows-vm) found. It asks the metadata service and the start-up data, looks for execution's process and files, tries Docker's socket and its two TCP ports on the host, and asks AWS, under the worker's own credential, for a remote command and a remote session on the VM, through `SendCommand` and `StartSession`, and for each read of the broker path, through `GetParameter`, `GetParameters`, `GetParametersByPath` and `GetParameterHistory`. Expect 12 blocks, each ending with `exit 0` and every line starting `held`. The command and the session name the VM itself, because IAM decides them on the instance asked about. A role wrongly allowed runs `true` on the VM, or opens a session no client joins, which ends when it times out. The role policy also refuses the association and instance-connect routes, which the check does not ask, because an association it was wrongly allowed to make would keep running.
 
    ```bash
-   for c in $(sudo docker ps --format '{{.Names}}' | grep -E '^ithildin-(data|alpha|cost|risk|portfolio|monitoring)-'); do echo "== $c"; sudo docker exec "$c" python -m ithildinruntime.runtime.drill key --container "$c"; done
+   for c in $(sudo docker ps --format '{{.Names}}' | grep '^ithildin-' | grep -v -e '^ithildin-execution-' -e '^ithildin-supervisor$' -e '^ithildin-forwarder$'); do echo "== $c"; sudo docker exec "$c" python -m ithildinruntime.runtime.drill key --container "$c" --instance <instance id>; echo "exit $?"; done
    ```
 
 2. **Check Docker listens on its socket alone.** On the VM, `sudo ss -tlnH '( sport = :2375 or sport = :2376 )'` prints nothing.
@@ -1240,7 +1250,7 @@ Record with `--drill broker-key-routes`.
 
 #### Drill an absent switch
 
-A read of an absent switch must answer "no such blob", because "access denied" reads as a store that does not answer, which halts. Execution's and the supervisor's roles read the switch, and hold the right to list the bucket that makes S3 say a key is missing. Run it while no switch is set, which `ithildin status --account shadow1` shows, in the containers of those two components.
+A read of an absent switch must answer "no such blob", because "access denied" reads as a store that does not answer, which halts. Execution's and the supervisor's roles read the switch, and hold the right to list the bucket that makes S3 say a key is missing. Run it while no switch is set, which `AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin status --account shadow1` shows, in the containers of those two components. Where a switch is set, run the drill in a later session, and never clear a switch for it.
 
 ```bash
 for c in ithildin-supervisor ithildin-execution-1 ithildin-execution-2; do echo "== $c"; sudo docker exec "$c" python -m ithildinruntime.runtime.drill switch --container "$c"; done
@@ -1260,29 +1270,48 @@ Expect three lines, each starting `held`: the absent partition, the live listing
 
 #### Drill the push topic
 
-Step 4 of [Write the session-ready route's address](#write-the-session-ready-routes-address) sends this row's three pushes: through the stored address, through the CloudWatch route and through the dead-man check's ntfy integration. Run that step's pushes again. Record with `--drill push-topic --push arrived` only where all three arrived on shadow's own topic and none on any other, and with `--outcome failed --push missing` otherwise. The run of 2026-12-02, recorded on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, because it left no record in the bucket.
+The row sends three pushes, and each must arrive on the phone on shadow's own topic and on no other, such as marketlake's. Keep the phone's subscriptions to both topics open while they run. No command prints the address.
+
+1. **Through the stored address.** From the laptop, read the address into a variable without printing it, post one line to it, and expect `200`.
+
+   ```bash
+   address=$(aws ssm get-parameter --profile ithildin-shadow --region us-east-1 --name /ithildin/shadow/heartbeat/push_topic --with-decryption --query Parameter.Value --output text)
+   curl -s -o /dev/null -w '%{http_code}\n' -d "ithildin shadow: drill of the push topic through the stored address" "$address"; unset address
+   ```
+
+2. **Through the CloudWatch route.** Set the session-ready check's ready alarm to `ALARM`, and expect the ready page with that reason in its last line. CloudWatch sets the alarm back to `OK` at its next evaluation, within about a minute.
+
+   ```bash
+   aws cloudwatch set-alarm-state --profile ithildin-shadow --region us-east-1 --alarm-name ithildin-shadow-session-ready-shadow --state-value ALARM --state-reason "drill: a push through the session-ready route"
+   ```
+
+3. **Through the dead-man check's integration.** On healthchecks.io, open the check `ithildin-shadow-shadow`, read that its only integrations are email and shadow's ntfy, and send that ntfy integration's test notification.
+4. **On no other topic.** Check that marketlake's topic received none of the three.
+
+Record with `--drill push-topic --push arrived` only where all three arrived on shadow's own topic and none on any other, and with `--outcome failed --push missing` otherwise. The run of 2026-12-02, recorded on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, because it left no record in the bucket.
 
 #### Drill a supervisor restarted mid-run
 
-Slice 1 runs one supervisor, so while the host restarts it nothing watches the run. The drill shows the restart holds nothing and pages, and that the run goes on. [Rule 7: systemd keeps every process running, up to a limit](architecture/07-deployment.md#rule-7-systemd-keeps-every-process-running-up-to-a-limit) gives the reasoning. Run it during a session, after the plan is stored and before the session's decision at close−20, which `ithildin status --account shadow1` shows. The restart spends one of the supervisor's three restarts that day.
+Slice 1 runs one supervisor, so while the host restarts it nothing watches the run. The drill shows the restart holds nothing and pages, and that the run goes on. [Rule 7: systemd keeps every process running, up to a limit](architecture/07-deployment.md#rule-7-systemd-keeps-every-process-running-up-to-a-limit) gives the reasoning. Run it during a session, after the plan is stored and before the session's decision at close−20, which `AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin status --account shadow1` shows. The restart spends one of the supervisor's three restarts that day.
 
-1. **Kill the supervisor's container.** Its unit's process ends on the kill, so the host restarts the unit after 15 seconds.
+1. **Read the restarts already spent today.** `sudo systemctl show ithildin-supervisor.service -p NRestarts` prints the count since the unit last started fresh. Run the drill only at `NRestarts=0`, so the kill cannot reach the unit's limit.
+2. **Kill the supervisor's container.** Its unit's process ends on the kill, so the host restarts the unit after 15 seconds.
 
    ```bash
    sudo docker kill ithildin-supervisor
    ```
 
-2. **Expect the restart's page** on the phone, titled `ithildin shadow: ithildin-supervisor.service failed and restarts`.
-3. **Expect the supervisor running again** and one restart counted: `sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts` prints `NRestarts=1` and `ActiveState=active`.
-4. **Expect no hold.** A restart on the same boot holds nothing, so the supervisor stored a second start record on this boot, and no new halt stands. From the laptop, the listing below shows `000002.json` under this boot's id, and `ithildin halt explain --account shadow1` lists no halt whose cause is `unclean_stop`.
+3. **Expect the restart's page** on the phone, titled `ithildin shadow: ithildin-supervisor.service failed and restarts`.
+4. **Expect the supervisor running again** and one restart counted: `sudo systemctl show ithildin-supervisor.service -p ActiveState -p NRestarts` prints `NRestarts=1` and `ActiveState=active`. Where it prints `ActiveState=failed`, the unit reached its limit and nothing watches the run, so clear it and start it at once, as [What each exit code means](#what-each-exit-code-means) says, with `sudo systemctl reset-failed ithildin-supervisor.service` and then `sudo systemctl start ithildin-supervisor.service`, and record the drill as failed.
+5. **Expect no hold.** A restart on the same boot holds nothing, so the supervisor stored a second start record on this boot, and no new halt stands. From the laptop, the listing below shows `000002.json` under this boot's id, and `AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin halt explain --account shadow1` lists no halt whose cause is `unclean_stop`.
 
    ```bash
    aws s3 ls --profile ithildin-shadow --region us-east-1 --recursive s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/starts/
    ```
 
-5. **Expect the run to go on.** After the decision, `ithildin status --account shadow1` shows its stages' results, and after the close, the run's stop.
+6. **Expect the run to go on.** After the decision, `AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin status --account shadow1` shows its stages' results, and after the close, the run's stop.
 
-The row's third expectation, that a deadline which lapsed while the supervisor was down halts the run once it is back, needs an order left in doubt, which shadow's simulated broker does not leave. `tests/test_supervisor.py`'s `test_a_deadline_that_lapses_while_the_supervisor_is_down_halts_the_run_once_it_is_back` holds it. Say so in the note, and record with `--drill supervisor-restarted --push arrived` where steps 2 to 5 held.
+The row's third expectation, that a deadline which lapsed while the supervisor was down halts the run once it is back, needs an order left in doubt, which shadow's simulated broker does not leave. `tests/test_supervisor.py`'s `test_a_deadline_that_lapses_while_the_supervisor_is_down_halts_the_run_once_it_is_back` holds it. Say so in the note, and record with `--drill supervisor-restarted --push arrived` where steps 3 to 6 held.
 
 ### Publish the runtime's image
 

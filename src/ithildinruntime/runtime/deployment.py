@@ -126,8 +126,8 @@ SWITCH_ROUTE = "/switch.json"
 # Every worker, by the component its rows name, in the order a person reads them.
 WORKERS = ("data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring")
 # When the host's timer starts each weekday's run, on the exchange's clock: half an hour before
-# the open, time for the hold and the plan. A working value until #202's timer unit runs on
-# shadow and measures the start.
+# the open, time for the hold and the plan. A working value until shadow measures the start, as
+# docs/what-a-person-runs.md's `#### Measure the session timer's start` says, on #324.
 SESSION_TIMER = ExchangeTime(time(9, 0))
 # How long after the timer the session-ready check is due, before close−20 on the shortest day.
 SESSION_READY_MARGIN = timedelta(minutes=30)

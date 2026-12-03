@@ -52,11 +52,29 @@ from ithildinruntime.core import (
     release_pin_key,
 )
 
-__all__ = ["GhCli", "GitHub", "Refused", "Unreachable", "check", "is_run", "running"]
+__all__ = [
+    "GhCli",
+    "GitHub",
+    "Refused",
+    "Unreachable",
+    "check",
+    "is_digest",
+    "is_run",
+    "running",
+]
 
 _COMMIT = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _RUN = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+
+
+def is_digest(value: object) -> bool:
+    """Whether `value` is an image digest, `sha256:` and 64 lowercase hex digits.
+
+    The pin, a supervisor's start, a plan and a drill's record each name a release
+    this way, and every reader checks it by this one test.
+    """
+    return isinstance(value, str) and _DIGEST.fullmatch(value) is not None
 
 
 def is_run(name: str) -> bool:
@@ -142,7 +160,7 @@ def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]
     found: dict[str, str] = {}
     pin = _json(store, release_pin_key(), "the pin")
     digest = pin.get("digest")
-    if not isinstance(digest, str) or _DIGEST.fullmatch(digest) is None:
+    if not is_digest(digest):
         raise Refused(f"{release_pin_key()} names no digest")
     found[digest] = "the pin"
     prefix = f"runs/{account.deployment}/"
@@ -171,7 +189,7 @@ def running(store: BlobStore, account: Account, now: datetime) -> dict[str, str]
                 ) from None
             except StoreError as error:
                 raise Unreachable(f"{key} could not be read: {error.answer}") from None
-            if _DIGEST.fullmatch(start.release) is None:
+            if not is_digest(start.release):
                 raise Refused(f"{key} names no digest as its release")
             found.setdefault(start.release, f"run {run}")
     return found

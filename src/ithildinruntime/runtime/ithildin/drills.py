@@ -6,57 +6,67 @@ what a gate reads, so a drill with no record counts for nothing.
 
 1. It names the drill by its short name in `core.DRILLS`, and refuses any
    other, so a record always names a row and gate the doc holds.
-2. It takes the digest under test from the bucket's pin, unless the person
-   names one, since a drill tests the release that runs. A pin that names no
-   digest is refused, and nothing is written.
+2. It names the session the drill ran in, by its date, and takes the digest
+   under test from that session's plan, since a drill tests the release the
+   session ran. The bucket's pin names the release the next session takes, so
+   a merge during the session would name a release nobody drilled. A session
+   with no plan, or a plan that names no digest, is refused, and nothing is
+   written.
 3. A drill whose row sends a push needs `--push`, and one that sends none
    refuses it, and the same for `--email`, so a record never leaves out
    whether a page arrived, or claims one that no step sent.
-4. It reads the caller's ARN from STS before it writes, so the record names
+4. Its note is refused where it holds what looks like an account id, an ARN,
+   an instance id or an address, since a note may be quoted on a public issue.
+5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
-5. It runs no release check. No release reads a drill's record, and a gate
+6. It runs no release check. No release reads a drill's record, and a gate
    that does reads `core.DrillRecord`'s format.
 """
 
 from __future__ import annotations
 
-import json
 import re
 from collections.abc import Callable
+from datetime import date
 
 from ithildinruntime.core import (
     DRILL_RECORD_FORMAT,
     DRILLS,
     Account,
+    BlobMissing,
+    CodecError,
     DrillRecord,
     KeyExists,
+    Plan,
     StoreError,
+    decode,
     drill_record_key,
     encode,
-    release_pin_key,
+    plan_key,
     sha256_of,
 )
 
 from .clears import Tools
-from .release_check import Refused, Unreachable
+from .release_check import Refused, Unreachable, is_digest, is_run
 
 __all__ = ["drill_record"]
 
-_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
+# What a note must not hold: a 12-digit account id, an ARN, an instance id or an address.
+_PRIVATE = re.compile(r"\b[0-9]{12}\b|arn:|\bi-[0-9a-f]{8,17}\b|https?://|@")
 
 
 def drill_record(
     made: Tools,
     place: Account,
     drill: str,
+    session: str,
     held: bool,
     push: bool | None,
     email: bool | None,
-    digest: str | None,
     note: str,
     say: Callable[[str], None],
 ) -> None:
-    """Write one record of `drill` on `place`'s environment, and say where it went."""
+    """Write one record of `drill`, run in `session` on `place`'s environment, and say where."""
     row = DRILLS.get(drill)
     if row is None:
         known = ", ".join(sorted(DRILLS))
@@ -68,9 +78,12 @@ def drill_record(
             raise Refused(f"{row.row!r} sends no page that {what} could name, so leave it out")
     if not note.strip():
         raise Refused("--note says nothing. Say what the drill showed, with no address or id")
-    under = digest if digest is not None else _pinned(made)
-    if _DIGEST.fullmatch(under) is None:
-        raise Refused(f"{under!r} is no digest of the form sha256:<64 lowercase hex digits>")
+    if _PRIVATE.search(note) is not None:
+        raise Refused(
+            "--note holds what looks like an account id, an ARN, an instance id or an address. "
+            "Say what the drill showed without it"
+        )
+    under = _session_digest(made, place, session)
     by = made.caller()
     at = made.now()
     record = DrillRecord(
@@ -78,7 +91,8 @@ def drill_record(
         drill,
         row.row,
         row.gate,
-        place.mode.value,
+        place.environment,
+        session,
         under,
         at,
         held,
@@ -102,23 +116,31 @@ def drill_record(
         if value is not None
     )
     say(
-        f"recorded {row.row!r} on {place.mode.value} at {key}: the outcome {outcome}{pages}, "
-        f"on {under}"
+        f"recorded {row.row!r} on {place.environment} at {key}: the outcome {outcome}{pages}, "
+        f"in the session of {session} on {under}"
     )
 
 
-def _pinned(made: Tools) -> str:
-    """The digest the bucket's pin names, which is the release the drill tested."""
-    key = release_pin_key()
+def _session_digest(made: Tools, place: Account, session: str) -> str:
+    """The digest the session's plan names, which is the release the drill tested."""
     try:
-        data = made.store.get(key)
-    except StoreError as error:
-        raise Unreachable(f"{key} could not be read: {error.answer}. Give --digest") from None
-    try:
-        found = json.loads(data)
+        valid = is_run(session) and date.fromisoformat(session).isoformat() == session
     except ValueError:
-        found = None
-    digest = found.get("digest") if isinstance(found, dict) else None
-    if not isinstance(digest, str):
-        raise Refused(f"{key} names no digest, so nothing was written. Give --digest")
-    return digest
+        valid = False
+    if not valid:
+        raise Refused(f"--session {session!r} is no session date of the form YYYY-MM-DD")
+    key = plan_key(place.deployment, session)
+    try:
+        plan = decode(made.store.get(key), Plan)
+    except BlobMissing:
+        raise Refused(
+            f"{key} is not stored, so no session ran on {session} for the drill to test. "
+            "Name the session the drill ran in"
+        ) from None
+    except StoreError as error:
+        raise Unreachable(f"{key} could not be read: {error.answer}") from None
+    except CodecError as error:
+        raise Refused(f"{key} is no plan this checkout reads: {error}") from None
+    if not is_digest(plan.release):
+        raise Refused(f"{key} names no digest as its release, so nothing was written")
+    return plan.release
