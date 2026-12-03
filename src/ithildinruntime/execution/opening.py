@@ -3,7 +3,7 @@
 An empty journal must never read as an account that holds nothing, so an
 account's first entry says its cash and that it is flat, and nothing but this
 function writes it. A backtest's starting code calls it with the simulated
-broker's own opening, which `runtime/opening.py` hands it, so this
+broker's class, which `runtime/opening.py` hands it as a `Simulator`, so this
 module imports no broker. On shadow a person opens the account with
 `ithildin account open`, which calls it the same way. Paper takes its opening from
 its broker's cash (#153).
@@ -96,8 +96,10 @@ def _lost(account: str, half: str, others: str) -> None:
     raise Halt(
         f"the {half} of {account} has gone past its opening while its {others} holds nothing, "
         f"so the {others}'s record is lost rather than never written, and a new opening would "
-        "read as a flat account. Nothing was written. The store refuses a rewrite of either "
-        "half, so this account is not opened again. Tell the owner"
+        "read as a flat account. Nothing was written. Tell the owner. On shadow the bucket "
+        "keeps either half from deletion, so the way out is another account, as "
+        "docs/what-a-person-runs.md's `ithildin account open` says, and a backtest starts "
+        "again from an empty folder"
     )
 
 

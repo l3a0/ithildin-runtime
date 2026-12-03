@@ -1863,7 +1863,8 @@ supervisor and monitoring, whoever pulled it. `ithildin switch pull`, a person's
 It raises no alarm, since it runs off the VM. It then reads the journal once at a deadline set
 before the cancel cutoff, and if execution's "cancels done" entry is not
 there, it tells the person to cancel at the broker's own console while the
-broker still takes cancels. Execution also reads the switch right before every submit and when it starts, as
+broker still takes cancels, or on shadow, whose simulated broker has no console,
+to pull the switch again and tell the owner if that fails the same way. Execution also reads the switch right before every submit and when it starts, as
 [What is checked right before a broker call](#rule-9-fourth-item-what-is-checked-right-before-a-broker-call) and [Who takes over a dead send stage](#rule-9-fifth-item-who-takes-over-a-dead-send-stage) say, so no new order goes out
 after a pull whatever the event's delay. No component reads the switch on a
 clock to learn of a pull. Once execution has heard one, its kill switch pass

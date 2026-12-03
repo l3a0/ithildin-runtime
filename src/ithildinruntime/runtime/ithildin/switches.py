@@ -716,15 +716,18 @@ def _console(account: Account, stands: bool = True) -> str:
     Shadow's simulated broker has no console. Where a pull `stands`, its step
     is to pull the switch again, which execution serves at its next pass, and
     to tell the owner where that fails the same way. Where the pull's own write
-    was refused or may not have landed, a rerun meets the same store, so its
-    step is to write the switch by hand and tell the owner.
+    was refused or may not have landed, a rerun meets the same store under the
+    same login, so its step is to write the switch by hand under a credential
+    that may pull it, which after a refusal is another one, and tell the owner.
     """
     if account.mode is not Mode.SHADOW:
         return _CONSOLE
     if not stands:
         return (
-            "write the switch blob with your own credential, as docs/what-a-person-runs.md's "
-            f"steps for when the tool cannot run say, and tell the owner, since {NO_SITE}"
+            "write the switch blob by hand under a credential that may pull it, the owner's or "
+            "the operator's, and another one than this login's after a refusal, as "
+            "docs/what-a-person-runs.md's steps for when the tool cannot run say, and tell the "
+            f"owner, since {NO_SITE}"
         )
     return (
         f"pull the switch again with `ithildin switch pull --account {account.name}`, and tell "

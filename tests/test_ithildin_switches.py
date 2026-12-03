@@ -1716,7 +1716,7 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
     """
     monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
     again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}`"
-    by_hand = "Meanwhile, write the switch blob with your own credential"
+    by_hand = "Meanwhile, write the switch blob by hand under a credential that may pull it"
     for answer, code in (
         ("503 no answer", ithildin.UNREACHABLE),
         ("403 AccessDenied", ithildin.REFUSED),
@@ -1726,6 +1726,8 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
         got, out, err = run(store, "switch", "pull", "--account", NAME)
         said = out + err
         assert got == code and by_hand in said and "tell the owner" in said
+        assert "docs/what-a-person-runs.md's steps for when the tool cannot run" in said
+        assert "another one than this login's after a refusal" in said
         assert again not in said and "console" not in said
     store = Unread(ready().blobs)
     store.key = SWITCH
@@ -1749,6 +1751,18 @@ def test_a_journaled_switch_off_whose_orders_cannot_be_listed_says_where_they_ar
     assert code == ithildin.UNREACHABLE and where in err and "ithildin status" not in err
     # On shadow the kill switch alone cancels what rests, so the line names it.
     assert (f"ithildin switch pull --account {NAME}" in err) is broker_built
+
+
+def test_a_journaled_switch_off_on_paper_whose_orders_cannot_be_listed_names_the_console(
+    broker,
+) -> None:
+    store = Afterwards(ready(PAPER.name).blobs)
+    out, err = io.StringIO(), io.StringIO()
+    made = Tools(store, lambda: BY, Hub(), lambda: NOW, writer=WRITER, sleep=_no_sleep)
+    argv = ["strategy", "off", "--account", PAPER.name, "--strategy", CHAN]
+    assert _main_on(PAPER, argv, made, out, err) == ithildin.UNREACHABLE
+    said = err.getvalue()
+    assert f"Meanwhile, read and {switches._RESTING}" in said and NO_SITE[1:] not in said
 
 
 def test_a_stops_tag_read_that_is_refused_says_it_was_the_read() -> None:
