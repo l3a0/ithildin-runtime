@@ -12,7 +12,7 @@ from __future__ import annotations
 import io
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -56,10 +56,17 @@ class Hub:
         raise AssertionError("a drill's record runs no release check")
 
 
-def started(store: Memory, release: str, count: int = 1, deployment: str = "shadow") -> None:
+def started(
+    store: Memory,
+    release: str,
+    count: int = 1,
+    deployment: str = "shadow",
+    boot: str = "boot1",
+    at: datetime = NOW,
+) -> None:
     """Store one supervisor start of the session, on `release`."""
-    start = SupervisorStart(1, deployment, SESSION, "boot1", count, release, NOW)
-    store.blobs[supervisor_start_key(deployment, SESSION, "boot1", count)] = encode(start)
+    start = SupervisorStart(1, deployment, SESSION, boot, count, release, at)
+    store.blobs[supervisor_start_key(deployment, SESSION, boot, count)] = encode(start)
     store._keys = sorted(store.blobs)
 
 
@@ -231,6 +238,76 @@ def test_a_session_whose_supervisor_restarted_on_another_release_is_refused() ->
     assert not any(key.startswith("drills/") for key in store.blobs)
 
 
+def test_the_restart_drills_own_session_is_recorded() -> None:
+    store = planned()
+    started(store, DIGEST, count=2, at=NOW + timedelta(minutes=5))
+    started(store, DIGEST, boot="boot2", at=NOW + timedelta(hours=1))
+    argv = record("supervisor-restarted", "--outcome", "held", "--push", "arrived")
+    code, _, err = run(store, *argv, "--note", "one restart, then beats")
+    assert (code, err) == (0, "")
+    assert stored(store, "supervisor-restarted").digest == DIGEST
+
+
+def test_a_start_before_the_plan_on_another_release_is_passed_over() -> None:
+    store = planned()
+    started(store, OTHER, boot="boot0", at=NOW - timedelta(minutes=10))
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert (code, err) == (0, "")
+    assert stored(store, "absent-switch").digest == DIGEST
+
+
+def test_another_release_between_two_starts_on_the_plans_is_refused() -> None:
+    store = planned()
+    started(store, OTHER, count=2, at=NOW + timedelta(minutes=5))
+    started(store, DIGEST, count=3, at=NOW + timedelta(minutes=10))
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and f"started the supervisor on {OTHER}" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_a_session_whose_starts_all_ran_another_release_is_refused() -> None:
+    store = planned()
+    for key in [key for key in store.blobs if "/starts/" in key]:
+        del store.blobs[key]
+    started(store, OTHER)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and f"holds no supervisor start on {DIGEST}" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+class StartsUnlisted(Memory):
+    def list(self, prefix: str, after: str | None) -> list[str]:
+        if "/starts/" in prefix:
+            raise StoreUnavailable(prefix, "no answer")
+        return super().list(prefix, after)
+
+
+class StartUnread(Memory):
+    def get(self, key: str) -> bytes:
+        if "/starts/" in key:
+            raise StoreUnavailable(key, "no answer")
+        return super().get(key)
+
+
+@pytest.mark.parametrize(
+    ("kind", "said"), [(StartsUnlisted, "could not be listed"), (StartUnread, "could not be read")]
+)
+def test_starts_the_store_cannot_list_or_read_are_unreachable(kind: type, said: str) -> None:
+    store = kind(planned().blobs)
+    code, out, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert (code, out) == (ithildin.UNREACHABLE, "") and said in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+def test_a_start_that_is_no_supervisor_start_is_refused() -> None:
+    store = planned()
+    store.blobs[supervisor_start_key("shadow", SESSION, "boot1", 2)] = b'{"release": "x"}'
+    store._keys = sorted(store.blobs)
+    code, _, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "x"))
+    assert code == ithildin.REFUSED and "is no supervisor start this checkout reads" in err
+    assert not any(key.startswith("drills/") for key in store.blobs)
+
+
 def test_a_session_with_no_supervisor_start_is_refused() -> None:
     store = planned()
     for key in [key for key in store.blobs if "/starts/" in key]:
@@ -286,6 +363,11 @@ def test_a_plan_that_names_no_digest_is_refused(release: str) -> None:
         "posted to https://example.test/hook",
         "posted to https://hooks.example",
         "pinged 0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+        "pinged 0B1C2D3E-4F50-4A6B-8C7D-9E0F1A2B3C4D",
+        "ping_0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d",
+        "vm_i-0123456789abcdef0",
+        "posted to HTTPS://hooks.example",
+        "denied to ARN:AWS:sts::x",
         "bucket ithildin_123456789012 read",
         "posted to ntfy.example/topic",
         "pinged hc-ping.example/0b1c",
@@ -299,6 +381,19 @@ def test_a_note_that_is_blank_or_holds_an_id_is_refused(note: str) -> None:
     assert code == ithildin.REFUSED and "--note" in err
     assert note.strip() == "" or "which has the form of" in err
     assert not any(key.startswith("drills/") for key in store.blobs)
+
+
+@pytest.mark.parametrize(
+    ("note", "found"),
+    [
+        ("ran as 123456789012", "'123456789012'"),
+        ("ping_0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d ok", "'0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d'"),
+        ("mailed someone@example.test", "'someone@example.t'"),
+    ],
+)
+def test_a_refused_note_names_what_it_found(note: str, found: str) -> None:
+    code, _, err = run(planned(), *record("absent-switch", "--outcome", "held", "--note", note))
+    assert code == ithildin.REFUSED and f"--note holds {found}, which" in err
 
 
 @pytest.mark.parametrize(

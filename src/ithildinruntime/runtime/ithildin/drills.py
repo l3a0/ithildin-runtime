@@ -11,9 +11,12 @@ what a gate reads, so a drill with no record counts for nothing.
    drill tests the release the session ran. The bucket's pin names the release
    the next session takes, so a merge during the session would name a release
    nobody drilled. It refuses, and writes nothing, where the session has no
-   plan, where the plan names no digest or another session, or where the
-   session has no supervisor start or one started on a release the plan does
-   not name, which is how a supervisor restarted on a newer pin begins.
+   plan, where the plan names no digest or another session, or where no
+   supervisor start of the session ran the plan's release. It refuses too where
+   a start from the first one on the plan's release on ran another release.
+   The host's pin step takes the plan's release once a plan is stored, so that
+   needs a pin set by hand. A start before that first one stored no plan and
+   released no worker, so it is passed over.
 3. A drill whose row sends a push needs `--push`, and one that sends none
    refuses it, and the same for `--email`, so a record never leaves out
    whether a page arrived, or claims one that no step sent.
@@ -64,7 +67,8 @@ __all__ = ["drill_record"]
 # and a fraction such as 0.5/1.0 have none of these forms, so a note may name them.
 _PRIVATE = re.compile(
     r"(?<![0-9])[0-9]{12}(?![0-9])|(?<![0-9])[0-9]{4}-[0-9]{4}-[0-9]{4}(?![0-9])|\barn:aws"
-    r"|\bi-[0-9a-f]{8,17}\b|\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b"
+    r"|(?<![0-9a-z])i-[0-9a-f]{8,17}(?![0-9a-z])"
+    r"|(?<![0-9a-z])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-z])"
     r"|https?://|\b[\w-]+(?:\.[\w-]+)*\.[A-Za-z][\w-]*/\S"
     r"|[\w.+-]+@(?![\w.-]*\.(?:service|timer|target|socket|path)\b)[A-Za-z][\w-]*\.[A-Za-z]",
     re.IGNORECASE,
@@ -171,26 +175,32 @@ def _session_digest(made: Tools, place: Account, session: str) -> str:
 
 
 def _started_on(made: Tools, place: Account, session: str, release: str) -> None:
-    """Refuse unless the session's supervisor started, and every start ran the plan's release.
+    """Refuse unless a start ran the plan's release, and every start from the first such on did.
 
-    A supervisor restarted on a newer pin starts on another release and halts,
-    so a drill in that session tested a release the plan does not name.
+    A start before the first on the plan's release stored no plan, since the
+    plan takes the release of the start that stores it, and no worker runs
+    before a plan is stored, so another release there tested nothing.
     """
     prefix = starts_prefix(place.deployment, session)
     try:
         keys = made.store.list(prefix, None)
     except StoreError as error:
         raise Unreachable(f"{prefix} could not be listed: {error.answer}") from None
-    if not keys:
-        raise Refused(f"{prefix} holds no supervisor start, so nothing shows the session ran")
+    starts: list[tuple[str, SupervisorStart]] = []
     for key in keys:
         try:
-            started = decode(made.store.get(key), SupervisorStart)
+            starts.append((key, decode(made.store.get(key), SupervisorStart)))
         except StoreError as error:
             raise Unreachable(f"{key} could not be read: {error.answer}") from None
         except CodecError as error:
             raise Refused(f"{key} is no supervisor start this checkout reads: {error}") from None
-        if started.release != release:
+    first = min((s.started_at for _, s in starts if s.release == release), default=None)
+    if first is None:
+        raise Refused(
+            f"{prefix} holds no supervisor start on {release}, so nothing shows the session ran it"
+        )
+    for key, started in starts:
+        if started.release != release and started.started_at >= first:
             raise Refused(
                 f"{key} started the supervisor on {started.release}, not the plan's {release}, "
                 "so the session ran a release the plan does not name. Record no drill from it"
