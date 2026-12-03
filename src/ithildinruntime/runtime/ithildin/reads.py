@@ -65,6 +65,7 @@ from ithildinruntime.core import (
     heartbeat_key,
     heartbeats_prefix,
     is_firing,
+    journal_entry_key,
     load_prefix,
     loss_stop_key,
     off_switch_key,
@@ -78,7 +79,14 @@ from ithildinruntime.core import (
     starts_prefix,
     strategy_halts_prefix,
 )
-from ithildinruntime.journal import ClearEntry, Journal, StrategyOffEntry, View, read_stop
+from ithildinruntime.journal import (
+    ClearEntry,
+    Journal,
+    StopClearedEntry,
+    StrategyOffEntry,
+    View,
+    read_stop,
+)
 from ithildinruntime.journal.stop import Latched
 
 from .clears import _who
@@ -101,8 +109,17 @@ _NOT_RECORDED = (
     "a worker's heartbeat and restart count, the last sort's outcome, any pair leg left open, "
     "and the next gate's rows"
 )
+# What no line can show of a store outage, as docs/what-a-person-runs.md's list of `status` says.
+_NOT_SHOWN = (
+    "when the last store outage page went, which the page itself gives, because the host's "
+    "forwarder sends it past the store and monitoring's claim of it lands only where the store "
+    "takes it, and whether the store takes a key written only on an event, under an account's or "
+    "a strategy's halts folder, since that write is tried again only at its next event"
+)
 
 Say = Callable[[str], None]
+# Each stage's results across the runs `status` reads, as (run, decision, key), oldest first.
+_Stages = dict[str, list[tuple[str, str, str]]]
 
 
 @dataclass
@@ -114,6 +131,9 @@ class _Reader:
     code: int = _DONE
     _found: dict[str, bytes | None] = field(default_factory=dict)
     _failed: dict[str, StoreError] = field(default_factory=dict)
+    _heads: dict[str, StoredBlob | None | _Unread] = field(default_factory=dict)
+    _results: dict[str, DecisionResult | None] = field(default_factory=dict)
+    _missing: set[str] = field(default_factory=set)
 
     def failed(self, what: str, error: BaseException) -> None:
         if isinstance(error, StoreError):
@@ -146,6 +166,25 @@ class _Reader:
         except StoreError as error:
             self.failed(what, error)
             return UNREAD
+
+    def stored(self, key: str, what: str) -> StoredBlob | None | _Unread:
+        """A `head` read once for one command, so a key two lines need is asked and said once.
+
+        Each key asked here was listed or journaled, and the bucket lets nobody delete one,
+        so a `head` that finds none is said as a blob gone missing, and counts as refused.
+        """
+        if key not in self._heads:
+            found = self._heads[key] = self.head(key, f"the stored time of {what}")
+            if found is None:
+                self.missing(key, what)
+        return self._heads[key]
+
+    def missing(self, key: str, what: str) -> None:
+        """Say once that the blob at a listed or journaled key is gone, which counts as refused."""
+        self.code = max(self.code, _REFUSED)
+        if key not in self._missing:
+            self._missing.add(key)
+            self.say(f"{what} is missing: the store now finds no blob at {key}")
 
     def list(self, prefix: str, after: str | None, what: str) -> list[str] | _Unread:
         try:
@@ -218,10 +257,11 @@ def status(store: BlobStore, account: Account, now: datetime, say: Say) -> int:
     _lease(read, account, now)
     _firings(read, account, view, now)
     _clears_that_released_nothing(read, account, view)
-    _runs(read, account, now)
+    stages = _runs(read, account, now)
+    _after_clear(read, account, view, stages, now)
     _beats(read, account, now)
     _load(read)
-    line(f"not recorded, since nothing stores it yet: {_NOT_RECORDED}")
+    line(f"not recorded, since nothing stores it yet: {_NOT_RECORDED}. Not shown: {_NOT_SHOWN}")
     return read.code
 
 
@@ -239,8 +279,9 @@ def halt_explain(
                 _run_halt(read, account, run, keys, now)
         read.say(
             "a decision's own halt is not listed, because it ends with its decision. "
-            f"`ithildin status --account {account.name}` names each stage's latest result, with "
-            "the command that shows a halt"
+            f"`ithildin status --account {account.name}` names each stage's latest result in each "
+            "run and each halt stored after the newest clear within the runs it reads, from "
+            "yesterday on in UTC, with the command that shows a halt"
         )
         return read.code
     read = _Reader(store, say)
@@ -495,8 +536,13 @@ def _why_released_nothing(
     )
 
 
-def _runs(read: _Reader, account: Account, now: datetime) -> None:
-    """The pin, and each run from yesterday on: its end, its digests and each stage's results."""
+def _runs(read: _Reader, account: Account, now: datetime) -> _Stages | None:
+    """The pin, and each run from yesterday on in UTC: its end, its digests and each stage's
+    results.
+
+    Returns each stage's results across those runs, oldest first, or `None` where the runs
+    could not be listed.
+    """
     pin = read.object(release_pin_key(), "pin")
     if pin is None:
         read.say(f"pin: none stored at {release_pin_key()}")
@@ -504,12 +550,17 @@ def _runs(read: _Reader, account: Account, now: datetime) -> None:
         read.say(f"pin: {pin.get('digest')}, which the next session takes")
     runs = _recent_runs(read, account, now)
     if isinstance(runs, _Unread):
-        return
+        return None
     if not runs:
         since = (now - _WINDOW).date().isoformat()
         read.say(f"runs: none of deployment {account.deployment} since {since}")
+    stages: _Stages = {}
     for run, keys in sorted(runs.items()):
-        _run(read, account, run, keys, now)
+        for stage, decisions in _run(read, account, run, keys, now).items():
+            stages.setdefault(stage, []).extend(
+                (run, decision, key) for decision, key in sorted(decisions.items())
+            )
+    return stages
 
 
 def _recent_runs(read: _Reader, account: Account, now: datetime) -> dict[str, list[str]] | _Unread:
@@ -554,7 +605,14 @@ def _run_halt(
     return f"halted: {halted.reason}"
 
 
-def _run(read: _Reader, account: Account, run: str, keys: list[str], now: datetime) -> None:
+def _run(
+    read: _Reader, account: Account, run: str, keys: list[str], now: datetime
+) -> dict[str, dict[str, str]]:
+    """Say how `run` ended and each stage's latest result, and return its results by stage.
+
+    Each latest result's line gives when the store stored it, from its `head`, because an
+    outage page's window runs in clock time and a decision's time is not when its result landed.
+    """
     deployment = account.deployment
     ended = _run_halt(read, account, run, keys, now, say=False) or (
         "stopped cleanly" if run_stop_key(deployment, run) in keys else "open"
@@ -579,22 +637,208 @@ def _run(read: _Reader, account: Account, run: str, keys: list[str], now: dateti
         read.say(f"run {run}: no stage has stored a result yet")
     for stage, named in sorted(results.items()):
         decision = max(named)
-        data = read.get(named[decision], f"run {run}'s result of {stage}")
-        if not isinstance(data, bytes):
+        result = _decoded(read, named[decision], f"run {run}'s result of {stage}")
+        if result is None:
             continue
-        try:
-            result = decode(data, DecisionResult)
-        except CodecError as error:
-            read.failed(f"result {named[decision]}", error)
-            continue
-        if result.halt is None:
-            read.say(f"run {run} stage {stage}: decision {decision} succeeded")
-        else:
-            read.say(
-                f"run {run} stage {stage}: decision {decision}, which halted: "
-                f"{result.halt.reason}. Read it with `ithildin halt explain --account "
-                f"{account.name} {deployment}/{run}/{decision}/{stage}`"
+        blob = read.stored(named[decision], f"run {run}'s result of {stage}")
+        stored = _when(blob.stored_at, now) if isinstance(blob, StoredBlob) else "at a time unread"
+        read.say(
+            f"run {run} stage {stage}: decision {decision}, stored {stored}, "
+            + _outcome(result, account, run, decision, stage)
+        )
+    return results
+
+
+def _decoded(read: _Reader, key: str, what: str) -> DecisionResult | None:
+    """The result at `key`, or `None` where it could not be read, read and said once.
+
+    Each key read here was listed, and the bucket lets nobody delete one, so a `get` that
+    finds none is said as a blob gone missing, and counts as refused, as `_Reader.stored` does.
+    """
+    if key not in read._results:
+        read._results[key] = _read_result(read, key, what)
+    return read._results[key]
+
+
+def _read_result(read: _Reader, key: str, what: str) -> DecisionResult | None:
+    data = read.get(key, what)
+    if data is None:
+        read.missing(key, what)
+    if not isinstance(data, bytes):
+        return None
+    try:
+        return decode(data, DecisionResult)
+    except CodecError as error:
+        read.failed(f"result {key}", error)
+        return None
+
+
+def _outcome(result: DecisionResult, account: Account, run: str, decision: str, stage: str) -> str:
+    """Whether a result succeeded, or its halt and the command that shows it."""
+    if result.halt is None:
+        return "succeeded"
+    return (
+        f"which halted: {result.halt.reason}. Read it with `ithildin halt explain --account "
+        f"{account.name} {account.deployment}/{run}/{decision}/{stage}`"
+    )
+
+
+def _after_clear(
+    read: _Reader, account: Account, view: View | None, stages: _Stages | None, now: datetime
+) -> None:
+    """Each stage's results stored after the account's newest `clear` or `stop_cleared`.
+
+    A halt of the same reason after a clear may page nothing, so a person reads it here.
+    Neither entry holds a time, so the entry's own `head` gives it, from the same clock as
+    each result's. S3 gives a stored time to the second, so only a later second counts as
+    after, and a result stored in the clear's own second is named as such.
+    """
+    if view is None:
+        read.say("newest clear: not known, since the journal could not be read")
+        return
+    cleared = [
+        seq
+        for seq, entry in view.persons.items()
+        if isinstance(entry, ClearEntry | StopClearedEntry)
+    ]
+    if not cleared:
+        read.say("newest clear: none, since the journal holds no clear or stop_cleared")
+        return
+    seq = max(cleared)
+    entry = view.persons[seq]
+    if isinstance(entry, ClearEntry):
+        named = f"entry {seq}, a clear of {entry.firing}, by {_who(entry.by)}"
+    else:
+        assert isinstance(entry, StopClearedEntry)
+        named = (
+            f"entry {seq}, a stop_cleared of the firing at entry {entry.fired}, by {_who(entry.by)}"
+        )
+    blob = read.stored(journal_entry_key(account.name, seq), f"entry {seq}")
+    if not isinstance(blob, StoredBlob):
+        read.say(f"newest clear: {named}, stored at a time unread, so no result after it is named")
+        return
+    at = blob.stored_at
+    since = datetime.combine((now - _WINDOW).date(), datetime.min.time(), UTC)
+    if at < since:
+        read.say(
+            f"newest clear: {named}, stored {_when(at, now)}, before the runs read here, which "
+            f"start {since:%Y-%m-%d}, so no result after it is named"
+        )
+        return
+    read.say(f"newest clear: {named}, stored {_when(at, now)}")
+    if stages is None:
+        read.say("after the clear: not known, since the runs could not be listed")
+        return
+    for stage, results in sorted(stages.items()):
+        _since_clear(read, account, stage, results, _second(at), now)
+
+
+def _since_clear(
+    read: _Reader,
+    account: Account,
+    stage: str,
+    results: list[tuple[str, str, str]],
+    cleared: datetime,
+    now: datetime,
+) -> None:
+    """Say `stage`'s first result stored in a second after `cleared`, each later one that
+    halted or could not be read, and each stored in that second, with its halt.
+
+    Every result's stored time is read, because a stage that does not keep the plan's order
+    runs decisions side by side, so an earlier decision's result can land after a later one's,
+    as it may in the backlog after an outage. A result whose stored time is not read cannot
+    be placed, so no result is named first, and each halt placed after the clear still is. A
+    stage's latest result in each run is said by `_run`, so a line for one here, unless it was
+    stored in the clear's own second, gives its outcome only where that result could not be read.
+    """
+    after: list[tuple[datetime, str, str, str]] = []
+    same: list[tuple[datetime, str, str, str]] = []
+    unplaced = False
+    latest = results[-1][2]
+    # `_run` says each run's latest result of the stage.
+    run_latest = set({run: key for run, _decision, key in results}.values())
+    for run, decision, key in results:
+        what = f"run {run}'s result of {stage}"
+        blob = read.stored(key, what)
+        if not isinstance(blob, StoredBlob):
+            unplaced = True
+            said = (
+                f"after the clear, stage {stage}: decision {decision} of run {run} cannot be "
+                "placed before or after it, since "
             )
+            if blob is None:
+                read.say(said + "the store no longer finds it")
+            elif key in run_latest:
+                read.say(said + "its stored time was not read" + _unread_latest(read, key, what))
+            else:
+                outcome = _read_outcome(read, account, stage, run, decision, key)
+                if not outcome.startswith("its result"):
+                    outcome = "its result " + outcome.removeprefix("which ")
+                read.say(said + "its stored time was not read, and " + outcome)
+            continue
+        second = _second(blob.stored_at)
+        if second > cleared:
+            after.append((blob.stored_at, run, decision, key))
+        elif second == cleared:
+            same.append((blob.stored_at, run, decision, key))
+    for _at, run, decision, key in sorted(same):
+        read.say(
+            f"after the clear, stage {stage}: decision {decision} of run {run}, stored in the same "
+            "second as the clear and so counted neither before nor after it, "
+            + _read_outcome(read, account, stage, run, decision, key)
+        )
+    after.sort()
+    if not after:
+        if not unplaced:
+            read.say(f"after the clear, stage {stage}: no result stored after it")
+        return
+    at, run, decision, key = after[0]
+    if unplaced:
+        # The first is not known, so every result placed after the clear is a later one.
+        pass
+    elif key == latest:
+        read.say(
+            f"after the clear, stage {stage}: its first result stored after it is its latest, "
+            f"decision {decision} of run {run}"
+            + _unread_latest(read, key, f"run {run}'s result of {stage}")
+        )
+    elif key in run_latest:
+        read.say(
+            f"after the clear, stage {stage}: its first result stored after it is decision "
+            f"{decision} of run {run}, that run's latest"
+            + _unread_latest(read, key, f"run {run}'s result of {stage}")
+        )
+    else:
+        read.say(
+            f"after the clear, stage {stage}: its first result stored after it is decision "
+            f"{decision} of run {run}, stored {_when(at, now)}, "
+            + _read_outcome(read, account, stage, run, decision, key)
+        )
+    # A later halt may page nothing too, until a decision succeeds, so each one is named.
+    for at, run, decision, key in after if unplaced else after[1:]:
+        if key in run_latest and _decoded(read, key, f"run {run}'s result of {stage}") is not None:
+            continue
+        said = _read_outcome(read, account, stage, run, decision, key)
+        if said != "succeeded":
+            read.say(
+                f"after the clear, stage {stage}: decision {decision} of run {run}, stored "
+                f"{_when(at, now)}, {said}"
+            )
+
+
+def _unread_latest(read: _Reader, key: str, what: str) -> str:
+    """Nothing where `_run` said the latest result's outcome, or that it could not be read."""
+    return "" if _decoded(read, key, what) is not None else ", and its result could not be read"
+
+
+def _read_outcome(
+    read: _Reader, account: Account, stage: str, run: str, decision: str, key: str
+) -> str:
+    """Whether the result at `key` succeeded or halted, or that it could not be read."""
+    result = _decoded(read, key, f"run {run}'s result of {stage}")
+    if result is None:
+        return "its result could not be read"
+    return _outcome(result, account, run, decision, stage)
 
 
 def _beats(read: _Reader, account: Account, now: datetime) -> None:
@@ -847,6 +1091,11 @@ def _time(value: object) -> datetime | None:
         return None
     # A time with no zone cannot be set against now, so it is shown as the blob holds it.
     return at.astimezone(UTC) if at is not None and at.tzinfo is not None else None
+
+
+def _second(when: datetime) -> datetime:
+    """A stored time to the second, as S3 gives one, so two times compare as S3 can tell them."""
+    return when.replace(microsecond=0)
 
 
 def _plain(value: object) -> str:
