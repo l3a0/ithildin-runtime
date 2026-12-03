@@ -427,6 +427,38 @@ def test_a_late_page_of_a_cancel_by_the_brokers_id_names_no_site_on_shadow(mode:
         assert NO_SITE[1:] not in reason
 
 
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_late_cancel_by_the_brokers_id_pages_while_the_pass_waits_on_a_held_lease(
+    mode: Mode,
+) -> None:
+    """#327 item 2: a cancel by the broker's id past its deadline pages beside the wait when
+    the pass then finds the account's lease held, judged on the journal read after the wait."""
+    made = resting(mode)
+    (foreign,) = planted(
+        made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.LOSE_REQUEST}
+    )
+    pull(made)
+    stage = switch(made)
+    sent = made.clock.at
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(seconds=1)
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((scope, reason),) = late.value.late
+    assert scope == f"row-{foreign}"
+    assert reason.startswith(f"the cancel by its id of the broker's {foreign}, an order the")
+    assert late.value.waiting is not None
+    assert late.value.waiting.key == account_lease_key(ACCOUNT)
+    if mode is Mode.SHADOW:
+        assert NO_SITE in reason
+    else:
+        assert pulled_step(foreign) in reason
+
+
 @pytest.mark.parametrize(
     ("switched", "words"),
     [

@@ -261,7 +261,8 @@ class KillSwitch:
         wait where it waits on that lease, and `Halt` on any other fault. Every
         halt that leaves the pass ends with the person's step at the broker's
         own site, since a pass that halts may have cancelled nothing, and so
-        does an overdue's fault and each late cancel.
+        does an overdue's fault and each late cancel. On shadow each says
+        instead that no step waits at a broker.
         """
         try:
             return self._pass(report)
