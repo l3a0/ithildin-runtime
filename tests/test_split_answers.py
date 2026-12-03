@@ -62,8 +62,8 @@ def listing(tmp_path: Path, *rows: str, head: str = HEAD) -> Path:
 
 def test_the_tracked_listing_loads_and_lists_every_answer_a_row_cites() -> None:
     entries = load_answers().entries
-    assert len(entries) == 10
-    assert {e.date for e in entries} == {date(2026, 11, 27)}
+    assert len(entries) == 15
+    assert {e.date for e in entries} == {date(2026, 11, 27), date(2026, 12, 3)}
     record = load_splits(master=load_master(), sessions=load_sessions())
     cited = {
         sha
@@ -71,23 +71,30 @@ def test_the_tracked_listing_loads_and_lists_every_answer_a_row_cites() -> None:
         for sha in row.read_from.split("sha256 ")[1:]
         for sha in [sha[:64]]
     }
-    # The five rows cite 8 of the 10 files. The second 8-K's index and the hand-made
-    # README.md are listed and cited by no row.
-    assert len(cited) == 8
+    # The nine rows cite 12 SHA-256s, which name 13 of the 15 files, because Massive's
+    # answers of 2026-11-27 and 2026-12-03 hold the same bytes. The second 8-K's index and
+    # the hand-made README.md are listed and cited by no row.
+    assert len(cited) == 12
     assert cited <= load_answers().sha256s
     uncited = {e.name for e in entries if e.sha256 not in cited}
     assert uncited == {"0001171200-20-000310-index.htm", "README.md"}
 
 
 def test_an_address_holding_a_comma_reads_back_whole(tmp_path: Path) -> None:
-    (massive,) = [e for e in load_answers().entries if e.name.startswith("massive")]
-    assert "ticker.any_of=GLD,USO,SPY,QQQ, limit 5000" in massive.address
-    again = parse_answers(answer_lines(massive, header=True))
-    assert again.entries == (massive,)
+    found = [e for e in load_answers().entries if e.name.startswith("massive")]
+    assert [e.date for e in found] == [date(2026, 11, 27), date(2026, 12, 3)]
+    for massive in found:
+        assert "ticker.any_of=GLD,USO,SPY,QQQ, limit 5000" in massive.address
+        again = parse_answers(answer_lines(massive, header=True))
+        assert again.entries == (massive,)
 
 
 def test_a_fetch_time_to_the_minute_is_kept_as_written() -> None:
-    (gld,) = [e for e in load_answers().entries if e.name == "alphavantage-splits-GLD.json"]
+    (gld,) = [
+        e
+        for e in load_answers().entries
+        if e.name == "alphavantage-splits-GLD.json" and e.date == date(2026, 11, 27)
+    ]
     assert (gld.fetched_from, gld.fetched_to) == ("2026-11-27T04:26Z", "2026-11-27T04:28Z")
 
 

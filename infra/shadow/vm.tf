@@ -32,9 +32,10 @@ locals {
   # docs/what-a-person-runs.md's "Roll back a bad apply on shadow" says when to set it.
   vm_capacity = 1
 
-  # The machine, by the owner's ruling of 2026-12-02: 4 GiB on two arm64 vCPUs, in
-  # unlimited CPU credit mode, so a new VM runs at full speed from its first minute.
-  instance_type  = "t4g.medium"
+  # The machine, by the owner's ruling of 2026-12-03: 8 GiB on two arm64 vCPUs, in
+  # unlimited CPU credit mode, so a new VM runs at full speed from its first minute. A
+  # change of type moves CPU_BASELINE in src/ithildinruntime/monitoring/load.py with it.
+  instance_type  = "t4g.large"
   root_volume_gb = 20
 
   # Canonical's Ubuntu 26.04 LTS for arm64, gp3, serial 20261127, from Canonical's image
@@ -60,9 +61,9 @@ locals {
 
   # The longest the start-up data may run, which it enforces on itself.
   install_limit = 900
-  # The units the hook waits on run one after another, settings, firewall and hook, up to
-  # their TimeoutStartSec in runtime/units.py's PROVISION_TIMEOUTS: 300, 600 and 1500
-  # seconds, 2,400 in all. The heartbeat covers those and the install, with five minutes
+  # The units the hook waits on run one after another, settings, then firewall beside the
+  # clock, then hook, up to their TimeoutStartSec in runtime/units.py's PROVISION_TIMEOUTS:
+  # 300, the firewall's 600 over the clock's 500, and 1500 seconds, 2,400 in all. The heartbeat covers those and the install, with five minutes
   # to spare, so a slow VM that would pass is not abandoned. tests/test_shadow_vm.py holds
   # it above that sum.
   hook_timeout = 3600

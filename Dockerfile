@@ -1,7 +1,7 @@
 # The runtime's one image. Every component runs as its own container from it, as
 # docs/architecture/07-deployment.md's "Rule 10: the release is one container image" says.
 #
-# It is built for linux/arm64, because shadow's VM is a t4g.medium, which is Graviton,
+# It is built for linux/arm64, because shadow's VM is a t4g.large, which is Graviton,
 # and CI builds and tests it on GitHub's ubuntu-26.04-arm runner. Its base is Ubuntu
 # 26.04, the VM's own release, so its `journalctl` is the same systemd 259 that writes
 # the host's journal, which the forwarder reads from a read-only mount.
@@ -33,7 +33,7 @@
 # proposes each new one, and .github/workflows/rescan.yml rescans the published image
 # every day.
 
-FROM ghcr.io/astral-sh/uv:0.13.11@sha256:1ea230654c80de5037be1cee4885211349a1cbae3606d4d69c9bd975783759e1 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.12@sha256:9a080616fc96583cc7014041433121eec66b0e00d255a25b4d9ba81397716fbb AS uv
 
 FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS runtime
 
