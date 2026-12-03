@@ -373,7 +373,7 @@ run "an_empty_list_of_caps_writers_refuses_everyone" {
   }
 }
 
-run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_and_halts" {
+run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_halts_and_drills" {
   command = plan
 
   variables {
@@ -381,7 +381,7 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_and_halts" {
   }
 
   # Every principal, the owner's included, is refused a rewrite and a delete there, so a
-  # deploy record or a halt, once written, stays as written.
+  # deploy record, a halt or a drill's record, once written, stays as written.
   assert {
     condition = alltrue([for sid in ["RefuseCreateOnlyWritesWithoutIfNoneMatch", "RefuseCreateOnlyDeletes"] :
       one([for s in jsondecode(aws_s3_bucket_policy.this.policy).Statement : s.Resource if s.Sid == sid]) == [
@@ -390,9 +390,10 @@ run "the_create_only_prefixes_are_runs_journal_sim_deploy_records_and_halts" {
         "arn:aws:s3:::example-runtime/sim/*",
         "arn:aws:s3:::example-runtime/release/deploys/*",
         "arn:aws:s3:::example-runtime/accounts/*/halts/*",
+        "arn:aws:s3:::example-runtime/drills/*",
       ]
     ])
-    error_message = "The create-only refusals do not cover exactly runs/, journal/, sim/, release/deploys/ and every halts folder."
+    error_message = "The create-only refusals do not cover exactly runs/, journal/, sim/, release/deploys/, every halts folder and drills/."
   }
 }
 

@@ -14,8 +14,8 @@
 # #11 also weighs a refusal of a create-only write that carries no retention date, the
 # one control that holds against a lifecycle rule.
 #
-# A multipart upload under a create-only prefix, runs/, journal/, sim/, release/deploys/
-# and each halts folder, is refused at its start, because its first requests cannot carry
+# A multipart upload under a create-only prefix, runs/, journal/, sim/, release/deploys/,
+# each halts folder and drills/, is refused at its start, because its first requests cannot carry
 # If-None-Match.
 #
 # The policy is a jsonencode() literal rather than an aws_iam_policy_document, because
@@ -38,10 +38,11 @@ locals {
   objects    = "${local.bucket_arn}/*"
 
   # The prefixes nobody may rewrite or delete: a run's records, the journal, the
-  # simulated broker's accounts, the deploy records and every halt, an account's and a
-  # strategy's, since `*` in an ARN also matches `/`.
+  # simulated broker's accounts, the deploy records, every halt, an account's and a
+  # strategy's, since `*` in an ARN also matches `/`, and each drill's record, which a
+  # gate reads.
   create_only = [
-    for prefix in ["runs", "journal", "sim", "release/deploys", "accounts/*/halts"] :
+    for prefix in ["runs", "journal", "sim", "release/deploys", "accounts/*/halts", "drills"] :
     "${local.bucket_arn}/${prefix}/*"
   ]
 
