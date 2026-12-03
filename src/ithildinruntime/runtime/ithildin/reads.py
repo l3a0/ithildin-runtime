@@ -166,9 +166,16 @@ class _Reader:
             return UNREAD
 
     def stored(self, key: str, what: str) -> StoredBlob | None | _Unread:
-        """A `head` read once for one command, so a key two lines need is asked and said once."""
+        """A `head` read once for one command, so a key two lines need is asked and said once.
+
+        Each key asked here was listed or journaled, and the bucket lets nobody delete one,
+        so a `head` that finds none is said as a blob gone missing, and counts as refused.
+        """
         if key not in self._heads:
-            self._heads[key] = self.head(key, what)
+            found = self._heads[key] = self.head(key, what)
+            if found is None:
+                self.code = max(self.code, _REFUSED)
+                self.say(f"{what} is missing: the store now finds no blob at {key}")
         return self._heads[key]
 
     def list(self, prefix: str, after: str | None, what: str) -> list[str] | _Unread:
@@ -657,14 +664,12 @@ def _outcome(result: DecisionResult, account: Account, run: str, decision: str, 
 def _after_clear(
     read: _Reader, account: Account, view: View | None, stages: _Stages | None, now: datetime
 ) -> None:
-    """Each stage's first result stored after the account's newest `clear` or `stop_cleared`.
+    """Each stage's results stored after the account's newest `clear` or `stop_cleared`.
 
     A halt of the same reason after a clear may page nothing, so a person reads it here.
     Neither entry holds a time, so the entry's own `head` gives it, from the same clock as
     each result's. S3 gives a stored time to the second, so only a later second counts as
-    after, and a result stored in the clear's own second is named as such. Each stage's
-    results are walked back from its latest, which assumes a stage stores its results in
-    the order of its decisions, as one worker for each stage does.
+    after, and a result stored in the clear's own second is named as such.
     """
     if view is None:
         read.say("newest clear: not known, since the journal could not be read")
@@ -688,16 +693,14 @@ def _after_clear(
         )
     blob = read.stored(journal_entry_key(account.name, seq), f"entry {seq}")
     if not isinstance(blob, StoredBlob):
-        read.say(
-            f"newest clear: {named}, stored at a time unread, so no first result after it is named"
-        )
+        read.say(f"newest clear: {named}, stored at a time unread, so no result after it is named")
         return
     at = blob.stored_at
     since = datetime.combine((now - _WINDOW).date(), datetime.min.time(), UTC)
     if at < since:
         read.say(
             f"newest clear: {named}, stored {_when(at, now)}, before the runs read here, which "
-            f"start {since:%Y-%m-%d}, so no first result after it is named"
+            f"start {since:%Y-%m-%d}, so no result after it is named"
         )
         return
     read.say(f"newest clear: {named}, stored {_when(at, now)}")
@@ -705,10 +708,10 @@ def _after_clear(
         read.say("after the clear: not known, since the runs could not be listed")
         return
     for stage, results in sorted(stages.items()):
-        _first_after(read, account, stage, results, _second(at), now)
+        _since_clear(read, account, stage, results, _second(at), now)
 
 
-def _first_after(
+def _since_clear(
     read: _Reader,
     account: Account,
     stage: str,
@@ -716,10 +719,16 @@ def _first_after(
     cleared: datetime,
     now: datetime,
 ) -> None:
-    """Say `stage`'s first result stored in a second after `cleared`, and any in that second."""
-    first: tuple[str, str, str, StoredBlob] | None = None
-    same: list[tuple[str, str]] = []
-    for run, decision, key in reversed(results):
+    """Say `stage`'s first result stored in a second after `cleared`, each later one that
+    halted, and each stored in that second, with its halt.
+
+    Every result's stored time is read, because a stage that does not keep the plan's order
+    runs decisions side by side, so an earlier decision's result can land after a later one's,
+    as it may in the backlog after an outage.
+    """
+    after: list[tuple[datetime, str, str, str]] = []
+    same: list[tuple[datetime, str, str, str]] = []
+    for run, decision, key in results:
         blob = read.stored(key, f"run {run}'s result of {stage}")
         if not isinstance(blob, StoredBlob):
             read.say(
@@ -729,34 +738,52 @@ def _first_after(
             return
         second = _second(blob.stored_at)
         if second > cleared:
-            first = (run, decision, key, blob)
+            after.append((blob.stored_at, run, decision, key))
         elif second == cleared:
-            same.append((run, decision))
-        else:
-            break
-    for run, decision in reversed(same):
+            same.append((blob.stored_at, run, decision, key))
+    latest = results[-1][2]
+    for _at, run, decision, key in sorted(same):
         read.say(
-            f"after the clear, stage {stage}: decision {decision} of run {run} was stored in the "
-            "same second as the clear, so it counts neither before nor after it"
+            f"after the clear, stage {stage}: decision {decision} of run {run}, stored in the same "
+            "second as the clear and so counted neither before nor after it, "
+            + _read_outcome(read, account, stage, run, decision, key)
         )
-    if first is None:
+    if not after:
         read.say(f"after the clear, stage {stage}: no result stored after it")
         return
-    run, decision, key, blob = first
-    if key == results[-1][2]:
+    after.sort()
+    at, run, decision, key = after[0]
+    if key == latest:
         read.say(
             f"after the clear, stage {stage}: its first result stored after it is its latest, "
             f"decision {decision} of run {run}"
         )
-        return
+    else:
+        read.say(
+            f"after the clear, stage {stage}: its first result stored after it is decision "
+            f"{decision} of run {run}, stored {_when(at, now)}, "
+            + _read_outcome(read, account, stage, run, decision, key)
+        )
+    # A later halt may page nothing too, until a decision succeeds, so each one is named.
+    for at, run, decision, key in after[1:]:
+        if key == latest:
+            continue
+        said = _read_outcome(read, account, stage, run, decision, key)
+        if said != "succeeded":
+            read.say(
+                f"after the clear, stage {stage}: decision {decision} of run {run}, stored "
+                f"{_when(at, now)}, {said}"
+            )
+
+
+def _read_outcome(
+    read: _Reader, account: Account, stage: str, run: str, decision: str, key: str
+) -> str:
+    """Whether the result at `key` succeeded or halted, or that it could not be read."""
     result = _decoded(read, key, f"run {run}'s result of {stage}")
     if result is None:
-        return
-    read.say(
-        f"after the clear, stage {stage}: its first result stored after it is decision "
-        f"{decision} of run {run}, stored {_when(blob.stored_at, now)}, "
-        + _outcome(result, account, run, decision, stage)
-    )
+        return "its result could not be read"
+    return _outcome(result, account, run, decision, stage)
 
 
 def _beats(read: _Reader, account: Account, now: datetime) -> None:
