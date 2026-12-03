@@ -376,6 +376,42 @@ def test_a_failed_apply_stops_the_deploy(capsys) -> None:
     assert not stand.written
 
 
+def _wait_for_apply(monkeypatch, stand: Stand, read_apply) -> int:
+    monkeypatch.setenv("RUN", "46728311370-1")
+    return _script().main(
+        ["--wait-for-apply", REPO, COMMIT, DIGEST],
+        run=stand,
+        read_apply=read_apply,
+        sleep=lambda s: None,
+    )
+
+
+def test_the_wait_for_the_apply_makes_no_aws_call(monkeypatch, capsys) -> None:
+    """The job runs this before it takes AWS credentials, so it must need none."""
+    stand = Stand()
+    stand.files = [{"filename": "infra/shadow/main.tf"}]
+    answers = iter([None, _apply()])
+    assert _wait_for_apply(monkeypatch, stand, lambda r, c: next(answers)) == 0
+    assert [c[0] for c in stand.calls] == ["gh"] * len(stand.calls)
+    assert not stand.written
+    out = capsys.readouterr().out.splitlines()
+    names = [name for name, _ in _script().Deploy(REPO, COMMIT, DIGEST, "1-1").steps()]
+    assert out[-1] == f"3 of {len(names)} steps passed, before the job takes AWS credentials."
+    assert [line for line in out if line.startswith("pass: ")] == [
+        f"pass: {name}" for name in names[:3]
+    ]
+
+
+def test_a_failed_apply_fails_the_wait_before_any_credential(monkeypatch, capsys) -> None:
+    stand = Stand()
+    stand.files = [{"filename": "infra/shadow/main.tf"}]
+    failed = _apply(conclusion="failure")
+    assert _wait_for_apply(monkeypatch, stand, lambda r, c: failed) == 1
+    number, _, _ = _failed(capsys.readouterr().out)
+    assert number == 3
+    assert [c[0] for c in stand.calls] == ["gh"] * len(stand.calls)
+
+
 def test_a_markdown_file_under_infra_needs_no_apply() -> None:
     stand = Stand()
     stand.files = [{"filename": "infra/shadow/README.md"}]
@@ -437,7 +473,7 @@ _NOT_A_DIGEST = "::error::The digest is not a sha256 digest. publish passed on n
         (
             [REPO, COMMIT],
             {"RUN": "1-1"},
-            "::error::Usage: deploy_shadow.py <owner/repo> <commit> <digest>",
+            "::error::Usage: deploy_shadow.py [--wait-for-apply] <owner/repo> <commit> <digest>",
         ),
     ],
 )
@@ -574,7 +610,8 @@ def test_the_deploy_job_runs_after_publish_in_shadow_one_at_a_time() -> None:
 
 def test_the_deploy_step_passes_the_digest_publish_attested_and_logs_out() -> None:
     steps = _job()["steps"]
-    (deploy,) = [s for s in steps if "deploy_shadow.py" in s.get("run", "")]
+    (deploy,) = [s for s in steps if "deploy_shadow.py" in s.get("run", "")
+                 and "--wait-for-apply" not in s["run"]]  # fmt: skip
     assert deploy["env"]["DIGEST"] == "${{ needs.publish.outputs.digest }}"
     assert deploy["env"]["SHA"] == "${{ github.sha }}"
     assert deploy["env"]["REPO"] == "${{ github.repository }}"
@@ -587,6 +624,25 @@ def test_the_deploy_step_passes_the_digest_publish_attested_and_logs_out() -> No
     assert role["with"]["role-to-assume"] == "${{ secrets.AWS_SHADOW_DEPLOY_ROLE_ARN }}"
     assert role["with"]["mask-aws-account-id"] is True
     assert steps.index(role) < steps.index(deploy)
+
+
+def test_the_job_waits_for_the_apply_before_it_takes_aws_credentials() -> None:
+    """The wait can outlast the deploy role's one-hour session, so it comes first."""
+    steps = _job()["steps"]
+    (wait,) = [s for s in steps if "--wait-for-apply" in s.get("run", "")]
+    (role,) = [s for s in steps if "configure-aws-credentials" in s.get("uses", "")]
+    assert steps.index(wait) < steps.index(role)
+    assert wait["run"] == (
+        'python3 scripts/deploy_shadow.py --wait-for-apply "$REPO" "$SHA" "$DIGEST"'
+    )
+    assert wait["env"]["GH_TOKEN"] == "${{ github.token }}"
+    assert not any("AWS" in key for key in wait["env"])
+    # It always runs, and a failure fails the job, or the wait slides back under the role.
+    assert "if" not in wait and "continue-on-error" not in wait
+    (deploy,) = [s for s in steps if s.get("name") == "Deploy the attested digest to shadow"]
+    for key in ("REPO", "SHA", "DIGEST", "RUN"):
+        assert wait["env"][key] == deploy["env"][key], key
+    assert wait["env"]["RUN"] == "${{ github.run_id }}-${{ github.run_attempt }}"
 
 
 def test_the_deploy_role_trusts_this_file() -> None:
