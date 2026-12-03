@@ -26,6 +26,7 @@ import pytest
 
 from ithildinruntime.core import (
     BlobRef,
+    Halt,
     InstrumentId,
     KeyExists,
     OrderIntent,
@@ -298,7 +299,9 @@ def test_4_a_replayed_stage_that_halts_where_shadows_did_not_differs(made: Repla
     journaled(made, HoldEntry(firing, "the book and the broker differ"), at)
     one = only(made.compare(at, replayer))
     assert one.end is Compared.DIFFERS, one.why
-    assert one.why.startswith("risk stored a halt on the replay alone")
+    # The replay keeps the words of a halt its stage made on purpose.
+    alone = "risk stored a halt on the replay alone: there is no stress record, so none holds"
+    assert one.why.startswith(alone), one.why
 
 
 def test_4_shadows_send_halt_reaches_the_record_that_explains_it(made: Replaying) -> None:
@@ -319,6 +322,94 @@ def test_4_shadows_send_halt_reaches_the_record_that_explains_it(made: Replaying
     assert one.end is Compared.EXPLAINED, one.why
     assert one.why.startswith(f"{SEND_STAGE} stored a halt on shadow alone: {why}")
     assert "which the quote's age that halted shadow's send stage explains" in one.why
+
+
+@pytest.mark.parametrize(
+    ("error", "ours", "theirs"),
+    [
+        (KeyError("SPY"), None, "risk raised KeyError"),
+        (KeyError("SPY"), "risk's own halt", "risk raised KeyError"),
+        (Halt("the caps are stale"), None, "the caps are stale"),
+    ],
+    ids=["its code raised, shadow went on", "its code raised, shadow halted", "it halted"],
+)
+def test_4_a_replayed_stage_that_raises_differs_in_its_own_words(
+    made: Replaying,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    ours: str | None,
+    theirs: str,
+) -> None:
+    import ithildinruntime.runtime.replay as replaying
+    from ithildinruntime.core import RISK_STAGE, DecisionResult, decode, result_key
+    from ithildinruntime.core.records import HaltRecord
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    at = made.decide(0)
+    if ours is not None:
+        store, key = made.made.store, result_key(DEPLOYMENT, RUN, at, RISK_STAGE)
+        found = decode(store.get(key), DecisionResult)
+        data = encode(replace(found, halt=HaltRecord(ours, None, (), (), ())))
+        store.replace_if_match(key, data, sha256_of(data), store.head(key).etag)
+
+    def broken(**_: object) -> Callable[..., DecisionResult]:
+        def handle(*_: object) -> DecisionResult:
+            raise error
+
+        return handle
+
+    # A replayed stage whose code raises reads as a halt, as the receive loop stores one, so a
+    # fault of the replay's own differs whether or not shadow's risk stage halted. A halt it
+    # raises on purpose keeps its own words.
+    monkeypatch.setattr(replaying, "risk_handler", broken)
+    one = only(made.compare(at, made.replayer))
+    assert one.end is Compared.DIFFERS, one.why
+    if ours is None:
+        assert one.why == f"risk stored a halt on the replay alone: {theirs}"
+    else:
+        assert one.why == f"risk halted on both sides: {ours} on shadow, {theirs} on the replay"
+
+
+def _send_halted(made: Replaying, at: datetime, why: str) -> None:
+    """Rewrite shadow's stored send result at `at` to say its send stage halted for `why`."""
+    from ithildinruntime.core import SEND_STAGE, DecisionResult, decode, result_key
+    from ithildinruntime.core.records import HaltRecord
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    store, key = made.made.store, result_key(DEPLOYMENT, RUN, at, SEND_STAGE)
+    sent = decode(store.get(key), DecisionResult)
+    data = encode(replace(sent, halt=HaltRecord(why, None, (), (), ())))
+    store.replace_if_match(key, data, sha256_of(data), store.head(key).etag)
+
+
+def test_4_a_takeover_journaled_from_the_decision_on_explains_shadows_send_halt(
+    made: Replaying,
+) -> None:
+    from ithildinruntime.journal import TakeoverEntry
+
+    at = made.decide(0)
+    _send_halted(made, at, "the broker refused the call")
+    # The takeover is journaled after the replay's copy ends, whatever time it carries.
+    takeover = TakeoverEntry("t", 2, None, None, at, BlobRef("orders.json", "0" * 64), ())
+    seq = journaled(made, takeover, at)
+    one = only(made.compare(at, made.replayer))
+    assert one.end is Compared.EXPLAINED, one.why
+    assert f"which the takeover at entry {seq} explains" in one.why
+
+
+def test_4_a_switch_off_journaled_before_the_decision_explains_no_send_halt(
+    made: Replaying,
+) -> None:
+    from ithildinruntime.journal import StrategyOffEntry
+
+    first = made.decide(0)
+    # Another strategy switched off before the second decision, so the replay's copy holds it,
+    # and it explains that strategy's orders alone.
+    journaled(made, StrategyOffEntry("another", "tag", first, "a drill", BY), first)
+    second = made.decide(1)
+    _send_halted(made, second, "the broker refused the call")
+    one = only(made.compare(second, made.replayer))
+    assert one.end is Compared.DIFFERS, one.why
 
 
 def _replayer(made: Replaying, **changes: object):

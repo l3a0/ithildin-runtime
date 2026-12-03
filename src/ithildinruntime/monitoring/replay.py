@@ -46,18 +46,20 @@ each verdict that differs is a difference of its own. A difference has a side.
 A side stopped where one of its stages halted alone, it planned fewer orders,
 or its gate refused or never judged an order the other side's gate passed.
 Otherwise both went on and planned differently, or a stage halted on both
-sides and its code raised on one of them. Two halts made on purpose agree,
-whatever their words, since a halt's words can hold the time it read or
-whether its alarm went out. A record of the journal reaches recover, risk,
+sides for different reasons. Two halts agree where their words do once the
+times they read, a quote's age and whether their alarm went out are set aside,
+since shadow reads the wall clock and sends alarms, and the replay does
+neither. Any other pair differs, so a form of words this misses pages rather
+than reading as a match. A record of the journal reaches recover, risk,
 portfolio and the send stage alone, since a model stage reads data alone.
 "From the decision on" means after the last entry the replay's journal copy
 holds, which the journal's order decides rather than the time an entry
 carries. These explain one.
 
 1. A halt shadow's send stage stored where the replay's send stage halted too
-   explains an order one side alone planned, or a verdict, where the replay
-   did not stop. It never explains a field of an order both sides planned,
-   since the send stage journals its plan before either halt.
+   explains a verdict one side never gave, where the replay did not stop.
+   The send stage journals its plan before either halt and asks the gate
+   after, so the halt can leave an order unjudged and changes nothing else.
 2. A `hold` no clear names, a kill switch pull not cleared, a loss stop fired
    and not cleared, or a strategy switched off from the decision on, explains
    a difference where shadow stopped.
@@ -72,8 +74,8 @@ carries. These explain one.
    Shadow's gate read the wall clock after the decision's time, and the
    replay's reads that time.
 
-A halt on the replay alone is never explained, nor is a stage whose code
-raised on one side where the other halted. Shadow's records hold one cause of
+A halt on the replay alone is never explained, nor is a stage that halted on
+both sides for different reasons. Shadow's records hold one cause of
 a halt on the replay alone, a clear journaled between the decision's time and
 shadow's send, and it reads as `differs` too. So does a clock fault or a late
 order on shadow, which the replay, on the decision's own time, cannot raise. A
@@ -158,7 +160,6 @@ __all__ = [
     "ReplayUnreadable",
     "Replayed",
     "Replayer",
-    "raised_halt",
 ]
 
 _FORMAT = 1
@@ -166,6 +167,13 @@ _FORMAT = 1
 ORDER_FIELDS = ("client_order_id", "strategy", "instrument", "qty", "type", "time_in_force")
 # A stored lookup's file, which a `read` entry names beside the captures.
 _LOOKUP = re.compile(r"lookup-[0-9]+\.json")
+# What a halt's words hold that differs between shadow and its replay, which `_plain` sets
+# aside: the alarm's fate, which only shadow sends, each time read, and a quote's age.
+_NOISE = (
+    (re.compile(r"(\. The alarm|, and that alarm) could not be sent.*\Z", re.S), ""),
+    (re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})?"), "<time>"),
+    (re.compile(r"\d+(\.\d+)? seconds old"), "<age> seconds old"),
+)
 # The kinds of entry a broker's own trade or order leaves, which the journal keeps unmatched.
 _OUTSIDE = (UnmatchedRecordEntry, UnmatchedFillEntry, UnmatchedOrderEntry)
 
@@ -183,14 +191,14 @@ class _Difference:
     """One difference between shadow and its replay, with what it touches.
 
     `stage` names a halt's stage, and is `None` for a difference in the orders
-    or the verdicts. `field` names the field of an order both sides planned that
-    differs. `orders` and `strategies` name the orders it touches.
+    or the verdicts. `unjudged` marks a verdict one side never gave. `orders` and
+    `strategies` name the orders it touches.
     """
 
     said: str
     side: _Side
     stage: str | None = None
-    field: str | None = None
+    unjudged: bool = False
     orders: frozenset[str] = frozenset()
     strategies: frozenset[str] = frozenset()
 
@@ -589,11 +597,9 @@ class _Comparing:
     def _inputs(self, at: datetime, shadow: _Shadow) -> ReplayInputs:
         """What the replay of the decision at `at` reads, from shadow's journal and results."""
         stage = self._stage
-        prefix = []
-        for entry, _ in shadow.entries:
-            if entry.built_at >= at:
-                break
-            prefix.append(entry)
+        # `_through` decides the cut, which `_explaining` reads too, so the two cannot drift.
+        through = _through(shadow, at)
+        prefix = [entry for entry, _ in shadow.entries if entry.seq <= through]
         records = [record for _, record in shadow.entries]
         reads = [r for r in records if isinstance(r, ReadEntry) and r.decision_at == at]
         recover = [r.ref for r in reads if r.stage == RECOVER_STAGE and not _is_lookup(r.ref)]
@@ -650,7 +656,7 @@ class _Comparing:
             why = f"the replay planned the same {count}, with the same verdicts and halts"
             return DecisionCompared(at, Compared.MATCHED, why)
         bound = _bound(at, stage.decisions)
-        standing = _explaining(shadow, at, bound, stage.send, halts, through)
+        standing = _explaining(shadow, at, bound, stage.send, halts)
         return _verdict(at, differences, standing)
 
     def _read(self, at: datetime, stage: str) -> DecisionResult | DecisionCompared:
@@ -679,9 +685,9 @@ def _halts_differ(name: str, ours: str | None, theirs: str | None) -> _Differenc
     if ours == theirs:
         return None
     if ours is not None and theirs is not None:
-        # Two halts made on purpose agree, since a halt's words can hold the time it read or
-        # whether its alarm went out. A stage whose code raised on one side differs.
-        if not (_raised(name, ours) or _raised(name, theirs)):
+        # Two halts agree only where their words do, once the times they read and whether their
+        # alarm went out are set aside. Any other pair differs, so a form missed here pages.
+        if _plain(ours) == _plain(theirs):
             return None
         said = f"{name} halted on both sides: {ours} on shadow, {theirs} on the replay"
         return _Difference(said, _Side.NEITHER, stage=name)
@@ -690,15 +696,12 @@ def _halts_differ(name: str, ours: str | None, theirs: str | None) -> _Differenc
     return _Difference(said, _Side.SHADOW if ours is not None else _Side.REPLAY, stage=name)
 
 
-def raised_halt(name: str, error: BaseException) -> str:
-    """The halt the replay gives a stage whose code raised `error` rather than halting."""
-    return f"{name} raised {type(error).__name__}"
-
-
-def _raised(name: str, reason: str) -> bool:
-    """Whether a halt is one `raised_halt` gave. Shadow's receive loop stores none, since it ends
-    the loop on a stage that raises."""
-    return reason.startswith(f"{name} raised ")
+def _plain(reason: str) -> str:
+    """A halt's words without what differs between shadow, on the wall clock, and its replay,
+    on the decision's own time: each time, a quote's age, and whether the alarm went out."""
+    for pattern, put in _NOISE:
+        reason = pattern.sub(put, reason)
+    return reason
 
 
 def _through(shadow: _Shadow, at: datetime) -> int:
@@ -748,13 +751,14 @@ def _explaining(
     bound: datetime,
     send_stage: str,
     halts: Mapping[str, tuple[str | None, str | None]],
-    through: int,
 ) -> list[_Explaining]:
     """Each record of shadow's standing at the decision at `at`, with what it can explain.
 
-    `through` is the last entry the replay's copy of the journal holds, so an entry after it
-    is one journaled from the decision on, whatever time it carries.
+    An entry after the last one the replay's copy of the journal holds is one journaled from
+    the decision on, whatever time it carries. `_through` decides that cut here, as it does for
+    the copy, so the two cannot drift.
     """
+    through = _through(shadow, at)
     found: list[_Explaining] = []
     # Each replayed stage's halt on shadow and on the replay, of which the send stage's counts.
     ours, theirs = halts.get(send_stage, (None, None))
@@ -829,13 +833,12 @@ def _verdict(
 
 
 def _in_orders(difference: _Difference) -> bool:
-    """An order one side alone planned, or a verdict, where the replay did not stop.
+    """A verdict one side never gave, where the replay did not stop.
 
-    Never a field of an order both sides planned, since the send stage journals its plan
-    before either halt, so a halt cannot have changed it.
+    The send stage journals its plan before either halt, so a halt changes no order either
+    side planned. It can stop a send before the gate judges an order, and nothing more.
     """
-    planned = difference.stage is None and difference.field is None
-    return planned and difference.side is not _Side.REPLAY
+    return difference.unjudged and difference.side is not _Side.REPLAY
 
 
 def _shadow_stopped(journal: frozenset[str]) -> Callable[[_Difference], bool]:
@@ -911,7 +914,6 @@ def _orders_differ(ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]) -
                 _Difference(
                     said,
                     _Side.NEITHER,
-                    field=name,
                     orders=frozenset({mine.client_order_id, other.client_order_id}),
                     strategies=frozenset({mine.strategy, other.strategy}),
                 )
@@ -961,6 +963,7 @@ def _verdicts_differ(
                     f"the gate {said[mine.get(name)]} {name} on shadow and "
                     f"{said[other.get(name)]} it on the replay",
                     side,
+                    unjudged=mine.get(name) is None or other.get(name) is None,
                     orders=frozenset({name}),
                     strategies=frozenset({strategies[name]} if name in strategies else ()),
                 )

@@ -104,7 +104,6 @@ from ithildinruntime.monitoring import (
     Replayed,
     ReplayInputs,
     ReplayUnreadable,
-    raised_halt,
 )
 
 from .alpha_worker import alpha_handlers
@@ -124,10 +123,10 @@ __all__ = ["PAGE", "REPLAY_LIMIT", "Reads", "Replayer", "read_by_send"]
 # measured. Two replays at once, as `@1` and `@2` can run after a restart, then hold at
 # most 128 MiB of the VM's 4 GiB. The replay-full page, at the share where every limit is
 # near, is the 1x alarm. The step to 10x it starts is a disk-backed mount of the replay's
-# own with a larger limit, which is configuration and infrastructure. The same page on that
-# limit starts the rewrite's planning, for a replay that starts from a folded copy of the
-# journal rather than its first entry. Either keeps the comparison's result, its format and
-# its key.
+# own with ten times this limit, a change to this constant in a release. The same page on
+# that limit, at 7.5 times this one, starts the rewrite's planning, for a replay that starts
+# from a folded copy of the journal rather than its first entry. Either keeps the
+# comparison's result, its format and its key.
 REPLAY_LIMIT = 64 * 1024 * 1024
 # The size of one page of the state mount, which is a tmpfs.
 PAGE = 4096
@@ -137,7 +136,9 @@ _OWNER_STEP = "none: the replay of a shadow decision sends nothing to any broker
 
 
 class Reads(Protocol):
-    """The one call the replayer makes on shadow's bucket, so it holds no way to write there."""
+    """The one call the replayer makes on shadow's bucket. The worker hands it a whole store,
+    so this states what the replayer calls rather than what it could. Monitoring's role may
+    write there only its own stage's blobs, its heartbeats, flags and load records."""
 
     def get(self, key: str) -> bytes: ...
 
@@ -145,7 +146,7 @@ class Reads(Protocol):
 class Replayer:
     """Runs one shadow decision's stages again, in a folder under `root`, on what shadow stored.
 
-    `source` reads shadow's bucket through `Reads`, which carries no write. `table` and
+    `source` reads shadow's bucket through `Reads`, its one call. `table` and
     `stress_moves` are the run's, and `deployment`, `run` and `release` name
     it. `limit` is the most bytes the folder may take.
     """
@@ -402,8 +403,8 @@ def _ran(
     except Halt as halt:
         return halt.reason
     except Exception as error:
-        # A fault of the replayed code, which the comparison tells from a halt made on purpose.
-        return raised_halt(name, error)
+        # A stage the receive loop would store a halt for, naming the error's type alone.
+        return f"{name} raised {type(error).__name__}"
     deployment, run = result.header.deployment, result.header.run
     try:
         storage.put_result(result_key(deployment, run, at, name), result)
