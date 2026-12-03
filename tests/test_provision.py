@@ -1249,10 +1249,15 @@ ELSEWHERE = SYNCED.replace("A9FEA97B (169.254.169.123)", "B97DBE7B (185.125.190.
 class Chrony:
     """A stand-in for systemctl and chronyc, which answers each read of chrony's state in turn."""
 
-    def __init__(self, reads: list[str], restart: int = 0, read_code: int = 0) -> None:
+    def __init__(
+        self, reads: list[str], restart: int = 0, read_code: int = 0, conf: Path | None = None
+    ) -> None:
         self.reads = reads
         self.restart = restart
         self.read_code = read_code
+        self.conf = conf
+        # What chrony's file held when chrony was restarted.
+        self.restarted_on: list[str] = []
         self.ran: list[list[str]] = []
 
     def __call__(
@@ -1261,8 +1266,12 @@ class Chrony:
         self.ran.append(argv)
         if argv[0] == "systemctl":
             assert argv == ["systemctl", "restart", "chrony.service"]
+            assert timeout == provision.RESTART_TIMEOUT
+            if self.conf is not None:
+                self.restarted_on.append(self.conf.read_text())
             return subprocess.CompletedProcess(argv, self.restart, "", "Job failed\n")
         assert argv == ["chronyc", "-n", "tracking"]
+        assert timeout == provision.CHRONYC_TIMEOUT
         out = self.reads.pop(0) if len(self.reads) > 1 else self.reads[0]
         return subprocess.CompletedProcess(argv, self.read_code, out, "506 Cannot talk to daemon\n")
 
@@ -1277,8 +1286,11 @@ def test_amazon_time_sync_is_chronys_one_source_and_no_other_file_is_read() -> N
     """Ubuntu's NTS pools come back neither by this file nor by a directory it reads."""
     lines = provision.CHRONY.splitlines()
     assert sources(provision.CHRONY) == ["server 169.254.169.123 prefer iburst minpoll 4 maxpoll 4"]
-    directives = {line.split(" ", 1)[0] for line in lines if line and not line.startswith("#")}
-    assert directives.isdisjoint({"confdir", "sourcedir", "include", "authselectmode"})
+    # Every directive, so none of Ubuntu's returns: no `confdir`, `sourcedir` or `include`
+    # of other files, no `authselectmode`, no list of leap seconds the server smears, and no
+    # `allow` or `cmdallow` that would serve time or commands past the host.
+    directives = [line.split(" ", 1)[0] for line in lines if line and not line.startswith("#")]
+    assert directives == ["server", "makestep", "driftfile", "logdir", "maxupdateskew", "rtcsync"]
     assert not any(word.startswith("nts") for line in lines for word in line.split())
     assert "makestep 1 3" in lines
     # The address the runtime's own clock check asks first is the one chrony follows.
@@ -1291,10 +1303,14 @@ def test_ubuntus_file_is_replaced_chrony_restarted_and_the_step_waits_for_its_sy
 ) -> None:
     conf = tmp_path / "chrony.conf"
     conf.write_text(UBUNTU_CHRONY)
-    chrony, pauses = Chrony([FREE, FREE, SYNCED]), []
+    # A mode the step must change, so a write that keeps the old file's mode fails.
+    conf.chmod(0o600)
+    chrony, pauses = Chrony([FREE, FREE, SYNCED], conf=conf), []
     provision.keep_time(chrony, pauses.append, conf)
     assert conf.read_text() == provision.CHRONY
     assert conf.stat().st_mode & 0o777 == 0o644
+    # chrony restarted on the new file, never on Ubuntu's.
+    assert chrony.restarted_on == [provision.CHRONY]
     assert chrony.ran[0] == ["systemctl", "restart", "chrony.service"]
     assert chrony.ran[1:] == [["chronyc", "-n", "tracking"]] * 3
     assert pauses == [provision.CLOCK_PAUSE] * 2
@@ -1313,6 +1329,16 @@ def test_a_file_already_written_restarts_nothing(tmp_path: Path) -> None:
     [
         (FREE, 0, "its reference is none and its leap status Not synchronised"),
         (ELSEWHERE, 0, "its reference is 185.125.190.123 and its leap status Normal"),
+        (
+            SYNCED.replace(": Normal", ": Not synchronised"),
+            0,
+            "its reference is 169.254.169.123 and its leap status Not synchronised",
+        ),
+        (
+            SYNCED.replace(": Normal", ": Insert second"),
+            0,
+            "its reference is 169.254.169.123 and its leap status Insert second",
+        ),
         (SYNCED, 1, "its reference is none and its leap status unread, 506 Cannot talk to daemon"),
         ("", 0, "its reference is none and its leap status missing"),
     ],

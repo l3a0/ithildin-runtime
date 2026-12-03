@@ -623,7 +623,8 @@ def _provisioning() -> dict[str, str]:
         (*stays, timeout["pin"]),
     )
     hook = _oneshot(
-        "complete the group's launch hook once the release is verified and pulled",
+        "complete the group's launch hook once the release is verified and pulled and the "
+        "clock is synchronised",
         f"{_PROVISION} hook",
         (
             "Requires=ithildin-settings.service ithildin-firewall.service "

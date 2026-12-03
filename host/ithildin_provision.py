@@ -63,12 +63,13 @@ SHA-256, and installs them with item 6.
    left in and overruled with `authselectmode ignore`. The hook requires this unit, so
    a VM whose clock never synchronises is never put in service, and it pages.
 
-Nothing it prints names a credential, an address or an account, so no AWS answer's
-message is printed, only its code. Each failure ends with 1 and one line saying why,
-and the unit's `OnFailure` handler pages it with that line, except the settings step's
-own, which comes before the push topic's address exists. So the session-ready check,
-which infra/shadow holds beside the VM group, catches a VM that never gets that far before a
-session, and the dead-man check catches one that reboots into that failure during one.
+Nothing it prints names a credential, an account or an address other than a time
+server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
+and one line saying why, and the unit's `OnFailure` handler pages it with that line,
+except the settings step's own, which comes before the push topic's address exists. So
+the session-ready check, which infra/shadow holds beside the VM group, catches a VM that
+never gets that far before a session, and the dead-man check catches one that reboots into
+that failure during one.
 """
 
 from __future__ import annotations

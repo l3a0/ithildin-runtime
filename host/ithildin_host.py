@@ -307,6 +307,13 @@ def alarm_text(
             "run `systemctl start ithildin-stop.service`, then `systemctl start "
             "ithildin-start.service`, which checks the pin again and starts the run."
         )
+    elif unit == "ithildin-clock.service":
+        # The launch hook requires the clock step, and starting the step alone starts no hook.
+        again = (
+            "run `systemctl reset-failed ithildin-clock.service`, then `systemctl restart "
+            "ithildin-hook.service`, which runs the clock step again before the hook. At a "
+            "launch, the group replaces the VM if the hook's heartbeat runs out first."
+        )
     body = (
         f"{unit} {headline}, {then}.{why}{first} Its result is {result}, its main process last "
         f"ended with status {status}, and it has restarted {restarts} times since its last "
