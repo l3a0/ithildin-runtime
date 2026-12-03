@@ -149,7 +149,7 @@ from ithildinruntime.core import (
 from ithildinruntime.core.broker_step import leg_name, pair_step
 from ithildinruntime.journal import DOUBTFUL, NOT_SENT, DecisionEntry, View
 
-from .account import Account
+from .account import Account, broker_at
 from .alarms import CLAIM_TAKEN, LEGS_STAND, NOTHING_SENT, OTHER_PLAN
 from .inputs import read_inputs
 from .lease import LeaseHeld
@@ -336,7 +336,7 @@ class SendStage:
 
         # Step 3
         account.settle(report)
-        path = account.path(brokers(at), report)
+        path = account.path(broker_at(brokers, at, decision.names), report)
         view = account.view(report)
         made = read_broker(path, fills_since(view))
         capture = decision.fresh(

@@ -6,6 +6,7 @@ no test here calls what it looks for.
 
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -165,6 +166,47 @@ def test_3_the_order_path_holds_one_call_of_a_brokers_submit_and_one_of_its_own(
     assert hits.count("self._broker") == 4
     # A cancel is called once, through `_called`, as each read is.
     assert hits.count("b.cancel") == 1
+
+
+def test_3_ithildin_status_names_a_journal_entrys_key_only_to_read_its_stored_time() -> None:
+    """The exemption names a key and not how it is used, so a write at it would pass it."""
+    where = "src/ithildinruntime/runtime/ithildin/reads.py"
+    source = (REPO / where).read_text()
+    hits = [h.what for h in found_in(source, where) if h.kind == "entry"]
+    # Its import, and the one call below.
+    assert hits == ["journal_entry_key", "journal_entry_key"]
+    calls = [
+        node
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "stored"
+        and node.args
+        and isinstance(node.args[0], ast.Call)
+        and isinstance(node.args[0].func, ast.Name)
+        and node.args[0].func.id == "journal_entry_key"
+    ]
+    # `_Reader.stored` asks the store's `head` of the key it is given. The `status` tests hold it
+    # to that, since their store raises on every write.
+    assert len(calls) == 1
+    # And the file names none of the store's writes or a stage's, called or not, calls the
+    # journal's `record` nowhere, and builds each `Journal` it calls by name with no writer, which
+    # `record` needs. The check reads names in the source, so a write reached another way passes
+    # it, such as through a helper imported by a bare name, a method named in a string, or a
+    # `record` or a `Journal` bound to another name first. The `status` tests' store, which raises
+    # on every write, is what catches such a write, and only on a path those tests run.
+    writes = {"create", "replace_if_match", "delete_if_match", "announce", "put", "put_result"}
+    tree = ast.parse(source)
+    named = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    assert not named & writes
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
+    assert not [n for n in calls if isinstance(n.func, ast.Attribute) and n.func.attr == "record"]
+    journals = [n for n in calls if isinstance(n.func, ast.Name) and n.func.id == "Journal"]
+    assert journals
+    for n in journals:
+        assert len(n.args) <= 2
+        assert not [a for a in n.args if isinstance(a, ast.Starred)]
+        assert all(k.arg not in {"writer", None} for k in n.keywords)
 
 
 def test_3_what_is_out_of_the_sweeps_reach() -> None:

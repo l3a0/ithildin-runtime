@@ -80,5 +80,10 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "absent-switch": Drill("An absent switch", "paper", push=False),
         "absent-partition": Drill("An absent partition", "paper", push=False),
         "push-topic": Drill("The push topic", "paper", push=True),
+        "switch-cancel-late": Drill(
+            "A cancel the kill switch's pass waits on, left pending past its deadline",
+            "paper",
+            push=True,
+        ),
     }
 )

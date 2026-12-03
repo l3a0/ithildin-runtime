@@ -318,7 +318,7 @@ def test_the_modes_with_no_broker_are_the_ones_execution_builds_none_for() -> No
     built = {
         mode
         for mode in (Mode.SHADOW, Mode.PAPER)
-        if not isinstance(_brokers(mode, None, None, "a", None, "d", "r", Faults()), Halt)
+        if not isinstance(_brokers(mode, None, None, "a", None, "d", "2026-11-03", Faults()), Halt)
     }
     assert REAL_NO_BROKER == {Mode.SHADOW, Mode.PAPER} - built
     assert built == {Mode.SHADOW}

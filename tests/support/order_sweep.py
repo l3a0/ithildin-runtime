@@ -86,6 +86,9 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     # The simulated broker's cancel, which a test calls by hand as a person at the broker's site
     # would, so the pass's next read no longer lists a row whose cancel by its id is unsettled.
     ("tests/test_row_cancel.py", "call"): frozenset({"sim.cancel"}),
+    # The simulated broker's cancel under a drill's fault, which a test calls by hand to show what
+    # the fault does to one cancel before the kill switch's pass meets it (#326).
+    ("tests/test_drill_faults.py", "call"): frozenset({"broker.cancel"}),
     ("tests/support/broken_paths.py", "call"): frozenset({"_broker", "submit", "_submit"}),
     ("tests/support/relay_broker.py", "call"): frozenset({"submit", "cancel"}),
     ("tests/test_broker_cases.py", "call"): frozenset({"cancel", "find_order"}),
@@ -108,8 +111,9 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     (_PATH, "inside"): frozenset({"Shared", "Unstored", "cleared", "called", "record_of"}),
     (_ACCOUNT, "inside"): frozenset({"Shared", "Unstored"}),
     # The one file that builds a broker, by the mode.
+    # It also reads shadow's drill blob into the faults the simulated broker takes (#326).
     ("src/ithildinruntime/runtime/execution_worker.py", "import"): frozenset(
-        {"Faults", "SimulatedAccount", "StoredPrices", "SimulatedBroker"}
+        {"Faults", "SimulatedAccount", "StoredPrices", "SimulatedBroker", "read_drill"}
     ),
     # The opening of a backtest's or shadow's account, which hands the simulated broker's class to
     # `open_account`, whose static methods write its first call and check which calls its log
@@ -118,6 +122,9 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     # The replay's copy of shadow's journal as it stood at a decision, written into a folder store
     # of the replay's own, which never reaches the bucket the entries were read from (#390).
     ("src/ithildinruntime/runtime/replay.py", "entry"): frozenset({"journal_entry_key"}),
+    # `ithildin status`'s `head` of the newest clear's entry, for the time the store stored it.
+    # The command only reads, and its tests run it on a store whose every write raises (#368).
+    ("src/ithildinruntime/runtime/ithildin/reads.py", "entry"): frozenset({"journal_entry_key"}),
     # The measurement a person runs, which reads the bars and holds no broker and no account.
     ("src/ithildinruntime/runtime/stress_move.py", "reach"): frozenset({"getattr", "vars"}),
 }
