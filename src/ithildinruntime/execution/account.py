@@ -3,6 +3,8 @@
 The worker builds one `Account` and keeps it across decisions, because a cold
 view of a long journal is slow and because the account keeps each answer the
 journal has not taken. `path` gives the `OrderPath` for one decision's broker.
+`broker_at` builds that broker from a run's builder, and where the builder is
+`Drilled`, names the drill blob that shaped it in the decision's headers.
 
 A stage reads the journal through `view`, and reads the day's loss of a
 decision that has halted through `loss`, with no broker. It reads the clock's
@@ -22,10 +24,12 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable
 from datetime import datetime
+from typing import Protocol, runtime_checkable
 
 from ithildinruntime.core import (
     Alarm,
     Alerts,
+    BlobRef,
     BlobStore,
     Broker,
     Clock,
@@ -63,7 +67,39 @@ from .lease import AccountLease, Holder
 from .order_path import Named, OrderPath, Shared, Unread, Unstored, judged, quietly, read_loss
 from .patience import Patience, Tries, code_of
 
-__all__ = ["Account", "StageRecord"]
+__all__ = ["Account", "Drilled", "StageRecord", "broker_at"]
+
+
+@runtime_checkable
+class Drilled(Protocol):
+    """A run's builder of brokers that says which drill blob shaped each broker it builds.
+
+    Shadow's is one: it reads the run's drill blob at each build, and a
+    blob that names faults shapes how its simulated broker answers.
+    """
+
+    def __call__(self, at: datetime) -> Broker: ...
+
+    def drilled(self, at: datetime) -> tuple[Broker, BlobRef | None]:
+        """The broker for the decision at `at`, and the drill blob read for it, or `None`."""
+        ...
+
+
+def broker_at(
+    brokers: Callable[[datetime], Broker], at: datetime, names: Callable[[BlobRef], None]
+) -> Broker:
+    """The broker `brokers` builds for the decision at `at`, naming any drill blob it read.
+
+    `names` is the decision's, so the blob's key and SHA-256 go in every header
+    the decision writes from then on, as each input's do.
+    """
+    if not isinstance(brokers, Drilled):
+        return brokers(at)
+    broker, ref = brokers.drilled(at)
+    if ref is not None:
+        names(ref)
+    return broker
+
 
 # What a stage may record: a read of the broker, what it says became of an order, a plan, a
 # record the broker booked, what the platform did not send, and the kill switch's cancels done.

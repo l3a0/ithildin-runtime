@@ -95,7 +95,7 @@ from ithildinruntime.journal import (
     View,
 )
 
-from .account import Account
+from .account import Account, broker_at
 from .alarms import NOT_SETTLED, OPEN_PAST_CLOSE
 from .order_path import OrderPath, Outage
 from .sync import UNSETTLED, account_moved, checked_read, differences, keeper, same_cause
@@ -193,7 +193,7 @@ class RecoverStage:
             _ = view.book
         if account.journal_holds(view, report):
             view = account.view(report)
-        path = account.path(brokers(at), report)
+        path = account.path(broker_at(brokers, at, decision.names), report)
         view = self._settled(decision, path, view, at, report)
 
         _, _, view, _ = checked_read(

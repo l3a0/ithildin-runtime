@@ -8,10 +8,14 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    it is handed and none by default. Test 2 of #4 hands it the ones it replays.
 2. Shadow trades through the same simulated broker, over the store the entry
    point hands it, which is `S3Store`. It takes its faults at each build of the
-   broker, for each decision and each kill switch pass, from `_drilled`, which
-   returns none until #326 reads the run's own drill blob there. A shadow run
-   handed faults through the constructor halts instead, so a fault meant for a
-   test never reaches shadow by that route.
+   broker, for each decision and each kill switch pass, from the run's own
+   drill blob, which `_drilled` reads and only the owner writes. An absent
+   blob names no fault. A blob that cannot be read or names a fault wrongly
+   halts the decision it is read for, and the kill switch's pass runs with no
+   fault instead, so a drill never stops a cancel. Each decision a blob shaped
+   names it by its SHA-256 in every header it writes. A shadow run handed
+   faults through the constructor halts instead, so a fault meant for a test
+   never reaches shadow by that route.
 3. The replay of a shadow decision, `runtime/replay.py`, hands the worker its
    broker through `brokers`, an explicit argument that no mode chooses. That
    broker, `StoredBrokers`, answers each call from what shadow stored for the
@@ -56,6 +60,7 @@ from ithildinruntime.core import (
     AccountRead,
     Ack,
     Alerts,
+    BlobRef,
     BlobStore,
     Broker,
     BrokerOrder,
@@ -76,8 +81,10 @@ from ithildinruntime.core import (
     Retry,
     StageKind,
     Storage,
+    drill_faults_key,
     encode,
     read_records,
+    sha256_of,
 )
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import (
@@ -87,7 +94,7 @@ from ithildinruntime.execution.alarms import (
     SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
 )
-from ithildinruntime.execution.brokers.faults import Faults
+from ithildinruntime.execution.brokers.faults import Faults, read_drill
 from ithildinruntime.execution.brokers.log import SimulatedAccount
 from ithildinruntime.execution.brokers.prices import StoredPrices
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
@@ -261,13 +268,17 @@ class ExecutionWorker:
                 # Recover pages the worker's own halt at every decision, so the read does not.
                 reported=self._brokers if isinstance(self._brokers, Halt) else None,
             )
-        # The kill switch's pass, which the loop's kept handler runs.
+        # The kill switch's pass, which the loop's kept handler runs. On shadow it builds its
+        # broker with no fault where the drill blob cannot be read, so a drill stops no cancel.
+        switch_brokers = self._brokers
+        if isinstance(switch_brokers, _Shadow):
+            switch_brokers = switch_brokers.lenient()
         hashes = (
             table.hashes_for(SEND_STAGE) if SEND_STAGE in {r.name for r in table.stages} else {}
         )
         self.switch = KillSwitch(
             self.account,
-            self._brokers,
+            switch_brokers,
             store,
             storage,
             clock,
@@ -438,7 +449,8 @@ def _brokers(
     """One decision's broker as the mode builds it, or why this run has none.
 
     `faults` is what a backtest's simulated broker fails by. Shadow takes its own from
-    `_drilled` at each build, and halts where it is handed any here.
+    its run's drill blob at each build, through `_Shadow`, and halts where it is handed
+    any here.
     """
     try:
         known = Mode(mode)
@@ -449,10 +461,12 @@ def _brokers(
             if faults != Faults():
                 return Halt(
                     f"{SHADOW_NO_BROKER} for a run handed faults, which only a backtest takes. "
-                    "A drill on shadow reads them from the run's own blob (#326)"
+                    "A drill on shadow reads them from the run's own blob"
                 )
-            return _simulated(
-                store, storage, account, clock, deployment, run, lambda: _drilled(storage, run)
+            return _Shadow(
+                _simulated(store, storage, account, clock, deployment, run),
+                storage,
+                drill_faults_key(deployment, run),
             )
         case Mode.PAPER:
             return Halt(f"no broker is built on paper until {_PAPER} is, once {_SHADOW} is closed")
@@ -465,7 +479,8 @@ def _brokers(
             "no broker is built for a backtest over any store but a folder, since nothing its "
             "account stores elsewhere can be deleted"
         )
-    return _simulated(store, storage, account, clock, deployment, run, lambda: faults)
+    built = _simulated(store, storage, account, clock, deployment, run)
+    return lambda at: built(at, faults)
 
 
 def _simulated(
@@ -475,30 +490,81 @@ def _simulated(
     clock: Clock,
     deployment: str,
     run: str,
-    faults: Callable[[], Faults],
-) -> Callable[[datetime], Broker]:
-    """The simulated broker over one log, built afresh for each decision with `faults()`."""
+) -> Callable[[datetime, Faults], Broker]:
+    """The simulated broker over one log, built afresh for each decision with its faults."""
     log = SimulatedAccount.load(store, account, secrets.token_hex(16))
 
-    def broker(at: datetime) -> Broker:
+    def broker(at: datetime, faults: Faults) -> Broker:
         prices = StoredPrices(storage, deployment, run, at)
-        return SimulatedBroker(log, clock, prices, faults())
+        return SimulatedBroker(log, clock, prices, faults)
 
     return broker
 
 
-def _drilled(storage: Storage, run: str) -> Faults:
-    """The faults shadow's run `run` is drilled with: none, until #326 reads its drill blob.
+class _Shadow:
+    """Shadow's broker for each decision, with the faults its run's drill blob names then.
 
-    It runs at each build of the broker, the kill switch's pass included. Once
-    #326 reads the blob, one that cannot be read halts the decision it is read
-    for and must never stop the kill switch's pass, which then runs with no
-    fault. A restarted worker draws a new writer for its log, so a fault that
-    edits a call, such as a lost answer, may act again after a restart, and
-    #326's drills allow for that.
+    The blob is read at each build, so one the owner writes while the worker
+    runs reaches the next decision and the next pass of the kill switch. An
+    absent blob names no fault. `drilled` gives the blob's key and SHA-256
+    with the broker, so each decision it shaped names it in its headers.
+    Where the blob cannot be read or names a fault wrongly, a strict build
+    halts the decision, and a lenient one, the kill switch's, builds the
+    broker with no fault, because nothing a drill writes may stop a cancel.
+
+    The faults act on cancels alone and end at their own time, as
+    `read_drill` says, so a restarted worker, whose log has a new writer,
+    reads the same faults and ends them at the same time.
     """
-    del storage, run
-    return Faults()
+
+    def __init__(
+        self,
+        build: Callable[[datetime, Faults], Broker],
+        storage: Storage,
+        key: str,
+        *,
+        strict: bool = True,
+    ) -> None:
+        self._build = build
+        self._storage = storage
+        self._key = key
+        self._strict = strict
+
+    def lenient(self) -> _Shadow:
+        """The same builder, which builds with no fault where the blob cannot be used."""
+        return _Shadow(self._build, self._storage, self._key, strict=False)
+
+    def __call__(self, at: datetime) -> Broker:
+        return self.drilled(at)[0]
+
+    def drilled(self, at: datetime) -> tuple[Broker, BlobRef | None]:
+        try:
+            ref, faults = _drilled(self._storage, self._key)
+        except Halt:
+            if self._strict:
+                raise
+            ref, faults = None, Faults()
+        return self._build(at, faults), ref
+
+
+def _drilled(storage: Storage, key: str) -> tuple[BlobRef | None, Faults]:
+    """The drill blob at `key` and the faults it names, or no blob and no fault where none is.
+
+    A store that does not answer halts, as `Storage.find_blob` does, and so
+    does a blob `read_drill` refuses, naming the key and why.
+    """
+    data = storage.find_blob(key)
+    if data is None:
+        return None, Faults()
+    try:
+        faults = read_drill(data)
+    except ValueError as error:
+        raise Halt(
+            f"{key} holds no drill shadow's simulated broker can take, since {error}. A blob "
+            "under runs/ cannot be rewritten, so each later decision of this run halts on it, "
+            "the kill switch still cancels with no fault, and the next run reads a blob of its own"
+        ) from None
+    return BlobRef(key, sha256_of(data)), faults
 
 
 @dataclass(frozen=True)

@@ -285,7 +285,7 @@ MODES = {
     "shadow handed a fault": (
         Mode.SHADOW,
         "no broker is built on shadow for a run handed faults, which only a backtest takes. A "
-        "drill on shadow reads them from the run's own blob (#326)",
+        "drill on shadow reads them from the run's own blob",
     ),
     "paper": (
         Mode.PAPER,

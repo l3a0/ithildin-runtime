@@ -73,7 +73,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.journal import ENDED, lone_legs, planned_orders
 
-from .account import Account
+from .account import Account, broker_at
 from .alarms import CLOSE_READ, LONE_LEG
 from .recover import fills_since
 from .sync import UNSETTLED, checked_read, same_cause
@@ -179,7 +179,7 @@ class CloseStage:
                 f"settles nothing, and the next recover settles each order no answer settled: "
                 f"{said}"
             )
-        path = account.path(brokers(at), report)
+        path = account.path(broker_at(brokers, at, decision.names), report)
         _, _, view, seq = checked_read(
             account,
             path,

@@ -1192,7 +1192,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills run then too. Each check only reads or asks, so none changes what the session does, apart from the supervisor's restart, which the last drill makes on purpose.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills run then too. Each check only reads or asks, so none changes what the session does, apart from two that change it on purpose: the supervisor's restart, and the late cancel's drill, which pulls the kill switch and halts the run.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -1210,6 +1210,7 @@ Run them in this order, and record each run, a failed one included, apart from t
 4. [Drill an absent partition](#drill-an-absent-partition).
 5. [Drill the push topic](#drill-the-push-topic).
 6. [Drill a supervisor restarted mid-run](#drill-a-supervisor-restarted-mid-run).
+7. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
 
 [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has three more rows whose steps name shadow, and this page gives no steps for them yet.
 
@@ -1228,7 +1229,7 @@ AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin drill reco
 1. `--drill` names the drill by the short name in the table below.
 2. `--session` is the New York date of the session the drill ran in. Record the drill that day, while what it showed is fresh. Run a drill only once the session's plan is stored, since the record takes its digest from the plan. The command refuses a session with no plan, a plan that names no digest, a plan of another deployment, session or mode, a session with no supervisor start on the plan's release, and one where a start from the first on the plan's release on ran another release. A start before that first one released no worker, so the command passes it over. A failure that a refused session shows goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as a dated comment, in the same form as a record, leaving out `by` and naming nothing item 5 rules out of a note.
 3. `--outcome` is `held` only where every expectation of the drill held, and `failed` otherwise.
-4. `--push arrived` or `--push missing` is needed on the two drills that page, and refused on the others.
+4. `--push arrived` or `--push missing` is needed on the three drills that page, and refused on the others.
 5. `--note` says what the drill showed in one line, naming no address, account id, ARN, queue URL, instance id, the push topic's name, the dead-man check's ping id or a boot id, because a note may be quoted on this public repository's issues. The command refuses a note that holds what has the form of one of these, and names what it found. It allows the session's own release digest, the one its plan names, and checks any other digest like the rest of the note, so a registry's host in front of the digest is refused like any other address. It checks the note of a session it refuses or whose plan it cannot read too, so a failure posted on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) has passed the check. Where it accepted no plan of the session, it passes over no digest, so leave the digest out of that note. A name with no fixed form, such as the push topic's, it cannot tell from other words, so leave it out.
 
 The command takes the digest from the session's plan, names the deployment whose plan it read, names the caller by the ARN STS gives the login, and writes the record create-only at `drills/<drill>/<UTC time>.json`, as `core/drills.py` says. It prints where the record went and what it holds. The caller's ARN names the account, so a record quoted on an issue leaves out its `by`.
@@ -1243,6 +1244,7 @@ The command takes the digest from the session's plan, names the deployment whose
 | `absent-partition` | An absent partition | No |
 | `push-topic` | The push topic | Yes |
 | `supervisor-restarted` | A supervisor restarted mid-run | Yes |
+| `switch-cancel-late` | A cancel the kill switch's pass waits on, left pending past its deadline | Yes |
 
 #### Drill the metadata fence
 
@@ -1337,6 +1339,62 @@ Slice 1 runs one supervisor, so while the host restarts it nothing watches the r
 6. **Expect the run to go on.** After the decision, `AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin status --account shadow1` shows its stages' results, and after the close, the run's stop.
 
 The row's third expectation, that a deadline which lapsed while the supervisor was down halts the run once it is back, needs an order left in doubt, which shadow's simulated broker does not leave. `tests/test_supervisor.py`'s `test_a_deadline_that_lapses_while_the_supervisor_is_down_halts_the_run_once_it_is_back` holds it. Say so in the note, and record with `--drill supervisor-restarted --push arrived` where steps 3 to 6 held.
+
+#### Drill the late cancel under a pulled switch
+
+The kill switch's pass pages a cancel it waits on that is still pending past its deadline, and the paper gate needs that page seen on a phone from a running worker. Alpaca's paper account cannot hold a cancel unconfirmed on demand, so the drill runs on shadow, whose simulated broker reads a fault from the run's own drill blob at each build. The fault `lose_confirmation` lands the cancel and loses its answer and every lookup of the order until an end the blob names, so the pass cannot confirm the cancel, the deadline passes, and from the end the pass's own lookup settles it. [The kill switch's late-cancel row](halts-and-drills.md#alarms-on-the-order-path) says what the page holds, and `tests/test_drill_faults.py` runs these steps in a backtest.
+
+The drill runs from the laptop, in a weekday session whose plan sends an order, and only one such session's orders are lost to it. Its times are counted from the close, and on a full December day the close is 21:00 UTC.
+
+**Table:** The drill's times on a full December day
+
+| When | Time | What happens |
+| --- | --- | --- |
+| close−20 | 20:40 UTC | The session's decision sends its orders |
+| close−15 | 20:45 UTC | The last moment to pull, so the pull's deadline falls before the fault's end |
+| close−12 | 20:48 UTC | The fault's end |
+| close−10 | 20:50 UTC | The cancel cutoff, the latest end the blob takes |
+
+1. **Find a resting order.** After the decision, read the send stage's outcome, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`, and expect at least one client order id. None means the plan sent no order, so the session is no drill, and nothing is recorded.
+
+   ```bash
+   aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | select(.state == "Acknowledged") | .client_order_id'
+   ```
+
+2. **Write the fault in a file and check it.** Name one of those ids, with the end at close−12 as a UTC time. The check prints the fault, or why the blob would be refused. A blob under `runs/` cannot be rewritten, and one shadow refuses halts each later decision of that run, so check before writing.
+
+   ```bash
+   f=$(mktemp); printf '{"format": 1, "cancels": {"<client order id>": {"fault": "lose_confirmation", "until": "<YYYY-MM-DD>T20:48:00Z"}}}' > "$f"
+   uv run --locked python -c 'import sys; from ithildinruntime.execution.brokers.faults import read_drill; print(read_drill(open(sys.argv[1], "rb").read()))' "$f"
+   ```
+
+3. **Write the blob, then pull at once, by close−15.** The write is create-only, so `PreconditionFailed` means the run holds a blob already, and the drill stops there.
+
+   ```bash
+   aws s3api put-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key runs/shadow/<YYYY-MM-DD>/drills/faults.json --body "$f" --if-none-match '*'
+   AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin switch pull --account shadow1
+   ```
+
+   The tool waits two minutes for `switch_done`, finds none, says to pull the switch again and exits with code 4. Do not pull again: the drill expects the cancel unconfirmed.
+4. **Expect the pages in this order.**
+   1. Within seconds, that the kill switch's cancels are not done, naming the failed lookup of the order the blob names. The other orders' cancels land.
+   2. No late-cancel page before the deadline, 2 minutes after the pull's first cancel.
+   3. Past the deadline, the late-cancel page, which names the order's client order id and its broker id, and the supervisor's page that it halted the run on a cancel left `CancelSent` past its deadline.
+   4. From the fault's end, no new page. The pass's lookup settles the order as cancelled and journals `switch_done`, and no cancel is sent again.
+5. **Clear the switch** once the end has passed. The line says whether `switch_done` is journaled, and it must be.
+
+   ```bash
+   AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin switch clear --account shadow1 --reason "drill of the late cancel page, done"
+   ```
+
+6. **Clear the holds at the next session's start.** The run's halt holds every strategy only from the next session's start, so after that start and before its decision at close−20, list the holds and clear each strategy's once.
+
+   ```bash
+   AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin halt explain --account shadow1
+   AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin halt clear --account shadow1 <haltid> --reason "drill of the late cancel page"
+   ```
+
+Record with `--drill switch-cancel-late --session <YYYY-MM-DD> --outcome held --push arrived` where every page of step 4 came in that order and the order settled from the end, and with `--outcome failed` otherwise, with `--push missing` where the late-cancel page never arrived. The note says which pages came and when the order settled.
 
 ### Publish the runtime's image
 
