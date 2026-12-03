@@ -655,41 +655,97 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
 BASELINES = {"t4g.small": 0.20, "t4g.medium": 0.20, "t4g.large": 0.30, "t4g.xlarge": 0.40}
 
 
+# A quoted EC2 machine type: a family, which may hold a hyphen as `m7i-flex` does, then a size,
+# which may be a metal size such as `metal-24xl`. The whole quoted string must be the type, so a
+# sentence that names one is not read, and neither is an RDS or cache type such as `db.t4g.large`.
+MACHINE_TYPE = re.compile(
+    r'"([a-z][a-z0-9-]*\.(?:nano|micro|small|medium|large|[0-9]*xlarge|metal(?:-[0-9]+xl)?))"'
+)
+
+# Every file OpenTofu reads configuration or inputs from.
+TOFU_FILES = ("*.tf", "*.tofu", "*.tfvars", "*.tf.json", "*.tofu.json", "*.tfvars.json")
+
+
+def machines_named_under(folder: Path) -> dict[str, list[str]]:
+    """Every quoted machine type in every OpenTofu file under `folder`, by file.
+
+    It reads a type wherever it sits: a resource, a module input, a variable's default, a value,
+    a list of allowed types or a comment, so each counts as a machine. It skips `.terraform/`,
+    which holds modules and providers that `tofu init` downloaded rather than this repository's own.
+    """
+    named = {}
+    for path in sorted(path for form in TOFU_FILES for path in folder.rglob(form)):
+        if ".terraform" in path.relative_to(folder).parts:
+            continue
+        found = MACHINE_TYPE.findall(path.read_text(encoding="utf-8"))
+        if found:
+            named[path.relative_to(folder).as_posix()] = found
+    return named
+
+
+def test_the_machine_scan_reads_every_place_a_type_can_be_named(tmp_path: Path) -> None:
+    files = {
+        "env/vm.tf": 'resource "x" "y" {\n  instance_type = "t4g.large"\n}\n',
+        "env/main.tf": 'module "m" {\n  machine = "m7i-flex.large"\n}\n',
+        "mod/variables.tf": 'variable "v" {\n  default = "c7i.metal-24xl"\n}\n',
+        "env/live.tfvars": 'machine = "t4g.2xlarge"\n',
+        "env/main.tofu": 'locals {\n  m = "c7g.xlarge"\n}\n',
+        "env/vars.tfvars.json": '{"machine": "t4g.small"}\n',
+        "env/main.tf.json": '{"locals": {"m": "t4g.medium"}}\n',
+        "env/.terraform/modules/x/main.tf": 'default = "m7g.large"\n',
+        "env/notes.tf": 'variable "n" {\n  description = "Was a t4g.medium, now a t4g.large."\n}\n',
+        "env/db.tf": 'resource "x" "db" {\n  instance_class = "db.t4g.large"\n}\n',
+        "env/README.md": '"t4g.nano"\n',
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text, encoding="utf-8")
+    assert machines_named_under(tmp_path) == {
+        "env/live.tfvars": ["t4g.2xlarge"],
+        "env/main.tf": ["m7i-flex.large"],
+        "env/main.tf.json": ["t4g.medium"],
+        "env/main.tofu": ["c7g.xlarge"],
+        "env/vars.tfvars.json": ["t4g.small"],
+        "env/vm.tf": ["t4g.large"],
+        "mod/variables.tf": ["c7i.metal-24xl"],
+    }
+
+
 def test_the_cpu_baseline_is_the_baseline_of_every_machine_named_under_infra() -> None:
     """One `CPU_BASELINE` serves every environment's monitoring, so every machine must match it.
 
-    The scan reads every quoted EC2 type in every `.tf` and `.tfvars` file under `infra/`,
-    wherever it sits: a resource, a module input, a variable's default or a value. A change of
-    machine type that leaves `CPU_BASELINE` behind fails here, and so does a second
-    environment's VM on a machine with another baseline.
+    `machines_named_under` reads every machine type named under `infra/`. A change of machine
+    type that leaves `CPU_BASELINE` behind fails here, and so does a second environment's VM on
+    a machine with another baseline.
     """
     root = Path(__file__).resolve().parents[1]
-    infra = root / "infra"
-    machine_type = re.compile(
-        r'"([a-z][a-z0-9]*\.(?:nano|micro|small|medium|large|[0-9]*xlarge|metal))"'
-    )
-    named = {}
-    for path in sorted([*infra.rglob("*.tf"), *infra.rglob("*.tfvars")]):
-        if ".terraform" in path.parts:
-            continue
-        found = machine_type.findall(path.read_text(encoding="utf-8"))
-        if found:
-            named[path.relative_to(infra).as_posix()] = found
+    named = machines_named_under(root / "infra")
     assert named.get("shadow/vm.tf") == ["t4g.large"], named
     for where, machines in named.items():
         for machine in machines:
             assert machine in BASELINES, f"add {machine}'s baseline from AWS's table to BASELINES"
             assert CPU_BASELINE == BASELINES[machine], (where, machine)
     assert CPU_LIMIT == round(0.75 * CPU_BASELINE, 9) == 0.225
-    # The runbook's load row and the page on where each VM runs quote the limit and the
-    # baseline, so they move with them.
+    # The runbook's load row, the page on where each VM runs and load.py's own account of the
+    # limit quote the limit and the baseline, so they move with them.
     shadow = named["shadow/vm.tf"][0]
     quoted = {
-        "docs/halts-and-drills.md": (
+        "docs/halts-and-drills.md": [
             f"passes {CPU_LIMIT:.1%}, which is 75% of the baseline of {CPU_BASELINE:.0%} "
-            f"a `{shadow}` earns credits at"
-        ),
-        "docs/architecture/07-deployment.md": f"which is the `{shadow}`'s {CPU_BASELINE:.0%}.",
+            f"a `{shadow}` earns credits at",
+        ],
+        "docs/architecture/07-deployment.md": [
+            f"which is the `{shadow}`'s {CPU_BASELINE:.0%}.",
+            f"CPU above the {CPU_BASELINE * 100:.0f} percent baseline",
+            f"puts at {BASELINES[shadow]:.0%} of each vCPU for `{shadow}` and "
+            f"{BASELINES['t4g.small']:.0%} for `t4g.small`",
+        ],
+        "src/ithildinruntime/monitoring/load.py": [
+            f"names `{shadow}`, whose baseline is {CPU_BASELINE:.0%} of each vCPU",
+            f"the baseline, {CPU_LIMIT:.1%} of the VM.",
+        ],
     }
-    for page, words in quoted.items():
-        assert words in (root / page).read_text(encoding="utf-8"), (page, words)
+    for page, sentences in quoted.items():
+        text = (root / page).read_text(encoding="utf-8")
+        for words in sentences:
+            assert words in text, (page, words)
