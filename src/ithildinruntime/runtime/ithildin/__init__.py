@@ -12,11 +12,15 @@
     uv run --locked --extra ithildin ithildin strategy on --account <a> --strategy <s> \
         --reason <why>
     uv run --locked --extra ithildin ithildin account open --account <a> --cash <c>
+    uv run --locked --extra ithildin ithildin drill record --account <a> --drill <d> \
+        --outcome held|failed [--push arrived|missing] [--email arrived|missing] \
+        [--digest <d>] --note <what it showed>
 
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
 `reads.py`, its two clears in `clears.py`, its four switch commands in
-`switches.py` and the opening of a shadow account in `accounts.py`, and the
+`switches.py`, the opening of a shadow account in `accounts.py` and a drill's
+record in `drills.py`, and the
 commands #354 to #356 add join it here. The two stops in
 `switches.py` write their blob before anything else, so a stop never waits on
 STS, GitHub or the journal.
@@ -60,6 +64,7 @@ from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .accounts import account_open
 from .clears import Tools, halt_clear, stop_clear
+from .drills import drill_record
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
 from .switches import STOP_REASON, Unserved, strategy_off, strategy_on, switch_clear, switch_pull
@@ -115,6 +120,15 @@ def _parser() -> argparse.ArgumentParser:
     opened = opening.add_parser("open", allow_abbrev=False)
     opened.add_argument("--account", required=True)
     opened.add_argument("--cash", required=True, type=_cash)
+    drills = groups.add_parser("drill").add_subparsers(dest="command", required=True)
+    recorded = drills.add_parser("record", allow_abbrev=False)
+    recorded.add_argument("--account", required=True)
+    recorded.add_argument("--drill", required=True)
+    recorded.add_argument("--outcome", required=True, choices=("held", "failed"))
+    recorded.add_argument("--push", choices=("arrived", "missing"))
+    recorded.add_argument("--email", choices=("arrived", "missing"))
+    recorded.add_argument("--digest")
+    recorded.add_argument("--note", required=True)
     strategy = groups.add_parser("strategy").add_subparsers(dest="command", required=True)
     for name, needed in (("off", False), ("on", True)):
         command = strategy.add_parser(name, allow_abbrev=False)
@@ -208,6 +222,20 @@ def main(
         place = _place(given.account)
         if given.group == "account":
             account_open(tools(place), place, given.cash, say)
+            return DONE
+        if given.group == "drill":
+            arrived = {None: None, "arrived": True, "missing": False}
+            drill_record(
+                tools(place),
+                place,
+                given.drill,
+                given.outcome == "held",
+                arrived[given.push],
+                arrived[given.email],
+                given.digest,
+                given.note,
+                say,
+            )
             return DONE
         reason = given.reason.strip()
         if not reason and (given.group, given.command) in _STOPS:

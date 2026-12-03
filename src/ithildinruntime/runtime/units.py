@@ -83,6 +83,7 @@ __all__ = [
     "STOP_TIMEOUTS",
     "STOP_WAITS",
     "USERS",
+    "container_mounts",
     "host_files",
     "main",
 ]
@@ -269,6 +270,15 @@ def _containers(place: Environment) -> tuple[_Container, ...]:
         )
     )
     return tuple(made)
+
+
+def container_mounts(place: Environment) -> Mapping[str, tuple[str, ...]]:
+    """Each component's container, and the path of each mount as the container sees it.
+
+    `runtime/drill.py`'s fence drill reads it, so a container can check that no
+    path another container mounts is readable inside it.
+    """
+    return {box.component: tuple(m.target for m in box.mounts) for box in _containers(place)}
 
 
 def _kind(component: str) -> str:

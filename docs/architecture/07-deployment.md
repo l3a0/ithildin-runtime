@@ -870,7 +870,7 @@ sequenceDiagram
     loop One VM at a time
         Group->>VM: launches it and holds it out of service at the launch lifecycle hook
         VM->>VM: verifies the pin's provenance and pulls the image
-        VM->>VM: waits for the read-only drill checks to pass, once #324 adds them
+        VM->>VM: waits for the read-only drill checks to pass, once #429 adds them
         VM->>Group: completes the hook
     end
     Group->>Group: names the new version once the refresh succeeds
@@ -985,7 +985,7 @@ A launch lifecycle hook holds each new VM out of service. The VM completes the h
 2. That step has pulled the image.
 3. The read-only drill checks have passed.
 
-The third joins the hook with [#324](https://github.com/l3a0/ithildin-runtime/issues/324), which builds those checks. Until then the hook waits on the first two, as `ithildin-hook.service` under [What the provisioning step writes, and in what order](#what-the-provisioning-step-writes-and-in-what-order) runs them.
+The third joins the hook with [#429](https://github.com/l3a0/ithildin-runtime/issues/429), which runs the checks of the metadata fence and the routes to the broker key, written in `runtime/drill.py`, before the VM serves. Until then the hook waits on the first two, as `ithildin-hook.service` under [What the provisioning step writes, and in what order](#what-the-provisioning-step-writes-and-in-what-order) runs them.
 
 The VM's role may complete the hook on its own group and nothing else in Auto Scaling.
 
