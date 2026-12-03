@@ -680,6 +680,86 @@ def test_a_boot_with_no_hook_waiting_passes_and_another_refusal_fails() -> None:
         aws(fake).complete_hook("g", "h", INSTANCE)  # type: ignore[attr-defined]
 
 
+def abandon(fake: Fake, *names: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> int:
+    # The start-up data can abandon before machine.toml is installed, so none is readable.
+    monkeypatch.setattr(provision, "RELEASE_VALUES", tmp_path / "absent.toml")
+    monkeypatch.setattr(provision, "CONFIG", tmp_path / "absent-too.toml")
+    return provision.main(
+        ["abandon", *names], clock=lambda: NOW, opener=fake, runner=Commands(), pause=lambda _: None
+    )
+
+
+def test_abandon_ends_the_launch_hook_on_the_group_and_hook_it_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake = Fake()
+    names = ("--group", "ithildin-shadow-vm", "--hook", "ithildin-shadow-launch")
+    assert abandon(fake, *names, monkeypatch=monkeypatch, tmp_path=tmp_path) == 0
+    calls = [r for r in fake.asked if r.full_url.startswith("https://autoscaling.")]
+    assert len(calls) == 1
+    assert dict(urllib.parse.parse_qsl(calls[0].data.decode())) == {
+        "Action": "CompleteLifecycleAction",
+        "Version": "2011-01-01",
+        "AutoScalingGroupName": "ithildin-shadow-vm",
+        "LifecycleHookName": "ithildin-shadow-launch",
+        "InstanceId": INSTANCE,
+        "LifecycleActionResult": "ABANDON",
+    }
+    assert capsys.readouterr().out.strip().splitlines() == [
+        "ithildin-provision: abandoned the launch hook, so the group ends this VM"
+    ]
+
+
+def test_abandon_on_a_boot_with_no_hook_waiting_passes_and_another_refusal_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    names = ("--group", "g", "--hook", "h")
+    fake = Fake()
+    fake.hook = (
+        400,
+        b"<ErrorResponse><Error><Code>ValidationError</Code><Message>No active Lifecycle "
+        b"Action found with instance ID i-0123456789abcdef0</Message></Error></ErrorResponse>",
+    )
+    assert abandon(fake, *names, monkeypatch=monkeypatch, tmp_path=tmp_path) == 0
+    assert capsys.readouterr().out.strip().splitlines() == [
+        "ithildin-provision: no launch hook waits on this instance, so nothing was abandoned"
+    ]
+    fake = Fake()
+    fake.hook = (
+        403,
+        b"<ErrorResponse><Error><Code>AccessDenied</Code><Message>User: arn:aws:sts::"
+        + ACCOUNT.encode()
+        + b":assumed-role/ithildin-shadow-vm/"
+        + INSTANCE.encode()
+        + b" is not authorized</Message></Error></ErrorResponse>",
+    )
+    assert abandon(fake, *names, monkeypatch=monkeypatch, tmp_path=tmp_path) == 1
+    said = capsys.readouterr().out
+    # One line, with AWS's code and never its message, which names the account.
+    assert said.strip().splitlines() == [
+        "ithildin-provision: autoscaling refused CompleteLifecycleAction with 403 AccessDenied"
+    ]
+    assert ACCOUNT not in said and INSTANCE not in said
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        (),
+        ("--group", "ithildin-shadow-vm"),
+        ("--hook", "ithildin-shadow-launch"),
+        ("--group", "Not A Name", "--hook", "ithildin-shadow-launch"),
+        ("--group", "ithildin-shadow-vm", "--hook", ""),
+    ],
+)
+def test_abandon_without_a_group_and_a_hook_asks_nothing_of_aws(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, names: tuple[str, ...]
+) -> None:
+    fake = Fake()
+    assert abandon(fake, *names, monkeypatch=monkeypatch, tmp_path=tmp_path) == 1
+    assert fake.asked == []
+
+
 def test_a_command_says_why_it_failed_in_one_line_that_names_no_account(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -783,6 +863,11 @@ def test_the_hook_completes_nothing_unless_the_release_is_verified_and_pulled(
         == 0
     )
     assert ran_hook(fake)
+    # The hook command puts a verified VM in service. It never abandons one.
+    [completed] = [r for r in fake.asked if r.full_url.startswith("https://autoscaling.")]
+    assert dict(urllib.parse.parse_qsl(completed.data.decode()))["LifecycleActionResult"] == (
+        "CONTINUE"
+    )
 
 
 def test_a_pull_that_keeps_failing_writes_no_pin_after_every_try(tmp_path: Path) -> None:

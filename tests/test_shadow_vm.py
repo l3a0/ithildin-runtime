@@ -10,10 +10,13 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -226,17 +229,29 @@ FETCH_STEP = "# 3. "
 AFTER_INSTALL = "\nrm "
 
 
+def render(text: str, files: dict[str, str]) -> str:
+    """A part of the start-up data, as tofu renders it with vm.tf's arguments."""
+    lines = "".join(f"{sha} {path}\n" for path, sha in files.items())
+    text = re.sub(r"%\{ for path, sha in files ~\}\n.*?%\{ endfor ~\}\n", lines, text, flags=re.S)
+    text = text.replace('${files["ithildin_provision.py"]}', files["ithildin_provision.py"])
+    text = text.replace("${group}", local("vm_name")).replace("${hook}", local("vm_hook"))
+    text = text.replace("${install_limit}", "900").replace("${commit}", "c" * 40)
+    # Every template argument the part reads is one this render fills.
+    assert not re.search(r"(?<!\$)\$\{", text), "the part reads an argument the render left"
+    return text.replace("$${", "${")
+
+
+def render_head(files: dict[str, str]) -> str:
+    """The start-up data's lines before its first step: its limit, its traps and its fetch."""
+    return render(START[: START.index("# 1. ")], files)
+
+
 def render_fetch(files: dict[str, str]) -> str:
     """The start-up data's first lines and its fetch-and-install step, as tofu renders them."""
     head = START[: START.index("# 1. ")]
     fetch = START[START.index(FETCH_STEP) :]
     fetch = fetch[: fetch.index(AFTER_INSTALL) + 1]
-    lines = "".join(f"{sha} {path}\n" for path, sha in files.items())
-    text = re.sub(
-        r"%\{ for path, sha in files ~\}\n.*?%\{ endfor ~\}\n", lines, head + fetch, flags=re.S
-    )
-    text = text.replace("${install_limit}", "900").replace("${commit}", "c" * 40)
-    return text.replace("$${", "${")
+    return render(head + fetch, files)
 
 
 def stubs(folder: Path) -> Path:
@@ -247,14 +262,20 @@ def stubs(folder: Path) -> Path:
         '#!/bin/bash\nwhile [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; shift; fi;'
         ' url=$1; shift; done\necho "$url" >> "$LOG"\nprintf \'%s\' "$BODY" > "$out"\n'
     )
-    (bin_ / "python3").write_text('#!/bin/bash\necho "python3 $*" >> "$LOG"\n')
-    (bin_ / "systemd-cat").write_text("#!/bin/bash\ncat > /dev/null\n")
+    # Each exits with $PY_EXIT or $CAT_EXIT, 0 when unset, so a case can make one fail.
+    (bin_ / "python3").write_text(
+        '#!/bin/bash\necho "python3 $*" >> "$LOG"\nexit "${PY_EXIT:-0}"\n'
+    )
+    (bin_ / "systemd-cat").write_text('#!/bin/bash\ncat > /dev/null\nexit "${CAT_EXIT:-0}"\n')
     gnu = subprocess.run(["sha256sum", "--version"], capture_output=True, text=True, check=False)
     if "GNU" not in gnu.stdout:
         # A machine whose sha256sum is not GNU's, such as macOS, gets one that reads
-        # `-c --quiet` as GNU's does. CI's runner uses its own.
+        # `-c --quiet` as GNU's does, and refuses any other arguments, since GNU's
+        # without `-c` hashes its input and checks nothing. CI's runner uses its own.
         (bin_ / "sha256sum").write_text(
             f"#!{sys.executable}\nimport hashlib, sys\n"
+            "if sys.argv[1:] != ['-c', '--quiet']:\n"
+            "    sys.exit(2)\n"
             "for line in sys.stdin:\n"
             "    sha, path = line.split(maxsplit=1)\n"
             "    if hashlib.sha256(open(path.strip(), 'rb').read()).hexdigest() != sha:\n"
@@ -275,7 +296,11 @@ def test_a_host_file_whose_sha256_differs_stops_the_start_up_before_anything_ins
     body = "the file's bytes"
     sha = hashlib.sha256((body if matches else "other bytes").encode()).hexdigest()
     script = tmp_path / "start.sh"
-    script.write_text(render_fetch({"ithildin_host.py": sha, "shadow/machine.toml": sha}))
+    script.write_text(
+        render_fetch(
+            {"ithildin_host.py": sha, "ithildin_provision.py": sha, "shadow/machine.toml": sha}
+        )
+    )
     log = tmp_path / "log"
     env = {
         "PATH": f"{stubs(tmp_path)}:/usr/bin:/bin:/sbin",
@@ -299,40 +324,6 @@ def test_a_host_file_whose_sha256_differs_stops_the_start_up_before_anything_ins
         assert len(fetched) == 1, "the script went on past a file that failed its check"
 
 
-@pytest.mark.parametrize("missing", [None, "docker", "gh"])
-def test_the_start_up_stops_on_an_image_without_docker_or_gh(
-    tmp_path: Path, missing: str | None
-) -> None:
-    """Step 2 stops an image that is not the baked one before step 3 fetches anything."""
-    head = START[: START.index("# 1. ")]
-    step = START[START.index("# 2. ") : START.index(FETCH_STEP)]
-    script = tmp_path / "start.sh"
-    text = (head + step + 'echo "reached step 3"\n').replace("${install_limit}", "900")
-    # As tofu renders it, so an escaped reference runs as bash reads it on the VM.
-    script.write_text(text.replace("$${", "${"))
-    bin_ = tmp_path / "bin"
-    bin_.mkdir()
-    (bin_ / "systemd-cat").write_text("#!/bin/bash\ncat > /dev/null\n")
-    for name in ("docker", "gh"):
-        if name != missing:
-            (bin_ / name).write_text(f"#!/bin/bash\necho '{name} version 1'\n")
-    for stub in bin_.iterdir():
-        stub.chmod(0o755)
-    for tool in ("sed", "cat"):
-        (bin_ / tool).symlink_to(shutil.which(tool) or f"/bin/{tool}")
-    # PATH holds the stubs alone, so a runner's own docker or gh is out of reach.
-    env = {"PATH": str(bin_), "ITHILDIN_BOUNDED": "1"}
-    bash = shutil.which("bash") or "/bin/bash"
-    done = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True)
-    if missing is None:
-        assert done.returncode == 0, done.stderr
-        assert "reached step 3" in done.stdout
-    else:
-        assert done.returncode != 0
-        assert "reached step 3" not in done.stdout
-        assert "lacks docker or gh" in done.stdout
-
-
 # -- the VM image's build and check, run under bash ---------------------------------------
 
 PINS = {
@@ -342,7 +333,7 @@ PINS = {
 }
 
 
-def render(template: str, values: dict[str, str]) -> str:
+def render_image(template: str, values: dict[str, str]) -> str:
     """A template with only plain ${name} references, as tofu's templatefile renders it."""
     for name, value in values.items():
         template = template.replace("${" + name + "}", value)
@@ -364,8 +355,8 @@ def document(build: str, check: str) -> dict:
 
 
 def test_the_components_steps_are_the_build_then_the_check_byte_for_byte() -> None:
-    build = render(BUILD, PINS)
-    check = render(CHECK, {"gh_version": PINS["gh_version"]})
+    build = render_image(BUILD, PINS)
+    check = render_image(CHECK, {"gh_version": PINS["gh_version"]})
     doc = document(build, check)
     assert [p["name"] for p in doc["phases"]] == ["build", "validate"]
     steps = [s for p in doc["phases"] for s in p["steps"]]
@@ -441,7 +432,7 @@ def run_build(
     (etc / "apt" / "sources.list").write_text("deb http://archive.ubuntu.com/ubuntu x main\n")
     (etc / "os-release").write_text('NAME="Ubuntu"\nVERSION_CODENAME=resolute\n')
     script = tmp_path / "build.sh"
-    script.write_text(render(BUILD, {**PINS, "gh_sha256": sha}).replace("/etc/", f"{etc}/"))
+    script.write_text(render_image(BUILD, {**PINS, "gh_sha256": sha}).replace("/etc/", f"{etc}/"))
     log = tmp_path / "log"
     env = {
         "PATH": f"{build_stubs(tmp_path)}:/usr/bin:/bin:/sbin",
@@ -544,7 +535,9 @@ def test_the_check_refuses_an_image_that_is_not_what_the_build_pins(
     for stub in bin_.iterdir():
         stub.chmod(0o755)
     script = tmp_path / "check.sh"
-    script.write_text(render(CHECK, {"gh_version": PINS["gh_version"]}).replace("/etc/", f"{etc}/"))
+    script.write_text(
+        render_image(CHECK, {"gh_version": PINS["gh_version"]}).replace("/etc/", f"{etc}/")
+    )
     env = {"PATH": f"{bin_}:/usr/bin:/bin"}
     done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
     assert (done.returncode == 0) == passes, done.stderr
@@ -561,3 +554,184 @@ def test_the_apply_job_outlasts_a_build_and_the_rollouts_wait() -> None:
     vm = (SHADOW / "vm.tf").read_text()
     hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
     assert job["timeout-minutes"] * 60 > build + hook + 900 + 30 * 60
+
+
+def test_the_template_is_handed_the_group_and_the_hook_its_traps_abandon() -> None:
+    assert "group         = local.vm_name" in VM
+    assert "hook          = local.vm_hook" in VM
+    # vm.tf's names are the ones the provisioning step completes the hook on.
+    assert (local("vm_name"), local("vm_hook")) == (MACHINE["group"], MACHINE["hook"])
+
+
+PROVISION_BODY = "the provisioning script's bytes"
+
+
+def head_env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    if shutil.which("sha256sum") is None:
+        pytest.skip("this machine has no sha256sum")
+    return {
+        "PATH": f"{stubs(tmp_path)}:/usr/bin:/bin:/sbin",
+        "ITHILDIN_BOUNDED": "1",
+        "LOG": str(tmp_path / "log"),
+        "BODY": PROVISION_BODY,
+        "TMPDIR": str(tmp_path),
+        **extra,
+    }
+
+
+def write_head(tmp_path: Path, then: str, matches: bool = True) -> Path:
+    """The start-up data's head and then `then`, with the provisioning script's SHA-256."""
+    sha = hashlib.sha256((PROVISION_BODY if matches else "other bytes").encode()).hexdigest()
+    script = tmp_path / "start.sh"
+    script.write_text(render_head({"ithildin_provision.py": sha}) + then)
+    (tmp_path / "log").touch()
+    return script
+
+
+def run_head(
+    tmp_path: Path, then: str, matches: bool = True, **extra: str
+) -> tuple[int, list[str], str]:
+    """Run the start-up data's head and then `then`, with curl, python3 and sha256sum stubbed."""
+    env = head_env(tmp_path, **extra)
+    script = write_head(tmp_path, then, matches)
+    done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    return done.returncode, (tmp_path / "log").read_text().splitlines(), done.stdout
+
+
+def abandons(ran: list[str]) -> list[str]:
+    return [line for line in ran if line.startswith("python3")]
+
+
+ABANDON = f"abandon --group {MACHINE['group']} --hook {MACHINE['hook']}"
+
+
+@pytest.mark.parametrize("cat_exit", ["0", "1"])
+def test_a_failure_after_the_fetch_abandons_the_launch_hook_with_the_checked_script(
+    tmp_path: Path, cat_exit: str
+) -> None:
+    """A journal that refuses the log line still lets the trap abandon."""
+    then = 'say "a later step"\nfalse\nsay "past the failure"\n'
+    code, ran, said = run_head(tmp_path, then, CAT_EXIT=cat_exit)
+    assert code != 0
+    [called] = abandons(ran)
+    script = Path(called.split()[1])
+    assert called == f"python3 {script} {ABANDON}"
+    # The script the trap runs is the one fetched from the commit and checked, in a folder
+    # of its own under the temporary folder that only its owner opens.
+    assert script.read_text() == PROVISION_BODY
+    assert script.parent.parent == tmp_path
+    assert script.parent.stat().st_mode & 0o777 == 0o700
+    assert ran[0] == (
+        f"https://raw.githubusercontent.com/l3a0/ithildin-runtime/{'c' * 40}"
+        "/host/ithildin_provision.py"
+    )
+    # The line the trap logs is the failing command's.
+    failing = len(render_head({"ithildin_provision.py": "0" * 64}).splitlines()) + 2
+    assert said.splitlines()[-1] == f"ithildin-start: failed at line {failing}"
+    assert "past the failure" not in said
+
+
+def test_the_provisioning_script_is_fetched_with_retries() -> None:
+    fetch = [line for line in START.splitlines() if "/host/ithildin_provision.py" in line]
+    assert len(fetch) == 1 and fetch[0].startswith("curl -fsSL --retry 3 ")
+
+
+def test_a_start_up_past_its_limit_abandons_the_launch_hook(tmp_path: Path) -> None:
+    """timeout signals the script's whole process group while a step runs, as GNU's does."""
+    env = head_env(tmp_path)
+    # The step says it is running from its own process, which then becomes the sleep, so the
+    # signal never lands before the step exists to receive it.
+    up = tmp_path / "up"
+    script = write_head(tmp_path, f"bash -c 'echo up > {up}; exec sleep 30'\n")
+    out = tmp_path / "out"
+    began = time.monotonic()
+    with out.open("w") as sink:
+        proc = subprocess.Popen(["bash", str(script)], env=env, stdout=sink, start_new_session=True)
+        try:
+            while not up.exists():
+                assert proc.poll() is None and time.monotonic() - began < 10, out.read_text()
+                time.sleep(0.05)
+            signalled = time.monotonic()
+            os.killpg(proc.pid, signal.SIGTERM)
+            code = proc.wait(timeout=10)
+            waited = time.monotonic() - signalled
+        finally:
+            # Nothing the test started outlives it, whatever failed.
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+    assert code == 124
+    assert waited < 5, "the trap waited for the step to end"
+    ran = (tmp_path / "log").read_text().splitlines()
+    assert [line.split(" ", 2)[2] for line in abandons(ran)] == [ABANDON]
+    assert out.read_text().splitlines()[-1] == "ithildin-start: ran past its limit of 900 seconds"
+
+
+@pytest.mark.parametrize(("then", "expected"), [("false\n", 1), ("kill -TERM $$\nsleep 5\n", 124)])
+def test_an_abandon_that_fails_leaves_the_exit_the_failure_gives(
+    tmp_path: Path, then: str, expected: int
+) -> None:
+    code, ran, _ = run_head(tmp_path, then, PY_EXIT="1")
+    assert code == expected
+    assert len(abandons(ran)) == 1
+
+
+def test_a_start_up_that_passes_abandons_nothing(tmp_path: Path) -> None:
+    code, ran, _ = run_head(tmp_path, 'say "every step passed"\n')
+    assert code == 0
+    assert abandons(ran) == []
+
+
+def test_a_provisioning_script_that_fails_its_check_is_never_run(tmp_path: Path) -> None:
+    """The fetch's own failure leaves the hook to its heartbeat rather than run that file."""
+    code, ran, said = run_head(tmp_path, 'say "past the check"\n', matches=False)
+    assert code != 0
+    assert abandons(ran) == []
+    assert "past the check" not in said
+
+
+def test_once_the_units_hold_the_hook_the_start_up_data_abandons_nothing() -> None:
+    lines = START.splitlines()
+    started = max(i for i, line in enumerate(lines) if "ithildin-hook.service" in line)
+    cleared = lines.index("trap - ERR TERM")
+    # The trap is cleared after the last line that starts the units, and nothing but the
+    # last log line follows it.
+    assert started < cleared
+    assert [line for line in lines[cleared + 1 :] if not line.startswith("#")] == [
+        'say "started the units a boot starts"'
+    ]
+
+
+@pytest.mark.parametrize("missing", [None, "docker", "gh"])
+def test_the_start_up_stops_on_an_image_without_docker_or_gh(
+    tmp_path: Path, missing: str | None
+) -> None:
+    """Step 2 stops an image that is not the baked one before step 3 fetches anything, and
+    abandons the launch hook, which its explicit exit would not reach through the ERR trap."""
+    step = START[START.index("# 2. ") : START.index(FETCH_STEP)]
+    env = head_env(tmp_path)
+    script = write_head(tmp_path, step + 'echo "reached step 3"\n')
+    bin_ = tmp_path / "bin"
+    for name in ("docker", "gh"):
+        if name != missing:
+            (bin_ / name).write_text(f"#!/bin/bash\necho '{name} version 1'\n")
+            (bin_ / name).chmod(0o755)
+    for tool in ("sed", "cat", "mktemp", "mv", "sha256sum"):
+        if not (bin_ / tool).exists():
+            (bin_ / tool).symlink_to(shutil.which(tool) or f"/bin/{tool}")
+    # PATH holds the stubs alone, so a runner's own docker or gh is out of reach.
+    env["PATH"] = str(bin_)
+    bash = shutil.which("bash") or "/bin/bash"
+    done = subprocess.run([bash, str(script)], env=env, capture_output=True, text=True)
+    ran = (tmp_path / "log").read_text().splitlines()
+    if missing is None:
+        assert done.returncode == 0, done.stderr
+        assert "reached step 3" in done.stdout
+        assert abandons(ran) == []
+    else:
+        assert done.returncode != 0
+        assert "reached step 3" not in done.stdout
+        assert "lacks docker or gh" in done.stdout
+        assert [line.split(" ", 2)[2] for line in abandons(ran)] == [ABANDON]

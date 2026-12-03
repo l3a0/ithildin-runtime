@@ -1,4 +1,4 @@
-"""The VM's provisioning step: its settings, credentials, pin, firewall, hook, install and clock.
+"""The VM's provisioning step: settings, credentials, pin, firewall, hook, install, clock, abandon.
 
 The units under host/<environment>/systemd run each command as root on a VM in AWS,
 never on CI's one machine, whose units check writes its own stand-ins. Like
@@ -54,7 +54,7 @@ SHA-256, and installs them with item 6.
 6. `install <host> <environment>`, run once by the start-up data after it has checked each
    file, installs the environment's units, users, directories and the two scripts. CI's
    units check runs the same function on host/ci. No unit runs it, so its failure ends the
-   start-up data, which leaves the launch hook uncompleted, rather than paging.
+   start-up data, which abandons the launch hook through item 8, rather than paging.
 7. `clock` makes Amazon Time Sync, at 169.254.169.123, chrony's one source, then waits
    until chrony reports the clock synchronised to it. It replaces chrony's whole
    configuration file, so neither Ubuntu's sources, which use NTS on a port the VM's
@@ -64,11 +64,19 @@ SHA-256, and installs them with item 6.
    left in and overruled with `authselectmode ignore`. The hook requires this unit, so
    a VM whose clock never synchronises at a launch is never put in service, and it
    pages.
+8. `abandon --group <group> --hook <hook>` completes the group's launch hook with
+   ABANDON, so Auto Scaling ends this VM within minutes rather than at the hook's
+   heartbeat, an hour later. The start-up data runs it from its failure traps, which can
+   fire before `machine.toml` is installed, so the group and the hook come as arguments.
+   A boot that is no launch has no hook to abandon, which passes and leaves the VM
+   running. No unit runs it, so its own failure pages nothing: the start-up data ignores
+   it, and the VM waits for the hook's heartbeat as before.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
 and one line saying why, and the unit's `OnFailure` handler pages it with that line,
-except the settings step's own, which comes before the push topic's address exists. So
+except the settings step's own, which comes before the push topic's address exists, and
+`install`'s and `abandon`'s, which no unit runs. So
 the session-ready check, which infra/shadow holds beside the VM group, catches a VM that
 never gets that far before a session, and the dead-man check catches one that reboots into
 that failure during one.
@@ -96,6 +104,7 @@ import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 CONFIG = Path("/etc/ithildin/provision.toml")
@@ -469,7 +478,13 @@ class Aws:
         except (KeyError, ValueError):
             raise Failed("sts answered AssumeRole with no whole credential") from None
 
-    def complete_hook(self, group: str, hook: str, instance: str) -> bool:
+    def complete_hook(
+        self,
+        group: str,
+        hook: str,
+        instance: str,
+        result: Literal["CONTINUE", "ABANDON"] = "CONTINUE",
+    ) -> bool:
         """Complete the launch hook. False where the instance has no hook waiting on it."""
         try:
             self._query(
@@ -479,7 +494,7 @@ class Aws:
                 AutoScalingGroupName=group,
                 LifecycleHookName=hook,
                 InstanceId=instance,
-                LifecycleActionResult="CONTINUE",
+                LifecycleActionResult=result,
             )
         except Refused as error:
             # Auto Scaling's words for an instance with no action waiting, as after a reboot.
@@ -1097,10 +1112,21 @@ def main(
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "command",
-        choices=("settings", "credentials", "pin", "firewall", "hook", "install", "clock"),
+        choices=(
+            "settings",
+            "credentials",
+            "pin",
+            "firewall",
+            "hook",
+            "install",
+            "clock",
+            "abandon",
+        ),
     )
     parser.add_argument("host", nargs="?", type=Path, help="install: the folder holding host/")
     parser.add_argument("environment", nargs="?", help="install: the environment's folder")
+    parser.add_argument("--group", help="abandon: the Auto Scaling group")
+    parser.add_argument("--hook", help="abandon: the group's launch hook")
     args = parser.parse_args(argv)
     command = args.command
     try:
@@ -1114,6 +1140,17 @@ def main(
             return 0
         if command == "clock":
             keep_time(runner, pause)
+            return 0
+        if command == "abandon":
+            group, hook = args.group or "", args.hook or ""
+            if not (_NAME.fullmatch(group) and _NAME.fullmatch(hook)):
+                raise Failed("abandon takes the group and the hook, each a name")
+            identity, own = metadata(opener)
+            aws = Aws(identity.region, own, opener=opener, clock=clock, pause=pause)
+            if aws.complete_hook(group, hook, identity.instance, result="ABANDON"):
+                say("abandoned the launch hook, so the group ends this VM")
+            else:
+                say("no launch hook waits on this instance, so nothing was abandoned")
             return 0
         machine = read_machine()
         identity, own = metadata(opener)
