@@ -1031,6 +1031,8 @@ An app release never rolls out this way, because two releases in one run write d
 
 Both machines the table names are burstable: each earns CPU credits and spends them to run above a baseline, which [AWS's baseline table](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html) puts at 30% of each vCPU for `t4g.large` and 20% for `t4g.small`. So the measure of load counts CPU beside memory, shadow shows whether the named machine holds, and the machine stays as named.
 
+Monitoring judges CPU against one baseline in every environment, `CPU_BASELINE` in `src/ithildinruntime/monitoring/load.py`, which is the `t4g.large`'s 30%. A test fails when any environment's `vm.tf` under `infra/` launches a machine with another baseline, so a VM on such a machine first needs the baseline to become a setting for each environment.
+
 #### What one VM risks until the cluster
 
 Until load calls for the cluster, losing the VM or its zone stops the environment until the group starts a replacement, and mid-session until the owner releases execution's halt.

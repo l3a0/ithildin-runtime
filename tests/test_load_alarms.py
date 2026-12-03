@@ -17,7 +17,7 @@ level where the rewrite's planning starts" drill these in CI. They hold six thin
 5. `parts_for` and `serve` hand monitoring the release's load and the `/proc`
    reader, and `MonitoringWorker` hands both to its watch.
 6. The CPU baseline the watch judges against is AWS's baseline for the machine
-   `infra/shadow/vm.tf` launches, so a change of machine moves it too.
+   every `infra/*/vm.tf` launches, so a change of machine moves it too.
 """
 
 from __future__ import annotations
@@ -655,10 +655,27 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
 BASELINES = {"t4g.small": 0.20, "t4g.medium": 0.20, "t4g.large": 0.30, "t4g.xlarge": 0.40}
 
 
-def test_the_cpu_baseline_is_the_baseline_of_the_machine_shadow_launches() -> None:
-    """A change of shadow's machine type that leaves `CPU_BASELINE` behind fails here."""
-    vm = Path(__file__).resolve().parents[1] / "infra" / "shadow" / "vm.tf"
-    (machine,) = re.findall(r'^\s*instance_type\s*=\s*"([^"]+)"', vm.read_text(), re.MULTILINE)
-    assert machine in BASELINES, f"add {machine}'s baseline from AWS's table to BASELINES"
-    assert CPU_BASELINE == BASELINES[machine]
-    assert CPU_LIMIT == round(0.75 * BASELINES[machine], 9)
+def test_the_cpu_baseline_is_the_baseline_of_every_machine_an_environment_launches() -> None:
+    """One `CPU_BASELINE` serves every environment's monitoring, so each `vm.tf` must match it.
+
+    A change of machine type that leaves `CPU_BASELINE` behind fails here, and so does a
+    second environment's VM on a machine with another baseline.
+    """
+    infra = Path(__file__).resolve().parents[1] / "infra"
+    machines = {}
+    for vm in sorted(infra.glob("*/vm.tf")):
+        found = re.findall(r'^\s*instance_type\s*=\s*"([^"]+)"', vm.read_text(), re.MULTILINE)
+        assert len(found) == 1, f"{vm} names {found} as its machine"
+        machines[vm.parent.name] = found[0]
+    assert "shadow" in machines, machines
+    for environment, machine in machines.items():
+        assert machine in BASELINES, f"add {machine}'s baseline from AWS's table to BASELINES"
+        assert CPU_BASELINE == BASELINES[machine], (environment, machine)
+    assert CPU_LIMIT == round(0.75 * CPU_BASELINE, 9) == 0.225
+    # The runbook's load row quotes the limit and the baseline, so it moves with them.
+    runbook = (infra.parent / "docs" / "halts-and-drills.md").read_text(encoding="utf-8")
+    quoted = (
+        f"passes {CPU_LIMIT:.1%}, which is 75% of the baseline of {CPU_BASELINE:.0%} "
+        f"a `{machines['shadow']}` earns credits at"
+    )
+    assert quoted in runbook, quoted

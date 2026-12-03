@@ -45,8 +45,9 @@ NEAR = 0.75
 MEMORY_LIMIT = NEAR
 # The baseline of `t4g.large`, the machine 07-deployment.md names, as a share of each vCPU
 # (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html,
-# read 2026-12-03). A change of machine type changes it in the same pull request, and
-# tests/test_load_alarms.py holds the two to each other.
+# read 2026-12-03). It serves every environment's monitoring, so a change of machine type
+# changes it in the same pull request, and tests/test_load_alarms.py holds it to every
+# infra/*/vm.tf.
 CPU_BASELINE = 0.30
 # Rounded to state the limit as the 0.225 the runbook quotes, rather than 0.22499999999999998.
 CPU_LIMIT = round(NEAR * CPU_BASELINE, 9)
