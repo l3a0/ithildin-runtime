@@ -115,6 +115,9 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     # `open_account`, whose static methods write its first call and check which calls its log
     # holds. It builds no broker.
     ("src/ithildinruntime/runtime/opening.py", "import"): frozenset({"SimulatedBroker"}),
+    # The replay's copy of shadow's journal as it stood at a decision, written into a folder store
+    # of the replay's own, which never reaches the bucket the entries were read from (#390).
+    ("src/ithildinruntime/runtime/replay.py", "entry"): frozenset({"journal_entry_key"}),
     # The measurement a person runs, which reads the bars and holds no broker and no account.
     ("src/ithildinruntime/runtime/stress_move.py", "reach"): frozenset({"getattr", "vars"}),
 }

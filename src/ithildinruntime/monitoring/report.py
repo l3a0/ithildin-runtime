@@ -54,8 +54,9 @@ handed faults stores. Any other cause pages, and the halt behind each of the
 two already pages through monitoring's halt route.
 
 Reading the journal reads the release test's blobs where a `clear` names an
-unmatched entry, and monitoring's role reads none of them, so such a journal
-leaves the journal's figures missing, which pages.
+unmatched entry. On shadow monitoring's role reads them, for the replay of each
+decision. Where a role reads none of them, such a journal leaves the journal's
+figures missing, which pages.
 """
 
 from __future__ import annotations

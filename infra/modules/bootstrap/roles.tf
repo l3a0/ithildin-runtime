@@ -20,9 +20,10 @@
 #    ARN: the supervisor and the seven workers. The forwarder calls no AWS service, so it
 #    has none.
 #
-# Two inputs set how an environment differs. apply_changes_vm makes the apply role the VM
-# change credential, as on shadow, and simulated_broker grants execution the simulated
-# broker's log, as shadow builds it. Paper sets neither.
+# Three inputs set how an environment differs. apply_changes_vm makes the apply role the VM
+# change credential, as on shadow, simulated_broker grants execution the simulated
+# broker's log, as shadow builds it, and replay_reads grants monitoring the caps and
+# release blobs the replay of each decision copies, as shadow compares. Paper sets none.
 
 locals {
   # The repository's subject template includes repo, context and job_workflow_ref, as
@@ -393,7 +394,7 @@ locals {
         ]
       },
     ])
-    monitoring = [
+    monitoring = concat([
       local.list_the_bucket,
       local.reads_runs,
       {
@@ -430,7 +431,19 @@ locals {
         Action   = ["s3:GetObject"]
         Resource = ["${local.bucket}/journal/${local.account}/*"]
       },
-    ]
+      ], var.replay_reads ? [
+      {
+        # The owner's caps and the release blobs a clear names, which the replay of each
+        # decision copies into its own folder and never writes back.
+        Sid    = "ReadTheCapsAndReleases"
+        Effect = "Allow"
+        Action = ["s3:GetObject"]
+        Resource = [
+          "${local.bucket}/accounts/${local.account}/caps.json",
+          "${local.bucket}/accounts/${local.account}/releases/*",
+        ]
+      },
+    ] : [])
   })
 }
 

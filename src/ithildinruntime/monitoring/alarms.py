@@ -22,6 +22,8 @@ __all__ = [
     "LOAD_PLANNING",
     "MATCH_LATE",
     "MOVE_FLAG",
+    "REPLAY_DIFFERS",
+    "REPLAY_FULL",
     "REPLAY_HALT",
     "REPLAY_SLOW",
     "REPLAY_UNCOMPARED",
@@ -100,9 +102,14 @@ JOB_UNREAD = Kind("monitoring.job-unread", _MONITORING, "Monitoring cannot tell 
 REPLAY_HALT = Kind(
     "monitoring.replay", _MONITORING, "The comparison with the replay halts", first=EXPLAIN
 )
+# A difference no record explains is most often one in code, which a later digest fixes, so
+# nothing waits on a clear and no strategy is switched off.
+REPLAY_DIFFERS = Kind("monitoring.replay-differs", _SAMPLES, "A decision differs from its replay")
 REPLAY_UNCOMPARED = Kind(
     "monitoring.replay-uncompared", _SAMPLES, "A decision is not compared with the replay"
 )
+# A replay folder past `load.NEAR` of its limit starts the plan for a mount of its own.
+REPLAY_FULL = Kind("monitoring.replay-full", _OPERATIONS, "A replay's folder nears its limit")
 REPLAY_SLOW = Kind(
     "monitoring.replay-slow",
     _OPERATIONS,

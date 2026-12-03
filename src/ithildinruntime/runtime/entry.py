@@ -594,6 +594,8 @@ def run_monitoring(
                 boot=worker.boot,
                 account=worker.account,
                 stress_moves=worker.stress_moves,
+                # The replay's folder sits on monitoring's own state mount, the one it can write.
+                replay_root=None if own is None else own / "replay",
                 **_own_refusals(own),
             )
         )

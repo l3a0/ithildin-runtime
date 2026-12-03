@@ -11,6 +11,8 @@
 #    change role changes paper's VM.
 # 3. Execution holds no grant on the simulated broker's log, since paper trades through a
 #    broker's paper account rather than the simulated broker shadow builds.
+# 4. Monitoring reads no caps or release blob, since only shadow compares its decisions with
+#    a replay.
 
 terraform {
   required_version = "~> 1.13"
@@ -50,6 +52,7 @@ module "bootstrap" {
   budget_limit     = var.budget_limit
   apply_changes_vm = false
   simulated_broker = false
+  replay_reads     = false
   lake_bucket      = var.lake_bucket
   lake_prefix      = var.lake_prefix
 }

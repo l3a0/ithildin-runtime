@@ -239,9 +239,13 @@ ROWS = [
     # The hard caps and the releases: read by every reader of the release test, written by none.
     *[
         (role, "s3:GetObject", obj(key), True)
-        for role in ("execution", "supervisor")
+        for role in ("execution", "supervisor", "monitoring")
         for key in (keys.caps_key(ACCOUNT), keys.release_key(ACCOUNT, SHA))
     ],
+    # The replay reads this account's caps and releases, and no other account's (#390).
+    ("monitoring", "s3:GetObject", obj(keys.caps_key("paper1")), False),
+    ("monitoring", "s3:GetObject", obj(keys.release_key("paper1", SHA)), False),
+    ("monitoring", "s3:GetObject", obj(keys.kill_switch_key(ACCOUNT)), False),
     *[
         (role, action, obj(key), False)
         for role in EVERY_ROLE
@@ -566,6 +570,7 @@ BOOTSTRAPS = {
             "deploy_workflow": "var.deploy_workflow",
             "apply_changes_vm": "true",
             "simulated_broker": "true",
+            "replay_reads": "true",
             **_PASSED_ON,
         },
         {"budget_limit": "75", "deploy_workflow": "publish.yml", "lake_prefix": "lake", **_ADOPTS},
@@ -578,6 +583,7 @@ BOOTSTRAPS = {
             "account": "paper1",
             "apply_changes_vm": "false",
             "simulated_broker": "false",
+            "replay_reads": "false",
             **_PASSED_ON,
         },
         {"budget_limit": "75", "lake_prefix": "lake", **_ADOPTS},
@@ -731,6 +737,11 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     sim = [s for s in execution if s["Sid"] == "CreateAndReadTheSimulatedBrokersCalls"]
     assert len(sim) == 1
     execution.remove(sim[0])
+    # Paper's monitoring role reads no caps or release blob, since only shadow replays.
+    monitoring = expected["monitoring"]["Statement"]
+    reads = [s for s in monitoring if s["Sid"] == "ReadTheCapsAndReleases"]
+    assert len(reads) == 1
+    monitoring.remove(reads[0])
     assert paper == expected
 
 
