@@ -105,12 +105,15 @@ def test_1_the_tracked_file_loads_and_holds_the_seed_rows() -> None:
             (USO, date(2026, 10, 30)),
         )
     ]
-    # Shadow halted from 2026-11-19 on these pairs until the rows of 2026-12-03 reached them,
-    # and no covered row reaches past 2026-11-25 yet.
+    # Shadow halted on the pairs from 2026-11-19 to 2026-11-23 until the rows of 2026-12-03
+    # reached them. Those rows hold every pair up to 2026-11-25, the one added last covers a
+    # pair both rows hold, and no covered row reaches past 2026-11-25 yet.
     for instrument in (GLD, USO):
         for earlier, later in (
+            (date(2026, 11, 18), date(2026, 11, 19)),
             (date(2026, 11, 19), date(2026, 11, 20)),
             (date(2026, 11, 20), date(2026, 11, 23)),
+            (date(2026, 11, 24), date(2026, 11, 25)),
         ):
             cover = record.covering(instrument, earlier, later)
             assert cover is not None and cover.added == date(2026, 12, 3)
