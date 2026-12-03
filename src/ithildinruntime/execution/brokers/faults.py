@@ -8,7 +8,7 @@ one that has to hold across two processes is handed to both.
 A count is of the calls made on one `SimulatedAccount` in one process, from 1.
 A cancel fault with an end, `CancelUntil`, is judged by time instead, so it
 holds across a restart and ends with no one deleting it. Shadow reads its
-cancel faults from a run's drill blob, which `read_drill` reads.
+lost cancel confirmations from a run's drill blob, which `read_drill` reads.
 """
 
 from __future__ import annotations
@@ -70,6 +70,8 @@ class CancelFault(StrEnum):
     - `refuse`: the broker refuses the cancel and leaves the order working.
     - `lose_confirmation`: the cancel lands, and its answer and every lookup of
       the order are lost, so nothing confirms the cancel while the fault acts.
+      A lookup made before any cancel is lost too, such as recover's or send's
+      of a resting order, for as long as the fault acts.
     """
 
     LOSE_ANSWER = "lose_answer"
@@ -230,6 +232,7 @@ class Faults:
 # The one format of a drill blob `read_drill` reads.
 DRILL_FORMAT = 1
 _UTC_SECOND = "%Y-%m-%dT%H:%M:%SZ"
+_UTC_MICROSECOND = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
 def read_drill(data: bytes) -> Faults:
@@ -237,19 +240,24 @@ def read_drill(data: bytes) -> Faults:
 
     The blob is a JSON object of two members, `format`, which is 1, and
     `cancels`, which maps one client order id or more, each one the platform
-    writes, to an object of two members: `fault`, one of `CancelFault`'s
-    values but `lose_request`, and `until`, a UTC time to the second, such as
-    `2026-12-04T20:48:00Z`. A fault that ends later than the cancel cutoff of
-    its order's own session is refused, so no fault outlives the session its
-    order was sent in. `lose_request` is refused, because a cancel it loses
-    never lands and nothing sends it again, so the order's cancel would stay
-    unsettled into later sessions, each of whose runs halts on it. Nothing
-    else is read, and any other member is refused.
+    writes, to an object of two members: `fault`, which is
+    `lose_confirmation`, and `until`, a UTC time written with a `Z`, to the
+    second, such as `2026-12-04T20:48:00Z`, or with six fractional digits as
+    the codec writes one. A fault that ends later than the cancel cutoff of its
+    order's own session is refused, so no fault outlives the session its order
+    was sent in. Every other fault is refused, because the late-cancel drill
+    needs no other. Under `lose_request` a lost cancel never lands and nothing
+    sends it again, so the order's cancel would stay unsettled into later
+    sessions, and under `refuse` the pull's cancels are spent and the order
+    stays working under a pulled switch. Nothing else is read, and any other
+    member is refused.
     """
     try:
         body = json.loads(data.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
         raise ValueError(f"it is not JSON: {error}") from None
+    except RecursionError:
+        raise ValueError("it is not JSON this reader can take, since it nests too deeply") from None
     if not isinstance(body, dict) or set(body) != {"format", "cancels"}:
         raise ValueError('it is not an object of exactly "format" and "cancels"')
     if body["format"] != DRILL_FORMAT or type(body["format"]) is not int:
@@ -274,13 +282,17 @@ def read_drill(data: bytes) -> Faults:
             raise ValueError(
                 f"the fault of {order} is {what['fault']!r}, none of {known}"
             ) from None
-        if fault is CancelFault.LOSE_REQUEST:
+        if fault is not CancelFault.LOSE_CONFIRMATION:
             raise ValueError(
-                f"the fault of {order} is lose_request, whose lost cancel nothing sends again, "
-                "so it would stay unsettled into later sessions"
+                f"the fault of {order} is {fault.value}, and a drill takes lose_confirmation alone"
             )
         until = _utc_second(what["until"], order)
-        cutoff = cancel_cutoff(decision_at)
+        try:
+            cutoff = cancel_cutoff(decision_at)
+        except Halt as halt:
+            raise ValueError(
+                f"the session of {order} has no cancel cutoff: {halt.reason}"
+            ) from None
         if until > cutoff:
             raise ValueError(
                 f"the fault of {order} ends at {what['until']}, after its session's cancel cutoff "
@@ -291,15 +303,16 @@ def read_drill(data: bytes) -> Faults:
 
 
 def _utc_second(value: object, order: str) -> datetime:
-    """`value` read as a UTC time to the second, written with a `Z`."""
-    try:
-        if not isinstance(value, str):
-            raise ValueError
-        return datetime.strptime(value, _UTC_SECOND).replace(tzinfo=UTC)
-    except ValueError:
-        raise ValueError(
-            f"the fault of {order} ends at {value!r}, not a UTC time such as 2026-12-04T20:48:00Z"
-        ) from None
+    """`value` read as a UTC time written with a `Z`, to the second or to the microsecond."""
+    if isinstance(value, str):
+        for form in (_UTC_SECOND, _UTC_MICROSECOND):
+            try:
+                return datetime.strptime(value, form).replace(tzinfo=UTC)
+            except ValueError:
+                continue
+    raise ValueError(
+        f"the fault of {order} ends at {value!r}, not a UTC time such as 2026-12-04T20:48:00Z"
+    )
 
 
 def _count(value: object, what: str) -> None:

@@ -1344,16 +1344,16 @@ The row's third expectation, that a deadline which lapsed while the supervisor w
 
 The kill switch's pass pages a cancel it waits on that is still pending past its deadline, and the paper gate needs that page seen on a phone from a running worker. Alpaca's paper account cannot hold a cancel unconfirmed on demand, so the drill runs on shadow, whose simulated broker reads a fault from the run's own drill blob at each build. The fault `lose_confirmation` lands the cancel and loses its answer and every lookup of the order until an end the blob names, so the pass cannot confirm the cancel, the deadline passes, and from the end the pass's own lookup settles it. [The kill switch's late-cancel row](halts-and-drills.md#alarms-on-the-order-path) says what the page holds, and `tests/test_drill_faults.py` runs these steps in a backtest.
 
-The drill runs from the laptop, in a weekday session whose plan sends an order, and only one such session's orders are lost to it. Its times are counted from the close, and on a full December day the close is 21:00 UTC.
+The drill runs from the laptop, in a weekday session whose plan sends an order, and only one such session's orders are lost to it. Its times are counted from the close. In December the close is 21:00 UTC on a full day and 18:00 UTC on a half day, and from New York's change of clocks in March to the one in November each is an hour earlier in UTC.
 
-**Table:** The drill's times on a full December day
+**Table:** The drill's times in December
 
-| When | Time | What happens |
-| --- | --- | --- |
-| close−20 | 20:40 UTC | The session's decision sends its orders |
-| close−15 | 20:45 UTC | The last moment to pull, so the pull's deadline falls before the fault's end |
-| close−12 | 20:48 UTC | The fault's end |
-| close−10 | 20:50 UTC | The cancel cutoff, the latest end the blob takes |
+| When | Full day | Half day, such as 24 December | What happens |
+| --- | --- | --- | --- |
+| close−20 | 20:40 UTC | 17:40 UTC | The session's decision sends its orders |
+| close−15 | 20:45 UTC | 17:45 UTC | The last moment to pull, so the pull's deadline falls before the fault's end |
+| close−12 | 20:48 UTC | 17:48 UTC | The fault's end |
+| close−10 | 20:50 UTC | 17:50 UTC | The cancel cutoff, the latest end the blob takes |
 
 1. **Find a resting order.** After the decision, read the send stage's outcome, with the session's New York date and the decision's UTC time as `YYYYMMDDTHHMMSSZ`, and expect at least one client order id. None means the plan sent no order, so the session is no drill, and nothing is recorded.
 
@@ -1361,10 +1361,10 @@ The drill runs from the laptop, in a weekday session whose plan sends an order, 
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/runs/shadow/<YYYY-MM-DD>/<decision>/execution/send/outcome.json - | jq -r '.body.entries[0].orders[] | select(.state == "Acknowledged") | .client_order_id'
    ```
 
-2. **Write the fault in a file and check it.** Name one of those ids, with the end at close−12 as a UTC time. The check prints the fault, or why the blob would be refused. A blob under `runs/` cannot be rewritten, and one shadow refuses halts each later decision of that run, so check before writing.
+2. **Write the fault in a file and check it.** Name one of those ids, with the end at close−12 from the table, as a UTC time such as `20:48:00` on a full December day. The check prints the fault, or why the blob would be refused. Run it from a checkout of `main` that holds the release shadow runs, so it reads the blob as shadow will. A blob under `runs/` cannot be rewritten, and one shadow refuses halts each later decision of that run, so check before writing.
 
    ```bash
-   f=$(mktemp); printf '{"format": 1, "cancels": {"<client order id>": {"fault": "lose_confirmation", "until": "<YYYY-MM-DD>T20:48:00Z"}}}' > "$f"
+   f=$(mktemp); printf '{"format": 1, "cancels": {"<client order id>": {"fault": "lose_confirmation", "until": "<YYYY-MM-DD>T<close−12 as HH:MM:SS>Z"}}}' > "$f"
    uv run --locked python -c 'import sys; from ithildinruntime.execution.brokers.faults import read_drill; print(read_drill(open(sys.argv[1], "rb").read()))' "$f"
    ```
 
@@ -1379,9 +1379,9 @@ The drill runs from the laptop, in a weekday session whose plan sends an order, 
 4. **Expect the pages in this order.**
    1. Within seconds, that the kill switch's cancels are not done, naming the failed lookup of the order the blob names. The other orders' cancels land.
    2. No late-cancel page before the deadline, 2 minutes after the pull's first cancel.
-   3. Past the deadline, the late-cancel page, which names the order's client order id and its broker id, and the supervisor's page that it halted the run on a cancel left `CancelSent` past its deadline.
+   3. Past the deadline, the late-cancel page, which names the order's client order id and its broker id, and the supervisor's page that it halted the run on a cancel left `CancelSent` past its deadline. The supervisor then exits with code 3, which the host does not restart, so the host also pages that `ithildin-supervisor.service` failed and stays down. No step follows from that page but step 6.
    4. From the fault's end, no new page. The pass's lookup settles the order as cancelled and journals `switch_done`, and no cancel is sent again.
-5. **Clear the switch** once the end has passed. The line says whether `switch_done` is journaled, and it must be.
+5. **Clear the switch once the end has passed and the late-cancel page has stopped repeating**, which shows the pass journaled `switch_done`. The clear's line then says an entry "says execution's cancels for this pull were done". Where it says instead that "no entry says this pull's cancels are done", pull the switch again at once, before the cancel cutoff at close−10, wait until the pull's line says an entry "says execution's cancels for this pull are done", then clear again. A cancel left `CancelSent` halts every later run until a pass settles it.
 
    ```bash
    AWS_PROFILE=ithildin-shadow uv run --locked --extra ithildin ithildin switch clear --account shadow1 --reason "drill of the late cancel page, done"

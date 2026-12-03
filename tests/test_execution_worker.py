@@ -6,6 +6,7 @@ because the send stage is #146's. Every price and quantity is made up.
 
 from __future__ import annotations
 
+import json
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -43,10 +44,13 @@ from ithildinruntime.core import (
     Snapshot,
     StageKind,
     Storage,
+    cancel_cutoff,
     caps_key,
     decode_output,
+    drill_faults_key,
     encode,
     encode_output,
+    order_id,
     output_key,
     result_key,
     sha256_of,
@@ -435,6 +439,66 @@ def test_the_worker_hands_its_account_the_mode_that_sets_a_pages_step_at_the_bro
         assert worker.account.site(step) == NO_SITE[0].upper() + NO_SITE[1:]
     else:
         assert worker.account.site(step) == step
+
+
+def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_halts(
+    case: Case,
+) -> None:
+    """#326: a drill blob shadow cannot take halts each decision and never stops a cancel."""
+    case.opened()
+    worker = case.worker(Mode.SHADOW)
+    assert worker.close is not None
+    # This table's send row is a stand-in, so the worker hands send its halt here.
+    for stage in (worker.recover, worker.close):
+        assert isinstance(stage._brokers, execution_worker._Shadow) and stage._brokers._strict
+    built = worker.switch._brokers
+    assert isinstance(built, execution_worker._Shadow) and not built._strict
+    key = drill_faults_key(DEPLOYMENT, RUN)
+    case.store.create(key, b"{", sha256_of(b"{"))
+    with pytest.raises(Halt, match=f"^{key} holds no drill"):
+        worker.recover._brokers.drilled(AT[0])
+    broker, ref = built.drilled(AT[0])
+    assert ref is None and broker._faults == Faults()
+
+
+def test_recover_and_the_read_after_the_close_name_a_drill_blob_in_their_results(
+    case: Case, monkeypatch
+) -> None:
+    """#326: each decision a drill blob shaped names it, through `broker_at`, in its headers.
+
+    The backtest's builder stands in for shadow's, behind the drill blob's reader.
+    """
+    real = execution_worker._brokers
+
+    def drilled(mode, store, storage, account, clock, deployment, run, faults):  # type: ignore[no-untyped-def]
+        built = real(mode, store, storage, account, clock, deployment, run, faults)
+        return execution_worker._Shadow(
+            lambda at, given: built(at), storage, drill_faults_key(deployment, run)
+        )
+
+    monkeypatch.setattr(execution_worker, "_brokers", drilled)
+    case.opened()
+    worker = case.worker()
+    data = json.dumps(
+        {
+            "format": 1,
+            "cancels": {
+                order_id(CHAN.name, AT[0], 1): {
+                    "fault": "lose_confirmation",
+                    "until": cancel_cutoff(AT[0]).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                }
+            },
+        }
+    ).encode()
+    ref = BlobRef(drill_faults_key(DEPLOYMENT, RUN), sha256_of(data))
+    case.store.create(ref.key, data, ref.sha256)
+    case.data(0)
+    with running({"execution": case.loop({**worker.handlers, SEND_STAGE: send})}) as started:
+        assert started.wait_for(lambda: case.stored(CLOSE_STAGE, 0), 20)
+    for stage in (RECOVER_STAGE, CLOSE_STAGE):
+        result = case.read(stage, 0)
+        assert result.halt is None, result.halt
+        assert result.header.inputs[ref.key] == ref.sha256
 
 
 def test_9_no_account_has_a_default() -> None:

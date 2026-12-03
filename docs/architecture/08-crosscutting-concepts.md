@@ -578,6 +578,10 @@ A decimal string is plain digits with an optional minus and fraction, with no ex
 
 A blob that cannot be read halts every order, naming what is wrong: bytes that are not JSON, a key given twice, another `format`, another account's blob, a missing or unknown field of `limits`, or a value out of its range. The halt shows little of a long value, and nothing of the account the blob names. A release rolled back past a field a newer one added halts on it too, so trading stops until the field goes.
 
+#### The drill faults blob
+
+A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/faults.json`, which a person writes by hand. So `read_drill` reads it rather than the codec, and takes each time written with a `Z`, to the second or with six fractional digits. [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) gives its form.
+
 #### The stress move's record
 
 Each measurement of a strategy's stress move is one `[[record]]` table of `core/stress_moves.toml`, a tracked file the release carries. A record is never removed or changed, so `tests/test_stress.py` pins every one by hand. One found wrong gains `withdrawn` with the reason, and no longer counts toward the largest m.

@@ -12,7 +12,7 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    drill blob, which `_drilled` reads and only the owner writes. An absent
    blob names no fault. A blob that cannot be read or names a fault wrongly
    halts the decision it is read for, and the kill switch's pass runs with no
-   fault instead, so a drill never stops a cancel. Each decision a blob shaped
+   fault instead on any error, so a drill never stops a cancel. Each decision a blob shaped
    names it by its SHA-256 in every header it writes. A shadow run handed
    faults through the constructor halts instead, so a fault meant for a test
    never reaches shadow by that route.
@@ -510,10 +510,11 @@ class _Shadow:
     with the broker, so each decision it shaped names it in its headers.
     Where the blob cannot be read or names a fault wrongly, a strict build
     halts the decision, and a lenient one, the kill switch's, builds the
-    broker with no fault, because nothing a drill writes may stop a cancel.
+    broker with no fault on any error, because nothing a drill writes may stop
+    a cancel.
 
-    The faults act on cancels alone and end at their own time, as
-    `read_drill` says, so a restarted worker, whose log has a new writer,
+    The blob names only lost cancel confirmations, each ending at its own
+    time, as `read_drill` says, so a restarted worker, whose log has a new writer,
     reads the same faults and ends them at the same time.
     """
 
@@ -525,14 +526,14 @@ class _Shadow:
         *,
         strict: bool = True,
     ) -> None:
-        self._build = build
+        self._make = build
         self._storage = storage
         self._key = key
         self._strict = strict
 
     def lenient(self) -> _Shadow:
         """The same builder, which builds with no fault where the blob cannot be used."""
-        return _Shadow(self._build, self._storage, self._key, strict=False)
+        return _Shadow(self._make, self._storage, self._key, strict=False)
 
     def __call__(self, at: datetime) -> Broker:
         return self.drilled(at)[0]
@@ -540,11 +541,12 @@ class _Shadow:
     def drilled(self, at: datetime) -> tuple[Broker, BlobRef | None]:
         try:
             ref, faults = _drilled(self._storage, self._key)
-        except Halt:
+        except Exception:
+            # The kill switch's build cancels with no fault whatever went wrong reading the blob.
             if self._strict:
                 raise
             ref, faults = None, Faults()
-        return self._build(at, faults), ref
+        return self._make(at, faults), ref
 
 
 def _drilled(storage: Storage, key: str) -> tuple[BlobRef | None, Faults]:

@@ -10,7 +10,7 @@ pages that follow, and the lookup that settles the cancel once the fault ends.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
@@ -56,6 +56,8 @@ CUTOFF = CLOSE - timedelta(minutes=10)
 FIRST, SECOND = order_id(CHAN, DECIDED, 1), order_id(CHAN, DECIDED, 2)
 # The runbook's end: close−12, after the pull's deadline and before the cancel cutoff.
 END = CLOSE - timedelta(minutes=12)
+# An order of a decision no session in the table covers.
+OUTSIDE = order_id(CHAN, datetime(2099, 6, 1, 20, 40, tzinfo=UTC), 1)
 
 
 def stamp(at: datetime) -> str:
@@ -76,17 +78,18 @@ def blob(cancels: dict[str, object] | None = None, **top: object) -> bytes:
 # The blob's reader
 
 
-def test_a_drill_blob_names_each_cancel_fault_with_its_end() -> None:
+def test_a_drill_blob_names_each_lost_confirmation_with_its_end() -> None:
     assert read_drill(blob()) == Faults(
         cancels={FIRST: CancelUntil(CancelFault.LOSE_CONFIRMATION, END)}
     )
+    # The codec's form of a time, with six fractional digits, is read too.
     both = {
-        FIRST: {"fault": "lose_answer", "until": stamp(END)},
-        SECOND: {"fault": "refuse", "until": stamp(CUTOFF)},
+        FIRST: {"fault": "lose_confirmation", "until": END.strftime("%Y-%m-%dT%H:%M:%S.%fZ")},
+        SECOND: {"fault": "lose_confirmation", "until": stamp(CUTOFF)},
     }
     assert read_drill(blob(both)).cancels == {
-        FIRST: CancelUntil(CancelFault.LOSE_ANSWER, END),
-        SECOND: CancelUntil(CancelFault.REFUSE, CUTOFF),
+        FIRST: CancelUntil(CancelFault.LOSE_CONFIRMATION, END),
+        SECOND: CancelUntil(CancelFault.LOSE_CONFIRMATION, CUTOFF),
     }
 
 
@@ -118,10 +121,22 @@ REFUSED = {
         f"the fault of {FIRST} is 'reject', none of lose_answer, lose_request, refuse, "
         "lose_confirmation",
     ),
-    "a lost request": (
-        blob({FIRST: {"fault": "lose_request", "until": stamp(END)}}),
-        f"the fault of {FIRST} is lose_request, whose lost cancel nothing sends again, so it "
-        "would stay unsettled into later sessions",
+    **{
+        f"a fault of {fault}": (
+            blob({FIRST: {"fault": fault, "until": stamp(END)}}),
+            f"the fault of {FIRST} is {fault}, and a drill takes lose_confirmation alone",
+        )
+        for fault in ("lose_request", "lose_answer", "refuse")
+    },
+    "nested too deeply": (b"[" * 100_000 + b"]" * 100_000, "it nests too deeply"),
+    "an order outside the session table": (
+        blob({OUTSIDE: {"fault": "lose_confirmation", "until": "2099-06-01T20:48:00Z"}}),
+        f"the session of {OUTSIDE} has no cancel cutoff: ",
+    ),
+    "an end in a later session": (
+        blob({FIRST: {"fault": "lose_confirmation", "until": stamp(END + timedelta(days=1))}}),
+        f"the fault of {FIRST} ends at {stamp(END + timedelta(days=1))}, after its session's "
+        f"cancel cutoff at {stamp(CUTOFF)}",
     ),
     "an end with an offset": (
         blob({FIRST: {"fault": "lose_confirmation", "until": "2026-11-03T20:48:00+00:00"}}),
@@ -158,7 +173,11 @@ def test_an_end_at_the_cancel_cutoff_itself_is_read() -> None:
 
 @pytest.mark.parametrize(
     "until",
-    [END.replace(tzinfo=None), END.astimezone(UTC).replace(tzinfo=None), "2026-11-03T20:48:00Z"],
+    [
+        END.replace(tzinfo=None),
+        END.astimezone(timezone(timedelta(hours=-5))),
+        "2026-11-03T20:48:00Z",
+    ],
 )
 def test_a_cancel_faults_end_is_a_utc_time(until: object) -> None:
     with pytest.raises(ValueError, match="not a UTC time"):
@@ -264,7 +283,7 @@ def test_a_drill_blob_shapes_the_broker_and_is_named_by_its_hash() -> None:
     assert named == [ref]
 
 
-@pytest.mark.parametrize("data", [b"{", blob(format=2)])
+@pytest.mark.parametrize("data", [b"{", blob(format=2), b"[" * 100_000 + b"]" * 100_000])
 def test_a_bad_drill_blob_halts_a_decision_and_never_the_kill_switch(data: bytes) -> None:
     made = faulted()
     key = drilled(made, data).key
@@ -281,6 +300,51 @@ def test_a_bad_drill_blob_halts_a_decision_and_never_the_kill_switch(data: bytes
     broker, ref = shadow(made, strict=False).drilled(DECIDED)
     assert ref is None and made.faults == Faults()
     assert str(broker.cancel("sim-o-1").order.state) == "cancelled"  # type: ignore[union-attr]
+
+
+def test_a_blob_written_while_the_worker_runs_reaches_its_next_build() -> None:
+    made = faulted()
+    built = shadow(made)
+    assert built.drilled(DECIDED)[1] is None and made.faults == Faults()
+    ref = drilled(made, blob())
+    assert built.drilled(DECIDED)[1] == ref
+    assert made.faults == read_drill(blob())
+
+
+@pytest.mark.parametrize("error", [Halt, RuntimeError])
+def test_a_store_that_does_not_answer_halts_a_decision_and_never_the_kill_switch(
+    monkeypatch, error: type[Exception]
+) -> None:
+    """A store's outage halts, and an error of any other kind stops no cancel either."""
+    made = faulted()
+    drilled(made, blob())
+    storage = made.storage()
+
+    def unanswered(key: str) -> bytes | None:
+        raise error(f"the store did not answer a read of {key}")
+
+    monkeypatch.setattr(storage, "find_blob", unanswered)
+    key = drill_faults_key(DEPLOYMENT, made.run)
+    strict = execution_worker._Shadow(lambda at, f: made.broker(), storage, key)
+    with pytest.raises(error, match="the store did not answer"):
+        strict.drilled(DECIDED)
+    seen: list[Faults] = []
+
+    def build(at: datetime, faults: Faults):
+        seen.append(faults)
+        return made.broker()
+
+    broker, ref = execution_worker._Shadow(build, storage, key).lenient().drilled(DECIDED)
+    assert ref is None and seen == [Faults()]
+
+
+def test_the_send_stage_names_the_drill_blob_that_shaped_its_broker() -> None:
+    made = SendWorld(CLOSES)
+    made.ready(DECIDED, PAIR)
+    ref = drilled(made, blob())
+    result = made.send_stage(made.sender(brokers=shadow(made)))
+    assert result.halt is None, result.halt
+    assert result.header.inputs[ref.key] == ref.sha256
 
 
 def test_a_builder_that_reads_no_drill_names_nothing() -> None:
