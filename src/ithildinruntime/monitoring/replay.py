@@ -611,8 +611,7 @@ class _Comparing:
 
     def _judged(self, at: datetime, shadow: _Shadow, made: Replayed) -> DecisionCompared:
         """Compare what the replay left with what shadow stored, and explain what differs."""
-        if self.fullest is None or made.used * self.fullest[1] > self.fullest[0] * made.limit:
-            self.fullest = made.used, made.limit
+        self.fullest = _fuller(self.fullest, made.used, made.limit)
         stage = self._stage
         differences: list[_Difference] = []
         halts: dict[str, tuple[str | None, str | None]] = {}
@@ -637,15 +636,13 @@ class _Comparing:
         ours, theirs = _decided(records, at), _decided(replayed, at)
         mine = ours.orders if ours is not None else ()
         other = theirs.orders if theirs is not None else ()
-        differences += _orders_differ(mine, other)
-        strategies = {o.client_order_id: o.strategy for o in (*mine, *other)}
-        differences += _verdicts_differ(_verdicts(records, at), _verdicts(replayed, at), strategies)
+        differences += _plan_differs(mine, other, _verdicts(records, at), _verdicts(replayed, at))
         if not differences:
             count = f"{len(mine)} order{'' if len(mine) == 1 else 's'}" if mine else "no orders"
             why = f"the replay planned the same {count}, with the same verdicts and halts"
             return DecisionCompared(at, Compared.MATCHED, why)
         bound = _bound(at, stage.decisions)
-        standing = _explaining(shadow, at, bound, stage.send, halts.get(stage.send, (None, None)))
+        standing = _explaining(shadow, at, bound, stage.send, halts)
         return _verdict(at, differences, standing)
 
     def _read(self, at: datetime, stage: str) -> DecisionResult | DecisionCompared:
@@ -660,6 +657,13 @@ class _Comparing:
             return DecisionCompared(at, Compared.UNCOMPARED, f"{key} is not stored")
         self._decision.names(BlobRef(key, sha256_of(encode(found))))
         return found
+
+
+def _fuller(fullest: tuple[int, int] | None, used: int, limit: int) -> tuple[int, int]:
+    """The fuller of the session's fullest folder so far and this one, by share of its limit."""
+    if fullest is None or used * fullest[1] > fullest[0] * limit:
+        return used, limit
+    return fullest
 
 
 def _halts_differ(name: str, ours: str | None, theirs: str | None) -> _Difference | None:
@@ -721,11 +725,12 @@ def _explaining(
     at: datetime,
     bound: datetime,
     send_stage: str,
-    send: tuple[str | None, str | None],
+    halts: Mapping[str, tuple[str | None, str | None]],
 ) -> list[_Explaining]:
     """Each record of shadow's standing at the decision at `at`, with what it can explain."""
     found: list[_Explaining] = []
-    ours, theirs = send
+    # Each replayed stage's halt on shadow and on the replay, of which the send stage's counts.
+    ours, theirs = halts.get(send_stage, (None, None))
     # The stages that read the journal, where a hold, a pull, a stop or a takeover can reach.
     # A model stage reads data alone, so none of these causes its halt.
     journal = frozenset({RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE, send_stage})
@@ -840,6 +845,17 @@ def _touches(client_order_id: str) -> Callable[[_Difference], bool]:
         )
 
     return explains
+
+
+def _plan_differs(
+    mine: Sequence[OrderIntent],
+    other: Sequence[OrderIntent],
+    ours: Sequence[GateAnswer],
+    theirs: Sequence[GateAnswer],
+) -> list[_Difference]:
+    """Each difference in the two sides' orders, then each in the gate's verdicts on them."""
+    strategies = {o.client_order_id: o.strategy for o in (*mine, *other)}
+    return [*_orders_differ(mine, other), *_verdicts_differ(ours, theirs, strategies)]
 
 
 def _orders_differ(ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]) -> list[_Difference]:

@@ -63,8 +63,10 @@ from ithildinruntime.monitoring.replay import (
     _bound,
     _Difference,
     _explaining,
+    _fuller,
     _halts_differ,
     _orders_differ,
+    _plan_differs,
     _Shadow,
     _Side,
     _verdict,
@@ -109,6 +111,22 @@ REPLAY_STOPPED = _Difference(
 )
 REPLAY_HALTED = _Difference("risk stored a halt on the replay alone", _Side.REPLAY, stage="risk")
 SHADOW_HALTED = _Difference("send stored a halt on shadow alone", _Side.SHADOW, stage=SEND)
+# A difference in an order's fields, one touching two orders, the replay's send halt and
+# shadow's risk halt: the rows of 06-runtime's table each say which of these they explain.
+FIELDS = _Difference(
+    "qty differs",
+    _Side.NEITHER,
+    orders=frozenset({ONE}),
+    strategies=frozenset({"chan_bollinger"}),
+)
+TWO_ORDERS = _Difference(
+    "two orders stopped",
+    _Side.SHADOW,
+    orders=frozenset({ONE, TWO}),
+    strategies=frozenset({"chan_bollinger", "other"}),
+)
+REPLAY_SEND_HALTED = _Difference("send halted on the replay alone", _Side.REPLAY, stage=SEND)
+RISK_HALTED = _Difference("risk stored a halt on shadow alone", _Side.SHADOW, stage="risk")
 MODEL_HALTED = _Difference(
     "alpha/chan_bollinger stored a halt on shadow alone", _Side.SHADOW, stage="alpha/chan_bollinger"
 )
@@ -130,7 +148,7 @@ def explained(
     send: tuple[str | None, str | None] = (None, None),
 ) -> list[str]:
     """What explains `difference` among the records of `found` standing at `AT`."""
-    standing = _explaining(found, AT, CLOSE, SEND, send)
+    standing = _explaining(found, AT, CLOSE, SEND, {SEND: send, "risk": ("risk's", None)})
     return [one.said for one in standing if one.explains(difference)]
 
 
@@ -169,6 +187,9 @@ def test_a_record_that_stops_shadow_explains_where_shadow_stopped_until_cleared(
     assert explained(alone, REPLAY_HALTED) == []
     # A model stage reads data alone, so no record of the journal causes its halt.
     assert explained(alone, MODEL_HALTED) == []
+    assert len(explained(alone, RISK_HALTED)) == 1
+    # Both sides went on, so a record that stops shadow causes no difference in the fields.
+    assert explained(alone, FIELDS) == []
     assert explained(shadow((BEFORE, standing), (BEFORE, cleared)), SHADOW_STOPPED) == []
 
 
@@ -182,6 +203,7 @@ def test_a_strategy_off_explains_that_strategys_orders_alone_until_back_on() -> 
     assert explained(shadow((BEFORE, off)), REPLAY_STOPPED) == []
     neither = _Difference("qty differs", _Side.NEITHER, strategies=frozenset({"chan_bollinger"}))
     assert explained(shadow((BEFORE, off)), neither) == []
+    assert explained(shadow((BEFORE, off)), TWO_ORDERS) == []
     assert explained(shadow((BEFORE, off), (BEFORE, on)), SHADOW_STOPPED) == []
     # A halt is no strategy's, and another strategy's switch-off explains nothing here.
     assert explained(shadow((BEFORE, off)), SHADOW_HALTED) == []
@@ -208,6 +230,7 @@ def test_a_takeover_or_broker_record_from_the_decision_on_explains_all_but_a_rep
     assert len(explained(shadow((AT, record)), SHADOW_HALTED)) == 1
     assert explained(shadow((DURING, record)), REPLAY_STOPPED) == []
     assert explained(shadow((DURING, record)), MODEL_HALTED) == []
+    assert len(explained(shadow((DURING, record)), FIELDS)) == 1
     # One journaled before the decision is in the replay's journal copy too.
     assert explained(shadow((BEFORE, record)), SHADOW_STOPPED) == []
 
@@ -218,6 +241,7 @@ def test_a_halt_both_send_stages_stored_explains_the_orders_and_no_halt() -> Non
     assert explained(shadow(), REPLAY_HALTED, both) == []
     # Shadow's send halt causes nothing where the replay planned fewer orders.
     assert explained(shadow(), REPLAY_STOPPED, both) == []
+    assert explained(shadow(), FIELDS, both) == ["the halt shadow's send stage stored"]
     assert explained(shadow(), SHADOW_STOPPED, (SEND, None)) == []
     assert explained(shadow(), SHADOW_STOPPED, (None, SEND)) == []
 
@@ -234,6 +258,12 @@ def test_a_quotes_age_explains_its_own_order_and_shadows_send_halt() -> None:
     # The quote's age stops shadow alone, so the replay refusing the order is not explained.
     refused = _Difference("the replay refused it", _Side.REPLAY, orders=frozenset({ONE}))
     assert explained(shadow((DURING, aged)), refused) == []
+    assert explained(shadow((DURING, aged)), TWO_ORDERS) == []
+    # An order of another decision, abandoned for its quote's age, explains nothing here.
+    before = f"ith-chan_bollinger-{AT - timedelta(days=1):%Y%m%dT%H%M%SZ}-01"
+    stale = AbandonedEntry(before, f"the order was abandoned: {AGED_WORDS} on shadow")
+    its = _Difference("the gate gave no verdict", _Side.SHADOW, orders=frozenset({before}))
+    assert explained(shadow((BEFORE, stale)), its) == []
     plain = AbandonedEntry(ONE, "the order was abandoned for another reason")
     assert explained(shadow((DURING, plain)), SHADOW_STOPPED) == []
     halted = (f"a quote's {AGED_WORDS}", None)
@@ -241,6 +271,8 @@ def test_a_quotes_age_explains_its_own_order_and_shadows_send_halt() -> None:
         "the quote's age that halted shadow's send stage"
     ]
     assert explained(shadow(), REPLAY_HALTED, halted) == []
+    assert explained(shadow(), REPLAY_SEND_HALTED, halted) == []
+    assert explained(shadow(), RISK_HALTED, halted) == []
 
 
 def test_a_record_past_the_bound_explains_nothing() -> None:
@@ -258,7 +290,7 @@ def test_the_bound_is_the_plans_next_decision_or_the_close_whichever_is_earlier(
 
 def test_every_difference_needs_a_record_that_explains_it() -> None:
     hold = shadow((BEFORE, HoldEntry(FIRING, "the book differs")))
-    standing = _explaining(hold, AT, CLOSE, SEND, (None, None))
+    standing = _explaining(hold, AT, CLOSE, SEND, {})
     one = _verdict(AT, (SHADOW_STOPPED,), standing)
     assert one.end is Compared.EXPLAINED and "the hold at entry 1 explains" in one.why
     two = _verdict(AT, (SHADOW_STOPPED, REPLAY_HALTED), standing)
@@ -278,6 +310,15 @@ def test_a_verdict_the_gate_gave_differently_is_a_difference_with_its_side() -> 
     assert back.side is _Side.REPLAY
     [none] = _verdicts_differ((), (passed,), strategies)
     assert "gave no verdict on" in none.said
+    assert none.side is _Side.SHADOW and none.orders == {ONE}
+    [unjudged] = _verdicts_differ((passed,), (), strategies)
+    assert unjudged.side is _Side.REPLAY
+    # Neither side passed it, so neither went on past the other.
+    [neither] = _verdicts_differ((refused,), (), strategies)
+    assert neither.side is _Side.NEITHER
+    assert (
+        neither.said == f"the gate refused {ONE} on shadow and gave no verdict on it on the replay"
+    )
     assert _verdicts_differ((passed,), (passed,), strategies) == []
 
 
@@ -311,9 +352,26 @@ def test_a_halt_differs_where_one_side_alone_halted_or_both_halted_for_different
     assert explained(hold, both, ("the broker refused", "execution/send raised KeyError")) == []
 
 
+def test_a_plan_differs_in_its_orders_and_then_in_its_verdicts() -> None:
+    mine = (_order(ONE, "chan_bollinger", 5),)
+    passed, refused = GateAnswer(ONE, True, "c"), GateAnswer(ONE, False, "c")
+    [verdict] = _plan_differs(mine, mine, (passed,), (refused,))
+    assert verdict.orders == {ONE} and verdict.strategies == {"chan_bollinger"}
+    found = _plan_differs(mine, (_order(ONE, "chan_bollinger", 6),), (passed,), (refused,))
+    assert [d.said.startswith("the gate") for d in found] == [False, True]
+    assert _plan_differs(mine, mine, (passed,), (passed,)) == []
+
+
+def test_the_session_keeps_its_fullest_folder_by_share_of_its_limit() -> None:
+    fullest = _fuller(None, 3, 10)
+    assert fullest == (3, 10)
+    assert _fuller(fullest, 2, 10) == (3, 10)
+    assert _fuller(fullest, 2, 4) == (2, 4)
+
+
 def test_a_record_that_explains_the_first_difference_leaves_the_second_unexplained() -> None:
     off = shadow((BEFORE, StrategyOffEntry("chan_bollinger", "tag", BEFORE, "a drill", BY)))
-    standing = _explaining(off, AT, CLOSE, SEND, (None, None))
+    standing = _explaining(off, AT, CLOSE, SEND, {})
     first = _Difference(
         "one", _Side.SHADOW, orders=frozenset({ONE}), strategies=frozenset({"chan_bollinger"})
     )
@@ -349,11 +407,44 @@ class _Broken(FolderStore):
         raise StoreUnavailable(key, "OSError: no space left on the device")
 
 
+class _Down(FolderStore):
+    def get(self, key: str) -> bytes:
+        raise StoreUnavailable(key, "OSError: no space left on the device")
+
+    def head(self, key: str):
+        raise StoreUnavailable(key, "OSError: the mount is gone")
+
+    def list(self, prefix: str, after: str | None):
+        raise StoreUnavailable(prefix, "OSError: the mount is gone")
+
+
 def test_a_fault_of_the_folder_itself_is_kept(tmp_path: Path) -> None:
     folder = _Bounded(_Broken(tmp_path), PAGE)
     with pytest.raises(StoreUnavailable):
         folder.get("journal/x.json")
     assert folder.fault == "journal/x.json: StoreUnavailable"
+    # The first fault is the one kept.
+    with pytest.raises(StoreUnavailable):
+        folder.get("journal/y.json")
+    assert folder.fault == "journal/x.json: StoreUnavailable"
+
+
+@pytest.mark.parametrize("call", ["head", "list"])
+def test_a_fault_of_a_head_or_a_list_is_kept(tmp_path: Path, call: str) -> None:
+    folder = _Bounded(_Down(tmp_path), PAGE)
+    with pytest.raises(StoreUnavailable):
+        folder.head("a.json") if call == "head" else folder.list("journal/", None)
+    assert folder.fault is not None
+
+
+def test_a_rewrite_counts_its_pages_too(tmp_path: Path) -> None:
+    folder = _Bounded(FolderStore(tmp_path), PAGE)
+    one = b"1"
+    sha = "6b86b273ff34fce19d6b804eff5a3f5747ada4eaa22f1d49c01e52ddb7875b4b"
+    etag = folder.create("a.json", one, sha)
+    with pytest.raises(StoreUnavailable):
+        folder.replace_if_match("a.json", one, sha, etag)
+    assert folder.past and folder.used == PAGE
 
 
 # 4. The stored broker's answers

@@ -293,6 +293,9 @@ def test_4_a_replayed_stage_that_halts_where_shadows_did_not_differs(made: Repla
     empty = made.folder.parent / "no_stress_moves.toml"
     empty.write_text("")
     replayer = _replayer(made, stress_moves=empty)
+    # A hold standing on shadow explains where shadow stopped, never where the replay did.
+    firing = f"execution-book_differs-{at:%Y%m%dT%H%M%SZ}-1"
+    journaled(made, HoldEntry(firing, "the book and the broker differ"), at)
     one = only(made.compare(at, replayer))
     assert one.end is Compared.DIFFERS, one.why
     assert one.why.startswith("risk stored a halt on the replay alone")
