@@ -951,9 +951,8 @@ def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
 
         monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
     if not step and not unread:
-        with pytest.raises(Waiting) as waited:
+        with pytest.raises(Waiting):
             stage(lambda: None)
-        assert not isinstance(waited.value, Overdue)
         return
     with pytest.raises(Overdue) as late:
         stage(lambda: None)
@@ -977,17 +976,19 @@ def test_a_late_cancel_pages_while_the_pass_waits_on_a_held_lease(
     assert made.states() == {first: "CancelSent", second: "Acknowledged"}
 
 
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
 def test_a_refusal_that_spends_the_limit_pages_while_the_pass_waits_on_a_held_lease(
-    monkeypatch, pass_order
+    monkeypatch, pass_order, mode: Mode
 ) -> None:
     """#327 item 1: the pass whose refused cancel spends the limit pages it beside the wait.
 
     The broker refuses every cancel of the leg the pass meets first, and another holder
     takes the account's lease after each, so the pass waits before it reaches the other
-    leg. Below the limit a refusal is no fault, so the wait is all the pass raises.
+    leg. Below the limit a refusal is no fault, so the wait is all the pass raises. The
+    page's step is the account's, so on shadow it names no broker's site.
     """
     first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
-    made = SendWorld(CLOSES, faults=Faults(cancels={first: CancelFault.REFUSE}))
+    made = SendWorld(CLOSES, mode=mode, faults=Faults(cancels={first: CancelFault.REFUSE}))
     made.ready(DECIDED, PAIR)
     assert made.send_stage().halt is None
     pull(made)
@@ -1004,9 +1005,8 @@ def test_a_refusal_that_spends_the_limit_pages_while_the_pass_waits_on_a_held_le
 
     monkeypatch.setattr(OrderPath, "cancel", cancel_then_hold)
     for _ in range(1, KILL_SWITCH_CANCELS):
-        with pytest.raises(Waiting) as waited:
+        with pytest.raises(Waiting):
             switch(made)(lambda: None)
-        assert not isinstance(waited.value, Overdue)
         shared.lease.release(taken.pop().held, shared.patience.tries(lambda: None))
     with pytest.raises(Overdue) as spent:
         switch(made)(lambda: None)
@@ -1016,11 +1016,81 @@ def test_a_refusal_that_spends_the_limit_pages_while_the_pass_waits_on_a_held_le
     assert fault.startswith("the kill switch's cancels are not done: ")
     assert f"the cancel of {first}" in fault and "was refused" in fault
     assert f"the kill switch has sent {KILL_SWITCH_CANCELS} cancels of {first}" in fault
-    assert fault.endswith("leave the kill switch pulled")
+    if mode is Mode.SHADOW:
+        assert fault.endswith(NO_SITE[0].upper() + NO_SITE[1:])
+    else:
+        assert fault.endswith("at the broker's own site, and leave the kill switch pulled")
     waited = spent.value.waiting
     assert waited is not None and waited.key == account_lease_key(ACCOUNT)
     assert waited.reason.startswith(f"the kill switch's cancel of {second} waits on the account's")
     assert made.states() == {first: "Acknowledged", second: "Acknowledged"}
+
+
+def test_each_fault_met_before_a_wait_pages_beside_it(monkeypatch) -> None:
+    """#327 item 1: a failed settle and a failed read of the broker's open orders, both met
+    before a take that finds the lease held, each page in the one `Overdue` that carries the
+    wait, with no late piece."""
+    from ithildinruntime.execution.account import Account
+
+    made = resting()
+    pull(made)
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("held"))
+
+    def owed(self, report, *, stop=False):
+        raise Halt("an answer the journal owes was not stored")
+
+    def failed(self):
+        raise BrokerUnavailable("open_orders", TimeoutError)
+
+    monkeypatch.setattr(Account, "settle", owed)
+    monkeypatch.setattr(SimulatedBroker, "open_orders", failed)
+    with pytest.raises(Overdue) as waits:
+        switch(made)(lambda: None)
+    assert waits.value.late == ()
+    fault = waits.value.fault
+    assert fault is not None
+    assert fault.startswith("the kill switch's cancels are not done: ")
+    assert "an answer the journal owes was not stored" in fault
+    assert "the broker's open orders could not be read" in fault
+    assert fault.endswith("leave the kill switch pulled")
+    waited = waits.value.waiting
+    assert waited is not None and waited.key == account_lease_key(ACCOUNT)
+    assert made.states() == {FIRST: "Acknowledged", SECOND: "Acknowledged"}
+
+
+def test_a_wait_with_nothing_late_reads_the_journal_no_more(monkeypatch) -> None:
+    """#327 item 2: the journal is read again at a wait only where a cancel was late, so a read
+    that would fail there turns no plain wait into a page."""
+    made = resting()
+    pull(made)
+    shared = made.account._held()
+    real = OrderPath.cancel
+    armed: list[bool] = []
+
+    def cancel_then_hold(path, name, *args, **kwargs):
+        try:
+            outcome = real(path, name, *args, **kwargs)
+        except LeaseHeld:
+            armed.append(True)
+            raise
+        other = Holder("f" * 32 + "-other")
+        shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+        return outcome
+
+    real_view = made.account.view
+
+    def view(report):
+        if armed:
+            raise Halt("the journal could not be read: a probe")
+        return real_view(report)
+
+    monkeypatch.setattr(OrderPath, "cancel", cancel_then_hold)
+    monkeypatch.setattr(made.account, "view", view)
+    with pytest.raises(Waiting):
+        switch(made)(lambda: None)
+    assert armed
 
 
 def test_a_late_cancel_the_holder_settled_before_the_wait_pages_nothing(
@@ -1071,9 +1141,8 @@ def test_a_late_cancel_the_holder_settled_before_the_wait_pages_nothing(
         return real(path, name, *args, **kwargs)
 
     monkeypatch.setattr(OrderPath, "cancel", settle_then_cancel)
-    with pytest.raises(Waiting) as waited:
+    with pytest.raises(Waiting):
         stage(lambda: None)
-    assert not isinstance(waited.value, Overdue)
     assert made.states() == {first: "Cancelled", second: "Acknowledged"}
 
 

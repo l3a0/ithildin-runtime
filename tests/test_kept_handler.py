@@ -414,16 +414,25 @@ def test_a_stop_while_waiting_returns_its_message_and_a_restart_serves_the_pull(
 # Round 1 of the review of PR #279: each case below failed under a mutant no test caught
 
 
-def test_a_late_piece_found_while_waiting_pages_and_counts_toward_the_held_alarm(tmp_path) -> None:
-    """An overdue run that waited on a lease pages its late piece and the lease held too long."""
-    late = (("o-1", "the cancel of o-1 is late"),)
-    script = Script(Overdue(late, None, waiting(TAKEN, 71)), True)
+@pytest.mark.parametrize("late", [True, False], ids=["a late piece", "a fault alone"])
+def test_a_late_piece_found_while_waiting_pages_and_counts_toward_the_held_alarm(
+    tmp_path, late
+) -> None:
+    """An overdue run that waited on a lease pages its late piece and the lease held too long.
+
+    #327 item 1: one that names no late piece, only a fault met before the wait, counts
+    toward the alarm on the lease the same way.
+    """
+    pieces = (("o-1", "the cancel of o-1 is late"),) if late else ()
+    fault = None if late else "the kill switch's cancels are not done: a fault"
+    script = Script(Overdue(pieces, fault, waiting(TAKEN, 71)), True)
     made, queue, alarms, *_ = made_loop(tmp_path, script)
     thread, failures = in_thread(made)
     assert until(lambda: script.calls == 2)
     stopped(made, thread, failures)
     pages = {alarm.cause.removesuffix(":alpha"): alarm.reason for alarm in alarms.alarms}
-    assert set(pages) == {f"{LATE.cause}:{KEY}:o-1", f"{HELD.cause}:{LEASE}:{TAKEN.isoformat()}"}
+    first = f"{LATE.cause}:{KEY}:o-1" if late else f"{FAILED.cause}:{KEY}"
+    assert set(pages) == {first, f"{HELD.cause}:{LEASE}:{TAKEN.isoformat()}"}
 
 
 def test_a_holder_held_for_exactly_the_bound_does_not_alarm(tmp_path) -> None:

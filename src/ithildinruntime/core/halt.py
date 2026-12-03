@@ -21,8 +21,9 @@ execution's kill switch, at a take of a lease another handler holds. It is no
 `Halt`, so no `except Halt` inside the handler turns a wait into a failure.
 
 `Overdue` ends a run of that kept handler that is not done and holds work past
-its own deadline, such as a cancel left pending. It is no `Halt` either, so
-each late piece pages under a scope of its own, beside any fault the run collects.
+its own deadline, such as a cancel left pending, or that met a fault before it
+waits on a lease another holds. It is no `Halt` either, so each late piece pages
+under a scope of its own, beside any fault the run collects.
 """
 
 from __future__ import annotations
@@ -108,6 +109,10 @@ class Waiting(Exception):
 
 class Overdue(Exception):
     """End a kept handler's run that is not done, naming each piece of its work past its deadline.
+
+    A run that waits on a lease another holds ends this way, naming no late
+    piece, where it met a fault before the wait, so the wait never drops the
+    fault.
 
     The receive loop runs the handler again as it runs one that is not done,
     or as it wakes a wait where it carries one, and pages each piece apart,

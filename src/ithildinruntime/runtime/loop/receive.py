@@ -256,7 +256,8 @@ class KeptHandler(Protocol):
 
     It returns `True` once its work is done, or where the blob is absent, and
     `False` where a later run is owed, such as while a cancel is pending. It
-    raises `core.Overdue` where owed work is past its deadline,
+    raises `core.Overdue` where owed work is past its deadline, or where it
+    met a fault before a wait on a lease another holds,
     `core.Waiting` on a lease another handler holds, and anything else on a
     fault, which the loop alarms. Either way the loop runs it again later, so
     each run reads what storage holds afresh.
