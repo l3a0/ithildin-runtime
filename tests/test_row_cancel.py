@@ -451,12 +451,52 @@ def test_a_late_cancel_by_the_brokers_id_pages_while_the_pass_waits_on_a_held_le
     ((scope, reason),) = late.value.late
     assert scope == f"row-{foreign}"
     assert reason.startswith(f"the cancel by its id of the broker's {foreign}, an order the")
+    assert late.value.fault is None
     assert late.value.waiting is not None
     assert late.value.waiting.key == account_lease_key(ACCOUNT)
     if mode is Mode.SHADOW:
         assert NO_SITE in reason
     else:
         assert pulled_step(foreign) in reason
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_late_cancel_by_the_brokers_id_the_holder_settled_before_the_wait_pages_nothing(
+    monkeypatch, mode: Mode
+) -> None:
+    """#327 item 2: the lease's holder settles a late cancel by the broker's id between the
+    pass's first read and its take, so the journal read after the wait finds nothing late and
+    the wait is all the pass raises."""
+    from ithildinruntime.core import Waiting
+    from ithildinruntime.execution.order_path import OrderPath
+
+    made = resting(mode)
+    planted(made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.LOSE_REQUEST})
+    pull(made)
+    stage = switch(made)
+    sent = made.clock.at
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(seconds=1)
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+    real = OrderPath.cancel_row
+
+    def settled_first(path, *args, **kwargs):
+        # The holder's answer lands after the pass read the journal and before its take.
+        (pending,) = made.view().pending_rows
+        add(
+            shared.journal,
+            RowCancelAnswerEntry(pending.seq, "settled", "cancelled", b"{}", False, AT),
+        )
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(OrderPath, "cancel_row", settled_first)
+    with pytest.raises(Waiting) as waited:
+        stage(lambda: None)
+    assert waited.value.key == account_lease_key(ACCOUNT)
+    assert not made.view().pending_rows
 
 
 @pytest.mark.parametrize(
