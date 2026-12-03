@@ -1229,6 +1229,50 @@ def test_a_row_cancel_that_is_the_first_take_of_a_dead_holders_lease_journals_th
     assert took.orders.key.startswith(f"runs/{DEPLOYMENT}/{made.run}/execution/takeovers/")
 
 
+@pytest.mark.parametrize("fault", [False, True], ids=["no fault", "a failed settle"])
+def test_a_row_cancel_that_finds_the_lease_held_waits_and_pages_a_fault_met_before(
+    monkeypatch, fault
+) -> None:
+    """#327 item 1: a take for a cancel by the broker's id that finds the lease held ends the
+    pass with the wait, and a fault the pass met before it pages beside the wait."""
+    from ithildinruntime.core import Waiting
+    from ithildinruntime.execution.account import Account
+
+    made = resting()
+    pull(made, b'{"pulled": "first"}')
+    assert switch(made)(lambda: None) is True
+    planted(made, ForeignOrder(USO, Decimal(3)))
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    taken = shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+    pull(made, b'{"pulled": "second"}')
+    if fault:
+
+        def owed(self, report, *, stop=False):
+            raise Halt("an answer the journal owes was not stored")
+
+        monkeypatch.setattr(Account, "settle", owed)
+    calls = watch_cancels(monkeypatch)
+    if not fault:
+        with pytest.raises(Waiting) as waits:
+            switch(made)(lambda: None)
+        waited = waits.value
+    else:
+        with pytest.raises(Overdue) as overdue:
+            switch(made)(lambda: None)
+        assert overdue.value.late == ()
+        said = overdue.value.fault
+        assert said is not None
+        assert said.startswith("the kill switch's cancels are not done: ")
+        assert "an answer the journal owes was not stored" in said
+        assert said.endswith("leave the kill switch pulled")
+        waited = overdue.value.waiting
+        assert waited is not None
+    assert waited.key == account_lease_key(ACCOUNT)
+    assert waited.taken == taken.held.lease.taken
+    assert calls == [] and rows_of(made) == []
+
+
 def test_an_answer_the_store_refuses_once_lands_on_the_retry_and_pages_once(monkeypatch) -> None:
     made = resting()
     (foreign,) = planted(made, ForeignOrder(USO, Decimal(3)))

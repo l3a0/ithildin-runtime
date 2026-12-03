@@ -94,7 +94,8 @@ send stopped at the switch has not journaled its orders `Abandoned` yet, says so
 and the loop runs it again. A pass that meets a fault halts, naming each fault,
 or, where it met the fault before a wait on the lease, ends with `core.Overdue`
 carrying the wait, as below. Every halt that leaves the pass ends with the
-person's step at the broker's own site. The loop alarms it and runs the pass again.
+person's step at the broker's own site, or on shadow says no step waits at a
+broker. The loop alarms it and runs the pass again.
 
 A cancel left `CancelSent` past its deadline, `core.cancel_deadline`, ends the
 pass with `core.Overdue` rather than a halt, naming each such order with the

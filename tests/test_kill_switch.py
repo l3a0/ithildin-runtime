@@ -1146,13 +1146,15 @@ def test_a_late_cancel_the_holder_settled_before_the_wait_pages_nothing(
     assert made.states() == {first: "Cancelled", second: "Acknowledged"}
 
 
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
 def test_a_failed_second_read_still_pages_the_late_cancel_and_its_fault(
-    monkeypatch, pass_order
+    monkeypatch, pass_order, mode: Mode
 ) -> None:
     """#327 item 2: a journal read again in the wait branch that fails joins the faults, and the
-    late cancel the earlier view holds still pages, carrying the wait."""
+    late cancel the earlier view holds still pages, carrying the wait, with the account's step,
+    which on shadow names no broker's site."""
     first, second = (FIRST, SECOND) if pass_order == "names" else (SECOND, FIRST)
-    made = SendWorld(CLOSES, faults=Faults(cancels={first: CancelFault.LOSE_REQUEST}))
+    made = SendWorld(CLOSES, mode=mode, faults=Faults(cancels={first: CancelFault.LOSE_REQUEST}))
     made.ready(DECIDED, PAIR)
     assert made.send_stage().halt is None
     pull(made)
@@ -1199,11 +1201,18 @@ def test_a_failed_second_read_still_pages_the_late_cancel_and_its_fault(
     assert armed
     ((name, reason),) = late.value.late
     assert name == first and reason.startswith(f"the cancel of {first},")
+    if mode is Mode.SHADOW:
+        assert NO_SITE in reason and "on the broker's site" not in reason
+    else:
+        assert "so on the broker's site cancel " in reason and NO_SITE not in reason
     fault = late.value.fault
     assert fault is not None
     assert fault.startswith("the kill switch's cancels are not done: ")
     assert "the journal could not be read: a probe" in fault
-    assert fault.endswith("leave the kill switch pulled")
+    if mode is Mode.SHADOW:
+        assert fault.endswith(NO_SITE[0].upper() + NO_SITE[1:])
+    else:
+        assert fault.endswith("at the broker's own site, and leave the kill switch pulled")
     waited = late.value.waiting
     assert waited is not None and waited.key == account_lease_key(ACCOUNT)
     assert made.states() == {first: "CancelSent", second: "Acknowledged"}

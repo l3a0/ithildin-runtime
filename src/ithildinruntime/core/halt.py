@@ -110,9 +110,9 @@ class Waiting(Exception):
 class Overdue(Exception):
     """End a kept handler's run that is not done, naming each piece of its work past its deadline.
 
-    A run that waits on a lease another holds ends this way, naming no late
-    piece, where it met a fault before the wait, so the wait never drops the
-    fault.
+    A run that waits on a lease another holds also ends this way where it met
+    a fault before the wait, naming no late piece where none is late, so the
+    wait never drops the fault.
 
     The receive loop runs the handler again as it runs one that is not done,
     or as it wakes a wait where it carries one, and pages each piece apart,
