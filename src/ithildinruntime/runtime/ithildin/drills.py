@@ -11,19 +11,19 @@ what a gate reads, so a drill with no record counts for nothing.
    drill tests the release the session ran. The bucket's pin names the release
    the next session takes, so a merge during the session would name a release
    nobody drilled. It refuses, and writes nothing, where the session has no
-   plan, where the plan names no digest or another session, or where no
-   supervisor start of the session ran the plan's release, or where a start
-   from the first one on the plan's release on ran another release. A start
-   before that first one stored no plan and released no worker, so it is
-   passed over.
+   plan, where the plan names no digest, or another deployment, session or
+   mode, or where no supervisor start of the session ran the plan's release,
+   or where a start from the first one on the plan's release on ran another
+   release. A start before that first one stored no plan and released no
+   worker, so it is passed over.
 3. A drill whose row sends a push needs `--push`, and one that sends none
    refuses it, and the same for `--email`, so a record never leaves out
    whether a page arrived, or claims one that no step sent.
 4. Its note is refused where it holds what has the form of an account id, an
-   ARN, an instance id, a UUID such as the dead-man check's ping id, a boot id
-   with its dashes taken out, an email address or a web address, since a note
-   may be quoted on a public issue. A name with no fixed form, such as the push
-   topic's, is the person's to leave out.
+   ARN, an instance id, a UUID such as the dead-man check's ping id, any 32 hex
+   digits such as a boot id with its dashes taken out, an email address or a
+   web address, since a note may be quoted on a public issue. A name with no
+   fixed form, such as the push topic's, is the person's to leave out.
 5. It reads the caller's ARN from STS before it writes, so the record names
    who ran the drill, and it writes create-only, so no record is written over.
 6. It runs no release check. No release reads a drill's record, and a gate
@@ -103,7 +103,8 @@ def drill_record(
     if found is not None:
         raise Refused(
             f"--note holds {found.group()!r}, which has the form of an account id, an ARN, an "
-            "instance id, a UUID or an address. Say what the drill showed without it"
+            "instance id, a UUID, dashed or not, or an address. Say what the drill showed "
+            "without it"
         )
     under = _session_digest(made, place, session)
     by = made.caller()

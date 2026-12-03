@@ -404,7 +404,7 @@ A gate counts a drill only by its record, so each run of a drill leaves one, a f
 
 1. `<d>` is a short name of a drill whose steps this page gives. Any other is refused, and so is a record that leaves out `--push arrived|missing` on a drill that pages, or gives it on one that does not.
 2. `--session` names the session the drill ran in, by its New York date. The record names the account's deployment and takes the digest that session's plan names, `runs/<deployment>/<YYYY-MM-DD>/plan.json`, because that is the release the drill tested, and refuses a session with no plan, a plan that names no digest, or holds another deployment, session or mode, a session with no supervisor start on the plan's release, and one where a start from the first on the plan's release on ran another release. The bucket's pin names the release the next session takes, so a merge during the session leaves it naming a release nobody drilled.
-3. It refuses a note that holds what has the form of an account id, an ARN, an instance id, a UUID, an email address or a web address, and names what it found. A unit such as `ithildin-data@1.service` has none of these forms.
+3. It refuses a note that holds what has the form of an account id, an ARN, an instance id, a UUID, dashed or not, an email address or a web address, and names what it found. A unit such as `ithildin-data@1.service` has none of these forms.
 4. It names the caller by the ARN STS gives the login, and writes nothing over a record that stands.
 
 It takes `--note` in place of `--reason`, and asks GitHub nothing, because no release reads a drill's record.
@@ -1136,12 +1136,12 @@ sudo -u ithildin-monitoring rm /run/ithildin/state/ithildin-monitoring@1/refused
 
 #### Read a unit that failed or reached its start limit
 
-A page of the row "A unit or the Docker daemon failed, restarts or reached its limit" in [Alarms on operations](halts-and-drills.md#alarms-on-operations) names the unit. Read it in this order, then clear a unit at its limit as [What each exit code means](#what-each-exit-code-means) says. Two units are cleared otherwise, and their pages name how: the pin check, which the run's stop and start run again, and the clock step, which takes `sudo systemctl reset-failed ithildin-clock.service` and then `sudo systemctl restart ithildin-hook.service`, since starting the clock step alone starts no hook. The VM's clock is UTC, so the journal reads from midnight UTC of the date the page names.
+A page of the row "A unit or the Docker daemon failed, restarts or reached its limit" in [Alarms on operations](halts-and-drills.md#alarms-on-operations) names the unit. Read it in this order, then clear a unit at its limit as [What each exit code means](#what-each-exit-code-means) says. Two units are cleared otherwise, and their pages name how: the pin check, which the run's stop and start run again, and the clock step, which takes `sudo systemctl reset-failed ithildin-clock.service` and then `sudo systemctl restart ithildin-hook.service`, since starting the clock step alone starts no hook. The page names no time, and the VM's clock is UTC, so the read starts at midnight UTC of the day before, which comes before any failure a page from the last day names.
 
 ```bash
 sudo systemctl status <unit>
 sudo systemctl is-system-running
-sudo journalctl -u <unit> --since <the page's UTC date> --output short-iso
+sudo journalctl -u <unit> --since yesterday --output short-iso
 sudo ls -l /run/ithildin/stops/<unit without .service>/
 ```
 

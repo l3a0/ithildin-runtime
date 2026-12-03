@@ -417,6 +417,7 @@ def test_a_refused_note_names_what_it_found(note: str, found: str) -> None:
         "ithildin-alarm@ithildin-supervisor.service.service paged",
         "fence held: 169.254.169.254/latest refused",
         "lag 0.5/1.0 s",
+        "ran on sha256:" + "a" * 64,
     ],
 )
 def test_a_note_naming_a_unit_a_time_or_a_path_is_recorded(note: str) -> None:
