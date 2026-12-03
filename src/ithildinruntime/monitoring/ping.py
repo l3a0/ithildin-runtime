@@ -67,6 +67,7 @@ from ithildinruntime.core import (
     Alerts,
     BlobStore,
     CodecError,
+    PingRefused,
     StoreError,
     decode,
     encode,
@@ -257,6 +258,10 @@ class DeadMan:
             return Pinged(False, why)
         try:
             self._alerts.heartbeat()
+        except PingRefused as error:
+            # Its words name the service's answer and carry no address, as core.ports says.
+            return Pinged(False, f"the ping failed: {error}", failed=True)
         except Exception as error:
+            # Any other error's words may carry the check's address, so only its type is named.
             return Pinged(False, f"the ping failed: {type(error).__name__}", failed=True)
         return Pinged(True, "")
