@@ -81,10 +81,11 @@ EXCEPTIONS = {
         "the token. It holds no token, no write and no environment, so it reaches no role."
     ),
     "board.yml": (
-        "The build board's caller, copied from l3a0/repo-template. It runs on issue, "
-        "comment and pull request events to rebuild the page, and its reusable workflow "
-        "checks out no pull request's code and reads no event payload. Its token reaches "
-        "Pages alone, through the github-pages environment, which admits main alone."
+        "The build board's caller, copied from l3a0/repo-template. It runs on issue and "
+        "comment events, on CI completing, on a schedule and on a dispatch to rebuild the "
+        "page, and its reusable workflow checks out no pull request's code and reads no "
+        "event payload. Its token reaches Pages alone, through the github-pages "
+        "environment, which admits main alone."
     ),
 }
 
@@ -205,6 +206,24 @@ def test_each_exception_keeps_the_shape_its_reason_rests_on() -> None:
     # One job, calling the template's reusable workflow by commit, with no steps here.
     assert "steps" not in board and SHA_PIN.fullmatch(board["uses"])
     assert board["uses"].startswith("l3a0/repo-template/.github/workflows/build-board.yml@")
+    # The board's own triggers are exactly these, so adding one to board.yml is a change
+    # to this lint, which a review reads. issues, issue_comment and workflow_run each run
+    # main's code with main's token on a stranger's act, which is safe only because the
+    # reusable workflow checks out no pull request's code and reads no event payload.
+    # workflow_run matches CI by its name, so a trigger added to ci.yml other than the
+    # four in UNSAFE_TRIGGERS, which the check on ci.yml above refuses, or another
+    # workflow named CI, also starts the board, and this check does not see it.
+    # pull_request_target is left out because GitHub blocks it on a public repository
+    # by default, so a run it started would end in startup_failure.
+    triggers = _triggers(loaded["board.yml"])
+    assert set(triggers) == {
+        "issues",
+        "issue_comment",
+        "workflow_run",
+        "schedule",
+        "workflow_dispatch",
+    }
+    assert triggers["workflow_run"] == {"workflows": ["CI"], "types": ["completed"]}
 
 
 def _publish() -> dict:
