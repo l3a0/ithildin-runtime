@@ -80,11 +80,11 @@ a halt on the replay alone, a clear journaled between the decision's time and
 shadow's send, and it reads as `differs` too. So does a clock fault or a late
 order on shadow, which the replay, on the decision's own time, cannot raise.
 The comparison reads no drill's own record, so a drill explains a difference
-only through a hold or a switch pull it journals. Shadow decides once a session,
-and a drill's record is written after the drill, so the record of a drill that
-acts on that decision could not reach this stage in time. #440, deferred, holds
-the code that would read one, for a drill that records it is running before it
-acts.
+only through a journaled record of the kinds listed above. Shadow decides once
+a session, and a drill's record is written after the drill, so the record of a
+drill that acts on that decision could not reach this stage in time. #440,
+deferred, holds the code that would read one, for a drill that records it is
+running before it acts.
 
 Only shadow compares. A backtest is its own replay, and paper's comparison,
 whose found error switches a strategy off, is #57's, so in every other mode the
