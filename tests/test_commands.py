@@ -1154,6 +1154,7 @@ def test_execution_that_cannot_run_its_plan_says_no_cancel_is_served(tmp_path: P
     assert code == entry.EXIT_PLAN
     (alarm,) = worker.alerts.reasons  # type: ignore[attr-defined]
     assert "Execution serves no cancel and no kill switch on this machine" in alarm
+    assert "restarts on its own. Fix the cause. Meanwhile, " in alarm
     # The worker runs shadow, whose simulated broker has no site, so the step says so.
     assert entry.OWNER_STEP not in alarm and entry.owner_step(Mode.SHADOW) in alarm
 

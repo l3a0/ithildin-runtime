@@ -115,7 +115,18 @@ def test_a_journal_past_its_opening_with_no_brokers_call_is_refused() -> None:
     before = dict(store.blobs)
     code, out, err = run(store, "account", "open", "--account", NAME, "--cash", "100000")
     assert (code, out) == (ithildin.REFUSED, "")
-    assert "holds 2 entries while its simulated broker holds no call" in err
+    assert "the journal of shadow1 has gone past its opening while its simulated broker" in err
+    assert store.blobs == before
+
+
+def test_a_brokers_log_past_its_opening_with_an_empty_journal_is_refused() -> None:
+    store = Memory()
+    SimulatedBroker.open(store, NAME, CASH)
+    store.create(sim_account_key(NAME, 2), b"planted", "")
+    before = dict(store.blobs)
+    code, out, err = run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    assert (code, out) == (ithildin.REFUSED, "")
+    assert "the simulated broker of shadow1 has gone past its opening while its journal" in err
     assert store.blobs == before
 
 

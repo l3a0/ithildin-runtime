@@ -10,7 +10,7 @@ The checker resolves every import to its full module path before it checks
 it, so `from ..alpha import x`, `from .. import alpha` and
 `from ithildinruntime import alpha` all read as an import of `alpha`. It
 matches the most specific module path first, so `execution.brokers` is its
-own box rather than part of `execution`. It also refuses six things the
+own box rather than part of `execution`. It also refuses eight things the
 arrows alone would miss.
 
 1. An import inside a function body, which a reader of the top level misses.
@@ -41,6 +41,9 @@ arrows alone would miss.
    marketlake's bucket through boto3, and `lake.schwab` would read around that
    port. A bare `import lake`, and `from lake import x`, are read as the
    submodules they name.
+8. A module of a box that an arrow in `NARROW` does not admit. `runtime.opening`
+   may import `execution.opening` and the simulated broker alone, so the tool
+   reaches nothing on the order path through it.
 """
 
 from __future__ import annotations
@@ -89,13 +92,21 @@ ALLOWED: dict[str, frozenset[str]] = {
     "execution": frozenset({"core", "journal"}),
     "brokers": frozenset({"core"}),
     "monitoring": frozenset({"core", "journal"}),
-    "runtime": frozenset(
-        {"core", "adapters", "brokers", "loop", "supervisor", "opening", *WORKERS}
-    ),
+    "runtime": frozenset({"core", "adapters", "brokers", "loop", "supervisor", *WORKERS}),
     "loop": frozenset({"core"}),
     "supervisor": frozenset({"core", "journal", "adapters", "loop"}),
     "tool": frozenset({"core", "adapters", "journal", "opening"}),
     "opening": frozenset({"core", "adapters", "execution", "brokers"}),
+}
+
+# The arrows that admit only some modules of the box they point at. The opening of a simulated
+# account imports execution's opening and the simulated broker, and nothing on the order path,
+# so the tool, which imports the opening, reaches no send, kill switch or order path through it.
+NARROW: dict[str, dict[str, frozenset[str]]] = {
+    "opening": {
+        "execution": frozenset({f"{PACKAGE}.execution.opening"}),
+        "brokers": frozenset({f"{PACKAGE}.execution.brokers.simulated"}),
+    },
 }
 
 # Each outside library, by the name Python imports it as, and the one box that
@@ -263,6 +274,14 @@ class _Checker:
         if box is None:
             return f"imports `{target}`, which no box of the diagram holds"
         if box == importer or box in ALLOWED[importer]:
+            narrow = NARROW.get(importer, {}).get(box)
+            if narrow is not None and not any(
+                target == m or target.startswith(m + ".") for m in narrow
+            ):
+                return (
+                    f"imports `{target}`, and `{importer}` imports from `{box}` only "
+                    f"{', '.join(f'`{m}`' for m in sorted(narrow))}"
+                )
             return None
         return f"needs an arrow from `{importer}` to `{box}`, which the diagram does not draw"
 

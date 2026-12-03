@@ -178,6 +178,11 @@ class SimulatedBroker:
         """
         return SimulatedAccount.open(store, account, cash)
 
+    @staticmethod
+    def holds(store: BlobStore, account: str, number: int) -> bool:
+        """Whether account `account`'s log holds its call `number`, which an opening checks."""
+        return SimulatedAccount.holds(store, account, number)
+
     @property
     def alias(self) -> str:
         return self._log.account

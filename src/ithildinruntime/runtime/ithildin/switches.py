@@ -54,7 +54,7 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halts_prefix,
 )
-from ithildinruntime.core.broker_step import site_step
+from ithildinruntime.core.broker_step import NO_SITE, site_step
 from ithildinruntime.journal import (
     REASON_LIMIT,
     Journal,
@@ -115,7 +115,7 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         if account.mode in _NO_BROKER:
             raise
         # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
-        raise type(error)(f"{error}. Meanwhile, {site_step(account.mode, _CONSOLE)}") from None
+        raise type(error)(f"{error}. Meanwhile, {_console(account)}") from None
     pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
     say(f"{pulled}, beside a pull already set" if replaced else pulled)
     try:
@@ -134,7 +134,7 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         )
         if account.mode in _NO_BROKER:
             raise _said(error, said) from None
-        raise Unserved(f"{said}. Meanwhile, {site_step(account.mode, _CONSOLE)}") from None
+        raise Unserved(f"{said}. Meanwhile, {_console(account)}") from None
     if stored.etag != written:
         say(
             "a later pull replaced this run's version before its stored time was read, so this "
@@ -242,10 +242,13 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     except (Refused, Unreachable) as error:
         if account.mode in _NO_BROKER:
             raise
-        raise type(error)(
-            f"{error}. Meanwhile, stop the whole account with `ithildin switch pull --account "
-            f"{account.name}`, or {site_step(account.mode, _RESTING)}"
-        ) from None
+        stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
+        rest = (
+            f". {NO_SITE[0].upper()}{NO_SITE[1:]}"
+            if account.mode is Mode.SHADOW
+            else f", or {_RESTING}"
+        )
+        raise type(error)(f"{error}. Meanwhile, {stop}{rest}") from None
     off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
     try:
@@ -642,7 +645,7 @@ def _served(
     entry is not found, it raises `Unserved`, and where the pull's own entry
     was not journaled, it raises that failure after saying what the read found.
     """
-    console = site_step(account.mode, _CONSOLE)
+    console = _console(account)
     if account.mode in _NO_BROKER:
         say(
             f"{account.environment} builds no broker yet, so no order rests there. Execution's "
@@ -693,12 +696,28 @@ def _served(
 def _end(failed: Refused | Unreachable | None, said: str) -> NoReturn:
     """End a pull whose cancels are not confirmed, naming any failure of its own entry too.
 
-    The unconfirmed cancels win, so code 4 always sends the person to the
-    broker's console, and the line also says why the pull is unjournaled.
+    The unconfirmed cancels win, so code 4 always gives their step, which is
+    the broker's console, or on shadow another pull, and the line also says
+    why the pull is unjournaled.
     """
     if failed is not None:
         raise Unserved(f"{said}. Also, {failed}")
     raise Unserved(said)
+
+
+def _console(account: Account) -> str:
+    """A person's step where a pull's cancels are not confirmed, as `account`'s broker has it.
+
+    Shadow's simulated broker has no console, so its step is to pull the switch
+    again, which execution serves at its next pass, and to tell the owner where
+    that fails the same way.
+    """
+    if account.mode is not Mode.SHADOW:
+        return _CONSOLE
+    return (
+        f"pull the switch again with `ithildin switch pull --account {account.name}`, and tell "
+        f"the owner if it fails the same way, since {NO_SITE}"
+    )
 
 
 def _cancels(view: View, account: Account, pull: tuple[str, datetime]) -> str:

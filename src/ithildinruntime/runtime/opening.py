@@ -7,8 +7,13 @@ open an account the same way.
 
 It is a box of its own in docs/architecture/05-building-blocks.md's import
 rule, so the `ithildin` tool can reach it without reaching the execution
-worker. It imports `execution.opening` and the simulated broker, and nothing on
-the order path: no send, no kill switch and no risk gate.
+worker. The import test admits only `execution.opening` and the simulated
+broker of the two boxes it reaches, so nothing on the order path: no send, no
+kill switch and no risk gate.
+
+`execution.opening` refuses an account where one half has gone past its
+opening and the other holds nothing, so a backtest and shadow both meet that
+refusal.
 """
 
 from __future__ import annotations
@@ -47,4 +52,6 @@ def open_simulated(
         )
     if known is Mode.BACKTEST and not isinstance(store, FolderStore):
         raise Halt("a backtest's account is opened only over a folder")
-    return open_account(store, SimulatedBroker.open, account, cash, at, secrets.token_hex(16))
+    return open_account(
+        store, SimulatedBroker.open, SimulatedBroker.holds, account, cash, at, secrets.token_hex(16)
+    )

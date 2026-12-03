@@ -338,8 +338,9 @@ def test_a_pull_on_shadow_waits_for_executions_entry(monkeypatch) -> None:
     said = out.getvalue() + err.getvalue()
     assert "no entry says this pull's cancels are done" in said
     assert "builds no broker yet" not in said
-    # Shadow's simulated broker has no site, so the step left to a person is `NO_SITE`.
-    assert f"so {NO_SITE}" in said
+    # Shadow's simulated broker has no console, so the step left to a person is another pull.
+    again = f"so pull the switch again with `ithildin switch pull --account {NAME}`, and tell"
+    assert again in said and f"fails the same way, since {NO_SITE}" in said
     assert "at the broker's own console" not in said
 
 
@@ -1706,6 +1707,25 @@ def test_a_pull_on_an_account_with_a_broker_whose_write_is_unsure_names_the_cons
         assert "cancel each order still open at the broker's own console" in out
 
 
+def test_a_pull_on_shadow_that_is_unsure_or_unread_names_another_pull(monkeypatch) -> None:
+    """Shadow's simulated broker has no console, so a pull it cannot confirm names another pull."""
+    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
+    again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}`"
+    for answer, code in (
+        ("503 no answer", ithildin.UNREACHABLE),
+        ("403 AccessDenied", ithildin.REFUSED),
+    ):
+        store = Unsure(ready().blobs)
+        store.key, store.answer = SWITCH, answer
+        got, out, err = run(store, "switch", "pull", "--account", NAME)
+        assert got == code and again in out + err and "console" not in out + err
+    store = Unread(ready().blobs)
+    store.key = SWITCH
+    got, out, err = run(store, "switch", "pull", "--account", NAME)
+    assert got == ithildin.UNSERVED and "could not be read back" in out + err
+    assert again in out + err and "console" not in out + err
+
+
 @pytest.mark.parametrize(
     ("broker_built", "where"),
     # NAME is shadow's account, whose simulated broker has no console, so the step says so.
@@ -1772,7 +1792,8 @@ def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_
         store.key, store.then, store.answer = OFF, then, answer
         code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
         assert code == want
-        assert f"ithildin switch pull --account {NAME}" in err and NO_SITE in err
+        # The stop ends its sentence, and shadow's step stands as a sentence of its own.
+        assert f"ithildin switch pull --account {NAME}`. {NO_SITE[0].upper()}{NO_SITE[1:]}" in err
         assert "broker's own console" not in err
 
 

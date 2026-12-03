@@ -307,6 +307,15 @@ class SimulatedAccount:
             return False
         return True
 
+    @staticmethod
+    def holds(store: BlobStore, account: str, number: int) -> bool:
+        """Whether the log of account `account` holds its call `number`. It reads nothing else."""
+        try:
+            store.head(_key(account, number))
+        except BlobMissing:
+            return False
+        return True
+
     def catch_up(self) -> None:
         """Take in every call stored since the newest one this process knows.
 

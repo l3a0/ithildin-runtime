@@ -21,6 +21,7 @@ from tests.support.import_rule import (
     ALLOWED,
     LAKE_SUBMODULES,
     LIBRARIES,
+    NARROW,
     NODES,
     PACKAGE,
     check,
@@ -438,6 +439,11 @@ def test_journal_from_its_four_importers_passes(tmp_path: Path, importer: str) -
         ("runtime.opening", "from ithildinruntime.journal import Journal\n"),
         ("runtime.opening", "from ithildinruntime.runtime.workers import execution\n"),
         ("runtime.opening", "from ithildinruntime.runtime.ithildin import main\n"),
+        ("runtime.opening", "from ithildinruntime.execution.send import SendStage\n"),
+        ("runtime.opening", "from ithildinruntime.execution.switch import KillSwitch\n"),
+        ("runtime.opening", "from ithildinruntime.execution.order_path import OrderPath\n"),
+        ("runtime.opening", "from ithildinruntime.execution import OrderPath\n"),
+        ("runtime.opening", "from ithildinruntime.execution.brokers.alpaca import Alpaca\n"),
     ],
 )
 def test_the_supervisor_the_tool_and_the_opening_stay_narrow(
@@ -447,7 +453,23 @@ def test_the_supervisor_the_tool_and_the_opening_stay_narrow(
     _plant(root, "runtime.workers", "")
     _plant(root, importer, statement)
     (reason,) = _reasons(root)
-    assert "which the diagram does not draw" in reason
+    assert "which the diagram does not draw" in reason or "imports from `" in reason
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "from ithildinruntime.execution.opening import open_account\n",
+        "from ithildinruntime.execution.brokers.simulated import SimulatedBroker\n",
+        "from ithildinruntime.adapters import FolderStore\n",
+    ],
+)
+def test_the_opening_imports_the_modules_its_arrows_admit(tmp_path: Path, statement: str) -> None:
+    root = _tree(tmp_path)
+    _plant(root, "execution.opening", "")
+    _plant(root, "execution.brokers.simulated", "")
+    _plant(root, "runtime.opening", statement)
+    assert _reasons(root) == []
 
 
 def test_the_supervisor_may_import_its_own_submodules(tmp_path: Path) -> None:
@@ -529,7 +551,15 @@ def test_every_pair_of_boxes_follows_the_diagram(
     module = NODES[importer].removeprefix(f"{PACKAGE}.") + ".planted"
     _plant(root, module, f"import {NODES[imported]}\n")
     reasons = _reasons(root)
-    if imported in ALLOWED[importer]:
+    narrow = NARROW.get(importer, {}).get(imported)
+    if narrow is not None:
+        # An arrow that admits some modules alone refuses the box's own package.
+        (reason,) = reasons
+        assert f"`{importer}` imports from `{imported}` only" in reason
+        for allowed in narrow:
+            _plant(root, module, f"import {allowed}\n")
+            assert _reasons(root) == []
+    elif imported in ALLOWED[importer]:
         assert reasons == []
     else:
         (reason,) = reasons

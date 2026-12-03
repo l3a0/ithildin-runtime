@@ -2234,7 +2234,6 @@ flowchart TB
     runtime --> monitoring
     runtime --> loop
     runtime --> supervisor
-    runtime --> opening
     loop --> core
     supervisor --> core
     supervisor --> journal
@@ -2320,7 +2319,7 @@ An arrow means "may import". The diagram draws four rules.
    | Alpaca's SDK | `execution.brokers` |
    | rfc8785, the one codec's canonical JSON | `core` |
 
-   The `ithildin` tool, which lives in `runtime.ithildin`, imports only `core`, `adapters`, `journal` and `runtime.opening`. The supervisor imports the first three and `runtime.loop`, as rule 2 says. `runtime.opening` opens a backtest's or shadow's account in its journal and its simulated broker, so the tool's `account open` and a backtest open an account the same way. It imports `core`, `adapters`, `execution`'s opening and the simulated broker, and nothing on the order path, so the tool reaches no send, no kill switch and no risk gate through it. The import test gives each of the three that narrower arrow of its own and allows nothing more.
+   The `ithildin` tool, which lives in `runtime.ithildin`, imports only `core`, `adapters`, `journal` and `runtime.opening`. The supervisor imports the first three and `runtime.loop`, as rule 2 says. `runtime.opening` opens a backtest's or shadow's account in its journal and its simulated broker, so the tool's `account open` and a backtest open an account the same way. It imports `core`, `adapters`, `execution`'s opening and the simulated broker. The import test admits only those two modules of `execution` and its brokers, so the tool reaches no send, no kill switch and no risk gate through it. The import test gives each of the three that narrower arrow of its own and allows nothing more.
 
 ### How tests hold the rule
 

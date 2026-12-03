@@ -13,6 +13,12 @@ is compared by value in both halves, so `100000` and `100000.00` are one opening
 It returns whether the account was already open in both halves, so nothing was
 written.
 
+It first refuses an account where one half has gone past its opening and the
+other holds nothing, because that half's record was lost rather than never
+written, and a new opening would read as a flat account beside a record that is
+not. A journal past its entry 1 with no broker call 1, and a broker's log past
+its call 1 with an empty journal, are both refused, and nothing is written.
+
 1. A journal whose `opening` holds this cash is opened, and the broker's half is
    called again, which finishes an opening a kill cut between its two writes,
    or writes a broker's half that was lost.
@@ -37,6 +43,7 @@ __all__ = ["open_account"]
 def open_account(
     store: BlobStore,
     open_simulator: Callable[[BlobStore, str, Decimal], bool],
+    simulator_holds: Callable[[BlobStore, str, int], bool],
     account: str,
     cash: Decimal,
     at: datetime,
@@ -45,11 +52,17 @@ def open_account(
     """Write account `account`'s opening with `cash` in the journal and at the broker, at `at`.
 
     `writer` is drawn for this call, as a `Journal` that records needs.
-    `open_simulator` says whether it wrote the broker's half. The result is
-    true when both halves were already there, so nothing was written.
+    `open_simulator` says whether it wrote the broker's half, and
+    `simulator_holds` whether the broker's log holds a call by its number. The
+    result is true when both halves were already there, so nothing was written.
     """
     journal = Journal(store, account, writer)
-    if journal.head() is not None:
+    head = journal.head()
+    if head is not None and head.seq > 1 and not simulator_holds(store, account, 1):
+        _lost(account, "journal", "simulated broker")
+    if head is None and simulator_holds(store, account, 2):
+        _lost(account, "simulated broker", "journal")
+    if head is not None:
         _same(journal, account, cash)
         return not open_simulator(store, account, cash)
     open_simulator(store, account, cash)
@@ -59,6 +72,16 @@ def open_account(
         # Another call opened it between the view and the append.
         _same(journal, account, cash)
     return False
+
+
+def _lost(account: str, half: str, others: str) -> None:
+    raise Halt(
+        f"the {half} of {account} has gone past its opening while its {others} holds nothing, "
+        f"so the {others}'s record is lost rather than never written, and a new opening would "
+        "read as a flat account. Nothing was written. A lost record is not opened again: trade "
+        "on another account, which needs its own row in `core.ACCOUNTS` and its own grant under "
+        "`sim/`"
+    )
 
 
 def _same(journal: Journal, account: str, cash: Decimal) -> None:

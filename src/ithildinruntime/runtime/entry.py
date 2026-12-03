@@ -230,7 +230,7 @@ def owner_step(mode: Mode | str | None) -> str:
     With no mode, as when a setting stops a command before it reads one, it names both.
     """
     if mode is None:
-        return f"{OWNER_STEP}, or on shadow, {NO_SITE}"
+        return f"{OWNER_STEP}, or {NO_SITE}"
     return site_step(mode, OWNER_STEP)
 
 
@@ -661,7 +661,7 @@ def _serves_no_cancel(component: str, mode: Mode | None = None) -> str:
         return ""
     return (
         ". Execution serves no cancel and no kill switch on this machine until the cause is "
-        f"fixed, though its unit restarts on its own, so {owner_step(mode)}"
+        f"fixed, though its unit restarts on its own. Fix the cause. Meanwhile, {owner_step(mode)}"
     )
 
 

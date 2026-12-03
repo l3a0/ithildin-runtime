@@ -6,13 +6,25 @@ simulated broker's log hold, so a half-made opening shows as one.
 
 from __future__ import annotations
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
 import pytest
 
 from ithildinruntime.adapters import FolderStore
-from ithildinruntime.core import Halt, Mode, Retry, Storage, journal_entry_key, sim_account_key
+from ithildinruntime.core import (
+    Halt,
+    Mode,
+    Retry,
+    Storage,
+    decode,
+    encode,
+    journal_entry_key,
+    sha256_of,
+    sim_account_key,
+)
+from ithildinruntime.execution.brokers.log import SimCall
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.opening import open_account
 from ithildinruntime.journal import HoldEntry, Journal, OpeningEntry, record_of
@@ -36,47 +48,67 @@ def _keys(store) -> set[str]:
 
 def test_an_opening_writes_both_halves_with_one_cash() -> None:
     store = Wired()
-    open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER)
+    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
     assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
 
 
 def test_the_same_opening_again_is_done_and_writes_nothing() -> None:
     store = Wired()
-    open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER)
+    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
     before = dict(store.blobs)
-    open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32)
+    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32)
     assert store.blobs == before
 
 
 def test_another_cash_is_refused_and_appends_nothing() -> None:
     store = Wired()
-    open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER)
+    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
     before = dict(store.blobs)
     with pytest.raises(Halt, match="entry 1 opens it with 1000000 of cash"):
-        open_account(store, SimulatedBroker.open, ACCOUNT, CASH + 1, AT, WRITER)
+        open_account(
+            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH + 1, AT, WRITER
+        )
     assert store.blobs == before
 
 
 def test_it_says_whether_the_account_was_already_open_in_both_halves() -> None:
     store = Wired()
-    assert open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER) is False
-    assert open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32) is True
+    assert (
+        open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
+        is False
+    )
+    assert (
+        open_account(
+            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32
+        )
+        is True
+    )
 
 
 def test_a_journal_whose_brokers_half_is_lost_has_it_written_and_says_so() -> None:
     store = Wired()
     journal = Journal(store, ACCOUNT, WRITER)
     journal.record(journal.view(), OpeningEntry(ACCOUNT, CASH), AT)
-    assert open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32) is False
+    assert (
+        open_account(
+            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32
+        )
+        is False
+    )
     assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
 
 
-@pytest.mark.parametrize("written", [Decimal("1000000.00"), Decimal("1E+6")])
+@pytest.mark.parametrize("written", [Decimal("1000000.00"), Decimal("1000000.0")])
 def test_the_same_cash_written_another_way_is_the_same_opening(written: Decimal) -> None:
     store = Wired()
-    open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER)
+    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
     before = dict(store.blobs)
-    assert open_account(store, SimulatedBroker.open, ACCOUNT, written, AT, "b" * 32) is True
+    assert (
+        open_account(
+            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, written, AT, "b" * 32
+        )
+        is True
+    )
     assert store.blobs == before
 
 
@@ -86,7 +118,30 @@ def test_a_journal_whose_entry_1_is_no_opening_is_refused_and_appends_nothing() 
     add(Journal(store, ACCOUNT, WRITER), HoldEntry("risk-loss-20261102T210000Z-1", "a test"))
     before = dict(store.blobs)
     with pytest.raises(Halt, match="entry 1 is of the kind hold, and an account's entry 1 is"):
-        open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32)
+        open_account(
+            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32
+        )
+    assert store.blobs == before
+
+
+def test_a_call_1_with_the_same_cash_and_a_position_is_refused_and_appends_nothing() -> None:
+    store = Wired()
+    SimulatedBroker.open(store, ACCOUNT, CASH)
+    held = decode(store.blobs[sim_account_key(ACCOUNT, 1)], SimCall)
+    moved = replace(held, after=replace(held.after, positions={"SPY": Decimal(1)}))
+    store.put(sim_account_key(ACCOUNT, 1), encode(moved))
+    before = dict(store.blobs)
+    with pytest.raises(Halt, match="holds another opening of the account"):
+        open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
+    assert store.blobs == before
+
+
+def test_a_call_1_that_is_no_canonical_call_is_refused_and_appends_nothing() -> None:
+    store = Wired()
+    store.put(sim_account_key(ACCOUNT, 1), b"{}")
+    before = dict(store.blobs)
+    with pytest.raises(Halt, match="holds no canonical opening of the account"):
+        open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
     assert store.blobs == before
 
 
@@ -106,7 +161,9 @@ def test_a_kill_between_the_two_writes_is_finished_by_a_rerun(first) -> None:
 
         store.after = after
         with pytest.raises(_Killed):
-            open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER)
+            open_account(
+                store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER
+            )
         assert opened(store) == ([], True)
     else:
         # The journal's half stands alone, as an older order of the two writes left it.
@@ -114,7 +171,7 @@ def test_a_kill_between_the_two_writes_is_finished_by_a_rerun(first) -> None:
         journal.record(journal.view(), OpeningEntry(ACCOUNT, CASH), AT)
         assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], False)
     store.after = lambda number, op, key: None
-    open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32)
+    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32)
     assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
 
 
@@ -128,7 +185,9 @@ def test_a_half_with_another_cash_refuses_and_leaves_the_other_untouched(first) 
         journal.record(journal.view(), OpeningEntry(ACCOUNT, CASH + 1), AT)
     before = dict(store.blobs)
     with pytest.raises(Halt):
-        open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32)
+        open_account(
+            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32
+        )
     assert store.blobs == before
 
 
@@ -192,3 +251,24 @@ def test_a_claim_the_store_will_not_take_halts_and_holds_nothing() -> None:
     with pytest.raises(Halt, match="did not store runs/claim.json"):
         made.claim("runs/claim.json", b"mine")
     assert made.unstored() == ()
+
+
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.BACKTEST])
+@pytest.mark.parametrize("moved", ["journal", "simulated broker"])
+def test_a_half_past_its_opening_beside_an_empty_half_opens_nothing(mode, moved, tmp_path):
+    """One half went on while the other holds nothing, so the other's record was lost."""
+    store = FolderStore(tmp_path / "store") if mode is Mode.BACKTEST else Wired()
+    if moved == "journal":
+        journal = Journal(store, ACCOUNT, WRITER)
+        journal.record(journal.view(), OpeningEntry(ACCOUNT, CASH), AT)
+        journal.record(journal.view(), HoldEntry("risk-loss-20261102T210000Z-1", "a test"), AT)
+        others = "simulated broker"
+    else:
+        SimulatedBroker.open(store, ACCOUNT, CASH)
+        store.create(sim_account_key(ACCOUNT, 2), b"planted", sha256_of(b"planted"))
+        others = "journal"
+    before = set(store.list("", None))
+    lost = f"the {moved} of bt-1 has gone past its opening while its {others} holds nothing"
+    with pytest.raises(Halt, match=lost):
+        open_simulated(mode, store, ACCOUNT, CASH, AT)
+    assert set(store.list("", None)) == before
