@@ -1044,7 +1044,7 @@ The shadow apply job's `Roll the VM out` step fails every later shadow apply, an
 
 #### Change a role's grant or the bucket's settings
 
-Every shadow role but the session-ready check's two lives in the bootstrap, so a change to a grant waits for the owner's apply. Merge the change, then run step 3's `init` and `apply` again from `main`. Shadow's and paper's bootstraps both call `infra/modules/bootstrap`, so once paper's account exists, a change there reaches paper only when paper's bootstrap is applied again from `main` too. Every such `apply` runs step 3's check for `moved.tf` first. The first apply that holds Auto Scaling's service-linked role runs step 3's sub-step 2 first, on an account set up before the role was added too. Change the bucket the same way, with step 4's. A component that starts a read or a write no grant allows halts on shadow until that apply, which costs a shadow session and no money.
+Every shadow role but the session-ready check's two lives in the bootstrap, so a change to a grant waits for the owner's apply. Merge the change, then run step 3's `init` and `apply` again from `main`. Shadow's and paper's bootstraps both call `infra/modules/bootstrap`, so once paper's account exists, a change there reaches paper only when paper's bootstrap is applied again from `main` too. Every such `apply` runs step 3's check for `moved.tf` first. The first apply that holds Auto Scaling's service-linked role runs step 3's sub-step 2 first, on an account set up before the role was added too. Change the bucket the same way, with step 4's. Shadow's and paper's buckets both call `infra/modules/bucket`, so once paper's bucket exists, a change there reaches paper only when `infra/paper/bucket` is applied again from `main` too. A component that starts a read or a write no grant allows halts on shadow until that apply, which costs a shadow session and no money.
 
 #### Clear a lock a failed apply leaves on shadow
 
@@ -1188,6 +1188,8 @@ Before the first drill is recorded, the owner applies `infra/shadow/bucket` from
 ```bash
 aws s3api get-bucket-policy --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --query Policy --output text | grep -o 'drills/\*' | wc -l
 ```
+
+Paper's bucket calls the same module, so where it was applied from a commit before that merge, the owner applies `infra/paper/bucket` again from `main` too, before any drill is recorded on paper, and reads its policy back the same way with `--profile ithildin-paper` and `--bucket ithildin-runtime-paper`.
 
 Run them in this order, and record each run, a failed one included, apart from the sessions [Record a drill](#record-a-drill) says the command refuses.
 
