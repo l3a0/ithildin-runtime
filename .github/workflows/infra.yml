@@ -320,11 +320,23 @@ jobs:
       # The wait outlasts the launch hook's heartbeat by 15 minutes, and fails the job, which
       # GitHub emails the owner, unless the VM is in service or the refresh succeeded. Every
       # apply ends by checking that the group runs the template's newest version and, while
-      # its capacity is above 0, that a VM is in service.
+      # its capacity is above 0, that a VM is in service. The apply role's sessions last an
+      # hour at most, shorter than the wait, so the wait runs in two legs, each on
+      # credentials renewed just before it. The first leg stops after LEG seconds and hands
+      # the rest of the wait to `Finish rolling the VM out`.
+      - name: Renew the credentials for the rollout
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
       - name: Roll the VM out
+        id: roll
         env:
           ROLLOUT: ${{ steps.vm.outputs.rollout }}
           BEFORE: ${{ steps.vm.outputs.before }}
+          LEG: 2900
         run: |
           tofu -chdir=infra/shadow output -json vm > "$RUNNER_TEMP/vm.json"
           read -r group template version limit < <(python3 -c '
@@ -332,12 +344,54 @@ jobs:
           vm = json.load(open(sys.argv[1]))
           print(vm["group"], vm["launch_template"], vm["latest_version"], vm["hook_timeout"] + 900)
           ' "$RUNNER_TEMP/vm.json")
+          {
+            echo "group=$group"
+            echo "template=$template"
+            echo "version=$version"
+            echo "limit=$limit"
+          } >> "$GITHUB_OUTPUT"
+          # 75 is a leg that ended with time left, which wrote `again` for the next step.
+          code=0
           if [ "$ROLLOUT" = create ]; then
-            python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit"
-            python3 infra/ci/vm_rollout.py check --group "$group" --template "$template"
+            python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit" \
+              --leg "$LEG" || code=$?
+            if [ "$code" = 0 ]; then
+              python3 infra/ci/vm_rollout.py check --group "$group" --template "$template"
+            fi
           elif [ "$ROLLOUT" = refresh ]; then
             python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
-              --version "$version" --limit "$limit" --before "$BEFORE"
+              --version "$version" --limit "$limit" --before "$BEFORE" --leg "$LEG" || code=$?
           else
             python3 infra/ci/vm_rollout.py check --group "$group" --template "$template"
+          fi
+          if [ "$code" != 0 ] && [ "$code" != 75 ]; then
+            exit "$code"
+          fi
+
+      - name: Renew the credentials for the rest of the rollout
+        if: steps.roll.outputs.again == 'true'
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_SHADOW_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Finish rolling the VM out
+        if: steps.roll.outputs.again == 'true'
+        env:
+          ROLLOUT: ${{ steps.vm.outputs.rollout }}
+          GROUP: ${{ steps.roll.outputs.group }}
+          TEMPLATE: ${{ steps.roll.outputs.template }}
+          VERSION: ${{ steps.roll.outputs.version }}
+          LIMIT: ${{ steps.roll.outputs.limit }}
+          WAITED: ${{ steps.roll.outputs.waited }}
+          REFRESH: ${{ steps.roll.outputs.refresh }}
+        run: |
+          if [ "$ROLLOUT" = create ]; then
+            python3 infra/ci/vm_rollout.py wait-create --group "$GROUP" --limit "$LIMIT" \
+              --waited "$WAITED"
+            python3 infra/ci/vm_rollout.py check --group "$GROUP" --template "$TEMPLATE"
+          else
+            python3 infra/ci/vm_rollout.py wait-refresh --group "$GROUP" --refresh-id "$REFRESH" \
+              --version "$VERSION" --limit "$LIMIT" --waited "$WAITED"
           fi

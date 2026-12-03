@@ -26,7 +26,13 @@ the version the group named before it started. So the shadow apply job does four
    template in one plan fails rather than passing on the older version.
 
 Each wait fails at its limit, past the launch hook's heartbeat, so a VM that never comes
-up fails the job, which GitHub emails to the owner. Until #11 routes Auto Scaling's events
+up fails the job, which GitHub emails to the owner. That limit is longer than one session
+of the apply role, which lasts an hour at most, so the job waits in two legs and renews its
+credentials before each. A wait given `--leg` stops at the end of it while time is left,
+writes `again`, how long it has waited and, for a refresh, the refresh's id as the step's
+outputs, and exits with `STILL_WAITING`. The job's next step renews the credentials and
+waits for the rest of the limit, `--waited` saying how much is gone, with `wait-create` or
+`wait-refresh`. Until #11 routes Auto Scaling's events
 to the push topic, that failed job is the only signal of a failed refresh on shadow.
 
 The repository is public, so nothing printed names an account, an ARN or an instance.
@@ -36,6 +42,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import subprocess
 import sys
 import time
@@ -46,6 +54,11 @@ TEMPLATE = "aws_launch_template.vm"
 POLL = 30.0
 # AWS's terminal states of an instance refresh.
 ENDED = {"Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFailed"}
+# The exit code of a wait whose leg ended while its limit had time left, EX_TEMPFAIL.
+STILL_WAITING = 75
+# An AWS CLI error names its code in parentheses, as in "An error occurred (ExpiredToken)
+# when calling ...". The code names no account, while the rest of the message can.
+ERROR_CODE = re.compile(r"An error occurred \(([A-Za-z0-9.]+)\)")
 
 Aws = Callable[[Sequence[str]], dict]
 
@@ -55,8 +68,10 @@ def aws(args: Sequence[str]) -> dict:
         ["aws", *args, "--output", "json"], capture_output=True, text=True, check=False
     )
     if done.returncode != 0:
-        # AWS's message can name the account, so only the call is said.
-        raise SystemExit(f"aws {args[0]} {args[1]} failed with exit code {done.returncode}")
+        # AWS's message can name the account, so only the call and AWS's error code are said.
+        found = ERROR_CODE.search(done.stderr or "")
+        code = f", {found.group(1)}" if found else ""
+        raise SystemExit(f"aws {args[0]} {args[1]} failed with exit code {done.returncode}{code}")
     return json.loads(done.stdout or "{}")
 
 
@@ -120,19 +135,36 @@ def in_service(group: str, call: Aws) -> bool:
     )
 
 
+def carry_on(group: str, waited: float, **more: str) -> int:
+    """Hand the wait on to the job's next step, which renews the credentials first."""
+    outputs = {"again": "true", "waited": str(int(waited)), **more}
+    path = os.environ.get("GITHUB_OUTPUT")
+    if path:
+        with open(path, "a") as out:
+            out.writelines(f"{k}={v}\n" for k, v in outputs.items())
+    print(f"{group}: still waiting after {int(waited)} seconds, so the job renews its credentials")
+    return STILL_WAITING
+
+
 def wait_create(
     group: str,
     limit: float,
     call: Aws = aws,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
+    leg: float | None = None,
+    waited: float = 0.0,
 ) -> int:
+    left = limit - waited
+    span = left if leg is None else min(leg, left)
     start = clock()
-    while clock() - start <= limit:
+    while clock() - start <= span:
         if in_service(group, call):
             print(f"{group}: its first VM is in service")
             return 0
         sleep(POLL)
+    if span < left:
+        return carry_on(group, waited + clock() - start)
     print(f"{group}: no VM came into service within {int(limit)} seconds", file=sys.stderr)
     return 1
 
@@ -146,6 +178,7 @@ def refresh(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     before: int | None = None,
+    leg: float | None = None,
 ) -> int:
     if not version.isdigit():
         raise SystemExit(f"the refresh names no numbered template version: {version!r}")
@@ -168,9 +201,25 @@ def refresh(
     )
     refresh_id = started["InstanceRefreshId"]
     print(f"{group}: started a refresh to template version {version}")
+    return wait_refresh(group, refresh_id, version, limit, call, clock, sleep, leg=leg)
+
+
+def wait_refresh(
+    group: str,
+    refresh_id: str,
+    version: str,
+    limit: float,
+    call: Aws = aws,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    leg: float | None = None,
+    waited: float = 0.0,
+) -> int:
+    left = limit - waited
+    span = left if leg is None else min(leg, left)
     start = clock()
     status = "Pending"
-    while clock() - start <= limit:
+    while clock() - start <= span:
         found = call(
             [
                 "autoscaling",
@@ -187,6 +236,8 @@ def refresh(
             break
         sleep(POLL)
     else:
+        if span < left:
+            return carry_on(group, waited + clock() - start, refresh=refresh_id)
         print(f"{group}: the refresh had not ended within {int(limit)} seconds", file=sys.stderr)
         return 1
     if status != "Successful":
@@ -203,12 +254,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     waiting = sub.add_parser("wait-create")
     waiting.add_argument("--group", required=True)
     waiting.add_argument("--limit", type=float, required=True)
+    waiting.add_argument("--leg", type=float, default=None)
+    waiting.add_argument("--waited", type=float, default=0.0)
     rolling = sub.add_parser("refresh")
     rolling.add_argument("--group", required=True)
     rolling.add_argument("--template", required=True)
     rolling.add_argument("--version", required=True)
     rolling.add_argument("--limit", type=float, required=True)
     rolling.add_argument("--before", type=int, default=None)
+    rolling.add_argument("--leg", type=float, default=None)
+    resuming = sub.add_parser("wait-refresh")
+    resuming.add_argument("--group", required=True)
+    resuming.add_argument("--refresh-id", required=True)
+    resuming.add_argument("--version", required=True)
+    resuming.add_argument("--limit", type=float, required=True)
+    resuming.add_argument("--waited", type=float, default=0.0)
     checking = sub.add_parser("check")
     checking.add_argument("--group", required=True)
     checking.add_argument("--template", required=True)
@@ -217,10 +277,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(*classify(json.load(sys.stdin)))
         return 0
     if args.command == "wait-create":
-        return wait_create(args.group, args.limit)
+        return wait_create(args.group, args.limit, leg=args.leg, waited=args.waited)
     if args.command == "check":
         return check(args.group, args.template)
-    return refresh(args.group, args.template, args.version, args.limit, before=args.before)
+    if args.command == "wait-refresh":
+        return wait_refresh(
+            args.group, args.refresh_id, args.version, args.limit, waited=args.waited
+        )
+    return refresh(
+        args.group, args.template, args.version, args.limit, before=args.before, leg=args.leg
+    )
 
 
 if __name__ == "__main__":

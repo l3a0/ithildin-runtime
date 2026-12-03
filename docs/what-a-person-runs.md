@@ -1008,7 +1008,7 @@ Run this once, as the first step after the pull request that adds shadow's VM gr
 
 1. Merge a pull request that sets `vm_capacity` in `infra/shadow/vm.tf` to `0`, and the two `1`s, for `min_size` and `desired_capacity`, that `infra/shadow/tests/shadow.tftest.hcl` pins with it. It changes nothing else.
 2. Check that the merge's `Infra` run ran its `tofu apply (shadow)` job and passed, and read `aws autoscaling describe-auto-scaling-groups --auto-scaling-group-names ithildin-shadow-vm --query 'AutoScalingGroups[0].[DesiredCapacity,length(Instances)]' --output text`, with the shadow account's keys exported as [Reach the shadow account](#reach-the-shadow-account) says. Expect `0` and, once the VM has terminated, `0`.
-3. Merge the revert of that pull request. Expect its `Roll the VM out` step to wait for the new VM and pass, and step 2's read to show `1` and `1`.
+3. Merge the revert of that pull request. Expect its `Roll the VM out` step, and `Finish rolling the VM out` where the wait runs past the first step's leg, to wait for the new VM and pass, and step 2's read to show `1` and `1`.
 4. Record both runs on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), naming the runs and no account, before the first session.
 
 #### Check the dead-man check after shadow's first session
