@@ -301,6 +301,26 @@ def test_4_a_replayed_stage_that_halts_where_shadows_did_not_differs(made: Repla
     assert one.why.startswith("risk stored a halt on the replay alone")
 
 
+def test_4_shadows_send_halt_reaches_the_record_that_explains_it(made: Replaying) -> None:
+    from ithildinruntime.core import AGED_WORDS, SEND_STAGE, DecisionResult, decode, result_key
+    from ithildinruntime.core.records import HaltRecord
+    from tests.support.trading import DEPLOYMENT, RUN
+
+    at = made.decide(0)
+    # Shadow's send stage halted on a quote's age after it planned, which the replay, on the
+    # decision's own time, does not meet. Its stored result is rewritten to say so.
+    store, key = made.made.store, result_key(DEPLOYMENT, RUN, at, SEND_STAGE)
+    sent = decode(store.get(key), DecisionResult)
+    why = f"a quote is 9 {AGED_WORDS} {at:%H:%M}:09Z"
+    halted = replace(sent, halt=HaltRecord(why, None, (), (), ()))
+    data = encode(halted)
+    store.replace_if_match(key, data, sha256_of(data), store.head(key).etag)
+    one = only(made.compare(at, made.replayer))
+    assert one.end is Compared.EXPLAINED, one.why
+    assert one.why.startswith(f"{SEND_STAGE} stored a halt on shadow alone: {why}")
+    assert "which the quote's age that halted shadow's send stage explains" in one.why
+
+
 def _replayer(made: Replaying, **changes: object):
     from ithildinruntime.runtime.replay import Replayer
     from tests.support.trading import DEPLOYMENT, RELEASE, RUN, TABLE

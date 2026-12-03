@@ -161,6 +161,11 @@ so it writes down three things, the first two proposed for
    release, and the owner holds at ten until the rewrite lands. Decisions a day carry no level, because configuration alone
    takes them past 100 times the first load: one deployment's ceiling of a
    decision a minute is 390 in a full session, and the 1x alarm covers it.
+   The replay of each shadow decision is the one exception. Its folder
+   copies the account's journal from its first entry, so it grows with every
+   decision the account has made rather than with decisions a day.
+   [How a decision is replayed](architecture/06-runtime.md#how-a-decision-is-replayed)
+   gives its 1x alarm, its step to 10x and the rewrite past that.
 
    Reaching ten portfolios on one login depends on Alpaca's sub-accounts.
    Alpaca's staff
@@ -199,7 +204,7 @@ Two things are built at 1x all the same.
 
 1. The measure of load and its alarms. The measure is the decisions a day,
    the portfolios in each environment, how long each stage takes against
-   its deadline, the VM's memory, the VM's CPU, the deployments on each VM group, and the checks in the healthchecks.io project marketlake shares. One alarm says when load nears the 1x limit, and another
+   its deadline, the VM's memory, the VM's CPU, the bytes the fullest replay's folder takes against its limit, the deployments on each VM group, and the checks in the healthchecks.io project marketlake shares. One alarm says when load nears the 1x limit, and another
    says when the portfolio count reaches the level above. Otherwise the
    first sign of either is a missed deadline. Test's measure of CI load is
    the one exception: a person reads it, as
