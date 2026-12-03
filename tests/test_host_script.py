@@ -1219,6 +1219,8 @@ def test_a_failed_clock_step_pages_the_remedy_that_runs_it_before_the_hook(
     runs = {"run2": f"ithildin-provision: {said}\n"}
     (body,) = provisioning_page(tmp_path, "ithildin-clock.service", runs)
     assert f"It said: {said}" in body
+    # A step at its start limit runs again only once its failed state is cleared.
+    assert "`systemctl reset-failed ithildin-clock.service`" in body
     # Starting the step alone would leave the launch hook that requires it unstarted.
     assert "`systemctl restart ithildin-hook.service`" in body
     assert "start it again" not in body

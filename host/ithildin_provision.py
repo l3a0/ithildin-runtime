@@ -47,7 +47,8 @@ SHA-256, and installs them with item 6.
    ask 169.254.169.123 for the time.
 5. `hook` makes the pin check's resolve, pull, release check and removal, writes no
    pin, and completes the group's launch lifecycle hook, so the group counts a new VM
-   in service only once its release is verified and pulled. A boot that is no launch has no hook to
+   in service only once its release is verified and pulled and, through the clock unit
+   it requires, its clock is synchronised. A boot that is no launch has no hook to
    complete, which passes.
 
 6. `install <host> <environment>`, run once by the start-up data after it has checked each
@@ -61,7 +62,8 @@ SHA-256, and installs them with item 6.
    `authselectmode mix` gives each NTS source the `require` option, and while none of
    them can be reached chrony never sets the clock, so they are left out rather than
    left in and overruled with `authselectmode ignore`. The hook requires this unit, so
-   a VM whose clock never synchronises is never put in service, and it pages.
+   a VM whose clock never synchronises at a launch is never put in service, and it
+   pages.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
