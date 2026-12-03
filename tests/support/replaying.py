@@ -89,7 +89,6 @@ class Replaying:
         )
         self.replayer = Replayer(
             source=self.made.store,
-            storage=self.made.storage,
             root=self.folder,
             account=ACCOUNT,
             deployment=DEPLOYMENT,

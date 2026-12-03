@@ -248,7 +248,6 @@ class MonitoringWorker:
             replayer = (
                 Replayer(
                     source=store,
-                    storage=storage,
                     root=replay_root,
                     account=account,
                     deployment=deployment,

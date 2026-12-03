@@ -921,7 +921,7 @@ Each role's grant, and why each role holds it, sits in `infra/shadow/bootstrap/r
 Every command below runs as the shadow account's `OrganizationAccountAccessRole`, which AWS Organizations created with the account, and which shadow's bucket policy admits as the owner's role. It is reached the way [Reach the test account](#reach-the-test-account) reaches test's, from the management account's `ithildin-owner` user.
 
 1. The user holds `assume-shadow-admin`, which allows `sts:AssumeRole` on the shadow account's `OrganizationAccountAccessRole` alone, beside its `assume-test-admin`.
-2. An AWS CLI profile in `~/.aws/config` assumes the role from it, in the same form as test's profile with the shadow account's id.
+2. An AWS CLI profile in `~/.aws/config`, named `ithildin-shadow`, assumes the role from it, in the same form as test's profile with the shadow account's id. Sign in with `aws login --profile ithildin-owner` before using it.
 3. Before each step below, check that `aws sts get-caller-identity --query Account --output text` prints the shadow account, so nothing lands in test's.
 
 Run OpenTofu with the role's short-lived keys in the shell's environment, as test's section says, with `eval "$(aws configure export-credentials --profile <profile> --format env)"`, then `unset AWS_PROFILE` and `export AWS_REGION=us-east-1`, in each terminal tab that runs a step, and end them when done by that section's last step, in every tab that ran the export.

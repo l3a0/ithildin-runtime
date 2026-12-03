@@ -26,40 +26,50 @@ in this order.
      difference is `matched`.
      A difference a record of shadow's explains is `explained`, and one
      nothing explains `differs`.
-   - A decision is not compared where the replay cannot read an input, such as
-     a broker call with no stored answer, a caps blob rewritten since or a
-     folder past its size, and where a result or the journal cannot be read.
-     A decision not compared never reads as a match.
+   - A decision is not compared where the replay cannot run it: a broker call
+     with no stored answer, a caps blob rewritten since, a release blob that
+     cannot be read, a folder past its size or at fault, or a stage the send
+     stage reads that the replay has no handler for. So is one whose result or
+     journal cannot be read. A decision not compared never reads as a match.
 3. It writes the result, created once, so a redelivered event or a second
    attempt finds the first one's and writes nothing new.
 4. It pages, once per session, each decision not compared, each that differs,
-   a comparison slower than its bound, a replay folder past three quarters of
-   its limit, and its own halt, since monitoring's stage never reads this
-   row's result.
+   a comparison slower than its bound, a replay that reached the comparison
+   with its folder past `load.NEAR` of its limit, and its own halt, since
+   monitoring's stage never reads this row's result.
 
 A difference is explained, under the owner's ruling of 2026-12-02 on #372, by
 a record of shadow's that stands at the decision and can cause that difference.
 Standing means journaled no later than the earlier of the plan's next decision
 and the decision's session close, and not cleared by then. Every difference
-the decision shows needs one, or the decision `differs`. A difference has a
-side: shadow stopped where the replay went on, the replay stopped where shadow
-went on, or both went on and planned differently. These explain one.
+the decision shows needs one, or the decision `differs`, and each order and
+each verdict that differs is a difference of its own. A difference has a side.
+A side stopped where one of its stages halted alone, it planned fewer orders,
+or its gate refused or never judged an order the other side's gate passed.
+Otherwise both went on, and planned differently or halted for different
+reasons. A record of the journal reaches recover, risk, portfolio and the send
+stage alone, since a model stage reads data alone. These explain one.
 
 1. A halt shadow's send stage stored where the replay's send stage halted too
-   explains a difference in the orders or the verdicts.
-2. A `hold` no clear names, a kill switch pull not cleared, or a loss stop
-   fired and not cleared explains a difference where shadow stopped.
-3. A strategy switched off and not back on explains a difference in that
-   strategy's orders or verdicts alone.
+   explains a difference in the orders or the verdicts where the replay did
+   not stop.
+2. A `hold` no clear names, a kill switch pull not cleared, a loss stop fired
+   and not cleared, or a strategy switched off from the decision's time on,
+   explains a difference where shadow stopped.
+3. A strategy switched off before the decision and not back on explains a
+   difference where shadow stopped in that strategy's orders or verdicts
+   alone.
 4. A takeover, or a broker's own trade or order the journal keeps unmatched,
    journaled from the decision's time on, explains a difference where the
    replay did not stop alone.
-5. A quote's age explains the difference in the order whose working order
-   shadow abandoned for it, and shadow's send halt on it explains that halt.
+5. A quote's age explains the difference where shadow stopped in the order it
+   abandoned for it, unsent, and shadow's send halt on it explains that halt.
    Shadow's gate read the wall clock after the decision's time, and the
    replay's reads that time.
 
-A halt on the replay alone has no record of shadow's behind it, so it always
+A halt on the replay alone is never explained, nor is a stage that halted on
+both sides for different reasons. Its one cause in shadow's records, a clear
+journaled between the decision's time and shadow's send, also reads as
 `differs`. So does a clock fault or a late order on shadow, which the replay,
 on the decision's own time, cannot raise. A drill's record would explain a
 difference too, as halts-and-drills.md's `### How a drill counts toward a
@@ -82,8 +92,10 @@ from typing import Protocol
 
 from ithildinruntime.core import (
     AGED_WORDS,
+    PORTFOLIO_STAGE,
     RECOVER_STAGE,
     REPLAY_OUTPUT,
+    RISK_STAGE,
     BlobRef,
     BlobStore,
     DecisionResult,
@@ -127,6 +139,7 @@ from ithildinruntime.journal import (
 )
 
 from .alarms import REPLAY_DIFFERS, REPLAY_FULL, REPLAY_HALT, REPLAY_SLOW, REPLAY_UNCOMPARED
+from .load import NEAR
 from .pages import Pages
 from .stage import halt_digest
 
@@ -252,8 +265,8 @@ class ReplayUnreadable(Exception):
 class ReplayInputs:
     """What the replay of one decision reads from shadow's record.
 
-    - `journal` holds every entry of shadow's journal built before the
-      decision's time, which the replay starts from.
+    - `journal` holds every entry of shadow's journal up to the first one built
+      at or after the decision's time, which the replay starts from.
     - `captures` names recover's `account.json` and then the send stage's
       `broker-read-<n>.json` its sync used, and `lookups` each stored lookup of
       the decision, as `read` entries and the two stages' results name them.
@@ -440,15 +453,16 @@ class ReplayStage:
         return decision.done(ref)
 
     def _full(self, session: date, fullest: tuple[int, int] | None) -> None:
-        """Page once per session where a replay's folder took more than three quarters of its
-        limit, which starts the plan for a mount of its own."""
-        if fullest is None or 4 * fullest[0] <= 3 * fullest[1]:
+        """Page once per session where a replay's folder took more than `NEAR` of its limit,
+        the share at which every written limit is near, which starts the plan for a mount of its
+        own."""
+        if fullest is None or fullest[0] <= NEAR * fullest[1]:
             return
         day = session.isoformat()
         used, limit = fullest
         alarm = REPLAY_FULL(
-            f"a replay of {day} took {used} of its folder's {limit} bytes, past three "
-            "quarters, so plan the replay's folder on a disk-backed mount of its own before "
+            f"a replay of {day} took {used} of its folder's {limit} bytes, past {NEAR:.0%}, "
+            "so plan the replay's folder on a disk-backed mount of its own before "
             "a replay passes the limit and is not compared",
             scope=f"replay-full:{day}",
         )
@@ -608,11 +622,8 @@ class _Comparing:
                 return found
             ours = found.halt.reason if found.halt is not None else None
             halts[name] = ours, theirs
-            if (ours is None) != (theirs is None):
-                side = _Side.SHADOW if ours is not None else _Side.REPLAY
-                who = "shadow" if ours is not None else "the replay"
-                said = f"{name} stored a halt on {who} alone: {ours or theirs}"
-                differences.append(_Difference(said, side, stage=name))
+            if (difference := _halts_differ(name, ours, theirs)) is not None:
+                differences.append(difference)
         records = [record for _, record in shadow.entries]
         through = _through(shadow, at)
         try:
@@ -626,12 +637,9 @@ class _Comparing:
         ours, theirs = _decided(records, at), _decided(replayed, at)
         mine = ours.orders if ours is not None else ()
         other = theirs.orders if theirs is not None else ()
-        if (found_order := _orders_differ(mine, other)) is not None:
-            differences.append(found_order)
+        differences += _orders_differ(mine, other)
         strategies = {o.client_order_id: o.strategy for o in (*mine, *other)}
-        verdicts = _verdicts_differ(_verdicts(records, at), _verdicts(replayed, at), strategies)
-        if verdicts is not None:
-            differences.append(verdicts)
+        differences += _verdicts_differ(_verdicts(records, at), _verdicts(replayed, at), strategies)
         if not differences:
             count = f"{len(mine)} order{'' if len(mine) == 1 else 's'}" if mine else "no orders"
             why = f"the replay planned the same {count}, with the same verdicts and halts"
@@ -652,6 +660,19 @@ class _Comparing:
             return DecisionCompared(at, Compared.UNCOMPARED, f"{key} is not stored")
         self._decision.names(BlobRef(key, sha256_of(encode(found))))
         return found
+
+
+def _halts_differ(name: str, ours: str | None, theirs: str | None) -> _Difference | None:
+    """The difference in `name`'s halt between shadow and the replay, or `None` where they agree."""
+    if ours == theirs:
+        return None
+    if ours is not None and theirs is not None:
+        # Both stopped, for different reasons, so the replay's own code may have failed.
+        said = f"{name} halted on both sides: {ours} on shadow, {theirs} on the replay"
+        return _Difference(said, _Side.NEITHER, stage=name)
+    who = "shadow" if ours is not None else "the replay"
+    said = f"{name} stored a halt on {who} alone: {ours or theirs}"
+    return _Difference(said, _Side.SHADOW if ours is not None else _Side.REPLAY, stage=name)
 
 
 def _through(shadow: _Shadow, at: datetime) -> int:
@@ -705,11 +726,15 @@ def _explaining(
     """Each record of shadow's standing at the decision at `at`, with what it can explain."""
     found: list[_Explaining] = []
     ours, theirs = send
+    # The stages that read the journal, where a hold, a pull, a stop or a takeover can reach.
+    # A model stage reads data alone, so none of these causes its halt.
+    journal = frozenset({RECOVER_STAGE, RISK_STAGE, PORTFOLIO_STAGE, send_stage})
+    stopped, not_replay = _shadow_stopped(journal), _not_replay(journal)
     if ours is not None and theirs is not None:
         found.append(_Explaining("the halt shadow's send stage stored", _in_orders))
     held: dict[str, int] = {}
     pulled: dict[datetime, int] = {}
-    off: dict[tuple[str, str], int] = {}
+    off: dict[tuple[str, str], tuple[int, bool]] = {}
     fired: dict[int, int] = {}
     for entry, record in shadow.entries:
         if entry.built_at > bound:
@@ -724,7 +749,7 @@ def _explaining(
             case SwitchClearEntry():
                 pulled.pop(record.pulled_at, None)
             case StrategyOffEntry():
-                off[(record.strategy, record.off)] = entry.seq
+                off[(record.strategy, record.off)] = entry.seq, entry.built_at >= at
             case StrategyOnEntry():
                 off.pop((record.strategy, record.off), None)
             case StopFiredEntry():
@@ -732,27 +757,25 @@ def _explaining(
             case StopClearedEntry():
                 fired.pop(record.fired, None)
             case TakeoverEntry() if entry.built_at >= at:
-                found.append(_Explaining(f"the takeover at entry {entry.seq}", _not_replay))
+                found.append(_Explaining(f"the takeover at entry {entry.seq}", not_replay))
             case _ if isinstance(record, _OUTSIDE) and entry.built_at >= at:
                 said = f"the broker's own record at entry {entry.seq}"
-                found.append(_Explaining(said, _not_replay))
+                found.append(_Explaining(said, not_replay))
             case _ if (gone := abandonment(record)) is not None and _of(gone[0], at):
                 if AGED_WORDS in gone[1]:
                     said = f"the quote's age that ended {gone[0]}"
                     found.append(_Explaining(said, _touches(gone[0])))
-    found += [_Explaining(f"the hold at entry {seq}", _shadow_stopped) for seq in held.values()]
+    found += [_Explaining(f"the hold at entry {seq}", stopped) for seq in held.values()]
     found += [
-        _Explaining(f"the kill switch pulled at entry {seq}", _shadow_stopped)
-        for seq in pulled.values()
+        _Explaining(f"the kill switch pulled at entry {seq}", stopped) for seq in pulled.values()
     ]
+    # The replay plans with the strategies the decision read as off, so one switched off from
+    # the decision on stops shadow alone, as a hold does, even where its send halts mid-pair.
     found += [
-        _Explaining(f"{name} switched off at entry {seq}", _of_strategy(name))
-        for (name, _), seq in off.items()
+        _Explaining(f"{name} switched off at entry {seq}", stopped if late else _of_strategy(name))
+        for (name, _), (seq, late) in off.items()
     ]
-    found += [
-        _Explaining(f"the loss stop fired at entry {seq}", _shadow_stopped)
-        for seq in fired.values()
-    ]
+    found += [_Explaining(f"the loss stop fired at entry {seq}", stopped) for seq in fired.values()]
     if ours is not None and AGED_WORDS in ours:
         said = "the quote's age that halted shadow's send stage"
         found.append(_Explaining(said, lambda d: d.side is _Side.SHADOW and d.stage == send_stage))
@@ -774,77 +797,103 @@ def _verdict(
 
 
 def _in_orders(difference: _Difference) -> bool:
-    return difference.stage is None
+    return difference.stage is None and difference.side is not _Side.REPLAY
 
 
-def _shadow_stopped(difference: _Difference) -> bool:
-    return difference.side is _Side.SHADOW
+def _shadow_stopped(journal: frozenset[str]) -> Callable[[_Difference], bool]:
+    """Where shadow stopped, in its orders or in a stage that reads the journal."""
+
+    def explains(difference: _Difference) -> bool:
+        reached = difference.stage is None or difference.stage in journal
+        return difference.side is _Side.SHADOW and reached
+
+    return explains
 
 
-def _not_replay(difference: _Difference) -> bool:
-    return difference.side is not _Side.REPLAY
+def _not_replay(journal: frozenset[str]) -> Callable[[_Difference], bool]:
+    """Any difference but the replay stopping, in the orders or a stage that reads the journal."""
+
+    def explains(difference: _Difference) -> bool:
+        reached = difference.stage is None or difference.stage in journal
+        return difference.side is not _Side.REPLAY and reached
+
+    return explains
 
 
 def _of_strategy(strategy: str) -> Callable[[_Difference], bool]:
     def explains(difference: _Difference) -> bool:
-        return difference.stage is None and difference.strategies == {strategy}
+        return (
+            difference.side is _Side.SHADOW
+            and difference.stage is None
+            and difference.strategies == {strategy}
+        )
 
     return explains
 
 
 def _touches(client_order_id: str) -> Callable[[_Difference], bool]:
     def explains(difference: _Difference) -> bool:
-        return difference.stage is None and difference.orders == {client_order_id}
+        return (
+            difference.side is _Side.SHADOW
+            and difference.stage is None
+            and difference.orders == {client_order_id}
+        )
 
     return explains
 
 
-def _orders_differ(
-    ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]
-) -> _Difference | None:
-    """The first order whose fields differ, or the count, or `None` where the plans agree."""
+def _orders_differ(ours: Sequence[OrderIntent], theirs: Sequence[OrderIntent]) -> list[_Difference]:
+    """Each order whose fields differ, and each order one side alone planned, in the plan's order.
+
+    Every one is returned, so a record that explains one difference cannot cover another.
+    """
+    found: list[_Difference] = []
     for n, (mine, other) in enumerate(zip(ours, theirs, strict=False), 1):
-        for name in ORDER_FIELDS:
-            if getattr(mine, name) != getattr(other, name):
-                said = (
-                    f"the plan's order {n}, {mine.client_order_id} on shadow, differs from the "
-                    f"replay's in its {name}: {getattr(mine, name)} on shadow and "
-                    f"{getattr(other, name)} on the replay"
-                )
-                return _Difference(
+        name = next((f for f in ORDER_FIELDS if getattr(mine, f) != getattr(other, f)), None)
+        if name is not None:
+            said = (
+                f"the plan's order {n}, {mine.client_order_id} on shadow, differs from the "
+                f"replay's in its {name}: {getattr(mine, name)} on shadow and "
+                f"{getattr(other, name)} on the replay"
+            )
+            found.append(
+                _Difference(
                     said,
                     _Side.NEITHER,
                     orders=frozenset({mine.client_order_id, other.client_order_id}),
                     strategies=frozenset({mine.strategy, other.strategy}),
                 )
-    if len(ours) != len(theirs):
-        longer = ours if len(ours) > len(theirs) else theirs
-        extra = longer[min(len(ours), len(theirs)) :]
+            )
+    shorter = min(len(ours), len(theirs))
+    for extra in (*ours[shorter:], *theirs[shorter:]):
+        only = "shadow" if len(ours) > shorter else "the replay"
         said = (
-            f"shadow planned {len(ours)} orders and the replay {len(theirs)}, the first "
-            f"one only {'shadow' if longer is ours else 'the replay'} planned being "
-            f"{extra[0].client_order_id}"
+            f"shadow planned {len(ours)} orders and the replay {len(theirs)}, and "
+            f"{extra.client_order_id} is one only {only} planned"
         )
         # The side that planned fewer is the one that stopped.
-        return _Difference(
-            said,
-            _Side.REPLAY if longer is ours else _Side.SHADOW,
-            orders=frozenset(o.client_order_id for o in extra),
-            strategies=frozenset(o.strategy for o in extra),
+        found.append(
+            _Difference(
+                said,
+                _Side.REPLAY if len(ours) > shorter else _Side.SHADOW,
+                orders=frozenset({extra.client_order_id}),
+                strategies=frozenset({extra.strategy}),
+            )
         )
-    return None
+    return found
 
 
 def _verdicts_differ(
     ours: Sequence[GateAnswer], theirs: Sequence[GateAnswer], strategies: Mapping[str, str]
-) -> _Difference | None:
-    """The first order the gate answered differently on the two sides, or `None`.
+) -> list[_Difference]:
+    """Each order the gate answered differently on the two sides, in the journal's order.
 
     `strategies` gives each order's strategy, from either side's plan.
     """
     mine = {v.client_order_id: v.approved for v in ours}
     other = {v.client_order_id: v.approved for v in theirs}
     said = {True: "passed", False: "refused", None: "gave no verdict on"}
+    found: list[_Difference] = []
     for name in dict.fromkeys([*mine, *other]):
         if mine.get(name) != other.get(name):
             # The side whose gate did not pass the order is the one that stopped.
@@ -855,11 +904,13 @@ def _verdicts_differ(
                 if mine.get(name) is True
                 else _Side.NEITHER
             )
-            return _Difference(
-                f"the gate {said[mine.get(name)]} {name} on shadow and "
-                f"{said[other.get(name)]} it on the replay",
-                side,
-                orders=frozenset({name}),
-                strategies=frozenset({strategies[name]} if name in strategies else ()),
+            found.append(
+                _Difference(
+                    f"the gate {said[mine.get(name)]} {name} on shadow and "
+                    f"{said[other.get(name)]} it on the replay",
+                    side,
+                    orders=frozenset({name}),
+                    strategies=frozenset({strategies[name]} if name in strategies else ()),
+                )
             )
-    return None
+    return found

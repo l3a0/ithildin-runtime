@@ -15,7 +15,9 @@ in a folder of its own. It works in this order.
    removed when the replay returns or raises, and a process killed before then
    leaves it for the next attempt to remove.
 2. **Shadow's journal as it stood at the decision.** The folder takes every
-   entry built before the decision's time, as the entries' own bytes. Recover
+   entry up to the first one built at or after the decision's time, as the
+   entries' own bytes, which is every entry built before it while each entry's
+   time follows the one before. Recover
    writes nothing before then, and every view folds from entry 1. So a
    decision starts from what shadow held, and neither a difference nor the
    replay's own acknowledgements carry into the next decision.
@@ -32,9 +34,12 @@ in a folder of its own. It works in this order.
 4. **Data's result and its snapshot**, each output checked against the SHA-256
    data's result lists, and the snapshot against the one the `decision` entry
    names where shadow wrote one.
-5. **The stages**, each model's, then recover, risk, portfolio construction
-   and the send stage, in the table's order, on the history clock with no
-   time server, so each reads the decision's own time and waits for nothing.
+5. **The stages**: the send stage and every stage it reads, at any remove,
+   which are each model's, recover, risk and portfolio construction, in the
+   table's order. Any other stage is skipped, and a stage the send stage reads
+   with no handler here leaves the decision not compared. They run on the
+   history clock with no time server, so each reads the decision's own time
+   and waits for nothing.
    The broker answers each call from what shadow stored, through
    `StoredBrokers`, and a call it has no answer for leaves the decision not
    compared. Each stage is handed the row's own `report`, and the copies above
@@ -111,10 +116,15 @@ from .risk_worker import risk_handler
 __all__ = ["PAGE", "REPLAY_LIMIT", "Replayer", "read_by_send"]
 
 # The most bytes one replay may write to its folder, counted in the mount's 4 KiB pages.
-# `test_the_folder_of_test_1s_first_decisions_stays_far_under_the_limit` holds what test 1's
+# The load it is measured in is the account's journal: the folder copies every entry from
+# the first, so it grows with each decision the account has made since it opened.
+# `test_the_folder_of_test_1s_first_decision_stays_far_under_the_limit` holds what test 1's
 # run, the replication traded through every stage, uses. Shadow's own folder is not yet
 # measured. Two replays at once, as `@1` and `@2` can run after a restart, then hold at
-# most 128 MiB of the VM's 4 GiB.
+# most 128 MiB of the VM's 4 GiB. The replay-full page, at the share where every limit is
+# near, starts the rewrite's planning: a disk-backed mount first, then a replay that starts
+# from a folded copy of the journal rather than its first entry. Either keeps the
+# comparison's result, its format and its key.
 REPLAY_LIMIT = 64 * 1024 * 1024
 # The size of one page of the state mount, which is a tmpfs.
 PAGE = 4096
@@ -126,7 +136,7 @@ _OWNER_STEP = "none: the replay of a shadow decision sends nothing to any broker
 class Replayer:
     """Runs one shadow decision's stages again, in a folder under `root`, on what shadow stored.
 
-    `source` reads shadow's bucket and `storage` its results. `table` and
+    `source` reads shadow's bucket, and nothing here holds a writer over it. `table` and
     `stress_moves` are the run's, and `deployment`, `run` and `release` name
     it. `limit` is the most bytes the folder may take.
     """
@@ -135,7 +145,6 @@ class Replayer:
         self,
         *,
         source: BlobStore,
-        storage: Storage,
         root: Path,
         account: str,
         deployment: str,
@@ -147,7 +156,6 @@ class Replayer:
         limit: int = REPLAY_LIMIT,
     ) -> None:
         self._source = source
-        self._storage = storage
         self._root = root
         self._account = account
         self._deployment = deployment

@@ -176,7 +176,7 @@ class ExecutionWorker:
         brokers: StoredBrokers | None = None,
     ) -> None:
         if brokers is not None and (
-            Mode(mode) is not Mode.SHADOW or not isinstance(brokers, StoredBrokers)
+            Mode(mode) is not Mode.SHADOW or type(brokers) is not StoredBrokers
         ):
             raise ValueError("a replay's stored broker is built on shadow alone")
         self._owner_step = storage.owner_step

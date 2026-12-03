@@ -15,6 +15,7 @@ the run itself stays as shadow ran it.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
@@ -202,14 +203,14 @@ def _intent(**changes: object) -> OrderIntent:
 def test_1_each_of_the_six_fields_is_compared(field: str, value: object) -> None:
     assert field in ORDER_FIELDS and len(ORDER_FIELDS) == 6
     ours, theirs = _intent(), _intent(**{field: value})
-    said = _orders_differ((ours,), (theirs,))
-    assert said is not None and f"in its {field}" in said.said
-    assert _orders_differ((ours,), (ours,)) is None
+    [said] = _orders_differ((ours,), (theirs,))
+    assert f"in its {field}" in said.said
+    assert _orders_differ((ours,), (ours,)) == []
 
 
 def test_1_an_order_only_one_side_planned_is_a_difference() -> None:
-    said = _orders_differ((_intent(),), ())
-    assert said is not None and "shadow planned 1 orders and the replay 0" in said.said
+    [said] = _orders_differ((_intent(),), ())
+    assert "shadow planned 1 orders and the replay 0" in said.said
 
 
 # Test 3: what explains a difference
@@ -303,7 +304,6 @@ def _replayer(made: Replaying, **changes: object):
 
     fields: dict[str, object] = {
         "source": made.made.store,
-        "storage": made.made.storage,
         "root": made.folder,
         "account": ACCOUNT,
         "deployment": DEPLOYMENT,
@@ -419,6 +419,15 @@ def test_6_a_release_blob_that_cannot_be_read_is_not_compared(made: Replaying) -
     one = only(made.compare(at, Changed(_replayer(made, source=unreadable), _with_clear)))
     assert one.end is Compared.UNCOMPARED, one.why
     assert one.why == f"{release_key(ACCOUNT, sha)} could not be read: StoreUnavailable"
+
+
+def test_6_a_release_blob_whose_bytes_are_not_its_keys_is_not_compared(made: Replaying) -> None:
+    at = made.decide(0)
+    body = encode({"release": "other bytes"})
+    made.made.store.create(release_key(ACCOUNT, "0" * 64), body, sha256_of(body))
+    one = only(made.compare(at, Changed(made.replayer, _with_clear)))
+    assert one.end is Compared.UNCOMPARED, one.why
+    assert one.why == f"{release_key(ACCOUNT, '0' * 64)} has another SHA-256 than its key names"
 
 
 class _Unreadable:
@@ -540,6 +549,26 @@ def test_a_folder_past_three_quarters_of_its_limit_pages_once(every_session, tmp
     assert f"took {used[0]} of its folder's" in near.channel.alarms[0].reason
     near.compare(at)
     assert pages(near) == [REPLAY_FULL.row]
+
+
+@pytest.mark.parametrize(("short", "paged"), [(0, False), (1, True)], ids=["at", "past"])
+def test_the_folder_pages_only_past_the_share_every_limit_counts_as_near(
+    every_session, tmp_path, short: int, paged: bool
+) -> None:
+    from ithildinruntime.monitoring import REPLAY_FULL
+    from ithildinruntime.monitoring.load import NEAR
+
+    first = Replaying(every_session, tmp_path / "first")
+    used: list[int] = []
+    at = first.decide(0)
+    first.compare(at, Changed(first.replayer, look=lambda i, r: used.append(r.used)))
+    # The smallest limit the replay fills to `NEAR` or less, and one byte under it.
+    limit = math.ceil(used[0] / NEAR) - short
+    assert (used[0] > NEAR * limit) is paged
+    made = Replaying(every_session, tmp_path / "made", limit=limit)
+    at = made.decide(0)
+    assert only(made.compare(at)).end is Compared.MATCHED
+    assert pages(made) == ([REPLAY_FULL.row] if paged else [])
 
 
 # Test 7 and 8: the replay's own folder
