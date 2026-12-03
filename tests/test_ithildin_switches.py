@@ -1707,10 +1707,16 @@ def test_a_pull_on_an_account_with_a_broker_whose_write_is_unsure_names_the_cons
         assert "cancel each order still open at the broker's own console" in out
 
 
-def test_a_pull_on_shadow_that_is_unsure_or_unread_names_another_pull(monkeypatch) -> None:
-    """Shadow's simulated broker has no console, so a pull it cannot confirm names another pull."""
+def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -> None:
+    """Shadow's simulated broker has no console, so a pull it cannot confirm names its own step.
+
+    A write that was refused or may not have landed meets the same store on a
+    rerun, so it names the switch written by hand. A pull that stands names
+    another pull.
+    """
     monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
     again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}`"
+    by_hand = "Meanwhile, write the switch blob with your own credential"
     for answer, code in (
         ("503 no answer", ithildin.UNREACHABLE),
         ("403 AccessDenied", ithildin.REFUSED),
@@ -1718,7 +1724,9 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_another_pull(monkeypatc
         store = Unsure(ready().blobs)
         store.key, store.answer = SWITCH, answer
         got, out, err = run(store, "switch", "pull", "--account", NAME)
-        assert got == code and again in out + err and "console" not in out + err
+        said = out + err
+        assert got == code and by_hand in said and "tell the owner" in said
+        assert again not in said and "console" not in said
     store = Unread(ready().blobs)
     store.key = SWITCH
     got, out, err = run(store, "switch", "pull", "--account", NAME)
@@ -1739,6 +1747,8 @@ def test_a_journaled_switch_off_whose_orders_cannot_be_listed_says_where_they_ar
     store = Afterwards(ready().blobs)
     code, _, err = run(store, "strategy", "off", "--account", NAME, "--strategy", CHAN)
     assert code == ithildin.UNREACHABLE and where in err and "ithildin status" not in err
+    # On shadow the kill switch alone cancels what rests, so the line names it.
+    assert (f"ithildin switch pull --account {NAME}" in err) is broker_built
 
 
 def test_a_stops_tag_read_that_is_refused_says_it_was_the_read() -> None:

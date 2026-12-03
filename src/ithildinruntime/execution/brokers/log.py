@@ -316,6 +316,16 @@ class SimulatedAccount:
             return False
         return True
 
+    @staticmethod
+    def past_opening(store: BlobStore, account: str) -> bool:
+        """Whether the log of account `account` holds any call after its call 1.
+
+        It lists the keys after call 1, so it reads nothing on a log that holds
+        call 1 alone, and a gap such as a lost call 2 does not hide call 3.
+        """
+        first = _key(account, _OPENING)
+        return bool(store.list(first.rpartition("/")[0] + "/", first))
+
     def catch_up(self) -> None:
         """Take in every call stored since the newest one this process knows.
 

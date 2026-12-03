@@ -40,8 +40,9 @@ check or act at. So each page #207's item 4 lists, which gives a person a step
 at the broker's site or console, gives `NO_SITE` there instead, through
 `site_step`. Where `ithildin switch pull` cannot confirm its cancels on shadow,
 it says to pull the switch again and to tell the owner if that fails the same
-way, since a step that stops trading is left there. Pages that ask a person to confirm positions or look a late order
-up "at the broker" still say so on shadow, and #424 covers them.
+way, since a step that stops trading is left there. Pages that ask a person to
+confirm positions or look a late order up "at the broker" still say so on
+shadow, and #424 covers them.
 """
 
 from __future__ import annotations

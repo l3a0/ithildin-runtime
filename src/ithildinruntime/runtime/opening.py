@@ -52,6 +52,4 @@ def open_simulated(
         )
     if known is Mode.BACKTEST and not isinstance(store, FolderStore):
         raise Halt("a backtest's account is opened only over a folder")
-    return open_account(
-        store, SimulatedBroker.open, SimulatedBroker.holds, account, cash, at, secrets.token_hex(16)
-    )
+    return open_account(store, SimulatedBroker, account, cash, at, secrets.token_hex(16))

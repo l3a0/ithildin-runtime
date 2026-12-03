@@ -111,8 +111,9 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("src/ithildinruntime/runtime/execution_worker.py", "import"): frozenset(
         {"Faults", "SimulatedAccount", "StoredPrices", "SimulatedBroker"}
     ),
-    # The opening of a backtest's or shadow's account, which writes the simulated broker's first
-    # call through its static `open` and builds no broker.
+    # The opening of a backtest's or shadow's account, which hands the simulated broker's class to
+    # `open_account`, whose static methods write its first call and check which calls its log
+    # holds. It builds no broker.
     ("src/ithildinruntime/runtime/opening.py", "import"): frozenset({"SimulatedBroker"}),
     # The measurement a person runs, which reads the bars and holds no broker and no account.
     ("src/ithildinruntime/runtime/stress_move.py", "reach"): frozenset({"getattr", "vars"}),

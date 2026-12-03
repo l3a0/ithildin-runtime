@@ -16,8 +16,9 @@ written.
 It first refuses an account where one half has gone past its opening and the
 other holds nothing, because that half's record was lost rather than never
 written, and a new opening would read as a flat account beside a record that is
-not. A journal past its entry 1 with no broker call 1, and a broker's log past
-its call 1 with an empty journal, are both refused, and nothing is written.
+not. A journal past its entry 1 with no broker call 1, and a broker's log
+holding any call after its call 1 beside an empty journal, are both refused,
+and nothing is written.
 
 1. A journal whose `opening` holds this cash is opened, and the broker's half is
    called again, which finishes an opening a kill cut between its two writes,
@@ -30,20 +31,38 @@ its call 1 with an empty journal, are both refused, and nothing is written.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import datetime
 from decimal import Decimal
+from typing import Protocol
 
 from ithildinruntime.core import BlobStore, Halt
 from ithildinruntime.journal import Journal, NumberTaken, OpeningEntry
 
-__all__ = ["open_account"]
+__all__ = ["Simulator", "open_account"]
+
+
+class Simulator(Protocol):
+    """What an opening asks of a simulated broker, which `runtime/opening.py` hands it."""
+
+    @staticmethod
+    def open(store: BlobStore, account: str, cash: Decimal) -> bool:
+        """Write the log's call 1 with `cash`, and say whether it wrote it."""
+        ...
+
+    @staticmethod
+    def holds(store: BlobStore, account: str, number: int) -> bool:
+        """Whether the log holds its call `number`."""
+        ...
+
+    @staticmethod
+    def past_opening(store: BlobStore, account: str) -> bool:
+        """Whether the log holds any call after its call 1."""
+        ...
 
 
 def open_account(
     store: BlobStore,
-    open_simulator: Callable[[BlobStore, str, Decimal], bool],
-    simulator_holds: Callable[[BlobStore, str, int], bool],
+    simulator: type[Simulator],
     account: str,
     cash: Decimal,
     at: datetime,
@@ -52,20 +71,19 @@ def open_account(
     """Write account `account`'s opening with `cash` in the journal and at the broker, at `at`.
 
     `writer` is drawn for this call, as a `Journal` that records needs.
-    `open_simulator` says whether it wrote the broker's half, and
-    `simulator_holds` whether the broker's log holds a call by its number. The
-    result is true when both halves were already there, so nothing was written.
+    `simulator` writes and reads the broker's half. The result is true when
+    both halves were already there, so nothing was written.
     """
     journal = Journal(store, account, writer)
     head = journal.head()
-    if head is not None and head.seq > 1 and not simulator_holds(store, account, 1):
+    if head is not None and head.seq > 1 and not simulator.holds(store, account, 1):
         _lost(account, "journal", "simulated broker")
-    if head is None and simulator_holds(store, account, 2):
+    if head is None and simulator.past_opening(store, account):
         _lost(account, "simulated broker", "journal")
     if head is not None:
         _same(journal, account, cash)
-        return not open_simulator(store, account, cash)
-    open_simulator(store, account, cash)
+        return not simulator.open(store, account, cash)
+    simulator.open(store, account, cash)
     try:
         journal.record(journal.view(), OpeningEntry(account, cash), at)
     except NumberTaken:
@@ -78,9 +96,8 @@ def _lost(account: str, half: str, others: str) -> None:
     raise Halt(
         f"the {half} of {account} has gone past its opening while its {others} holds nothing, "
         f"so the {others}'s record is lost rather than never written, and a new opening would "
-        "read as a flat account. Nothing was written. A lost record is not opened again: trade "
-        "on another account, which needs its own row in `core.ACCOUNTS` and its own grant under "
-        "`sim/`"
+        "read as a flat account. Nothing was written. The store refuses a rewrite of either "
+        "half, so this account is not opened again. Tell the owner"
     )
 
 

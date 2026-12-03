@@ -661,7 +661,7 @@ def _serves_no_cancel(component: str, mode: Mode | None = None) -> str:
         return ""
     return (
         ". Execution serves no cancel and no kill switch on this machine until the cause is "
-        f"fixed, though its unit restarts on its own. Fix the cause. Meanwhile, {owner_step(mode)}"
+        f"fixed, though its unit restarts on its own. Meanwhile, {owner_step(mode)}"
     )
 
 

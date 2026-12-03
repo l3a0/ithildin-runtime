@@ -48,67 +48,47 @@ def _keys(store) -> set[str]:
 
 def test_an_opening_writes_both_halves_with_one_cash() -> None:
     store = Wired()
-    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
+    open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, WRITER)
     assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
 
 
 def test_the_same_opening_again_is_done_and_writes_nothing() -> None:
     store = Wired()
-    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
+    open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, WRITER)
     before = dict(store.blobs)
-    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32)
+    open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, "b" * 32)
     assert store.blobs == before
 
 
 def test_another_cash_is_refused_and_appends_nothing() -> None:
     store = Wired()
-    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
+    open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, WRITER)
     before = dict(store.blobs)
     with pytest.raises(Halt, match="entry 1 opens it with 1000000 of cash"):
-        open_account(
-            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH + 1, AT, WRITER
-        )
+        open_account(store, SimulatedBroker, ACCOUNT, CASH + 1, AT, WRITER)
     assert store.blobs == before
 
 
 def test_it_says_whether_the_account_was_already_open_in_both_halves() -> None:
     store = Wired()
-    assert (
-        open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
-        is False
-    )
-    assert (
-        open_account(
-            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32
-        )
-        is True
-    )
+    assert open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, WRITER) is False
+    assert open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, "b" * 32) is True
 
 
 def test_a_journal_whose_brokers_half_is_lost_has_it_written_and_says_so() -> None:
     store = Wired()
     journal = Journal(store, ACCOUNT, WRITER)
     journal.record(journal.view(), OpeningEntry(ACCOUNT, CASH), AT)
-    assert (
-        open_account(
-            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32
-        )
-        is False
-    )
+    assert open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, "b" * 32) is False
     assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
 
 
 @pytest.mark.parametrize("written", [Decimal("1000000.00"), Decimal("1000000.0")])
 def test_the_same_cash_written_another_way_is_the_same_opening(written: Decimal) -> None:
     store = Wired()
-    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
+    open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, WRITER)
     before = dict(store.blobs)
-    assert (
-        open_account(
-            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, written, AT, "b" * 32
-        )
-        is True
-    )
+    assert open_account(store, SimulatedBroker, ACCOUNT, written, AT, "b" * 32) is True
     assert store.blobs == before
 
 
@@ -118,9 +98,7 @@ def test_a_journal_whose_entry_1_is_no_opening_is_refused_and_appends_nothing() 
     add(Journal(store, ACCOUNT, WRITER), HoldEntry("risk-loss-20261102T210000Z-1", "a test"))
     before = dict(store.blobs)
     with pytest.raises(Halt, match="entry 1 is of the kind hold, and an account's entry 1 is"):
-        open_account(
-            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32
-        )
+        open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, "b" * 32)
     assert store.blobs == before
 
 
@@ -132,7 +110,7 @@ def test_a_call_1_with_the_same_cash_and_a_position_is_refused_and_appends_nothi
     store.put(sim_account_key(ACCOUNT, 1), encode(moved))
     before = dict(store.blobs)
     with pytest.raises(Halt, match="holds another opening of the account"):
-        open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
+        open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, WRITER)
     assert store.blobs == before
 
 
@@ -141,7 +119,7 @@ def test_a_call_1_that_is_no_canonical_call_is_refused_and_appends_nothing() -> 
     store.put(sim_account_key(ACCOUNT, 1), b"{}")
     before = dict(store.blobs)
     with pytest.raises(Halt, match="holds no canonical opening of the account"):
-        open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER)
+        open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, WRITER)
     assert store.blobs == before
 
 
@@ -161,9 +139,7 @@ def test_a_kill_between_the_two_writes_is_finished_by_a_rerun(first) -> None:
 
         store.after = after
         with pytest.raises(_Killed):
-            open_account(
-                store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, WRITER
-            )
+            open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, WRITER)
         assert opened(store) == ([], True)
     else:
         # The journal's half stands alone, as an older order of the two writes left it.
@@ -171,7 +147,7 @@ def test_a_kill_between_the_two_writes_is_finished_by_a_rerun(first) -> None:
         journal.record(journal.view(), OpeningEntry(ACCOUNT, CASH), AT)
         assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], False)
     store.after = lambda number, op, key: None
-    open_account(store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32)
+    open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, "b" * 32)
     assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
 
 
@@ -185,9 +161,7 @@ def test_a_half_with_another_cash_refuses_and_leaves_the_other_untouched(first) 
         journal.record(journal.view(), OpeningEntry(ACCOUNT, CASH + 1), AT)
     before = dict(store.blobs)
     with pytest.raises(Halt):
-        open_account(
-            store, SimulatedBroker.open, SimulatedBroker.holds, ACCOUNT, CASH, AT, "b" * 32
-        )
+        open_account(store, SimulatedBroker, ACCOUNT, CASH, AT, "b" * 32)
     assert store.blobs == before
 
 
@@ -253,6 +227,27 @@ def test_a_claim_the_store_will_not_take_halts_and_holds_nothing() -> None:
     assert made.unstored() == ()
 
 
+def test_an_empty_journal_beside_a_log_with_a_gap_after_call_1_opens_nothing() -> None:
+    """A lost call 2 does not hide a call 3, which says the log went past its opening."""
+    store = Wired()
+    SimulatedBroker.open(store, ACCOUNT, CASH)
+    store.put(sim_account_key(ACCOUNT, 3), b"planted")
+    before = dict(store.blobs)
+    with pytest.raises(Halt, match="the simulated broker of bt-1 has gone past its opening"):
+        open_simulated(Mode.SHADOW, store, ACCOUNT, CASH, AT)
+    assert store.blobs == before
+
+
+def test_a_journal_past_its_opening_beside_a_log_of_call_1_alone_is_already_open() -> None:
+    """The journal's check asks for call 1 itself, so a log that never traded is whole."""
+    store = Wired()
+    open_simulated(Mode.SHADOW, store, ACCOUNT, CASH, AT)
+    add(Journal(store, ACCOUNT, WRITER), HoldEntry("risk-loss-20261102T210000Z-1", "a test"))
+    before = dict(store.blobs)
+    assert open_simulated(Mode.SHADOW, store, ACCOUNT, CASH, AT) is True
+    assert store.blobs == before
+
+
 @pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.BACKTEST])
 @pytest.mark.parametrize("moved", ["journal", "simulated broker"])
 def test_a_half_past_its_opening_beside_an_empty_half_opens_nothing(mode, moved, tmp_path):
@@ -269,6 +264,7 @@ def test_a_half_past_its_opening_beside_an_empty_half_opens_nothing(mode, moved,
         others = "journal"
     before = set(store.list("", None))
     lost = f"the {moved} of bt-1 has gone past its opening while its {others} holds nothing"
-    with pytest.raises(Halt, match=lost):
+    with pytest.raises(Halt, match=lost) as refused:
         open_simulated(mode, store, ACCOUNT, CASH, AT)
+    assert refused.value.reason.endswith("is not opened again. Tell the owner")
     assert set(store.list("", None)) == before

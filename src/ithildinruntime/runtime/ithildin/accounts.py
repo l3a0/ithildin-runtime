@@ -17,7 +17,8 @@ docs/what-a-person-runs.md's `### Set up the shadow environment` says.
 4. `open_simulated` refuses an account where one half has gone past its
    opening while the other holds nothing, since that half's record was lost
    rather than never written, and a new opening would read as a flat account.
-   Nothing is written, and the refusal says the way out is another account.
+   Nothing is written, and the refusal says to tell the owner, since a record
+   the bucket keeps from deletion is gone.
 5. Run again with the same cash it is done, and it finishes an opening a kill
    cut between the broker's half and the journal's. Cash is compared by value,
    so `100000.00` is the same cash as `100000`. With other cash it is refused,
