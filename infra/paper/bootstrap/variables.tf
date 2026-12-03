@@ -1,0 +1,41 @@
+# infra/modules/bootstrap validates each value it is handed, so these carry none of their own.
+
+variable "state_bucket" {
+  description = "The S3 bucket in paper's account that holds the state of infra/paper, infra/paper/bucket and this configuration."
+  type        = string
+  nullable    = false
+}
+
+variable "budget_limit" {
+  description = "The monthly budget in US dollars. 50, by the owner's ruling of 2026-12-02, the same level as shadow's."
+  type        = string
+  default     = "50"
+  nullable    = false
+}
+
+variable "adopt_existing" {
+  description = "Import the existing state bucket, which the owner creates by hand before the first `tofu init`."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "adopt_autoscaling_role" {
+  description = "Import Auto Scaling's service-linked role, AWSServiceRoleForAutoScaling, where the account already holds it. A new account does not, so it defaults to false."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "lake_bucket" {
+  description = "marketlake's bucket the data worker reads, the machine value runtime/settings.py's lake_bucket names. It has no default, so an apply without it fails rather than grant a read of another bucket."
+  type        = string
+  nullable    = false
+}
+
+variable "lake_prefix" {
+  description = "The lake's root in that bucket, runtime/settings.py's lake_prefix. The data worker reads <prefix>/ and the live segments under <prefix>-live/."
+  type        = string
+  default     = "lake"
+  nullable    = false
+}

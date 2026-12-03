@@ -367,3 +367,16 @@ def test_a_new_workflow_takes_no_exception() -> None:
     assert any("persist-credentials" in line for line in problems("new.yml", lint_pin))
     board = copy.deepcopy(_workflows()["board.yml"])
     assert any("runs on" in line for line in problems("new.yml", board))
+
+
+def test_every_opentofu_configuration_is_validated_and_tested() -> None:
+    # A configuration the matrix leaves out is never formatted against a provider, validated
+    # or tested, so a module or a root added under infra/ joins the matrix in the same change.
+    infra = WORKFLOWS.parents[1] / "infra"
+    configurations = {
+        str(p.parent.relative_to(infra))
+        for p in infra.rglob("*.tf")
+        if ".terraform" not in p.parts and "tests" not in p.parts
+    }
+    matrix = _workflows()["infra.yml"]["jobs"]["validate"]["strategy"]["matrix"]["config"]
+    assert sorted(matrix) == sorted(configurations)

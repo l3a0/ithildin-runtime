@@ -1,0 +1,29 @@
+output "alarm_topic_arn" {
+  description = "The account's one alarm topic, which the budget alarm publishes to and the owner subscribes an address to by hand."
+  value       = aws_sns_topic.alarms.arn
+}
+
+output "apply_role_arn" {
+  description = "The apply role's ARN, for the GitHub environment's apply role secret."
+  value       = aws_iam_role.apply.arn
+}
+
+output "deploy_role_arn" {
+  description = "The deploy role's ARN, for the GitHub environment's deploy role secret, or null where the environment has no deploy role."
+  value       = one(aws_iam_role.deploy[*].arn)
+}
+
+output "data_role_arn" {
+  description = "The data worker's role, which marketlake's RUNTIME_READERS secret and live.tfvars name for the environment."
+  value       = aws_iam_role.process["data"].arn
+}
+
+output "schedule_boundary_arn" {
+  description = "The boundary the session-ready check's schedule role must take, which the environment hands infra/modules/session_ready."
+  value       = aws_iam_policy.schedule_boundary.arn
+}
+
+output "route_boundary_arn" {
+  description = "The boundary the session-ready check's route role must take, which the environment hands infra/modules/session_ready."
+  value       = aws_iam_policy.route_boundary.arn
+}

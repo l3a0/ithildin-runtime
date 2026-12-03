@@ -1,12 +1,9 @@
+# infra/modules/bootstrap validates each value it is handed, so these carry none of their own.
+
 variable "state_bucket" {
   description = "The S3 bucket that holds the state of infra/shadow, infra/shadow/bucket and this configuration."
   type        = string
   nullable    = false
-
-  validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.state_bucket))
-    error_message = "state_bucket must be an S3 bucket name."
-  }
 }
 
 variable "budget_limit" {
@@ -21,15 +18,10 @@ variable "deploy_workflow" {
   type        = string
   default     = "publish.yml"
   nullable    = false
-
-  validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9_-]*\\.yml$", var.deploy_workflow))
-    error_message = "deploy_workflow is a workflow file's name under .github/workflows, such as publish.yml."
-  }
 }
 
 variable "adopt_existing" {
-  description = "Import the existing state bucket. The tests set it to false, because an import crashes tofu test."
+  description = "Import the existing state bucket, which the owner creates by hand before the first `tofu init`."
   type        = bool
   default     = true
   nullable    = false
@@ -46,11 +38,6 @@ variable "lake_bucket" {
   description = "marketlake's bucket the data worker reads, the machine value runtime/settings.py's lake_bucket names. It has no default, so an apply without it fails rather than grant a read of another bucket."
   type        = string
   nullable    = false
-
-  validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.lake_bucket))
-    error_message = "lake_bucket must be an S3 bucket name."
-  }
 }
 
 variable "lake_prefix" {
@@ -58,9 +45,4 @@ variable "lake_prefix" {
   type        = string
   default     = "lake"
   nullable    = false
-
-  validation {
-    condition     = can(regex("^[a-z0-9][a-z0-9-]*$", var.lake_prefix))
-    error_message = "lake_prefix is one folder name of lowercase letters, digits and hyphens."
-  }
 }

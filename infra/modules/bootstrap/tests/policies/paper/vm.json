@@ -1,0 +1,217 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper"
+      ],
+      "Sid": "ListTheBucket"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/release/pin.json",
+        "arn:aws:s3:::ithildin-runtime-paper/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-paper/release/promotions/*",
+        "arn:aws:s3:::ithildin-runtime-paper/release/blocked/*",
+        "arn:aws:s3:::ithildin-runtime-paper/runs/paper/*/plan.json"
+      ],
+      "Sid": "ReadThePinItsRecordsAndEachRunsPlan"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/paper/heartbeat/*"
+      ],
+      "Sid": "ReadThePingAndPushAddresses"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-paper-supervisor",
+        "arn:aws:iam::000000000000:role/ithildin-paper-data",
+        "arn:aws:iam::000000000000:role/ithildin-paper-alpha",
+        "arn:aws:iam::000000000000:role/ithildin-paper-cost",
+        "arn:aws:iam::000000000000:role/ithildin-paper-risk",
+        "arn:aws:iam::000000000000:role/ithildin-paper-portfolio",
+        "arn:aws:iam::000000000000:role/ithildin-paper-execution",
+        "arn:aws:iam::000000000000:role/ithildin-paper-monitoring"
+      ],
+      "Sid": "AssumeEachProcesssRole"
+    },
+    {
+      "Action": [
+        "autoscaling:CompleteLifecycleAction"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:*:autoScalingGroupName/ithildin-paper-vm"
+      ],
+      "Sid": "CompleteItsGroupsLaunchHook"
+    },
+    {
+      "Action": [
+        "ssm:UpdateInstanceInformation"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:000000000000:instance/*"
+      ],
+      "Sid": "RegisterWithSessionManager"
+    },
+    {
+      "Action": [
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "OpenSessionManagersChannels"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefusePassingRoles"
+    },
+    {
+      "Action": [
+        "ec2:CreateLaunchTemplate",
+        "ec2:CreateLaunchTemplateVersion",
+        "ec2:ModifyLaunchTemplate",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:CreateReplaceRootVolumeTask",
+        "ec2:RunInstances",
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:UpdateAutoScalingGroup",
+        "autoscaling:CreateLaunchConfiguration",
+        "autoscaling:StartInstanceRefresh",
+        "autoscaling:RollbackInstanceRefresh"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheVM"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*/broker/*"
+      ],
+      "Sid": "RefuseTheBrokerKey"
+    },
+    {
+      "Action": [
+        "ssm:GetParametersByPath"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRecursiveParameterReads"
+    },
+    {
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*"
+      ],
+      "Sid": "RefuseParameterWrites"
+    },
+    {
+      "Action": [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "ithildin:environment"
+          ]
+        },
+        "Null": {
+          "ec2:CreateAction": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheEnvironmentTag"
+    },
+    {
+      "Action": [
+        "ec2:DeleteTags"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemovingTags"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:iam::000000000000:role/*"
+      ],
+      "Sid": "RefuseOtherAccountsRoles"
+    }
+  ],
+  "Version": "2012-10-17"
+}

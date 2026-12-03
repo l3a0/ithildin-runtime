@@ -427,6 +427,78 @@ def test_a_late_page_of_a_cancel_by_the_brokers_id_names_no_site_on_shadow(mode:
         assert NO_SITE[1:] not in reason
 
 
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_late_cancel_by_the_brokers_id_pages_while_the_pass_waits_on_a_held_lease(
+    mode: Mode,
+) -> None:
+    """#327 item 2: a cancel by the broker's id past its deadline pages beside the wait when
+    the pass then finds the account's lease held, judged on the journal read after the wait."""
+    made = resting(mode)
+    (foreign,) = planted(
+        made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.LOSE_REQUEST}
+    )
+    pull(made)
+    stage = switch(made)
+    sent = made.clock.at
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(seconds=1)
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+    with pytest.raises(Overdue) as late:
+        stage(lambda: None)
+    ((scope, reason),) = late.value.late
+    assert scope == f"row-{foreign}"
+    assert reason.startswith(f"the cancel by its id of the broker's {foreign}, an order the")
+    assert late.value.fault is None
+    assert late.value.waiting is not None
+    assert late.value.waiting.key == account_lease_key(ACCOUNT)
+    if mode is Mode.SHADOW:
+        assert NO_SITE in reason
+    else:
+        assert pulled_step(foreign) in reason
+
+
+@pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
+def test_a_late_cancel_by_the_brokers_id_the_holder_settled_before_the_wait_pages_nothing(
+    monkeypatch, mode: Mode
+) -> None:
+    """#327 item 2: the lease's holder settles a late cancel by the broker's id between the
+    pass's first read and its take, so the journal read after the wait finds nothing late and
+    the wait is all the pass raises."""
+    from ithildinruntime.core import Waiting
+    from ithildinruntime.execution.order_path import OrderPath
+
+    made = resting(mode)
+    planted(made, ForeignOrder(USO, Decimal(3)), cancels={"": CancelFault.LOSE_REQUEST})
+    pull(made)
+    stage = switch(made)
+    sent = made.clock.at
+    with pytest.raises(Halt):
+        stage(lambda: None)
+    made.clock.at = sent + CANCEL_LIMIT + timedelta(seconds=1)
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+    real = OrderPath.cancel_row
+
+    def settled_first(path, *args, **kwargs):
+        # The holder's answer lands after the pass read the journal and before its take.
+        (pending,) = made.view().pending_rows
+        add(
+            shared.journal,
+            RowCancelAnswerEntry(pending.seq, "settled", "cancelled", b"{}", False, AT),
+        )
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(OrderPath, "cancel_row", settled_first)
+    with pytest.raises(Waiting) as waited:
+        stage(lambda: None)
+    assert waited.value.key == account_lease_key(ACCOUNT)
+    assert not made.view().pending_rows
+
+
 @pytest.mark.parametrize(
     ("switched", "words"),
     [
@@ -1227,6 +1299,50 @@ def test_a_row_cancel_that_is_the_first_take_of_a_dead_holders_lease_journals_th
     # Its list, which the broker cannot give again, is filed under the pass's own run.
     (took,) = [e for e in entries(made) if isinstance(e, TakeoverEntry)][-1:]
     assert took.orders.key.startswith(f"runs/{DEPLOYMENT}/{made.run}/execution/takeovers/")
+
+
+@pytest.mark.parametrize("fault", [False, True], ids=["no fault", "a failed settle"])
+def test_a_row_cancel_that_finds_the_lease_held_waits_and_pages_a_fault_met_before(
+    monkeypatch, fault
+) -> None:
+    """#327 item 1: a take for a cancel by the broker's id that finds the lease held ends the
+    pass with the wait, and a fault the pass met before it pages beside the wait."""
+    from ithildinruntime.core import Waiting
+    from ithildinruntime.execution.account import Account
+
+    made = resting()
+    pull(made, b'{"pulled": "first"}')
+    assert switch(made)(lambda: None) is True
+    planted(made, ForeignOrder(USO, Decimal(3)))
+    shared = made.account._held()
+    other = Holder("f" * 32 + "-other")
+    taken = shared.lease.take(other, shared.patience.tries(lambda: None), True, lambda: Halt("x"))
+    pull(made, b'{"pulled": "second"}')
+    if fault:
+
+        def owed(self, report, *, stop=False):
+            raise Halt("an answer the journal owes was not stored")
+
+        monkeypatch.setattr(Account, "settle", owed)
+    calls = watch_cancels(monkeypatch)
+    if not fault:
+        with pytest.raises(Waiting) as waits:
+            switch(made)(lambda: None)
+        waited = waits.value
+    else:
+        with pytest.raises(Overdue) as overdue:
+            switch(made)(lambda: None)
+        assert overdue.value.late == ()
+        said = overdue.value.fault
+        assert said is not None
+        assert said.startswith("the kill switch's cancels are not done: ")
+        assert "an answer the journal owes was not stored" in said
+        assert said.endswith("leave the kill switch pulled")
+        waited = overdue.value.waiting
+        assert waited is not None
+    assert waited.key == account_lease_key(ACCOUNT)
+    assert waited.taken == taken.held.lease.taken
+    assert calls == [] and rows_of(made) == []
 
 
 def test_an_answer_the_store_refuses_once_lands_on_the_retry_and_pages_once(monkeypatch) -> None:
