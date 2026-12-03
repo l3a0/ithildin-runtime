@@ -826,9 +826,10 @@ def test_a_refresh_that_fails_in_the_finishing_step_fails_it(tmp_path: Path, sta
     assert code != 0
 
 
-def test_a_first_vm_that_never_comes_up_fails_the_finishing_step(tmp_path: Path) -> None:
-    # Waited past the limit, so the leg ends without sleeping.
-    then = {"VM_STATE": "Pending:Wait", "WAITED": "4600"}
+def test_a_finishing_step_past_the_limit_fails_without_checking(tmp_path: Path) -> None:
+    # Waited past the limit, so the leg ends before any read. A VM still coming up with time
+    # left is the fake-clock case of the second leg's own test.
+    then = {"WAITED": "4600"}
     code, calls = finish_after_a_handed_leg(tmp_path, "create", then=then)
     assert code != 0
     assert "describe-launch-templates" not in [c[1] for c in calls]

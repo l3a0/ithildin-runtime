@@ -19,8 +19,8 @@ them in this order.
    rollback leaves for the digest it replaced. A read that fails refuses, rather than
    reading as no block.
 5. **The attestation names `sign.yml` on `main`, built from this commit.**
-6. **The commit is still `main`'s head**, checked again, because the wait in step 3 can
-   be long.
+6. **The commit is still `main`'s head**, checked again, because a merge can land while
+   steps 4 and 5 run.
 7. **The digest is still not blocked**, checked again, because a rollback's block can
    land while the deploy runs.
 8. **The deploy record exists.** It is created only where none exists, which the bucket
