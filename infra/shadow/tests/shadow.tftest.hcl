@@ -170,13 +170,13 @@ run "the_launch_template_is_the_owners_machine_on_canonicals_image_with_imdsv2_a
 
   assert {
     condition = (
-      aws_launch_template.vm.instance_type == "t4g.medium"
+      aws_launch_template.vm.instance_type == "t4g.large"
       && aws_launch_template.vm.credit_specification[0].cpu_credits == "unlimited"
       && aws_launch_template.vm.block_device_mappings[0].ebs[0].volume_size == 20
       && aws_launch_template.vm.block_device_mappings[0].ebs[0].volume_type == "gp3"
       && aws_launch_template.vm.block_device_mappings[0].ebs[0].encrypted == "true"
     )
-    error_message = "The launch template is not a t4g.medium in unlimited mode with an encrypted 20 GB gp3 root volume."
+    error_message = "The launch template is not a t4g.large in unlimited mode with an encrypted 20 GB gp3 root volume."
   }
 
   assert {

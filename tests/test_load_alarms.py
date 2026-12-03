@@ -1,7 +1,7 @@
 """The load alarms: near the 1x limit, and at the level where the rewrite's planning starts.
 
 `docs/halts-and-drills.md`'s rows "Load nears the 1x limit" and "Load reaches the
-level where the rewrite's planning starts" drill these in CI. They hold five things.
+level where the rewrite's planning starts" drill these in CI. They hold six things.
 
 1. `release_load` judges the day's decisions for each session, their shortest
    gap, the portfolios in an environment and the deployments on a VM group,
@@ -16,6 +16,8 @@ level where the rewrite's planning starts" drill these in CI. They hold five thi
    claim left unsent under `load/` is pushed again and holds the ping.
 5. `parts_for` and `serve` hand monitoring the release's load and the `/proc`
    reader, and `MonitoringWorker` hands both to its watch.
+6. The CPU baseline the watch judges against is AWS's baseline for the machine
+   `infra/shadow/vm.tf` launches, so a change of machine moves it too.
 """
 
 from __future__ import annotations
@@ -52,6 +54,7 @@ from ithildinruntime.monitoring import (
     cpu_times,
     memory_of,
 )
+from ithildinruntime.monitoring.load import CPU_BASELINE
 from ithildinruntime.runtime.deployment import (
     ENVIRONMENTS,
     PLANNING_LEVEL,
@@ -341,7 +344,7 @@ def test_a_memory_reading_that_fails_pages_and_never_reads_as_zero(world: World)
     assert json.loads(lines[0][5:])["memory"] == {"failed": "FileNotFoundError"}
 
 
-def test_cpu_pages_only_once_a_whole_hour_averages_past_15_percent(world: World) -> None:
+def test_cpu_pages_only_once_a_whole_hour_averages_past_its_limit(world: World) -> None:
     host = FakeHost()
     made, lines = watch_of(world, host=host, boot=BOOT)
     host.run(10, 0.5)
@@ -355,7 +358,8 @@ def test_cpu_pages_only_once_a_whole_hour_averages_past_15_percent(world: World)
     assert made.tick() == [Paged.SENT]
     (alarm,) = world.channel.alarms
     assert alarm.cause == f"monitoring.load-near:cpu:{BOOT}"
-    assert "averaged 50.0%" in alarm.reason and f"{CPU_LIMIT:.0%}" in alarm.reason
+    assert "averaged 50.0%" in alarm.reason and "past its limit of 22.5%" in alarm.reason
+    assert "baseline of 30%" in alarm.reason
     assert f"read at {FIRST + timedelta(hours=1):%Y-%m-%dT%H:%M}Z" in alarm.reason
     assert json.loads(lines[-1][5:])["cpu"]["hour"] == 0.5
 
@@ -363,13 +367,13 @@ def test_cpu_pages_only_once_a_whole_hour_averages_past_15_percent(world: World)
 def test_cpu_one_tick_in_a_thousand_past_its_limit_pages(world: World) -> None:
     host = FakeHost()
     made, _ = watch_of(world, host=host, boot=BOOT)
-    host.run(10, 0.151)
+    host.run(10, 0.226)
     made.tick()
     for _ in range(360):
         world.timer.move(10)
-        host.run(10, 0.151)
+        host.run(10, 0.226)
         found = made.tick()
-    assert found == [Paged.SENT] and "averaged 15.1%" in world.channel.alarms[0].reason
+    assert found == [Paged.SENT] and "averaged 22.6%" in world.channel.alarms[0].reason
 
 
 def test_the_cpu_window_moves_so_a_busy_hour_stops_paging_once_it_has_passed(
@@ -396,7 +400,7 @@ def test_the_cpu_window_moves_so_a_busy_hour_stops_paging_once_it_has_passed(
     assert len(world.channel.alarms) == paged
 
 
-@pytest.mark.parametrize(("steady", "burst"), [(0.15, 0.15), (0.10, 1.0)])
+@pytest.mark.parametrize(("steady", "burst"), [(0.225, 0.225), (0.15, 1.0)])
 def test_cpu_at_its_limit_or_a_minutes_burst_pages_nothing(
     world: World, steady: float, burst: float
 ) -> None:
@@ -643,3 +647,18 @@ def test_a_refused_load_page_on_the_tick_withholds_a_ping_only_entry_due_on_it(
     assert entry.sent is False
     owed = made.pages.owed
     assert len(owed) == 1 and owed_part in owed[0], owed
+
+
+# AWS's baseline for each burstable machine shadow could run, as a share of each vCPU, from
+# https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html,
+# read 2026-12-03. A machine missing here fails the test below until its row is added.
+BASELINES = {"t4g.small": 0.20, "t4g.medium": 0.20, "t4g.large": 0.30, "t4g.xlarge": 0.40}
+
+
+def test_the_cpu_baseline_is_the_baseline_of_the_machine_shadow_launches() -> None:
+    """A change of shadow's machine type that leaves `CPU_BASELINE` behind fails here."""
+    vm = Path(__file__).resolve().parents[1] / "infra" / "shadow" / "vm.tf"
+    (machine,) = re.findall(r'^\s*instance_type\s*=\s*"([^"]+)"', vm.read_text(), re.MULTILINE)
+    assert machine in BASELINES, f"add {machine}'s baseline from AWS's table to BASELINES"
+    assert CPU_BASELINE == BASELINES[machine]
+    assert CPU_LIMIT == round(0.75 * BASELINES[machine], 9)

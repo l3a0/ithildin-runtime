@@ -14,10 +14,10 @@ of finding, and a measure that cannot be read pages too, never reading as zero.
    - Memory use is 1 less `MemAvailable` over `MemTotal`, because `MemFree`
      counts the page cache as used. It pages past `MEMORY_LIMIT`.
    - CPU is judged against the machine's baseline, not its whole. 07-deployment.md
-     names `t4g.medium`, whose baseline is 20% of each vCPU, and a T4g runs in
+     names `t4g.large`, whose baseline is 30% of each vCPU, and a T4g runs in
      unlimited mode by default, so a VM held above its baseline spends its credits
      and then bills for more. So CPU averaged over `CPU_WINDOW` pages past 75% of
-     the baseline, 15% of the VM. The hour is the window credits are earned in,
+     the baseline, 22.5% of the VM. The hour is the window credits are earned in,
      and it keeps a short burst from paging.
 
 Neither file is namespaced, so inside monitoring's container both give the whole
@@ -43,11 +43,12 @@ __all__ = [
 # The share of a limit at which load "nears" it, as design.md's 1x alarm says.
 NEAR = 0.75
 MEMORY_LIMIT = NEAR
-# The baseline of `t4g.medium`, the machine 07-deployment.md names, as a share of each vCPU
-# (https://aws.amazon.com/ec2/instance-types/t4/, read 2026-11-30). A change of machine type
-# changes it in the same pull request.
-CPU_BASELINE = 0.20
-# Rounded to state the limit as the 0.15 the runbook quotes, rather than 0.15000000000000002.
+# The baseline of `t4g.large`, the machine 07-deployment.md names, as a share of each vCPU
+# (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/burstable-credits-baseline-concepts.html,
+# read 2026-12-03). A change of machine type changes it in the same pull request, and
+# tests/test_load_alarms.py holds the two to each other.
+CPU_BASELINE = 0.30
+# Rounded to state the limit as the 0.225 the runbook quotes, rather than 0.22499999999999998.
 CPU_LIMIT = round(NEAR * CPU_BASELINE, 9)
 CPU_WINDOW = timedelta(hours=1)
 
