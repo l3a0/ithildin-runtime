@@ -1194,10 +1194,10 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    1. It confirms through GitHub's API that its commit is the merge commit of a pull request merged into `main`.
    2. It compares its commit with `main`'s head at run time and refuses otherwise, so a re-run of an older commit refuses too.
-   3. Where the commit changes a file that starts `infra.yml`'s apply, it waits for that push's `tofu apply (shadow)` job to pass and refuses if it does not, so a merge that adds a route deploys only once the route exists.
+   3. Where the commit changes a file that starts `infra.yml`'s apply, it waits for that push's `tofu apply (shadow)` job to pass and refuses if it does not, so a merge that adds a route deploys only once the route exists. The job takes steps 1 to 3 before it takes the deploy role's credentials, because the wait can outlast the role's one-hour session, and the full run that follows finds the apply already passed.
    4. It refuses a blocked digest, and a block record it cannot read.
    5. It verifies the attestation, requiring `sign.yml` on `refs/heads/main` and the commit itself as the source.
-   6. It compares its commit with `main`'s head again, because step 3 can wait half an hour.
+   6. It compares its commit with `main`'s head again, because a merge can land while the full run reads the block record and verifies the attestation, after its step 2. Its wait for the apply, which can queue behind an earlier apply, ran before the credentials and is bounded by the deploy job's limit of 135 minutes.
    7. It refuses a blocked digest again, because a rollback's block can land while it runs.
    8. It creates a deploy record for the digest, which only the deploy role can write and nobody can overwrite. A re-run of the same commit finds its own record, reads it back, and goes on where it names the same digest. So a record names a digest that passed every check before its pin write, which can still fail after it.
    9. It writes the digest as shadow's pin.
