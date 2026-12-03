@@ -66,14 +66,17 @@ SHA-256, and installs them with item 6.
    pages.
 8. `abandon --group <group> --hook <hook>` completes the group's launch hook with
    ABANDON, so Auto Scaling ends this VM within minutes rather than at the hook's
-   heartbeat, an hour later. The start-up data runs it from its failure traps, before
-   `machine.toml` is installed, so the group and the hook come as arguments. A boot that
-   is no launch has no hook to abandon, which passes and leaves the VM running.
+   heartbeat, an hour later. The start-up data runs it from its failure traps, which can
+   fire before `machine.toml` is installed, so the group and the hook come as arguments.
+   A boot that is no launch has no hook to abandon, which passes and leaves the VM
+   running. No unit runs it, so its own failure pages nothing: the start-up data ignores
+   it, and the VM waits for the hook's heartbeat as before.
 
 Nothing it prints names a credential, an account or an address other than a time
 server's, so no AWS answer's message is printed, only its code. Each failure ends with 1
 and one line saying why, and the unit's `OnFailure` handler pages it with that line,
-except the settings step's own, which comes before the push topic's address exists. So
+except the settings step's own, which comes before the push topic's address exists, and
+`install`'s and `abandon`'s, which no unit runs. So
 the session-ready check, which infra/shadow holds beside the VM group, catches a VM that
 never gets that far before a session, and the dead-man check catches one that reboots into
 that failure during one.
@@ -101,6 +104,7 @@ import xml.etree.ElementTree as ElementTree
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 from zoneinfo import ZoneInfo
 
 CONFIG = Path("/etc/ithildin/provision.toml")
@@ -474,7 +478,13 @@ class Aws:
         except (KeyError, ValueError):
             raise Failed("sts answered AssumeRole with no whole credential") from None
 
-    def complete_hook(self, group: str, hook: str, instance: str, result: str = "CONTINUE") -> bool:
+    def complete_hook(
+        self,
+        group: str,
+        hook: str,
+        instance: str,
+        result: Literal["CONTINUE", "ABANDON"] = "CONTINUE",
+    ) -> bool:
         """Complete the launch hook. False where the instance has no hook waiting on it."""
         try:
             self._query(

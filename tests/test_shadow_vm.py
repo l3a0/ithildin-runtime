@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import time
 import tomllib
 from pathlib import Path
 
@@ -234,14 +237,20 @@ def stubs(folder: Path) -> Path:
         '#!/bin/bash\nwhile [ $# -gt 0 ]; do if [ "$1" = -o ]; then out=$2; shift; fi;'
         ' url=$1; shift; done\necho "$url" >> "$LOG"\nprintf \'%s\' "$BODY" > "$out"\n'
     )
-    (bin_ / "python3").write_text('#!/bin/bash\necho "python3 $*" >> "$LOG"\n')
-    (bin_ / "systemd-cat").write_text("#!/bin/bash\ncat > /dev/null\n")
+    # Each exits with $PY_EXIT or $CAT_EXIT, 0 when unset, so a case can make one fail.
+    (bin_ / "python3").write_text(
+        '#!/bin/bash\necho "python3 $*" >> "$LOG"\nexit "${PY_EXIT:-0}"\n'
+    )
+    (bin_ / "systemd-cat").write_text('#!/bin/bash\ncat > /dev/null\nexit "${CAT_EXIT:-0}"\n')
     gnu = subprocess.run(["sha256sum", "--version"], capture_output=True, text=True, check=False)
     if "GNU" not in gnu.stdout:
         # A machine whose sha256sum is not GNU's, such as macOS, gets one that reads
-        # `-c --quiet` as GNU's does. CI's runner uses its own.
+        # `-c --quiet` as GNU's does, and refuses any other arguments, since GNU's
+        # without `-c` hashes its input and checks nothing. CI's runner uses its own.
         (bin_ / "sha256sum").write_text(
             f"#!{sys.executable}\nimport hashlib, sys\n"
+            "if sys.argv[1:] != ['-c', '--quiet']:\n"
+            "    sys.exit(2)\n"
             "for line in sys.stdin:\n"
             "    sha, path = line.split(maxsplit=1)\n"
             "    if hashlib.sha256(open(path.strip(), 'rb').read()).hexdigest() != sha:\n"
@@ -297,25 +306,39 @@ def test_the_template_is_handed_the_group_and_the_hook_its_traps_abandon() -> No
     assert (local("vm_name"), local("vm_hook")) == (MACHINE["group"], MACHINE["hook"])
 
 
-def run_head(tmp_path: Path, then: str, matches: bool = True) -> tuple[int, list[str]]:
-    """Run the start-up data's head and then `then`, with curl, python3 and sha256sum stubbed."""
+PROVISION_BODY = "the provisioning script's bytes"
+
+
+def head_env(tmp_path: Path, **extra: str) -> dict[str, str]:
     if shutil.which("sha256sum") is None:
         pytest.skip("this machine has no sha256sum")
-    body = "the provisioning script's bytes"
-    sha = hashlib.sha256((body if matches else "other bytes").encode()).hexdigest()
-    script = tmp_path / "start.sh"
-    script.write_text(render_head({"ithildin_provision.py": sha}) + then)
-    log = tmp_path / "log"
-    log.touch()
-    env = {
+    return {
         "PATH": f"{stubs(tmp_path)}:/usr/bin:/bin:/sbin",
         "ITHILDIN_BOUNDED": "1",
-        "LOG": str(log),
-        "BODY": body,
+        "LOG": str(tmp_path / "log"),
+        "BODY": PROVISION_BODY,
         "TMPDIR": str(tmp_path),
+        **extra,
     }
+
+
+def write_head(tmp_path: Path, then: str, matches: bool = True) -> Path:
+    """The start-up data's head and then `then`, with the provisioning script's SHA-256."""
+    sha = hashlib.sha256((PROVISION_BODY if matches else "other bytes").encode()).hexdigest()
+    script = tmp_path / "start.sh"
+    script.write_text(render_head({"ithildin_provision.py": sha}) + then)
+    (tmp_path / "log").touch()
+    return script
+
+
+def run_head(
+    tmp_path: Path, then: str, matches: bool = True, **extra: str
+) -> tuple[int, list[str], str]:
+    """Run the start-up data's head and then `then`, with curl, python3 and sha256sum stubbed."""
+    env = head_env(tmp_path, **extra)
+    script = write_head(tmp_path, then, matches)
     done = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
-    return done.returncode, log.read_text().splitlines()
+    return done.returncode, (tmp_path / "log").read_text().splitlines(), done.stdout
 
 
 def abandons(ran: list[str]) -> list[str]:
@@ -325,36 +348,87 @@ def abandons(ran: list[str]) -> list[str]:
 ABANDON = f"abandon --group {MACHINE['group']} --hook {MACHINE['hook']}"
 
 
+@pytest.mark.parametrize("cat_exit", ["0", "1"])
 def test_a_failure_after_the_fetch_abandons_the_launch_hook_with_the_checked_script(
-    tmp_path: Path,
+    tmp_path: Path, cat_exit: str
 ) -> None:
-    code, ran = run_head(tmp_path, 'say "a later step"\nfalse\nsay "past the failure"\n')
+    """A journal that refuses the log line still lets the trap abandon."""
+    then = 'say "a later step"\nfalse\nsay "past the failure"\n'
+    code, ran, said = run_head(tmp_path, then, CAT_EXIT=cat_exit)
     assert code != 0
     [called] = abandons(ran)
-    script = called.split()[1]
+    script = Path(called.split()[1])
     assert called == f"python3 {script} {ABANDON}"
-    # The script the trap runs is the one fetched from the commit and checked.
-    assert Path(script).read_text() == "the provisioning script's bytes"
+    # The script the trap runs is the one fetched from the commit and checked, in a folder
+    # of its own under the temporary folder that only its owner opens.
+    assert script.read_text() == PROVISION_BODY
+    assert script.parent.parent == tmp_path
+    assert script.parent.stat().st_mode & 0o777 == 0o700
     assert ran[0] == (
         f"https://raw.githubusercontent.com/l3a0/ithildin-runtime/{'c' * 40}"
         "/host/ithildin_provision.py"
     )
+    # The line the trap logs is the failing command's.
+    failing = len(render_head({"ithildin_provision.py": "0" * 64}).splitlines()) + 2
+    assert said.splitlines()[-1] == f"ithildin-start: failed at line {failing}"
+    assert "past the failure" not in said
+
+
+def test_the_provisioning_script_is_fetched_with_retries() -> None:
+    fetch = [line for line in START.splitlines() if "/host/ithildin_provision.py" in line]
+    assert len(fetch) == 1 and fetch[0].startswith("curl -fsSL --retry 3 ")
 
 
 def test_a_start_up_past_its_limit_abandons_the_launch_hook(tmp_path: Path) -> None:
-    code, ran = run_head(tmp_path, "kill -TERM $$\nsleep 5\n")
+    """timeout signals the script's whole process group while a step runs, as GNU's does."""
+    env = head_env(tmp_path)
+    script = write_head(tmp_path, 'say "a long step"\nsleep 30\n')
+    out = tmp_path / "out"
+    began = time.monotonic()
+    with out.open("w") as sink:
+        proc = subprocess.Popen(["bash", str(script)], env=env, stdout=sink, start_new_session=True)
+        while "a long step" not in out.read_text():
+            assert proc.poll() is None and time.monotonic() - began < 10, out.read_text()
+            time.sleep(0.05)
+        os.killpg(proc.pid, signal.SIGTERM)
+        code = proc.wait(timeout=10)
     assert code == 124
+    assert time.monotonic() - began < 15, "the trap waited for the step to end"
+    ran = (tmp_path / "log").read_text().splitlines()
     assert [line.split(" ", 2)[2] for line in abandons(ran)] == [ABANDON]
+    assert out.read_text().splitlines()[-1] == "ithildin-start: ran past its limit of 900 seconds"
+
+
+@pytest.mark.parametrize(("then", "expected"), [("false\n", 1), ("kill -TERM $$\nsleep 5\n", 124)])
+def test_an_abandon_that_fails_leaves_the_exit_the_failure_gives(
+    tmp_path: Path, then: str, expected: int
+) -> None:
+    code, ran, _ = run_head(tmp_path, then, PY_EXIT="1")
+    assert code == expected
+    assert len(abandons(ran)) == 1
 
 
 def test_a_start_up_that_passes_abandons_nothing(tmp_path: Path) -> None:
-    code, ran = run_head(tmp_path, 'say "every step passed"\n')
+    code, ran, _ = run_head(tmp_path, 'say "every step passed"\n')
     assert code == 0
     assert abandons(ran) == []
 
 
 def test_a_provisioning_script_that_fails_its_check_is_never_run(tmp_path: Path) -> None:
     """The fetch's own failure leaves the hook to its heartbeat rather than run that file."""
-    code, ran = run_head(tmp_path, 'say "past the check"\n', matches=False)
+    code, ran, said = run_head(tmp_path, 'say "past the check"\n', matches=False)
     assert code != 0
     assert abandons(ran) == []
+    assert "past the check" not in said
+
+
+def test_once_the_units_hold_the_hook_the_start_up_data_abandons_nothing() -> None:
+    lines = START.splitlines()
+    started = max(i for i, line in enumerate(lines) if "ithildin-hook.service" in line)
+    cleared = lines.index("trap - ERR TERM")
+    # The trap is cleared after the last line that starts the units, and nothing but the
+    # last log line follows it.
+    assert started < cleared
+    assert [line for line in lines[cleared + 1 :] if not line.startswith("#")] == [
+        'say "started the units a boot starts"'
+    ]

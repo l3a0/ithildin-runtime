@@ -681,7 +681,7 @@ def test_a_boot_with_no_hook_waiting_passes_and_another_refusal_fails() -> None:
 
 
 def abandon(fake: Fake, *names: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> int:
-    # No machine.toml is installed when the start-up data abandons, so none is readable.
+    # The start-up data can abandon before machine.toml is installed, so none is readable.
     monkeypatch.setattr(provision, "RELEASE_VALUES", tmp_path / "absent.toml")
     monkeypatch.setattr(provision, "CONFIG", tmp_path / "absent-too.toml")
     return provision.main(
@@ -725,8 +725,21 @@ def test_abandon_on_a_boot_with_no_hook_waiting_passes_and_another_refusal_fails
         "ithildin-provision: no launch hook waits on this instance, so nothing was abandoned"
     ]
     fake = Fake()
-    fake.hook = (403, b"<ErrorResponse><Error><Code>AccessDenied</Code></Error></ErrorResponse>")
+    fake.hook = (
+        403,
+        b"<ErrorResponse><Error><Code>AccessDenied</Code><Message>User: arn:aws:sts::"
+        + ACCOUNT.encode()
+        + b":assumed-role/ithildin-shadow-vm/"
+        + INSTANCE.encode()
+        + b" is not authorized</Message></Error></ErrorResponse>",
+    )
     assert abandon(fake, *names, monkeypatch=monkeypatch, tmp_path=tmp_path) == 1
+    said = capsys.readouterr().out
+    # One line, with AWS's code and never its message, which names the account.
+    assert said.strip().splitlines() == [
+        "ithildin-provision: autoscaling refused CompleteLifecycleAction with 403 AccessDenied"
+    ]
+    assert ACCOUNT not in said and INSTANCE not in said
 
 
 @pytest.mark.parametrize(

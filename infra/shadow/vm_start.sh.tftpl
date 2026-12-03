@@ -2,7 +2,8 @@
 # Shadow's VM's start-up data, which infra/shadow/vm.tf writes. cloud-init runs it once, at
 # the VM's first boot, as root. It stops at its first failure, and its failure traps then
 # complete the launch hook with ABANDON, so the group ends the VM within minutes rather than
-# at the hook's heartbeat, an hour later.
+# at the hook's heartbeat, an hour later. docs/architecture/07-deployment.md says what the
+# group does next, and the cases that still wait for the heartbeat.
 set -euo pipefail
 
 # The whole script runs inside its own limit, which the launch hook's heartbeat covers.
@@ -11,20 +12,22 @@ if [ -z "$${ITHILDIN_BOUNDED:-}" ]; then
   exec timeout ${install_limit} "$0" "$@"
 fi
 
-say() { echo "ithildin-start: $*" | systemd-cat -t ithildin-start -p info; echo "ithildin-start: $*"; }
+say() { echo "ithildin-start: $*" | systemd-cat -t ithildin-start -p info || true; echo "ithildin-start: $*"; }
 
 # A failure abandons the launch hook through the provisioning script, which this fetches
 # first, so a failure at any later step can reach it. A failure before it is in place, such
-# as GitHub not answering, leaves the hook to its heartbeat. The script is moved into place
-# only once its SHA-256 matches, so a trap never runs a file that failed its check.
-provision=$(mktemp -d)/ithildin_provision.py
+# as GitHub not answering, leaves the hook to its heartbeat, and so does an abandon Auto
+# Scaling refuses or never answers. The script is moved into place only once its SHA-256
+# matches, so a trap never runs a file that failed its check. Each trap abandons before it
+# logs, so a failing log cannot skip the abandon.
+provision=$(mktemp -d "$${TMPDIR:-/tmp}/ithildin-start.XXXXXXXX")/ithildin_provision.py
 abandon() {
   if [ -f "$provision" ]; then
     python3 "$provision" abandon --group ${group} --hook ${hook} || true
   fi
 }
-trap 'say "failed at line $LINENO"; abandon' ERR
-trap 'say "ran past its limit of ${install_limit} seconds"; abandon; exit 124' TERM
+trap 'line=$LINENO; abandon; say "failed at line $line"' ERR
+trap 'abandon; say "ran past its limit of ${install_limit} seconds"; exit 124' TERM
 curl -fsSL --retry 3 -o "$provision.part" "https://raw.githubusercontent.com/l3a0/ithildin-runtime/${commit}/host/ithildin_provision.py"
 echo "${files["ithildin_provision.py"]}  $provision.part" | sha256sum -c --quiet
 mv "$provision.part" "$provision"
@@ -98,4 +101,6 @@ systemctl restart docker.service
 systemctl start --no-block ithildin-settings.service ithildin-firewall.service \
   ithildin-hook.service ithildin-boot.service ithildin-credentials.timer \
   ithildin-start.timer ithildin-stop.timer
+# The units now hold the launch hook, so nothing after this abandons it.
+trap - ERR TERM
 say "started the units a boot starts"
