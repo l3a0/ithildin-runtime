@@ -345,7 +345,7 @@ On shadow the files reach the VM through its start-up data, which `infra/shadow/
 5. It writes `/usr/lib/ithildin/trusted_root.jsonl` with `gh attestation trusted-root`.
 6. It starts the units a boot starts.
 
-A failure at any step leaves the launch hook uncompleted, so the group abandons the VM. Moving the snapshot, `gh`, the image or any host file changes the start-up data, which makes a new template version, so it rolls out by refresh. `.github/workflows/infra.yml` applies on a merge that changes `host/` or `.ubuntu-version` for that reason. Three other routes were turned down.
+Before step 1 it fetches `host/ithildin_provision.py` from GitHub at that commit and checks it against its SHA-256. A failure at any later step, or a run past the limit, then calls that script's `abandon`, which completes the launch hook with `ABANDON`, so the group ends that VM within minutes rather than at the hook's heartbeat, an hour later. What the group does next is in [What happens when a new VM's checks fail](#what-happens-when-a-new-vms-checks-fail). Two cases still leave the VM to the heartbeat: a failure before that script is in place, such as GitHub not answering, and an abandon Auto Scaling refuses or never answers, which only the VM's own output records. Once step 6 has started the units, the start-up data abandons nothing, because the hook's unit then holds the hook. Moving the snapshot, `gh`, the image or any host file changes the start-up data, which makes a new template version, so it rolls out by refresh. `.github/workflows/infra.yml` applies on a merge that changes `host/` or `.ubuntu-version` for that reason. Three other routes were turned down.
 
 1. Shadow's bucket would need a writer the apply role does not have.
 2. A machine image baked per change adds a build pipeline.
@@ -361,7 +361,7 @@ The `ci` row of the release's table, which only CI's units check runs, names a f
 
 #### What the provisioning step writes, and in what order
 
-The provisioning step is `host/ithildin_provision.py`, which also uses the standard library alone. It signs each AWS call itself under the VM's own role, read from the instance metadata service. It reads the environment's values, its name, deployment, bucket, group, launch hook and parameter path, from `/usr/lib/ithildin/machine.toml`, the file `runtime/units.py` writes from the release's table as `host/<environment>/machine.toml`. It reads marketlake's bucket and prefix, which no tracked file holds and which are no secret, from `/etc/ithildin/provision.toml`. [Where the host's files come from](#where-the-hosts-files-come-from) says how Docker, the verifier, both scripts and those files reach a VM built from Canonical's image. Six units run it on an environment on AWS, and none of them runs on CI's one machine.
+The provisioning step is `host/ithildin_provision.py`, which also uses the standard library alone. It signs each AWS call itself under the VM's own role, read from the instance metadata service. Its `settings`, `credentials`, `pin` and `hook` commands read the environment's values, its name, deployment, bucket, group, launch hook and parameter path, from `/usr/lib/ithildin/machine.toml`, the file `runtime/units.py` writes from the release's table as `host/<environment>/machine.toml`. They read marketlake's bucket and prefix, which no tracked file holds and which are no secret, from `/etc/ithildin/provision.toml`. [Where the host's files come from](#where-the-hosts-files-come-from) says how Docker, the verifier, both scripts and those files reach a VM built from Canonical's image. Six units run it on an environment on AWS, and none of them runs on CI's one machine.
 
 1. `ithildin-settings.service`, once a boot, writes each container's settings file, the host's settings, and the files holding the push topic's address and the dead-man check's ping address, which it reads from Parameter Store. Every worker's file and the forwarder's name `heartbeat`. The supervisor's names none, because its unit mounts no heartbeat folder.
 2. `ithildin-firewall.service`, once a boot after Docker starts, lets only root reach the instance metadata service, and drops traffic from Docker's bridges to the service's two addresses and to no other link-local address, because data, execution and monitoring ask `169.254.169.123` for the time.
@@ -996,10 +996,10 @@ The VM's role may complete the hook on its own group and nothing else in Auto Sc
 
 A VM whose checks fail sets off four steps, in order.
 
-1. The VM never completes the hook.
-2. The hook's timeout abandons the VM.
-3. The refresh fails.
-4. The refresh's automatic rollback restores the earlier launch template version, which the group still names because the refresh did not succeed.
+1. The VM never completes the hook. Where its start-up data failed after fetching the provisioning script, the data's own traps complete it with `ABANDON` instead, as [Where the host's files come from](#where-the-hosts-files-come-from) says.
+2. The abandon, or the hook's timeout, ends the VM.
+3. The group launches another VM in its place. During a refresh with automatic rollback, AWS keeps trying the replacements for one hour before the refresh fails, as [its rollback page](https://docs.aws.amazon.com/autoscaling/ec2/userguide/instance-refresh-rollback.html) says. So a VM whose start-up fails after that fetch is replaced every few minutes through that hour, and a cause that clears within it, such as an archive that stops failing, lets a later VM pass.
+4. A refresh that still fails rolls back to the earlier launch template version, which the group still names because the refresh did not succeed.
 
 ##### What rolls back a VM image that fails after its refresh
 
