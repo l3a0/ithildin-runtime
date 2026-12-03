@@ -68,9 +68,9 @@ from ithildinruntime.runtime.execution_worker import (
     RECOVER_ROW,
     SEND_ROW,
     ExecutionWorker,
-    open_simulated,
 )
 from ithildinruntime.runtime.loop import Item, Table
+from ithildinruntime.runtime.opening import open_simulated
 from ithildinruntime.runtime.portfolio_worker import portfolio_handler, portfolio_row
 from ithildinruntime.runtime.risk_worker import RISK_ROW, risk_handler
 from tests.support import gates

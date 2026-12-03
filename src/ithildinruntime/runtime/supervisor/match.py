@@ -42,7 +42,9 @@ mode. The simulated broker fills one only at the first call after the close
 that reads the close's price, which on shadow is the next decision's recover,
 so on shadow the next decision ends it. A broker that fills at the close has
 ended it by then. A request exactly at its time counts as unmatched. A decision
-whose orders have all ended is judged at once.
+whose orders have all ended is judged at once. The walk below goes oldest first
+and stops at a request in flight, so a working order on the close holds back
+the judging of every later decision until it leaves flight.
 
 **One run, in order.**
 

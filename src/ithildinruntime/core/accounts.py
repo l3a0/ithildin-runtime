@@ -2,7 +2,7 @@
 
 `runtime/deployment.py` builds each environment on AWS from this table, and the
 `ithildin` tool in `runtime.ithildin` reads it to find an account's bucket.
-The tool may import only `core`, `adapters` and `journal`, as
+The tool may import only `core`, `adapters`, `journal` and `runtime.opening`, as
 docs/architecture/05-building-blocks.md's import rule draws, so the table lives
 here, where both can read the one copy.
 

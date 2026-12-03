@@ -36,8 +36,10 @@ the broker in fact took is the one case where cancelling breaks a pair that
 filling would have kept.
 
 On shadow the broker is the simulated one, which has no site a person can
-check or act at. So every page that would send a person to the broker's site
-gives `NO_SITE` there instead, through `site_step`.
+check or act at. So each page #207's item 4 lists, which gives a person a step
+at the broker's site or console, gives `NO_SITE` there instead, through
+`site_step`. Pages that ask a person to confirm positions or look a late order
+up "at the broker" still say so on shadow, and #424 covers them.
 """
 
 from __future__ import annotations
@@ -49,8 +51,8 @@ __all__ = ["NO_SITE", "leg_name", "pair_step", "pulled_step", "site_step"]
 # The step a page gives on shadow in place of one at the broker's site.
 NO_SITE = (
     "tell the owner, since shadow's broker is the simulated one, which has no site to check or "
-    "cancel at, and each of its orders fills at its session's close, fills at once or is missed "
-    "with no person's step"
+    "cancel at, and each of its orders fills at its session's closing price by the next "
+    "decision, fills at once or is missed, with no person's step"
 )
 
 

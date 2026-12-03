@@ -829,7 +829,8 @@ def test_4_a_deleted_log_halts_and_never_reads_as_a_new_account() -> None:
     halts(
         made,
         "the simulated account sim-1 has no call: it was never opened, or its log is lost. "
-        "On shadow a person opens it with `ithildin account open --account sim-1 --cash <cash>`",
+        "On shadow a person opens one never opened with `ithildin account open --account sim-1 "
+        "--cash <cash>`, which refuses one whose journal has gone past its opening",
     )
     assert made.blobs() == {}
 

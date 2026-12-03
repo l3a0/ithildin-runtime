@@ -1,8 +1,8 @@
 """The execution worker's rows, its one account and its broker, which `runtime.entry` starts.
 
-The mode builds the broker, and this is the one file that does. It also hands
-the opening of a backtest's or shadow's account the simulated broker's own,
-through `open_simulated`, since `execution` imports no broker.
+The mode builds the broker, and this is the one file that does. The opening of
+a backtest's or shadow's account lives in `runtime/opening.py`, so the
+`ithildin` tool can reach it without reaching this file.
 
 1. A backtest over a folder trades through the simulated broker, with the faults
    it is handed and none by default. Test 2 of #4 hands it the ones it replays.
@@ -34,7 +34,6 @@ from __future__ import annotations
 import secrets
 from collections.abc import Callable, Mapping
 from datetime import datetime
-from decimal import Decimal
 from pathlib import Path
 
 from ithildinruntime.adapters import FolderStore
@@ -71,7 +70,6 @@ from ithildinruntime.execution.brokers.prices import StoredPrices
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.close import CloseStage
 from ithildinruntime.execution.lease import MARGIN, PERIOD
-from ithildinruntime.execution.opening import open_account
 from ithildinruntime.execution.recover import RecoverStage
 from ithildinruntime.execution.send import SendStage
 from ithildinruntime.execution.switch import KillSwitch
@@ -85,7 +83,6 @@ __all__ = [
     "RECOVER_ROW",
     "SEND_ROW",
     "ExecutionWorker",
-    "open_simulated",
 ]
 
 # Recover follows the read after the close too, so a session's first read of the broker
@@ -458,31 +455,14 @@ def _simulated(
 
 
 def _drilled(storage: Storage, run: str) -> Faults:
-    """The faults shadow's run `run` is drilled with: none, until #326 reads its drill blob."""
+    """The faults shadow's run `run` is drilled with: none, until #326 reads its drill blob.
+
+    It runs at each build of the broker, the kill switch's pass included. Once
+    #326 reads the blob, one that cannot be read halts the decision it is read
+    for and must never stop the kill switch's pass, which then runs with no
+    fault. A restarted worker draws a new writer for its log, so a fault that
+    edits a call, such as a lost answer, may act again after a restart, and
+    #326's drills allow for that.
+    """
     del storage, run
     return Faults()
-
-
-def open_simulated(
-    mode: Mode | str, store: BlobStore, account: str, cash: Decimal, at: datetime
-) -> None:
-    """Open a backtest's or shadow's account with `cash`, in its journal and its simulated broker.
-
-    For a backtest, `at` is the close of the session before its first decision,
-    and the store must be a folder, where everything the account stores can be
-    deleted. For shadow, `ithildin account open` calls it with the command's own
-    UTC time, over shadow's bucket. Paper and live halt, since paper takes its
-    opening from its broker's cash (#153) and nothing here reaches live.
-    """
-    try:
-        known = Mode(mode)
-    except ValueError:
-        known = None
-    if known not in (Mode.BACKTEST, Mode.SHADOW):
-        raise Halt(
-            "an account is opened here only for a backtest or shadow, which trade through the "
-            f"simulated broker, and the mode is {mode}"
-        )
-    if known is Mode.BACKTEST and not isinstance(store, FolderStore):
-        raise Halt("a backtest's account is opened only over a folder")
-    open_account(store, SimulatedBroker.open, account, cash, at, secrets.token_hex(16))

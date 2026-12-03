@@ -16,7 +16,7 @@ import pytest
 
 from ithildinruntime.core import Mode, account, sim_account_key
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
-from ithildinruntime.journal import Journal, OpeningEntry, record_of
+from ithildinruntime.journal import HoldEntry, Journal, OpeningEntry, record_of
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin.accounts import account_open
 from ithildinruntime.runtime.ithildin.clears import Tools
@@ -85,12 +85,46 @@ def test_a_run_cut_after_the_brokers_half_is_finished_by_a_rerun() -> None:
     assert opened(store) == ([OpeningEntry(NAME, CASH)], True)
 
 
+def test_the_same_cash_written_another_way_is_done_and_writes_nothing() -> None:
+    store = Memory()
+    run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    before = dict(store.blobs)
+    code, out, err = run(store, "account", "open", "--account", NAME, "--cash", "100000.00")
+    assert (code, err) == (ithildin.DONE, "")
+    assert "already open" in out and "nothing was written" in out
+    assert store.blobs == before
+
+
+def test_a_journal_whose_brokers_half_is_lost_has_it_written_and_says_it_is_open() -> None:
+    store = Memory()
+    journal = Journal(store, NAME, "a" * 32)
+    journal.record(journal.view(), OpeningEntry(NAME, CASH), NOW)
+    assert opened(store) == ([OpeningEntry(NAME, CASH)], False)
+    code, out, err = run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    assert (code, err) == (ithildin.DONE, "")
+    assert out.startswith("shadow1 is open with 100000 of cash") and "already" not in out
+    assert opened(store) == ([OpeningEntry(NAME, CASH)], True)
+
+
+def test_a_journal_past_its_opening_with_no_brokers_call_is_refused() -> None:
+    store = Memory()
+    run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    journal = Journal(store, NAME, "a" * 32)
+    journal.record(journal.view(), HoldEntry("risk-loss-20261203T150000Z-1", "a test"), NOW)
+    del store.blobs[sim_account_key(NAME, 1)]
+    before = dict(store.blobs)
+    code, out, err = run(store, "account", "open", "--account", NAME, "--cash", "100000")
+    assert (code, out) == (ithildin.REFUSED, "")
+    assert "holds 2 entries while its simulated broker holds no call" in err
+    assert store.blobs == before
+
+
 def test_a_brokers_half_with_other_cash_is_refused_and_the_journal_stays_empty() -> None:
     store = Memory()
     SimulatedBroker.open(store, NAME, CASH + 1)
     before = dict(store.blobs)
     code, _, err = run(store, "account", "open", "--account", NAME, "--cash", "100000")
-    assert code == ithildin.REFUSED and "holds another opening" in err
+    assert code == ithildin.REFUSED and "holds another opening of the account, with 100001" in err
     assert store.blobs == before
 
 

@@ -589,8 +589,8 @@ class Supervisor:
         decisions = [d.at for d in plan.decisions]
         end = _end(plan, self._sessions)
         close = _close(plan, self._sessions)
-        # The time past which a match run lets the stop be stored, once an order on the close
-        # has left flight, or `None` for a plan with no decision.
+        # The time past which a match run lets the stop be stored, or `None` for a plan with no
+        # decision. A request still in flight then is left for a later run, as `match` says.
         last = None if close is None else close + IN_FLIGHT_AFTER_CLOSE
         first_open = dict.fromkeys(stages, 0)
         unrecorded = list(plan.pings)

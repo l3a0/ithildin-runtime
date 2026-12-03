@@ -23,11 +23,11 @@ STS, GitHub or the journal.
 
 1. **One tool, off the VM.** It runs under the person's own AWS login, as
    `runtime.save_answer` does, and reaches an account's bucket through
-   `adapters.S3Store`. It may import only `core`, `adapters` and `journal`,
-   and `runtime.execution_worker.open_simulated` for the opening, so a backtest
-   and shadow open an account the same way. It reads the account's bucket and
-   region from `core.ACCOUNTS`, and refuses an account that table does not
-   name. The table names no live account, so no command reaches live.
+   `adapters.S3Store`. It may import only `core`, `adapters`, `journal` and
+   `runtime.opening`, the opening a backtest calls too, so a backtest and
+   shadow open an account the same way. It reaches no part of the order path.
+   It reads the account's bucket and region from `core.ACCOUNTS`, and refuses
+   an account that table does not name. The table names no live account, so no command reaches live.
 2. **Each entry names who wrote it.** Every entry of a kind only a person
    writes, `journal.PERSON_KINDS`, carries `by`, the ARN AWS's STS gives the
    login, read before any write but the two stops' blobs, which name no caller

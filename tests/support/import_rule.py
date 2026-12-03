@@ -71,6 +71,7 @@ NODES: dict[str, str] = {
     "loop": f"{PACKAGE}.runtime.loop",
     "supervisor": f"{PACKAGE}.runtime.supervisor",
     "tool": f"{PACKAGE}.runtime.ithildin",
+    "opening": f"{PACKAGE}.runtime.opening",
 }
 
 WORKERS = ("data", "alpha", "risk", "cost", "portfolio", "execution", "monitoring")
@@ -88,10 +89,13 @@ ALLOWED: dict[str, frozenset[str]] = {
     "execution": frozenset({"core", "journal"}),
     "brokers": frozenset({"core"}),
     "monitoring": frozenset({"core", "journal"}),
-    "runtime": frozenset({"core", "adapters", "brokers", "loop", "supervisor", *WORKERS}),
+    "runtime": frozenset(
+        {"core", "adapters", "brokers", "loop", "supervisor", "opening", *WORKERS}
+    ),
     "loop": frozenset({"core"}),
     "supervisor": frozenset({"core", "journal", "adapters", "loop"}),
-    "tool": frozenset({"core", "adapters", "journal"}),
+    "tool": frozenset({"core", "adapters", "journal", "opening"}),
+    "opening": frozenset({"core", "adapters", "execution", "brokers"}),
 }
 
 # Each outside library, by the name Python imports it as, and the one box that

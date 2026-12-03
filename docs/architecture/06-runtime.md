@@ -316,7 +316,7 @@ flowchart LR
 | 1. Read the data and recover | Data and execution, with monitoring checking beside them | A snapshot of the bars and quotes read, and a book that agrees with the broker | Missing or stale data, or a book the broker disagrees with |
 | 2. Decide | The alpha, risk and cost models, then portfolio construction | The target portfolio, within this decision's limits | A halt in any input, which each worker passes on, or one of its own |
 | 3. Send | Execution, then monitoring | Orders at the broker and the heartbeat's ping | A failed check, a refused order or an order in doubt |
-| After the close | Execution, then monitoring, then the supervisor | A result on each open order, the session's daily report and its comparison with a replay of the same day, a judgement of each request's outcome thirty minutes after the close, then the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
+| After the close | Execution, then monitoring, then the supervisor | A result on each open order, the session's daily report and its comparison with a replay of the same day, a judgement of each request's outcome once it leaves flight, thirty minutes after the close or after the next session's close for an order on the close still working, then the run's stop | A read that fails or runs late, which pages the owner, or a difference, which halts and pages |
 
 ### The whole decision in order
 
@@ -505,7 +505,7 @@ sequenceDiagram
     X->>F: stores a result saying, for each order of the session,<br/>whether it is settled or still open
     M->>F: reads that result, a halt included,<br/>and stores the session's daily report once
     V->>F: waits for the close's, the report's and the comparison's results,<br/>as for every stage's
-    V->>J: thirty minutes after the close, judges<br/>each request of the session against its outcome
+    V->>J: thirty minutes after the close, judges each request<br/>that has left flight against its outcome
     V->>F: once the run's end has passed, monitoring has recorded<br/>each ping-only entry and that judgement has run,<br/>stores the run's stop
     Note over V,J: A read that fails or finds a difference halts and pages,<br/>and the supervisor still stores the stop.<br/>A read that misses its written time stalls,<br/>and the supervisor stores no stop
 ```
@@ -608,7 +608,7 @@ The first recover of a session values the book at the official closes of the ses
 
 A mode with no broker halts each decision with its reason stored, and the worker starts all the same, because a start that fails only restarts it. The kill switch's pass runs there, and with no broker it cancels nothing and alarms, naming the broker's own site. A backtest's account goes to no real store, where its opening entry and its simulated fills could never be deleted.
 
-Shadow's simulated broker keeps one blob per call under `sim/<account>/`, which the bucket lets nobody change or delete, so a restarted worker rebuilds the same book from the same calls. A person opens the account once, before its first session, with `ithildin account open`, which writes both the journal's `opening` entry and the simulated broker's first call, as [Open shadow's account](../what-a-person-runs.md#open-shadows-account) says. Until then every decision halts on the journal that holds no opening. The simulated broker has no site, so every page that would send a person to the broker's site or console names that instead on shadow, and tells the owner that each order fills at its session's close, fills at once or is missed with no person's step. A deploy to shadow starts on a merge, and nothing yet serves a second instance there.
+Shadow's simulated broker keeps one blob per call under `sim/<account>/`, which the bucket lets nobody change or delete, so a restarted worker rebuilds the same book from the same calls. A person opens the account once, before its first session, with `ithildin account open`, which writes both the journal's `opening` entry and the simulated broker's first call, as [Open shadow's account](../what-a-person-runs.md#open-shadows-account) says. Until then every decision halts on the journal that holds no opening. The simulated broker has no site, so each page that gives a person a step at the broker's site or console names that instead on shadow, and tells the owner that each order fills at its session's closing price by the next decision, fills at once or is missed, with no person's step. Pages that ask a person to confirm positions or look a late order up at the broker still say so on shadow, and [#424](https://github.com/l3a0/ithildin-runtime/issues/424) covers them. A deploy to shadow starts on a merge, and nothing yet serves a second instance there.
 
 ### Phase 2: decide
 
@@ -840,7 +840,7 @@ A request is in flight until a written time past its decision, in `runtime/super
 
 1. A market-on-close order's request, until thirty minutes after its session's close, `IN_FLIGHT_AFTER_CLOSE`. The read after the close waits five minutes, so its fills have posted by then.
 2. Any other order's request, until its decision plus `IN_DOUBT_LIMIT`, thirty minutes.
-3. A market-on-close order the broker acknowledged and still holds working, `Acknowledged` or `PartlyFilled`, until thirty minutes after the next session's close. This holds in every mode. The simulated broker fills an order on the close only at the first call after the close that reads the close's price, and on shadow that is the next decision's recover, because no snapshot holds the close until marketlake's 18:30 sweep. So on shadow every order on the close is still working at the read after the close, and the next decision's recover ends it. A broker that fills at the close has ended its order by the read after the close, so on paper and live this time matters only for an order the broker left working, which recover's alarm on an order open past its close pages at the next decision.
+3. A market-on-close order the broker acknowledged and still holds working, `Acknowledged` or `PartlyFilled`, until thirty minutes after the next session's close. This holds in every mode. The simulated broker fills an order on the close only at the first call after the close that reads the close's price, and on shadow that is the next decision's recover, because no snapshot holds the close until marketlake's 18:30 sweep. So on shadow every order on the close is still working at the read after the close, and the next decision's recover ends it. The match walks decisions oldest first and stops at a request in flight, so until then it judges no later decision of the account. A broker that fills at the close has ended its order by the read after the close, so on paper and live this time matters only for an order the broker left working, which recover's alarm on an order open past its close pages at the next decision.
 
 A request exactly at its time counts as unmatched. A decision whose orders have all ended is judged at once. An order in doubt, or one with a cancel sent and not settled, stays pending under the supervisor's own deadline for it, and holds its request in flight.
 

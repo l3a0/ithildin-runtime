@@ -15,8 +15,9 @@ from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import Halt, Mode, Retry, Storage, journal_entry_key, sim_account_key
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.opening import open_account
-from ithildinruntime.journal import Journal, OpeningEntry, record_of
-from ithildinruntime.runtime.execution_worker import open_simulated
+from ithildinruntime.journal import HoldEntry, Journal, OpeningEntry, record_of
+from ithildinruntime.runtime.opening import open_simulated
+from tests.support.journals import add
 from tests.support.order_world import Alarms, Clock, Wired
 
 AT = datetime(2026, 11, 2, 21, tzinfo=UTC)
@@ -53,6 +54,39 @@ def test_another_cash_is_refused_and_appends_nothing() -> None:
     before = dict(store.blobs)
     with pytest.raises(Halt, match="entry 1 opens it with 1000000 of cash"):
         open_account(store, SimulatedBroker.open, ACCOUNT, CASH + 1, AT, WRITER)
+    assert store.blobs == before
+
+
+def test_it_says_whether_the_account_was_already_open_in_both_halves() -> None:
+    store = Wired()
+    assert open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER) is False
+    assert open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32) is True
+
+
+def test_a_journal_whose_brokers_half_is_lost_has_it_written_and_says_so() -> None:
+    store = Wired()
+    journal = Journal(store, ACCOUNT, WRITER)
+    journal.record(journal.view(), OpeningEntry(ACCOUNT, CASH), AT)
+    assert open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32) is False
+    assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], True)
+
+
+@pytest.mark.parametrize("written", [Decimal("1000000.00"), Decimal("1E+6")])
+def test_the_same_cash_written_another_way_is_the_same_opening(written: Decimal) -> None:
+    store = Wired()
+    open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, WRITER)
+    before = dict(store.blobs)
+    assert open_account(store, SimulatedBroker.open, ACCOUNT, written, AT, "b" * 32) is True
+    assert store.blobs == before
+
+
+def test_a_journal_whose_entry_1_is_no_opening_is_refused_and_appends_nothing() -> None:
+    store = Wired()
+    # Planted around the fold's checks, as only a fault or another writer could leave it.
+    add(Journal(store, ACCOUNT, WRITER), HoldEntry("risk-loss-20261102T210000Z-1", "a test"))
+    before = dict(store.blobs)
+    with pytest.raises(Halt, match="entry 1 is of the kind hold, and an account's entry 1 is"):
+        open_account(store, SimulatedBroker.open, ACCOUNT, CASH, AT, "b" * 32)
     assert store.blobs == before
 
 

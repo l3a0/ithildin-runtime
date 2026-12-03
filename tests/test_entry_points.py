@@ -48,8 +48,8 @@ from ithildinruntime.journal import FillEntry, Journal, record_of
 from ithildinruntime.runtime import entry
 from ithildinruntime.runtime.data_worker import DataBuckets
 from ithildinruntime.runtime.deployment import WORKERS, stage_table
-from ithildinruntime.runtime.execution_worker import open_simulated
 from ithildinruntime.runtime.loop import routes
+from ithildinruntime.runtime.opening import open_simulated
 from ithildinruntime.runtime.supervisor import EXIT_STOPPED, Supervisor
 from tests.support import gates, segments
 from tests.support import lake as lakes

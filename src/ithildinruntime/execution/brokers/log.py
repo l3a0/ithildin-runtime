@@ -280,23 +280,32 @@ class SimulatedAccount:
         return cls(account, store, writer)
 
     @staticmethod
-    def open(store: BlobStore, account: str, cash: Decimal) -> None:
-        """Write call 1, which opens the account flat with `cash`. One already there is done.
+    def open(store: BlobStore, account: str, cash: Decimal) -> bool:
+        """Write call 1, which opens the account flat with `cash`, and say whether it wrote it.
 
-        It halts on another opening. A store's refusal is raised as it came.
+        One already there with the same cash is done, its cash compared by value,
+        so `100000` and `100000.00` are one opening. It halts on another opening.
+        A store's refusal is raised as it came.
         """
         if finite("the simulated account's opening cash", cash) < 0:
             raise Halt(f"a simulated account opens with {cash}, below zero")
         state = SimState(cash, {}, (), ())
         key = _key(account, _OPENING)
-        data = _encoded(
-            SimCall(SIM_FORMAT, account, _OPENING, None, None, None, SimEvents(), state),
-        )
+        call = SimCall(SIM_FORMAT, account, _OPENING, None, None, None, SimEvents(), state)
+        data = _encoded(call)
         try:
             store.create(key, data, sha256_of(data))
         except KeyExists:
-            if _get(store, key) != data:
-                raise Halt(f"{key} holds another opening of the account") from None
+            try:
+                held = decode(_get(store, key), SimCall)
+            except CodecError:
+                raise Halt(f"{key} holds no canonical opening of the account") from None
+            if held != call:
+                raise Halt(
+                    f"{key} holds another opening of the account, with {held.after.cash} of cash"
+                ) from None
+            return False
+        return True
 
     def catch_up(self) -> None:
         """Take in every call stored since the newest one this process knows.
@@ -332,8 +341,9 @@ class SimulatedAccount:
         if not self.number:
             raise Halt(
                 f"the simulated account {self.account} has no call: it was never opened, or its "
-                "log is lost. On shadow a person opens it with `ithildin account open --account "
-                f"{self.account} --cash <cash>`"
+                "log is lost. On shadow a person opens one never opened with `ithildin account "
+                f"open --account {self.account} --cash <cash>`, which refuses one whose journal "
+                "has gone past its opening"
             )
         self._listed = True
 

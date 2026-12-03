@@ -33,8 +33,10 @@ dead-man check #201 builds fires only once a deadline has had its chance.
    the close and the plan's last ping-only entry, so execution still serves a
    cancel until the last moment one could land, and monitoring has pinged at
    the full day's time. It also waits for a run of the outcome match at or after
-   `IN_FLIGHT_AFTER_CLOSE` past the close, once an order on the close has left
-   flight, so a lost request pages the same evening.
+   `IN_FLIGHT_AFTER_CLOSE` past the close, so a lost request pages the same
+   evening. A request still in flight then, such as an order on the close the
+   broker still holds working, is judged by a later run, which reads how far
+   this one judged from its record, up to `core.runs.MATCH_LOOK_BACK` back.
 3. **A stalled run alarms.** At `STALL_AFTER_CLOSE` past the close, a result
    still missing alarms, naming each stage and decision without one, and so
    do an outcome match that has not run since `IN_FLIGHT_AFTER_CLOSE` past the
@@ -92,8 +94,9 @@ __all__ = [
 ]
 
 IN_DOUBT_LIMIT = timedelta(minutes=30)
-# How long past its session's close a market-on-close order's request stays in flight, which the
-# outcome match reads and the run's stop waits for. The read after the close waits five minutes and
+# How long past its session's close a market-on-close order's request stays in flight, or past the
+# next session's close for one the broker still holds working, which the outcome match reads and
+# the run's stop waits for a match run after. The read after the close waits five minutes and
 # the stop five, so this leaves the close's fills room to post, and the stall at 60 comes after it.
 IN_FLIGHT_AFTER_CLOSE = timedelta(minutes=30)
 STOP_AFTER_CLOSE = timedelta(minutes=5)

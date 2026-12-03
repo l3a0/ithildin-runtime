@@ -420,7 +420,7 @@ def test_journal_from_its_four_importers_passes(tmp_path: Path, importer: str) -
     assert _reasons(root) == []
 
 
-# Case 12: the supervisor and the tool reach nothing beyond their arrows.
+# Case 12: the supervisor, the tool and the opening reach nothing beyond their arrows.
 @pytest.mark.parametrize(
     ("importer", "statement"),
     [
@@ -431,9 +431,16 @@ def test_journal_from_its_four_importers_passes(tmp_path: Path, importer: str) -
         ("runtime.ithildin.main", "from ithildinruntime.execution import OrderPath\n"),
         ("runtime.ithildin.main", "from ithildinruntime.runtime.workers import execution\n"),
         ("runtime.ithildin.main", "from ithildinruntime.runtime.loop import run\n"),
+        ("runtime.ithildin.main", "from ithildinruntime.runtime.execution_worker import x\n"),
+        ("runtime.ithildin.main", "from ithildinruntime.runtime.entry import main\n"),
+        ("runtime.ithildin.main", "from ithildinruntime.risk import Gate\n"),
+        ("runtime.opening", "from ithildinruntime.risk import Gate\n"),
+        ("runtime.opening", "from ithildinruntime.journal import Journal\n"),
+        ("runtime.opening", "from ithildinruntime.runtime.workers import execution\n"),
+        ("runtime.opening", "from ithildinruntime.runtime.ithildin import main\n"),
     ],
 )
-def test_the_supervisor_and_the_tool_stay_narrow(
+def test_the_supervisor_the_tool_and_the_opening_stay_narrow(
     tmp_path: Path, importer: str, statement: str
 ) -> None:
     root = _tree(tmp_path)
