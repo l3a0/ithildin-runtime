@@ -38,6 +38,7 @@ from .valuing import Series, series_of
 
 __all__ = [
     "STRESS_MOVES",
+    "STRESS_WINDOW",
     "FlaggedBar",
     "KnownSplit",
     "LargestMove",
@@ -58,6 +59,10 @@ __all__ = [
 
 # The tracked records, which ship inside the package as the strategies do.
 STRESS_MOVES = Path(__file__).parent / "stress_moves.toml"
+# The most sessions a stress move spans: it is the larger of the largest one-session and the
+# largest two-session move, so a position held past two session closes has moved over a span
+# the move never measured.
+STRESS_WINDOW = 2
 
 _PLACES = places(HardCaps, "stress_move")
 _VINTAGE_ID = re.compile(r"(?P<key>[^#\t\n]+)#sha256=(?P<sha>[0-9a-f]{64})#version=.*", re.DOTALL)

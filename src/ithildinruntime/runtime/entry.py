@@ -577,6 +577,8 @@ def run_monitoring(
                 load=worker.load,
                 host=host,
                 boot=worker.boot,
+                account=worker.account,
+                stress_moves=worker.stress_moves,
                 **_own_refusals(own),
             )
         )

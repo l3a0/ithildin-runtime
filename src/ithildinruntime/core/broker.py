@@ -10,7 +10,11 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["BrokerUnavailable", "error_name"]
+__all__ = ["SHADOW_NO_BROKER", "BrokerUnavailable", "error_name"]
+
+# How the halt starts that a shadow run stores at every decision while it builds no broker. The
+# daily report reads a figure that halt leaves missing as missing by construction.
+SHADOW_NO_BROKER = "no broker is built on shadow"
 
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
 

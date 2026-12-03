@@ -7,8 +7,9 @@ claim in front of every page, `ping.py` the dead-man ping, `entries.py` its
 step at each ping-only entry, `watch.py` the timer that watches the clock, the
 supervisor's heartbeat and load between decisions, and takes each ping-only
 entry, and `load.py` the load alarms' limits and the reading of the VM's own
-load. It imports only `core`, as 05-building-blocks.md's diagram of imports
-draws it, and `runtime` hands it its adapters.
+load. It imports `core`, and `journal` for the daily report's figures, as
+05-building-blocks.md's diagram of imports draws it, and `runtime` hands it its
+adapters.
 """
 
 from .alarms import *  # noqa: F403

@@ -58,6 +58,7 @@ from ithildinruntime.monitoring import (
 )
 from ithildinruntime.runtime.deployment import stage_table
 from ithildinruntime.runtime.monitoring_worker import REPORT_ROW
+from tests.support.journals import ACCOUNT
 from tests.test_monitoring import DEPLOYMENT, RELEASE, World, _Item
 
 TABLE = stage_table(load_strategies(STRATEGIES, ["chan_bollinger"]))
@@ -99,7 +100,9 @@ class Day:
             config_hashes=TABLE.hashes_for(stage),
         )
 
-    def stage(self, decisions: tuple[datetime, ...] | None = None) -> ReportStage:
+    def stage(
+        self, decisions: tuple[datetime, ...] | None = None, mode: Mode = Mode.SHADOW
+    ) -> ReportStage:
         return ReportStage(
             self.world.storage,
             pages=self.world.pages,
@@ -110,6 +113,10 @@ class Day:
             run=self.run,
             release=RELEASE,
             config_hashes=TABLE.hashes_for(REPORT_STAGE),
+            store=self.world.store,
+            account=ACCOUNT,
+            mode=mode,
+            records=(),
         )
 
     def close(self, at: datetime, halt: str | None = None, file: bool = True) -> None:
@@ -147,6 +154,11 @@ class Day:
         self.report(self.decisions[-1])
 
 
+def paging(report: DailyReport) -> list[str]:
+    """The figures a report shows missing that page: on shadow, never those its journal lacks."""
+    return [m.figure for m in report.missing if m.pages]
+
+
 @pytest.fixture
 def world(tmp_path: Path) -> World:
     return World(tmp_path)
@@ -181,7 +193,7 @@ def test_the_report_is_written_at_the_sessions_last_decision_only(world: World) 
     late = day.report(last, stage)
     assert late.halt is None and len(late.outputs) == 1
     report = day.written(last)
-    assert report.session == MONDAY and report.close_halt is None and report.missing == ()
+    assert report.session == MONDAY and report.close_halt is None and paging(report) == []
     assert report.after_close is not None and report.after_close.open == ("a-2",)
     assert world.channel.alarms == []
 
@@ -193,7 +205,7 @@ def test_a_halted_close_still_writes_the_report(world: World) -> None:
     assert day.report(at).halt is None
     report = day.written(at)
     assert report.close_halt == "the broker did not answer the read after the close"
-    assert report.after_close is None and report.missing == ()
+    assert report.after_close is None and paging(report) == []
     assert world.channel.alarms == []
 
 
@@ -219,7 +231,7 @@ def test_a_reconciliation_it_cannot_read_shows_missing_and_pages(world: World) -
     assert result.halt is None
     report = day.written(at)
     assert report.after_close is None and report.close_halt is None
-    assert [m.figure for m in report.missing] == ["reconciliation"]
+    assert paging(report) == ["reconciliation"]
     assert "SHA-256" in report.missing[0].why
     assert [a.row for a in world.channel.alarms] == [REPORT_FIGURE.row]
     assert "shows its reconciliation missing, and is written all the same" in (
@@ -474,7 +486,7 @@ def test_each_other_way_the_reconciliation_reads_as_missing(world: World, fault:
     result = day.report(at)
     assert result.halt is None
     report = day.written(at)
-    assert [m.figure for m in report.missing] == ["reconciliation"]
+    assert paging(report) == ["reconciliation"]
     assert [a.row for a in world.channel.alarms] == [REPORT_FIGURE.row]
 
 
