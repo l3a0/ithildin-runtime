@@ -84,6 +84,9 @@ __all__ = [
     "STOP_TIMEOUTS",
     "STOP_WAITS",
     "USERS",
+    "container_mounts",
+    "container_names",
+    "execution_files",
     "host_files",
     "main",
 ]
@@ -270,6 +273,35 @@ def _containers(place: Environment) -> tuple[_Container, ...]:
         )
     )
     return tuple(made)
+
+
+def container_mounts(place: Environment) -> Mapping[str, tuple[str, ...]]:
+    """Each component's container, and the path of each mount as the container sees it.
+
+    `runtime/drill.py`'s fence drill reads it, so a container can check that no
+    path another container mounts is readable inside it.
+    """
+    return {box.component: tuple(m.target for m in box.mounts) for box in _containers(place)}
+
+
+def execution_files(place: Environment) -> tuple[str, ...]:
+    """Where the VM keeps execution's credential and unit, and the host's scripts.
+
+    `runtime/drill.py`'s broker-key drill reads it, so a worker can check that it
+    reads none of these paths. The provisioning step copies the unit files to
+    `/etc/systemd/system`.
+    """
+    (box,) = (box for box in _containers(place) if box.component == "execution")
+    return (f"{_OWN}/execution", f"/etc/systemd/system/{box.unit}", str(Path(HOST_SCRIPT).parent))
+
+
+def container_names(place: Environment) -> Mapping[str, str]:
+    """Each container the VM runs, by its name, and the component it runs."""
+    return {
+        box.container.replace("%i", str(n)): box.component
+        for box in _containers(place)
+        for n in (INSTANCES if box.templated else (0,))
+    }
 
 
 def _kind(component: str) -> str:

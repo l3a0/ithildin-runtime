@@ -247,6 +247,7 @@ The hard caps blob can be written or deleted only by the owner's credential. An 
 | Every other role | `leases/` | Read at most |
 | The runtime's credential | Each of those prefixes | List, without which S3 answers a missing key with "access denied" rather than "no such blob" |
 | The owner's credential on every account, and the operator's on paper and shadow, by this doc's proposal for [#11](https://github.com/l3a0/ithildin-runtime/issues/11) | `journal/` | Create, only with `If-None-Match` at the next number |
+| The owner's credential on every account, and the operator's on paper and shadow, by this doc's proposal for [#11](https://github.com/l3a0/ithildin-runtime/issues/11) | `drills/`, each drill's record, which `ithildin drill record` writes | Create, only with `If-None-Match`, read the plan of the session the drill ran in, and list and read that session's supervisor starts under `runs/<deployment>/<YYYY-MM-DD>/starts/`. No role deletes one, and the bucket refuses every principal a rewrite or a delete there |
 
 "The runtime's credential" stands for each component's own role, and each role holds only the rows its component's writes need. Under `runs/` a stage's role creates only its own stage's blobs, and the supervisor's alone creates a run's plan, its halt and its stop, its own start records under `runs/<deployment>/<run>/starts/`, its outcome match records under `runs/<deployment>/<run>/match/`, and the halt it writes at a failed worker's result key or at every result key a halted run leaves. Under `accounts/` it creates a halt in each strategy's halts folder after a stop that left no clean-shutdown record, where the run's halt cannot be stored, in its place, and on a strategy whose request the outcome match found with no recorded outcome. Among the runtime's roles, only execution's, monitoring's and the supervisor's create entries under `journal/`, and only execution's creates under `sim/`. So a worker other than execution, monitoring and the supervisor, such as data, cannot write a journal entry or another stage's result. People, the rollback's credentials and the approved drill role create journal entries too, under the rows that name them. S3 cannot limit what an entry says. So which kinds of entry each person's credential, the rollback's credentials and the approved drill role may create, how the journal refuses any other kind, and what journals an operator's pull or switch-off on live are open on [#11](https://github.com/l3a0/ithildin-runtime/issues/11), which also holds each role's exact grant.
 
@@ -278,7 +279,7 @@ The bucket's policy makes the eleven refusals in this table.
 | Refused to | What the policy refuses |
 | --- | --- |
 | The runtime's principals | Any write on the prefixes the table of what each role may do lists that lacks the refuse-if-it-exists condition, and any delete, while a lease may be rewritten with `If-Match` on its current tag, which takes, renews or releases it, or takes it over once expired |
-| Every principal, the owner's and the operator's included | Any write on `runs/`, `journal/`, `sim/`, `release/deploys/` and each halts folder, an account's and a strategy's, that lacks the refuse-if-it-exists condition, and any delete there |
+| Every principal, the owner's and the operator's included | Any write on `runs/`, `journal/`, `sim/`, `release/deploys/`, each halts folder, an account's and a strategy's, and `drills/`, that lacks the refuse-if-it-exists condition, and any delete there |
 | Every principal | Any delete under `leases/` |
 | The owner's and the operator's principals | Any write under `leases/accounts/` that lacks `If-Match` |
 | Any principal that is not one of that environment's own runtime, deploy, promotion, plan, apply or VM change roles, the owner's or the operator's, or on live the drill job's role and the approved drill role, matched on `aws:PrincipalArn` | Every S3 action on the bucket |
@@ -925,7 +926,7 @@ sequenceDiagram
     loop One VM at a time
         Group->>VM: launches it and holds it out of service at the launch lifecycle hook
         VM->>VM: verifies the pin's provenance and pulls the image
-        VM->>VM: waits for the read-only drill checks to pass, once #324 adds them
+        VM->>VM: waits for the read-only drill checks to pass, once #429 adds them
         VM->>Group: completes the hook
     end
     Group->>Group: names the new version once the refresh succeeds
@@ -1041,7 +1042,7 @@ A launch lifecycle hook holds each new VM out of service. The VM completes the h
 3. chrony reports the clock synchronised to AWS's time server, as [How the VM's clock is set](03-context-and-scope.md#how-the-vms-clock-is-set) says.
 4. The read-only drill checks have passed.
 
-The fourth joins the hook with [#324](https://github.com/l3a0/ithildin-runtime/issues/324), which builds those checks. Until then the hook waits on the first three, as `ithildin-hook.service` under [What the provisioning step writes, and in what order](#what-the-provisioning-step-writes-and-in-what-order) runs them.
+The fourth joins the hook with [#429](https://github.com/l3a0/ithildin-runtime/issues/429), which runs the checks of the metadata fence and the routes to the broker key, written in `runtime/drill.py`, before the VM serves. Until then the hook waits on the first three, as `ithildin-hook.service` under [What the provisioning step writes, and in what order](#what-the-provisioning-step-writes-and-in-what-order) runs them.
 
 The VM's role may complete the hook on its own group and nothing else in Auto Scaling.
 

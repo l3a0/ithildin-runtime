@@ -23,6 +23,8 @@ from .codec import (
     places,
     to_decimal,
 )
+from .drills import *  # noqa: F403
+from .drills import __all__ as _drills
 from .exact import *  # noqa: F403
 from .exact import __all__ as _exact
 from .firings import *  # noqa: F403
@@ -182,6 +184,7 @@ __all__ = [
     *_accounts,
     *_alarms,
     *_clock,
+    *_drills,
     *_exact,
     *_firings,
     *_holding,
