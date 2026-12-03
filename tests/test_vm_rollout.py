@@ -359,6 +359,8 @@ def run_step(
         env=env,
         capture_output=True,
         text=True,
+        # A leg the step drops would sleep for real, so a regression fails rather than hangs.
+        timeout=60,
     )
     return done.returncode, [json.loads(line) for line in calls.read_text().splitlines()]
 
@@ -490,6 +492,7 @@ def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple
         ["bash", "-e", "-o", "pipefail", "-c", step("Read what the plan does to the VM")["run"]],
         cwd=ROOT,
         env=env,
+        timeout=60,
         capture_output=True,
         text=True,
     )
@@ -599,6 +602,17 @@ def test_a_leg_that_reaches_the_whole_limit_fails_rather_than_handing_on(tmp_pat
     aws = refreshing("InProgress")
     assert rollout.refresh("g", "lt-1", "7", 2000, aws, clock, clock.sleep, leg=2900) == 1
     assert not (tmp_path / "output").exists()
+    # The wait ends at the limit, not at the longer leg.
+    assert 2000 < clock.now <= 2000 + rollout.POLL
+
+
+def test_a_first_vm_leg_that_reaches_the_whole_limit_fails_at_the_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("GITHUB_OUTPUT", str(tmp_path / "output"))
+    clock = Clock()
+    aws = Aws({"describe-auto-scaling-groups": [group_with(("Pending:Wait", "Healthy"))]})
+    assert rollout.wait_create("g", 2000, aws, clock, clock.sleep, leg=2900) == 1
+    assert not (tmp_path / "output").exists()
+    assert 2000 < clock.now <= 2000 + rollout.POLL
 
 
 def test_a_refresh_still_running_at_the_legs_end_hands_its_id_on(
@@ -624,6 +638,14 @@ def test_the_second_leg_follows_the_same_refresh_to_its_end() -> None:
     assert all(c[c.index("--instance-refresh-ids") + 1] == "r-1" for c in aws.calls)
 
 
+def test_the_second_leg_follows_a_refresh_only_for_what_is_left(capsys) -> None:
+    clock = Clock()
+    aws = refreshing("InProgress")
+    assert rollout.wait_refresh("g", "r-1", "7", 4500, aws, clock, clock.sleep, waited=2930) == 1
+    assert 1570 < clock.now <= 1570 + rollout.POLL
+    assert "had not ended within 4500 seconds" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("status", ["RollbackSuccessful", "Failed"])
 def test_a_refresh_that_fails_in_the_second_leg_fails_the_job(status) -> None:
     clock = Clock()
@@ -647,6 +669,12 @@ def test_a_refresh_that_fails_in_the_second_leg_fails_the_job(status) -> None:
             ", ActiveInstanceRefreshNotFound",
         ),
         ("An error occurred (403) when calling the HeadObject operation: Forbidden\n", ", 403"),
+        # A later parenthesis holding an ARN stays out of what is printed.
+        (
+            "An error occurred (AccessDenied) when calling the X operation: User "
+            "(arn:aws:sts::123456789012:assumed-role/x) is not authorized\n",
+            ", AccessDenied",
+        ),
         # A number the length of an account id is no code, so nothing follows the exit code.
         ("An error occurred (123456789012) when calling X: y\n", ""),
     ],
@@ -682,7 +710,8 @@ def test_each_leg_fits_in_one_session_of_the_apply_role_and_together_they_cover_
     # No limit of its own, so IAM's default of an hour holds.
     assert "max_session_duration" not in apply
     session = 3600
-    leg = int(step("Roll the VM out")["env"]["LEG"])
+    # A step with no leg waits the whole limit in one session, which is the fault itself.
+    leg = int(step("Roll the VM out").get("env", {}).get("LEG", limit))
     # Each leg leaves ten minutes of its session for the calls around the wait.
     assert leg + rollout.POLL + 600 <= session
     assert limit - leg + rollout.POLL + 600 <= session
@@ -707,6 +736,8 @@ def test_each_leg_fits_in_one_session_of_the_apply_role_and_together_they_cover_
 AWS_SLOW_STUB = AWS_STUB.replace(
     'refreshes = [{"Status": "Successful"}]',
     'refreshes = [{"Status": os.environ.get("REFRESH_STATUS", "Successful")}]',
+).replace(
+    '"LifecycleState": "InService"', '"LifecycleState": os.environ.get("VM_STATE", "InService")'
 )
 
 
@@ -774,6 +805,46 @@ def test_the_finishing_step_follows_the_handed_refresh(tmp_path: Path) -> None:
     assert code == 0
     assert [c[1] for c in calls] == ["describe-instance-refreshes"]
     assert calls[0][calls[0].index("--instance-refresh-ids") + 1] == "r-1"
+
+
+@pytest.mark.parametrize("status", ["RollbackSuccessful", "Failed"])
+def test_a_refresh_that_fails_within_the_first_leg_fails_the_step(tmp_path: Path, status) -> None:
+    code, _ = run_step(
+        tmp_path, "refresh", "6", "6", "7", extra={"REFRESH_STATUS": status}, stub=AWS_SLOW_STUB
+    )
+    assert code != 0
+    assert "again" not in outputs(tmp_path / "output")
+
+
+def test_the_step_hands_a_first_vm_still_coming_up_to_the_finishing_step(tmp_path: Path) -> None:
+    code, calls = run_step(
+        tmp_path,
+        "create",
+        "0",
+        "7",
+        "7",
+        extra={"LEG": "-1", "VM_STATE": "Pending:Wait"},
+        stub=AWS_SLOW_STUB,
+    )
+    assert code == 0
+    handed = outputs(tmp_path / "output")
+    assert handed["again"] == "true" and handed["template"] == "lt-1"
+    # The check waits for the finishing step, once the VM is in service.
+    assert "describe-launch-templates" not in [c[1] for c in calls]
+
+
+def test_each_wait_in_the_job_names_its_leg_or_what_the_first_leg_waited() -> None:
+    """A wait with no leg, or a second leg that does not count the first, would run past
+    one session of the apply role. The step tests end a leg at once, so they cannot see it."""
+    roll = step("Roll the VM out")["run"]
+    finish = step("Finish rolling the VM out")["run"]
+    # Each command runs from its name to the next python3 call.
+    for command in ("vm_rollout.py wait-create", "vm_rollout.py refresh"):
+        line = roll[roll.index(command) :].split("python3")[0]
+        assert '--leg "$LEG"' in line and "|| code=$?" in line, command
+    for command in ("vm_rollout.py wait-create", "vm_rollout.py wait-refresh"):
+        line = finish[finish.index(command) :].split("python3")[0]
+        assert '--waited "$WAITED"' in line, command
 
 
 def test_the_finishing_step_waits_for_a_first_vm_and_checks(tmp_path: Path) -> None:
