@@ -38,6 +38,7 @@ from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.drills import drill_record
 from tests.support.journals import BY, Memory
+from tests.test_alarms import every_kind
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 DOC = DOCS / "halts-and-drills.md"
@@ -173,27 +174,51 @@ def _paths() -> list[list[str]]:
     ]
 
 
-def test_each_drill_the_table_of_paths_names_is_one_the_tool_records() -> None:
+def test_the_table_of_paths_holds_each_path_once() -> None:
+    assert [path for path, _pages, _drill in _paths()] == [
+        "Monitoring's claim under the run, `runs/<deployment>/<run>/monitoring/pages/`",
+        "Monitoring's claim under `flags/<deployment>/`",
+        "Monitoring's claim under `load/`",
+        "Monitoring's push with no claim",
+        "The forwarder on the host",
+        "The host's `OnFailure` handler",
+        "healthchecks.io's ntfy integration",
+        "The EventBridge route from a CloudWatch alarm, which [How each check reaches the owner]"
+        "(architecture/07-deployment.md#environment-rule-9-how-each-check-reaches-the-owner) "
+        "describes",
+    ]
+
+
+def test_each_drill_the_table_of_paths_names_records_a_push_the_tool_records() -> None:
     # Paper's gate reads a carried row's record under the drill this table names, so a name
-    # the tool never records would leave the row with no record that could pass it.
-    named = 0
+    # the tool never records, or a drill whose record shows no push, would show no path.
+    named = []
     for _path, _pages, drill in _paths():
-        for name in re.findall(r"`([a-z]+(?:-[a-z]+)+)`", drill):
-            named += 1
+        for name in re.findall(r"`([^`]+)`", drill):
+            named.append(name)
             built = "https://github.com/l3a0/ithildin-runtime/issues/489" in drill
-            assert name in DRILLS or (name == "move-flag" and built), name
-    assert named >= 4
+            if name == "move-flag" and built:
+                continue
+            assert name in DRILLS, name
+            assert DRILLS[name].push, name
+    assert sorted(set(named)) == [
+        "move-flag",
+        "stored-halt",
+        "supervisor-restarted",
+        "switch-cancel-late",
+    ]
 
 
 def test_each_row_the_table_of_paths_names_is_a_row_the_doc_holds() -> None:
-    # A row is named as its alarm names it, which may be the start of the row's first cell.
+    # A row is named by its whole first cell, or by the row its alarm's kind names.
     first = {row for row, _gate in _rows()}
+    kinds = {kind.row for kind in every_kind() if any(cell.startswith(kind.row) for cell in first)}
     named = 0
     for _path, pages, _drill in _paths():
-        for name in re.findall(r"`([A-Z][^`]* [^`]*)`", pages):
+        for name in re.findall(r"`([A-Z][^`]*)`", pages):
             named += 1
-            assert any(row.startswith(name) for row in first), name
-    assert named >= 10
+            assert name in first or name in kinds, name
+    assert named == 13
 
 
 @pytest.mark.parametrize("drill", sorted(DRILLS))
