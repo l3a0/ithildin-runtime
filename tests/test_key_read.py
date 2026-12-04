@@ -283,6 +283,16 @@ def test_a_role_whose_policies_cannot_be_read_fails() -> None:
     assert not line.held and "could not be read or simulated (AccessDenied)" in line.found
 
 
+def test_a_widest_simulation_that_gives_no_answer_fails_the_role() -> None:
+    class Throttled(Simulator):
+        def custom_decisions(self, policies, actions, resources):
+            raise IamUnanswered("Throttling")
+
+    line = key_read.simulated(Throttled([], lacking=("x:y",)), "a", "r", ACCOUNT, "shadow")
+    assert type(line) is Line and not line.held
+    assert line.found == "its policies could not be read or simulated (Throttling)"
+
+
 def test_a_widest_simulation_that_leaves_out_a_decision_fails() -> None:
     class Short(Simulator):
         def custom_decisions(self, policies, actions, resources):
@@ -701,6 +711,26 @@ def test_a_resources_own_result_with_a_field_left_out_raises(method, left_out) -
     with pytest.raises(IamUnanswered) as raised:
         getattr(answers, method)("r", ["ssm:GetParameter"], [KEY_ARN])
     assert str(raised.value) == "KeyError"
+
+
+class Unlisted(Policies):
+    """A role whose listing of inline policies, or of every role, comes back as no list."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.inline = [{"PolicyNames": None}]
+
+    def get_paginator(self, name: str):
+        if name == "list_roles":
+            return Paged([{"Roles": None}]).get_paginator(name)
+        return super().get_paginator(name)
+
+
+@pytest.mark.parametrize("call", [lambda a: a.roles(), lambda a: a.policies("the-role")])
+def test_a_listing_of_the_wrong_shape_raises(call) -> None:
+    with pytest.raises(IamUnanswered) as raised:
+        call(IamAnswers(Unlisted()))
+    assert str(raised.value) == "TypeError"
 
 
 @pytest.mark.parametrize("results", [None, ["not a result"]])
