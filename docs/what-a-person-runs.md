@@ -1240,7 +1240,7 @@ A component that starts a read or a write no grant allows halts on paper until p
 
 ##### Add paper's VM change role and the `paper-vm` environment
 
-These steps apply the merge that adds paper's VM change role, its image build's role and Image Builder's service-linked role, first to shadow's account and then to paper's. Run them before the merge that adds paper's VM job under [#486](https://github.com/l3a0/ithildin-runtime/issues/486). That job assumes the role and waits in `paper-vm`, so both must exist before it merges.
+These steps apply the merge that adds paper's VM change role, its image build's role and Image Builder's service-linked role, first to shadow's account and then to paper's. Run them before the merge that adds paper's VM job under [#486](https://github.com/l3a0/ithildin-runtime/issues/486). That job assumes the role and waits in `paper-vm`, so both must exist before it merges. Where an `aws` or `tofu` command below fails with an error naming credentials, a token, `ExpiredToken` or `AccessDenied`, the tab lacks that account's live keys, so get them again and run it again.
 
 1. **Apply shadow's bootstrap first.**
    1. Open a tab holding shadow's keys, as [Reach the shadow account](#reach-the-shadow-account) says.
@@ -1263,10 +1263,13 @@ These steps apply the merge that adds paper's VM change role, its image build's 
       - Where a real run would stop at the bypass check, it then prints a line that ends `so a real run stops after this write, before main may deploy` or `so a real run stops here, before main may deploy, and makes none of the writes listed after this line`. A real run makes none of the writes it lists after either line.
       - Where it prints neither line, the bypass is unticked, and it lists the write that allows `main` until a real run has made it.
 
-      Any other write on an existing `paper-vm`, or the reviewer's write where the page still shows the owner as its one reviewer, means it changed since the last run, so read the write before the real run.
+      Any other write on an existing `paper-vm`, apart from those listed after either line, or the reviewer's write where the page still shows the owner as its one reviewer, means it changed since the last run, so read the write before the real run.
    2. Run `scripts/setup-repo.sh l3a0/ithildin-runtime`. GitHub turns administrator bypass on for a new environment, and its API cannot turn it off, so the first run stops with `paper-vm allows administrators to bypass its reviewer`.
    3. Untick "Allow administrators to bypass configured protection rules" on `paper-vm`'s page under the repository's Settings, Environments, and save.
-   4. Run the script again. It exits 0, and its last `paper-vm` line is `environment: paper-vm reads back the owner as its one reviewer, with self-review allowed and no administrator bypass`, which only the check after `main` is allowed prints. Where it stops with the bypass line again, the box was not saved, so repeat sub-step 3. Where the page already shows the box unticked, run `gh api repos/l3a0/ithildin-runtime/environments/paper-vm --jq .can_admins_bypass`. Where that prints `null`, GitHub no longer returns the setting, so stop, because the script needs a change. Where it prints `true`, reload the page and repeat sub-step 3. Where it prints `false`, run the script again.
+   4. Run the script again. It exits 0, and its last `paper-vm` line is `environment: paper-vm reads back the owner as its one reviewer, with self-review allowed and no administrator bypass`, which only the check after `main` is allowed prints. That line covers the reviewer and the bypass, not the branches, so check on `paper-vm`'s page that its deployment branches and tags list `main` alone, and remove any other rule there. Where the run stops with the bypass line again, run `gh api repos/l3a0/ithildin-runtime/environments/paper-vm --jq '.can_admins_bypass | tojson'`.
+      - `true` means the box was not saved, so repeat sub-step 3.
+      - `false` means the box is off, so run the script again.
+      - `null` means GitHub no longer returns the setting, so stop, because the script needs a change.
    5. If a run stops for any other reason, find its line in the table below, do what the row says, and run the script again. Where the same stop comes back twice, stop re-running and read what `gh` answered. Where it answered `nothing`, or the line shows no answer, run the same read by hand, such as `gh api repos/l3a0/ithildin-runtime/environments/paper-vm`, and read the error `gh` prints.
 
       **Table:** The other stops of `scripts/setup-repo.sh`, what each means and what to do
@@ -1283,10 +1286,16 @@ These steps apply the merge that adds paper's VM change role, its image build's 
       | `is owned by a Organization rather than a user, so no reviewer was set` | The repository now belongs to an organisation, so the owner cannot be named as a user reviewer | Stop, because the reviewer rule needs a design change |
       | Only `gh`'s own error, right after `label: <name>` or `pages: enabling, source GitHub Actions` | GitHub refused a write the script makes before any environment | Fix what `gh`'s error names, or wait a few minutes where it names a rate limit. Stop if it comes back |
 
-   6. Until a real run prints `environment: paper-vm, allowing main`, a stop leaves no `paper-vm` at all, one that deploys from no branch, or a `paper-vm` that existed before as the run found it. After that, a stop leaves `main` allowed, with the reviewer as the run found it or set it, and that may be no reviewer. So until a real run exits 0 with the line sub-step 4 names, check on `paper-vm`'s page under Settings, Environments that the owner is its one required reviewer and that it deploys from `main` alone, or from no branch until a run has printed `environment: paper-vm, allowing main`. Leave a `paper-vm` that deploys from no branch for the script, which allows `main` only once the bypass is off. Where it lists any branch besides `main`, delete that branch there and save, because the script leaves it. Where the owner is not, make the owner its only required reviewer, removing any other, and save, or run the script again, which sets the owner alone. Merge no job that uses `paper-vm` until a real run, not a dry run, exits 0 with the line sub-step 4 names.
+   6. Until a real run prints `environment: paper-vm, allowing main`, a stop leaves no `paper-vm` at all, one that deploys from no branch, or a `paper-vm` that existed before as the run found it. After that, a stop leaves `main` allowed, with the reviewer as the run found it or set it, and that may be no reviewer. So until a real run exits 0 with the line sub-step 4 names, check `paper-vm`'s page under Settings, Environments.
+      - Where it deploys from no branch, which the page shows as selected branches and tags with none listed, leave it for the script, which allows `main` only once the bypass is off.
+      - Where it shows no restriction on branches, run the script again, which limits it to selected branches.
+      - Where its deployment branches and tags list a rule for anything besides `main`, remove that rule on the page and save, because the script leaves it.
+      - Where the owner is not its only required reviewer, make the owner its only required reviewer, removing any other, and save, or run the script again, which sets the owner alone.
+
+      Merge no job that uses `paper-vm` until a real run, not a dry run, exits 0 with the line sub-step 4 names.
 
    The environment's secrets arrive with [#486](https://github.com/l3a0/ithildin-runtime/issues/486).
-6. **Check the role's ARN** with `tofu -chdir=infra/paper/bootstrap output -raw vm_change_role_arn`, and expect an ARN that ends in `:role/ithildin-paper-vm-change`. An error naming credentials, a token or `AccessDenied` means the tab lacks paper's live keys, so get them again. Any other answer means step 3's apply did not finish, so run it again. [#486](https://github.com/l3a0/ithildin-runtime/issues/486)'s secret takes it, and nothing is set with it yet. Then end paper's keys.
+6. **Check the role's ARN** with `tofu -chdir=infra/paper/bootstrap output -raw vm_change_role_arn`, and expect an ARN that ends in `:role/ithildin-paper-vm-change`. Where it prints anything else, and the error names no key, step 3's apply did not finish, so run it again. [#486](https://github.com/l3a0/ithildin-runtime/issues/486)'s secret takes it, and nothing is set with it yet. Then end paper's keys.
 
 #### Clear a lock a failed apply leaves on paper
 
