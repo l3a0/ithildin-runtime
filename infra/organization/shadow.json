@@ -32,7 +32,9 @@
         "ssm:LabelParameterVersion",
         "ssm:UnlabelParameterVersion",
         "ssm:AddTagsToResource",
-        "ssm:RemoveTagsFromResource"
+        "ssm:RemoveTagsFromResource",
+        "ssm:PutResourcePolicy",
+        "ssm:DeleteResourcePolicy"
       ],
       "Resource": "arn:aws:ssm:*:*:parameter/ithildin/*",
       "Condition": {
@@ -52,6 +54,7 @@
         "iam:Detach*",
         "iam:Put*",
         "iam:Remove*",
+        "iam:Set*",
         "iam:Tag*",
         "iam:Untag*",
         "iam:Update*"
@@ -64,7 +67,9 @@
         "arn:aws:iam::*:role/ithildin-shadow-deploy",
         "arn:aws:iam::*:role/ithildin-shadow-vm-change",
         "arn:aws:iam::*:role/ithildin-shadow-promotion",
-        "arn:aws:iam::*:oidc-provider/token.actions.githubusercontent.com"
+        "arn:aws:iam::*:oidc-provider/token.actions.githubusercontent.com",
+        "arn:aws:iam::*:role/OrganizationAccountAccessRole",
+        "arn:aws:iam::*:policy/ithildin-shadow-*"
       ],
       "Condition": {
         "ArnNotLike": {
@@ -94,8 +99,15 @@
         "ssm:ResumeSession",
         "ssm:SendCommand",
         "ssm:CreateAssociation",
+        "ssm:CreateAssociationBatch",
         "ssm:UpdateAssociation",
         "ssm:StartAssociationsOnce",
+        "ssm:CreateMaintenanceWindow",
+        "ssm:UpdateMaintenanceWindow",
+        "ssm:RegisterTargetWithMaintenanceWindow",
+        "ssm:UpdateMaintenanceWindowTarget",
+        "ssm:RegisterTaskWithMaintenanceWindow",
+        "ssm:UpdateMaintenanceWindowTask",
         "ec2-instance-connect:SendSSHPublicKey",
         "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
         "ec2-instance-connect:OpenTunnel"
@@ -118,6 +130,13 @@
         "ec2:ModifyInstanceMetadataOptions",
         "ec2:CreateReplaceRootVolumeTask",
         "ec2:RunInstances",
+        "ec2:CreateFleet",
+        "ec2:ModifyFleet",
+        "ec2:RequestSpotFleet",
+        "ec2:ModifySpotFleetRequest",
+        "ec2:RequestSpotInstances",
+        "ec2:AttachVolume",
+        "ec2:DetachVolume",
         "autoscaling:CreateAutoScalingGroup",
         "autoscaling:UpdateAutoScalingGroup",
         "autoscaling:CreateLaunchConfiguration",

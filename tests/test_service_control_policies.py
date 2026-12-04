@@ -37,6 +37,7 @@ environment's execution role.
 
 from __future__ import annotations
 
+import copy
 import json
 import re
 from collections.abc import Callable
@@ -52,8 +53,9 @@ PINNED = REPO_ROOT / "infra" / "modules" / "bootstrap" / "tests" / "policies"
 
 # The account in every ARN a case builds. No policy file names an account.
 ACCOUNT = "000000000000"
-# AWS caps a service control policy at 5,120 characters. The owner sends each file
-# minified, and this leaves room for a renamed role.
+# AWS caps a service control policy at 10,240 characters, and counts the spaces the CLI
+# sends. The owner sends each file minified, and this keeps each under half the cap, with
+# room for a renamed role.
 MOST = 4600
 
 ENVIRONMENTS = ("test", "shadow", "paper")
@@ -190,6 +192,35 @@ PROVIDER_WRITES = [
 # execution itself, the VM's role that assumes it, and every role that can change what
 # runs on the VM. The plan and drift roles join once they exist.
 ACTS_AS_EXECUTION = ["execution", "vm", "apply", "deploy", "vm-change", "promotion"]
+# A managed policy of the environment's, such as shadow's apply role's VM grants, rewritten
+# by a new default version.
+POLICY_WRITES = ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicy"]
+
+# Routes to the VM, or to the key, that the bootstrap module's own refusals do not list,
+# so the cases name them here rather than through _module_list.
+# A parameter shared with another account, which no policy here binds.
+SHARING = ["ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy"]
+# A command on the VM: a batch of associations, and a maintenance window's task, which
+# Systems Manager runs under its own service-linked role where the task names no role.
+COMMANDS = [
+    "ssm:CreateAssociationBatch",
+    "ssm:CreateMaintenanceWindow",
+    "ssm:UpdateMaintenanceWindow",
+    "ssm:RegisterTargetWithMaintenanceWindow",
+    "ssm:UpdateMaintenanceWindowTarget",
+    "ssm:RegisterTaskWithMaintenanceWindow",
+    "ssm:UpdateMaintenanceWindowTask",
+]
+# An instance launched outside RunInstances, and a root volume swapped by hand.
+LAUNCHES = [
+    "ec2:CreateFleet",
+    "ec2:ModifyFleet",
+    "ec2:RequestSpotFleet",
+    "ec2:ModifySpotFleetRequest",
+    "ec2:RequestSpotInstances",
+    "ec2:AttachVolume",
+    "ec2:DetachVolume",
+]
 
 
 def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]:
@@ -203,7 +234,8 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
     keys.append(_parameter(f"ithildin/{environment}/broker/key", "us-west-2"))
     reads = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory", "ssm:getparameter"]
     paths = ["", "ithildin", f"ithildin/{environment}", f"ithildin/{environment}/broker"]
-    roles = [ours(environment, name) for name in ACTS_AS_EXECUTION]
+    roles = [ours(environment, name) for name in ACTS_AS_EXECUTION] + [OWNER]
+    managed = f"arn:aws:iam::{ACCOUNT}:policy/ithildin-{environment}-apply-vm"
     profile = f"arn:aws:iam::{ACCOUNT}:instance-profile/ithildin-{environment}-vm"
     provider = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
     instance = f"arn:aws:ec2:us-east-1:{ACCOUNT}:instance/i-0123456789abcdef0"
@@ -219,7 +251,7 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
         "RefuseParameterWrites": (
             [
                 (a, _parameter(p))
-                for a in _module_list("RefuseParameterWrites")
+                for a in [*_module_list("RefuseParameterWrites"), *SHARING]
                 for p in (f"ithildin/{environment}/broker/key", f"ithildin/{environment}/deadman")
             ],
             owner,
@@ -227,20 +259,21 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
         "RefuseChangingWhoActsAsExecution": (
             [(a, r) for a in ROLE_WRITES for r in roles]
             + [(a, profile) for a in PROFILE_WRITES]
-            + [(a, provider) for a in PROVIDER_WRITES],
+            + [(a, provider) for a in PROVIDER_WRITES]
+            + [(a, managed) for a in POLICY_WRITES],
             owner,
         ),
         "RefusePassingTheVMsRole": ([("iam:PassRole", ours(environment, "vm"))], changers),
         "RefuseRemoteSessionsAndCommands": (
             [
                 (a, r)
-                for a in _module_list("RefuseRemoteSessionsAndCommands")
+                for a in [*_module_list("RefuseRemoteSessionsAndCommands"), *COMMANDS]
                 for r in ("*", instance)
             ],
             owner,
         ),
         "RefuseChangingTheVM": (
-            [(a, "*") for a in _module_list("RefuseChangingTheVM")],
+            [(a, "*") for a in [*_module_list("RefuseChangingTheVM"), *LAUNCHES]],
             changers,
         ),
         "RefuseLeavingTheOrganization": ([("organizations:LeaveOrganization", "*")], set()),
@@ -256,9 +289,13 @@ def principals(environment: str) -> set[str]:
     }
     # Every role the policy names, whether or not this environment makes it yet.
     named = {ours(environment, name) for name in (*ACTS_AS_EXECUTION, "image")}
+    # Each exempt role's name at another path, and a name that only starts with it.
+    exempt = [f"ithildin-{environment}-execution", "OrganizationAccountAccessRole"]
+    if VM_CHANGE[environment]:
+        exempt.append(f"ithildin-{environment}-{VM_CHANGE[environment]}")
     planted = {
-        role(f"ithildin-{environment}-execution", "/planted/"),
-        role("OrganizationAccountAccessRole", "/planted/"),
+        *(role(name, "/planted/") for name in exempt),
+        *(role(f"{name}-x") for name in exempt),
         *(ours(e, "execution") for e in ENVIRONMENTS if e != environment),
     }
     standing = {OWNER, f"arn:aws:iam::{ACCOUNT}:root", role("stand-in-administrator")}
@@ -390,6 +427,40 @@ def _not_resource(policy: dict[str, Any], environment: str) -> None:
     statement["NotResource"] = statement.pop("Resource")
 
 
+def _only(sid: str, arn: str) -> Callable[[dict[str, Any], str], None]:
+    """Spare `arn` alone, so a principal the statement must spare is refused."""
+
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        condition = {"ArnNotLike": {"aws:PrincipalArn": arn.replace("ENV", environment)}}
+        _statement(policy, sid)["Condition"] = condition
+
+    return mutate
+
+
+def _refuse_execution(policy: dict[str, Any], environment: str) -> None:
+    del _statement(policy, "RefuseTheBrokerKey")["Condition"]
+
+
+def _extra_statement(policy: dict[str, Any], environment: str) -> None:
+    extra = {"Sid": "RefuseSomethingElse", "Effect": "Deny", "Action": "s3:*", "Resource": "*"}
+    policy["Statement"].append(extra)
+
+
+def _principal_element(policy: dict[str, Any], environment: str) -> None:
+    _statement(policy, "RefuseLeavingTheOrganization")["Principal"] = "*"
+
+
+OWNER_PATTERN = "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+CHANGER_PATTERN = {e: f"arn:aws:iam::*:role/ithildin-{e}-{c}" for e, c in VM_CHANGE.items() if c}
+
+
+def _widen_changer(policy: dict[str, Any], environment: str) -> None:
+    patterns = [OWNER_PATTERN, CHANGER_PATTERN[environment] + "*"]
+    _statement(policy, "RefuseChangingTheVM")["Condition"] = {
+        "ArnNotLike": {"aws:PrincipalArn": patterns}
+    }
+
+
 MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
     **{f"drop {sid}": _drop(sid) for sid in cases("paper")},
     "execution's exemption widened to every environment's": _widen_execution(
@@ -431,14 +502,57 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
     ),
     "an Allow statement": _allow,
     "a NotResource statement": _not_resource,
+    "a Principal element": _principal_element,
+    "a ninth statement": _extra_statement,
+    "execution's exemption widened by a trailing wildcard": _widen_execution(
+        "arn:aws:iam::*:role/ithildin-ENV-execution*"
+    ),
+    "the owner's exemption widened by a trailing wildcard": _only(
+        "RefuseParameterWrites", "arn:aws:iam::*:role/OrganizationAccountAccess*"
+    ),
+    "the root user spared the key": _spare("RefuseTheBrokerKey", "arn:aws:iam::*:root"),
+    "execution refused the key": _refuse_execution,
+    "the owner refused a write": _only("RefuseParameterWrites", "arn:aws:iam::*:role/nobody"),
+    "a parameter share left out": _drop_action("RefuseParameterWrites", "ssm:PutResourcePolicy"),
+    "a batch of associations left out": _drop_action(
+        "RefuseRemoteSessionsAndCommands", "ssm:CreateAssociationBatch"
+    ),
+    "a maintenance window's task left out": _drop_action(
+        "RefuseRemoteSessionsAndCommands", "ssm:RegisterTaskWithMaintenanceWindow"
+    ),
+    "a root volume swap left out": _drop_action("RefuseChangingTheVM", "ec2:AttachVolume"),
+    "a fleet launch left out": _drop_action("RefuseChangingTheVM", "ec2:CreateFleet"),
+    "a policy's new default version left out": _drop_action(
+        "RefuseChangingWhoActsAsExecution", "iam:Set*"
+    ),
+    "the owner's role left out": _drop_resource(
+        "RefuseChangingWhoActsAsExecution", "role/OrganizationAccountAccessRole"
+    ),
+    "the environment's managed policies left out": _drop_resource(
+        "RefuseChangingWhoActsAsExecution", "policy/ithildin-ENV-*"
+    ),
+}
+
+# Mutants of the VM change credential, which test does not have.
+CHANGER_MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
+    "the VM change credential refused changing the VM": _only("RefuseChangingTheVM", OWNER_PATTERN),
+    "the VM change credential refused passing the VM's role": _only(
+        "RefusePassingTheVMsRole", OWNER_PATTERN
+    ),
+    "the VM change credential's exemption widened by a trailing wildcard": _widen_changer,
 }
 
 
-@pytest.mark.parametrize("environment", ENVIRONMENTS)
-@pytest.mark.parametrize("mutant", sorted(MUTANTS))
+@pytest.mark.parametrize(
+    ("mutant", "environment"),
+    [(m, e) for m in sorted(MUTANTS) for e in ENVIRONMENTS]
+    + [(m, e) for m in sorted(CHANGER_MUTANTS) for e in CHANGER_PATTERN],
+)
 def test_each_mutant_fails_the_cases(mutant: str, environment: str) -> None:
     policy = json.loads(_text(environment))
-    MUTANTS[mutant](policy, environment)
+    before = copy.deepcopy(policy)
+    {**MUTANTS, **CHANGER_MUTANTS}[mutant](policy, environment)
+    assert policy != before, "the mutant changed nothing"
     assert problems(environment, json.dumps(policy, indent=2)) != []
 
 
@@ -459,6 +573,18 @@ def test_a_policy_past_its_size_fails(environment: str) -> None:
     padding = [f"arn:aws:organizations::*:padding/{i:04d}" for i in range(80)]
     _statement(policy, "RefuseLeavingTheOrganization")["Resource"] = ["*", *padding]
     assert any("characters, over" in each for each in problems(environment, json.dumps(policy)))
+
+
+@pytest.mark.parametrize(("extra", "fails"), [(0, False), (1, True)])
+def test_the_size_limit_admits_exactly_its_count(extra: int, fails: bool) -> None:
+    policy = json.loads(_text("paper"))
+    resources = _statement(policy, "RefuseLeavingTheOrganization")
+    resources["Resource"] = ["*", "pad"]
+    short = len(json.dumps(policy, separators=(",", ":")))
+    resources["Resource"][1] = "p" * (MOST - short + len("pad") + extra)
+    assert len(json.dumps(policy, separators=(",", ":"))) == MOST + extra
+    sized = [each for each in problems("paper", json.dumps(policy)) if "characters, over" in each]
+    assert bool(sized) is fails
 
 
 # -- the evaluator's own rules ------------------------------------------------------------
@@ -522,3 +648,4 @@ def test_the_pinned_roles_are_read() -> None:
     assert ours("shadow", "deploy") in principals("shadow")
     assert ours("paper", "supervisor") in principals("paper")
     assert principals("test") >= {OWNER, role("stand-in-administrator")}
+    assert f"arn:aws:iam::{ACCOUNT}:root" in principals("paper")

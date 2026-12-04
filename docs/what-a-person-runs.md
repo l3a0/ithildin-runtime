@@ -1269,12 +1269,13 @@ No OpenTofu configuration applies these files, because OpenTofu would need a sta
 
 #### Where these steps run
 
-Every step runs in AWS CloudShell, a shell in the browser, signed in to the management account's console as its root user with its MFA device. The `ithildin-owner` user holds no Organizations action, and agent sessions on the owner's login reach that user. So no credential an agent session holds can detach or edit a policy, and the steps run where none can.
+Every step that attaches, changes or detaches a policy runs in AWS CloudShell, a shell in the browser, signed in to the management account's console as its root user with its MFA device. The `ithildin-owner` user holds no Organizations action, and agent sessions on the owner's login reach that user. So no credential an agent session holds can detach or edit a policy, and the steps run where none can. The price is a root sign-in for every change, which CloudTrail records in the management account. The key-read drill runs on the laptop, under the owner's login, as its own section says.
 
-Fetch each file from a commit on `main`, so the policy attached is one a review read. Set `commit` to the merge commit that last changed the file, in each CloudShell session:
+Fetch each file from a commit on `main`, so the policy attached is one a review read. Set `commit` to the merge commit that last changed the file, in each CloudShell session. The second line prints `behind` or `identical` for a commit on `main`, and anything else means stop.
 
 ```bash
 commit=<the merge commit on main>
+curl -fsSL "https://api.github.com/repos/l3a0/ithildin-runtime/compare/main...$commit" | jq -r .status
 for e in test shadow paper; do curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$commit/infra/organization/$e.json" -o "$e.json" || echo "no $e.json"; done
 ```
 
@@ -1284,7 +1285,7 @@ Attach paper's first, because paper's account is the one that will hold a key, t
 
 1. **Check that service control policies are on.** Run `aws organizations list-roots --query 'Roots[0].PolicyTypes'`. Where it lists `SERVICE_CONTROL_POLICY` as `ENABLED`, go on. Where it does not, run `aws organizations enable-policy-type --root-id "$(aws organizations list-roots --query 'Roots[0].Id' --output text)" --policy-type SERVICE_CONTROL_POLICY`. That attaches AWS's `FullAWSAccess` policy to every account, which changes nothing a principal may do.
 2. **Find the account.** Run `aws organizations list-accounts --query 'Accounts[].[Name,Id]' --output text`, and set `account=<the environment's account id>` from its line.
-3. **Create the policy and attach it.** The file is sent minified, because AWS caps a service control policy at 5,120 characters and counts the spaces.
+3. **Create the policy and attach it.** The file is sent minified, because AWS caps a service control policy at 10,240 characters and counts the spaces the CLI sends.
 
    ```bash
    policy=$(aws organizations create-policy --type SERVICE_CONTROL_POLICY --name "ithildin-$e-broker-key" --description "Refuses $e's broker key to all but its execution role" --content "$(jq -c . "$e.json")" --query Policy.PolicySummary.Id --output text)
@@ -1301,7 +1302,7 @@ Attach paper's first, because paper's account is the one that will hold a key, t
    ```
 
    A policy attached to the wrong account refuses that account's execution role. On shadow or test nothing would show it, since neither holds a key, so the second line is what catches it.
-5. **On paper, run the key-read drill**, both steps of [Drill reading the broker key](#drill-reading-the-broker-key), with `--environment paper`, `--profile ithildin-paper` for `inside`, and paper's account for `--key-account` with `--profile ithildin-shadow` for `outside`. Expect every line to start `held` or `service-linked`, the owner's role among them, and `exit 0`, before [#153](https://github.com/l3a0/ithildin-runtime/issues/153) writes the key.
+5. **On paper, run the key-read drill from the laptop**, a few minutes after the attach, since AWS takes a moment to apply a new policy. Run both steps of [Drill reading the broker key](#drill-reading-the-broker-key), with `--environment paper`, `--profile ithildin-paper` for `inside`, and paper's account for `--key-account` with `--profile ithildin-shadow` for `outside`. Expect every line to start `held` or `service-linked`, the owner's role among them, and `exit 0`, before [#153](https://github.com/l3a0/ithildin-runtime/issues/153) writes the key. The session's five reads of its own are real calls, so they decide whether the owner's role is refused. Where those five hold and only the simulator's line for the owner's role fails, record that on [#324](https://github.com/l3a0/ithildin-runtime/issues/324), which owns the drill's simulator check.
 
 Record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) which environments hold their policy and the drill's outcome, naming no account id.
 
@@ -1309,20 +1310,27 @@ Record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) which envi
 
 A merge that changes `infra/organization/<e>.json` reaches the account only when the owner updates the policy by hand.
 
-1. Fetch the file at the new merge commit, and set `policy` and `account` as steps 2 and 3 above do.
-2. Run step 4's `diff` before the update. Its output is what the update changes, and stands in for a plan. Answer no to anything the merge does not mean.
-3. Run `aws organizations update-policy --policy-id "$policy" --content "$(jq -c . "$e.json")"`, then step 4 again, and expect `same`.
-4. On paper, run the key-read drill again, as step 5 says.
+1. Fetch the file at the new merge commit, and set `account` as step 2 above does and `policy` from the `list-policies` command under step 3.
+2. Compare what is attached with the file, one line of JSON per line, before the update. The output is what the update changes, and stands in for a plan. Stop on anything the merge does not mean.
+
+   ```bash
+   diff <(aws organizations describe-policy --policy-id "$policy" --query Policy.Content --output text | jq -S .) <(jq -S . "$e.json")
+   ```
+
+3. Run `aws organizations update-policy --policy-id "$policy" --content "$(jq -c . "$e.json")"`, then step 4 above, and expect `same`.
+4. On paper, run the key-read drill again, as step 5 above says.
+
+To undo an update, fetch the file at the commit before the merge, and run sub-steps 2 and 3 with it. That restores the policy without the gap a detach leaves.
 
 #### Detach a policy that refuses too much
 
-Where a policy refuses something it should not, such as execution's own read of its key, detach it. That restores the account at once.
+Where a policy refuses something it should not, such as execution's own read of its key, and the update above cannot restore an earlier file in time, detach it. That restores the account at once. Set `account` and `policy` first, as the change steps do.
 
 ```bash
 aws organizations detach-policy --policy-id "$policy" --target-id "$account"
 ```
 
-Then fix the file on a branch, merge it, and attach it again by the steps above. While it is detached, nothing refuses the broker path to the account's administrator, so no key is written and no session runs on that account until it is attached again.
+Record the detach on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. Then fix the file on a branch, merge it, and attach it again by the steps above. While it is detached, nothing refuses the broker path to the account's administrator. A key already written stays readable by the owner's role, so no agent session runs on the owner's login for that account, and no new key is written, until the policy is attached again.
 
 ### Work on shadow's VM
 
@@ -1535,8 +1543,8 @@ The drill is recorded as held only where both steps held. Until the account hold
 
    Expect one line for each role but execution's, then five for the session's own reads, every line starting `held` or `service-linked`, and `exit 0`. Two kinds of line differ from that today.
 
-   - **The owner's role, `OrganizationAccountAccessRole`, holds only once the account holds its service control policy.** The role's own policy is AWS's `AdministratorAccess`, so only the account's policy, which [#479](https://github.com/l3a0/ithildin-runtime/issues/479) builds, refuses it the broker path. That policy reads the caller's role by the `aws:PrincipalArn` key, and IAM's simulator applies it only where the check gives that key, so the check gives each role's own ARN. Before the policy is attached, expect the role's line and the session's five reads to fail, and the drill to be recorded as failed. A `held` on any of those six lines before then means the check did not work, because the role is known to be allowed.
-   - **AWS's own service-linked roles, at the path `/aws-service-role/`, show apart where AWS's policy grants a read.** Their names usually start `AWSServiceRoleFor`, but the check goes by the path. [AutoScalingServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AutoScalingServiceRolePolicy.html) and [AmazonSSMServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMServiceRolePolicy.html) each allow `ssm:GetParameters` on every parameter, so their lines start `service-linked` where shadow's account holds the role. The run on 2026-12-04 printed one, for Auto Scaling's. Only the AWS service can assume such a role, and nobody can widen its policy. The route it leaves, a launch template that names the key as its image, rests on the account's service control policy, which refuses a change to a launch template, an image or the VM's group to every principal but the owner's role and the VM change credential, as [#479](https://github.com/l3a0/ithildin-runtime/issues/479) builds. A service control policy binds no service-linked role, so the check gives the simulator no `aws:PrincipalArn` for one, and its line shows what its own policy grants. A service-linked role whose simulation left out a decision, or gave no answer, still fails.
+   - **The owner's role, `OrganizationAccountAccessRole`, holds only once the account holds its service control policy.** The role's own policy is AWS's `AdministratorAccess`, so only the account's policy, which [#479](https://github.com/l3a0/ithildin-runtime/issues/479) builds, refuses it the broker path. That policy reads the caller's role by the `aws:PrincipalArn` key, which IAM's simulator fills in itself, so the check sees the policy as a real call does. Before the policy is attached, expect the role's line and the session's five reads to fail, and the drill to be recorded as failed. A `held` on any of those six lines before then means the check did not work, because the role is known to be allowed.
+   - **AWS's own service-linked roles, at the path `/aws-service-role/`, show apart where AWS's policy grants a read.** Their names usually start `AWSServiceRoleFor`, but the check goes by the path. [AutoScalingServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AutoScalingServiceRolePolicy.html) and [AmazonSSMServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMServiceRolePolicy.html) each allow `ssm:GetParameters` on every parameter, so their lines start `service-linked` where shadow's account holds the role. The run on 2026-12-04 printed one, for Auto Scaling's. Only the AWS service can assume such a role, and nobody can widen its policy. The routes they leave rest on the account's service control policy, which [#479](https://github.com/l3a0/ithildin-runtime/issues/479) builds. A launch template that names the key as its image would have Auto Scaling read it, and the policy refuses a change to a launch template, an image or the VM's group to every principal but the owner's role and the VM change credential. A maintenance window's task that names no role of its own would run under Systems Manager's, and the policy refuses a maintenance window to every principal but the owner's role. A service control policy binds no service-linked role in a real call, and AWS does not say whether its simulator leaves the account's policy out for one. So once the policy is attached, Auto Scaling's line must still start `service-linked`. A `held` there means the simulator applied the policy to a role it does not bind, so record the run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) as unsettled rather than held. A service-linked role whose simulation left out a decision, or gave no answer, still fails.
 
 2. **The roles of another account.** The test account's owner role may do anything in its own account, so only shadow's side can refuse its read. The check reads the key by its full ARN, which is the only name a read across accounts takes. It runs under the test account's profile from [Reach the test account](#reach-the-test-account), called `ithildin-test` here.
 
