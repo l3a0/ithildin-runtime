@@ -247,7 +247,7 @@ limit_environment_to_main() {
     if [[ "$env_policy" == *'"status":"404"'* ]]; then
       env_policy="absent"
     else
-      echo "environment: $env_name cannot be read, so the script stops here (gh answered: $env_policy)" >&2
+      echo "environment: $env_name cannot be read, so the script stops here (gh answered: ${env_policy:-nothing})" >&2
       exit 1
     fi
   fi
@@ -273,7 +273,7 @@ limit_environment_to_main() {
       if [[ "$branch_policies" == *'"status":"404"'* ]]; then
         branch_policies=""
       else
-        echo "environment: $env_name, its branch policies cannot be read, so the script stops here (gh answered: $branch_policies)" >&2
+        echo "environment: $env_name, its branch policies cannot be read, so the script stops here (gh answered: ${branch_policies:-nothing})" >&2
         exit 1
       fi
     fi
@@ -355,7 +355,9 @@ limit_environment_to_main paper
 # "<type>:<id>,... <prevent_self_review> bypass:<bool>", or "none bypass:<bool>"
 # with no reviewer rule; the branch rule as JSON; and the wait timer. An
 # environment that does not exist prints "absent", "null" and 0, and a read
-# that fails otherwise prints "unreadable", then what `gh` answered.
+# that fails otherwise prints "unreadable", then what `gh` answered on one line,
+# or "nothing" where it printed nothing, because `read` with a tab in IFS merges
+# two tabs in a row and would shift the wait timer into the answer's place.
 read_environment() {
   local found
   # shellcheck disable=SC2016 # the $e is jq's, not the shell's
@@ -373,14 +375,15 @@ read_environment() {
   elif [[ "$found" == *'"status":"404"'* ]]; then
     printf 'absent\tnull\t0\n'
   else
-    printf 'unreadable\t%s\t0\n' "${found//$'\n'/ }"
+    found="${found//[$'\t\n']/ }"
+    printf 'unreadable\t%s\t0\n' "${found:-nothing}"
   fi
 }
 
 require_owner_review() {
   local env_name="$1" stage="${2:-}" owner owner_id owner_type want current branch_rule wait_timer body
   if ! owner="$(gh api "repos/$repo" --jq '"\(.owner.id) \(.owner.type)"' 2>/dev/null)"; then
-    echo "environment: $env_name, cannot read the owner of $repo" >&2
+    echo "environment: $env_name, cannot read the owner of $repo, so the script stops here (gh answered: ${owner:-nothing})" >&2
     exit 1
   fi
   read -r owner_id owner_type <<<"$owner"
@@ -409,12 +412,16 @@ require_owner_review() {
     if [[ -n "$dry_run" ]]; then
       echo "[dry-run] with the body $body" >&2
       echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass" >&2
-      if [[ "$stage" == "before-main" && "$current" == absent ]]; then
-        echo "[dry-run] a new environment reads back with bypass on, so a real first run stops there, before main may deploy" >&2
+      if [[ "$stage" == "before-main" && "$current" != *" bypass:false" ]]; then
+        echo "[dry-run] $env_name is new or allows administrators to bypass its reviewer, so a real run stops after this write, before main may deploy" >&2
       fi
       return 0
     fi
-    IFS=$'\t' read -r current _ _ <<<"$(read_environment "$env_name")"
+    IFS=$'\t' read -r current branch_rule _ <<<"$(read_environment "$env_name")"
+    if [[ "$current" == "unreadable" ]]; then
+      echo "environment: $env_name cannot be read back, so the script stops here (gh answered: $branch_rule)" >&2
+      exit 1
+    fi
     if [[ "${current% bypass:*}" != "$want" ]]; then
       echo "environment: $env_name reads back as '${current% bypass:*}', not the owner alone with self-review allowed" >&2
       exit 1

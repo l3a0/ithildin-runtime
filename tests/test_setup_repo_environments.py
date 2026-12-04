@@ -34,13 +34,20 @@ pytestmark = pytest.mark.skipif(
 # a GET of an environment gives the environment or exits 1 with a 404's body, and --jq
 # runs the expression through jq, as gh does. The environment GETs are counted, and one
 # whose number is in `fail_gets` exits 1 with the body of the state's `fail_status`, 502
-# unless it says otherwise. A PUT is appended to
+# unless it says otherwise. `fail_policy_gets` fails every read of the branch policies the
+# same way, and `fail_posts` fails the write that allows a branch. With `fail_empty` set, a
+# failed read prints nothing, as gh does when the connection or its login fails, and an
+# owner of None fails the read of the repository that way too. With CLICOLOR_FORCE or
+# GH_FORCE_TTY set, a 404's body is indented and coloured, as gh prints it. A PUT is
+# appended to
 # puts.json and, unless the state says to ignore it, rewrites the environment from its
 # body, dropping the reviewers a PUT leaves out. A new environment's administrator bypass
 # is the state's `new_bypass`. An environment's `policies` lists the branches its
 # deployment branch policies admit, and `post_drops_reviewers` makes adding one drop the
 # reviewers, which GitHub does not do as far as its documentation says, so the check after
 # `main` is allowed has something to find.
+FIRST_STOP = "so a real run stops after this write, before main may deploy"
+
 FAKE_GH = r"""
 import json, subprocess, sys
 from pathlib import Path
@@ -73,6 +80,10 @@ NOT_FOUND = '{"message":"Not Found","status":"404"}'
 if os.environ.get("CLICOLOR_FORCE") or os.environ.get("GH_FORCE_TTY"):
     # gh prints an error body indented and coloured once colour is forced.
     NOT_FOUND = '{\n  \x1b[1;34m"status"\x1b[m: \x1b[32m"404"\x1b[m\n}'
+def fail(status="502"):
+    if not state.get("fail_empty"):
+        print(json.dumps({"message": "Failed", "status": status}, separators=(",", ":")))
+    sys.exit(1)
 def out(doc):
     text = json.dumps(doc)
     if jq is not None:
@@ -92,15 +103,13 @@ envs = state.setdefault("envs", {})
 if len(parts) == 6:
     env = envs.get(name)
     if method == "GET" and state.get("fail_policy_gets"):
-        print('{"message":"Server Error","status":"502"}')
-        sys.exit(1)
+        fail(state.get("fail_status", "502"))
     if env is None:
         print(NOT_FOUND)
         sys.exit(1)
     if method == "POST":
         if state.get("fail_posts"):
-            print('{"message":"Server Error","status":"502"}')
-            sys.exit(1)
+            fail()
         env.setdefault("policies", []).append(fields["name"])
         if state.get("post_drops_reviewers"):
             rules = env["protection_rules"]
@@ -113,9 +122,7 @@ if method == "GET":
     state["gets"] = state.get("gets", 0) + 1
     save()
     if state["gets"] in state.get("fail_gets", []):
-        status = state.get("fail_status", "502")
-        print(json.dumps({"message": "Failed", "status": status}, separators=(",", ":")))
-        sys.exit(1)
+        fail(state.get("fail_status", "502"))
     if name not in envs:
         print(NOT_FOUND)
         sys.exit(1)
@@ -376,7 +383,8 @@ def test_a_read_back_that_fails_stops_and_names_it(tmp_path: Path) -> None:
     state = {"owner": USER, "new_bypass": False, "fail_gets": [2]}
     done, puts, _ = _run(tmp_path, state)
     assert done.returncode == 1, done
-    assert "paper-vm reads back as 'unreadable'" in done.stderr
+    assert "paper-vm cannot be read back, so the script stops here (gh answered:" in done.stderr
+    assert '"status":"502"' in done.stderr
     assert SUCCESS not in done.stdout
     assert len(puts) == 1
 
@@ -387,7 +395,7 @@ def test_a_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert puts == []
     assert "[dry-run] gh api --method PUT repos/o/r/environments/paper-vm" in done.stderr
     assert '"reviewers": [{"type": "User", "id": 42}]' in done.stderr
-    assert "a real first run stops there" not in done.stderr
+    assert FIRST_STOP not in done.stderr
     assert "paper-vm" not in after.get("envs", {})
 
 
@@ -397,10 +405,8 @@ def test_a_dry_run_of_the_whole_section_says_once_where_a_real_first_run_stops(
     done, puts, after = _run(tmp_path, {"owner": USER}, dry_run=True, whole_section=True)
     assert done.returncode == 0, done
     assert puts == []
-    assert done.stderr.count("a real first run stops there") == 1
-    assert done.stderr.index("a real first run stops there") < done.stderr.index(
-        "deployment-branch-policies"
-    )
+    assert done.stderr.count(FIRST_STOP) == 1
+    assert done.stderr.index(FIRST_STOP) < done.stderr.index("deployment-branch-policies")
     assert "paper-vm" not in after.get("envs", {})
 
 
@@ -461,19 +467,29 @@ def test_a_failed_read_in_the_branch_step_stops_before_any_write(
     state = {"owner": USER, "fail_gets": [2, 3], "fail_status": status, "envs": {"paper-vm": env}}
     done, puts, after = _run(tmp_path, state, whole_section=True)
     assert done.returncode == 1, done
-    assert "paper-vm cannot be read, so the script stops here" in done.stderr
+    assert "paper-vm cannot be read, so the script stops here (gh answered:" in done.stderr
+    assert f'"status":"{status}"' in done.stderr
     assert puts == []
     assert after["envs"]["paper-vm"].get("policies", []) == []
     assert after["envs"]["paper-vm"]["protection_rules"] == env["protection_rules"]
 
 
+@pytest.mark.parametrize("status", ["502", "403"])
 def test_a_failed_read_of_the_branch_policies_stops_before_main_is_allowed(
-    tmp_path: Path,
+    tmp_path: Path, status: str
 ) -> None:
-    state = {"owner": USER, "fail_policy_gets": True, "envs": {"paper-vm": _env()}}
+    state = {
+        "owner": USER,
+        "fail_policy_gets": True,
+        "fail_status": status,
+        "envs": {"paper-vm": _env()},
+    }
     done, puts, after = _run(tmp_path, state, whole_section=True)
     assert done.returncode == 1, done
-    assert "its branch policies cannot be read, so the script stops here" in done.stderr
+    assert "its branch policies cannot be read, so the script stops here (gh answered:" in (
+        done.stderr
+    )
+    assert f'"status":"{status}"' in done.stderr
     assert "allowing main" not in done.stdout
     assert after["envs"]["paper-vm"].get("policies", []) == []
     assert puts == []
@@ -516,7 +532,7 @@ def test_a_dry_run_on_an_existing_environment_says_no_first_run_stop(tmp_path: P
     done, puts, _ = _run(tmp_path, state, dry_run=True, whole_section=True)
     assert done.returncode == 0, done
     assert puts == []
-    assert "a real first run stops there" not in done.stderr
+    assert FIRST_STOP not in done.stderr
 
 
 CUSTOM = {"protected_branches": False, "custom_branch_policies": True}
@@ -530,8 +546,15 @@ PROTECTED = {"protected_branches": True, "custom_branch_policies": False}
         ({"deployment_branch_policy": None}, [CUSTOM], ["main"]),
         ({"deployment_branch_policy": PROTECTED}, [], []),
         ({"deployment_branch_policy": CUSTOM, "policies": ["main"]}, [], ["main"]),
+        ({"deployment_branch_policy": CUSTOM, "policies": ["main-old"]}, [], ["main-old", "main"]),
     ],
-    ids=["absent", "open-to-every-branch", "protected-branches", "already-allows-main"],
+    ids=[
+        "absent",
+        "open-to-every-branch",
+        "protected-branches",
+        "already-allows-main",
+        "allows-only-a-branch-named-like-main",
+    ],
 )
 def test_limit_environment_to_main_on_an_environment_with_no_reviewer(
     tmp_path: Path, start: dict | None, writes: list, policies: list
@@ -542,6 +565,45 @@ def test_limit_environment_to_main_on_an_environment_with_no_reviewer(
     assert done.returncode == 0, done
     assert [p["body"]["deployment_branch_policy"] for p in puts] == writes
     assert after["envs"]["test"].get("policies", []) == policies
+
+
+def test_a_dry_run_that_rewrites_an_environment_with_bypass_on_says_where_a_real_run_stops(
+    tmp_path: Path,
+) -> None:
+    state = {"owner": USER, "envs": {"paper-vm": _env("Team:9", bypass=True)}}
+    done, puts, _ = _run(tmp_path, state, dry_run=True, whole_section=True)
+    assert done.returncode == 0, done
+    assert puts == []
+    assert done.stderr.count(FIRST_STOP) == 1
+
+
+@pytest.mark.parametrize(
+    ("state", "calls", "stop"),
+    [
+        ({"owner": None}, None, "cannot read the owner of o/r, so the script stops here"),
+        ({"fail_gets": [1]}, None, "paper-vm cannot be read, so the script stops here"),
+        ({"fail_gets": [2]}, None, "paper-vm cannot be read back, so the script stops here"),
+        (
+            {"fail_gets": [1]},
+            ["limit_environment_to_main paper-vm"],
+            "paper-vm cannot be read, so the script stops here",
+        ),
+        (
+            {"fail_policy_gets": True, "envs": {"paper-vm": _env()}},
+            ["limit_environment_to_main paper-vm"],
+            "its branch policies cannot be read, so the script stops here",
+        ),
+    ],
+    ids=["owner", "environment", "read-back", "branch-step", "branch-policies"],
+)
+def test_a_read_that_fails_with_nothing_printed_says_gh_answered_nothing(
+    tmp_path: Path, state: dict, calls: list | None, stop: str
+) -> None:
+    state = {"owner": USER, "new_bypass": False, "fail_empty": True, **state}
+    done, puts, _ = _run(tmp_path, state, calls=calls)
+    assert done.returncode == 1, done
+    assert f"{stop} (gh answered: nothing)" in done.stderr
+    assert len(puts) == (1 if "back" in stop else 0)
 
 
 def test_a_dry_run_on_an_existing_environment_with_bypass_on_runs_to_its_end(
