@@ -746,8 +746,9 @@ def test_paper_vm_is_the_last_environment_the_script_makes() -> None:
     assert "paper-vm" not in environments[:-3]
     assert environments.index("paper-promotion") < len(environments) - 3
     assert calls[-1].start() < text.index("# --- Reserved human steps")
-    # Every call is at the top level, where the search above sees it, and nothing but the two
-    # functions and read_environment, which they call, reaches an environment.
+    # Every call is at the top level, where the search above sees it, and no line of code but
+    # the two functions' and read_environment's, which require_owner_review calls, names an
+    # environment's path, so no environment is made, or read, any other way.
     mentions = [
         line
         for line in text.splitlines()
@@ -765,7 +766,12 @@ def test_paper_vm_is_the_last_environment_the_script_makes() -> None:
     outside = text
     for body in bodies:
         outside = outside.replace(body, "")
-    assert "environments/" not in outside
+    outside = "\n".join(line for line in outside.splitlines() if not line.lstrip().startswith("#"))
+    assert "/environments" not in outside
+    # A call chained to another on one line, or a file sourced from elsewhere, could make an
+    # environment the search above does not see.
+    assert not any(re.search(r";|&&|\|\|", call.group()) for call in calls)
+    assert not re.search(r"^\s*(?:source|\.)\s", text, re.M)
 
 
 def test_the_environment_the_script_makes_is_the_one_the_vm_change_role_trusts() -> None:
