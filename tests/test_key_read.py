@@ -1309,6 +1309,9 @@ def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
     )
     held = f"`exit {key_read.HELD}`"
     assert held in outcome[heads[2]] and held in outcome[heads[3]]
+    # The earlier file goes back at once only after an unbroken attachment that passed.
+    assert "stayed attached since the last drill recorded there" in outcome[heads[0]]
+    assert "and that drill passed" in outcome[heads[0]]
     # The `paper=` line prints no `exit` line by design, so the rule counts commands only.
     assert "one of the three commands printing no `exit` line" in outcome[heads[2]]
 
@@ -1341,7 +1344,19 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     four = attach[attach.index("4. **Wait the minutes") : attach.index("5. **Put shadow's file")]
     commands = [line for line in four.splitlines() if "key_read" in line]
     assert len(commands) == 3
-    assert "--profile marketlake-key-read-drill --probe-own-account;" in commands[2]
+    # Change step 4 judges paper by these same three commands, so each is pinned whole.
+    run_ = "uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read"
+    paper = '--environment paper --key-account "${paper:?}"'
+    for command, expected in zip(
+        commands,
+        (
+            f"{run_} inside --environment paper --profile ithildin-paper; ",
+            f"{run_} outside {paper} --profile ithildin-shadow; ",
+            f"{run_} outside {paper} --profile marketlake-key-read-drill --probe-own-account; ",
+        ),
+        strict=True,
+    ):
+        assert command.strip() == f'{expected}echo "exit $?"', command
     # Every read from marketlake's account, here and in the drill's step 3, probes first.
     from_marketlake = [
         line for line in page.splitlines() if "key_read outside" in line and "marketlake" in line
