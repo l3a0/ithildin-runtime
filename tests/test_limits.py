@@ -61,7 +61,7 @@ def test_the_issues_sample_blob_parses() -> None:
 
 
 def test_a_limit_this_release_does_not_read_halts_the_caps_alone() -> None:
-    """The stored-halt drill's field halts `parse_caps` and changes no other reader of the blob."""
+    """The drill's planted field halts `parse_caps` and changes no answer of the other parsers."""
     planted = blob(
         LIMITS | {"drill_planted": "2026-12-04"},
         release_needs_blob=False,

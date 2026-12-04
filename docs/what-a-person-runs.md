@@ -1540,28 +1540,36 @@ The row `A stage stored a halt that names no earlier one` asks for one stage's o
 
 Run it on a session day, once the plan is stored, in a session where no other drill acts on the decision. Plant the field about 20 minutes before close−20, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. Shadow decides once a session, so the restore only has to land before the next session's decision, and it goes in as soon as the halt is seen.
 
-1. **Keep the original caps** in the machine's own config directory, and note the SHA-256 the last command prints. The copy refuses to overwrite an earlier one, because a second copy taken after step 2 would hold the planted field and step 4's check would then pass on it.
+1. **Keep the original caps** in the machine's own config directory. The read prints the version of the caps S3 holds, and the last command prints the copy's SHA-256. Note both, and stop before step 2 unless both printed. The read refuses to overwrite an earlier copy and says so, because a second copy taken after step 2 would hold the planted field and step 4's check would then pass on it.
 
    ```bash
    mkdir -p ~/.config/ithildin-runtime/drills
-   test ! -e ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json && aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/accounts/shadow1/caps.json ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json
+   test ! -e ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json && aws s3api get-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key accounts/shadow1/caps.json ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json --query VersionId --output text || echo "no copy taken: one of this date exists, or the read failed"
    shasum -a 256 ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json
    ```
 
-2. **Plant the field.**
+2. **Plant the field.** The planted caps go to a file first, and the upload runs only where `jq` read the copy and wrote them, so a missing copy or a mistyped date uploads nothing.
 
    ```bash
-   jq -c '.limits.drill_planted = "<YYYY-MM-DD>"' ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json | aws s3 cp --profile ithildin-shadow --region us-east-1 - s3://ithildin-runtime-shadow/accounts/shadow1/caps.json
+   jq -e -c '.limits.drill_planted = "<YYYY-MM-DD>"' ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json > ~/.config/ithildin-runtime/drills/planted-shadow1-<YYYY-MM-DD>.json && aws s3 cp --profile ithildin-shadow --region us-east-1 ~/.config/ithildin-runtime/drills/planted-shadow1-<YYYY-MM-DD>.json s3://ithildin-runtime-shadow/accounts/shadow1/caps.json
    ```
 
-3. **Expect the halt's page** on the phone soon after close−20, titled `ithildin shadow: monitoring.halt:` and a 16-character digest, whose body opens `shadow monitoring: execution/recover stored a halt at the decision of <time>Z: the caps blob holds 'drill_planted', which this release does not read`. Expect no other page naming the halt at the decision, because risk, portfolio and the send pass recover's halt on and monitoring pages only the halt that names no earlier one. `uv run --locked --extra ithildin ithildin status --account shadow1` shows recover halted and the stages after it halted on recover's result. Where the account holds a position, expect also, about 5 minutes after the close, the daily report's pages that its `fall` and `worst-loss` figures are missing, naming recover's result. They need no action. The comparison with the replay reads the decision as matched, because the send stage halted on an input's halt, so the session counts toward shadow's health on its digest until [#440](https://github.com/l3a0/ithildin-runtime/issues/440) leaves a drilled session out.
-4. **Restore the caps** from the copy, then read them back. Expect the SHA-256 of step 1, and `true` from the check that the field is gone. Where either differs, restore again from the copy and read back again before the next session's decision. Where the caps are not restored by then, that decision halts too and pages again, because a halt's page is claimed once in each run and each session is a run of its own.
+3. **Expect the halt's page** on the phone soon after close−20, titled `ithildin shadow: monitoring.halt:` and a 16-character digest, whose body opens `shadow monitoring: execution/recover stored a halt at the decision of <time>Z: the caps blob holds 'drill_planted', which this release does not read`. Expect no other `monitoring.halt` page, because risk, portfolio and the send pass recover's halt on and monitoring pages only the halt that names no earlier one. `uv run --locked --extra ithildin ithildin status --account shadow1` shows recover halted and the stages after it halted on recover's result. Where the account holds a position, expect also, about 5 minutes after the close, the daily report's page that its `worst-loss` figure is missing, naming recover's result. Its `fall` figure pages missing too only where no earlier session stored a valuation. These pages need no action. The comparison with the replay reads the decision as matched, because the send stage halted on an input's halt, so the session counts toward shadow's health on its digest until [#440](https://github.com/l3a0/ithildin-runtime/issues/440) leaves a drilled session out.
+4. **Restore the caps** from the copy, then read them back. Expect the SHA-256 of step 1, and `true` from the check that the field is gone.
 
    ```bash
    aws s3 cp --profile ithildin-shadow --region us-east-1 ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json s3://ithildin-runtime-shadow/accounts/shadow1/caps.json
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/accounts/shadow1/caps.json - | shasum -a 256
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/accounts/shadow1/caps.json - | jq '.limits | has("drill_planted") | not'
    ```
+
+   Where the copy is missing or either check differs, put back the version step 1 printed, which the bucket keeps because it is versioned, and run the two reads again.
+
+   ```bash
+   aws s3api copy-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key accounts/shadow1/caps.json --copy-source 'ithildin-runtime-shadow/accounts/shadow1/caps.json?versionId=<version from step 1>'
+   ```
+
+   Do this before the next session's decision. Where the caps are not restored by then, that decision halts too and pages again, because a halt's page is claimed once in each run and each session is a run of its own.
 
 Record with `--drill stored-halt --push arrived` where the halt's page arrived on shadow's own topic, the stages after recover passed its halt on, and the restored caps match step 1's SHA-256 with the field gone. Record with `--outcome failed` otherwise, with `--push arrived` or `--push missing` as the page came.
 

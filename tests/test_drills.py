@@ -154,6 +154,7 @@ def _tables() -> dict[tuple[str, str], str]:
         if not heading:
             heading = cells[0]
         elif not line.startswith("| ---"):
+            assert (cells[0], cells[-1]) not in found, line
             found[(cells[0], cells[-1])] = heading
     return found
 
@@ -166,7 +167,8 @@ def test_a_drill_records_a_push_exactly_where_its_row_raises_an_alarm(drill: str
 
 
 def test_no_drill_the_tool_records_asks_for_an_email() -> None:
-    # The runbook's short-name table has no email column, so a drill that asks for one needs it.
+    # The runbook's short-name table has no email column yet. The first drill that asks for an
+    # email adds one, and replaces this test with a comparison against that column.
     assert [name for name, drill in DRILLS.items() if drill.email] == []
 
 
