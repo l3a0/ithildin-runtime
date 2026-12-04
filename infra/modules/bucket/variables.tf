@@ -105,3 +105,19 @@ variable "lifecycle_rules" {
     error_message = "A lifecycle rule cannot both expire current versions by age and remove old delete markers. Give each its own rule."
   }
 }
+
+variable "cross_account_reads" {
+  description = "Reads the policy allows principals of another account, whose own role policy must allow the same, since such a read needs both. Each lists its principals and the object keys they may read, with IAM's wildcards, and lets them list the bucket, because a missing key answers 404 only to a principal that may list it. A grant with no principals adds nothing. Each principal must also be in allowed_principal_arns, and must exist when the policy is applied, since S3 refuses a policy naming a role that does not."
+  type = list(object({
+    sid            = string
+    principal_arns = list(string)
+    keys           = list(string)
+  }))
+  default  = []
+  nullable = false
+
+  validation {
+    condition     = alltrue([for g in var.cross_account_reads : can(regex("^[A-Za-z0-9]+$", g.sid)) && length(g.keys) > 0 && alltrue([for k in g.keys : !startswith(k, "/") && !can(regex("^[*?/]+$", k))])])
+    error_message = "A cross-account read has a Sid of letters and digits and at least one key, none of which is the whole bucket or starts with a slash."
+  }
+}

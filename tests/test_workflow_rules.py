@@ -13,12 +13,15 @@ rule 6, "GitHub's tokens reach a role only from one workflow file on `main`", an
    `WRITERS` names, with exactly those scopes and that environment. Adding one is a change
    to this file, which a review reads beside 07-deployment.md's table of who holds what.
 3. Such a job runs only on a push or a manual dispatch on `main`: its workflow runs on a
-   push to `main` alone, or the job's `if` is one of `MAIN_CONDITIONS`, word for word.
+   push to `main` alone, or the job's `if` is one of `MAIN_CONDITIONS`, word for word. A
+   workflow `SCHEDULED` names, the promotion job's, runs on its schedule instead, and its
+   job's `if` is `SCHEDULE_CONDITION`, word for word.
 4. A workflow with such a job runs on nothing but `WRITER_TRIGGERS`, and a push there is
-   to `main` alone. Many events run `main`'s code on a stranger's act, `discussion`,
-   `watch` and `fork` among them, so the lint lists what is allowed rather than what is
-   not. No workflow at all runs on `pull_request_target`, `workflow_run`, `issues` or
-   `issue_comment`.
+   to `main` alone. A workflow `SCHEDULED` names runs on its schedule and nothing else, so
+   it has no manual dispatch that could choose when a promotion runs. Many events run
+   `main`'s code on a stranger's act, `discussion`, `watch` and `fork` among them, so the
+   lint lists what is allowed rather than what is not. No workflow at all runs on
+   `pull_request_target`, `workflow_run`, `issues` or `issue_comment`.
 5. Every action is pinned to a full commit hash, and every job calls only a workflow in
    this repository.
 6. Every checkout sets `persist-credentials: false`, so no later step finds the token in
@@ -56,6 +59,12 @@ MAIN_CONDITIONS = {
     "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
     " && github.ref == 'refs/heads/main'",
 }
+# The workflows whose job holding a token runs on a schedule alone, and the one condition
+# that keeps it to main. GitHub runs a schedule on the default branch's head, and the
+# condition says so for a reader. 07-deployment.md's environment rule 6 adds the promotion
+# job to these lists.
+SCHEDULED = {"promote.yml"}
+SCHEDULE_CONDITION = "github.event_name == 'schedule' && github.ref == 'refs/heads/main'"
 
 # Each job that holds a write or a token, or runs in a GitHub environment: its scopes
 # and its environment. 07-deployment.md's "Which job holds which permission" says why.
@@ -71,6 +80,8 @@ WRITERS: dict[tuple[str, str], tuple[frozenset[str], str | None]] = {
     ("infra.yml", "apply"): (frozenset({"id-token"}), "test"),
     ("infra.yml", "apply-shadow"): (frozenset({"id-token"}), "shadow"),
     ("infra.yml", "apply-paper"): (frozenset({"id-token"}), "paper"),
+    # The promotion role trusts promote.yml on main in the paper-promotion environment.
+    ("promote.yml", "promote"): (frozenset({"id-token"}), "paper-promotion"),
     # Pages trusts the token, through the github-pages environment, which admits main
     # alone. EXCEPTIONS says why the board's triggers are allowed.
     ("board.yml", "board"): (frozenset({"pages", "id-token"}), None),
@@ -114,6 +125,8 @@ def _held(job: dict) -> frozenset[str]:
 
 
 def _main_only(name: str, loaded: dict, job: dict) -> bool:
+    if name in SCHEDULED:
+        return job.get("if") == SCHEDULE_CONDITION
     if _triggers(loaded) == {"push": {"branches": ["main"]}}:
         return True
     return job.get("if") in MAIN_CONDITIONS
@@ -174,7 +187,9 @@ def problems(name: str, loaded: dict) -> list[str]:
             if action.startswith("actions/checkout@"):
                 if (step.get("with") or {}).get("persist-credentials") is not False:
                     found.append(f"{where} checks out without persist-credentials: false")
-    if writes and name != "board.yml":
+    if name in SCHEDULED and set(_triggers(loaded)) != {"schedule"}:
+        found.append(f"{name} runs on more than its schedule")
+    if writes and name != "board.yml" and name not in SCHEDULED:
         extra = set(_triggers(loaded)) - WRITER_TRIGGERS
         if extra:
             found.append(f"{name} holds a token and runs on {', '.join(sorted(extra))}")
@@ -400,3 +415,24 @@ def test_every_opentofu_configuration_is_validated_and_tested() -> None:
     }
     matrix = _workflows()["infra.yml"]["jobs"]["validate"]["strategy"]["matrix"]["config"]
     assert sorted(matrix) == sorted(configurations)
+
+
+def test_the_promotion_job_runs_on_its_schedule_alone() -> None:
+    promote = copy.deepcopy(_workflows()["promote.yml"])
+    assert problems("promote.yml", promote) == []
+    promote[True]["workflow_dispatch"] = None
+    assert problems("promote.yml", promote) == ["promote.yml runs on more than its schedule"]
+    promote = copy.deepcopy(_workflows()["promote.yml"])
+    promote["jobs"]["promote"]["if"] = "github.event_name == 'schedule'"
+    assert problems("promote.yml", promote) == [
+        "promote.yml:promote holds a write or a token on more than a push to main"
+    ]
+
+
+def test_another_workflow_takes_no_schedule_with_a_token() -> None:
+    publish = _publish()
+    publish["jobs"]["deploy"]["if"] = SCHEDULE_CONDITION
+    publish[True]["schedule"] = [{"cron": "0 6 * * *"}]
+    found = problems("publish.yml", publish)
+    assert "publish.yml holds a token and runs on schedule" in found
+    assert "publish.yml:deploy holds a write or a token on more than a push to main" in found

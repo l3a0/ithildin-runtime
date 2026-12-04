@@ -35,7 +35,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.adapters.ready import NAMESPACE
-from ithildinruntime.core import Mode, keys
+from ithildinruntime.core import REPLAY_OUTPUT, REPLAY_STAGE, Mode, keys
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
 
 SHADOW = ENVIRONMENTS["shadow"]
@@ -736,11 +736,11 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     # the apply role's VM grants and the two boundaries, is refused here, where the
     # configuration is read as text.
     read, text = _configuration(MODULE)
-    assert read == ["main.tf", "outputs.tf", "roles.tf", "variables.tf"]
+    assert read == ["main.tf", "outputs.tf", "promotion.tf", "roles.tf", "variables.tf"]
     assert not re.search(r"^\s*module\s", text, re.MULTILINE)
     resources = [r for r in _resources(text) if r[0].startswith("aws_iam_")]
     policies = sorted(name for kind, name in resources if kind == "aws_iam_role_policy")
-    assert policies == ["apply", "deploy", "image", "process", "vm"]
+    assert policies == ["apply", "deploy", "image", "process", "promotion", "promotion_route", "vm"]
     managed = sorted(name for kind, name in resources if kind == "aws_iam_policy")
     assert managed == ["apply_vm", "route_boundary", "schedule_boundary"]
     # Every attachment of a managed policy, to a role, a user or a group, goes through the
@@ -794,6 +794,9 @@ BOOTSTRAPS = {
             "apply_changes_vm": "false",
             "simulated_broker": "false",
             "replay_reads": "false",
+            "promote_from": SHADOW.name,
+            "promotion_workflow": "promote.yml",
+            "push_destination_arn": "var.push_destination_arn",
             **_PASSED_ON,
         },
         {"budget_limit": "75", "lake_prefix": "lake", **_ADOPTS},
@@ -923,6 +926,8 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
         "aws_iam_instance_profile.image",
         "aws_iam_role_policy.image",
         "aws_iam_service_linked_role.imagebuilder",
+        # Paper's promotion role and check, which shadow never makes.
+        *(f"{kind}.{name}" for kind, name in _resources((MODULE / "promotion.tf").read_text())),
     }
     counted = {"aws_iam_policy.apply_vm", "aws_iam_role.deploy", "aws_iam_role_policy.deploy"}
     _, module = _configuration(MODULE)
@@ -948,8 +953,11 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     shadow = {p.stem: json.loads(p.read_text()) for p in POLICIES.glob("*.json")}
     paper = {p.stem: json.loads(p.read_text()) for p in PAPER_POLICIES.glob("*.json")}
     # Paper has no deploy role, its apply role holds no managed policy of VM grants, and it
-    # bakes no image of its own.
-    assert sorted(paper) == sorted(set(shadow) - {"deploy", "apply-vm", "image"})
+    # bakes no image of its own. Only paper has the promotion role and its check's route.
+    assert sorted(paper) == sorted(
+        (set(shadow) - {"deploy", "apply-vm", "image"}) | {"promotion", "promotion-route"}
+    )
+    del paper["promotion"], paper["promotion-route"]
     expected = {name: _papers(doc) for name, doc in shadow.items() if name in paper}
     # Paper's apply role passes neither the VM's role nor the image build's, and carries
     # the refusal of VM changes.
@@ -1226,3 +1234,133 @@ def test_no_role_changes_the_environment_tag_once_a_resource_exists(role) -> Non
     # A removal names no key, or every key, so it is refused whole.
     for resource in (ec2("vpc/vpc-1"), ec2("launch-template/lt-1"), ec2("instance/i-1")):
         assert [s for s in _policy(role) if _refuses(s, "ec2:DeleteTags", resource)]
+
+
+# Paper's promotion role, by the step of scripts/promote_paper.py that makes each call.
+# tests/test_promote_paper.py runs a promotion and holds every call it records to this file
+# too, so a step that starts a new read fails there, and a grant no step uses fails here.
+
+PAPER_BUCKET = f"arn:aws:s3:::{PAPER.bucket}"
+PAPER_ACCOUNT = PAPER.deployment.account
+SHADOW_RUN = keys.run_part(Mode.SHADOW, date(2026, 12, 2), date(2026, 12, 2))
+DIGEST = "sha256:" + SHA
+
+
+def paper(key: str) -> str:
+    return f"{PAPER_BUCKET}/{key}"
+
+
+PROMOTION_ROWS = [
+    # Steps 1 and 3: shadow's finished sessions and their health.
+    ("1, 3", "s3:ListBucket", BUCKET, True),
+    ("1", "s3:GetObject", obj(keys.run_stop_key(DEPLOYMENT, SHADOW_RUN)), True),
+    ("3", "s3:GetObject", obj(keys.run_halt_key(DEPLOYMENT, SHADOW_RUN)), True),
+    ("3", "s3:GetObject", obj(keys.plan_key(DEPLOYMENT, SHADOW_RUN)), True),
+    ("3", "s3:GetObject", obj(keys.result_key(DEPLOYMENT, SHADOW_RUN, AT, "data")), True),
+    ("3", "s3:GetObject", obj(keys.result_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE)), True),
+    (
+        "3",
+        "s3:GetObject",
+        obj(keys.output_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)),
+        True,
+    ),
+    # Steps 2, 4, 7 and 9: shadow's deploy records and block records.
+    ("2, 4", "s3:GetObject", obj(keys.deploy_record_key(DIGEST)), True),
+    ("7, 9", "s3:GetObject", obj(keys.blocked_record_key(DIGEST)), True),
+    # Steps 2, 7, 9 and 10: paper's pin, its promotion and block records.
+    ("2", "s3:GetObject", paper(keys.release_pin_key()), True),
+    ("2, 10", "s3:GetObject", paper(keys.promotion_record_key(DIGEST)), True),
+    ("7, 9", "s3:GetObject", paper(keys.blocked_record_key(DIGEST)), True),
+    # Step 8: whether paper is clear. Its halts and overrides are listed, never read.
+    ("8", "s3:ListBucket", PAPER_BUCKET, True),
+    ("8", "s3:GetObject", paper(keys.journal_entry_key(PAPER_ACCOUNT, 1)), True),
+    ("8", "s3:GetObject", paper(keys.caps_key(PAPER_ACCOUNT)), True),
+    ("8", "s3:GetObject", paper(keys.release_key(PAPER_ACCOUNT, SHA)), True),
+    ("8", "s3:GetObject", paper(keys.loss_stop_key(PAPER_ACCOUNT)), True),
+    ("8", "s3:GetObject", paper(keys.kill_switch_key(PAPER_ACCOUNT)), True),
+    ("8", "s3:GetObject", paper(keys.account_lease_key(PAPER_ACCOUNT)), True),
+    # Steps 10 and 11: the promotion record, then the pin.
+    ("10", "s3:PutObject", paper(keys.promotion_record_key(DIGEST)), True),
+    ("11", "s3:PutObject", paper(keys.release_pin_key()), True),
+    # No step reads these, so none is granted.
+    ("none", "s3:GetObject", paper(keys.account_halts_prefix(PAPER_ACCOUNT) + "x.json"), False),
+    ("none", "s3:GetObject", paper(f"accounts/{PAPER_ACCOUNT}/overrides/{SHA}.json"), False),
+    ("none", "s3:GetObject", paper(f"runs/{PAPER.deployment.name}/{SHADOW_RUN}/plan.json"), False),
+    ("none", "s3:GetObject", obj(f"heartbeats/{DEPLOYMENT}/x.json"), False),
+    ("none", "s3:GetObject", obj(f"journal/{ACCOUNT}/1.json"), False),
+    ("none", "s3:GetObject", obj(keys.release_pin_key()), False),
+    (
+        "none",
+        "s3:GetObject",
+        obj(f"runs/{DEPLOYMENT}/{SHADOW_RUN}/x/execution/send/broker-read-1.json"),
+        False,
+    ),
+    (
+        "none",
+        "s3:GetObject",
+        obj(f"runs/{DEPLOYMENT}/{SHADOW_RUN}/execution/recover/account.json"),
+        False,
+    ),
+    # It writes nothing in shadow, nothing else in paper, and deletes nothing.
+    ("none", "s3:PutObject", obj(keys.release_pin_key()), False),
+    ("none", "s3:PutObject", paper(keys.blocked_record_key(DIGEST)), False),
+    ("none", "s3:PutObject", paper(keys.deploy_record_key(DIGEST)), False),
+    ("none", "s3:PutObject", paper(keys.kill_switch_key(PAPER_ACCOUNT)), False),
+    ("none", "s3:DeleteObject", paper(keys.release_pin_key()), False),
+    ("none", "s3:DeleteObject", paper(keys.promotion_record_key(DIGEST)), False),
+    ("none", "iam:PassRole", "arn:aws:iam::000000000000:role/ithildin-paper-vm", False),
+    ("none", "ssm:GetParameter", parameter("/ithildin/paper/broker/key"), False),
+]
+
+
+@pytest.mark.parametrize(("step", "action", "resource", "expected"), PROMOTION_ROWS)
+def test_the_promotion_role_holds_each_read_and_write_beside_the_step_that_makes_it(
+    step, action, resource, expected
+) -> None:
+    if expected:
+        assert allowed("promotion", action, resource, folder=PAPER_POLICIES), step
+    else:
+        assert not allowed(
+            "promotion", action, resource, even_if_conditional=True, folder=PAPER_POLICIES
+        )
+
+
+def test_every_grant_of_the_promotion_role_is_some_steps() -> None:
+    # A resource no row's step reaches is a grant no step uses.
+    granted = [
+        (action, resource)
+        for s in _policy("promotion", PAPER_POLICIES)
+        if s["Effect"] == "Allow" and s["Sid"] != "ReportToThePromotionCheck"
+        for action in _listed(s["Action"])
+        for resource in _listed(s["Resource"])
+    ]
+    used = [(a, r) for step, a, r, expected in PROMOTION_ROWS if expected]
+    for action, resource in granted:
+        assert any(a == action and _matches([resource], r) for a, r in used), resource
+
+
+def test_a_promotion_record_is_created_once_and_never_written_over() -> None:
+    (refusal,) = [
+        s
+        for s in _policy("promotion", PAPER_POLICIES)
+        if s["Sid"] == "RefuseRewritingAPromotionRecord"
+    ]
+    assert refusal == {
+        "Sid": "RefuseRewritingAPromotionRecord",
+        "Effect": "Deny",
+        "Action": ["s3:PutObject"],
+        "Resource": [paper("release/promotions/*")],
+        "Condition": {"Null": {"s3:if-none-match": "true"}},
+    }
+
+
+def test_shadows_bucket_lets_the_promotion_role_read_exactly_what_its_policy_reads() -> None:
+    # A read across accounts needs both grants, so the two lists are one.
+    role = sorted(
+        resource.removeprefix(f"{BUCKET}/")
+        for s in _policy("promotion", PAPER_POLICIES)
+        if s["Effect"] == "Allow" and "s3:GetObject" in _listed(s["Action"])
+        for resource in _listed(s["Resource"])
+        if resource.startswith(f"{BUCKET}/")
+    )
+    assert sorted(_list(INFRA / "bucket" / "main.tf", "promotion_reads")) == role

@@ -52,6 +52,7 @@ __all__ = [
     "order_id",
     "output_key",
     "override_key",
+    "overrides_prefix",
     "page_claim_key",
     "page_sent_key",
     "pages_prefix",
@@ -498,8 +499,13 @@ def caps_key(account: str) -> str:
     return f"accounts/{_name(account, 'account')}/caps.json"
 
 
+def overrides_prefix(account: str) -> str:
+    """The folder of an account's overrides, which `override_key` writes into."""
+    return f"accounts/{_name(account, 'account')}/overrides/"
+
+
 def override_key(account: str, sha256: str) -> str:
-    return f"accounts/{_name(account, 'account')}/overrides/{_sha256(sha256)}.json"
+    return f"{overrides_prefix(account)}{_sha256(sha256)}.json"
 
 
 def release_key(account: str, sha256: str) -> str:

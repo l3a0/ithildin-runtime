@@ -31,7 +31,7 @@ provider "aws" {
 data "aws_caller_identity" "current" {}
 
 variable "promotion_principal_arns" {
-  description = "Paper's promotion role, which reads shadow's records from paper's account. Listing it only lifts the refusal of unlisted principals, and a read from another account also needs an Allow in this bucket's policy, so #205 adds both by an owner apply. Empty until then."
+  description = "Paper's promotion role, ithildin-paper-promotion, which reads shadow's records from paper's account. It is admitted, and allowed to list the bucket and read the keys promotion_reads names. Empty until the owner applies paper's bootstrap, which creates the role, because S3 refuses a policy naming a role that does not exist."
   type        = list(string)
   default     = []
   nullable    = false
@@ -53,7 +53,21 @@ locals {
   runtime_roles = [for c in ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"] :
     "${local.role}/ithildin-shadow-${c}"
   ]
-  vm_role     = "${local.role}/ithildin-shadow-vm"
+  vm_role = "${local.role}/ithildin-shadow-vm"
+
+  # What paper's promotion role reads here, the same keys its own policy names in
+  # infra/modules/bootstrap/promotion.tf, which tests/test_shadow_bootstrap.py holds equal:
+  # each finished session's records, its decisions' results and its comparison with a
+  # replay, and the deploy and block records.
+  promotion_reads = [
+    "runs/shadow/*/stop.json",
+    "runs/shadow/*/halt.json",
+    "runs/shadow/*/plan.json",
+    "runs/shadow/*/result.json",
+    "runs/shadow/*/monitoring/replay/replay.json",
+    "release/deploys/*",
+    "release/blocked/*",
+  ]
   deploy_role = "${local.role}/ithildin-shadow-deploy"
   apply_role  = "${local.role}/ithildin-shadow-apply"
 }
@@ -79,6 +93,11 @@ module "bucket" {
   stop_clearer_arns       = [local.owner_role]
   off_switch_clearer_arns = [local.owner_role]
   caps_writer_arns        = [local.owner_role]
+  cross_account_reads = [{
+    sid            = "LetPapersPromotion"
+    principal_arns = var.promotion_principal_arns
+    keys           = local.promotion_reads
+  }]
 
   # A runtime bucket's lifecycle may do only these three, as design.md's "Rule 1: Object
   # Lock and the lifecycle rules" says: expire heartbeats, expire the noncurrent versions
