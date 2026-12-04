@@ -14,3 +14,10 @@ def test_the_admin_role_bypasses_main_s_rules_on_pull_requests_only() -> None:
     # promote.yml, the workflow paper's promotion role trusts, with no pull request.
     (bypass,) = json.loads(RULESET.read_text("utf-8"))["bypass_actors"]
     assert bypass == {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "pull_request"}
+
+
+def test_the_ruleset_names_main_as_well_as_the_default_branch() -> None:
+    # With the default branch alone, an admin who changed the default branch would take
+    # main, and promote.yml on it, out of the ruleset.
+    include = json.loads(RULESET.read_text("utf-8"))["conditions"]["ref_name"]["include"]
+    assert include == ["~DEFAULT_BRANCH", "refs/heads/main"]

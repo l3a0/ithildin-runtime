@@ -299,9 +299,12 @@ limit_environment_to_main paper
 # promote.yml's scheduled job promotes shadow's healthy release to paper in this
 # environment. The promotion role's trust names it, so only a job on `main` in
 # it reaches the role. It has no reviewer, because the owner's merge is the
-# approval and the job runs on a schedule. Its two secrets, the promotion role's
-# ARN and healthchecks.io's read-only key, are the owner's to set, as
-# docs/what-a-person-runs.md says, and no other job reads the key.
+# approval and the job runs on a schedule, up to 56 slots a night that would
+# each wait for one. The only reviewer available is also the login agents run
+# on, so a reviewer would stop nothing that instruction does not. Its two
+# secrets, the promotion role's ARN and healthchecks.io's read-only key, are
+# the owner's to set, as docs/what-a-person-runs.md says, and no other job
+# reads the key.
 limit_environment_to_main paper-promotion
 
 # --- Reserved human steps ----------------------------------------------------
