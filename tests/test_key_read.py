@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -63,8 +64,10 @@ class Simulator:
         documents=None,
         widely=frozenset(),
         widely_lacking=(),
+        no_execution=False,
     ) -> None:
         self._roles = roles
+        self.no_execution = no_execution
         self.allowed = allowed
         self.left_out = left_out
         self.unanswered = unanswered
@@ -95,7 +98,16 @@ class Simulator:
         return tuple(self.widely_lacking)
 
     def roles(self):
-        return list(self._roles)
+        # Every shadow account holds execution's role, which its bootstrap makes.
+        listed = list(self._roles)
+        return (
+            listed
+            if self.no_execution or EXECUTION in dict(listed).values()
+            else [
+                *listed,
+                ("ithildin-shadow-execution", EXECUTION),
+            ]
+        )
 
     def decisions(self, role, actions, resources):
         self.asked.append((role, tuple(actions), tuple(resources)))
@@ -970,6 +982,18 @@ def test_inside_with_no_role_but_executions_is_unrun() -> None:
     assert code == key_read.UNRUN
 
 
+def test_inside_in_an_account_with_no_execution_role_is_unrun_and_simulates_nothing() -> None:
+    # A profile that reaches another environment's account would otherwise print `held`
+    # for every role there, and the reads of this key's name, which it does not hold.
+    iam = Simulator([role("a"), role("b")], no_execution=True)
+    ssm = Ssm("AccessDeniedException")
+    opened, _ = opener(Opened(ACCOUNT, iam, ssm))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.UNRUN
+    assert said == "unrun: the account holds no role ithildin-shadow-execution\n"
+    assert ssm.calls == []
+
+
 def test_inside_whose_listing_fails_is_unrun() -> None:
     class Unlisted(Simulator):
         def roles(self):
@@ -1121,21 +1145,35 @@ def test_the_probe_of_the_callers_own_account_runs_first_then_the_reads() -> Non
 
 
 @pytest.mark.parametrize("call", sorted(LET_THROUGH))
-@pytest.mark.parametrize("answer", ["AccessDeniedException", "ExpiredTokenException", "allowed"])
+@pytest.mark.parametrize(
+    "answer", ["AccessDeniedException", "ExpiredTokenException", "ParameterNotFound", None]
+)
 def test_a_probe_read_the_callers_account_does_not_let_through_is_unrun_and_reads_nothing_more(
     call, answer
 ) -> None:
-    # "allowed" stands for a key that exists: GetParameter and its history answer no error.
-    given = dict(LET_THROUGH)
-    given[call] = None if answer == "allowed" else answer
-    if given == LET_THROUGH:
-        given[call] = "AccessDeniedException"
-    ssm = OwnAccount(given)
+    # `None` is an answer with no error, which for GetParameter and its history means the
+    # key exists. Each case leaves the other two calls let through.
+    if LET_THROUGH[call] == answer:
+        pytest.skip("that answer lets the call through")
+    ssm = OwnAccount({**LET_THROUGH, call: answer})
     opened, _ = opener(Opened(OTHER, None, ssm))
     code, said = run([*PROBED, "--probe-own-account"], opened)
-    assert code == key_read.UNRUN and said.startswith("unrun: the caller's own account answered")
-    assert said.count("\n") == 1 and ACCOUNT not in said and f" to {call} of " in said
+    assert code == key_read.UNRUN and said.count("\n") == 1 and ACCOUNT not in said
+    if answer is None:
+        # A key that exists is not a refusal, so the line says what was found.
+        assert said.startswith(f"unrun: {call} found {key_read.PROBE} in the caller's own")
+        assert "refusal" not in said
+    else:
+        # The line names the answer's code, which decides where the person sends it.
+        assert said.startswith(f"unrun: the caller's own account answered {answer} to {call} of ")
     assert all(key_read.PROBE in [g.get("Name"), *g.get("Names", [])] for _, g in ssm.calls)
+
+
+def test_the_probe_is_a_key_marketlakes_role_may_read_and_no_environment_holds() -> None:
+    # marketlake's drill role may read only `/ithildin/*/broker/key`, so a probe outside
+    # that pattern would be refused by the role itself and read as the role having changed.
+    assert fnmatchcase(key_read.PROBE, "/ithildin/*/broker/key")
+    assert key_read.PROBE.split("/")[2] not in key_read.ENVIRONMENTS
 
 
 def test_outside_without_the_probe_reads_only_the_key() -> None:
@@ -1310,8 +1348,11 @@ def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
     held = f"`exit {key_read.HELD}`"
     assert held in outcome[heads[2]] and held in outcome[heads[3]]
     # The earlier file goes back at once only after an unbroken attachment that passed.
-    assert "stayed attached since the last drill recorded there" in outcome[heads[0]]
-    assert "and that drill passed" in outcome[heads[0]]
+    assert (
+        "Where the policy stayed attached since the last drill recorded there for this account "
+        "before step 3, and that drill passed, the content replaced was content that passed, so "
+        "the read comes from the new file, and step 1 below runs at once." in outcome[heads[0]]
+    )
     # The `paper=` line prints no `exit` line by design, so the rule counts commands only.
     assert "one of the three commands printing no `exit` line" in outcome[heads[2]]
 
@@ -1368,5 +1409,32 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "Only `AccessDeniedException` there means the role changed" in step3
     assert "drill_role_is_exactly_the_reviewed_role" in step3
     five = attach[attach.index("5. **Put shadow's file") :]
-    assert "where the run after a fix prints the same line again, stop" in five
+    assert (
+        "where the run after a fix prints the same line again, stop, and record it on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner." in five
+    )
+    # The key waits on the latest run since the policy was last put in place, and a change
+    # writes no key while its drill is open.
+    gate = section("#### What the drill after an attach shows")
+    assert "the latest run since paper's policy was last put in place" in gate
+    assert "and none starts `FAILED` or `unrun`" in gate
+    assert "no new key is written until then" in section("#### Change an account's service")
+    # Step 3 says what the probe does, which the code above decides.
+    probe = step3[: step3.index("\n\n")]
+    for said in (
+        f"`{key_read.PROBE}`",
+        f"ends `exit {key_read.UNRUN}`",
+        "reads nothing more",
+        "in marketlake's own account and in the environment's region",
+        "GetParameter and GetParameterHistory answer `ParameterNotFound`, "
+        "and GetParameters answers with no error",
+        "goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324)",
+    ):
+        assert said in probe, said
+    lets = {call: answer or "no error" for call, answer, _ in key_read._LET_THROUGH}
+    assert lets == {
+        "get_parameter": "ParameterNotFound",
+        "get_parameters": "allowed",
+        "get_parameter_history": "ParameterNotFound",
+    }
     assert "run the three commands of step 4 of [Attach each account" in page

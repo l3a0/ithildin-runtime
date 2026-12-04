@@ -14,8 +14,9 @@ reads and simulates, and changes nothing.
    profile names afresh, under a session policy that allows only listing roles,
    reading and simulating a role's policies and the four reads, and denies
    every `sts:` and `kms:` action, so the session can assume no other role and
-   can decrypt nothing. It lists every role in the account, and for each but
-   execution's asks IAM's policy simulator whether the role may read the key
+   can decrypt nothing. It lists every role in the account, stops where none
+   is the environment's execution role, and for each but execution's asks
+   IAM's policy simulator whether the role may read the key
    (`GetParameter`, `GetParameters` and `GetParameterHistory`), or read every
    parameter under `/`, `/ithildin`, the environment's path or the broker path
    (`GetParametersByPath`). Every decision must be a denial. The simulator
@@ -330,11 +331,17 @@ def own_account_refusal(ssm: Any) -> str | None:
     """
     for call, let_through, given in _LET_THROUGH:
         said = ssm.answer(call, WithDecryption=False, **given)
-        if said != let_through:
+        if said == let_through:
+            continue
+        if said == "allowed":
             return (
-                f"the caller's own account answered {said} to {call} of {PROBE}, "
-                "a key that exists nowhere, so a refusal of the reads could come from it"
+                f"{call} found {PROBE} in the caller's own account, where the probe needs "
+                "no such key, so the probe cannot show that account lets the reads through"
             )
+        return (
+            f"the caller's own account answered {said} to {call} of {PROBE}, "
+            "a key that exists nowhere, so a refusal of the reads could come from it"
+        )
     return None
 
 
@@ -396,7 +403,13 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
         clients = opened(given.profile, region, INSIDE_POLICY, SESSION)
         account = clients.caller().split(":")[4]
         iam = clients.iam()
-        roles = [r for r in iam.roles() if r[1] != execution_role(account, environment)]
+        listed = iam.roles()
+        execution = execution_role(account, environment)
+        if execution not in {arn for _, arn in listed}:
+            # The environment's bootstrap makes execution's role, so an account without it
+            # may be another environment's, whose refusals say nothing about this one.
+            raise _Unrun(f"the account holds no role ithildin-{environment}-execution")
+        roles = [r for r in listed if r[1] != execution]
         if not roles:
             raise _Unrun("the account listed no role but execution's")
         lines = [
