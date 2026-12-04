@@ -733,16 +733,28 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
     assert line.endswith('"Roll back a bad apply on shadow" says why, and what to do')
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     section = runbook.split("\n#### Roll back a bad apply on shadow\n", 1)[1].split("\n#### ", 1)[0]
+    bullet = section.split("\n- **Shadow's VM:**", 1)[1].split("\n", 1)[0]
     for said in (
         "`moved` block plans a delete",
         "`removed` block plans a forget",
         "`lifecycle { destroy = false }` on a resource the plan would delete or replace",
         "plans a replacement",
         "keeps running outside the state",
-        "makes nothing by hand, and never uses `tofu state rm`",
-        "Then re-run the stopped job",
     ):
-        assert said in section
+        assert said in bullet
+    # What the owner does by hand, whole, so a cut or a moved link fails here.
+    assert (
+        "Where no change in the repository is behind it, or the owner means it, the owner "
+        "deletes the old resource in AWS between sessions and makes nothing by hand, and "
+        "never uses `tofu state rm`, which leaves the live resource running outside the "
+        "state. Where the old resource is the launch template or a resource of the VM's "
+        "network, the owner deletes the group first, because the group never takes a new "
+        "template from an apply, and EC2 refuses to delete a network resource a VM still "
+        "uses. Once AWS no longer lists what was deleted, re-run the stopped job as "
+        "[Re-run a failed apply on shadow](#re-run-a-failed-apply-on-shadow) says, whose "
+        "plan creates each deleted resource again from the configuration, and whose "
+        "rollout waits for the new VM to come into service."
+    ) in bullet
 
 
 def test_the_read_step_stops_when_the_plan_cannot_be_shown(tmp_path: Path) -> None:
