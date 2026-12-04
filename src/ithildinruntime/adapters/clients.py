@@ -372,7 +372,8 @@ class IamAnswers:
 
         Each is `(action, resource, decision, lacked)`, where the decision is
         `allowed`, `explicitDeny` or `implicitDeny`, and `lacked` names each context
-        key a policy's condition read and the simulator was not given. The simulator
+        key the simulator was not given and needed, whether a policy's condition
+        reads it or a policy variable in a resource names it. The simulator
         evaluates the role's own policies and any service control policy on its
         account, and assumes no role. A result's overall decision and each of its
         per-resource decisions are all returned, so an allow in either shows.

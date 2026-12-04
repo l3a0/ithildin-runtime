@@ -224,12 +224,38 @@ def test_a_widest_reading_that_still_lacks_a_value_fails_naming_it() -> None:
     assert line.found == "its widest policies still lack values: aws:PrincipalTag/env"
 
 
-def test_a_widest_reading_that_lacks_a_value_on_one_read_by_path_alone_fails() -> None:
-    lacks = {("ssm:GetParametersByPath", ROOT_ARN): ("aws:PrincipalTag/env",)}
+@pytest.mark.parametrize(
+    "asked", [("ssm:GetParametersByPath", ROOT_ARN), ("ssm:GetParameter", KEY_ARN)]
+)
+def test_a_widest_reading_that_lacks_a_value_on_one_read_alone_fails(asked) -> None:
+    # One read by path alone, or one of the key's own reads alone, lacks the value.
+    lacks = {asked: ("aws:PrincipalTag/env",)}
     iam = Simulator([], lacking=("aws:PrincipalTag/env",), widely_lacking=lacks)
     line = key_read.simulated(iam, "ithildin-shadow-tagged", "r", ACCOUNT, "shadow")
     assert not line.held
     assert line.found == "its widest policies still lack values: aws:PrincipalTag/env"
+
+
+def test_the_widest_readings_own_values_are_named_each_one() -> None:
+    # The first simulation lacks one value and the widest reading two others, so a
+    # message that named the first simulation's, or only one value, fails here.
+    lacks = ("aws:PrincipalTag/team", "aws:username")
+    iam = Simulator([], lacking=("aws:SourceVpce",), widely_lacking=lacks)
+    line = key_read.simulated(iam, "ithildin-shadow-tagged", "r", ACCOUNT, "shadow")
+    assert not line.held
+    assert line.found == f"its widest policies still lack values: {', '.join(lacks)}"
+
+
+def test_a_widest_reading_that_grants_and_lacks_a_value_says_it_grants() -> None:
+    iam = Simulator(
+        [],
+        lacking=("aws:SourceVpce",),
+        widely={("ssm:GetParameter", KEY_ARN)},
+        widely_lacking=("aws:PrincipalTag/env",),
+    )
+    line = key_read.simulated(iam, "ithildin-shadow-data", "r", ACCOUNT, "shadow")
+    assert not line.held
+    assert line.found == "its widest policies grant a read (values not given: aws:SourceVpce)"
 
 
 def test_a_denial_that_lacked_a_value_its_widest_policies_cannot_use_holds() -> None:
@@ -239,7 +265,11 @@ def test_a_denial_that_lacked_a_value_its_widest_policies_cannot_use_holds() -> 
     iam = Simulator([], lacking=("cloudwatch:namespace",), documents=documents)
     line = key_read.simulated(iam, "ithildin-shadow-due", "r", ACCOUNT, "shadow")
     assert line.held and line.found == "explicitDeny, and its widest policies grant no read"
-    assert iam.widened == [(json.dumps(key_read.widest(documents[0])),)] * 2
+    written = {
+        "Version": "2012-10-17",
+        "Statement": [{"Effect": "Allow", "Action": "cloudwatch:PutMetricData"}],
+    }
+    assert [tuple(json.loads(each) for each in asked) for asked in iam.widened] == [(written,)] * 2
 
 
 def test_a_role_whose_policies_cannot_be_read_fails() -> None:
@@ -278,6 +308,31 @@ def test_the_widest_reading_drops_every_condition_and_only_conditioned_denies() 
         denied,
     ]
     assert key_read.widest({"Statement": denied})["Statement"] == [denied]
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        [{"Effect": "Allow", "Action": "ssm:*", "Resource": "*"}],
+        "{}",
+        None,
+        {"Statement": "Allow ssm:*"},
+        {"Statement": 7},
+        {"Statement": ["Allow ssm:*"]},
+    ],
+)
+def test_a_document_that_is_not_an_object_raises_rather_than_granting_nothing(document) -> None:
+    with pytest.raises(ValueError):
+        key_read.widest(document)
+
+
+def test_a_role_whose_policy_is_not_an_object_fails() -> None:
+    iam = Simulator([], lacking=("aws:SourceVpce",), documents=[["not", "an", "object"]])
+    line = key_read.simulated(iam, "ithildin-shadow-data", "r", ACCOUNT, "shadow")
+    assert not line.held
+    assert line.found == (
+        "its policies could not be read or simulated (a policy document that is not a JSON object)"
+    )
 
 
 # -- AWS's own service-linked roles -------------------------------------------------------
@@ -372,6 +427,8 @@ def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
     assert f"A step held where it ends `exit {key_read.HELD}`" in section
     assert f"a line starts `FAILED`, and it then ends `exit {key_read.FAILED}`" in section
     assert f"a line starting `unrun`, which ends `exit {key_read.UNRUN}`" in section
+    assert "A line starting `service-linked`" in section
+    assert "It does not fail the step" in section
     expected = re.findall(r"`(?:held|service-linked)`, and `exit (\d+)`", section)
     assert expected == [str(key_read.HELD)] * 2
     assert (key_read.HELD, key_read.FAILED, key_read.UNRUN) == (0, 1, 2)
@@ -550,6 +607,69 @@ def test_a_policy_that_cannot_be_read_raises_naming_no_account() -> None:
     with pytest.raises(IamUnanswered) as raised:
         IamAnswers(Policies(error)).policies("the-role")
     assert str(raised.value) == "NoSuchEntity"
+
+
+class TwoPages(Policies):
+    """A role whose attached policies come over two pages, the second sent URL-encoded."""
+
+    def __init__(self, second: str = "%7B%22Statement%22%3A%20%22second%22%7D") -> None:
+        super().__init__()
+        self.second = second
+        self.attached = [
+            {"AttachedPolicies": [{"PolicyArn": "arn:aws:iam::aws:policy/X"}]},
+            {"AttachedPolicies": [{"PolicyArn": "arn:aws:iam::aws:policy/Y"}]},
+        ]
+
+    def get_policy_version(self, PolicyArn, VersionId):
+        if PolicyArn.endswith("/Y"):
+            return {"PolicyVersion": {"Document": self.second}}
+        return super().get_policy_version(PolicyArn, VersionId)
+
+
+def test_every_page_of_attached_policies_is_read_and_each_document_decoded() -> None:
+    assert IamAnswers(TwoPages()).policies("the-role")[2:] == [
+        {"Statement": [{"Effect": "Allow"}]},
+        {"Statement": "second"},
+    ]
+
+
+def test_a_policy_document_that_is_not_json_raises_naming_its_error() -> None:
+    with pytest.raises(IamUnanswered) as raised:
+        IamAnswers(TwoPages(second="%7Bnot%20json")).policies("the-role")
+    assert str(raised.value) == "JSONDecodeError"
+
+
+def test_a_policy_answer_with_a_field_left_out_raises() -> None:
+    class NoVersion(Policies):
+        def get_policy(self, PolicyArn):
+            return {"Policy": {}}
+
+    with pytest.raises(IamUnanswered) as raised:
+        IamAnswers(NoVersion()).policies("the-role")
+    assert str(raised.value) == "KeyError"
+
+
+def test_every_page_of_a_custom_simulation_is_read() -> None:
+    first = {"EvalActionName": "ssm:GetParameter", "EvalResourceName": KEY_ARN}
+    second = {"EvalActionName": "ssm:GetParameterHistory", "EvalResourceName": KEY_ARN}
+    pages = [
+        {"EvaluationResults": [{**first, "EvalDecision": "implicitDeny"}]},
+        {"EvaluationResults": [{**second, "EvalDecision": "allowed"}]},
+    ]
+    found = IamAnswers(Paged(pages)).custom_decisions(["{}"], ["x"], [KEY_ARN])
+    assert found == [
+        ("ssm:GetParameter", KEY_ARN, "implicitDeny", ()),
+        ("ssm:GetParameterHistory", KEY_ARN, "allowed", ()),
+    ]
+
+
+def test_a_custom_simulation_with_a_decision_left_out_raises() -> None:
+    result = {"EvalActionName": "ssm:GetParameter", "EvalResourceName": KEY_ARN}
+    with pytest.raises(IamUnanswered) as raised:
+        IamAnswers(Paged([{"EvaluationResults": [result]}])).custom_decisions(
+            ["{}"], ["x"], [KEY_ARN]
+        )
+    assert str(raised.value) == "KeyError"
 
 
 def test_a_custom_simulation_returns_each_resources_own_decision_too() -> None:

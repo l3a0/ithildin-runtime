@@ -176,12 +176,21 @@ def widest(document: Any) -> dict[str, Any]:
     may not apply, so it is dropped, and one that carries none always applies, so
     it stays. A policy variable in a resource stays as written, so the simulation
     of this reading still names the value it lacks, and the caller fails on it.
+
+    A document or a statement that is not a JSON object raises `ValueError`,
+    because reading it as granting nothing would let the role hold.
     """
-    statements = document.get("Statement", []) if isinstance(document, dict) else []
+    if not isinstance(document, dict):
+        raise ValueError("a policy document that is not a JSON object")
+    statements = document.get("Statement", [])
     if isinstance(statements, dict):
         statements = [statements]
+    if not isinstance(statements, list):
+        raise ValueError("a policy's statements that are not a JSON list")
     kept = []
     for statement in statements:
+        if not isinstance(statement, dict):
+            raise ValueError("a policy statement that is not a JSON object")
         if statement.get("Effect") == "Allow":
             kept.append({k: v for k, v in statement.items() if k != "Condition"})
         elif "Condition" not in statement:
@@ -237,7 +246,7 @@ def simulated(
         widened = iam.custom_decisions(policies, list(KEY_READS), [key]) if policies else []
         if policies:
             widened += iam.custom_decisions(policies, [PATH_READ], list(paths))
-    except IamUnanswered as error:
+    except (IamUnanswered, ValueError) as error:
         return Line(tried, False, f"its policies could not be read or simulated ({error})")
     named = {(action, arn) for action, arn, *_ in widened}
     if policies and any(pair not in named for pair in asked):
