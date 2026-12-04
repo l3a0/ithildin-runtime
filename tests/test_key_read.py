@@ -12,6 +12,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -213,13 +214,16 @@ def test_a_value_lacked_on_every_resource_fails_though_each_resource_is_denied()
 
 
 def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
-    # docs/what-a-person-runs.md's `#### Drill reading the broker key` expects `exit 0`
-    # where every check held, and `exit 2` where the check could not run.
+    # docs/what-a-person-runs.md's `#### Drill reading the broker key` reads `exit 0` as
+    # every check held, `exit 1` as a failed drill, and `exit 2` as a check that could not run.
     page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
     start = page.index("#### Drill reading the broker key")
     section = page[start : page.index("\n#### ", start + 1)]
     assert f"`exit {key_read.HELD}`" in section
-    assert f"`exit {key_read.UNRUN}`" in section
+    codes = {key_read.HELD, key_read.FAILED, key_read.UNRUN}
+    assert {int(code) for code in re.findall(r"`exit (\d+)`", section)} == codes
+    # Each of the three steps expects its lines to hold, and the code of a run that held.
+    assert re.findall(r"`held`, and `exit (\d+)`", section) == [str(key_read.HELD)] * 3
     assert "`FAILED`" in section
     assert (key_read.HELD, key_read.FAILED, key_read.UNRUN) == (0, 1, 2)
 
@@ -244,6 +248,7 @@ def test_a_run_that_cannot_open_a_session_exits_with_the_code_the_runbook_quotes
         check=False,
     )
     assert ran.stdout.startswith("unrun: ")
+    assert "(ProfileNotFound)" in ran.stdout
     assert ran.returncode == key_read.UNRUN == 2
 
 

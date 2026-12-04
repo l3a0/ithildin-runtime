@@ -1351,11 +1351,11 @@ The check never decrypts, and the steps that run under a role run from one that 
 2. Where its profile names a role, it assumes that role afresh under a session policy that allows only the calls the check makes, and denies every `sts:` and `kms:` action. A session policy can only narrow what the role grants, and an explicit deny wins even over a key's own policy that grants every principal in the account, as the AWS managed `aws/ssm` key's does. So the session can assume no other role and decrypt nothing.
 3. It learns what every other role may do from IAM's [policy simulator](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulatePrincipalPolicy.html), which evaluates the role's own policies and any service control policy on its account without assuming the role.
 
-Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop. Each step prints one line a check and then its exit code.
+Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop. Each step ends by printing its exit code, and the exit code decides what the run says.
 
-- A line starting `held` is a check that was refused, which is what every line of a check should say. Step 3's first line starts `note` and is not a check.
-- A line starting `FAILED` fails the drill, and says on itself what was tried and what came back. Step 1 names the failures expected today. Any other failed line goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as it stands.
-- A line starting `unrun` means nothing was checked, and the command ends with `exit 2`. Sign in again, check the profile the step names, and run the step again. An `unrun` run is not recorded.
+- `exit 0` means every check was refused, and every line of a check starts `held`. Step 3's first line starts `note` and is not a check.
+- `exit 1` means the drill failed. Each line starting `FAILED` says what was tried and what came back. Step 1 names the failures expected today. Any other failed line goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as it stands.
+- Anything else means nothing was checked, and the run is not recorded. That covers `exit 2` after a line starting `unrun`, a `usage:` error, and a shell's error with no `exit` line at all. Read the error, sign in again or fix the command, and run the step again.
 
 1. **Every role in shadow's account but execution's.** The check lists every role, AWS's own service-linked roles included, and leaves out only execution's, by its full ARN. For each other role it asks the simulator whether the role may read the key or its history, or read every parameter under `/`, `/ithildin`, `/ithildin/shadow` or the broker path. Then its own session, under the owner's role, makes five reads itself: the key twice, its path, `/` recursively and its history.
 
