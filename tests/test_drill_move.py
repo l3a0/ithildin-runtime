@@ -60,7 +60,8 @@ LATER = AT + timedelta(days=1)
 SESSION = date(2026, 12, 3)
 # The written multiple, which flags none of these prices, as chan_bollinger.toml's does not.
 WRITTEN = Decimal(10)
-# Closes that move about 1 percent a session, so the midpoint's 3 percent is 3.70 of them.
+# Closes whose daily returns vary by about 1.09 percent, so the midpoint's 4.03 percent move
+# is 3.70 standard deviations of them.
 CLOSES = ("100", "101", "100", "101", "100", "101", "100")
 MIDPOINT = Decimal("104.03")
 
