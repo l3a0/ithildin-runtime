@@ -944,3 +944,49 @@ def test_narrowing_assumes_the_profiles_role_from_its_source_with_the_policy(
             "region_name": "us-east-1",
         },
     ]
+
+
+def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
+    # docs/what-a-person-runs.md's `#### Change an account's service control policy` sorts
+    # a drill run into four outcomes by the words its lines print, so each phrase it
+    # matches on must be one the drill prints, or a read let through drops out of the
+    # outcome that puts the earlier file back.
+    page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
+    start = page.index("#### Change an account's service control policy")
+    section = page[start : page.index("\n#### ", start + 1)]
+
+    class Answers:
+        def __init__(self, said: str) -> None:
+            self.said = said
+
+        def answer(self, call: str, **given: object) -> str:
+            return self.said
+
+    def read(said: str) -> str:
+        return str(drill.read(Answers(said), "read the key", "get_parameter", Name="k"))
+
+    class Star(Simulator):
+        def decisions(self, role, actions, resources):
+            found = [(a, r, "implicitDeny", ()) for a in actions for r in resources]
+            return found + [(a, "*", "allowed", ()) for a in actions if a == "ssm:GetParameter"]
+
+    granted = str(key_read.simulated(Star([]), "ithildin-paper-data", "r", ACCOUNT, "paper"))
+    printed = {
+        "it was allowed": read("allowed"),
+        "answered ParameterNotFound": read("ParameterNotFound"),
+        "by IAM's simulator: allowed ssm:GetParameter on": granted,
+        "answered no answer": read("no answer (EndpointConnectionError)"),
+        "answered ThrottlingException": read("ThrottlingException"),
+    }
+    for phrase, line in printed.items():
+        assert line.startswith("FAILED: ") and phrase in line, (phrase, line)
+        assert f"`{phrase}`" in section, phrase
+    source = Path(key_read.__file__).read_text()
+    for phrase in (
+        "its widest policies",
+        "no decision on",
+        "left out a decision",
+        "the simulator gave no answer",
+        "could not be read or simulated",
+    ):
+        assert phrase in source and f"`{phrase}`" in section, phrase
