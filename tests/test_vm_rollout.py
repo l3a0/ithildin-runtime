@@ -292,10 +292,21 @@ def test_raising_the_capacity_waits_for_the_vm_as_a_create_does() -> None:
     change = capacity["resource_changes"][0]["change"]
     change["before"], change["after"] = change["after"], change["before"]
     assert rollout.classify(capacity) == ("none", 0)
-    # A capacity the plan does not know yet is null, marked in after_unknown, and may be 1.
-    change["after"] = {"desired_capacity": None}
+    # A capacity the plan does not know yet is absent from after, marked in after_unknown,
+    # and may be 1, so a raise from 0 waits for the VM.
+    change["before"], change["after"] = {"desired_capacity": 0}, {}
     change["after_unknown"] = {"desired_capacity": True}
     assert rollout.classify(capacity) == ("create", 0)
+    # Only a capacity marked true is unknown. One marked false is known, and 0 stays 0.
+    change["after"], change["after_unknown"] = {"desired_capacity": 0}, {"desired_capacity": False}
+    assert rollout.classify(capacity) == ("none", 0)
+    change["after"], change["after_unknown"] = {}, {"desired_capacity": True}
+    # Where a VM already runs, the template's change still decides.
+    change["before"] = {"desired_capacity": 1}
+    template = {"address": rollout.TEMPLATE, "change": {"actions": ["update"]}}
+    template["change"]["before"] = {"latest_version": 4}
+    capacity["resource_changes"].append(template)
+    assert rollout.classify(capacity) == ("refresh", 4)
 
 
 def test_a_group_created_with_no_vm_waits_for_none() -> None:
@@ -327,7 +338,7 @@ def test_a_group_created_at_a_capacity_the_plan_does_not_know_waits_for_its_vm()
     change = {
         "actions": ["create"],
         "before": None,
-        "after": {"desired_capacity": None},
+        "after": {},
         "after_unknown": {"desired_capacity": True},
     }
     plan_ = {"resource_changes": [{"address": rollout.GROUP, "change": change}]}
@@ -794,8 +805,8 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "A change to a setting AWS cannot change in place plans a replacement, as does a change"
         " on AWS's side, such as the zones that offer the VM's machine. Revert the change behind"
         " it. Where no change in the repository is behind it, or the owner means it,",
-        "Until one of these happens, every shadow apply stops at that step, a revert of another"
-        " change included.",
+        "Until one of these happens, every shadow apply stops at `Read what the plan does to the"
+        " VM`, a revert of another change included.",
         "Removing the group, its network, its launch template or the session-ready check, and"
         " deregistering an old image of the VM, is the owner's, from the owner's role, by hand,",
     ):
@@ -829,8 +840,9 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         " detached, and the VPC.",
         "Its plan creates again each deleted resource the configuration still declares, and where"
         " that includes the group, its rollout waits for the new VM to come into service.",
-        "A revert of the pull request that added the VM group is no rollback, because it would"
-        " also take out the apply role's VM grants and the step that refuses the VM's deletes."
+        "A revert of the pull request that added the VM group is no rollback. It takes out the"
+        " step that refuses the VM's deletes, so its apply would start and fail part way at"
+        " deletes the apply role may not make, and it also removes the session-ready check."
         " Retiring the VM is a change made forward, which carries its own steps, as the bullet on"
         " `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
         "Each other address's AWS id comes from `tofu -chdir=infra/shadow state show"
@@ -858,8 +870,9 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "The owner deletes by hand every address both errors name, and the session-ready check's"
         " schedule, schedule group, alarms and roles, because the route guard refuses the plan"
         " and the apply role deletes none of the rest.",
-        "The change keeps `Read what the plan does to the VM` and its refusal, and takes only"
-        " `Roll the VM out` and `Finish rolling the VM out` out of the job,"
+        "The change keeps `Read what the plan does to the VM` and its refusal, and takes `Roll"
+        " the VM out`, `Finish rolling the VM out` and the two steps that renew the credentials"
+        " for them out of the job,"
         " because `Roll the VM out` reads the `vm` output it removes, and `Finish rolling the VM"
         " out` reads that step's outputs.",
         "Deleting the resources before that change merges lets the next apply create them again.",

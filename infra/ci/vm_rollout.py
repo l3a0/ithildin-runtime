@@ -7,7 +7,8 @@ the version the group named before it started. So the shadow apply job does four
 1. `classify` reads the job's saved plan, as `tofu show -json` prints it, and prints what
    the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
    version before the apply. `create` is a plan that creates the group with a VM or raises
-   its capacity, and `refresh` one that changes the launch template of a group that exists.
+   its capacity, a capacity the plan does not know yet counting as a VM, and `refresh` one
+   that changes the launch template of a group that exists.
    It refuses a plan that deletes, replaces or forgets the group, the template or a
    resource of the VM's network. The apply role could not carry out a delete, and a forget
    leaves the old one running outside the state, beside a new one where the plan also
@@ -145,14 +146,17 @@ def classify(plan: dict) -> tuple[str, int]:
     if "create" in group.get("actions", []):
         # A group the plan creates at a capacity it states as 0 has no VM to wait for, and
         # it names the template's newest version from the start, so check passes on it
-        # whatever the template does. A capacity the plan does not know yet is null there,
-        # and counts as a VM.
+        # whatever the template does. A capacity the plan does not know yet is absent from
+        # after, and counts as a VM.
         stated = (group.get("after") or {}).get("desired_capacity")
         return ("none" if stated == 0 else "create"), int(before)
     capacity = [(group.get(k) or {}).get("desired_capacity") or 0 for k in ("before", "after")]
-    # As for a create, a capacity the plan does not know yet counts as a VM, so as raised.
+    # As for a create, a capacity the plan does not know yet counts as a VM, so a raise from
+    # 0. Where a VM already runs, the template's change still decides.
     unknown = (group.get("after_unknown") or {}).get("desired_capacity") is True
-    if group.get("actions") == ["update"] and (unknown or capacity[1] > capacity[0]):
+    if group.get("actions") == ["update"] and (
+        (unknown and capacity[0] == 0) or capacity[1] > capacity[0]
+    ):
         return "create", int(before)
     if changes.get(TEMPLATE, {}).get("actions") == ["update"]:
         return "refresh", int(before)
