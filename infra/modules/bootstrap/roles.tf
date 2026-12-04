@@ -104,7 +104,8 @@ locals {
   # exports, writes anything or names a key, is the only limit on a share with a named
   # account and on the rest, as the preconditions are on the parent. The account's block on
   # public sharing of images, which docs/what-a-person-runs.md's setup checks, also stops a
-  # public share.
+  # public share. Paper's VM change role holds these grants too, and the same refusal must
+  # hold for paper's distribution before its first bake, which #486 builds.
   imagebuilder = "arn:aws:imagebuilder:us-east-1:${local.account_id}"
   vm_image     = "ithildin-${local.environment}-vm"
 
@@ -150,7 +151,8 @@ locals {
       # The owner's role alone opens a session on the environment's VM. A command, an
       # association and an Instance Connect key are refused too. A change to the VM's user
       # data, its launch template or its group also runs code on it, which refuse_vm_changes
-      # below refuses to every role here but a VM-changing apply role.
+      # below refuses to every role here but the one that changes the VM: the apply role
+      # where apply_changes_vm is set, and the VM change role where it is not.
       Sid    = "RefuseRemoteSessionsAndCommands"
       Effect = "Deny"
       Action = [
@@ -195,7 +197,7 @@ locals {
     },
   ]
 
-  # Every role but the apply role passes no role at all.
+  # Every role but the apply role and the VM change role passes no role at all.
   refuse_passing = {
     Sid      = "RefusePassingRoles"
     Effect   = "Deny"
@@ -739,7 +741,9 @@ resource "aws_iam_role_policy" "apply" {
 # VM group. So these sit in a managed policy of the one role alone, which IAM caps at 6,144.
 # The refusals every role here carries stay in the role's inline policy, and a Deny there
 # refuses across both. tests/policies/shadow/apply-vm.json and
-# tests/policies/paper/vm-change-vm.json pin each environment's.
+# tests/policies/paper/vm-change-vm.json pin each environment's. Shadow's is the larger, at
+# 5,976 characters, so a grant that no longer fits goes in a second managed policy, attached
+# through the same lookup in aws_iam_role_policy_attachments_exclusive.each.
 locals {
   vm_grants = [
     {

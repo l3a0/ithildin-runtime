@@ -438,6 +438,11 @@ run "each_role_holds_its_one_inline_policy_and_only_the_apply_role_a_managed_one
     condition     = length(aws_iam_role.vm_change) == 0 && length(aws_iam_role_policy.vm_change) == 0 && length(aws_iam_policy.vm_change) == 0
     error_message = "Shadow has a VM change role, though its apply role changes the VM."
   }
+
+  assert {
+    condition     = output.vm_change_role_arn == null
+    error_message = "Shadow's vm_change_role_arn output names a role, though shadow has no VM change role."
+  }
 }
 
 run "auto_scaling_and_image_builder_get_their_service_linked_roles_here_since_the_apply_role_may_not_create_them" {

@@ -1,10 +1,10 @@
 # Paper's bucket, from infra/modules/bucket. Its settings are the owner's alone, so the
 # owner applies this from the laptop and no workflow does, as 07-deployment.md's
 # "Environment rule 10: how an environment's infrastructure is applied" says. Every role it
-# names but two is created by infra/paper/bootstrap, which the owner applies first. The two
-# are #397's VM change role and #398's promotion role. The bucket's policy matches each
-# principal by a condition on aws:PrincipalArn, so naming a role before it exists is safe,
-# and the bucket needs no second apply when those roles arrive.
+# names but one is created by infra/paper/bootstrap, which the owner applies first. The one
+# is #398's promotion role. The bucket's policy matches each principal by a condition on
+# aws:PrincipalArn, so naming a role before it exists is safe, and the bucket needs no
+# second apply when that role arrives.
 
 terraform {
   required_version = "~> 1.13"
@@ -45,7 +45,7 @@ locals {
   ]
   vm_role    = "${local.role}/ithildin-paper-vm"
   apply_role = "${local.role}/ithildin-paper-apply"
-  # #397 creates the VM change role and #398 the promotion role, in paper's account.
+  # infra/paper/bootstrap creates the VM change role, and #398 the promotion role.
   vm_change_role = "${local.role}/ithildin-paper-vm-change"
   promotion_role = "${local.role}/ithildin-paper-promotion"
 }

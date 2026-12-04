@@ -46,6 +46,11 @@ override_resource {
 }
 
 override_resource {
+  target = aws_iam_role.vm_change[0]
+  values = { arn = "arn:aws:iam::000000000000:role/ithildin-paper-vm-change" }
+}
+
+override_resource {
   target = aws_iam_role.vm
   values = { arn = "arn:aws:iam::000000000000:role/ithildin-paper-vm" }
 }
@@ -128,6 +133,12 @@ run "the_vm_change_role_trusts_infra_yml_in_the_paper_vm_environment_on_main_alo
   assert {
     condition     = aws_iam_role.vm_change[0].name == "ithildin-paper-vm-change"
     error_message = "Paper's VM change role is not named ithildin-paper-vm-change, which paper's bucket policy admits."
+  }
+
+  # The owner copies this output into the paper-vm environment's secret.
+  assert {
+    condition     = output.vm_change_role_arn == "arn:aws:iam::000000000000:role/ithildin-paper-vm-change"
+    error_message = "The module's vm_change_role_arn output is not paper's VM change role's ARN."
   }
 }
 

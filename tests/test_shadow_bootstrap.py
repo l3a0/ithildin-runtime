@@ -904,6 +904,20 @@ def _defaults(root: Path, *, every: bool = True) -> dict[str, str]:
 
 
 @pytest.mark.parametrize("environment", BOOTSTRAPS)
+def test_each_bootstrap_roots_output_passes_the_modules_output_of_its_own_name(environment: str) -> None:
+    # The owner copies these outputs into GitHub environments' secrets, so an output that
+    # read another of the module's would hand a job the wrong role. Paper's VM change
+    # role's ARN, which the paper-vm environment's secret takes, is among them.
+    _, text = _configuration(ROOT / "infra" / environment / "bootstrap")
+    outputs = re.findall(r'^output\s+"([a-z_]+)"\s+\{\n(.*?)^\}', text, re.MULTILINE | re.DOTALL)
+    assert outputs
+    for name, body in outputs:
+        assert re.findall(r"^\s*value\s*=\s*(\S+)\s*$", body, re.MULTILINE) == [f"module.bootstrap.{name}"], name
+    if environment == "paper":
+        assert "vm_change_role_arn" in dict(outputs)
+
+
+@pytest.mark.parametrize("environment", BOOTSTRAPS)
 def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
     # A role or a policy made in the root would escape every check above, so a root makes
     # no resource of its own and calls the module once, with exactly the listed arguments.
@@ -1109,14 +1123,15 @@ def test_papers_bucket_differs_from_shadows_only_in_the_roles_it_admits() -> Non
     unlisted = [s for s in expected["Statement"] if s["Sid"] == "RefuseUnlistedPrincipals"][0]
     roles = unlisted["Condition"]["StringNotLike"]["aws:PrincipalArn"]
     role = f"arn:aws:iam::000000000000:role/{PAPER.queue_prefix}-"
-    # Paper has no deploy role, and admits #397's VM change role and #398's promotion role
-    # by name before either exists.
+    # Paper has no deploy role, and admits its VM change role, which its bootstrap makes, and
+    # #398's promotion role, by name before that one exists.
     at = roles.index(f"{role}deploy")
     roles[at : at + 2] = [f"{role}apply", f"{role}vm-change", f"{role}promotion"]
     assert paper == expected
 
 
-# The VM's own changes: what runs code on it is the apply role's alone.
+# The VM's own changes: what runs code on it is the VM change credential's alone, which is
+# shadow's apply role and paper's VM change role.
 
 VM_CHANGES = (
     "ec2:CreateLaunchTemplate",

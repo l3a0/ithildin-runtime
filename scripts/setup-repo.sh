@@ -27,7 +27,8 @@
 # 7. The shadow environment, limited to `main` the same way, with no reviewer.
 # 8. The paper environment, limited to `main` the same way, with no reviewer.
 # 9. The paper-vm environment, limited to `main` the same way, with the
-#    repository's owner as its one required reviewer and self-review allowed.
+#    repository's owner as its one required reviewer, self-review allowed and
+#    no administrator bypass, which the owner turns off by hand.
 #
 # Reading the first two from the repo's own files keeps those files the source
 # of truth.
@@ -295,27 +296,38 @@ limit_environment_to_main shadow
 limit_environment_to_main paper
 
 # --- The paper-vm environment -----------------------------------------------
-# infra.yml changes paper's VM in this environment, and the VM change role's
-# trust names it, so only a job on `main` in it reaches the role. Reach to
-# paper's VM is reach to paper's broker key, so each run waits for the owner's
-# approval. The owner is its one reviewer, and "Prevent self-review" stays off:
-# the run a merge starts is triggered by whoever merged it, which is always the
-# owner, so with self-review prevented no run could ever be approved.
+# infra.yml will change paper's VM in this environment, once #486 adds that
+# job, and the VM change role's trust names it, so only a job on `main` in it
+# reaches the role. Reach to paper's VM is reach to paper's broker key, so each
+# run waits for the owner's approval. The owner is its one reviewer, and
+# "Prevent self-review" stays off: the run a merge starts is triggered by
+# whoever merged it, which is always the owner, so with self-review prevented
+# no run could ever be approved. Administrators may not bypass the reviewer.
 #
-# The reviewers are read first and written only where they differ. A PUT
-# rewrites the environment, so the write sends back the branch rule and the
-# wait timer it read. The reviewers are read back after the write, and a
-# mismatch stops the script, because a run with no reviewer would change
-# paper's VM with no approval at all.
+# The reviewer is set before `main` may deploy here, so a stop part of the way
+# through a first run leaves an environment no branch deploys from, never one
+# that deploys with no reviewer. The reviewers are read first and written only
+# where they differ or the environment has no branch rule. A PUT rewrites the
+# environment, so the write sends back the branch rule and the wait timer it
+# read, and with no rule it sends custom branch policies with no branch listed.
+# The reviewers are read back after the write, and a mismatch stops the script.
+# GitHub's API cannot turn administrator bypass off, so where it reads back on,
+# the script stops and says which box the owner unticks.
+#
 # An environment that does not exist answers 404, and `gh` prints that error's
 # body to stdout, so the exit status decides, as it does for Pages above.
+# reviewers_of prints "<type>:<id>,... <prevent_self_review> bypass:<bool>",
+# "none bypass:<bool>" with no reviewer rule, or "absent".
 reviewers_of() {
   local found
+  # shellcheck disable=SC2016 # the $e is jq's, not the shell's
   if found="$(gh api "repos/$repo/environments/$1" --jq \
-    '[.protection_rules[]? | select(.type == "required_reviewers")]
-     | if length == 0 then "none"
-       else .[0] | "\([.reviewers[] | "\(.type):\(.reviewer.id)"] | sort | join(",")) \(.prevent_self_review)"
-       end' 2>/dev/null)"; then
+    '. as $e
+     | [$e.protection_rules[]? | select(.type == "required_reviewers")]
+     | (if length == 0 then "none"
+        else .[0] | "\([.reviewers[] | "\(.type):\(.reviewer.id)"] | sort | join(",")) \(.prevent_self_review)"
+        end)
+       + " bypass:\($e.can_admins_bypass)"' 2>/dev/null)"; then
     echo "$found"
   else
     echo "absent"
@@ -335,20 +347,22 @@ require_owner_review() {
   fi
   want="User:$owner_id false"
   current="$(reviewers_of "$env_name")"
-  if [[ "$current" == "$want" ]]; then
-    echo "environment: $env_name already requires the owner's review, with self-review allowed"
-    return 0
-  fi
-  echo "environment: $env_name, requiring the owner's review, with self-review allowed (was: $current)"
   if ! branch_rule="$(gh api "repos/$repo/environments/$env_name" --jq '.deployment_branch_policy' 2>/dev/null)" \
     || [[ -z "$branch_rule" || "$branch_rule" == "null" ]]; then
-    branch_rule='{"protected_branches":false,"custom_branch_policies":true}'
+    branch_rule=""
   fi
-  if ! wait_timer="$(gh api "repos/$repo/environments/$env_name" \
-    --jq '[.protection_rules[]? | select(.type == "wait_timer") | .wait_timer][0] // 0' 2>/dev/null)"; then
-    wait_timer=0
-  fi
-  run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<JSON
+  if [[ "${current% bypass:*}" == "$want" && -n "$branch_rule" ]]; then
+    echo "environment: $env_name already requires the owner's review, with self-review allowed"
+  else
+    echo "environment: $env_name, requiring the owner's review, with self-review allowed (was: ${current% bypass:*})"
+    if [[ -z "$branch_rule" ]]; then
+      branch_rule='{"protected_branches":false,"custom_branch_policies":true}'
+    fi
+    if ! wait_timer="$(gh api "repos/$repo/environments/$env_name" \
+      --jq '[.protection_rules[]? | select(.type == "wait_timer") | .wait_timer][0] // 0' 2>/dev/null)"; then
+      wait_timer=0
+    fi
+    run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<JSON
 {
   "wait_timer": $wait_timer,
   "prevent_self_review": false,
@@ -356,20 +370,29 @@ require_owner_review() {
   "deployment_branch_policy": $branch_rule
 }
 JSON
-  if [[ -n "$dry_run" ]]; then
-    echo "[dry-run] would read $env_name's reviewers back and expect $want" >&2
-    return 0
+    if [[ -n "$dry_run" ]]; then
+      echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass" >&2
+      return 0
+    fi
+    current="$(reviewers_of "$env_name")"
+    if [[ "${current% bypass:*}" != "$want" ]]; then
+      echo "environment: $env_name reads back as '${current% bypass:*}', not the owner alone with self-review allowed" >&2
+      exit 1
+    fi
   fi
-  current="$(reviewers_of "$env_name")"
-  if [[ "$current" != "$want" ]]; then
-    echo "environment: $env_name reads back as '$current', not the owner alone with self-review allowed" >&2
+  if [[ "$current" != *" bypass:false" ]]; then
+    if [[ -n "$dry_run" ]]; then
+      echo "[dry-run] $env_name allows administrators to bypass its reviewer, which the owner unticks by hand" >&2
+      return 0
+    fi
+    echo "environment: $env_name allows administrators to bypass its reviewer. Untick \"Allow administrators to bypass configured protection rules\" on its page under the repository's Settings, Environments, save, and run this script again" >&2
     exit 1
   fi
-  echo "environment: $env_name reads back the owner as its one reviewer, with self-review allowed"
+  echo "environment: $env_name reads back the owner as its one reviewer, with self-review allowed and no administrator bypass"
 }
 
-limit_environment_to_main paper-vm
 require_owner_review paper-vm
+limit_environment_to_main paper-vm
 
 # --- Reserved human steps ----------------------------------------------------
 # A pointer rather than a copy. This script is kept and re-run by every repo
