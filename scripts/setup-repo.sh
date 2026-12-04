@@ -254,9 +254,12 @@ limit_environment_to_main() {
   case "$env_policy" in
     absent | none)
       echo "environment: $env_name, limiting to custom branch policies"
-      run gh api --method PUT "repos/$repo/environments/$env_name" \
+      if ! run gh api --method PUT "repos/$repo/environments/$env_name" \
         -F 'deployment_branch_policy[protected_branches]=false' \
-        -F 'deployment_branch_policy[custom_branch_policies]=true' >/dev/null
+        -F 'deployment_branch_policy[custom_branch_policies]=true' >/dev/null; then
+        echo "environment: $env_name, the write that limits it to custom branch policies failed, so the script stops here" >&2
+        exit 1
+      fi
       ;;
     protected)
       echo "environment: $env_name already deploys from protected branches only, left as it is"
@@ -411,7 +414,10 @@ require_owner_review() {
       branch_rule='{"protected_branches":false,"custom_branch_policies":true}'
     fi
     body="{\"wait_timer\": $wait_timer, \"prevent_self_review\": false, \"reviewers\": [{\"type\": \"User\", \"id\": $owner_id}], \"deployment_branch_policy\": $branch_rule}"
-    run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"$body"
+    if ! run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"$body"; then
+      echo "environment: $env_name, the write that sets the owner's review failed, so the script stops here" >&2
+      exit 1
+    fi
     if [[ -n "$dry_run" ]]; then
       echo "[dry-run] with the body $body" >&2
       echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass" >&2

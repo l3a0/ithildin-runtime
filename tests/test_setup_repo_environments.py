@@ -35,7 +35,8 @@ pytestmark = pytest.mark.skipif(
 # runs the expression through jq, as gh does. The environment GETs are counted, and one
 # whose number is in `fail_gets` exits 1 with the body of the state's `fail_status`, 502
 # unless it says otherwise. `fail_policy_gets` fails every read of the branch policies the
-# same way, and `fail_posts` fails the write that allows a branch. With `fail_empty` set, a
+# same way, `fail_posts` fails the write that allows a branch, and `fail_puts` refuses every
+# write to an environment. With `fail_empty` set, a
 # failed read prints nothing, as gh does when the connection or its login fails, and an
 # owner of None fails the read of the repository that way too, and an owner of "fail"
 # fails it with a body. `fail_body` replaces the body a failed read prints. With CLICOLOR_FORCE or
@@ -134,6 +135,8 @@ if method == "GET":
     out({k: v for k, v in envs[name].items() if k != "policies"})
     sys.exit(0)
 if method == "PUT":
+    if state.get("fail_puts"):
+        fail("422")
     if has_input:
         body = json.loads(sys.stdin.read())
     else:
@@ -622,7 +625,13 @@ def test_a_dry_run_on_an_existing_environment_with_bypass_on_runs_to_its_end(
     assert done.returncode == 0, done
     assert puts == []
     assert "allows administrators to bypass its reviewer, which the owner unticks" in done.stderr
-    assert done.stderr.count("so a real run stops here, before main may deploy") == 1
+    assert (
+        done.stderr.count(
+            "[dry-run] so a real run stops here, before main may deploy,"
+            " and makes none of the writes listed after this line"
+        )
+        == 1
+    )
     assert done.stderr.index("so a real run stops here") < done.stderr.index(
         "deployment-branch-policies"
     )
@@ -640,6 +649,36 @@ def test_a_failed_read_whose_answer_holds_a_tab_and_a_newline_names_the_whole_an
     assert puts == []
 
 
+@pytest.mark.parametrize(
+    ("envs", "calls", "stop"),
+    [
+        ({}, None, "paper-vm, the write that sets the owner's review failed"),
+        (
+            {"paper-vm": {**_env(), "protection_rules": []}},
+            None,
+            "paper-vm, the write that sets the owner's review failed",
+        ),
+        (
+            {},
+            ["limit_environment_to_main test"],
+            "test, the write that limits it to custom branch policies failed",
+        ),
+    ],
+    ids=["new-reviewer", "lost-reviewer", "custom-branch-policies"],
+)
+def test_a_refused_write_to_an_environment_stops_with_a_line_of_its_own(
+    tmp_path: Path, envs: dict, calls: list | None, stop: str
+) -> None:
+    state = {"owner": USER, "fail_puts": True, "envs": envs}
+    done, puts, after = _run(tmp_path, state, calls=calls)
+    assert done.returncode == 1, done
+    assert f"environment: {stop}, so the script stops here" in done.stderr
+    assert done.stderr.count("so the script stops here") == 1
+    assert "reads back as" not in done.stderr
+    assert puts == []
+    assert after.get("envs", {}) == envs
+
+
 @pytest.mark.parametrize("status", ["502", "403"])
 def test_a_failed_read_of_the_owner_stops_and_names_what_gh_answered(
     tmp_path: Path, status: str
@@ -648,6 +687,7 @@ def test_a_failed_read_of_the_owner_stops_and_names_what_gh_answered(
     assert done.returncode == 1, done
     assert "cannot read the owner of o/r, so the script stops here (gh answered:" in done.stderr
     assert f'"status":"{status}"' in done.stderr
+    assert "rather than a user" not in done.stderr
     assert puts == []
 
 
