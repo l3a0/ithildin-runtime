@@ -142,10 +142,14 @@ def classify(plan: dict) -> tuple[str, int]:
     }
     before = (changes.get(TEMPLATE, {}).get("before") or {}).get("latest_version") or 0
     group = changes.get(GROUP, {})
+    if "create" in group.get("actions", []):
+        # A group the plan creates at a capacity it states as 0 has no VM to wait for, and
+        # it names the template's newest version from the start, so check passes on it
+        # whatever the template does. A capacity the plan does not know yet is null there,
+        # and counts as a VM.
+        stated = (group.get("after") or {}).get("desired_capacity")
+        return ("none" if stated == 0 else "create"), int(before)
     capacity = [(group.get(k) or {}).get("desired_capacity") or 0 for k in ("before", "after")]
-    # A group created at capacity 0 has no VM to wait for, and check passes on it.
-    if "create" in group.get("actions", []) and capacity[1] > 0:
-        return "create", int(before)
     if group.get("actions") == ["update"] and capacity[1] > capacity[0]:
         return "create", int(before)
     if changes.get(TEMPLATE, {}).get("actions") == ["update"]:

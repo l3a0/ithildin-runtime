@@ -306,8 +306,30 @@ def test_a_group_created_with_no_vm_waits_for_none() -> None:
         ]
     }
     assert rollout.classify(created) == ("none", 0)
+    # The group names the template's newest version from the start, so a template change in
+    # the same plan needs no refresh either.
+    template = {"address": rollout.TEMPLATE, "change": {"actions": ["update"]}}
+    template["change"]["before"] = {"latest_version": 7}
+    assert rollout.classify({"resource_changes": [*created["resource_changes"], template]}) == (
+        "none",
+        7,
+    )
     created["resource_changes"][0]["change"]["after"]["desired_capacity"] = 1
     assert rollout.classify(created) == ("create", 0)
+
+
+def test_a_group_created_at_a_capacity_the_plan_does_not_know_waits_for_its_vm() -> None:
+    """A capacity only the apply decides may be 1, and check would fail on a VM still starting."""
+    change = {
+        "actions": ["create"],
+        "before": None,
+        "after": {"desired_capacity": None},
+        "after_unknown": {"desired_capacity": True},
+    }
+    plan_ = {"resource_changes": [{"address": rollout.GROUP, "change": change}]}
+    assert rollout.classify(plan_) == ("create", 0)
+    del change["after"]
+    assert rollout.classify(plan_) == ("create", 0)
 
 
 def test_a_template_change_that_makes_no_version_starts_no_refresh_and_checks() -> None:
@@ -770,7 +792,7 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "Until one of these happens, every shadow apply stops at that step, a revert of another"
         " change included.",
         "Removing the group, its network, its launch template or the session-ready check, and"
-        " deregistering an old image of the VM, is the owner's, from the owner's role, by hand.",
+        " deregistering an old image of the VM, is the owner's, from the owner's role, by hand,",
     ):
         assert held in bullet
     # The owner replaces nothing by hand, so the bullet never says so.
@@ -802,6 +824,14 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         " detached, and the VPC.",
         "Its plan creates again each deleted resource the configuration still declares, and where"
         " that includes the group, its rollout waits for the new VM to come into service.",
+        "A revert of the pull request that added the VM group also removes the session-ready"
+        " check and the rollout steps, so it is the change that retires the VM, which carries its"
+        " own steps, as the bullet on `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
+        "Each other address's AWS id comes from `tofu -chdir=infra/shadow state show"
+        " '<address>'`, run from the laptop after the `init` that step 9 of shadow's [Set it up,"
+        " before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) runs.",
+        "by hand, and a removal waits for the change that stops declaring them, as the bullet on"
+        " `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
         "Until the new VM is in service, the session-ready check and the dead-man check page at"
         " their times, as they do while the capacity is 0, and both are expected.",
     ):
@@ -819,17 +849,20 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         " rule, target or queue policy`, which names the session-ready check's rule, target,"
         " queue and queue policy, and then at `Read what the plan does to the VM`.",
         "The owner deletes by hand every address both errors name, and the session-ready check's"
-        " schedule, schedule group, alarms and roles, because the apply role deletes none of them.",
+        " schedule, schedule group, alarms and roles, because the route guard refuses the plan"
+        " and the apply role deletes none of the rest.",
         "The change also takes `Roll the VM out` and `Finish rolling the VM out` out of the job,"
-        " because both read the `vm` output it removes.",
+        " because `Roll the VM out` reads the `vm` output it removes, and `Finish rolling the VM"
+        " out` reads that step's outputs.",
         "Deleting the resources before that change merges lets the next apply create them again.",
     ):
         assert held in retire
     deployment = (ROOT / "docs" / "architecture" / "07-deployment.md").read_text()
     assert (
-        "the owner deletes each resource the refusal names by hand from the owner's role, then"
-        " re-runs the"
-        " stopped job, as [Roll back a bad apply on shadow]"
+        "such as a new subnet range, stops shadow's apply job after its merge, before the job"
+        " applies anything, and the owner deletes by hand from the owner's role each resource the"
+        " refusal names, and the group first where it names the template or the network, then"
+        " re-runs the stopped job, as [Roll back a bad apply on shadow]"
         "(../what-a-person-runs.md#roll-back-a-bad-apply-on-shadow) says." in deployment
     )
 
