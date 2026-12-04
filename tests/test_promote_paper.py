@@ -280,6 +280,7 @@ def test_a_healthy_digest_is_promoted_once(world: World, capsys) -> None:
     # A second run changes nothing.
     assert world.promote() == 0
     assert world.pins == [DIGEST] and world.reports == [None, None]
+    assert "Paper's pin already names the digest" in capsys.readouterr().out
     # The ping leg reads from the session's first expected ping.
     assert world.checks.since[0] == AT
 
@@ -471,12 +472,13 @@ def test_a_halted_comparison_reads_as_no_comparison(world: World, capsys) -> Non
     assert world.reports == [None] and _pin(world) is None
 
 
-def test_an_unreadable_comparison_keeps_the_digest_waiting(world: World) -> None:
+def test_an_unreadable_comparison_keeps_the_digest_waiting(world: World, capsys) -> None:
     world.shadow = FolderStore(world.tmp / "unreadable")
     write_session(world.shadow, replay_bytes=b"{}")
     write_deploy(world.shadow)
     assert world.promote() == 0
     assert world.reports == [None] and _pin(world) is None
+    assert "comparison is not one this checkout reads" in capsys.readouterr().out
 
 
 def test_a_halted_decision_counts_toward_no_decision(tmp_path: Path) -> None:
@@ -928,13 +930,14 @@ def test_a_pin_the_job_cannot_place_in_shadow_s_deploys_refuses(
 
 
 @pytest.mark.parametrize(
-    "deploy",
+    ("deploy", "names"),
     [
-        {"at": "2026-12-01T20:00:00"},
-        {"at": None},
-        {"digest": "sha256:" + "c" * 64},
+        ({"at": "2026-12-01T20:00:00"}, "names no time"),
+        ({"at": None}, "names no time"),
+        ({"at": "yesterday"}, "names no time"),
+        ({"digest": "sha256:" + "c" * 64}, "names another digest"),
     ],
-    ids=["no-zone", "not-a-string", "another-digest"],
+    ids=["no-zone", "not-a-string", "malformed", "another-digest"],
 )
 @pytest.mark.parametrize(
     ("bad", "which"),
@@ -942,7 +945,7 @@ def test_a_pin_the_job_cannot_place_in_shadow_s_deploys_refuses(
     ids=["pinned", "judged"],
 )
 def test_a_deploy_record_the_rule_cannot_read_refuses(
-    world: World, capsys, deploy, bad, which
+    world: World, capsys, deploy, names, bad, which
 ) -> None:
     world.shadow = FolderStore(world.tmp / "bad-deploy")
     write_session(world.shadow)
@@ -956,7 +959,7 @@ def test_a_deploy_record_the_rule_cannot_read_refuses(
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
     out = capsys.readouterr().out
-    assert f"deploy record of {which} names no time" in out and "step 2 of 11" in out
+    assert f"deploy record of {which} {names}" in out and "step 2 of 11" in out
 
 
 def test_a_judged_digest_with_no_deploy_record_refuses_at_step_2(world: World, capsys) -> None:

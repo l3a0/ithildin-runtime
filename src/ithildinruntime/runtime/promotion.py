@@ -111,9 +111,9 @@ class Reason(StrEnum):
     NOT_CLEAR = "paper-not-clear"
     BLOCKED = "blocked"
     READ_FAILED = "read-failed"
-    # An attestation refused, a deploy record missing or with no time, an apply that did not
-    # pass, a pin or promotion record that names no digest or another, a record or pin write
-    # that failed, or a step that raised.
+    # An attestation refused, a deploy record missing, naming another digest or naming no
+    # time, an apply that did not pass, a pin naming no digest, a promotion record naming
+    # another digest, a record or pin write that failed, or a step that raised.
     CHECK_FAILED = "check-failed"
 
 
@@ -246,6 +246,9 @@ def taken(paper: BlobStore, shadow: BlobStore, digest: str) -> str | None:
     It also goes on, and writes the record, where the pin names the digest and paper holds no
     promotion record, which only a pin written by hand leaves.
     Shadow's deploy records give each digest's time, and every digest paper takes has one.
+    It refuses under `check-failed` where paper's promotion record of the digest names
+    another digest, where the pin names no digest, or where the pin names another digest and
+    shadow's deploy record of either one is missing, names another digest or names no time.
     """
     record = _read(paper, promotion_record_key(digest), "paper's promotion record")
     if record is not None and _field(record, "digest") != digest:
@@ -261,7 +264,10 @@ def taken(paper: BlobStore, shadow: BlobStore, digest: str) -> str | None:
     if _deployed_at(shadow, pinned, "paper's pinned digest") >= _deployed_at(
         shadow, digest, "the digest"
     ):
-        return "Paper's pin names a digest shadow deployed after this one, so paper keeps it"
+        return (
+            "Paper's pin names a digest shadow deployed after this one or at the same instant, "
+            "so paper keeps it"
+        )
     return None
 
 
@@ -278,7 +284,11 @@ def _deployed_at(shadow: BlobStore, digest: str, which: str) -> datetime:
         when = datetime.fromisoformat(at) if isinstance(at, str) else None
     except ValueError:
         when = None
-    if when is None or when.tzinfo is None or _field(data, "digest") != digest:
+    if _field(data, "digest") != digest:
+        raise Refused(
+            Reason.CHECK_FAILED, f"shadow's deploy record of {which} names another digest"
+        )
+    if when is None or when.tzinfo is None:
         raise Refused(Reason.CHECK_FAILED, f"shadow's deploy record of {which} names no time")
     return when
 
