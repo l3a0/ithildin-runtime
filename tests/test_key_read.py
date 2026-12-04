@@ -1073,6 +1073,78 @@ def test_outside_needs_a_twelve_digit_account(given) -> None:
     assert run(argv, opened)[0] == key_read.UNRUN and asked == []
 
 
+class OwnAccount(Ssm):
+    """SSM as marketlake's account answers it: its own reads of the probe by `probe`, by call,
+    where `None` is no error, and every read of another account's key access denied."""
+
+    def __init__(self, probe: dict[str, str | None]) -> None:
+        super().__init__("AccessDeniedException")
+        self.probe = probe
+
+    def __getattr__(self, name: str):
+        def call(**given):
+            self.calls.append((name, given))
+            names = [given.get("Name"), *given.get("Names", [])]
+            code = self.probe[name] if key_read.PROBE in names else self.code
+            if code is None:
+                return {}
+            raise ClientError({"Error": {"Code": code, "Message": ACCOUNT}}, name)
+
+        return call
+
+
+LET_THROUGH = {
+    "get_parameter": "ParameterNotFound",
+    "get_parameters": None,
+    "get_parameter_history": "ParameterNotFound",
+}
+PROBED = ["outside", "--environment", "paper", "--key-account", ACCOUNT, "--profile", "m"]
+
+
+def test_the_probe_of_the_callers_own_account_runs_first_then_the_reads() -> None:
+    ssm = OwnAccount(LET_THROUGH)
+    opened, asked = opener(Opened(OTHER, None, ssm))
+    code, said = run([*PROBED, "--probe-own-account"], opened)
+    assert code == key_read.HELD and said.splitlines() == [
+        line for line in said.splitlines() if line.startswith("held")
+    ]
+    assert len(said.splitlines()) == 3
+    probed = [(call, given) for call, given in ssm.calls[:3]]
+    assert [call for call, _ in probed] == [call for call, *_ in key_read._LET_THROUGH]
+    assert all(given["WithDecryption"] is False for _, given in ssm.calls)
+    assert all(key_read.PROBE in [g.get("Name"), *g.get("Names", [])] for _, g in probed)
+    assert [call for call, _ in ssm.calls[3:]] == [call for call, *_ in key_read._LET_THROUGH]
+    # The probe reads in the region the reads use, which is the environment's.
+    assert asked == [
+        ("m", key_read.ENVIRONMENTS["paper"].region, key_read.OUTSIDE_POLICY, key_read.SESSION)
+    ]
+
+
+@pytest.mark.parametrize("call", sorted(LET_THROUGH))
+@pytest.mark.parametrize("answer", ["AccessDeniedException", "ExpiredTokenException", "allowed"])
+def test_a_probe_read_the_callers_account_does_not_let_through_is_unrun_and_reads_nothing_more(
+    call, answer
+) -> None:
+    # "allowed" stands for a key that exists: GetParameter and its history answer no error.
+    given = dict(LET_THROUGH)
+    given[call] = None if answer == "allowed" else answer
+    if given == LET_THROUGH:
+        given[call] = "AccessDeniedException"
+    ssm = OwnAccount(given)
+    opened, _ = opener(Opened(OTHER, None, ssm))
+    code, said = run([*PROBED, "--probe-own-account"], opened)
+    assert code == key_read.UNRUN and said.startswith("unrun: the caller's own account answered")
+    assert said.count("\n") == 1 and ACCOUNT not in said and f" to {call} of " in said
+    assert all(key_read.PROBE in [g.get("Name"), *g.get("Names", [])] for _, g in ssm.calls)
+
+
+def test_outside_without_the_probe_reads_only_the_key() -> None:
+    ssm = OwnAccount(LET_THROUGH)
+    opened, _ = opener(Opened(OTHER, None, ssm))
+    assert run(PROBED, opened)[0] == key_read.HELD
+    assert all(key_read.PROBE not in str(given) for _, given in ssm.calls)
+
+
 # -- the profile a laptop opens --------------------------------------------------------
 
 
@@ -1237,6 +1309,8 @@ def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
     )
     held = f"`exit {key_read.HELD}`"
     assert held in outcome[heads[2]] and held in outcome[heads[3]]
+    # The `paper=` line prints no `exit` line by design, so the rule counts commands only.
+    assert "one of the three commands printing no `exit` line" in outcome[heads[2]]
 
 
 def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_nothing() -> None:
@@ -1267,8 +1341,17 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     four = attach[attach.index("4. **Wait the minutes") : attach.index("5. **Put shadow's file")]
     commands = [line for line in four.splitlines() if "key_read" in line]
     assert len(commands) == 3
-    assert "--profile marketlake-key-read-drill" in commands[2]
-    probe = four.index("/ithildin/probe/broker/key --profile marketlake-key-read-drill")
-    assert four.index("ParameterNotFound: stop") > probe
-    assert probe < four.index(commands[2])
+    assert "--profile marketlake-key-read-drill --probe-own-account;" in commands[2]
+    # Every read from marketlake's account, here and in the drill's step 3, probes first.
+    from_marketlake = [
+        line for line in page.splitlines() if "key_read outside" in line and "marketlake" in line
+    ]
+    assert len(from_marketlake) == 3
+    assert all("--probe-own-account" in line for line in from_marketlake)
+    assert "/ithildin/probe/broker/key --profile" not in page
+    step3 = drill_section[drill_section.index("3. **marketlake's account.**") :]
+    assert "Only `AccessDeniedException` there means the role changed" in step3
+    assert "drill_role_is_exactly_the_reviewed_role" in step3
+    five = attach[attach.index("5. **Put shadow's file") :]
+    assert "where the run after a fix prints the same line again, stop" in five
     assert "run the three commands of step 4 of [Attach each account" in page
