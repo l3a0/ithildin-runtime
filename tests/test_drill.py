@@ -228,9 +228,9 @@ def test_the_workers_role_is_refused_each_remote_route_and_the_key() -> None:
         ("start_session", {"Target": INSTANCE}),
         ("get_parameter", {"Name": key, "WithDecryption": False}),
         ("get_parameters", {"Names": [key], "WithDecryption": False}),
-        ("get_parameters_by_path", {"Path": "/ithildin/shadow/broker/"}),
-        ("get_parameters_by_path", {"Path": "/", "Recursive": True}),
-        ("get_parameter_history", {"Name": key}),
+        ("get_parameters_by_path", {"Path": "/ithildin/shadow/broker/", "WithDecryption": False}),
+        ("get_parameters_by_path", {"Path": "/", "Recursive": True, "WithDecryption": False}),
+        ("get_parameter_history", {"Name": key, "WithDecryption": False}),
     ]
     # A missing parameter, a throttle or an allowed call each mean the role was not refused.
     for code in ("InvalidInstanceId", "ParameterNotFound", "ThrottlingException", None):

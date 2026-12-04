@@ -1160,7 +1160,7 @@ To put the 30 rules back before the pull request merges, re-run the apply of `ma
 
 ### Work on shadow's VM
 
-Some steps run on shadow's VM itself: the reads after a memory or CPU page, clearing a marker its reader rejects, reading a unit that failed, measuring the session timer's start, and the drills run from inside a container. Only the owner's role on shadow may open a session on the VM, through AWS Systems Manager's Session Manager, and every other role is refused remote sessions and remote commands, as [How the VM keeps other users from the key](architecture/07-deployment.md#how-the-vm-keeps-other-users-from-the-key) says. Every AWS command here names the profile that assumes shadow's `OrganizationAccountAccessRole`, called `ithildin-shadow` on this page, which [Reach the shadow account](#reach-the-shadow-account) sets up.
+Some steps run on shadow's VM itself: the reads after a memory or CPU page, clearing a marker its reader rejects, reading a unit that failed, measuring the session timer's start, and the drills that run from inside a container. Only the owner's role on shadow may open a session on the VM, through AWS Systems Manager's Session Manager, and every other role is refused remote sessions and remote commands, as [How the VM keeps other users from the key](architecture/07-deployment.md#how-the-vm-keeps-other-users-from-the-key) says. Every AWS command here names the profile that assumes shadow's `OrganizationAccountAccessRole`, called `ithildin-shadow` on this page, which [Reach the shadow account](#reach-the-shadow-account) sets up.
 
 #### Open a session on shadow's VM
 
@@ -1255,7 +1255,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills run then too. Each check only reads or asks, so none changes what the session does, apart from two that change it on purpose: the supervisor's restart, and the late cancel's drill, which pulls the kill switch and halts the run.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill but the one reading the broker key runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and that one runs from the laptop. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from two that change it on purpose: the supervisor's restart, and the late cancel's drill, which pulls the kill switch and halts the run.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -1269,16 +1269,16 @@ Run them in this order, and record each run, a failed one included, apart from t
 
 1. [Drill the metadata fence](#drill-the-metadata-fence).
 2. [Drill the routes to the broker key](#drill-the-routes-to-the-broker-key).
-3. [Drill an absent switch](#drill-an-absent-switch).
-4. [Drill an absent partition](#drill-an-absent-partition).
-5. [Drill the push topic](#drill-the-push-topic).
-6. [Drill a supervisor restarted mid-run](#drill-a-supervisor-restarted-mid-run).
-7. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
+3. [Drill reading the broker key](#drill-reading-the-broker-key).
+4. [Drill an absent switch](#drill-an-absent-switch).
+5. [Drill an absent partition](#drill-an-absent-partition).
+6. [Drill the push topic](#drill-the-push-topic).
+7. [Drill a supervisor restarted mid-run](#drill-a-supervisor-restarted-mid-run).
+8. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
 
-[Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has three more rows whose steps name shadow, and this page gives no steps for them yet.
+[Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has two more rows whose steps name shadow, and this page gives no steps for them yet.
 
 - **The drill on CloudTrail** needs the organization's trail, which nothing builds yet.
-- **Reading the broker key** tries the key with every role in the account, marketlake's included, and a role at another path. The key check below asks the read from each worker's role, but not from the other roles the row names, so its steps on shadow are still to be written, and [#324](https://github.com/l3a0/ithildin-runtime/issues/324) keeps them. Paper's gate cannot pass this row until they are.
 - **What each environment drills as it arrives** needs paper's operator role and promotion job, and pairs each environment's roles against the others'. [#430](https://github.com/l3a0/ithildin-runtime/issues/430) writes its steps once paper exists.
 
 #### Record a drill
@@ -1303,6 +1303,7 @@ The command takes the digest from the session's plan, names the deployment whose
 | --- | --- | --- |
 | `metadata-fence` | The drill on the metadata fence | No |
 | `broker-key-routes` | The drill on the broker key | No |
+| `broker-key-read` | Reading the broker key | No |
 | `absent-switch` | An absent switch | No |
 | `absent-partition` | An absent partition | No |
 | `push-topic` | The push topic | Yes |
@@ -1337,6 +1338,56 @@ A worker other than execution must reach no route to the broker key. [How execut
    ```
 
 Record with `--drill broker-key-routes`.
+
+#### Drill reading the broker key
+
+Only execution's role may read the broker key, so the drill tries the read from every other role: every other role in shadow's account, the roles of another account, marketlake's included, and a role at another path that reuses execution's name. [Where the key is stored, and why marketlake cannot reach it](architecture/07-deployment.md#where-the-key-is-stored-and-why-marketlake-cannot-reach-it) and [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) give the reasoning, and `runtime/key_read.py` is the check.
+
+Shadow holds no broker key, so the drill has to tell a read that was refused from a read that found nothing. AWS decides whether a request is allowed before the service acts on it, as [Understanding how IAM works](https://docs.aws.amazon.com/IAM/latest/UserGuide/intro-structure.html) says. So a refused read answers `AccessDeniedException` whether or not a key exists, while a read that is let through reaches Parameter Store, which answers `ParameterNotFound` where no key exists. The check counts only the first as held, and fails the second as a read let through.
+
+The check never decrypts, and the steps that run under a role run from one that can assume no other, as the row asks.
+
+1. Each read it makes passes `WithDecryption` false.
+2. Where its profile names a role, it assumes that role afresh under a session policy that allows only the calls the check makes, and denies every `sts:` and `kms:` action. A session policy can only narrow what the role grants, and an explicit deny wins even over a key's own policy that grants every principal in the account, as the AWS managed `aws/ssm` key's does. So the session can assume no other role and decrypt nothing.
+3. It learns what every other role may do from IAM's [policy simulator](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulatePrincipalPolicy.html), which evaluates the role's own policies and any service control policy on its account without assuming the role.
+
+Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop. Each step ends by printing its exit code.
+
+- The drill held where the step ends `exit 0`. Every line of a check then starts `held`. Step 3's first line starts `note` and is not a check.
+- The drill failed where a line starts `FAILED`, and the step then ends `exit 1`. Each such line says what was tried and what came back. Step 1 names the failures expected today. Any other failed line goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as it stands.
+- Any other output checked nothing, and the run is not recorded. That covers a line starting `unrun`, which ends `exit 2`, a `usage:` error, an error from uv or Python with no `FAILED` line, such as one from a folder that is not an up-to-date checkout of `main`, and a shell's error with no `exit` line at all. Read the error, sign in again or fix the command or the checkout, and run the step again.
+
+1. **Every role in shadow's account but execution's.** The check lists every role, AWS's own service-linked roles included, and leaves out only execution's, by its full ARN. For each other role it asks the simulator whether the role may read the key or its history, or read every parameter under `/`, `/ithildin`, `/ithildin/shadow` or the broker path. Then its own session, under the owner's role, makes five reads itself: the key twice, its path, `/` recursively and its history.
+
+   ```bash
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read inside --environment shadow --profile ithildin-shadow; echo "exit $?"
+   ```
+
+   Expect one line for each role but execution's, then five for the session's own reads, every line starting `held`, and `exit 0`. Two kinds of line are expected to fail today, and the drill is recorded as failed while either does.
+
+   - **The owner's role, `OrganizationAccountAccessRole`.** Nothing in this repository refuses it a read of the broker path. The account-level refusal that [#32](https://github.com/l3a0/ithildin-runtime/issues/32) builds is what will. Until that lands, expect its line and the session's five reads to fail, and run the drill again once it has. A `held` on any of those six lines before then means the check did not work, because the role is known to be allowed.
+   - **AWS's own service-linked roles, whose names start `AWSServiceRoleFor`, where AWS's policy grants a read.** [AutoScalingServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AutoScalingServiceRolePolicy.html) and [AmazonSSMServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMServiceRolePolicy.html) each allow `ssm:GetParameters` on every parameter. Only the AWS service can assume such a role, nobody can remove its grant, and no service control policy binds it, as the [service control policies page](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html) says. So [#32](https://github.com/l3a0/ithildin-runtime/issues/32) will not change these lines. [#324](https://github.com/l3a0/ithildin-runtime/issues/324) holds the question of how the drill counts them.
+
+2. **The roles of another account.** The test account's owner role may do anything in its own account, so only shadow's side can refuse its read. The check reads the key by its full ARN, which is the only name a read across accounts takes. It runs under the test account's profile from [Reach the test account](#reach-the-test-account), called `ithildin-test` here.
+
+   ```bash
+   shadow=$(aws sts get-caller-identity --profile ithildin-shadow --query Account --output text)
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "${shadow:?}" --profile ithildin-test; echo "exit $?"
+   ```
+
+   Expect three lines starting `held`, and `exit 0`. AWS's pages do not say what Parameter Store answers a read from another account of a parameter it was never shared with, so the first run is the measurement. A line that answers `ParameterNotFound` or anything else fails, and its answer goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324).
+
+3. **marketlake's roles, from marketlake's account.** Sign in with `aws login --profile <the profile of marketlake's account>` first, in the same terminal tab as step 2, which sets `shadow`. The owner's sign-in to marketlake's account is its root user, which may do anything there. So a refusal under it shows every marketlake role is refused too, since none holds more than the root user on marketlake's side. That sign-in names no role, so the check reads under it as it is, unnarrowed, and says so first. This is the one step that reads from a sign-in rather than a role that can assume no other. Its three reads change nothing, and shadow holds no key for them to reach.
+
+   ```bash
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "${shadow:?}" --profile <the profile of marketlake's account>; echo "exit $?"
+   ```
+
+   Expect a line starting `note`, then three lines starting `held`, and `exit 0`.
+
+A role at another path that reuses execution's name has no step of its own. IAM refuses a second role of one name in one account, whatever its path, as [CreateRole](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html) says, so shadow's account cannot hold one beside execution's. A role of that name in another account is refused because shadow's parameter grants no other account anything, which is the refusal step 2 tries. In shadow's own account the only role of that name is execution's own, and step 1 leaves out exactly its ARN at the root path. Once [#32](https://github.com/l3a0/ithildin-runtime/issues/32) lands, its account-level refusal names execution's role by its full ARN, path included, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
+
+Record with `--drill broker-key-read`, naming a session whose plan is stored, as [Record a drill](#record-a-drill) says.
 
 #### Drill an absent switch
 

@@ -49,8 +49,13 @@ __all__ = [
     "REREAD",
     "AwsClients",
     "CallerUnknown",
+    "CannotNarrow",
     "CredentialFileError",
+    "IamAnswers",
+    "IamUnanswered",
+    "NoRole",
     "SsmAnswers",
+    "of_profile",
 ]
 
 # How often the credential file is read again. botocore refreshes a credential
@@ -69,6 +74,22 @@ class CredentialFileError(Exception):
 
 class CallerUnknown(Exception):
     """STS did not say who the clients' credential belongs to, with why in words of its own."""
+
+
+class IamUnanswered(Exception):
+    """IAM gave no complete answer, named by its error's code alone, which names no account."""
+
+
+class NoRole(Exception):
+    """A profile that must be narrowed names no role, so only its own login can be used."""
+
+
+class CannotNarrow(Exception):
+    """A profile names a role, but no profile to assume it from, so it cannot be narrowed.
+
+    botocore would assume such a role itself, from an environment's or an instance's
+    credential, with nothing narrowing it, so the caller is told rather than handed it.
+    """
 
 
 def read_credential_file(path: Path) -> dict[str, str]:
@@ -128,6 +149,12 @@ class AwsClients:
             )
         self._session = boto3.Session(botocore_session=core, region_name=region)
 
+    @classmethod
+    def _of(cls, session: Any) -> AwsClients:
+        made = cls.__new__(cls)
+        made._session = session
+        return made
+
     def method(self) -> str | None:
         """Where the clients' credential comes from, as botocore names it."""
         found = self._session.get_credentials()
@@ -150,9 +177,13 @@ class AwsClients:
             raise CallerUnknown(f"STS did not name the caller ({type(error).__name__})") from None
 
     def ssm(self) -> SsmAnswers:
-        """What SSM answers each call of the broker key's drill, which sends each call once."""
+        """What SSM answers each call of the drills on the broker key, which send each call once."""
         client = self._session.client("ssm", config=Config(retries={"total_max_attempts": 1}))
         return SsmAnswers(client)
+
+    def iam(self) -> IamAnswers:
+        """What IAM answers the broker key's read drill, which lists roles and simulates reads."""
+        return IamAnswers(self._session.client("iam"))
 
     def sqs(self) -> Any:
         return self._session.client(
@@ -179,8 +210,43 @@ class AwsClients:
         return sqs.get_queue_url(QueueName=name)["QueueUrl"]
 
 
+def of_profile(profile: str, region: str, policy: str | None, name: str) -> AwsClients:
+    """The clients of one AWS CLI profile on a laptop, narrowed to `policy` where one is given.
+
+    With a policy, the profile must name a role and the profile it is assumed from.
+    The role is assumed afresh from that profile with `policy` as the session's
+    policy. A session policy narrows only what the role's own policies grant. A
+    resource's policy that grants every principal can still reach the session,
+    so a caller that must keep the session from an action, such as `sts:` or
+    `kms:`, puts an explicit deny of it in `policy`, as `runtime.key_read` does.
+    With no policy, the profile's own
+    login is used as it is. Where a policy is given, raises `NoRole` where the
+    profile names no role, and `CannotNarrow` where it names a role and no
+    profile to assume it from. `name` is the session's name, which CloudTrail records.
+    """
+    if policy is None:
+        return AwsClients._of(boto3.Session(profile_name=profile, region_name=region))
+    scoped = botocore.session.Session(profile=profile).get_scoped_config()
+    role, source = scoped.get("role_arn"), scoped.get("source_profile")
+    if not role:
+        raise NoRole(f"the profile {profile} names no role")
+    if not source:
+        raise CannotNarrow(f"the profile {profile} names a role and no profile to assume it from")
+    sts = boto3.Session(profile_name=source, region_name=region).client("sts")
+    given = sts.assume_role(RoleArn=role, RoleSessionName=name, Policy=policy)["Credentials"]
+    session = boto3.Session(
+        aws_access_key_id=given["AccessKeyId"],
+        aws_secret_access_key=given["SecretAccessKey"],
+        aws_session_token=given["SessionToken"],
+        region_name=region,
+    )
+    return AwsClients._of(session)
+
+
 class SsmAnswers:
-    """What SSM answers a call, for `runtime/drill.py`'s drill on the routes to the broker key.
+    """What SSM answers a call, for the drills that try to reach the broker key.
+
+    `runtime/drill.py` makes its calls on the VM, and `runtime/key_read.py` from a laptop.
 
     The drill asks for what a role must be refused, so the answer it needs is the
     error's code, `allowed` where SSM answered with no error, or that no answer came.
@@ -198,3 +264,70 @@ class SsmAnswers:
         except BotoCoreError as error:
             return f"no answer ({type(error).__name__})"
         return "allowed"
+
+
+class IamAnswers:
+    """What IAM answers `runtime/key_read.py`'s drill: the account's roles, and simulated reads.
+
+    Each answer is complete or raises `IamUnanswered`, because a role left out of
+    the listing, or an action left out of a simulation, would read as one refused.
+    """
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def roles(self) -> list[tuple[str, str]]:
+        """Every role's name and ARN, from every page of `ListRoles`."""
+        try:
+            pages = self._client.get_paginator("list_roles").paginate()
+            return [(role["RoleName"], role["Arn"]) for page in pages for role in page["Roles"]]
+        except (BotoCoreError, ClientError, KeyError) as error:
+            raise IamUnanswered(_code(error)) from None
+
+    def decisions(
+        self, role: str, actions: list[str], resources: list[str]
+    ) -> list[tuple[str, str, str, tuple[str, ...]]]:
+        """IAM's policy simulator's decision on each action and resource for `role`.
+
+        Each is `(action, resource, decision, lacked)`, where the decision is
+        `allowed`, `explicitDeny` or `implicitDeny`, and `lacked` names each context
+        key a policy's condition read and the simulator was not given. The simulator
+        evaluates the role's own policies and any service control policy on its
+        account, and assumes no role. A result's overall decision and each of its
+        per-resource decisions are all returned, so an allow in either shows.
+        """
+        found = []
+        try:
+            pages = self._client.get_paginator("simulate_principal_policy").paginate(
+                PolicySourceArn=role, ActionNames=actions, ResourceArns=resources
+            )
+            for page in pages:
+                for result in page["EvaluationResults"]:
+                    action = result["EvalActionName"]
+                    found.append(
+                        (
+                            action,
+                            result.get("EvalResourceName", "*"),
+                            result["EvalDecision"],
+                            tuple(result.get("MissingContextValues") or ()),
+                        )
+                    )
+                    found += [
+                        (
+                            action,
+                            each["EvalResourceName"],
+                            each["EvalResourceDecision"],
+                            tuple(each.get("MissingContextValues") or ()),
+                        )
+                        for each in result.get("ResourceSpecificResults") or ()
+                    ]
+        except (BotoCoreError, ClientError, KeyError) as error:
+            raise IamUnanswered(_code(error)) from None
+        return found
+
+
+def _code(error: Exception) -> str:
+    """An AWS error's code, or another error's type, never a message, which can name an account."""
+    if isinstance(error, ClientError):
+        return str(error.response.get("Error", {}).get("Code", "")) or "an error with no code"
+    return type(error).__name__
