@@ -9,23 +9,19 @@ A count is of the calls made on one `SimulatedAccount` in one process, from 1.
 A cancel fault with an end, `CancelUntil`, is judged by time instead, so it
 holds across a restart and ends with no one deleting it. Shadow reads its
 lost cancel confirmations from a run's drill blob, which `read_drill` reads.
-
-`read_move_drill` reads shadow's other drill blob, which plants one move flag
-in data's snapshot at one decision, so a drill's two blobs are read in one place.
 """
 
 from __future__ import annotations
 
 import json
-import re
-from collections.abc import Collection, Mapping
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
 
-from ithildinruntime.core import Halt, InstrumentId
+from ithildinruntime.core import Halt, InstrumentId, utc_z_time
 from ithildinruntime.core.keys import read_order_id
 from ithildinruntime.core.runs import cancel_cutoff
 
@@ -42,12 +38,9 @@ __all__ = [
     "FillPart",
     "ForeignOrder",
     "Late",
-    "MOVE_DRILL_FORMAT",
-    "MoveDrill",
     "OrderFault",
     "ReadFault",
     "read_drill",
-    "read_move_drill",
 ]
 
 # The reads a fault can name. A search for an order reads `orders`, so it counts as one.
@@ -236,10 +229,9 @@ class Faults:
             _count(count, "an account event is at")
 
 
-# The one format of a drill blob `read_drill` reads.
+# The one format of a faults blob, which `read_drill` reads.
 DRILL_FORMAT = 1
 _UTC_SECOND = "%Y-%m-%dT%H:%M:%SZ"
-_UTC_MICROSECOND = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
 def read_drill(data: bytes) -> Faults:
@@ -311,83 +303,12 @@ def read_drill(data: bytes) -> Faults:
 
 def _utc_second(value: object, order: str) -> datetime:
     """`value` read as a UTC time written with a `Z`, with up to six fractional digits or none."""
-    at = _utc(value)
+    at = utc_z_time(value)
     if at is None:
         raise ValueError(
             f"the fault of {order} ends at {value!r}, not a UTC time such as 2026-12-04T20:48:00Z"
         )
     return at
-
-
-def _utc(value: object) -> datetime | None:
-    """`value` read as a UTC time written with a `Z`, or `None` where it is not one."""
-    if isinstance(value, str):
-        for form in (_UTC_SECOND, _UTC_MICROSECOND):
-            try:
-                return datetime.strptime(value, form).replace(tzinfo=UTC)
-            except ValueError:
-                continue
-    return None
-
-
-@dataclass(frozen=True)
-class MoveDrill:
-    """The one move flag a drill plants in shadow's data: at which decision, on what, how far.
-
-    `multiple` stands in for the written spike multiple when the midpoint of
-    `instrument`'s quote at `decision_at` is judged, and for nothing else.
-    """
-
-    decision_at: datetime
-    instrument: InstrumentId
-    multiple: Decimal
-
-
-# The one format of a move drill blob `read_move_drill` reads, which moves apart from the
-# faults blob's, so a change to one blob never refuses the other.
-MOVE_DRILL_FORMAT = 1
-_MOVE_MEMBERS = {"format", "decision_at", "instrument", "multiple"}
-# A multiple is digits, with a fraction or none, so a float's rounding never reaches the rule.
-_MULTIPLE = re.compile(r"[0-9]+(\.[0-9]+)?")
-
-
-def read_move_drill(data: bytes, instruments: Collection[str]) -> MoveDrill:
-    """The move flag a run's drill blob plants, or `ValueError` saying why it plants none.
-
-    The blob is a JSON object of four members: `format`, which is 1,
-    `decision_at`, a UTC time written with a `Z` as `read_drill` takes one,
-    `instrument`, one of `instruments`, which are those the run reads, and
-    `multiple`, a decimal above 0 written as a string of digits, such as
-    `"0.5"`. Nothing else is read, and any other member is refused.
-    """
-    try:
-        body = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as error:
-        raise ValueError(f"it is not JSON: {error}") from None
-    except RecursionError:
-        raise ValueError("it is not JSON this reader can take, since it nests too deeply") from None
-    if not isinstance(body, dict) or set(body) != _MOVE_MEMBERS:
-        raise ValueError(
-            'it is not an object of exactly "format", "decision_at", "instrument" and "multiple"'
-        )
-    if body["format"] != MOVE_DRILL_FORMAT or type(body["format"]) is not int:
-        raise ValueError(f"its format is {body['format']!r}, not {MOVE_DRILL_FORMAT}")
-    decision_at = _utc(body["decision_at"])
-    if decision_at is None:
-        raise ValueError(
-            f"its decision_at is {body['decision_at']!r}, not a UTC time such as "
-            "2026-12-04T20:40:00Z"
-        )
-    instrument = body["instrument"]
-    if not isinstance(instrument, str) or instrument not in instruments:
-        read = ", ".join(sorted(instruments))
-        raise ValueError(f"its instrument is {instrument!r}, not one the run reads, {read}")
-    multiple = body["multiple"]
-    if not isinstance(multiple, str) or not _MULTIPLE.fullmatch(multiple):
-        raise ValueError(f'its multiple is {multiple!r}, not a string of digits such as "0.5"')
-    if Decimal(multiple) <= 0:
-        raise ValueError(f"its multiple is {multiple}, not above 0")
-    return MoveDrill(decision_at, InstrumentId(instrument), Decimal(multiple))
 
 
 def _count(value: object, what: str) -> None:

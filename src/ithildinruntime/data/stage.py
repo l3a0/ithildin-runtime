@@ -19,8 +19,9 @@ things, in order.
    as the decision's result rather than lost with a worker that fails to start.
    A worker may wrap the read, as shadow's does with its move drill blob. The
    reading then names each blob besides the lake that shaped it, which the
-   result header names in its inputs, and why any of them halts the decision,
-   which holds whichever capture counts, because a redelivery reads the same blobs.
+   snapshot's header names in its inputs, and why any of them halts the
+   decision, which holds whichever capture counts, because a redelivery reads
+   the same blobs. Step 5 says which of them the result names.
 3. **It stores the snapshot** through `core.Storage`'s rule for a capturing
    stage. The first capture wins, and a later read that differs, even only in
    its read time, is stored under its own attempt number, which alarms. The
@@ -56,8 +57,8 @@ things, in order.
    trades on the price as it arrived.
 5. **It returns the result**, which the loop stores last. The result lists
    the snapshot that counts first, and the attempt that differed after it.
-   Its header names the blobs that shaped the snapshot that counts, and any
-   blob of the later read that halts the decision.
+   Its header names the blobs that shaped the snapshot that counts, and the
+   later read's blobs wherever any of them halts the decision.
 """
 
 from __future__ import annotations
@@ -138,7 +139,8 @@ class DataStage:
 
     `source` is the read, or the `Halt` that refused its settings, which every
     decision then raises. Its reading's `inputs` are the blobs besides the lake
-    that shaped it, which the result header names.
+    that shaped it, which the snapshot's header names, and the result's where
+    that snapshot counts, as step 5 of the module's docstring says.
     """
 
     def __init__(
@@ -214,21 +216,23 @@ class DataStage:
         if reasons:
             halt = self._storage.halt_record(Halt("; ".join(reasons)), cause=stored.counts)
         if stored.ref != stored.counts:
-            header = dataclasses.replace(header, inputs=_counted_inputs(first, reading))
+            inputs = _counted_inputs(stored.counts, first, reading)
+            header = dataclasses.replace(header, inputs=inputs)
         return DecisionResult(header=header, outputs=outputs, halt=halt)
 
 
-def _counted_inputs(first: Sequence[bytes], reading: Reading) -> dict[str, str]:
+def _counted_inputs(counts: BlobRef, first: Sequence[bytes], reading: Reading) -> dict[str, str]:
     """The inputs a result names where an earlier capture counts.
 
     Every later stage reads the capture that counts, so the result names the
-    blobs that shaped it, read from its own header, and not those of a later
-    read it never saw. A blob that halts the decision shaped the result through
-    that halt, so the result names the later read's blobs too wherever one does.
+    blobs that shaped it, read from its own header once its SHA-256 matches
+    the stored one, and not those of a later read it never saw. A blob that
+    halts the decision shaped the result through that halt, so the result
+    names the later read's blobs too wherever any of them halts it.
     """
     inputs: dict[str, str] = {}
     try:
-        if first:
+        if first and sha256_of(first[0]) == counts.sha256:
             inputs.update(decode_output(first[0], Snapshot).header.inputs)
     except Exception:
         # A capture that cannot be read halts in `_counted`, which says why.

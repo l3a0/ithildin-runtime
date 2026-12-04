@@ -235,8 +235,9 @@ class Reading:
     # The sealed days the record of splits opened, which the run's cache makes 0 on a second
     # read of the same decision, so it is not in the snapshot.
     split_days: int = 0
-    # Each blob besides the lake that shaped the snapshot or its halts, which data's result
-    # header names in its inputs. `LakeSource` reads none, and a caller that wraps it adds them.
+    # Each blob besides the lake that shaped the snapshot or its halts, which the header of
+    # data's snapshot names in its inputs, and its result's as `data.stage` says. `LakeSource`
+    # reads none, and a caller that wraps it adds them.
     inputs: tuple[BlobRef, ...] = ()
     # Why those blobs halt the decision. They halt every capture of it, the first included,
     # because a redelivery reads the same blobs, so the stage adds them whichever capture counts.

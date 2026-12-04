@@ -27,6 +27,7 @@ from ithildinruntime.core import (
     Halt,
     InstrumentId,
     Mode,
+    MoveDrill,
     Quote,
     Retry,
     Snapshot,
@@ -37,12 +38,12 @@ from ithildinruntime.core import (
     drill_move_key,
     output_key,
     parse_strategy,
+    read_move_drill,
     sha256_of,
 )
 from ithildinruntime.data import DataStage, LakeSource
 from ithildinruntime.data.source import Reading
 from ithildinruntime.data.spikes import MOVE, quote_flags
-from ithildinruntime.execution.brokers.faults import MoveDrill, read_move_drill
 from ithildinruntime.runtime.data_worker import DATA_ROW, ShadowMoveDrill, data_handler
 from ithildinruntime.runtime.loop import Item, Table
 from tests.core_samples import sample
@@ -388,8 +389,9 @@ def test_a_store_that_does_not_answer_the_blobs_read_halts_before_anything_is_st
         def find_blob(self, key: str) -> bytes | None:
             raise Halt(f"S3 did not answer a read of {key}")
 
+    source = Source()
     made = DataStage(
-        ShadowMoveDrill(Source(), Silent(), KEY),  # type: ignore[arg-type]
+        ShadowMoveDrill(source, Silent(), KEY),  # type: ignore[arg-type]
         storage(tmp_path),
         _Clock(),
         deployment=DEPLOYMENT,
@@ -400,6 +402,8 @@ def test_a_store_that_does_not_answer_the_blobs_read_halts_before_anything_is_st
     with pytest.raises(Halt, match=f"S3 did not answer a read of {KEY}"):
         made(Item(AT, "data"), _Reports())
     assert not (tmp_path / output_key(DEPLOYMENT, RUN, AT, "data", "snapshot")).exists()
+    # The blob is read before the lake, so an unanswered read costs no read of the lake.
+    assert source.reads == 0
 
 
 # Data's stage
@@ -511,6 +515,33 @@ def test_a_redelivery_after_the_blob_was_written_names_the_counted_captures_inpu
     attempt = attempt_key(DEPLOYMENT, RUN, AT, "data", "snapshot", 2)
     held = decode_output((tmp_path / attempt).read_bytes(), Snapshot)
     assert dict(held.header.inputs) == {KEY: sha256_of(blob())}
+
+
+def test_a_redelivery_whose_first_capture_read_the_blob_names_it_in_its_result(
+    tmp_path: Path,
+) -> None:
+    written(tmp_path, blob())
+    stage(tmp_path, Source())(Item(AT, "data"), _Reports())
+    again = stage(tmp_path, Source(mid=Decimal(105)))(Item(AT, "data"), _Reports())
+    assert len(again.outputs) == 2
+    assert dict(again.header.inputs) == {KEY: sha256_of(blob())}
+
+
+def test_a_counted_capture_read_back_unlike_its_stored_hash_lends_the_result_no_inputs(
+    tmp_path: Path,
+) -> None:
+    """`_counted` halts on such a capture, so its header is never taken on trust."""
+    from ithildinruntime.data.stage import _counted_inputs
+
+    written(tmp_path, blob())
+    stage(tmp_path, Source())(Item(AT, "data"), _Reports())
+    held = _bytes(tmp_path)
+    reading = Source().read(AT)
+    key = output_key(DEPLOYMENT, RUN, AT, "data", "snapshot")
+    assert _counted_inputs(BlobRef(key, sha256_of(held)), [held], reading) == {
+        KEY: sha256_of(blob())
+    }
+    assert _counted_inputs(BlobRef(key, "0" * 64), [held], reading) == {}
 
 
 def test_a_redelivery_that_halts_on_a_bad_blob_names_that_blob_in_its_result(

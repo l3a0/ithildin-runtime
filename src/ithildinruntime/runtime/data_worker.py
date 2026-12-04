@@ -45,6 +45,7 @@ from ithildinruntime.core import (
     Halt,
     InstrumentId,
     Mode,
+    MoveDrill,
     SessionTable,
     Snapshot,
     StageKind,
@@ -52,6 +53,7 @@ from ithildinruntime.core import (
     Timer,
     drill_move_key,
     load_sessions,
+    read_move_drill,
     sha256_of,
 )
 from ithildinruntime.data import STAGE, DataStage, LakeSource, Mirror, data_settings
@@ -59,7 +61,6 @@ from ithildinruntime.data.reference import QuoteKinds
 from ithildinruntime.data.source import Reading
 from ithildinruntime.data.spikes import MOVE, quote_flags
 from ithildinruntime.data.splits import SplitRecord
-from ithildinruntime.execution.brokers.faults import MoveDrill, read_move_drill
 
 from .loop import Stage, Table
 
@@ -175,7 +176,7 @@ def data_handler(
 
 
 class ShadowMoveDrill:
-    """Shadow's read of each decision, with the move flag the run's drill blob plants then.
+    """Shadow's read of each decision, with the move flag the run's move drill blob plants then.
 
     The blob is read at each decision, so one the owner writes while the
     worker runs reaches the next decision. An absent blob plants nothing, and
@@ -191,8 +192,8 @@ class ShadowMoveDrill:
     naming the key and why. The reason joins the reading's `input_halts`, so
     data stores the snapshot it read, unplanted, and then halts, and a
     redelivery that finds the first capture stored halts on it too. A store that does
-    not answer the read halts as `Storage.find_blob` does, before anything is
-    stored, as a store that does not answer the snapshot's write would.
+    not answer the read halts as `Storage.find_blob` does, before the lake is
+    read, so the decision stores nothing and its halt names no capture.
     """
 
     def __init__(
@@ -217,8 +218,9 @@ class ShadowMoveDrill:
         return self._source.measured
 
     def read(self, decision_at: datetime, report: Callable[[], None] = lambda: None) -> Reading:
-        reading = self._source.read(decision_at, report)
+        # The blob is read first, so a store that does not answer it costs no read of the lake.
         data = self._storage.find_blob(self._key)
+        reading = self._source.read(decision_at, report)
         if data is None:
             return reading
         ref = BlobRef(self._key, sha256_of(data))

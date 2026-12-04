@@ -625,6 +625,7 @@ def test_18_the_reread_alarm_names_what_changed_in_the_snapshot(names: tuple[str
         ("format", "the format"),
         ("release and flags", "the release, flags"),
         ("release and ledgers", "the release, ledgers"),
+        ("inputs", "the blobs besides the lake it read"),
     ],
 )
 def test_18_the_reread_alarm_names_a_change_in_the_header(change: str, said: str) -> None:
@@ -642,6 +643,8 @@ def test_18_the_reread_alarm_names_a_change_in_the_header(change: str, said: str
         later = dataclasses.replace(first, config_hashes={"chan": "d" * 64})
     elif change == "format":
         later = dataclasses.replace(first, format=3)
+    elif change == "inputs":
+        later = dataclasses.replace(first, inputs={"runs/x/drills/move.json": "f" * 64})
     else:
         later = dataclasses.replace(first, release="r2")
     if change == "release and flags":
