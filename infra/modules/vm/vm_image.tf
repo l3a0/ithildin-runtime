@@ -1,4 +1,4 @@
-# Shadow's VM image: Canonical's Ubuntu image with Docker and gh baked in, so a VM's start-up
+# The VM's image: Canonical's Ubuntu image with Docker and gh baked in, so a VM's start-up
 # reaches neither Ubuntu's snapshot archive nor GitHub's releases. EC2 Image Builder bakes it,
 # and only when no image of the same inputs exists. docs/architecture/07-deployment.md's
 # "Where the VM's image comes from" says why it is built this way.
@@ -25,7 +25,7 @@ locals {
   # release the runtime's image and every CI runner use.
   parent_image   = "ami-031e7294c1e3c8a56"
   canonical      = "099720109477"
-  ubuntu_release = trimspace(file("${path.module}/../../.ubuntu-version"))
+  ubuntu_release = trimspace(file("${path.module}/../../../.ubuntu-version"))
 
   # Docker comes from Ubuntu's archive at a fixed snapshot, over HTTPS, so each build from one
   # snapshot installs the same version. gh comes from GitHub's release, because the archive's
@@ -73,7 +73,7 @@ data "aws_ami_ids" "built" {
 
   filter {
     name   = "tag:ithildin:environment"
-    values = ["shadow"]
+    values = [var.environment]
   }
 
   filter {
@@ -93,16 +93,16 @@ data "aws_ami" "parent" {
 }
 
 # Where the build runs: the VM's own machine type, subnet and security group, which lets out
-# HTTPS and the time server alone. The build instance holds the image build's role from
-# infra/shadow/bootstrap, requires IMDSv2, and is terminated when its build fails. Like every
+# HTTPS and the time server alone. The build instance holds the image build's role from the
+# environment's bootstrap, requires IMDSv2, and is terminated when its build fails. Like every
 # record of a build, it is named by the key and forgotten rather than deleted, so a revert of
 # this file, or an apply that finds the image, deletes nothing the apply role may not delete.
 resource "aws_imagebuilder_infrastructure_configuration" "vm" {
   count = local.image_built ? 0 : 1
 
   name                          = local.image_name
-  description                   = "Where shadow's VM image is built."
-  instance_profile_name         = "ithildin-shadow-image"
+  description                   = "Where ${var.environment}'s VM image is built."
+  instance_profile_name         = "${var.name_prefix}-image"
   instance_types                = [local.instance_type]
   subnet_id                     = aws_subnet.vm.id
   security_group_ids            = [aws_security_group.vm.id]

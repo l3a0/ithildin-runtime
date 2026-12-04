@@ -21,7 +21,7 @@ So .ubuntu-version names the release once, and these cases hold the rest to it.
 5. The VM's image is baked from Canonical's image for arm64 of the release the file
    names, and both the image's recipe and the VM's launch template refuse, at plan, a
    parent that is anything else. The parent is pinned by id, so only AWS can say its
-   name, and `infra/shadow/tests/shadow.tftest.hcl` refuses a parent of 24.04 under the
+   name, and `infra/modules/vm/tests/vm.tftest.hcl` refuses a parent of 24.04 under the
    mock. Here the precondition is held to read the file and nothing else.
 
 Moving the platform to another release starts with .ubuntu-version, and these cases fail
@@ -250,11 +250,12 @@ def test_the_release_s_runners_and_a_called_workflow_pass() -> None:
 
 
 def test_the_vm_image_is_held_to_the_named_release() -> None:
-    shadow = ROOT / "infra" / "shadow"
-    image = (shadow / "vm_image.tf").read_text()
-    vm = (shadow / "vm.tf").read_text()
+    module = ROOT / "infra" / "modules" / "vm"
+    image = (module / "vm_image.tf").read_text()
+    vm = (module / "vm.tf").read_text()
     reads = re.findall(r'ubuntu_release\s*=\s*trimspace\(file\("([^"]+)"\)\)', image + vm)
-    assert reads == ["${path.module}/../../.ubuntu-version"]
+    assert reads == ["${path.module}/../../../.ubuntu-version"]
+    assert (module / reads[0].removeprefix("${path.module}/")).resolve() == ROOT / ".ubuntu-version"
     # The recipe and the launch template each hold the parent to the release.
     for text in (image, vm):
         held = 'strcontains(data.aws_ami.parent.name, "-${local.ubuntu_release}-arm64-server-")'

@@ -1,0 +1,93 @@
+#!/bin/bash
+# Shadow's VM's start-up data, which infra/shadow/vm.tf writes. cloud-init runs it once, at
+# the VM's first boot, as root. It stops at its first failure, and its failure traps, or
+# step 2's own stop, then complete the launch hook with ABANDON, so the group ends the VM within minutes rather than
+# at the hook's heartbeat, an hour later. docs/architecture/07-deployment.md says what the
+# group does next, and the cases that still wait for the heartbeat.
+set -euo pipefail
+
+# The whole script runs inside its own limit, which the launch hook's heartbeat covers.
+if [ -z "$${ITHILDIN_BOUNDED:-}" ]; then
+  export ITHILDIN_BOUNDED=1
+  exec timeout ${install_limit} "$0" "$@"
+fi
+
+say() { echo "ithildin-start: $*" | systemd-cat -t ithildin-start -p info || true; echo "ithildin-start: $*"; }
+
+# A failure abandons the launch hook through the provisioning script, which this fetches
+# first, so a failure at any later step can reach it. A failure before it is in place, such
+# as GitHub not answering, leaves the hook to its heartbeat, and so does an abandon Auto
+# Scaling refuses or never answers. The script is moved into place only once its SHA-256
+# matches, so a trap never runs a file that failed its check. Each trap abandons before it
+# logs, so a failing log cannot skip the abandon.
+provision=$(mktemp -d "$${TMPDIR:-/tmp}/ithildin-start.XXXXXXXX")/ithildin_provision.py
+abandon() {
+  if [ -f "$provision" ]; then
+    python3 "$provision" abandon --group ${group} --hook ${hook} || true
+  fi
+}
+trap 'line=$LINENO; abandon; say "failed at line $line"' ERR
+trap 'abandon; say "ran past its limit of ${install_limit} seconds"; exit 124' TERM
+curl -fsSL --retry 3 -o "$provision.part" "https://raw.githubusercontent.com/l3a0/ithildin-runtime/${commit}/host/ithildin_provision.py"
+echo "${files["ithildin_provision.py"]}  $provision.part" | sha256sum -c --quiet
+mv "$provision.part" "$provision"
+
+# 1. Nothing upgrades in place. An OS patch or a Docker upgrade is a new image, which rolls
+#    out by refresh. The image already has apt's automatic upgrades off, and snapd may still
+#    be seeding.
+systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer || true
+systemctl stop apt-daily.service apt-daily-upgrade.service || true
+snap wait system seed.loaded
+snap refresh --hold
+say "automatic upgrades are off and every snap is held"
+
+# 2. Docker and gh come baked into the image, which infra/shadow/vm_image.tf builds, so this
+#    script reaches neither Ubuntu's archive nor GitHub's releases. An image without either
+#    stops here, before step 3 fetches the host's files, and abandons the hook as a trap
+#    does, since an exit runs no ERR trap.
+if ! command -v docker > /dev/null || ! command -v gh > /dev/null; then
+  abandon
+  say "the image lacks docker or gh, so it is not the image vm_image.tf bakes"
+  exit 1
+fi
+say "the image holds $(docker --version) and $(gh --version | sed -n 1p)"
+
+# 3. The host's files, from GitHub at the commit that last changed host/, each checked
+#    against its SHA-256 before anything is installed.
+fetched=$(mktemp -d)
+while read -r sha path; do
+  mkdir -p "$fetched/$(dirname "$path")"
+  curl -fsSL --retry 3 -o "$fetched/$path" "https://raw.githubusercontent.com/l3a0/ithildin-runtime/${commit}/host/$path"
+  echo "$sha  $fetched/$path" | sha256sum -c --quiet
+done <<'FILES'
+%{ for path, sha in files ~}
+${sha} ${path}
+%{ endfor ~}
+FILES
+
+# The provisioning step's own install, which CI's units check runs on host/ci, installs the
+# scripts, machine.toml, the units, the users and the directories, and reloads systemd.
+python3 "$fetched/ithildin_provision.py" install "$fetched" ${environment}
+rm -rf "$fetched"
+install -d -m 0755 /etc/ithildin
+cat > /etc/ithildin/provision.toml <<'MACHINE'
+lake_bucket = "${lake_bucket}"
+lake_prefix = "${lake_prefix}"
+MACHINE
+chmod 0644 /etc/ithildin/provision.toml
+say "installed the host's files from ${commit}"
+
+# 4. The verifier's trusted root, so a verify needs no GitHub credential.
+GH_TOKEN=none GH_CONFIG_DIR=$(mktemp -d) gh attestation trusted-root > /usr/lib/ithildin/trusted_root.jsonl
+chmod 0644 /usr/lib/ithildin/trusted_root.jsonl
+
+# 5. The units a boot starts.
+systemctl enable ithildin-settings.service ithildin-firewall.service ithildin-hook.service \
+  ithildin-boot.service ithildin-credentials.timer ithildin-start.timer ithildin-stop.timer
+systemctl restart docker.service
+systemctl start --no-block ithildin-settings.service ithildin-firewall.service \
+  ithildin-hook.service ithildin-boot.service ithildin-credentials.timer \
+  ithildin-start.timer ithildin-stop.timer
+# The units now hold the launch hook, so nothing after this abandons it.
+trap - ERR TERM
+say "started the units a boot starts"

@@ -11,7 +11,7 @@
 # or this header, image.yml's or 07-deployment.md's text names another release, and
 # scripts/image_check.py fails an image whose release or systemd major differs from it.
 # So a move to another release starts with that file, and these checks name everything
-# else here it must change. The VM's image, in infra/shadow/vm_image.tf, is baked only
+# else here it must change. The VM's image, in infra/modules/vm/vm_image.tf, is baked only
 # from Canonical's machine image of that release, and its launch template refuses another.
 #
 # Its Python is the exact release .python-version pins, the release the runner jobs in

@@ -3,8 +3,8 @@
 # to main that changes infra/, host/, .ubuntu-version or that workflow, and on a manual
 # dispatch from main, in the
 # `shadow` GitHub environment, with the apply role infra/shadow/bootstrap creates. It also
-# holds shadow's VM, in vm.tf, the VM's image, in vm_image.tf, and the session-ready check, in
-# session_ready.tf.
+# holds shadow's VM and the VM's image, in vm.tf, which calls infra/modules/vm, and the
+# session-ready check, in session_ready.tf.
 #
 # Shadow's bucket is not here. Its settings are the owner's alone, so it sits in
 # infra/shadow/bucket, which the owner applies from the laptop, as 07-deployment.md's

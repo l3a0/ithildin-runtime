@@ -135,6 +135,31 @@ def test_an_import_that_changes_attributes_is_marked_and_named() -> None:
     assert plan_summary.rows(plan) == [("aws_iam_user_policy.backup", "update (import)", "policy")]
 
 
+def test_a_move_is_listed_with_its_old_address_even_when_it_changes_nothing() -> None:
+    """A move into a module plans no change, and the summary still shows what moved."""
+    still = {"name": "VALUE-GROUP"}
+    moved = _change("module.vm.aws_autoscaling_group.vm", ["no-op"], before=still, after=still)
+    moved["previous_address"] = "aws_autoscaling_group.vm"
+    keyed = _change(
+        'module.vm.aws_imagebuilder_image.vm["VALUE-KEY"]',
+        ["update"],
+        before={"tags": "VALUE-OLD"},
+        after={"tags": "VALUE-NEW"},
+        after_unknown={},
+    )
+    keyed["previous_address"] = 'aws_imagebuilder_image.vm["VALUE-KEY"]'
+    plan = {"resource_changes": [moved, keyed, _change("aws_vpc.vm", ["no-op"])]}
+    assert plan_summary.rows(plan) == [
+        ("module.vm.aws_autoscaling_group.vm", "no-op (moved)", "from aws_autoscaling_group.vm"),
+        (
+            "module.vm.aws_imagebuilder_image.vm[…]",
+            "update (moved)",
+            "from aws_imagebuilder_image.vm[…]; tags",
+        ),
+    ]
+    assert "VALUE" not in _run(plan)
+
+
 def test_the_table_is_markdown() -> None:
     lines = _run(PLAN, "Plan of infra/live").splitlines()
     assert lines[:4] == [
