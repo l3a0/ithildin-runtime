@@ -1586,7 +1586,7 @@ Record with `--drill broker-key-routes`.
 
 #### Drill reading the broker key
 
-Only execution's role may read the broker key, so the drill tries the read from every other role in shadow's account and from the roles of another account. A role at another path that reuses execution's name, and marketlake's roles, need no read of their own, as [Roles the drill covers without a read](#roles-the-drill-covers-without-a-read) says. [Where the key is stored, and why marketlake cannot reach it](architecture/07-deployment.md#where-the-key-is-stored-and-why-marketlake-cannot-reach-it) and [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) give the reasoning, and `runtime/key_read.py` is the check.
+Only execution's role may read the broker key, so the drill tries the read from every other role in shadow's account, from the roles of another runtime account, and from marketlake's account. A role at another path that reuses execution's name needs no read of its own, and marketlake's roles need none beyond step 3's, as [Roles the drill covers without a read](#roles-the-drill-covers-without-a-read) says. [Where the key is stored, and why marketlake cannot reach it](architecture/07-deployment.md#where-the-key-is-stored-and-why-marketlake-cannot-reach-it) and [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) give the reasoning, and `runtime/key_read.py` is the check.
 
 Shadow holds no broker key, so the drill has to tell a read that was refused from a read that found nothing. AWS decides whether a request is allowed before the service acts on it, as [Understanding how IAM works](https://docs.aws.amazon.com/IAM/latest/UserGuide/intro-structure.html) says. So a refused read answers `AccessDeniedException` whether or not a key exists, while a read that is let through reaches Parameter Store, which answers `ParameterNotFound` where no key exists. The check counts only the first as held, and fails the second as a read let through.
 
@@ -1604,7 +1604,7 @@ Sign in with `aws login --profile ithildin-owner` first, and run each step from 
 - A line starting `service-linked` names one of AWS's own roles whose policy grants a read. It does not fail the step, as step 1 says.
 - Any other output checked nothing, and the run is not recorded. That covers a line starting `unrun`, which ends `exit 2`, a `usage:` error, an error from uv or Python with no `FAILED` line, such as one from a folder that is not an up-to-date checkout of `main`, and a shell's error with no `exit` line at all. Read the error, sign in again or fix the command or the checkout, and run the step again.
 
-The drill is recorded as held only where both steps held. Until the account holds its service control policy, by [Attach each account's service control policy](#attach-each-accounts-service-control-policy), step 1 fails on the owner's role, so a step 1 that ends `exit 0` before then means the check did not work, and that run is not recorded.
+The drill is recorded as held only where every step held. Until the account holds its service control policy, by [Attach each account's service control policy](#attach-each-accounts-service-control-policy), step 1 fails on the owner's role, so a step 1 that ends `exit 0` before then means the check did not work, and that run is not recorded.
 
 1. **Every role in shadow's account but execution's.** The check lists every role, AWS's own service-linked roles included, and leaves out only execution's, by its full ARN. For each other role it asks the simulator whether the role may read the key or its history, or read every parameter under `/`, `/ithildin`, `/ithildin/shadow` or the broker path. Then its own session, under the owner's role, makes five reads itself: the key twice, its path, `/` recursively and its history.
 
@@ -1626,10 +1626,24 @@ The drill is recorded as held only where both steps held. Until the account hold
 
    Expect three lines starting `held`, and `exit 0`. A run on 2026-12-04 answered `AccessDeniedException` to all three, so Parameter Store refuses a read from another account rather than answering `ParameterNotFound`. A line that answers `ParameterNotFound` or anything else fails, and its answer goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324).
 
+3. **marketlake's account.** marketlake's account holds `marketlake-key-read-drill`, a role made for this drill by [l3a0/marketlake#1060](https://github.com/l3a0/marketlake/issues/1060). It allows only `ssm:GetParameter`, `ssm:GetParameters` and `ssm:GetParameterHistory` on `/ithildin/*/broker/key`, denies every `kms:` and `sts:` action, and only `ithildin-owner` may assume it. The owner reaches it through a profile of the same name whose `source_profile` is `ithildin-owner`, as marketlake's [The broker key drill's role](https://github.com/l3a0/marketlake/blob/main/infra/README.md#the-broker-key-drills-role) says. On 2026-12-04 a read under that profile of a key that does not exist in marketlake's account answered `ParameterNotFound`, so marketlake's account lets the role's read through, and a refusal this step sees comes only from the key's account. The drill reads with `WithDecryption` false, so the role's deny on `kms:` decides none of its answers. Run it once for each environment's key.
+
+   ```bash
+   shadow=$(aws sts get-caller-identity --profile ithildin-shadow --query Account --output text)
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "${shadow:?}" --profile marketlake-key-read-drill; echo "exit $?"
+   ```
+
+   ```bash
+   paper=$(aws sts get-caller-identity --profile ithildin-paper --query Account --output text)
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment paper --key-account "${paper:?}" --profile marketlake-key-read-drill; echo "exit $?"
+   ```
+
+   Expect, for each, three lines starting `held`, and `exit 0`, as step 2 does. A line that answers `ParameterNotFound` or anything else fails, and its answer goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324).
+
 ##### Roles the drill covers without a read
 
 1. **A role at another path that reuses execution's name.** IAM refuses a second role of one name in one account, whatever its path, as [CreateRole](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html) says, so shadow's account cannot hold one beside execution's. A role of that name in another account is refused because shadow's parameter grants no other account anything, which is the refusal step 2 tries while the calling account holds no policy of its own, as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. In shadow's own account the only role of that name is execution's own, and step 1 leaves out exactly its ARN at the root path. The account's service control policy, from [#479](https://github.com/l3a0/ithildin-runtime/issues/479), names execution's role at the root path, with any account, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
-2. **marketlake's roles.** marketlake's account is another account, and shadow's parameter grants no other account anything, so step 2's refusal stands for it on shadow, read as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says once test's account holds its policy. The drill makes no read under the owner's sign-in to marketlake's account, which is its root user. Before paper's gate, marketlake holds a read-only role for this drill, which is marketlake's change to make, and the drill reads from it as step 2 reads from the test account.
+2. **marketlake's other roles.** marketlake's account is another account, and neither shadow's nor paper's parameter grants another account anything, so step 3's refusal under `marketlake-key-read-drill` stands for every other role there. The drill makes no read under the owner's sign-in to marketlake's account, which is its root user.
 
 Record with `--drill broker-key-read`, naming a session whose plan is stored, as [Record a drill](#record-a-drill) says.
 

@@ -363,7 +363,7 @@ def test_a_value_lacked_on_every_resource_fails_though_each_resource_is_denied()
 def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
     # docs/what-a-person-runs.md's `#### Drill reading the broker key` quotes exactly the
     # codes the check returns, gives each its own meaning in the key above the steps, and
-    # each of its two steps expects the code of a run that held.
+    # each of its three steps expects the code of a run that held.
     page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
     start = page.index("#### Drill reading the broker key")
     section = page[start : page.index("\n#### ", start + 1)]
@@ -373,7 +373,7 @@ def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
     assert f"a line starts `FAILED`, and it then ends `exit {key_read.FAILED}`" in section
     assert f"a line starting `unrun`, which ends `exit {key_read.UNRUN}`" in section
     expected = re.findall(r"`(?:held|service-linked)`, and `exit (\d+)`", section)
-    assert expected == [str(key_read.HELD)] * 2
+    assert expected == [str(key_read.HELD)] * 3
     assert (key_read.HELD, key_read.FAILED, key_read.UNRUN) == (0, 1, 2)
 
 
