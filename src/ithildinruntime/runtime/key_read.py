@@ -11,24 +11,36 @@ reads and simulates, and changes nothing.
 
 1. **`inside`**, in the environment's own account. It assumes the role the
    profile names afresh, under a session policy that allows only listing roles,
-   simulating a role's policies and the four reads, and denies every `sts:` and
-   `kms:` action, so the session can assume no other role and can decrypt
-   nothing. It lists every role in the account, and for each but execution's
-   asks IAM's policy simulator whether the role may read the key
+   reading and simulating a role's policies and the four reads, and denies
+   every `sts:` and `kms:` action, so the session can assume no other role and
+   can decrypt nothing. It lists every role in the account, and for each but
+   execution's asks IAM's policy simulator whether the role may read the key
    (`GetParameter`, `GetParameters` and `GetParameterHistory`), or read every
    parameter under `/`, `/ithildin`, the environment's path or the broker path
-   (`GetParametersByPath`). Every decision must be a denial that rests on no
-   value the simulator was not given. The simulator evaluates the role's own
-   policies and any service control policy on the account, so no role is
-   assumed to learn its answer. Then the session makes `runtime.drill`'s five
-   reads of the key itself, which tries by a real call the role the profile
-   names, and each must answer access denied.
+   (`GetParametersByPath`). Every decision must be a denial. The simulator
+   evaluates the role's own policies and any service control policy on the
+   account, so no role is assumed to learn its answer. Then the session makes
+   `runtime.drill`'s five reads of the key itself, which tries by a real call
+   the role the profile names, and each must answer access denied.
 2. **`outside`**, from another account. Its session reads the key by its full
    ARN with the three reads that take one, and each must answer access denied.
-   Where the profile names a role, the session is narrowed to those three
-   reads. A profile that names no role at all, such as marketlake's owner
-   login, is used as it is, and the output says so first. A profile that names
-   a role it cannot assume from another profile is not run.
+   The profile must name a role it assumes from another profile, and the
+   session is narrowed to those three reads. A profile that names no role, such
+   as a root user's sign-in, is not run.
+
+Two kinds of role need more than the simulator's decision.
+
+1. **A denial that names values the simulator was not given.** The simulator
+   names every condition key in a role's policies, including keys of
+   statements that cannot apply to a read of the key. So the check reads the
+   role's policies and simulates their widest reading: every allow with its
+   condition removed, and only the denies that carry none. Where even that
+   refuses every read, no missing value can grant one, and the role holds.
+   Otherwise it fails, naming the values.
+2. **AWS's own service-linked role.** Only its AWS service can assume it, and
+   nobody can widen its policy. Where its policy grants a read, it prints a
+   line of its own, starting `service-linked`, that does not fail the drill.
+   A simulation that left out a decision, or gave no answer, still fails.
 
 Each read sends `WithDecryption` false. AWS decides whether a request is
 authorized before the service acts on it, so a session refused a read answers
@@ -36,8 +48,8 @@ access denied whether or not a key exists. A session allowed it reaches SSM,
 which answers `ParameterNotFound` where no key exists, as on shadow. So only
 access denied holds, and `ParameterNotFound` fails, as a read let through.
 
-It prints one line a check, starting `held` or `FAILED`, and ends with 0 only
-where every check held, 1 where one failed, and 2 where it could not run, such
+It prints one line a check, starting `held`, `FAILED` or `service-linked`, and
+ends with 0 only where no check failed, 1 where one failed, and 2 where it could not run, such
 as a profile with no role for `inside`, a listing of roles that failed, or an
 `outside` run from the key's own account. It reads the key as
 `/ithildin/<environment>/broker/key`, the name `runtime.drill` reads, as
@@ -59,13 +71,26 @@ from ithildinruntime.adapters import CallerUnknown, CannotNarrow, IamUnanswered,
 from .deployment import ENVIRONMENTS
 from .drill import FAILED, HELD, UNRUN, Line, key_reads, read
 
-__all__ = ["INSIDE_POLICY", "OUTSIDE_POLICY", "main", "simulated"]
+__all__ = ["INSIDE_POLICY", "OUTSIDE_POLICY", "ServiceLinked", "main", "simulated", "widest"]
 
 SESSION = "ithildin-key-read-drill"
 KEY_READS = ("ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory")
 PATH_READ = "ssm:GetParametersByPath"
 _DENIALS = ("explicitDeny", "implicitDeny")
 _ACCOUNT = re.compile(r"[0-9]{12}")
+# IAM places every service-linked role under this path, and lets no one else create one there.
+_SERVICE_LINKED = ":role/aws-service-role/"
+# What `inside` asks of IAM: the listing, each role's policies, and the two simulations.
+_IAM_READS = (
+    "iam:ListRoles",
+    "iam:ListRolePolicies",
+    "iam:GetRolePolicy",
+    "iam:ListAttachedRolePolicies",
+    "iam:GetPolicy",
+    "iam:GetPolicyVersion",
+    "iam:SimulatePrincipalPolicy",
+    "iam:SimulateCustomPolicy",
+)
 
 
 def _policy(actions: Sequence[str]) -> str:
@@ -81,7 +106,7 @@ def _policy(actions: Sequence[str]) -> str:
     return json.dumps({"Version": "2012-10-17", "Statement": [allow, deny]})
 
 
-INSIDE_POLICY = _policy(("iam:ListRoles", "iam:SimulatePrincipalPolicy", *KEY_READS, PATH_READ))
+INSIDE_POLICY = _policy((*_IAM_READS, *KEY_READS, PATH_READ))
 OUTSIDE_POLICY = _policy(KEY_READS)
 
 
@@ -108,14 +133,44 @@ def execution_role(account: str, environment: str) -> str:
     return f"arn:aws:iam::{account}:role/ithildin-{environment}-execution"
 
 
-def simulated(iam: Any, name: str, role: str, account: str, environment: str) -> Line:
+class ServiceLinked(Line):
+    """A service-linked role's grant of a read, which shows and does not fail the drill."""
+
+    def __str__(self) -> str:
+        return f"service-linked: {self.tried}: {self.found}"
+
+
+def widest(document: Any) -> dict[str, Any]:
+    """A policy's widest reading: every allow with no condition, and only the unconditioned denies.
+
+    A missing value can only make a condition match or not, so no value can grant
+    more than this reading does. A deny that carries a condition may not apply, so
+    it is dropped, and one that carries none always applies, so it stays.
+    """
+    statements = document.get("Statement", []) if isinstance(document, dict) else []
+    if isinstance(statements, dict):
+        statements = [statements]
+    kept = []
+    for statement in statements:
+        if statement.get("Effect") == "Allow":
+            kept.append({k: v for k, v in statement.items() if k != "Condition"})
+        elif "Condition" not in statement:
+            kept.append(statement)
+    return {"Version": "2012-10-17", "Statement": kept}
+
+
+def simulated(
+    iam: Any, name: str, role: str, account: str, environment: str, service_linked: bool = False
+) -> Line:
     """Whether IAM's simulator refuses `role` every read of the key and every read by path.
 
     `iam` is `adapters.IamAnswers`. It holds only where each action asked has a
     decision on each resource asked, and every decision is `explicitDeny` or
-    `implicitDeny` resting on no context key the simulator lacked. A denial that
-    lacked one could be an allow in a real call, such as a grant on a condition
-    of the network the call comes from, so it fails rather than reading as refused.
+    `implicitDeny`. A denial that lacked a context key could be an allow in a
+    real call, such as a grant on a condition of the network the call comes
+    from, so the role's policies are simulated again at their widest, and the
+    role holds only where that reading refuses every read too. Where a
+    service-linked role's policy grants a read, the line is a `ServiceLinked`.
     """
     region = ENVIRONMENTS[environment].region
     key = parameter_arn(region, account, key_name(environment))
@@ -132,6 +187,7 @@ def simulated(iam: Any, name: str, role: str, account: str, environment: str) ->
     missing = [f"{a} on {shown[r]}" for a, r in asked if (a, r) not in decided]
     if missing:
         return Line(tried, False, f"no decision on {', '.join(missing)}")
+    granted = Line if not service_linked else ServiceLinked
     wrong = sorted(
         {
             f"{said} {action} on {shown.get(arn, arn)}"
@@ -140,11 +196,25 @@ def simulated(iam: Any, name: str, role: str, account: str, environment: str) ->
         }
     )
     if wrong:
-        return Line(tried, False, ", ".join(wrong))
+        return granted(tried, service_linked, ", ".join(wrong))
+    said = ", ".join(sorted({said for _, _, said, _ in found}))
     lacked = sorted({value for *_, values in found for value in values})
-    if lacked:
-        return Line(tried, False, f"a denial rests on values not given: {', '.join(lacked)}")
-    return Line(tried, True, ", ".join(sorted({said for _, _, said, _ in found})))
+    if not lacked:
+        return Line(tried, True, said)
+    try:
+        policies = [json.dumps(widest(each)) for each in iam.policies(name)]
+        widened = iam.custom_decisions(policies, list(KEY_READS), [key]) if policies else []
+        if policies:
+            widened += iam.custom_decisions(policies, [PATH_READ], list(paths))
+    except IamUnanswered as error:
+        return Line(tried, False, f"its policies could not be read or simulated ({error})")
+    named = {(action, arn) for action, arn, _ in widened}
+    if policies and any(pair not in named for pair in asked):
+        return Line(tried, False, "the simulation of its widest policies left out a decision")
+    if all(decision in _DENIALS for *_, decision in widened):
+        return Line(tried, True, f"{said}, and its widest policies grant no read")
+    rests = f"a denial rests on values not given: {', '.join(lacked)}"
+    return granted(tried, service_linked, rests)
 
 
 def outside_reads(ssm: Any, account: str, environment: str) -> list[Line]:
@@ -194,7 +264,7 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None, opened: Open = o
         print("unrun: --key-account is not a 12-digit account id", file=out)
         return UNRUN
     try:
-        lines = _run(given, opened, out)
+        lines = _run(given, opened)
     except (NoRole, CannotNarrow, CallerUnknown, IamUnanswered) as error:
         print(f"unrun: {type(error).__name__}: {error}", file=out)
         return UNRUN
@@ -214,7 +284,7 @@ class _Unrun(Exception):
     """The drill cannot run as asked, with why in words that name no account."""
 
 
-def _run(given: argparse.Namespace, opened: Open, out: Any) -> list[Line]:
+def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
     environment = given.environment
     region = ENVIRONMENTS[environment].region
     if given.side == "inside":
@@ -224,13 +294,12 @@ def _run(given: argparse.Namespace, opened: Open, out: Any) -> list[Line]:
         roles = [r for r in iam.roles() if r[1] != execution_role(account, environment)]
         if not roles:
             raise _Unrun("the account listed no role but execution's")
-        lines = [simulated(iam, name, role, account, environment) for name, role in roles]
+        lines = [
+            simulated(iam, name, role, account, environment, _SERVICE_LINKED in role)
+            for name, role in roles
+        ]
         return [*lines, *key_reads(clients.ssm(), environment)]
-    try:
-        clients = opened(given.profile, region, OUTSIDE_POLICY, SESSION)
-    except NoRole:
-        print(f"note: {given.profile} names no role, so its own login reads, unnarrowed", file=out)
-        clients = opened(given.profile, region, None, SESSION)
+    clients = opened(given.profile, region, OUTSIDE_POLICY, SESSION)
     if clients.caller().split(":")[4] == given.key_account:
         raise _Unrun("outside runs from another account than the key's")
     return outside_reads(clients.ssm(), given.key_account, environment)
