@@ -905,17 +905,62 @@ def test_a_re_run_after_a_failed_pin_write_over_an_earlier_digest_writes_the_pin
 
 
 @pytest.mark.parametrize(
-    "pin",
-    [{"digest": OLDER}, {"digest": None}, {"digest": "not a digest"}, {}],
+    ("pin", "said"),
+    [
+        ({"digest": OLDER}, "shadow holds no deploy record of paper's pinned digest"),
+        ({"digest": None}, "paper's pin names no digest"),
+        ({"digest": "not a digest"}, "paper's pin names no digest"),
+        ({}, "paper's pin names no digest"),
+    ],
     ids=["never-deployed-on-shadow", "null", "not-a-digest", "no-digest"],
 )
-def test_a_pin_the_job_cannot_place_in_shadow_s_deploys_refuses(world: World, pin) -> None:
+def test_a_pin_the_job_cannot_place_in_shadow_s_deploys_refuses(
+    world: World, capsys, pin, said: str
+) -> None:
     # Shadow holds no deploy record of OLDER here, so neither digest's time can be compared.
     _put(world.paper, release_pin_key(), (json.dumps(pin) + "\n").encode())
     written = world.paper.get(release_pin_key())
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and world.pins == []
     assert world.paper.get(release_pin_key()) == written
+    out = capsys.readouterr().out
+    assert said in out and "the step raised" not in out
+
+
+@pytest.mark.parametrize(
+    "deploy",
+    [
+        {"at": "2026-12-01T20:00:00"},
+        {"digest": DIGEST},
+    ],
+    ids=["no-zone", "another-digest"],
+)
+def test_a_deploy_record_the_rule_cannot_read_refuses(world: World, capsys, deploy) -> None:
+    world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
+    body = {"format": 1, "digest": OLDER, "commit": COMMIT, "at": "2026-12-01T20:00:00Z"}
+    _put(world.shadow, deploy_record_key(OLDER), json.dumps({**body, **deploy}).encode())
+    world.pins.clear()
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
+    assert "deploy record of paper's pinned digest names no time" in capsys.readouterr().out
+
+
+def test_a_pin_on_the_digest_with_no_record_still_writes_the_record(world: World) -> None:
+    world.put_pin((json.dumps({"digest": DIGEST}) + "\n").encode())
+    world.pins.clear()
+    assert world.promote() == 0
+    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
+    assert record["digest"] == DIGEST and _pin(world) == DIGEST
+
+
+def test_a_pin_on_a_digest_deployed_at_the_same_instant_is_kept(world: World, capsys) -> None:
+    # Two digests one deploy time apart cannot come from the deploy job, so the pin stays.
+    world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
+    write_deploy(world.shadow, OLDER, at="2026-12-03T14:00:00Z")
+    world.pins.clear()
+    assert world.promote() == 0
+    assert world.pins == [] and _pin(world) == OLDER
+    assert "shadow deployed after this one" in capsys.readouterr().out
 
 
 def test_a_deploy_record_with_no_time_refuses(world: World, capsys) -> None:
@@ -927,11 +972,13 @@ def test_a_deploy_record_with_no_time_refuses(world: World, capsys) -> None:
     assert "deploy record of paper's pinned digest names no time" in capsys.readouterr().out
 
 
-def test_a_kept_record_naming_another_digest_refuses(world: World) -> None:
+def test_a_kept_record_naming_another_digest_refuses(world: World, capsys) -> None:
     body = {"format": 1, "digest": OLDER, "at": "2026-12-03T23:00:00Z"}
     _put(world.paper, promotion_record_key(DIGEST), json.dumps(body).encode())
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
+    # Step 2 refuses it, before the job judges shadow or reads anything else.
+    assert "step 2 of 11 refused" in capsys.readouterr().out
 
 
 def test_what_a_run_reports_is_what_the_check_s_alarms_read() -> None:

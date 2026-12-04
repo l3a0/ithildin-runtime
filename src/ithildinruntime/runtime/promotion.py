@@ -111,8 +111,9 @@ class Reason(StrEnum):
     NOT_CLEAR = "paper-not-clear"
     BLOCKED = "blocked"
     READ_FAILED = "read-failed"
-    # An attestation refused, a missing deploy record, an apply that did not pass, or a
-    # record or pin write that failed.
+    # An attestation refused, a missing deploy record, an apply that did not pass, a pin or
+    # promotion record that disagrees with shadow's deploy records, a record or pin write that
+    # failed, or a step that raised.
     CHECK_FAILED = "check-failed"
 
 
@@ -238,7 +239,8 @@ def taken(paper: BlobStore, shadow: BlobStore, digest: str) -> str | None:
 
     Paper's pin never moves to a digest shadow deployed before the one the pin names. So the
     run ends where the pin names the digest and paper holds its promotion record, or where the
-    pin names a digest shadow deployed after this one, as a shadow rolled back by hand leaves.
+    pin names a digest shadow deployed after this one or at the same instant, as a shadow
+    rolled back by hand leaves.
     It goes on where paper has no pin, or where the pin names a digest shadow deployed before
     this one, which a new promotion and a pin write that failed after its record both leave.
     Shadow's deploy records give each digest's time, and every digest paper takes has one.

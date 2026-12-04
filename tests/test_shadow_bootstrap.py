@@ -1264,8 +1264,8 @@ PROMOTION_ROWS = [
         obj(keys.output_key(DEPLOYMENT, SHADOW_RUN, AT, REPLAY_STAGE, REPLAY_OUTPUT)),
         True,
     ),
-    # Steps 4, 7 and 9: shadow's deploy record and block records.
-    ("4", "s3:GetObject", obj(keys.deploy_record_key(DIGEST)), True),
+    # Steps 2, 4, 7 and 9: shadow's deploy records and block records.
+    ("2, 4", "s3:GetObject", obj(keys.deploy_record_key(DIGEST)), True),
     ("7, 9", "s3:GetObject", obj(keys.blocked_record_key(DIGEST)), True),
     # Steps 2, 7, 9 and 10: paper's pin, its promotion and block records.
     ("2", "s3:GetObject", paper(keys.release_pin_key()), True),

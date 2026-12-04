@@ -78,7 +78,7 @@ Run = Callable[[list[str]], subprocess.CompletedProcess]
 
 
 class Done(Exception):
-    """Paper has already taken the digest, so the run writes nothing."""
+    """Paper has taken the digest or keeps a later one, so the run writes nothing."""
 
 
 def _run(command: list[str]) -> subprocess.CompletedProcess:

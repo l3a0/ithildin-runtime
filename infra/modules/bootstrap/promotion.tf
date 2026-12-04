@@ -35,7 +35,7 @@ locals {
     "paper-not-clear" = "${local.environment} holds an open halt, a set kill switch, a fired loss stop, a pending override or a lease held by a lost VM"
     "blocked"         = "a rollback blocked the release in one of the two buckets"
     "read-failed"     = "a record the job reads could not be read"
-    "check-failed"    = "the release's attestation, its deploy record or its apply failed a check, paper's pin and promotion records disagree with shadow's deploy records, or the promotion record or pin could not be written"
+    "check-failed"    = "the release's attestation, its deploy record or its apply failed a check, paper's pin and promotion records disagree with shadow's deploy records, the promotion record or pin could not be written, or the job's own code raised"
   }
   promotion_pages = merge(
     {
@@ -142,7 +142,7 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Steps 4, 7 and 9: the source's deploy record, which names the commit the
+        # Steps 2, 4, 7 and 9: the source's deploy record, which names the commit the
         # attestation is checked against, and its block records.
         Sid    = "ReadTheSourcesDeployAndBlockRecords"
         Effect = "Allow"
