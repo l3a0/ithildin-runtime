@@ -99,7 +99,8 @@ _RESTING = "cancel what rests at the broker's own console"
 def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
     """Write a new version of the kill switch, journal its pull, and say whether it was served.
 
-    The version is written before anything else is asked: before STS names the
+    Once the session is open, the version is written before anything else is
+    asked: before STS names the
     caller, before the release check and before the journal is read, so none
     of them can keep the switch from landing. Its stored time is read back
     with `head`, and where `head` shows another tag a later pull replaced it
@@ -229,7 +230,8 @@ def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
 def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:
     """Write a new version of the strategy's `off.json`, journal it, and list its orders.
 
-    The version is written before anything else is asked, as `switch_pull`'s
+    Once the session is open, the version is written before anything else is
+    asked, as `switch_pull`'s
     is, and over any that stands, so a `strategy on` that read an earlier
     version deletes nothing. Each run is a switch-off of its own, so a version
     an earlier run left unjournaled is replaced and stays unjournaled. No sort
@@ -716,18 +718,30 @@ def _end(failed: Refused | Unreachable | None, said: str) -> NoReturn:
 
 
 def unopened(account: Account, strategy: str | None, error: Unreachable) -> Unreachable:
-    """A stop whose account's session did not open, so it wrote nothing.
+    """A stop whose account's session did not open, so this run wrote nothing.
 
     `strategy` is None for `switch pull` and the strategy for `strategy off`. The
-    line says the stop is not in force, and names the step a person takes
-    meanwhile, as a stop whose own write failed does, because the session is
-    opened before the stop's blob is written.
+    line says what this run did not do, since an earlier stop may still stand,
+    and names a step that does not open the session again. Every command of the
+    tool opens the same session, so on shadow the step for either stop is the
+    switch written by hand, and on an account with a broker it is the broker's
+    own console. An account with no broker gets no step.
     """
-    what = "the switch is not pulled" if strategy is None else f"{strategy} is not off"
+    what = (
+        "this run did not pull the switch"
+        if strategy is None
+        else f"this run did not turn {strategy} off"
+    )
     said = f"{error}. Nothing was written, so {what}"
     if account.mode in _NO_BROKER:
         return Unreachable(said)
-    return Unreachable(f"{said}. {_meanwhile(account, strategy)}")
+    if account.mode is Mode.SHADOW:
+        step = _console(account, stands=False)
+        if strategy is not None:
+            step = f"to stop the whole account, {step}"
+    else:
+        step = _CONSOLE if strategy is None else _RESTING
+    return Unreachable(f"{said}. Meanwhile, {step}")
 
 
 def _meanwhile(account: Account, strategy: str | None) -> str:
