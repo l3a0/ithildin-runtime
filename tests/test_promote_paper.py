@@ -219,6 +219,7 @@ class World:
         self.pin_fails = False
         self.before_pin = lambda: None
         self.before_read = None
+        self.apply_error: Exception | None = None
         write_session(self.shadow)
         write_deploy(self.shadow)
 
@@ -247,10 +248,15 @@ class World:
             _put(self.paper, release_pin_key(), body)
         self.pins.append(json.loads(body)["digest"])
 
+    def read_apply(self, repo: str, commit: str) -> list[dict] | None:
+        if self.apply_error is not None:
+            raise self.apply_error
+        return self.jobs
+
     def job(self) -> ModuleType:
         return SCRIPT.Promote(
             REPO, "9-1", self.shadow, self.paper, self.checks, self.put_pin, self.reports.append,
-            run=self.run, read_apply=lambda repo, commit: self.jobs, now=lambda: NOW,
+            run=self.run, read_apply=self.read_apply, now=lambda: NOW,
         )  # fmt: skip
 
     def promote(self) -> int:
@@ -338,6 +344,11 @@ def _unattested(world: World) -> None:
     world.attested = 1
 
 
+def _no_single_apply_run(world: World) -> None:
+    world.files = [{"filename": "infra/paper/routes.json"}]
+    world.apply_error = ValueError("two push runs")
+
+
 def _apply_failed(world: World) -> None:
     world.files = [{"filename": "infra/paper/routes.json"}]
     world.jobs = [{"name": "tofu apply (paper)", "status": "completed", "conclusion": "failure"}]
@@ -360,6 +371,7 @@ def _checks_fail(world: World) -> None:
         (_no_deploy, Reason.CHECK_FAILED, "no deploy record"),
         (_unattested, Reason.CHECK_FAILED, "no attestation by"),
         (_apply_failed, Reason.CHECK_FAILED, "tofu apply (paper) job did not pass"),
+        (_no_single_apply_run, Reason.CHECK_FAILED, "GitHub named no single infra.yml run"),
         (_checks_fail, Reason.READ_FAILED, "healthchecks.io did not answer"),
     ],
 )
@@ -981,6 +993,34 @@ def test_a_deploy_record_step_4_cannot_read_refuses(world: World, capsys, deploy
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
     out = capsys.readouterr().out
     assert "names another digest or no commit" in out and "step 4 of 11" in out
+
+
+class _Unanswering(FolderStore):
+    def create(self, key: str, data: bytes, sha256: str) -> None:
+        raise StoreUnavailable(key, "no answer")
+
+
+def _health() -> promotion.Health:
+    return promotion.Health(DIGEST, {"shadow": (RUN,)}, {"shadow": 1})
+
+
+def test_a_promotion_record_that_cannot_be_created_refuses(tmp_path: Path) -> None:
+    with pytest.raises(Refused) as refused:
+        promotion.promotion_record(_Unanswering(tmp_path), _health(), COMMIT, "9-1", NOW)
+    assert refused.value.reason is Reason.CHECK_FAILED
+    assert "the promotion record could not be created: no answer" in refused.value.why
+
+
+@pytest.mark.parametrize("kept", [{"digest": OLDER}, None], ids=["another-digest", "not-json"])
+def test_a_kept_promotion_record_naming_another_digest_refuses(tmp_path: Path, kept) -> None:
+    # A record written between step 2 and step 10, which only a hand write can be.
+    paper = FolderStore(tmp_path)
+    data = b"not json" if kept is None else json.dumps(kept).encode()
+    _put(paper, promotion_record_key(DIGEST), data)
+    with pytest.raises(Refused) as refused:
+        promotion.promotion_record(paper, _health(), COMMIT, "9-1", NOW)
+    assert refused.value.reason is Reason.CHECK_FAILED
+    assert "kept for the digest names another digest" in refused.value.why
 
 
 def test_a_judged_digest_with_no_deploy_record_refuses_at_step_2(world: World, capsys) -> None:
