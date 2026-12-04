@@ -1540,7 +1540,7 @@ The row `A stage stored a halt that names no earlier one` asks for one stage's o
 
 Run it on a session day, once the plan is stored, in a session where no other drill acts on the decision. Plant the field about 20 minutes before close−20, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. Shadow decides once a session, so the restore only has to land before the next session's decision, and it goes in as soon as the halt is seen.
 
-1. **Keep the original caps** in the machine's own config directory. The read prints the version of the caps S3 holds, and the last command prints the copy's SHA-256. Note both, and stop before step 2 unless both printed. The command refuses to overwrite an earlier copy and says so, because a second copy taken after step 2 would hold the planted field and step 4's check would then pass on it. Where a copy of this date already exists, run the drill on another session day.
+1. **Keep the original caps** in the machine's own config directory. The read prints the version of the caps S3 holds, and the last command prints the copy's SHA-256. Note both, and stop before step 2 unless both printed. The command refuses to overwrite an earlier copy and says so, because a second copy taken after step 2 would hold the planted field, and then neither its version nor the copy would hold the original to put back. Where a copy of this date already exists, run the drill on another session day.
 
    ```bash
    mkdir -p ~/.config/ithildin-runtime/drills
@@ -1555,7 +1555,7 @@ Run it on a session day, once the plan is stored, in a session where no other dr
    ```
 
 3. **Expect the halt's page** on the phone soon after close−20, titled `ithildin shadow: monitoring.halt:` and a 16-character digest, whose body opens `shadow monitoring: execution/recover stored a halt at the decision of <time>Z: the caps blob holds 'drill_planted', which this release does not read`. Expect no other `monitoring.halt` page, because risk, portfolio and the send pass recover's halt on and monitoring pages only the halt that names no earlier one. `uv run --locked --extra ithildin ithildin status --account shadow1` shows recover halted and the stages after it halted on recover's result. Where the account holds a position, expect also, about 5 minutes after the close, the daily report's page that its `worst-loss` figure is missing, naming recover's result. With or without a position, its `fall` figure pages missing only where no earlier session stored a valuation. These pages need no action. The comparison with the replay reads the decision as matched, because the send stage halted on an input's halt, so the session counts toward shadow's health on its digest until [#440](https://github.com/l3a0/ithildin-runtime/issues/440) leaves a drilled session out.
-4. **Restore the caps** by putting back the version step 1 printed, which the bucket keeps because it is versioned. Then read the caps back. The first read compares them with the SHA-256 step 1 printed, so expect `-: OK` from it, and `true` from the check that the field is gone. A version id pasted from another day's notes puts back that day's caps, and the first read then prints `-: FAILED`.
+4. **Restore the caps** by putting back the version step 1 printed, which the bucket keeps because it is versioned. Then read the caps back. The first read compares them with the SHA-256 step 1 printed, so expect `-: OK` from it, and `true` from the check that the field is gone. Take the version and the SHA-256 together from this session's step 1, because the reads compare the caps only with what is typed, and a pair copied from another day's notes passes both.
 
    ```bash
    aws s3api copy-object --profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow --key accounts/shadow1/caps.json --copy-source 'ithildin-runtime-shadow/accounts/shadow1/caps.json?versionId=<version from step 1>'
@@ -1571,7 +1571,7 @@ Run it on a session day, once the plan is stored, in a session where no other dr
 
    Do this before the next session's decision. Where the caps are not restored by then, that decision halts too and pages again, because a halt's page is claimed once in each run and each session is a run of its own.
 
-Record with `--drill stored-halt --push arrived` where the halt's page arrived on shadow's own topic, the stages after recover passed its halt on, and the restored caps match step 1's SHA-256 with the field gone. Record with `--outcome failed` otherwise, with `--push arrived` or `--push missing` as the page came.
+Record with `--drill stored-halt --push arrived` where the halt's page arrived on shadow's own topic, no other `monitoring.halt` page came from that decision, the stages after recover passed its halt on, and the restored caps match step 1's SHA-256 with the field gone. Record with `--outcome failed` otherwise, with `--push arrived` or `--push missing` as the page came.
 
 #### Drill a supervisor restarted mid-run
 
