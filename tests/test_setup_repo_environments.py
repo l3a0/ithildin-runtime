@@ -67,6 +67,11 @@ while i < len(rest):
         path = a; i += 1
     else:
         i += 1
+import os
+NOT_FOUND = '{"message":"Not Found","status":"404"}'
+if os.environ.get("CLICOLOR_FORCE") or os.environ.get("GH_FORCE_TTY"):
+    # gh prints an error body indented and coloured once colour is forced.
+    NOT_FOUND = '{\n  \x1b[1;34m"status"\x1b[m: \x1b[32m"404"\x1b[m\n}'
 def out(doc):
     text = json.dumps(doc)
     if jq is not None:
@@ -85,9 +90,16 @@ name = parts[4]
 envs = state.setdefault("envs", {})
 if len(parts) == 6:
     env = envs.get(name)
+    if method == "GET" and state.get("fail_policy_gets"):
+        print('{"message":"Server Error","status":"502"}')
+        sys.exit(1)
     if env is None:
+        print(NOT_FOUND)
         sys.exit(1)
     if method == "POST":
+        if state.get("fail_posts"):
+            print('{"message":"Server Error","status":"502"}')
+            sys.exit(1)
         env.setdefault("policies", []).append(fields["name"])
         if state.get("post_drops_reviewers"):
             rules = env["protection_rules"]
@@ -103,7 +115,7 @@ if method == "GET":
         print('{"message":"Server Error","status":"502"}')
         sys.exit(1)
     if name not in envs:
-        print('{"message":"Not Found","status":"404"}')
+        print(NOT_FOUND)
         sys.exit(1)
     out({k: v for k, v in envs[name].items() if k != "policies"})
     sys.exit(0)
@@ -148,8 +160,8 @@ sys.exit(f"unexpected call {args}")
 
 
 def _function(text: str, name: str) -> str:
-    # A function ends at the first `}` alone on a line followed by a blank line, since the
-    # heredoc inside require_owner_review closes its JSON with a `}` alone on a line too.
+    # A function ends at the first `}` alone on a line followed by a blank line, which
+    # still holds should a function hold a heredoc whose JSON closes with a `}` alone.
     assert len(re.findall(rf"^{name}\(\) \{{$", text, re.M)) == 1, name
     match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n\n", text, re.S | re.M)
     assert match, f"{name} is not in setup-repo.sh"
@@ -186,7 +198,11 @@ def _paper_vm_calls() -> list[str]:
 
 
 def _run(
-    tmp_path: Path, state: dict, dry_run: bool = False, whole_section: bool = False
+    tmp_path: Path,
+    state: dict,
+    dry_run: bool = False,
+    whole_section: bool = False,
+    extra_env: dict | None = None,
 ) -> tuple[subprocess.CompletedProcess, list, dict]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -197,9 +213,13 @@ def _run(
     gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{bin_dir / "fake_gh.py"}" "$@"\n')
     gh.chmod(0o755)
     text = SCRIPT.read_text()
+    unset = "unset CLICOLOR_FORCE GH_FORCE_TTY"
+    # The harness runs the script's own line, so a script that drops it fails here.
+    assert re.search(rf"^set -euo pipefail\n(#.*\n|\n)*{unset}$", text, re.M), unset
     harness = "\n".join(
         [
             "set -euo pipefail",
+            unset,
             f"repo={REPO}",
             f"dry_run={'1' if dry_run else ''}",
             _function(text, "run"),
@@ -209,7 +229,7 @@ def _run(
             *(_paper_vm_calls() if whole_section else ["require_owner_review paper-vm"]),
         ]
     )
-    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
+    env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", **(extra_env or {})}
     done = subprocess.run(
         ["bash", "-c", harness], capture_output=True, text=True, env=env, timeout=60
     )
@@ -358,7 +378,20 @@ def test_a_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert puts == []
     assert "[dry-run] gh api --method PUT repos/o/r/environments/paper-vm" in done.stderr
     assert '"reviewers": [{"type": "User", "id": 42}]' in done.stderr
-    assert "a real first run stops there" in done.stderr
+    assert "a real first run stops there" not in done.stderr
+    assert "paper-vm" not in after.get("envs", {})
+
+
+def test_a_dry_run_of_the_whole_section_says_once_where_a_real_first_run_stops(
+    tmp_path: Path,
+) -> None:
+    done, puts, after = _run(tmp_path, {"owner": USER}, dry_run=True, whole_section=True)
+    assert done.returncode == 0, done
+    assert puts == []
+    assert done.stderr.count("a real first run stops there") == 1
+    assert done.stderr.index("a real first run stops there") < done.stderr.index(
+        "deployment-branch-policies"
+    )
     assert "paper-vm" not in after.get("envs", {})
 
 
@@ -388,7 +421,8 @@ def test_a_read_that_fails_stops_before_any_write_and_keeps_the_wait_timer(
     state = {"owner": USER, "fail_gets": [1], "envs": {"paper-vm": env}}
     done, puts, after = _run(tmp_path, state)
     assert done.returncode == 1, done
-    assert "paper-vm cannot be read, so the script stops here" in done.stderr
+    assert "paper-vm cannot be read, so the script stops here (gh answered:" in done.stderr
+    assert '"status":"502"' in done.stderr
     assert puts == []
     assert after["envs"]["paper-vm"] == env
 
@@ -420,6 +454,28 @@ def test_a_failed_read_in_the_branch_step_stops_before_any_write(tmp_path: Path)
     assert after["envs"]["paper-vm"]["protection_rules"] == env["protection_rules"]
 
 
+def test_a_failed_read_of_the_branch_policies_stops_before_main_is_allowed(
+    tmp_path: Path,
+) -> None:
+    state = {"owner": USER, "fail_policy_gets": True, "envs": {"paper-vm": _env()}}
+    done, puts, after = _run(tmp_path, state, whole_section=True)
+    assert done.returncode == 1, done
+    assert "its branch policies cannot be read, so the script stops here" in done.stderr
+    assert "allowing main" not in done.stdout
+    assert after["envs"]["paper-vm"].get("policies", []) == []
+    assert puts == []
+
+
+def test_a_failed_write_of_main_stops_before_the_line_that_says_main_is_allowed(
+    tmp_path: Path,
+) -> None:
+    state = {"owner": USER, "fail_posts": True, "envs": {"paper-vm": _env()}}
+    done, _, after = _run(tmp_path, state, whole_section=True)
+    assert done.returncode != 0, done
+    assert "allowing main" not in done.stdout
+    assert after["envs"]["paper-vm"].get("policies", []) == []
+
+
 def test_the_check_after_main_is_allowed_sets_a_lost_reviewer_again(tmp_path: Path) -> None:
     state = {"owner": USER, "post_drops_reviewers": True, "envs": {"paper-vm": _env()}}
     done, puts, after = _run(tmp_path, state, whole_section=True)
@@ -429,6 +485,25 @@ def test_the_check_after_main_is_allowed_sets_a_lost_reviewer_again(tmp_path: Pa
     final = after["envs"]["paper-vm"]
     assert final["protection_rules"][-1]["reviewers"] == [{"type": "User", "reviewer": {"id": 42}}]
     assert final["policies"] == ["main"]
+
+
+@pytest.mark.parametrize("forced", ["CLICOLOR_FORCE", "GH_FORCE_TTY"])
+def test_forced_colour_still_reads_a_404_as_an_absent_environment(
+    tmp_path: Path, forced: str
+) -> None:
+    state = {"owner": USER, "new_bypass": False}
+    done, _, after = _run(tmp_path, state, whole_section=True, extra_env={forced: "1"})
+    assert done.returncode == 0, done
+    assert done.stdout.rstrip().endswith(SUCCESS)
+    assert after["envs"]["paper-vm"]["policies"] == ["main"]
+
+
+def test_a_dry_run_on_an_existing_environment_says_no_first_run_stop(tmp_path: Path) -> None:
+    state = {"owner": USER, "envs": {"paper-vm": _env("Team:9")}}
+    done, puts, _ = _run(tmp_path, state, dry_run=True, whole_section=True)
+    assert done.returncode == 0, done
+    assert puts == []
+    assert "a real first run stops there" not in done.stderr
 
 
 def test_the_reviewer_is_set_before_main_may_deploy_to_paper_vm_and_checked_after() -> None:

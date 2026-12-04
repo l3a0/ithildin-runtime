@@ -61,6 +61,11 @@
 
 set -euo pipefail
 
+# A 404 is told apart by its body, `"status":"404"`, which `gh` prints compact
+# only while colour is off. With either of these set, it prints the body
+# indented and coloured, so every 404 would read as a failed read.
+unset CLICOLOR_FORCE GH_FORCE_TTY
+
 repo="${1:-}"
 if [[ -z "$repo" ]]; then
   echo "usage: $(basename "$0") <owner/repo>" >&2
@@ -230,9 +235,11 @@ fi
 # environment an owner already limited, to protected branches or to its own
 # policies, keeps what it has. A policy already there for another branch is
 # left alone too, because removing one is the owner's call. Only a 404 reads as
-# an environment that does not exist. Any other failed read stops the script
-# before it writes, because a write after a read that failed would rewrite an
-# environment that already exists, and may drop its reviewer.
+# an environment, or a list of policies, that does not exist. Any other failed
+# read stops the script before it writes, because a write after a read that
+# failed would rewrite an environment that already exists, and may drop its
+# reviewer. The line that says `main` is allowed prints after the write that
+# allows it, so a stop in that write never follows the line.
 limit_environment_to_main() {
   local env_name="$1" env_policy branch_policies
   if ! env_policy="$(gh api "repos/$repo/environments/$env_name" \
@@ -240,7 +247,7 @@ limit_environment_to_main() {
     if [[ "$env_policy" == *'"status":"404"'* ]]; then
       env_policy="absent"
     else
-      echo "environment: $env_name cannot be read, so the script stops here" >&2
+      echo "environment: $env_name cannot be read, so the script stops here (gh answered: $env_policy)" >&2
       exit 1
     fi
   fi
@@ -263,14 +270,19 @@ limit_environment_to_main() {
   if [[ "$env_policy" != "protected" ]]; then
     if ! branch_policies="$(gh api "repos/$repo/environments/$env_name/deployment-branch-policies" \
       --jq '.branch_policies[] | select(.type == "branch") | .name' 2>/dev/null)"; then
-      branch_policies=""
+      if [[ "$branch_policies" == *'"status":"404"'* ]]; then
+        branch_policies=""
+      else
+        echo "environment: $env_name, its branch policies cannot be read, so the script stops here (gh answered: $branch_policies)" >&2
+        exit 1
+      fi
     fi
     if grep -qx main <<<"$branch_policies"; then
       echo "environment: $env_name already allows main"
     else
-      echo "environment: $env_name, allowing main"
       run gh api --method POST "repos/$repo/environments/$env_name/deployment-branch-policies" \
         -f name=main -f type=branch >/dev/null
+      echo "environment: $env_name, allowing main"
     fi
   fi
 }
@@ -330,11 +342,11 @@ limit_environment_to_main paper
 # the script before it writes, because a PUT built from a read that failed
 # would send defaults in place of what the environment holds.
 #
-# limit_environment_to_main writes the branch rule alone where the environment
-# is absent or has no branch rule, and a PUT that leaves out the reviewers may
-# drop them. So the reviewer is checked again once `main` may deploy, and set
-# again where it is gone. A stop on a re-run leaves `main` admitted, with the
-# reviewer as the run found it or set it.
+# The reviewer is checked again once `main` may deploy, and set again where it
+# is gone, because the write that allows `main`, or a change someone makes by
+# hand between the two checks, could drop it. Once a run has allowed `main`, a
+# stop on a later run leaves `main` allowed, with the reviewer as the run found
+# it or set it.
 #
 # The first check runs with `before-main` and says so in its last line, so the
 # success line prints only once, from the check after `main` may deploy.
@@ -343,7 +355,7 @@ limit_environment_to_main paper
 # "<type>:<id>,... <prevent_self_review> bypass:<bool>", or "none bypass:<bool>"
 # with no reviewer rule; the branch rule as JSON; and the wait timer. An
 # environment that does not exist prints "absent", "null" and 0, and a read
-# that fails otherwise prints "unreadable".
+# that fails otherwise prints "unreadable", then what `gh` answered.
 read_environment() {
   local found
   # shellcheck disable=SC2016 # the $e is jq's, not the shell's
@@ -361,7 +373,7 @@ read_environment() {
   elif [[ "$found" == *'"status":"404"'* ]]; then
     printf 'absent\tnull\t0\n'
   else
-    echo "unreadable"
+    printf 'unreadable\t%s\t0\n' "${found//$'\n'/ }"
   fi
 }
 
@@ -379,7 +391,7 @@ require_owner_review() {
   want="User:$owner_id false"
   IFS=$'\t' read -r current branch_rule wait_timer <<<"$(read_environment "$env_name")"
   if [[ "$current" == "unreadable" ]]; then
-    echo "environment: $env_name cannot be read, so the script stops here" >&2
+    echo "environment: $env_name cannot be read, so the script stops here (gh answered: $branch_rule)" >&2
     exit 1
   fi
   if [[ "$branch_rule" == "null" ]]; then
@@ -396,7 +408,10 @@ require_owner_review() {
     run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"$body"
     if [[ -n "$dry_run" ]]; then
       echo "[dry-run] with the body $body" >&2
-      echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass. A new environment reads back with bypass on, so a real first run stops there, before main may deploy" >&2
+      echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass" >&2
+      if [[ "$stage" == "before-main" && "$current" == absent ]]; then
+        echo "[dry-run] a new environment reads back with bypass on, so a real first run stops there, before main may deploy" >&2
+      fi
       return 0
     fi
     IFS=$'\t' read -r current _ _ <<<"$(read_environment "$env_name")"
