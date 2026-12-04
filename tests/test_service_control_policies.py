@@ -407,13 +407,34 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
         (role("stand-in-administrator"), "s3:PutObject", "arn:aws:s3:::ithildin-bucket/x"),
         (role("stand-in-administrator"), "ssm:PutParameter", _parameter("elsewhere/x")),
         # A read or write on each service a statement covers, so a wildcard over that
-        # service, which reaches the statement's own cases too, fails.
+        # service, which reaches the statement's own cases too, fails. EC2 Instance
+        # Connect has none, because the policy refuses its every action.
         (role("stand-in-administrator"), "ec2:DescribeInstances", "*"),
         (role("stand-in-administrator"), "autoscaling:DescribeAutoScalingGroups", "*"),
         (role("stand-in-administrator"), "imagebuilder:GetImage", "*"),
         (role("stand-in-administrator"), "iam:GetRole", ours(environment, "execution")),
         (role("stand-in-administrator"), "iam:CreateRole", ours(environment, "strategy")),
         (role("stand-in-administrator"), "iam:PassRole", ours(environment, "image")),
+        (role("stand-in-administrator"), "organizations:DescribeOrganization", "*"),
+        # A resource beside each one a statement names, so a resource widened past its
+        # class, such as every instance profile, fails.
+        (
+            role("stand-in-administrator"),
+            "iam:CreateInstanceProfile",
+            f"arn:aws:iam::{ACCOUNT}:instance-profile/other",
+        ),
+        (
+            role("stand-in-administrator"),
+            "iam:CreatePolicy",
+            f"arn:aws:iam::{ACCOUNT}:policy/other",
+        ),
+        (
+            role("stand-in-administrator"),
+            "iam:CreateOpenIDConnectProvider",
+            f"arn:aws:iam::{ACCOUNT}:oidc-provider/other.example.com",
+        ),
+        (role("stand-in-administrator"), "iam:PassRole", ours(environment, "vm-change")),
+        (role("stand-in-administrator"), "iam:CreateRole", ours(environment, "alpha")),
     ]
 
 
@@ -443,16 +464,23 @@ def problems(environment: str, text: str) -> list[str]:
                 elif principal not in spared and sid not in said:
                     found.append(f"{sid}: {principal} is not refused {action} on {resource}")
     # Each action a statement names is one its cases or the module's lists name, or one of
-    # its declared wildcards, and each resource reaches one of its cases, so a statement
-    # widened by a new action or resource fails.
+    # its declared wildcards, and each declared wildcard is named, so a statement widened
+    # by a new action, or narrowed from a wildcard to the actions its cases name, fails.
+    # A case's stand-in for any action under a wildcard names no real action, so it is
+    # left out. Each resource reaches one of its cases, and `needed()` asks about one
+    # beside each, so a resource added or widened past its class fails.
     for statement in _listed_statements(policy):
         sid = statement.get("Sid")
         requests = expected.get(sid, ([], set()))[0]
-        named = {a.lower() for a, _ in requests}
+        named = {a.lower() for a, _ in requests if not a.endswith(("Anything", "AnyAction"))}
         named |= {a.lower() for a in (*_module_patterns(sid), *WILDCARDS.get(sid, []))}
-        for action in _listed(statement["Action"]):
+        actions = _listed(statement["Action"])
+        for action in actions:
             if action.lower() not in named:
                 found.append(f"{sid}: no case or list names {action}")
+        for wildcard in WILDCARDS.get(sid, []):
+            if wildcard.lower() not in {a.lower() for a in actions}:
+                found.append(f"{sid}: does not name {wildcard}")
         for resource in _listed(statement["Resource"]):
             if not any(fnmatchcase(r, resource) for _, r in requests):
                 found.append(f"{statement.get('Sid')}: no case asks about {resource}")
@@ -615,6 +643,33 @@ def _add_action(sid: str, action: str) -> Callable[[dict[str, Any], str], None]:
     return mutate
 
 
+def _swap_action(
+    sid: str, action: str, instead: list[str]
+) -> Callable[[dict[str, Any], str], None]:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        statement = _statement(policy, sid)
+        kept = [a for a in _listed(statement["Action"]) if a != action]
+        statement["Action"] = [*kept, *instead]
+
+    return mutate
+
+
+def _add_resource(sid: str, resource: str) -> Callable[[dict[str, Any], str], None]:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        statement = _statement(policy, sid)
+        added = resource.replace("ENV", environment)
+        statement["Resource"] = [*_listed(statement["Resource"]), added]
+
+    return mutate
+
+
+def _repeat(sid: str) -> Callable[[dict[str, Any], str], None]:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        policy["Statement"].append(copy.deepcopy(_statement(policy, sid)))
+
+    return mutate
+
+
 def _set_resource(sid: str, resource: str) -> Callable[[dict[str, Any], str], None]:
     def mutate(policy: dict[str, Any], environment: str) -> None:
         _statement(policy, sid)["Resource"] = resource.replace("ENV", environment)
@@ -667,6 +722,32 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
     "the VM's statement widened to every EC2 creation": _add_action(
         "RefuseChangingTheVM", "ec2:Create*"
     ),
+    "a wildcard swapped for its case's stand-in": _swap_action(
+        "RefuseChangingTheVM", "imagebuilder:Create*", ["imagebuilder:CreateAnything"]
+    ),
+    "a recovery wildcard swapped for named actions": _swap_action(
+        "RefuseRemoteSessionsAndCommands",
+        "drs:*",
+        ["drs:StartRecovery", "drs:UpdateLaunchConfiguration", "drs:AnyAction"],
+    ),
+    "the IAM tag wildcard swapped for the actions its cases name": _swap_action(
+        "RefuseChangingWhoActsAsExecution",
+        "iam:Tag*",
+        ["iam:TagRole", "iam:TagInstanceProfile", "iam:TagOpenIDConnectProvider"],
+    ),
+    "the IAM writes widened to a role no case names": _add_resource(
+        "RefuseChangingWhoActsAsExecution", "arn:aws:iam::*:role/ithildin-ENV-alpha"
+    ),
+    "a resource no case asks about": _add_resource(
+        "RefuseChangingWhoActsAsExecution", "arn:aws:iam::*:role/ithildin-ENV-unasked"
+    ),
+    "the IAM writes widened to every instance profile": _add_resource(
+        "RefuseChangingWhoActsAsExecution", "arn:aws:iam::*:instance-profile/*"
+    ),
+    "the pass refusal widened to the VM change role": _set_resource(
+        "RefusePassingTheVMsRole", "arn:aws:iam::*:role/ithildin-*-vm*"
+    ),
+    "a statement repeated": _repeat("RefuseLeavingTheOrganization"),
     "the sessions' statement widened to every Systems Manager start": _add_action(
         "RefuseRemoteSessionsAndCommands", "ssm:Start*"
     ),
