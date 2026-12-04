@@ -11,6 +11,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -212,7 +215,36 @@ def test_a_value_lacked_on_every_resource_fails_though_each_resource_is_denied()
 def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
     # docs/what-a-person-runs.md's `#### Drill reading the broker key` expects `exit 0`
     # where every check held, and `exit 2` where the check could not run.
+    page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
+    start = page.index("#### Drill reading the broker key")
+    section = page[start : page.index("\n#### ", start + 1)]
+    assert f"`exit {key_read.HELD}`" in section
+    assert f"`exit {key_read.UNRUN}`" in section
+    assert "`FAILED`" in section
     assert (key_read.HELD, key_read.FAILED, key_read.UNRUN) == (0, 1, 2)
+
+
+def test_a_run_that_cannot_open_a_session_exits_with_the_code_the_runbook_quotes(
+    tmp_path: Path,
+) -> None:
+    # The runbook reads the code through `echo "exit $?"`, so the process's own code is held.
+    hidden = {
+        **os.environ,
+        "AWS_CONFIG_FILE": str(tmp_path / "config"),
+        "AWS_SHARED_CREDENTIALS_FILE": str(tmp_path / "credentials"),
+    }
+    hidden.pop("AWS_PROFILE", None)
+    ran = subprocess.run(
+        [sys.executable, "-m", "ithildinruntime.runtime.key_read", "inside"]
+        + ["--environment", "shadow", "--profile", "absent"],
+        capture_output=True,
+        text=True,
+        env=hidden,
+        timeout=60,
+        check=False,
+    )
+    assert ran.stdout.startswith("unrun: ")
+    assert ran.returncode == key_read.UNRUN == 2
 
 
 def test_an_implicit_denial_holds_as_an_explicit_one_does() -> None:

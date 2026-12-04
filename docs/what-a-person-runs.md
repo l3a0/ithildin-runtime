@@ -1354,7 +1354,7 @@ The check never decrypts, and the steps that run under a role run from one that 
 Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop. Each step prints one line a check and then its exit code.
 
 - A line starting `held` is a check that was refused, which is what every line of a check should say. Step 3's first line starts `note` and is not a check.
-- Any other line fails the drill, and says on itself what was tried and what came back. Step 1 names the failures expected today. Any other failed line goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as it stands.
+- A line starting `FAILED` fails the drill, and says on itself what was tried and what came back. Step 1 names the failures expected today. Any other failed line goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as it stands.
 - A line starting `unrun` means nothing was checked, and the command ends with `exit 2`. Sign in again, check the profile the step names, and run the step again. An `unrun` run is not recorded.
 
 1. **Every role in shadow's account but execution's.** The check lists every role, AWS's own service-linked roles included, and leaves out only execution's, by its full ARN. For each other role it asks the simulator whether the role may read the key or its history, or read every parameter under `/`, `/ithildin`, `/ithildin/shadow` or the broker path. Then its own session, under the owner's role, makes five reads itself: the key twice, its path, `/` recursively and its history.
