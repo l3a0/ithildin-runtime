@@ -695,9 +695,8 @@ def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
     row = runbook.split(row, 1)[1].split("\n", 1)[0]
     assert (
         "Where it failed at `Read what the plan does to the VM` with an error that the plan"
-        " deletes, replaces or forgets an address, re-run nothing, and clear it as the bullet"
-        " on shadow's VM in [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow)"
-        " says." in row
+        " deletes, replaces or forgets an address, re-run nothing until the bullet on shadow's"
+        " VM in [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says to." in row
     )
 
 
@@ -742,19 +741,48 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "keeps running outside the state",
     ):
         assert said in bullet
-    # What the owner does by hand, whole, so a cut or a moved link fails here.
+    # Each step the owner takes by hand, and the link to the re-run, so a cut or a moved
+    # link fails here.
+    for step in (
+        "Where no change in the repository is behind it, or the owner means it, the owner"
+        " deletes in AWS, between sessions, every address the error names",
+        "never uses `tofu state rm`",
+        "the owner deletes the group first, with `aws autoscaling delete-auto-scaling-group"
+        " --auto-scaling-group-name ithildin-shadow-vm --force-delete`",
+        "The rest go in the order EC2 allows",
+        "re-run the stopped job as [Re-run a failed apply on shadow]"
+        "(#re-run-a-failed-apply-on-shadow) says",
+        "where that includes the group, its rollout waits for the new VM",
+    ):
+        assert step in bullet
+    deployment = (ROOT / "docs" / "architecture" / "07-deployment.md").read_text()
     assert (
-        "Where no change in the repository is behind it, or the owner means it, the owner "
-        "deletes the old resource in AWS between sessions and makes nothing by hand, and "
-        "never uses `tofu state rm`, which leaves the live resource running outside the "
-        "state. Where the old resource is the launch template or a resource of the VM's "
-        "network, the owner deletes the group first, because the group never takes a new "
-        "template from an apply, and EC2 refuses to delete a network resource a VM still "
-        "uses. Once AWS no longer lists what was deleted, re-run the stopped job as "
-        "[Re-run a failed apply on shadow](#re-run-a-failed-apply-on-shadow) says, whose "
-        "plan creates each deleted resource again from the configuration, and whose "
-        "rollout waits for the new VM to come into service."
-    ) in bullet
+        "the owner deletes the old resource by hand from the owner's role, then re-runs the"
+        " stopped job, as [Roll back a bad apply on shadow]"
+        "(../what-a-person-runs.md#roll-back-a-bad-apply-on-shadow) says." in deployment
+    )
+
+
+def test_a_refusal_names_every_address_the_plan_refuses() -> None:
+    """A subnet's replacement also replaces its route table association, which sorts first.
+
+    So the error names both, and the owner clears them in one run rather than one per re-run.
+    """
+    rows = [
+        {"address": address, "type": address.split(".")[-2], "change": {"actions": actions}}
+        for address, actions in (
+            ("module.vm.aws_route_table_association.vm", ["delete", "create"]),
+            ("module.vm.aws_security_group.vm", ["update"]),
+            ("module.vm.aws_subnet.vm", ["delete", "create"]),
+        )
+    ]
+    with pytest.raises(SystemExit) as refused:
+        rollout.classify({"resource_changes": rows})
+    lines = str(refused.value).splitlines()
+    assert [line.split(",")[0] for line in lines] == [
+        "::error::the plan replaces module.vm.aws_route_table_association.vm",
+        "::error::the plan replaces module.vm.aws_subnet.vm",
+    ]
 
 
 def test_the_read_step_stops_when_the_plan_cannot_be_shown(tmp_path: Path) -> None:
