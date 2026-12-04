@@ -778,6 +778,11 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
         "arn:aws:iam::*:role/ithildin-ENV-apply",
         "arn:aws:iam::*:role/ithildin-ENV-a*",
     ),
+    "the VM's role widened to the image build's": _set_resource_entry(
+        "RefuseChangingWhoActsAsExecution",
+        "arn:aws:iam::*:role/ithildin-ENV-vm",
+        "arn:aws:iam::*:role/ithildin-ENV-?m*",
+    ),
     "the VM's instance profile widened to the image's": _set_resource_entry(
         "RefuseChangingWhoActsAsExecution",
         "arn:aws:iam::*:instance-profile/ithildin-ENV-vm",
