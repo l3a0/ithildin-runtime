@@ -432,6 +432,7 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
             "iam:AddRoleToInstanceProfile",
             f"arn:aws:iam::{ACCOUNT}:instance-profile/ithildin-{environment}-image",
         ),
+        (role("stand-in-administrator"), "iam:PutRolePolicy", ours(environment, "image")),
         (
             role("stand-in-administrator"),
             "iam:CreatePolicy",
