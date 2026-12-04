@@ -100,13 +100,15 @@ echo "== $repo =="
 
 # --- Ruleset -----------------------------------------------------------------
 # Read the rulesets before anything else, because this is the first call that
-# proves the repo resolves and that the token carries admin scope. `gh api`
+# proves the repo resolves and that `gh` is logged in and reaches it. On a
+# public repository a login without admin reads it too, so admin is first
+# tested by the ruleset write. `gh api`
 # writes an error body to stdout, so a discarded exit status puts a 404
 # document into the id and the script reports "updating ruleset (id {...})"
 # before dying on the next call, half applied.
 if ! rulesets_json="$(gh api "repos/$repo/rulesets" 2>/dev/null)"; then
   echo "cannot read rulesets for $repo." >&2
-  echo "Check the name is right and that your token has admin access." >&2
+  echo "Check the name is right and that gh is logged in (gh auth status)." >&2
   exit 1
 fi
 

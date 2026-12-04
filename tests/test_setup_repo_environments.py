@@ -232,7 +232,8 @@ def _run(
     gh.chmod(0o755)
     text = SCRIPT.read_text()
     unset = "unset CLICOLOR_FORCE GH_FORCE_TTY"
-    # The harness runs the script's own line, so a script that drops it fails here.
+    # The harness checks that the script holds this line and runs the same text,
+    # so a script that drops it fails here.
     assert re.search(rf"^set -euo pipefail\n(#.*\n|\n)*{unset}$", text, re.M), unset
     harness = "\n".join(
         [
