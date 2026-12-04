@@ -429,6 +429,11 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
         ),
         (
             role("stand-in-administrator"),
+            "iam:AddRoleToInstanceProfile",
+            f"arn:aws:iam::{ACCOUNT}:instance-profile/ithildin-{environment}-image",
+        ),
+        (
+            role("stand-in-administrator"),
             "iam:CreatePolicy",
             f"arn:aws:iam::{ACCOUNT}:policy/other",
         ),
@@ -440,7 +445,7 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
         (role("stand-in-administrator"), "iam:PassRole", ours(environment, "vm-change")),
         # A write on each of the module's other workers' roles, whose names sit beside the
         # roles the statement names, such as data beside deploy and portfolio beside
-        # promotion, so a role pattern widened by a wildcard fails.
+        # promotion, so a role pattern widened to a worker's role fails.
         *(
             (role("stand-in-administrator"), "iam:PutRolePolicy", ours(environment, worker))
             for worker in WORKERS
@@ -762,6 +767,21 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
         "arn:aws:iam::*:role/ithildin-ENV-promotion",
         "arn:aws:iam::*:role/ithildin-ENV-p*",
     ),
+    "the deploy role widened to the data worker's": _set_resource_entry(
+        "RefuseChangingWhoActsAsExecution",
+        "arn:aws:iam::*:role/ithildin-ENV-deploy",
+        "arn:aws:iam::*:role/ithildin-ENV-d*",
+    ),
+    "the apply role widened to the alpha worker's": _set_resource_entry(
+        "RefuseChangingWhoActsAsExecution",
+        "arn:aws:iam::*:role/ithildin-ENV-apply",
+        "arn:aws:iam::*:role/ithildin-ENV-a*",
+    ),
+    "the VM's instance profile widened to the image's": _set_resource_entry(
+        "RefuseChangingWhoActsAsExecution",
+        "arn:aws:iam::*:instance-profile/ithildin-ENV-vm",
+        "arn:aws:iam::*:instance-profile/ithildin-ENV-*",
+    ),
     "a resource no case asks about": _add_resource(
         "RefuseChangingWhoActsAsExecution", "arn:aws:iam::*:role/ithildin-ENV-unasked"
     ),
@@ -1019,7 +1039,7 @@ def test_the_workers_are_the_modules_own() -> None:
     roles = (REPO_ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()
     listed = re.search(r"components\s*=\s*\[([^\]]*)\]", roles)
     assert listed is not None
-    components = re.findall(r'"([a-z]+)"', listed.group(1))
+    components = re.findall(r'"([^"]+)"', listed.group(1))
     assert sorted(WORKERS) == sorted(c for c in components if c != "execution")
 
 

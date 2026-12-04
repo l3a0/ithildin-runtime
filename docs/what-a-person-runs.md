@@ -1283,7 +1283,7 @@ Run `aws organizations list-roots --query 'Roots[0].PolicyTypes'` once. Where it
 
 #### Put an account's file in place
 
-Every attach, change and re-attach below runs these five steps, so one procedure is the one drilled. Each starts by typing the environment, never by reusing one left in the shell.
+Every attach, change and re-attach below runs these five steps, so one procedure is the one drilled. Each starts by typing the environment, never by reusing one left in the shell. Each runs only between paper's sessions, after the stop timer, whichever environment it names, because step 5 sees a policy on the wrong account only after it is attached, and one that lands on paper refuses execution its key. A detach in [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much) may run at any time, because its first step pulls the switch.
 
 1. **Name the environment and its account.** Type `e=<test, shadow or paper>`. Run `aws organizations list-accounts --query 'Accounts[].[Name,Id]' --output text`, and set `account=<that environment's account id>`. No account's id enters a file or an issue.
 2. **Create the policy, or update it to the file.** The file is sent minified, because AWS caps a service control policy at 10,240 characters and counts the spaces the CLI sends.
@@ -1300,18 +1300,18 @@ Every attach, change and re-attach below runs these five steps, so one procedure
    ```
 
 4. **Attach it.** Run `aws organizations attach-policy --policy-id "$policy" --target-id "$account"`. On an account that already holds it, the answer is `DuplicatePolicyAttachmentException`, which changes nothing.
-5. **Read the attachment back.** Expect one name, the `<e>` environment's account as step 1's list names it, then `FullAWSAccess` and `ithildin-<e>-broker-key`. Any other name, alone or beside it, means the policy reached the wrong account, where it refuses that account's execution role its key. Pull that account's kill switch as step 1 of [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much) says, run `aws organizations detach-policy --policy-id "$policy" --target-id <that account's id>`, and record it on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. Clear that switch once the measured minutes have passed and that account's execution reads its key again. Then set `account` to the `<e>` environment's own id from step 1's list, and run steps 4 and 5 again.
+5. **Read the attachment back.** Expect one name, the `<e>` environment's account as step 1's list names it, then `FullAWSAccess` and `ithildin-<e>-broker-key`. Any other name, alone or beside it, means the policy reached the wrong account, where it refuses that account's execution role its key. Pull that account's kill switch as step 1 of [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much) says, run `aws organizations detach-policy --policy-id "$policy" --target-id <that account's id>`, and record it on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. Clear that switch once the measured minutes have passed and, where that account holds a key, its execution reads its key again. Then set `account` to the `<e>` environment's own id from step 1's list, and run steps 4 and 5 again.
 
    ```bash
    aws organizations list-targets-for-policy --policy-id "$policy" --query 'Targets[].Name' --output text
    aws organizations list-policies-for-target --target-id "$account" --filter SERVICE_CONTROL_POLICY --query 'Policies[].Name' --output text
    ```
 
-To undo a change, fetch the files at the commit before the merge instead of the tip, check that commit is on `main` with `curl -fsSL "https://api.github.com/repos/l3a0/ithildin-runtime/compare/main...$commit" | jq -r .status`, which prints `behind`, and put that file in place. A policy's first version has no earlier file, so its only way back is the detach.
+To undo a change, fetch the files at the commit before the merge instead of the tip, check that commit is on `main` with `curl -fsSL "https://api.github.com/repos/l3a0/ithildin-runtime/compare/main...$commit" | jq -r .status`, which prints `behind`, and put that file in place by [Change an account's service control policy](#change-an-accounts-service-control-policy), with its comparison, its hold on agent sessions and its drill, because an earlier commit's file may never have been put in place or drilled. A policy's first version has no earlier file, so its only way back is the detach.
 
 #### Attach each account's service control policy
 
-Attach test's first, then paper's, then shadow's. Test holds no key, so its attach and a drill of the way back risk nothing. Paper's drill reads paper's key from shadow's account, which shows paper's refusal only while shadow's account holds no policy of its own, as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. Attach paper's only between sessions, after the stop timer.
+Attach test's first, then paper's, then shadow's. Test holds no key, so its attach and a drill of the way back risk nothing. Paper's drill reads paper's key from shadow's account, which shows paper's refusal only while shadow's account holds no policy of its own, as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. Every attach, and each step of test's drill, runs only between paper's sessions, after the stop timer, as [Put an account's file in place](#put-an-accounts-file-in-place) says.
 
 1. **On test, drill the way back.** From the laptop, read test's broker path, which holds nothing.
 
@@ -1352,7 +1352,7 @@ Attach test's first, then paper's, then shadow's. Test holds no key, so its atta
 2. every line of the drill starts `held` or `service-linked`;
 3. both steps end `exit 0`.
 
-Record every run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. Any other result goes there for the owner, and the key waits. A run that fails within the measured minutes is run once more before it counts.
+Record every run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. Any other result goes there for the owner, and the key waits. A run that fails within the measured minutes is run once more before it counts. A pass shows only that the content then in force refuses the reads, so a drill after an update to an attached policy waits twice the measured minutes, as [Change an account's service control policy](#change-an-accounts-service-control-policy) says.
 
 Two results also go on [#324](https://github.com/l3a0/ithildin-runtime/issues/324), which owns the simulator check.
 
@@ -1365,30 +1365,32 @@ Each policy refuses the broker path in every account, not only its own, so a pri
 
 #### Change an account's service control policy
 
-A merge that changes `infra/organization/<e>.json` reaches the account only when the owner puts it in place. On paper, change it only between sessions, after the stop timer.
+A merge that changes `infra/organization/<e>.json` reaches the account only when the owner puts it in place, and only between paper's sessions, after the stop timer, as [Put an account's file in place](#put-an-accounts-file-in-place) says for every environment.
 
 1. Fetch the files, type `e`, and set `account` and `policy` by steps 1 and 2's first line of [Put an account's file in place](#put-an-accounts-file-in-place).
-2. Compare what is attached with the file, one line of JSON per line. The output is what the change does, and stands in for a plan. Stop on anything the merge does not mean.
+2. Save the content in force, then compare it with the file, one line of JSON per line. The output is what the change does, and stands in for a plan. Stop on anything the merge does not mean.
 
    ```bash
-   diff <(aws organizations describe-policy --policy-id "$policy" --query Policy.Content --output text | jq -S .) <(jq -S . "$e.json")
+   aws organizations describe-policy --policy-id "$policy" --query Policy.Content --output text | jq -S . > "previous-$e.json"
+   diff "previous-$e.json" <(jq -S . "$e.json")
    ```
 
-3. Put the file in place. On paper, no agent session runs on the owner's login, for any account, from here until a drill in step 4 passes.
-4. On paper, wait the measured minutes, run both steps of the drill, and judge and record the run as [What the drill after an attach shows](#what-the-drill-after-an-attach-shows) says, reading the `outside` step as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. On any other result, the key may already be readable.
-   1. **After a change**, put the previous file back at once, as the undo above says. Wait the measured minutes again, and run and record the drill again. Then fix the file on a branch.
-   2. **After a re-attach**, or where the drill after putting the previous file back fails too, detach the policy, as [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much) says, rather than putting back a file that refused too much.
+3. On paper, first stop every agent session on the owner's login, for every account. None runs from here until a drill in step 4 passes, and meanwhile pulling or clearing any account's kill switch falls to the owner by hand. Then put the file in place. The drill waits twice the measured minutes, because until an update takes effect the drill reads the content it replaced, which passed before, and the measured minutes are one sample.
+4. On paper, wait twice the measured minutes, run both steps of the drill, and judge and record the run as [What the drill after an attach shows](#what-the-drill-after-an-attach-shows) says, reading the `outside` step as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. On any other result, the file refuses too little, because the drill checks only that every role but execution's is refused, so some role may already read the key. Never detach then, because a detach refuses nothing at all.
+   1. **Put the earlier file back at once**, with `cp "previous-$e.json" "$e.json"` and the five steps of [Put an account's file in place](#put-an-accounts-file-in-place). After a change, that is the content that was in force. After a re-attach, it is the content that was detached. Its drill passed when it was put in place, and it may refuse something it should not, such as execution's key, in which case execution halts at its next session rather than trading.
+   2. **Wait twice the measured minutes, and run and record the drill again.** Where it fails too, keep the hold and record it on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner.
+   3. **Fix the file on a branch.**
 
 #### Detach a policy that refuses too much
 
 Where a policy refuses something it should not, such as execution's own read of its key, and putting the previous file back cannot be done in time, detach it.
 
-1. **On an account with a broker, pull its kill switch first**, by [`ithildin switch pull`](#ithildin-switch-pull---account-a), so execution sends nothing new once it reads its key again. Do what its line says, cancelling at the broker's own site where it names the console. Leave the switch pulled until the policy is attached again. On paper, which holds a key, leave it pulled also until the re-attach's drill passes and execution reads its key.
+1. **On paper, which holds a key, first stop every agent session on the owner's login, for every account**, for the reason the paragraph after these steps gives. **Then, on an account with a broker, pull its kill switch**, by [`ithildin switch pull`](#ithildin-switch-pull---account-a), so execution sends nothing new once it reads its key again. Do what its line says, cancelling at the broker's own site where it names the console. Clear the switch once the detach has taken effect and, on paper, which holds a key, execution reads its key again.
 2. **Detach it.** Type `e`, set `account` and `policy` as above, and run `aws organizations detach-policy --policy-id "$policy" --target-id "$account"`. It takes effect within the minutes the test drill measured.
 3. **Record the detach** on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id.
-4. **Attach it again** once the fixed file is merged, by [Change an account's service control policy](#change-an-accounts-service-control-policy), whose step 3 updates the detached policy to the fixed file before it attaches it, and whose drill must pass before the hold below lifts, and which detaches the policy again where that drill fails.
+4. **Attach it again** once the fixed file is merged, by [Change an account's service control policy](#change-an-accounts-service-control-policy), whose step 3 updates the detached policy to the fixed file before it attaches it, and whose drill must pass before the hold below lifts.
 
-While it is detached, nothing refuses the broker path to the account's administrator. On an account that holds a broker key, which today is paper alone, a key already written stays readable by the owner's role. So no agent session runs on the owner's login, for any account, because the one `ithildin-owner` sign-in reaches every account's owner role, and no new key is written, until the policy is attached again and its drill passes. Test and shadow hold no key, so a detach there holds no session back, and its re-attach ends at the read-back in [Put an account's file in place](#put-an-accounts-file-in-place).
+While it is detached, nothing refuses the broker path to the account's administrator. On an account that holds a broker key, which today is paper alone, a key already written stays readable by the owner's role. So no agent session runs on the owner's login, for any account, because the one `ithildin-owner` sign-in reaches every account's owner role, and no new key is written, until the policy is attached again and its drill passes. While the hold lasts, pulling or clearing any account's kill switch falls to the owner by hand. Test and shadow hold no key, so a detach there holds no session back, and its re-attach ends at the read-back in [Put an account's file in place](#put-an-accounts-file-in-place).
 
 ### Work on shadow's VM
 
