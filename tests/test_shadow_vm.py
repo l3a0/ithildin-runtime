@@ -126,9 +126,10 @@ def test_the_modules_inputs_are_checked_by_the_conditions_written_here() -> None
     """Each input's check is exactly the one written here, and shadow's own where it checks.
 
     The module's tftest has a run per input showing its check refuses a value. This holds
-    each check's whole condition, so a check widened in either file fails here.
+    each check's whole condition, so a check widened in either file fails here. It reads
+    every file of the module, and holds each input to exactly one check on one line.
     """
-    module = conditions((MODULE / "variables.tf").read_text())
+    module = conditions("\n".join(p.read_text() for p in sorted(MODULE.glob("*.tf"))))
     assert module == {name: [check] for name, check in INPUT_CHECKS.items()}
     shadow = conditions((SHADOW / "variables.tf").read_text())
     for name, checks in shadow.items():
@@ -163,8 +164,8 @@ def test_shadows_moved_blocks_carry_every_resource_of_its_vm_into_the_module() -
 
     A resource whose moved block is missing or wrong plans a delete at its old address and
     a create in the module. The apply role may delete none of the VM's resources, and
-    vm_rollout.py's classify refuses a delete of the VM's network, template or group at any
-    address.
+    vm_rollout.py's classify refuses a delete or a forget of the VM's network, template or
+    group at any address.
     """
     module = "\n".join(p.read_text() for p in sorted(MODULE.glob("*.tf")))
     declared = {f"{k}.{n}" for k, n in re.findall(r'^resource "(\w+)" "(\w+)" \{', module, re.M)}

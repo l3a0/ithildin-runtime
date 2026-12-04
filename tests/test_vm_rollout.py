@@ -57,7 +57,7 @@ def test_the_plan_gives_the_templates_newest_version_before_the_apply() -> None:
 @pytest.mark.parametrize("target", ["group", "template"])
 @pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
 def test_a_plan_that_deletes_or_replaces_the_vm_is_refused(target, actions) -> None:
-    with pytest.raises(SystemExit, match="deletes, replaces or forgets"):
+    with pytest.raises(SystemExit, match="(deletes|replaces) module"):
         rollout.classify(plan(**{target: actions}))
 
 
@@ -71,7 +71,7 @@ def test_a_plan_that_forgets_a_resource_of_the_vm_is_refused(address, actions) -
     """
     kind = address.split(".")[-2]
     row = {"address": address, "type": kind, "change": {"actions": actions}}
-    with pytest.raises(SystemExit, match=f"forgets {re.escape(address)} "):
+    with pytest.raises(SystemExit, match=f"forgets {re.escape(address)},"):
         rollout.classify({"resource_changes": [row]})
 
 
@@ -95,7 +95,7 @@ def test_a_delete_of_any_resource_of_the_vm_is_refused_at_any_address(kind, addr
         "change": {"actions": ["create"]},
     }
     left = {"address": address, "type": kind, "change": {"actions": ["delete"]}}
-    with pytest.raises(SystemExit, match=f"forgets {re.escape(address)} ") as refused:
+    with pytest.raises(SystemExit, match=f"deletes {re.escape(address)},") as refused:
         rollout.classify({"resource_changes": [moved, left]})
     section = "Roll back a bad apply on shadow"
     assert f'"{section}"' in str(refused.value)
@@ -312,9 +312,10 @@ def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() ->
 
     An address the plan never holds reads as no change, so a template change would start
     no refresh, and the rollout would only check. The kinds whose delete or forget is
-    refused are every kind the module declares that leaves the state only by a delete, so a
-    resource added in any of its files is refused too. A kind the apply role may delete
-    would be left out of both on purpose.
+    refused are every kind the module declares in any of its files, apart from the image
+    build's records, which the module forgets on purpose once an image of their inputs
+    exists. No refused kind may carry destroy = false, because that plans a forget. A kind
+    the apply role may delete would be left out of both on purpose.
     """
     shadow = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
     module_dir = ROOT / "infra" / "modules" / "vm"
@@ -325,10 +326,12 @@ def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() ->
     assert rollout.TEMPLATE == "module.vm.aws_launch_template.vm"
     every = "\n".join(p.read_text() for p in sorted(module_dir.glob("*.tf")))
     blocks = re.findall(r'^resource "(\w+)" "\w+" \{\n(.*?)^\}', every, re.MULTILINE | re.DOTALL)
-    kept = {kind for kind, body in blocks if "destroy = false" not in body}
-    assert kept
-    assert set(rollout.KINDS) == kept
+    forgotten = re.compile(r"^\s+destroy\s*=\s*false\s*$", re.MULTILINE)
+    image = {kind for kind, _ in blocks if kind.startswith("aws_imagebuilder_")}
+    assert image and all(forgotten.search(body) for kind, body in blocks if kind in image)
+    assert set(rollout.KINDS) == {kind for kind, _ in blocks} - image
     assert len(set(rollout.KINDS)) == len(rollout.KINDS)
+    assert not [kind for kind, body in blocks if kind in rollout.KINDS and forgotten.search(body)]
     for address in (rollout.GROUP, rollout.TEMPLATE):
         call, kind, name = address.removeprefix("module.").split(".")
         assert call == "vm"
@@ -679,6 +682,41 @@ def test_the_read_step_hands_the_rollout_and_the_version_before_on(tmp_path: Pat
 def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
     code, output = run_read_step(tmp_path, plan(group=["delete", "create"]))
     assert code != 0 and output == ""
+
+
+@pytest.mark.parametrize(
+    ("actions", "deposed", "said"),
+    [
+        (["delete"], None, "deletes module.vm.aws_vpc.vm,"),
+        (["delete", "create"], None, "replaces module.vm.aws_vpc.vm,"),
+        (["create", "delete"], None, "replaces module.vm.aws_vpc.vm,"),
+        (["forget"], None, "forgets module.vm.aws_vpc.vm,"),
+        (["forget", "create"], None, "forgets module.vm.aws_vpc.vm,"),
+        (
+            ["delete"],
+            "00000001",
+            "deletes a copy an earlier failed apply left of module.vm.aws_vpc.vm,",
+        ),
+    ],
+)
+def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, deposed, said) -> None:
+    """The error line names the address and what the plan does to it, and the runbook's section.
+
+    The runbook says what plans each, and what to do. A line that starts ::error:: is shown on
+    the run's page and in GitHub's email for a failed run, as refuse_route_deletes.py's is.
+    """
+    row = {"address": "module.vm.aws_vpc.vm", "type": "aws_vpc", "change": {"actions": actions}}
+    if deposed:
+        row["deposed"] = deposed
+    with pytest.raises(SystemExit) as refused:
+        rollout.classify({"resource_changes": [row]})
+    line = str(refused.value)
+    assert line.startswith(f"::error::the plan {said} which no apply may do.")
+    assert line.endswith('"Roll back a bad apply on shadow" says why, and what to do')
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    section = runbook.split("\n#### Roll back a bad apply on shadow\n", 1)[1].split("\n#### ", 1)[0]
+    for cause in ("`moved` block plans a delete", "`removed` block", "plans a replacement"):
+        assert cause in section
 
 
 def test_the_read_step_stops_when_the_plan_cannot_be_shown(tmp_path: Path) -> None:

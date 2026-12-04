@@ -102,6 +102,26 @@ def aws(args: Sequence[str]) -> dict:
     return json.loads(done.stdout or "{}")
 
 
+def refusal(change: dict) -> str:
+    """The error line for a change no apply may make, as GitHub shows it on the run."""
+    actions = change["change"]["actions"]
+    if "forget" in actions:
+        done = "forgets"
+    elif "delete" in actions and "create" in actions:
+        done = "replaces"
+    elif "delete" in actions:
+        done = "deletes"
+    else:
+        done = "plans " + ", ".join(actions) + " on"
+    what = change["address"]
+    if change.get("deposed"):
+        what = f"a copy an earlier failed apply left of {what}"
+    return (
+        f"::error::the plan {done} {what}, which no apply may do."
+        ' docs/what-a-person-runs.md\'s "Roll back a bad apply on shadow" says why, and what to do'
+    )
+
+
 def classify(plan: dict) -> tuple[str, int]:
     """What the plan does to the VM, and the template's newest version before it."""
     for change in plan.get("resource_changes", []):
@@ -109,14 +129,7 @@ def classify(plan: dict) -> tuple[str, int]:
         if kind in KINDS or change["address"] in (GROUP, TEMPLATE):
             actions = change["change"]["actions"]
             if not set(actions) <= ALLOWED:
-                address = change["address"]
-                raise SystemExit(
-                    f"the plan deletes, replaces or forgets {address} ({', '.join(actions)}),"
-                    " which no apply may do. A move whose moved block is missing plans this,"
-                    " and so does a change that forces a replacement, whose attributes the"
-                    " plan's summary lists. docs/what-a-person-runs.md's"
-                    ' "Roll back a bad apply on shadow" says what to do'
-                )
+                raise SystemExit(refusal(change))
     changes = {
         change["address"]: change["change"]
         for change in plan.get("resource_changes", [])
