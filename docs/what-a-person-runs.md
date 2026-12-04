@@ -1246,11 +1246,13 @@ Where an `aws` or `tofu` command below fails with an error naming credentials, a
 
 An `apply` that stops part of the way, for that reason or any other, usually saves what it made to the state and releases its lock. Where its error holds one of these three lines, run nothing more against that configuration and stop this section with its error.
 
-1. `Error acquiring the state lock`: another run holds the lock, or an earlier run left it, and this apply made nothing.
+1. `Error acquiring the state lock`: this apply could not take the lock, most often because another run holds it or an earlier run left it, and it made nothing.
 2. `Error releasing the state lock`: the apply may have left its lock behind.
 3. `Failed to save state`: the state may not hold what the apply made.
 
-Record the error, and where the kept state is, on a new issue, because every later apply of that bootstrap waits on it, its rollback included, and so does [#486](https://github.com/l3a0/ithildin-runtime/issues/486)'s job. Clearing a lock or pushing a saved state and then applying can drop from the state what an apply made, or overwrite a later apply's state, so that is for a person who has read the error. Keep `errored.tfstate`, which `-chdir` puts at `infra/shadow/bootstrap/errored.tfstate` or `infra/paper/bootstrap/errored.tfstate`. Where the error also says `Failed to create local state file`, keep the state it printed in the terminal instead. Either is the only record of what the apply made. Git ignores `errored.tfstate`, so it cannot be staged by mistake.
+After `Failed to save state`, keep what the apply made, because nothing else records it. `-chdir` writes it to `errored.tfstate` in the configuration's folder, `infra/shadow/bootstrap/` or `infra/paper/bootstrap/`. Where the error also says `Failed to create local state file`, it printed the state in the terminal instead, so copy that at once into a file outside the checkout, under `~/.config/ithildin-runtime/`, before closing the tab. Git ignores `errored.tfstate`, so it cannot be staged by mistake.
+
+Then file an issue in the slice's milestone, with a kind label and `band:1`, and mark [#486](https://github.com/l3a0/ithildin-runtime/issues/486) as blocked by it, because every later apply of that bootstrap waits on it, its rollback included, and so does that job. The issue is public, so it names only which of the three lines the error held and which configuration ran, and never pastes the error, which names the state bucket, the account or the laptop's user. Keep the error's full text on the laptop beside the state. Clearing the lock or pushing the state and then applying can drop from the state what an apply made, so that waits for the issue's own steps.
 
 1. **Apply shadow's bootstrap first.**
    1. Open a tab holding shadow's keys, as [Reach the shadow account](#reach-the-shadow-account) says.
