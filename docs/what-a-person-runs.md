@@ -1300,7 +1300,7 @@ Every attach, change and re-attach below runs these five steps, so one procedure
    ```
 
 4. **Attach it.** Run `aws organizations attach-policy --policy-id "$policy" --target-id "$account"`. On an account that already holds it, the answer is `DuplicatePolicyAttachmentException`, which changes nothing.
-5. **Read the attachment back.** Expect the account's name alone, then `FullAWSAccess` and `ithildin-<e>-broker-key`. A second account's name means the policy reached the wrong account. Detach it from that account at once, with that account's id, because it refuses that account's execution role its key.
+5. **Read the attachment back.** Expect one name, the `<e>` environment's account as step 1's list names it, then `FullAWSAccess` and `ithildin-<e>-broker-key`. Any other name, alone or beside it, means the policy reached the wrong account, where it refuses that account's execution role its key. Pull that account's kill switch as step 1 of [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much) says, run `aws organizations detach-policy --policy-id "$policy" --target-id <that account's id>`, and record it on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id.
 
    ```bash
    aws organizations list-targets-for-policy --policy-id "$policy" --query 'Targets[].Name' --output text
@@ -1323,8 +1323,10 @@ Attach test's first, then paper's, then shadow's. Test holds no key, so its atta
    2. Put test's file in place. Repeat the read each minute until it answers `AccessDeniedException`, and note the minutes.
    3. Run `aws organizations detach-policy --policy-id "$policy" --target-id "$account"` in CloudShell. Repeat the read each minute until it answers `ParameterNotFound`, and note the minutes.
    4. Put test's file in place again, which runs `update-policy` on a detached policy, as a re-attach after a detach does. Repeat the read until it answers `AccessDeniedException`.
+   5. While it is attached, change it to content that refuses nothing, as a loosening change would, with `aws organizations update-policy --policy-id "$policy" --content '{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}'`. Repeat the read until it answers `ParameterNotFound`.
+   6. Put test's file in place again, as the undo of a change does. Repeat the read until it answers `AccessDeniedException`.
 
-   Record the three answers and the minutes each took on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. The longest of them is the wait below. An undo of a change puts an earlier file in place by the same five steps, so this drill covers it too.
+   Record the five answers and the minutes each took on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. The longest of them is the wait below, in a change and in a detach.
 2. **On paper, run the drill's first step before the attach**, and note which lines start `service-linked`. Expect the owner's role and the session's five reads to fail and `exit 1`, because nothing refuses the owner's role yet.
 
    ```bash
@@ -1373,13 +1375,13 @@ A merge that changes `infra/organization/<e>.json` reaches the account only when
    ```
 
 3. Put the file in place.
-4. On paper, wait the measured minutes and run both steps of the drill. Where any of the session's five reads, or any read from another account, gets through, put the previous file back at once, as the undo above says, because the key may already be written. Then fix the file on a branch.
+4. On paper, wait the measured minutes, run both steps of the drill, and judge and record the run as [What the drill after an attach shows](#what-the-drill-after-an-attach-shows) says, reading the `outside` step as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. On any other result, put the previous file back at once, as the undo above says, because the key may already be written. Then fix the file on a branch.
 
 #### Detach a policy that refuses too much
 
 Where a policy refuses something it should not, such as execution's own read of its key, and putting the previous file back cannot be done in time, detach it.
 
-1. **On an account with a broker, pull its kill switch first**, by [`ithildin switch pull`](#ithildin-switch-pull---account-a), so execution sends nothing new once it reads its key again. Cancel at the broker's own site each order the pull's line names, and leave the switch pulled until the policy is attached again and execution reads its key.
+1. **On an account with a broker, pull its kill switch first**, by [`ithildin switch pull`](#ithildin-switch-pull---account-a), so execution sends nothing new once it reads its key again. Do what its line says, cancelling at the broker's own site where it names the console, and leave the switch pulled until the policy is attached again and execution reads its key.
 2. **Detach it.** Type `e`, set `account` and `policy` as above, and run `aws organizations detach-policy --policy-id "$policy" --target-id "$account"`. It takes effect within the minutes the test drill measured.
 3. **Record the detach** on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id.
 4. **Attach it again** once the fixed file is merged, by [Put an account's file in place](#put-an-accounts-file-in-place), which updates the detached policy to the fixed file before it attaches it.
