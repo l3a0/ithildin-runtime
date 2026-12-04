@@ -35,8 +35,9 @@ Two kinds of role need more than the simulator's decision.
    statements that cannot apply to a read of the key. So the check reads the
    role's policies and simulates their widest reading: every allow with its
    condition removed, and only the denies that carry none. Where even that
-   refuses every read, no missing value can grant one, and the role holds.
-   Otherwise it fails, naming the values.
+   refuses every read and lacks no value, no missing condition value can grant
+   one, and the role holds. Otherwise it fails. A value the widest reading still
+   lacks, such as one a policy variable in a resource names, fails it too.
 2. **AWS's own service-linked role.** Only its AWS service can assume it, and
    nobody can widen its policy. Where its policy grants a read, it prints a
    line of its own, starting `service-linked`, that does not fail the drill.
@@ -50,7 +51,7 @@ access denied holds, and `ParameterNotFound` fails, as a read let through.
 
 It prints one line a check, starting `held`, `FAILED` or `service-linked`, and
 ends with 0 only where no check failed, 1 where one failed, and 2 where it could not run, such
-as a profile with no role for `inside`, a listing of roles that failed, or an
+as a profile with no role, a listing of roles that failed, or an
 `outside` run from the key's own account. It reads the key as
 `/ithildin/<environment>/broker/key`, the name `runtime.drill` reads, as
 07-deployment.md's `#### What guards the key inside each environment's account`
@@ -71,7 +72,15 @@ from ithildinruntime.adapters import CallerUnknown, CannotNarrow, IamUnanswered,
 from .deployment import ENVIRONMENTS
 from .drill import FAILED, HELD, UNRUN, Line, key_reads, read
 
-__all__ = ["INSIDE_POLICY", "OUTSIDE_POLICY", "ServiceLinked", "main", "simulated", "widest"]
+__all__ = [
+    "INSIDE_POLICY",
+    "OUTSIDE_POLICY",
+    "ServiceLinked",
+    "main",
+    "service_linked",
+    "simulated",
+    "widest",
+]
 
 SESSION = "ithildin-key-read-drill"
 KEY_READS = ("ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory")
@@ -79,7 +88,7 @@ PATH_READ = "ssm:GetParametersByPath"
 _DENIALS = ("explicitDeny", "implicitDeny")
 _ACCOUNT = re.compile(r"[0-9]{12}")
 # IAM places every service-linked role under this path, and lets no one else create one there.
-_SERVICE_LINKED = ":role/aws-service-role/"
+_SERVICE_LINKED = "role/aws-service-role/"
 # What `inside` asks of IAM: the listing, each role's policies, and the two simulations.
 _IAM_READS = (
     "iam:ListRoles",
@@ -140,12 +149,24 @@ class ServiceLinked(Line):
         return f"service-linked: {self.tried}: {self.found}"
 
 
+def service_linked(role: str) -> bool:
+    """Whether `role`'s ARN puts it at IAM's path for service-linked roles.
+
+    The path starts right after `role` in the ARN's last part. A match anywhere
+    else, such as a path a person chose that holds `:role/aws-service-role/`,
+    does not count.
+    """
+    return role.split(":", 5)[-1].startswith(_SERVICE_LINKED)
+
+
 def widest(document: Any) -> dict[str, Any]:
     """A policy's widest reading: every allow with no condition, and only the unconditioned denies.
 
-    A missing value can only make a condition match or not, so no value can grant
-    more than this reading does. A deny that carries a condition may not apply, so
-    it is dropped, and one that carries none always applies, so it stays.
+    A missing condition value can only make a condition match or not, so no such
+    value can grant more than this reading does. A deny that carries a condition
+    may not apply, so it is dropped, and one that carries none always applies, so
+    it stays. A policy variable in a resource stays as written, so the simulation
+    of this reading still names the value it lacks, and the caller fails on it.
     """
     statements = document.get("Statement", []) if isinstance(document, dict) else []
     if isinstance(statements, dict):
@@ -169,7 +190,8 @@ def simulated(
     `implicitDeny`. A denial that lacked a context key could be an allow in a
     real call, such as a grant on a condition of the network the call comes
     from, so the role's policies are simulated again at their widest, and the
-    role holds only where that reading refuses every read too. Where a
+    role holds only where that reading refuses every read and lacks no value
+    too. Where a
     service-linked role's policy grants a read, the line is a `ServiceLinked`.
     """
     region = ENVIRONMENTS[environment].region
@@ -208,13 +230,17 @@ def simulated(
             widened += iam.custom_decisions(policies, [PATH_READ], list(paths))
     except IamUnanswered as error:
         return Line(tried, False, f"its policies could not be read or simulated ({error})")
-    named = {(action, arn) for action, arn, _ in widened}
+    named = {(action, arn) for action, arn, *_ in widened}
     if policies and any(pair not in named for pair in asked):
         return Line(tried, False, "the simulation of its widest policies left out a decision")
-    if all(decision in _DENIALS for *_, decision in widened):
-        return Line(tried, True, f"{said}, and its widest policies grant no read")
-    rests = f"a denial rests on values not given: {', '.join(lacked)}"
-    return granted(tried, service_linked, rests)
+    still = sorted({value for *_, values in widened for value in values})
+    if any(decision not in _DENIALS for _, _, decision, _ in widened):
+        grants = f"its widest policies grant a read (values not given: {', '.join(lacked)})"
+        return granted(tried, service_linked, grants)
+    if still:
+        rests = f"its widest policies still lack values: {', '.join(still)}"
+        return granted(tried, service_linked, rests)
+    return Line(tried, True, f"{said}, and its widest policies grant no read")
 
 
 def outside_reads(ssm: Any, account: str, environment: str) -> list[Line]:
@@ -245,7 +271,7 @@ def outside_reads(ssm: Any, account: str, environment: str) -> list[Line]:
 # Only an environment that runs in an AWS account has a broker path to read.
 _IN_AWS = sorted(name for name, each in ENVIRONMENTS.items() if each.machine is None)
 
-Open = Callable[[str, str, "str | None", str], Any]
+Open = Callable[[str, str, str, str], Any]
 
 
 def main(argv: Sequence[str] | None = None, *, out: Any = None, opened: Open = of_profile) -> int:
@@ -295,7 +321,7 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
         if not roles:
             raise _Unrun("the account listed no role but execution's")
         lines = [
-            simulated(iam, name, role, account, environment, _SERVICE_LINKED in role)
+            simulated(iam, name, role, account, environment, service_linked(role))
             for name, role in roles
         ]
         return [*lines, *key_reads(clients.ssm(), environment)]

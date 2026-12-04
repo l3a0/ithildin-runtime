@@ -347,11 +347,13 @@ class IamAnswers:
 
     def custom_decisions(
         self, policies: list[str], actions: list[str], resources: list[str]
-    ) -> list[tuple[str, str, str]]:
+    ) -> list[tuple[str, str, str, tuple[str, ...]]]:
         """IAM's simulator's decision on each action and resource under `policies` alone.
 
-        Each is `(action, resource, decision)`, from a result's overall decision and
-        from each of its per-resource decisions, so an allow in either shows.
+        Each is `(action, resource, decision, missing)`, from a result's overall
+        decision and from each of its per-resource decisions, so an allow in either
+        shows. `missing` names the context keys the decision lacked, as `decisions`
+        does, such as one a policy variable in a resource names.
         """
         found = []
         try:
@@ -362,9 +364,15 @@ class IamAnswers:
                 for result in page["EvaluationResults"]:
                     action = result["EvalActionName"]
                     resource = result.get("EvalResourceName", "*")
-                    found.append((action, resource, result["EvalDecision"]))
+                    lacked = tuple(result.get("MissingContextValues") or ())
+                    found.append((action, resource, result["EvalDecision"], lacked))
                     found += [
-                        (action, each["EvalResourceName"], each["EvalResourceDecision"])
+                        (
+                            action,
+                            each["EvalResourceName"],
+                            each["EvalResourceDecision"],
+                            tuple(each.get("MissingContextValues") or ()),
+                        )
                         for each in result.get("ResourceSpecificResults") or ()
                     ]
         except (BotoCoreError, ClientError, KeyError) as error:
