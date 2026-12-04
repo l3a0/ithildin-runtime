@@ -280,8 +280,11 @@ limit_environment_to_main() {
     if grep -qx main <<<"$branch_policies"; then
       echo "environment: $env_name already allows main"
     else
-      run gh api --method POST "repos/$repo/environments/$env_name/deployment-branch-policies" \
-        -f name=main -f type=branch >/dev/null
+      if ! run gh api --method POST "repos/$repo/environments/$env_name/deployment-branch-policies" \
+        -f name=main -f type=branch >/dev/null; then
+        echo "environment: $env_name, the write that allows main failed, so the script stops here" >&2
+        exit 1
+      fi
       echo "environment: $env_name, allowing main"
     fi
   fi
@@ -430,6 +433,9 @@ require_owner_review() {
   if [[ "$current" != *" bypass:false" ]]; then
     if [[ -n "$dry_run" ]]; then
       echo "[dry-run] $env_name allows administrators to bypass its reviewer, which the owner unticks by hand" >&2
+      if [[ "$stage" == "before-main" ]]; then
+        echo "[dry-run] so a real run stops here, before main may deploy, and makes none of the writes listed after this line" >&2
+      fi
       return 0
     fi
     echo "environment: $env_name allows administrators to bypass its reviewer. Untick \"Allow administrators to bypass configured protection rules\" on its page under the repository's Settings, Environments, save, and run this script again" >&2

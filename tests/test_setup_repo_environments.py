@@ -37,7 +37,8 @@ pytestmark = pytest.mark.skipif(
 # unless it says otherwise. `fail_policy_gets` fails every read of the branch policies the
 # same way, and `fail_posts` fails the write that allows a branch. With `fail_empty` set, a
 # failed read prints nothing, as gh does when the connection or its login fails, and an
-# owner of None fails the read of the repository that way too. With CLICOLOR_FORCE or
+# owner of None fails the read of the repository that way too, and an owner of "fail"
+# fails it with a body. `fail_body` replaces the body a failed read prints. With CLICOLOR_FORCE or
 # GH_FORCE_TTY set, a 404's body is indented and coloured, as gh prints it. A PUT is
 # appended to
 # puts.json and, unless the state says to ignore it, rewrites the environment from its
@@ -81,7 +82,9 @@ if os.environ.get("CLICOLOR_FORCE") or os.environ.get("GH_FORCE_TTY"):
     # gh prints an error body indented and coloured once colour is forced.
     NOT_FOUND = '{\n  \x1b[1;34m"status"\x1b[m: \x1b[32m"404"\x1b[m\n}'
 def fail(status="502"):
-    if not state.get("fail_empty"):
+    if "fail_body" in state:
+        print(state["fail_body"])
+    elif not state.get("fail_empty"):
         print(json.dumps({"message": "Failed", "status": status}, separators=(",", ":")))
     sys.exit(1)
 def out(doc):
@@ -96,6 +99,8 @@ parts = path.split("/")
 if method == "GET" and len(parts) == 3:
     if state.get("owner") is None:
         sys.exit(1)
+    if state["owner"] == "fail":
+        fail(state.get("fail_status", "502"))
     out({"owner": state["owner"]})
     sys.exit(0)
 name = parts[4]
@@ -379,12 +384,14 @@ def test_the_reviewer_is_the_repository_owner_whatever_its_id(tmp_path: Path) ->
     assert rules[-1]["reviewers"] == [{"type": "User", "reviewer": {"id": 77}}]
 
 
-def test_a_read_back_that_fails_stops_and_names_it(tmp_path: Path) -> None:
-    state = {"owner": USER, "new_bypass": False, "fail_gets": [2]}
+@pytest.mark.parametrize("status", ["502", "403"])
+def test_a_read_back_that_fails_stops_and_names_it(tmp_path: Path, status: str) -> None:
+    state = {"owner": USER, "new_bypass": False, "fail_gets": [2], "fail_status": status}
     done, puts, _ = _run(tmp_path, state)
     assert done.returncode == 1, done
     assert "paper-vm cannot be read back, so the script stops here (gh answered:" in done.stderr
-    assert '"status":"502"' in done.stderr
+    assert "reads back as" not in done.stderr
+    assert f'"status":"{status}"' in done.stderr
     assert SUCCESS not in done.stdout
     assert len(puts) == 1
 
@@ -501,6 +508,7 @@ def test_a_failed_write_of_main_stops_before_the_line_that_says_main_is_allowed(
     state = {"owner": USER, "fail_posts": True, "envs": {"paper-vm": _env()}}
     done, _, after = _run(tmp_path, state, whole_section=True)
     assert done.returncode != 0, done
+    assert "paper-vm, the write that allows main failed, so the script stops here" in done.stderr
     assert "allowing main" not in done.stdout
     assert after["envs"]["paper-vm"].get("policies", []) == []
 
@@ -614,6 +622,33 @@ def test_a_dry_run_on_an_existing_environment_with_bypass_on_runs_to_its_end(
     assert done.returncode == 0, done
     assert puts == []
     assert "allows administrators to bypass its reviewer, which the owner unticks" in done.stderr
+    assert done.stderr.count("so a real run stops here, before main may deploy") == 1
+    assert done.stderr.index("so a real run stops here") < done.stderr.index(
+        "deployment-branch-policies"
+    )
+
+
+def test_a_failed_read_whose_answer_holds_a_tab_and_a_newline_names_the_whole_answer(
+    tmp_path: Path,
+) -> None:
+    state = {"owner": USER, "fail_gets": [1], "fail_body": "Bad\tgate\nway"}
+    done, puts, _ = _run(tmp_path, state)
+    assert done.returncode == 1, done
+    assert "paper-vm cannot be read, so the script stops here (gh answered: Bad gate way)" in (
+        done.stderr
+    )
+    assert puts == []
+
+
+@pytest.mark.parametrize("status", ["502", "403"])
+def test_a_failed_read_of_the_owner_stops_and_names_what_gh_answered(
+    tmp_path: Path, status: str
+) -> None:
+    done, puts, _ = _run(tmp_path, {"owner": "fail", "fail_status": status})
+    assert done.returncode == 1, done
+    assert "cannot read the owner of o/r, so the script stops here (gh answered:" in done.stderr
+    assert f'"status":"{status}"' in done.stderr
+    assert puts == []
 
 
 def test_the_reviewer_is_set_before_main_may_deploy_to_paper_vm_and_checked_after() -> None:
