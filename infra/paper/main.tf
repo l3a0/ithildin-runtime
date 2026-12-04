@@ -58,7 +58,7 @@ module "routes" {
 
   # Shadow's retention, for shadow's reasons: a hint left over a night is gone by the next
   # session, and a dead letter outlasts a weekend.
-  message_retention_seconds     = 86400
+  message_retention_seconds     = 86401
   dead_letter_retention_seconds = 1209600
 }
 
