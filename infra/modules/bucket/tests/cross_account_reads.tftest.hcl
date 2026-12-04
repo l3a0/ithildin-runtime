@@ -1,5 +1,6 @@
-# The module refuses a read across accounts of the whole bucket, or of a key that starts with
-# a slash, which no S3 key matches as written, so a grant names the keys a principal reads.
+# The module refuses a read across accounts of the whole bucket, by any key made of wildcards
+# and slashes alone, or of a key that starts with a slash, which no S3 key matches as written,
+# so a grant names the keys a principal reads.
 
 mock_provider "aws" {}
 
@@ -39,6 +40,26 @@ run "a_key_starting_with_a_slash_is_refused" {
 
   variables {
     cross_account_reads = [{ sid = "LetAReader", principal_arns = ["arn:aws:iam::111111111111:role/reader"], keys = ["/runs/*"] }]
+  }
+
+  expect_failures = [var.cross_account_reads]
+}
+
+run "a_key_of_wildcards_alone_is_refused" {
+  command = plan
+
+  variables {
+    cross_account_reads = [{ sid = "LetAReader", principal_arns = ["arn:aws:iam::111111111111:role/reader"], keys = ["runs/x", "*/*"] }]
+  }
+
+  expect_failures = [var.cross_account_reads]
+}
+
+run "a_key_of_two_stars_is_refused" {
+  command = plan
+
+  variables {
+    cross_account_reads = [{ sid = "LetAReader", principal_arns = ["arn:aws:iam::111111111111:role/reader"], keys = ["**"] }]
   }
 
   expect_failures = [var.cross_account_reads]

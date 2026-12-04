@@ -1,4 +1,4 @@
-"""What paper's promotion job reads and writes: shadow's health, paper's clearance, the record.
+"""What paper's promotion job reads and writes: shadow's health, paper's pin, the record.
 
 docs/architecture/07-deployment.md's environment rule 1 says a healthy shadow promotes to
 paper, and environment rule 2 says what healthy means. `scripts/promote_paper.py` runs the
@@ -10,10 +10,10 @@ tests drive them over a folder store.
    last `LOOK_BACK` are read, because a listing of a deployment's whole history grows with
    every decision. One digest a run, so a night the schedule drops never lets a later run
    promote an older digest over a newer one paper already runs.
-2. **Whether paper has taken it.** A promotion record for the digest means the job is done,
-   unless paper's pin names no digest or one promoted before it, which is a run whose pin
-   write failed after its record. A pin naming a digest promoted after it means shadow was
-   rolled back onto a digest paper has moved past, and paper stays where it is.
+2. **Whether paper has taken it.** Paper's pin never moves to a digest shadow deployed
+   before the one the pin names, by shadow's deploy records. So the run ends where the pin
+   names the digest and paper holds its record, or names a digest deployed later, as a
+   shadow rolled back by hand leaves. `taken` says why.
 3. **Whether every deployment is healthy on it.** For each deployment, every finished
    session of the window whose stop names the digest must hold all of these, and at least
    `SESSIONS` such sessions and `DECISIONS` counted decisions must exist.
@@ -233,38 +233,50 @@ def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) 
     return newest[1]
 
 
-def taken(paper: BlobStore, digest: str) -> bool:
-    """Whether paper has already taken the digest, so the run writes nothing.
+def taken(paper: BlobStore, shadow: BlobStore, digest: str) -> str | None:
+    """Why the run ends with nothing written, or None where it goes on.
 
-    A digest with no promotion record has not been taken. One with a record has been, unless
-    paper's pin names no digest or a digest promoted before it, which is a run whose pin write
-    failed after its record, so a re-run goes on and writes the pin. A pin naming a digest
-    promoted after it means paper moved on, so a shadow rolled back onto an earlier digest
-    never takes paper back with it. A pin naming a digest with no promotion record refuses.
+    Paper's pin never moves to a digest shadow deployed before the one the pin names. So the
+    run ends where the pin names the digest and paper holds its promotion record, or where the
+    pin names a digest shadow deployed after this one, as a shadow rolled back by hand leaves.
+    It goes on where paper has no pin, or where the pin names a digest shadow deployed before
+    this one, which a new promotion and a pin write that failed after its record both leave.
+    Shadow's deploy records give each digest's time, and every digest paper takes has one.
     """
     record = _read(paper, promotion_record_key(digest), "paper's promotion record")
-    if record is None:
-        return False
-    if _field(record, "digest") != digest:
+    if record is not None and _field(record, "digest") != digest:
         raise Refused(Reason.CHECK_FAILED, "paper's promotion record names another digest")
     pin = _read(paper, release_pin_key(), "paper's pin")
     if pin is None:
-        return False
+        return None
     pinned = _field(pin, "digest")
     if pinned == digest:
-        return True
+        return None if record is None else "Paper's pin already names the digest"
     if not isinstance(pinned, str):
         raise Refused(Reason.CHECK_FAILED, "paper's pin names no digest")
+    if _deployed_at(shadow, pinned, "paper's pinned digest") >= _deployed_at(
+        shadow, digest, "the digest"
+    ):
+        return "Paper's pin names a digest shadow deployed after this one, so paper keeps it"
+    return None
+
+
+def _deployed_at(shadow: BlobStore, digest: str, which: str) -> datetime:
+    """When shadow's deploy record says it deployed the digest."""
     try:
-        other = _read(paper, promotion_record_key(pinned), "the pinned digest's promotion record")
+        data = _read(shadow, deploy_record_key(digest), f"shadow's deploy record of {which}")
     except ValueError:
         raise Refused(Reason.CHECK_FAILED, "paper's pin names no digest") from None
-    if other is None:
-        raise Refused(Reason.CHECK_FAILED, "paper's pin names a digest with no promotion record")
-    ours, theirs = _field(record, "at"), _field(other, "at")
-    if not isinstance(ours, str) or not isinstance(theirs, str):
-        raise Refused(Reason.CHECK_FAILED, "a promotion record names no time")
-    return theirs > ours
+    if data is None:
+        raise Refused(Reason.CHECK_FAILED, f"shadow holds no deploy record of {which}")
+    at = _field(data, "at")
+    try:
+        when = datetime.fromisoformat(at) if isinstance(at, str) else None
+    except ValueError:
+        when = None
+    if when is None or when.tzinfo is None or _field(data, "digest") != digest:
+        raise Refused(Reason.CHECK_FAILED, f"shadow's deploy record of {which} names no time")
+    return when
 
 
 def _field(data: bytes, name: str) -> object:

@@ -161,14 +161,18 @@ def write_session(
     _put(shadow, run_stop_key("shadow", run), encode(stop))
 
 
-def write_deploy(shadow: FolderStore, digest: str = DIGEST, commit: str = COMMIT) -> None:
+def write_deploy(
+    shadow: FolderStore, digest: str = DIGEST, commit: str = COMMIT, at: str | None = None
+) -> None:
+    """Shadow's deploy record, with OLDER deployed two days before DIGEST unless `at` says."""
+    when = at or ("2026-12-01T20:00:00Z" if digest == OLDER else "2026-12-03T14:00:00Z")
     body = {
         "format": 1,
         "digest": digest,
         "commit": commit,
         "pull_request": 1,
         "run": "1-1",
-        "at": "x",
+        "at": when,
     }
     _put(shadow, deploy_record_key(digest), json.dumps(body).encode())
 
@@ -613,6 +617,12 @@ def _promote_job() -> dict:
     return loaded
 
 
+def test_the_workflow_passes_the_run_s_own_commit() -> None:
+    (job,) = _promote_job()["jobs"].values()
+    (step,) = [s for s in job["steps"] if "promote_paper.py" in s.get("run", "")]
+    assert step["env"]["COMMIT"] == "${{ github.sha }}"
+
+
 def test_the_workflow_masks_the_account_id() -> None:
     (job,) = _promote_job()["jobs"].values()
     (login,) = [s for s in job["steps"] if "configure-aws-credentials" in s.get("uses", "")]
@@ -780,6 +790,13 @@ def test_a_read_that_fails_refuses_rather_than_reading_as_nothing_stored(
     assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
 
 
+def test_a_lease_this_checkout_cannot_read_refuses(world: World, capsys) -> None:
+    _put(world.paper, account_lease_key("paper1"), b"not a lease")
+    assert world.promote() == 1
+    assert "paper's lease is not one this checkout reads" in capsys.readouterr().out
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
+
+
 def test_the_ping_leg_reads_from_the_session_s_first_expected_time(world: World) -> None:
     world.shadow = FolderStore(world.tmp / "pings")
     write_session(world.shadow, pings=(AT - timedelta(hours=1),))
@@ -844,9 +861,30 @@ def test_a_shadow_rolled_back_onto_a_digest_paper_moved_past_never_takes_paper_b
     _put(world.shadow, blocked_record_key(DIGEST), b"{}")
     write_session(world.shadow, release=OLDER)
     write_deploy(world.shadow, OLDER)
+    write_deploy(world.shadow, DIGEST)
     assert world.promote() == 0
     assert world.pins == [] and _pin(world) == DIGEST and world.reports == [None]
-    assert "paper has not taken the digest yet" not in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "shadow deployed after this one" in out and "steps passed" not in out
+
+
+def test_a_shadow_rolled_back_onto_a_digest_paper_never_took_never_moves_paper_back(
+    world: World, capsys
+) -> None:
+    # Paper took DIGEST alone. Shadow went back to OLDER, deployed before it, which paper
+    # never held, and ran a healthy session on it.
+    assert world.promote() == 0 and _pin(world) == DIGEST
+    world.pins.clear()
+    world.shadow = FolderStore(world.tmp / "rolled-back-unpromoted")
+    write_session(world.shadow, release=OLDER)
+    write_deploy(world.shadow, OLDER)
+    write_deploy(world.shadow, DIGEST)
+    capsys.readouterr()
+    assert world.promote() == 0
+    assert world.pins == [] and _pin(world) == DIGEST
+    with pytest.raises(BlobMissing):
+        world.paper.get(promotion_record_key(OLDER))
+    assert "shadow deployed after this one" in capsys.readouterr().out
 
 
 def test_a_re_run_after_a_failed_pin_write_over_an_earlier_digest_writes_the_pin(
@@ -858,6 +896,7 @@ def test_a_re_run_after_a_failed_pin_write_over_an_earlier_digest_writes_the_pin
         json.dumps({"format": 1, "digest": OLDER, "at": "2026-12-01T23:00:00Z"}).encode(),
     )
     world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
+    write_deploy(world.shadow, OLDER)
     world.pins.clear()
     world.pin_fails = True
     assert world.promote() == 1
@@ -865,16 +904,27 @@ def test_a_re_run_after_a_failed_pin_write_over_an_earlier_digest_writes_the_pin
     assert world.promote() == 0 and _pin(world) == DIGEST
 
 
-def test_a_pin_naming_a_digest_with_no_promotion_record_refuses(world: World) -> None:
-    _put(
-        world.paper,
-        promotion_record_key(DIGEST),
-        json.dumps({"format": 1, "digest": DIGEST, "at": "2026-12-03T23:00:00Z"}).encode(),
-    )
+@pytest.mark.parametrize(
+    "pin",
+    [{"digest": OLDER}, {"digest": None}, {"digest": "not a digest"}, {}],
+    ids=["never-deployed-on-shadow", "null", "not-a-digest", "no-digest"],
+)
+def test_a_pin_the_job_cannot_place_in_shadow_s_deploys_refuses(world: World, pin) -> None:
+    # Shadow holds no deploy record of OLDER here, so neither digest's time can be compared.
+    _put(world.paper, release_pin_key(), (json.dumps(pin) + "\n").encode())
+    written = world.paper.get(release_pin_key())
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and world.pins == []
+    assert world.paper.get(release_pin_key()) == written
+
+
+def test_a_deploy_record_with_no_time_refuses(world: World, capsys) -> None:
     world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
+    write_deploy(world.shadow, OLDER, at="yesterday")
     world.pins.clear()
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
+    assert "deploy record of paper's pinned digest names no time" in capsys.readouterr().out
 
 
 def test_a_kept_record_naming_another_digest_refuses(world: World) -> None:
@@ -923,6 +973,27 @@ def test_only_a_run_of_main_s_head_promotes(answer, head: bool) -> None:
 
     assert SCRIPT.runs_main_head(REPO, COMMIT, run) is head
     assert seen == [["gh", "api", f"repos/{REPO}/git/ref/heads/main", "--jq", ".object.sha"]]
+
+
+def test_a_run_whose_commit_is_not_main_s_head_reaches_no_store(monkeypatch, capsys) -> None:
+    for name, value in (("RUN", "1-1"), ("COMMIT", COMMIT), ("HEALTHCHECKS_READ_KEY", "k")):
+        monkeypatch.setenv(name, value)
+    asked: list[tuple[str, str]] = []
+
+    def head(repo: str, commit: str) -> bool:
+        asked.append((repo, commit))
+        return False
+
+    def no_client(name: str) -> None:
+        raise AssertionError(f"a run off main's head made a {name} client")
+
+    monkeypatch.setattr(SCRIPT, "runs_main_head", head)
+    monkeypatch.setattr(SCRIPT, "_client", no_client)
+    assert SCRIPT.main([REPO]) == 1
+    assert asked == [(REPO, COMMIT)]
+    assert "not main's head" in capsys.readouterr().out
+    monkeypatch.delenv("COMMIT")
+    assert SCRIPT.main([REPO]) == 1 and asked == [(REPO, COMMIT)]
 
 
 def test_the_apply_check_names_each_job_it_requires(world: World) -> None:

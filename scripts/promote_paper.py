@@ -3,13 +3,14 @@
 promote.yml's `promote` job runs this on a schedule, in the `paper-promotion` GitHub
 environment, with the promotion role in paper's account, which reads shadow's records across
 accounts. docs/architecture/07-deployment.md's environment rule 1 lists the steps, and
-`ithildinruntime.runtime.promotion` holds each that reads or writes a bucket. It takes these
-in this order.
+`ithildinruntime.runtime.promotion` holds each that reads or writes a bucket, except step 8's
+read of paper's controls, which `runtime.ithildin.clearance.hold` makes. It takes these in
+this order.
 
 1. **Shadow's newest finished session names a digest.** One digest a run.
-2. **Paper has not taken it yet.** A promotion record for it ends the run with nothing
-   written, unless paper's pin names no digest or one promoted before it, which a failed pin
-   write leaves. `runtime.promotion.taken` says why.
+2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
+   it with its promotion record, or names a digest shadow deployed after it, so paper's pin
+   never moves back. `runtime.promotion.taken` says why.
 3. **Every deployment shadow's table lists is healthy on it**, by environment rule 2. A
    digest not yet healthy ends the run with nothing written and pages nothing.
 4. **Shadow holds a deploy record for it**, which names its commit.
@@ -190,8 +191,9 @@ class Promote:
         self.digest = promotion.newest_digest(self.shadow, names, self.at)
 
     def untaken(self) -> None:
-        if promotion.taken(self.paper, self.digest):
-            raise Done
+        why = promotion.taken(self.paper, self.shadow, self.digest)
+        if why is not None:
+            raise Done(why)
 
     def healthy(self) -> None:
         names = [d.name for d in SHADOW.deployments]
@@ -298,8 +300,8 @@ class Promote:
         for count, (name, step) in enumerate(steps, start=1):
             try:
                 step()
-            except Done:
-                print(f"Paper's pin already names {self.digest}, by its promotion record.")
+            except Done as done:
+                print(f"{done}, {self.digest}. Nothing is written.")
                 break
             except NotYet as why:
                 print(

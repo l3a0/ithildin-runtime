@@ -117,7 +117,7 @@ variable "cross_account_reads" {
   nullable = false
 
   validation {
-    condition     = alltrue([for g in var.cross_account_reads : can(regex("^[A-Za-z0-9]+$", g.sid)) && length(g.keys) > 0 && alltrue([for k in g.keys : !startswith(k, "/") && k != "*"])])
+    condition     = alltrue([for g in var.cross_account_reads : can(regex("^[A-Za-z0-9]+$", g.sid)) && length(g.keys) > 0 && alltrue([for k in g.keys : !startswith(k, "/") && !can(regex("^[*?/]+$", k))])])
     error_message = "A cross-account read has a Sid of letters and digits and at least one key, none of which is the whole bucket or starts with a slash."
   }
 }
