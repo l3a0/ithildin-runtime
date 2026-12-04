@@ -1500,6 +1500,16 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "No agent does any of this while agent sessions on the owner's login are stopped" in charter
     )
     assert "The alarms, the dead-man check and the deploys a merge starts keep running." in charter
+    assert "and switching a strategy off then fall to the owner by hand." in charter
+    # Both of the runbook's hold statements hand the operator's stops to the owner, and say
+    # what keeps running, as the charter does.
+    held = (
+        "switching a strategy off, and anything else an agent holding the operator's role would "
+        "do fall to the owner by hand. The alarms, the dead-man check and the deploys a merge "
+        "starts keep running."
+    )
+    assert page.count(held) == 2
+    assert held in section("#### Change an account's service") and held in section("#### Detach a")
     # Step 3 says what the probe does, which the code above decides.
     probe = step3[: step3.index("\n\n")]
     for said in (
