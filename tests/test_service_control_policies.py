@@ -190,7 +190,9 @@ PROVIDER_WRITES = [
 ]
 # Each role whose trust or policy, rewritten, hands someone a way to act as execution:
 # execution itself, the VM's role that assumes it, and every role that can change what
-# runs on the VM. The plan and drift roles join once they exist.
+# the VM runs or which code it deploys. The plan and drift roles join once they exist. The
+# image build's role is left out, because the image the VM boots is chosen by tags the
+# account's policy refuses to all but the VM change credential, not by that role.
 ACTS_AS_EXECUTION = ["execution", "vm", "apply", "deploy", "vm-change", "promotion"]
 # A managed policy of the environment's, such as shadow's apply role's VM grants, rewritten
 # by a new default version.
@@ -200,8 +202,11 @@ POLICY_WRITES = ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:
 # so the cases name them here rather than through _module_list.
 # A parameter shared with another account, which no policy here binds.
 SHARING = ["ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy"]
-# A command on the VM: a batch of associations, and a maintenance window's task, which
-# Systems Manager runs under its own service-linked role where the task names no role.
+# A command on the VM: a batch of associations; a maintenance window's task, which
+# Systems Manager runs under its own service-linked role where the task names no role; a
+# rewrite of Session Manager's preferences, whose shell profile runs at the start of the
+# owner's next session; and a recovery or migration into the VM, which Elastic Disaster
+# Recovery and Application Migration Service run under their own service-linked roles.
 COMMANDS = [
     "ssm:CreateAssociationBatch",
     "ssm:CreateMaintenanceWindow",
@@ -210,8 +215,16 @@ COMMANDS = [
     "ssm:UpdateMaintenanceWindowTarget",
     "ssm:RegisterTaskWithMaintenanceWindow",
     "ssm:UpdateMaintenanceWindowTask",
+    "ssm:CreateDocument",
+    "ssm:UpdateDocument",
+    "ssm:UpdateDocumentDefaultVersion",
+    "drs:StartRecovery",
+    "drs:UpdateLaunchConfiguration",
+    "mgn:StartCutover",
+    "mgn:UpdateLaunchConfiguration",
 ]
-# An instance launched outside RunInstances, and a root volume swapped by hand.
+# An instance launched outside RunInstances, a root volume swapped by hand, and a tag on
+# the VM or an image, which the recovery services and the VM's image lookup both read.
 LAUNCHES = [
     "ec2:CreateFleet",
     "ec2:ModifyFleet",
@@ -220,6 +233,8 @@ LAUNCHES = [
     "ec2:RequestSpotInstances",
     "ec2:AttachVolume",
     "ec2:DetachVolume",
+    "ec2:CreateTags",
+    "ec2:DeleteTags",
 ]
 
 
@@ -232,10 +247,15 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
     )
     keys = [_parameter(f"ithildin/{e}/broker/key") for e in (environment, *others)]
     keys.append(_parameter(f"ithildin/{environment}/broker/key", "us-west-2"))
+    # Any other name under the broker path, which the refusal covers as the key.
+    keys.append(_parameter(f"ithildin/{environment}/broker/other"))
     reads = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParameterHistory", "ssm:getparameter"]
     paths = ["", "ithildin", f"ithildin/{environment}", f"ithildin/{environment}/broker"]
     roles = [ours(environment, name) for name in ACTS_AS_EXECUTION] + [OWNER]
-    managed = f"arn:aws:iam::{ACCOUNT}:policy/ithildin-{environment}-apply-vm"
+    managed = [
+        f"arn:aws:iam::{ACCOUNT}:policy/ithildin-{environment}-{name}"
+        for name in ("apply-vm", "session-ready-schedule-boundary")
+    ]
     profile = f"arn:aws:iam::{ACCOUNT}:instance-profile/ithildin-{environment}-vm"
     provider = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
     instance = f"arn:aws:ec2:us-east-1:{ACCOUNT}:instance/i-0123456789abcdef0"
@@ -260,7 +280,7 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
             [(a, r) for a in ROLE_WRITES for r in roles]
             + [(a, profile) for a in PROFILE_WRITES]
             + [(a, provider) for a in PROVIDER_WRITES]
-            + [(a, managed) for a in POLICY_WRITES],
+            + [(a, p) for a in POLICY_WRITES for p in managed],
             owner,
         ),
         "RefusePassingTheVMsRole": ([("iam:PassRole", ours(environment, "vm"))], changers),
@@ -289,14 +309,27 @@ def principals(environment: str) -> set[str]:
     }
     # Every role the policy names, whether or not this environment makes it yet.
     named = {ours(environment, name) for name in (*ACTS_AS_EXECUTION, "image")}
+    # Roles made outside the bootstrap module: test's CI role, and the session-ready
+    # check's two roles.
+    if environment == "test":
+        named.add(ours(environment, "ci"))
+    else:
+        named |= {
+            ours(environment, f"session-ready-{environment}-{end}") for end in ("due", "route")
+        }
     # Each exempt role's name at another path, and a name that only starts with it.
     exempt = [f"ithildin-{environment}-execution", "OrganizationAccountAccessRole"]
     if VM_CHANGE[environment]:
         exempt.append(f"ithildin-{environment}-{VM_CHANGE[environment]}")
+    changer = VM_CHANGE[environment]
     planted = {
         *(role(name, "/planted/") for name in exempt),
         *(role(f"{name}-x") for name in exempt),
+        # A name one letter off, and a user whose path ends in role/ and then the name.
+        *(role(name[:-1] + "x") for name in exempt),
+        *(f"arn:aws:iam::{ACCOUNT}:user/role/{name}" for name in exempt),
         *(ours(e, "execution") for e in ENVIRONMENTS if e != environment),
+        *(ours(e, changer) for e in ENVIRONMENTS if e != environment and changer),
     }
     standing = {OWNER, f"arn:aws:iam::{ACCOUNT}:root", role("stand-in-administrator")}
     return made | named | planted | standing
@@ -454,11 +487,20 @@ OWNER_PATTERN = "arn:aws:iam::*:role/OrganizationAccountAccessRole"
 CHANGER_PATTERN = {e: f"arn:aws:iam::*:role/ithildin-{e}-{c}" for e, c in VM_CHANGE.items() if c}
 
 
-def _widen_changer(policy: dict[str, Any], environment: str) -> None:
-    patterns = [OWNER_PATTERN, CHANGER_PATTERN[environment] + "*"]
-    _statement(policy, "RefuseChangingTheVM")["Condition"] = {
-        "ArnNotLike": {"aws:PrincipalArn": patterns}
-    }
+def _widen_changer(widened: Callable[[str], str]) -> Callable[[dict[str, Any], str], None]:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        patterns = [OWNER_PATTERN, widened(environment)]
+        _statement(policy, "RefuseChangingTheVM")["Condition"] = {
+            "ArnNotLike": {"aws:PrincipalArn": patterns}
+        }
+
+    return mutate
+
+
+def _key_only(policy: dict[str, Any], environment: str) -> None:
+    _statement(policy, "RefuseTheBrokerKey")["Resource"] = (
+        "arn:aws:ssm:*:*:parameter/ithildin/*/broker/key"
+    )
 
 
 MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
@@ -470,6 +512,19 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
         "arn:aws:iam::*:role/*ithildin-ENV-execution"
     ),
     "the key's refusal narrowed to the environment's own path": _narrow_key,
+    "the key's refusal narrowed to one name under the broker path": _key_only,
+    "execution's exemption widened by one character": _widen_execution(
+        "arn:aws:iam::*:role/ithildin-ENV-executio?"
+    ),
+    "execution's exemption widened to any resource type": _widen_execution(
+        "arn:aws:iam::*:*role/ithildin-ENV-execution"
+    ),
+    "a session document's rewrite left out": _drop_action(
+        "RefuseRemoteSessionsAndCommands", "ssm:UpdateDocument"
+    ),
+    "a recovery into the VM left out": _drop_action("RefuseRemoteSessionsAndCommands", "drs:*"),
+    "a migration into the VM left out": _drop_action("RefuseRemoteSessionsAndCommands", "mgn:*"),
+    "a tag on the VM left out": _drop_action("RefuseChangingTheVM", "ec2:CreateTags"),
     "a condition on a key the simulator does not fill in": _unfilled_key,
     "the owner spared the key": _spare("RefuseTheBrokerKey", OWNER.replace(ACCOUNT, "*")),
     "the stand-in spared a write": _spare(
@@ -539,7 +594,12 @@ CHANGER_MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
     "the VM change credential refused passing the VM's role": _only(
         "RefusePassingTheVMsRole", OWNER_PATTERN
     ),
-    "the VM change credential's exemption widened by a trailing wildcard": _widen_changer,
+    "the VM change credential's exemption widened by a trailing wildcard": _widen_changer(
+        lambda e: CHANGER_PATTERN[e] + "*"
+    ),
+    "the VM change credential's exemption widened to every environment's": _widen_changer(
+        lambda e: f"arn:aws:iam::*:role/ithildin-*-{VM_CHANGE[e]}"
+    ),
 }
 
 
@@ -565,6 +625,12 @@ def test_an_account_id_in_a_file_fails_it(environment: str) -> None:
     )
     assert text != _text(environment)
     assert any("12-digit" in each for each in problems(environment, text))
+
+
+def test_a_longer_run_of_digits_is_not_an_account_id() -> None:
+    text = _text("paper").replace("ithildin/*/broker/*", "ithildin/*/broker/1234567890123", 1)
+    assert text != _text("paper")
+    assert not any("12-digit" in each for each in problems("paper", text))
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)
@@ -596,6 +662,9 @@ def test_arn_like_matches_each_part_on_its_own() -> None:
     assert not _arn_like(f"arn:aws:iam::{ACCOUNT}:root", "arn:aws:iam::*:role/*")
     # A wildcard in one part does not reach across a colon into the next.
     assert not _arn_like("arn:aws:iam::1:role/x", "arn:aws:*:role/x")
+    # A pattern with fewer parts matches nothing, and a colon in the last part stays in it.
+    assert not _arn_like(role("x"), "arn:aws:iam::*")
+    assert _arn_like("arn:aws:ssm:r:1:parameter/a:b", "arn:aws:ssm:*:*:parameter/*")
 
 
 def test_an_action_matches_without_regard_to_case_and_a_resource_with() -> None:
