@@ -1351,15 +1351,11 @@ The check never decrypts, and the steps that run under a role run from one that 
 2. Where its profile names a role, it assumes that role afresh under a session policy that allows only the calls the check makes, and denies every `sts:` and `kms:` action. A session policy can only narrow what the role grants, and an explicit deny wins even over a key's own policy that grants every principal in the account, as the AWS managed `aws/ssm` key's does. So the session can assume no other role and decrypt nothing.
 3. It learns what every other role may do from IAM's [policy simulator](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulatePrincipalPolicy.html), which evaluates the role's own policies and any service control policy on its account without assuming the role.
 
-Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop. Each step prints one line a check and then its exit code, and is read the same way.
+Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop. Each step prints one line a check and then its exit code.
 
-- **`held`** starts a line whose check was refused, which is what every line should say.
-- **`FAILED`** starts a line whose check was not refused, and what follows its last colon says why.
-  - `allowed`, or another decision that is not a denial, means a policy grants that read. Remove the grant, unless the line is one of those step 1 expects. Otherwise put the line on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) where the grant is meant.
-  - `a denial rests on values not given` means a policy's condition reads a value the simulator lacked, such as the network a call comes from, so the real call might be allowed. Read the role's policies for the values the line names.
-  - `no decision on`, `the simulator gave no answer` or `answered no answer` means AWS gave no usable answer, and says nothing about a grant. Run the step again, and put the line on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) if it repeats.
-  - Any other answer to a read goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as it stands.
-- **`unrun`** means nothing was checked, and the command ends with `exit 2`. An `unrun` run is not recorded. Where the error's name starts `Login`, or is `NoCredentialsError`, sign in again. Otherwise check the profile the step names, and run the step again.
+- A line starting `held` is a check that was refused, which is what every line of a check should say. Step 3's first line starts `note` and is not a check.
+- Any other line fails the drill, and says on itself what was tried and what came back. Step 1 names the failures expected today. Any other failed line goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as it stands.
+- A line starting `unrun` means nothing was checked, and the command ends with `exit 2`. Sign in again, check the profile the step names, and run the step again. An `unrun` run is not recorded.
 
 1. **Every role in shadow's account but execution's.** The check lists every role, AWS's own service-linked roles included, and leaves out only execution's, by its full ARN. For each other role it asks the simulator whether the role may read the key or its history, or read every parameter under `/`, `/ithildin`, `/ithildin/shadow` or the broker path. Then its own session, under the owner's role, makes five reads itself: the key twice, its path, `/` recursively and its history.
 

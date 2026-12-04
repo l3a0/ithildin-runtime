@@ -199,6 +199,22 @@ def test_an_allow_on_every_resource_fails_though_each_resource_is_denied() -> No
     assert not line.held and line.found == "allowed ssm:GetParameter on *"
 
 
+def test_a_value_lacked_on_every_resource_fails_though_each_resource_is_denied() -> None:
+    class Star(Simulator):
+        def decisions(self, role, actions, resources):
+            found = [(a, r, "implicitDeny", ()) for a in actions for r in resources]
+            return found + [(actions[0], "*", "implicitDeny", ("aws:SourceVpce",))]
+
+    line = key_read.simulated(Star([]), "ithildin-shadow-data", "r", ACCOUNT, "shadow")
+    assert not line.held and line.found.endswith("values not given: aws:SourceVpce")
+
+
+def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
+    # docs/what-a-person-runs.md's `#### Drill reading the broker key` expects `exit 0`
+    # where every check held, and `exit 2` where the check could not run.
+    assert (key_read.HELD, key_read.FAILED, key_read.UNRUN) == (0, 1, 2)
+
+
 def test_an_implicit_denial_holds_as_an_explicit_one_does() -> None:
     class Implicit(Simulator):
         def decisions(self, role, actions, resources):
