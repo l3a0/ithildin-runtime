@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     BlobRef,
     DecisionResult,
     HaltRecord,
+    KeyExists,
     Lease,
     Mode,
     OutputFile,
@@ -349,6 +350,56 @@ def _no_single_apply_run(world: World) -> None:
     world.apply_error = ValueError("two push runs")
 
 
+class _Hiding(FolderStore):
+    """Shadow's store, answering that one key it holds is missing, as a hand delete would."""
+
+    def __init__(self, root: Path, hidden: str) -> None:
+        super().__init__(root)
+        self.hidden = hidden
+
+    def get(self, key: str) -> bytes:
+        if key == self.hidden:
+            raise BlobMissing(key, "missing")
+        return super().get(key)
+
+
+def _hide(world: World, key: str) -> None:
+    world.shadow = _Hiding(world.tmp / "hiding", key)
+    write_session(world.shadow)
+    write_deploy(world.shadow)
+
+
+def _no_plan(world: World) -> None:
+    _hide(world, plan_key("shadow", RUN))
+
+
+def _stop_gone(world: World) -> None:
+    _hide(world, run_stop_key("shadow", RUN))
+
+
+def _gh_api_answers(world: World, answer: subprocess.CompletedProcess) -> None:
+    world.files = [{"filename": "infra/paper/routes.json"}]
+    run = world.run
+
+    def answered(command: list[str]) -> subprocess.CompletedProcess:
+        return answer if command[:3] == ["gh", "api", "--paginate"] else run(command)
+
+    world.run = answered
+
+
+def _commit_unread(world: World) -> None:
+    _gh_api_answers(world, _done(1))
+
+
+def _commit_not_json(world: World) -> None:
+    _gh_api_answers(world, _done(out="not json"))
+
+
+def _apply_unreadable(world: World) -> None:
+    world.files = [{"filename": "infra/paper/routes.json"}]
+    world.apply_error = SCRIPT.wait_for_checks.Unreadable("gh: 502")
+
+
 def _apply_failed(world: World) -> None:
     world.files = [{"filename": "infra/paper/routes.json"}]
     world.jobs = [{"name": "tofu apply (paper)", "status": "completed", "conclusion": "failure"}]
@@ -372,6 +423,11 @@ def _checks_fail(world: World) -> None:
         (_unattested, Reason.CHECK_FAILED, "no attestation by"),
         (_apply_failed, Reason.CHECK_FAILED, "tofu apply (paper) job did not pass"),
         (_no_single_apply_run, Reason.CHECK_FAILED, "GitHub named no single infra.yml run"),
+        (_apply_unreadable, Reason.READ_FAILED, "gh could not read infra.yml's runs"),
+        (_commit_unread, Reason.READ_FAILED, "did not answer a read of the commit"),
+        (_commit_not_json, Reason.READ_FAILED, "answered with what is not JSON"),
+        (_no_plan, Reason.READ_FAILED, "has a stop record and no plan"),
+        (_stop_gone, Reason.READ_FAILED, "stop record was listed and is gone"),
         (_checks_fail, Reason.READ_FAILED, "healthchecks.io did not answer"),
     ],
 )
@@ -1011,8 +1067,24 @@ def test_a_promotion_record_that_cannot_be_created_refuses(tmp_path: Path) -> No
     assert "the promotion record could not be created: no answer" in refused.value.why
 
 
+class _Vanishing(FolderStore):
+    # Answers that the record exists, then that it is missing, as a delete by hand between the
+    # two calls would.
+    def create(self, key: str, data: bytes, sha256: str) -> None:
+        raise KeyExists(key, "exists")
+
+    def get(self, key: str) -> bytes:
+        raise BlobMissing(key, "missing")
+
+
+def test_a_kept_promotion_record_that_cannot_be_read_back_refuses(tmp_path: Path) -> None:
+    with pytest.raises(Refused) as refused:
+        promotion.promotion_record(_Vanishing(tmp_path), _health(), COMMIT, "9-1", NOW)
+    assert refused.value.reason is Reason.CHECK_FAILED
+
+
 @pytest.mark.parametrize("kept", [{"digest": OLDER}, None], ids=["another-digest", "not-json"])
-def test_a_kept_promotion_record_naming_another_digest_refuses(tmp_path: Path, kept) -> None:
+def test_a_kept_promotion_record_naming_another_or_no_digest_refuses(tmp_path: Path, kept) -> None:
     # A record written between step 2 and step 10, which only a hand write can be.
     paper = FolderStore(tmp_path)
     data = b"not json" if kept is None else json.dumps(kept).encode()
