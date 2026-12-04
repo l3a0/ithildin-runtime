@@ -722,10 +722,10 @@ def unopened(account: Account, strategy: str | None, error: Unreachable) -> Unre
 
     `strategy` is None for `switch pull` and the strategy for `strategy off`. The
     line says what this run did not do, since an earlier stop may still stand.
-    The session's own line already names its cure, and every step that reaches
-    the bucket, by the tool or by hand, needs the same sign-in. So the line adds
-    a step only where one needs no AWS sign-in: the broker's own console, on an
-    account with a broker.
+    The session's own line already names its cure, and where the login has
+    expired or is missing, every step that reaches the bucket, by the tool or by
+    hand, needs the same sign-in. So the line adds a step only where one needs no
+    AWS sign-in: the broker's own console, on an account with a broker.
     """
     what = (
         "this run did not pull the switch"

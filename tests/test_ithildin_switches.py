@@ -1959,7 +1959,8 @@ def test_a_stop_whose_reread_after_an_unanswered_append_is_refused_refuses(kind)
 
 
 # What #474 adds: the tool opens the account's session before a stop writes, so a stop whose
-# session does not open has written nothing, and says so with the step a person takes meanwhile.
+# session does not open has written nothing, and says so, adding the broker's console on an
+# account with a broker.
 
 UNOPENED = "the role was not opened (ExpiredToken)"
 
