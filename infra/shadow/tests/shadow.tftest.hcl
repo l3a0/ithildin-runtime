@@ -614,6 +614,13 @@ run "the_image_build_runs_in_the_vms_network_on_its_machine_with_imdsv2_alone" {
     error_message = "The image build does not run on the VM's machine type, under the image build's role, with IMDSv2 alone, terminated on failure."
   }
 
+  # Image Builder refuses a build's settings whose instance tags hold a Name key, as reserved,
+  # which the mock provider here does not. On 2026-12-04 that refusal failed shadow's apply.
+  assert {
+    condition     = !contains(keys(aws_imagebuilder_infrastructure_configuration.vm[0].resource_tags), "Name")
+    error_message = "The image build's instance tags hold a Name key, which Image Builder refuses as reserved."
+  }
+
   # The build reaches the internet through a public address, which the subnet gives it.
   assert {
     condition     = aws_subnet.vm.map_public_ip_on_launch == true

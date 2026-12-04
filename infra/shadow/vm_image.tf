@@ -113,7 +113,8 @@ resource "aws_imagebuilder_infrastructure_configuration" "vm" {
     http_put_response_hop_limit = 1
   }
 
-  resource_tags = merge(local.vm_tags, { Name = "${local.vm_name}-image-build" })
+  # Image Builder names the build instance itself and refuses a Name key here as reserved.
+  resource_tags = local.vm_tags
   tags          = local.vm_tags
 
   lifecycle {
