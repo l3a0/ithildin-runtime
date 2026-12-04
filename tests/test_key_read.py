@@ -1147,45 +1147,76 @@ def test_narrowing_assumes_the_profiles_role_from_its_source_with_the_policy(
 
 def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
     # docs/what-a-person-runs.md's `#### Change an account's service control policy` sorts
-    # a drill run into four outcomes by the words its lines print, so each phrase it
-    # matches on must be one the drill prints, or a read let through drops out of the
-    # outcome that puts the earlier file back.
+    # a drill run into four outcomes by the words its lines print, the first that fits
+    # applying. So each phrase it matches on must be one the drill prints, and must sit in
+    # its own outcome, in that order, or a read let through drops out of the outcome that
+    # puts the earlier file back.
     page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
     start = page.index("#### Change an account's service control policy")
     section = page[start : page.index("\n#### ", start + 1)]
+    heads = [
+        "**A read was let through.**",
+        "**A line no run can settle.**",
+        "**It checked nothing.**",
+        "**It passes.**",
+    ]
+    places = [section.index(f"   - {head}") for head in heads]
+    assert places == sorted(places)
+    ends = [*places[1:], section.index("\n\n", places[-1])]
+    outcome = {head: section[a:b] for head, a, b in zip(heads, places, ends, strict=True)}
 
-    class Answers:
-        def __init__(self, said: str) -> None:
-            self.said = said
+    assert "the first that fits applies, in the order they are listed" in section
 
-        def answer(self, call: str, **given: object) -> str:
-            return self.said
+    class Unreachable:
+        def __getattr__(self, name: str):
+            def call(**given):
+                raise EndpointConnectionError(endpoint_url="https://ssm")
 
-    def read(said: str) -> str:
-        return str(drill.read(Answers(said), "read the key", "get_parameter", Name="k"))
+            return call
+
+    def read(ssm) -> str:
+        return str(drill.read(SsmAnswers(ssm), "read the key", "get_parameter", Name="k"))
+
+    def simulated(iam) -> str:
+        return str(key_read.simulated(iam, "ithildin-paper-data", "r", ACCOUNT, "paper"))
 
     class Star(Simulator):
         def decisions(self, role, actions, resources):
             found = [(a, r, "implicitDeny", ()) for a in actions for r in resources]
             return found + [(a, "*", "allowed", ()) for a in actions if a == "ssm:GetParameter"]
 
-    granted = str(key_read.simulated(Star([]), "ithildin-paper-data", "r", ACCOUNT, "paper"))
-    printed = {
-        "it was allowed": read("allowed"),
-        "answered ParameterNotFound": read("ParameterNotFound"),
-        "by IAM's simulator: allowed ssm:GetParameter on": granted,
-        "answered no answer": read("no answer (EndpointConnectionError)"),
-        "answered ThrottlingException": read("ThrottlingException"),
-    }
-    for phrase, line in printed.items():
+    class Silent(Simulator):
+        def custom_decisions(self, policies, actions, resources):
+            return []
+
+    vpce = ("aws:SourceVpce",)
+    granting = Simulator([], lacking=vpce, widely={("ssm:GetParameter", KEY_ARN)})
+    grants = str(key_read.simulated(granting, "ithildin-shadow-data", "r", ACCOUNT, "shadow"))
+    printed = [
+        ("its widest policies", grants, heads[1]),
+        ("it was allowed", read(Ssm(None)), heads[0]),
+        ("answered ParameterNotFound", read(Ssm("ParameterNotFound")), heads[0]),
+        ("by IAM's simulator: allowed ssm:GetParameter on", simulated(Star([])), heads[0]),
+        (
+            "its widest policies",
+            simulated(Simulator([], lacking=vpce, widely_lacking=vpce)),
+            heads[1],
+        ),
+        (
+            "no decision on",
+            simulated(Simulator([], left_out={"ssm:GetParameterHistory"})),
+            heads[1],
+        ),
+        ("left out a decision", simulated(Silent([], lacking=vpce)), heads[1]),
+        ("answered no answer", read(Unreachable()), heads[2]),
+        ("answered ThrottlingException", read(Ssm("ThrottlingException")), heads[2]),
+        ("the simulator gave no answer", simulated(Simulator([], unanswered={"r"})), heads[2]),
+        (
+            "could not be read or simulated",
+            simulated(Simulator([], lacking=vpce, documents=[{}])),
+            heads[2],
+        ),
+    ]
+    for phrase, line, head in printed:
         assert line.startswith("FAILED: ") and phrase in line, (phrase, line)
-        assert f"`{phrase}`" in section, phrase
-    source = Path(key_read.__file__).read_text()
-    for phrase in (
-        "its widest policies",
-        "no decision on",
-        "left out a decision",
-        "the simulator gave no answer",
-        "could not be read or simulated",
-    ):
-        assert phrase in source and f"`{phrase}`" in section, phrase
+        assert f"`{phrase}`" in outcome[head], phrase
