@@ -1,0 +1,477 @@
+"""What paper's promotion job reads and writes: shadow's health, paper's pin, the record.
+
+docs/architecture/07-deployment.md's environment rule 1 says a healthy shadow promotes to
+paper, and environment rule 2 says what healthy means. `scripts/promote_paper.py` runs the
+job's steps in order, and this module holds each step that reads or writes a bucket, so the
+tests drive them over a folder store.
+
+1. **Which digest a run judges.** The release of shadow's newest finished session, which
+   is a run with a stop record, across every deployment shadow's table lists. Runs from the
+   last `LOOK_BACK` are read, because a listing of a deployment's whole history grows with
+   every decision. One digest a run, so a night the schedule drops never lets a later run
+   promote an older digest over a newer one paper already runs.
+2. **Whether paper has taken it.** Paper's pin never moves to a digest shadow deployed
+   before the one the pin names, by shadow's deploy records. So the run ends where the pin
+   names the digest and paper holds its record, or names a digest deployed later or at the
+   same instant, as a shadow rolled back by hand leaves. `taken` says why.
+3. **Whether every deployment is healthy on it.** For each deployment, every finished
+   session of the window whose stop names the digest must hold all of these, and at least
+   `SESSIONS` such sessions and `DECISIONS` counted decisions must exist.
+   - No run halt.
+   - The plan names the digest, and the stop names the plan's release.
+   - The comparison with a replay, found through the plan's last decision, names the digest
+     and records every decision as `matched` or `explained`. A result it cannot read, or a
+     decision `not compared` or that `differs`, keeps the digest unhealthy.
+   - The dead-man check shows no `down` status change from the session's first expected
+     ping to the read, and its `last_ping` is at or after the session's last expected ping.
+     A read-only key cannot list pings, and no record holds a count from before the
+     session, so no count is compared. The price is that one lost ping followed by another
+     inside the check's grace goes unseen.
+   A decision counts toward `DECISIONS` when every result the run stored for it lists no
+   halt and the comparison matched it.
+4. **Whether a block names it**, in shadow's bucket or paper's. A block read that fails
+   refuses, rather than reading as no block.
+5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
+   paper's journal, which the import rule keeps out of this package.
+6. **The promotion record**, created only where none exists. A re-run finds its own, reads it
+   back, and goes on where it names the same digest.
+
+A digest not yet healthy is `NotYet`, which pages nothing, because it waits for its sessions.
+Every other refusal is `Refused` with a `Reason`, which the job reports as its metric's
+dimension, so the page's first line names it.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from enum import StrEnum
+from typing import Protocol
+
+from ithildinruntime.core import (
+    REPLAY_OUTPUT,
+    REPLAY_STAGE,
+    BlobMissing,
+    BlobStore,
+    CodecError,
+    DecisionResult,
+    KeyExists,
+    Plan,
+    RunStop,
+    StoreError,
+    blocked_record_key,
+    decision_part,
+    decode,
+    decode_output,
+    deploy_record_key,
+    output_key,
+    plan_key,
+    promotion_record_key,
+    read_result_key,
+    release_pin_key,
+    result_key,
+    run_halt_key,
+    run_stop_key,
+    sha256_of,
+)
+from ithildinruntime.monitoring.replay import Compared, ReplayResult
+
+__all__ = [
+    "DECISIONS",
+    "LOOK_BACK",
+    "SESSIONS",
+    "Check",
+    "Checks",
+    "Health",
+    "NotYet",
+    "Reason",
+    "Refused",
+    "check_name",
+    "deploy_commit",
+    "healthy",
+    "newest_digest",
+    "not_blocked",
+    "promotion_record",
+    "taken",
+]
+
+# Environment rule 2's N and M for slice 1: one session and one decision.
+SESSIONS = 1
+DECISIONS = 1
+# How far back the job reads shadow's runs, from the day it runs.
+LOOK_BACK = timedelta(days=14)
+_MATCHES = (Compared.MATCHED, Compared.EXPLAINED)
+
+
+class Reason(StrEnum):
+    """Why a promotion was refused, which the job reports as its metric's dimension."""
+
+    NOT_CLEAR = "paper-not-clear"
+    BLOCKED = "blocked"
+    READ_FAILED = "read-failed"
+    # An attestation refused, a deploy record missing, naming another digest, or naming no
+    # time or no commit, an apply that did not pass, a pin naming no digest, a promotion
+    # record naming another digest, a record or pin write that failed, or a step that raised.
+    CHECK_FAILED = "check-failed"
+
+
+class Refused(Exception):
+    """A step that refused the promotion, with its reason and why in words that name no account."""
+
+    def __init__(self, reason: Reason, why: str) -> None:
+        super().__init__(why)
+        self.reason = reason
+        self.why = why
+
+
+class NotYet(Exception):
+    """A digest shadow is not yet healthy on, which waits for its sessions and pages nothing."""
+
+    def __init__(self, why: str) -> None:
+        super().__init__(why)
+        self.why = why
+
+
+@dataclass(frozen=True)
+class Check:
+    """One dead-man check as healthchecks.io's read-only API shows it."""
+
+    name: str
+    unique_key: str
+    last_ping: datetime | None
+
+
+class Checks(Protocol):
+    """The dead-man checks, read with a read-only key. Each read that fails raises `Refused`."""
+
+    def find(self, name: str) -> Check:
+        """The one check named `name`, refusing unless exactly one matches."""
+        ...
+
+    def downs(self, check: Check, since: datetime) -> Sequence[datetime]:
+        """The time of each change to `down` at or after `since`."""
+        ...
+
+
+@dataclass(frozen=True)
+class Health:
+    """The counts that made a digest healthy, which the promotion record holds."""
+
+    digest: str
+    sessions: Mapping[str, tuple[str, ...]]
+    decisions: Mapping[str, int]
+
+
+def check_name(environment: str, deployment: str) -> str:
+    """The dead-man check's name, after its environment and deployment, as the owner sets it."""
+    return f"ithildin-{environment}-{deployment}"
+
+
+def _read(store: BlobStore, key: str, what: str) -> bytes | None:
+    try:
+        return store.get(key)
+    except BlobMissing:
+        return None
+    except StoreError as error:
+        raise Refused(Reason.READ_FAILED, f"{what} could not be read: {error.answer}") from None
+
+
+def _decoded[T](store: BlobStore, key: str, kind: type[T], what: str) -> T | None:
+    data = _read(store, key, what)
+    if data is None:
+        return None
+    try:
+        return decode(data, kind)
+    except CodecError:
+        raise Refused(Reason.READ_FAILED, f"{what} is not one this checkout reads") from None
+
+
+def _listed(store: BlobStore, prefix: str, after: str | None, what: str) -> list[str]:
+    try:
+        return list(store.list(prefix, after))
+    except StoreError as error:
+        raise Refused(Reason.READ_FAILED, f"{what} could not be listed: {error.answer}") from None
+
+
+def _stopped(shadow: BlobStore, deployment: str, now: datetime) -> dict[str, RunStop]:
+    """Each run of the window with a stop record, by run, read once."""
+    prefix = f"runs/{deployment}/"
+    since = (now - LOOK_BACK).date()
+    runs = set()
+    for key in _listed(
+        shadow, prefix, f"{prefix}{since.isoformat()}", f"shadow's runs of {deployment}"
+    ):
+        run, _, rest = key.removeprefix(prefix).partition("/")
+        if rest == "stop.json" and _is_day(run) and run >= since.isoformat():
+            runs.add(run)
+    stops = {}
+    for run in sorted(runs):
+        stop = _decoded(shadow, run_stop_key(deployment, run), RunStop, f"run {run}'s stop record")
+        if stop is None:
+            raise Refused(Reason.READ_FAILED, f"run {run}'s stop record was listed and is gone")
+        stops[run] = stop
+    return stops
+
+
+def _is_day(run: str) -> bool:
+    try:
+        return date.fromisoformat(run).isoformat() == run
+    except ValueError:
+        return False
+
+
+def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) -> str:
+    """The release of shadow's newest finished session, across every deployment."""
+    newest: tuple[str, str] | None = None
+    for deployment in deployments:
+        for run, stop in _stopped(shadow, deployment, now).items():
+            if newest is None or run > newest[0]:
+                newest = (run, stop.release)
+    if newest is None:
+        raise NotYet(f"shadow has finished no session since {(now - LOOK_BACK).date()}")
+    return newest[1]
+
+
+def taken(paper: BlobStore, shadow: BlobStore, digest: str) -> str | None:
+    """Why the run ends with nothing written, or None where it goes on.
+
+    Paper's pin never moves to a digest shadow deployed before the one the pin names. So the
+    run ends where the pin names the digest and paper holds its promotion record, or where the
+    pin names a digest shadow deployed after this one or at the same instant, as a shadow
+    rolled back by hand leaves.
+    It goes on where paper has no pin, or where the pin names a digest shadow deployed before
+    this one, which a new promotion and a pin write that failed after its record both leave.
+    It also goes on, and writes the record, where the pin names the digest and paper holds no
+    promotion record, which only a pin written by hand leaves.
+    Shadow's deploy records give each digest's time, and every digest paper takes has one.
+    It refuses under `check-failed` where paper's promotion record of the digest names
+    another digest, where the pin names no digest, or where the pin names another digest and
+    shadow's deploy record of either one is missing, names another digest or names no time.
+    """
+    record = _read(paper, promotion_record_key(digest), "paper's promotion record")
+    if record is not None and _field(record, "digest") != digest:
+        raise Refused(Reason.CHECK_FAILED, "paper's promotion record names another digest")
+    pin = _read(paper, release_pin_key(), "paper's pin")
+    if pin is None:
+        return None
+    pinned = _field(pin, "digest")
+    if pinned == digest:
+        return None if record is None else "Paper's pin already names the digest"
+    if not isinstance(pinned, str):
+        raise Refused(Reason.CHECK_FAILED, "paper's pin names no digest")
+    if _deployed_at(shadow, pinned, "paper's pinned digest") >= _deployed_at(
+        shadow, digest, "the digest"
+    ):
+        return (
+            "Paper's pin names a digest shadow deployed after this one or at the same instant, "
+            "so paper keeps it"
+        )
+    return None
+
+
+def _deployed_at(shadow: BlobStore, digest: str, which: str) -> datetime:
+    """When shadow's deploy record says it deployed the digest."""
+    try:
+        data = _read(shadow, deploy_record_key(digest), f"shadow's deploy record of {which}")
+    except ValueError:
+        raise Refused(Reason.CHECK_FAILED, "paper's pin names no digest") from None
+    if data is None:
+        raise Refused(Reason.CHECK_FAILED, f"shadow holds no deploy record of {which}")
+    at = _field(data, "at")
+    try:
+        when = datetime.fromisoformat(at) if isinstance(at, str) else None
+    except ValueError:
+        when = None
+    if _field(data, "digest") != digest:
+        raise Refused(
+            Reason.CHECK_FAILED, f"shadow's deploy record of {which} names another digest"
+        )
+    if when is None or when.tzinfo is None:
+        raise Refused(Reason.CHECK_FAILED, f"shadow's deploy record of {which} names no time")
+    return when
+
+
+def _field(data: bytes, name: str) -> object:
+    try:
+        body = json.loads(data)
+    except ValueError:
+        return None
+    return body.get(name) if isinstance(body, dict) else None
+
+
+def healthy(
+    shadow: BlobStore,
+    environment: str,
+    deployments: Iterable[str],
+    digest: str,
+    checks: Checks,
+    now: datetime,
+) -> Health:
+    """Every deployment's counts on `digest`, or `NotYet` naming what falls short."""
+    sessions: dict[str, tuple[str, ...]] = {}
+    decisions: dict[str, int] = {}
+    for deployment in deployments:
+        check = checks.find(check_name(environment, deployment))
+        on = {
+            run: stop
+            for run, stop in _stopped(shadow, deployment, now).items()
+            if stop.release == digest
+        }
+        counted = 0
+        for run in sorted(on):
+            counted += _session(shadow, deployment, run, digest, check, checks)
+        if len(on) < SESSIONS or counted < DECISIONS:
+            raise NotYet(
+                f"{deployment} has {len(on)} finished sessions and {counted} counted decisions "
+                f"on the digest, short of {SESSIONS} and {DECISIONS}"
+            )
+        sessions[deployment] = tuple(sorted(on))
+        decisions[deployment] = counted
+    return Health(digest, sessions, decisions)
+
+
+def _session(
+    shadow: BlobStore, deployment: str, run: str, digest: str, check: Check, checks: Checks
+) -> int:
+    """The decisions one finished session counts, or `NotYet` where the session is not healthy."""
+    where = f"{deployment}'s session {run}"
+    if _read(shadow, run_halt_key(deployment, run), f"{where}'s run halt") is not None:
+        raise NotYet(f"{where} halted its run")
+    plan = _decoded(shadow, plan_key(deployment, run), Plan, f"{where}'s plan")
+    if plan is None:
+        raise Refused(Reason.READ_FAILED, f"{where} has a stop record and no plan")
+    if plan.release != digest:
+        raise NotYet(f"{where}'s plan names another release than its stop")
+    if not plan.decisions:
+        raise NotYet(f"{where}'s plan holds no decision")
+    replay = _replay(shadow, deployment, run, plan)
+    if replay.release != digest:
+        raise NotYet(f"{where}'s comparison names another release")
+    compared = {d.decision_at: d.end for d in replay.decisions}
+    times = [d.at for d in plan.decisions]
+    unmatched = [at for at in times if compared.get(at) not in _MATCHES]
+    if unmatched:
+        raise NotYet(
+            f"{where}'s comparison with a replay does not match {len(unmatched)} of "
+            f"{len(times)} decisions"
+        )
+    _pinged(where, check, checks, [*times, *plan.pings])
+    halted = _halted_decisions(shadow, deployment, run, times)
+    return len(times) - len(halted)
+
+
+def _replay(shadow: BlobStore, deployment: str, run: str, plan: Plan) -> ReplayResult:
+    """The session's comparison, found through the result of its plan's last decision."""
+    where = f"{deployment}'s session {run}"
+    last = max(d.at for d in plan.decisions)
+    result = _decoded(
+        shadow, result_key(deployment, run, last, REPLAY_STAGE), DecisionResult,
+        f"{where}'s comparison result",
+    )  # fmt: skip
+    if result is None or result.halt is not None:
+        raise NotYet(f"{where} stored no comparison with a replay")
+    want = output_key(deployment, run, last, REPLAY_STAGE, REPLAY_OUTPUT)
+    refs = [ref for ref in result.outputs if ref.key == want]
+    if len(refs) != 1:
+        raise NotYet(f"{where}'s comparison result lists no comparison")
+    data = _read(shadow, want, f"{where}'s comparison")
+    if data is None or sha256_of(data) != refs[0].sha256:
+        raise NotYet(f"{where}'s comparison is missing or holds other bytes than its result names")
+    try:
+        file = decode_output(data, ReplayResult)
+    except CodecError:
+        raise NotYet(f"{where}'s comparison is not one this checkout reads") from None
+    if len(file.entries) != 1:
+        raise NotYet(f"{where}'s comparison holds {len(file.entries)} entries, not one")
+    return file.entries[0]
+
+
+def _pinged(where: str, check: Check, checks: Checks, expected: Sequence[datetime]) -> None:
+    first, last = min(expected), max(expected)
+    downs = checks.downs(check, first)
+    if downs:
+        raise NotYet(f"{where}'s dead-man check went down at {min(downs).isoformat()}")
+    if check.last_ping is None or check.last_ping < last:
+        raise NotYet(f"{where}'s dead-man check has no ping at or after the session's last")
+
+
+def _halted_decisions(
+    shadow: BlobStore, deployment: str, run: str, times: Sequence[datetime]
+) -> set[datetime]:
+    """Each decision with a result that lists a halt, or with no result at all."""
+    prefix = f"runs/{deployment}/{run}/"
+    by_part = {decision_part(at): at for at in times}
+    found: dict[datetime, list[str]] = {at: [] for at in times}
+    for key in _listed(shadow, prefix, None, f"{deployment}'s session {run}"):
+        named = read_result_key(key)
+        if named is not None and named[0] in by_part:
+            found[by_part[named[0]]].append(key)
+    halted = {at for at, keys in found.items() if not keys}
+    for at, keys in found.items():
+        for key in keys:
+            result = _decoded(shadow, key, DecisionResult, f"the result at {key}")
+            if result is None or result.halt is not None:
+                halted.add(at)
+    return halted
+
+
+def deploy_commit(shadow: BlobStore, digest: str) -> str:
+    """The commit shadow's deploy record names, which the attestation is checked against."""
+    data = _read(shadow, deploy_record_key(digest), "shadow's deploy record")
+    if data is None:
+        raise Refused(Reason.CHECK_FAILED, "shadow holds no deploy record for the digest")
+    commit = _field(data, "commit")
+    if _field(data, "digest") != digest or not isinstance(commit, str):
+        raise Refused(
+            Reason.CHECK_FAILED, "shadow's deploy record names another digest or no commit"
+        )
+    return commit
+
+
+def not_blocked(store: BlobStore, digest: str, bucket: str) -> None:
+    """Refuse a digest a rollback blocked in `bucket`, or whose block record cannot be read."""
+    try:
+        store.head(blocked_record_key(digest))
+    except BlobMissing:
+        return
+    except StoreError as error:
+        raise Refused(
+            Reason.READ_FAILED, f"{bucket}'s block record could not be read: {error.answer}"
+        ) from None
+    raise Refused(Reason.BLOCKED, f"a rollback blocked the digest in {bucket}'s bucket")
+
+
+def promotion_record(
+    paper: BlobStore, health: Health, commit: str, run: str, now: datetime
+) -> bool:
+    """Create the promotion record, or read back an earlier run's. True where it is new."""
+    record = {
+        "format": 1,
+        "digest": health.digest,
+        "commit": commit,
+        "sessions": {d: list(runs) for d, runs in health.sessions.items()},
+        "decisions": dict(health.decisions),
+        "run": run,
+        "at": now.astimezone(UTC).isoformat().replace("+00:00", "Z"),
+    }
+    data = (json.dumps(record, sort_keys=True) + "\n").encode()
+    key = promotion_record_key(health.digest)
+    try:
+        paper.create(key, data, sha256_of(data))
+        return True
+    except KeyExists:
+        pass
+    except StoreError as error:
+        raise Refused(
+            Reason.CHECK_FAILED, f"the promotion record could not be created: {error.answer}"
+        ) from None
+    kept = _read(paper, key, "the promotion record a run before created")
+    if kept is None:
+        raise Refused(Reason.CHECK_FAILED, "the promotion record a run before created is gone")
+    if _field(kept, "digest") != health.digest:
+        raise Refused(
+            Reason.CHECK_FAILED, "the promotion record kept for the digest names another digest"
+        )
+    return False

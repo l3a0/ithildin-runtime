@@ -1109,7 +1109,7 @@ Test, shadow, paper and live run in separate environments.
 
 Hard limit 6, in CLAUDE.md and in the charter, matches: merging to `main` is the owner's, a merge deploys to shadow and, once shadow is healthy, to paper, and deploying to live is the owner's, by hand.
 
-What this section says an agent cannot reach, it says of the design. Until agents move off the owner's admin login, a move deferred on [#32](https://github.com/l3a0/ithildin-runtime/issues/32), those statements are rules agents follow, as [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault) says.
+What this section says an agent cannot reach, it says of the design. Until agents move off the owner's admin login, a move deferred on [#32](https://github.com/l3a0/ithildin-runtime/issues/32), those statements are rules agents follow, as [A release is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault) says. `main`'s ruleset refuses a push straight to `main`, so a change to `promote.yml`, the workflow the promotion role trusts, comes through a pull request. The admin login can change the repository's settings and undo that, so against it this too is a rule agents follow.
 
 The owner's and the operator's credentials still span environments by design. One read-only grant lets the promotion job judge shadow. [Each environment has an AWS account of its own](#environment-rule-11-each-environment-has-an-aws-account-of-its-own) says which AWS account each environment lives in.
 
@@ -1173,7 +1173,7 @@ flowchart TB
     merge["The owner's merge to main"] --> publish["Publishing workflow<br/>builds the image once, tests it,<br/>then pushes and attests its runtime image"]
     publish --> deploy["Deploy job<br/>writes the deploy record and shadow's pin"]
     deploy --> shadow["Shadow runs the digest"]
-    shadow --> promote{"Promotion job after each session<br/>is shadow healthy, paper clear,<br/>and the digest blocked in neither bucket?"}
+    shadow --> promote{"Promotion job each night<br/>is shadow healthy, paper clear,<br/>and the digest blocked in neither bucket?"}
     promote -- "Yes" --> paper["Write paper's pin and promotion record"]
     promote -- "No" --> refuse["No promotion"]
     paper --> live["Only the owner moves live's pin, by hand"]
@@ -1204,14 +1204,21 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    Deploy jobs run one at a time, in one concurrency group that cancels none halfway, so a run that passed its first head check before a newer merge cannot write its older pin over the newer one. The job prints only a pass for each step that passed, one line for a step that failed, naming the step, what it requires and why it failed, and a count. A deploy that fails leaves shadow on its earlier pin, so the next session runs the earlier digest, unless its pin write itself failed, after which the pin may name either digest. Nothing pages that, and the failed `Publish` run on `main` is how the owner learns of it, through GitHub's email to the person who merged, where their notification settings send one. [#32](https://github.com/l3a0/ithildin-runtime/issues/32)'s alarm on a deployment state that cannot be read covers only a deploy that could not read its block record, and no alarm yet pages shadow's pin falling behind `main`'s newest attested digest, which [#347](https://github.com/l3a0/ithildin-runtime/issues/347) holds.
 
-   A promotion job runs on a schedule after each session, with no manual trigger and no input naming a digest. It takes these steps.
+   A promotion job, `promote.yml`'s `promote`, runs on a schedule each night, with no manual trigger and no input naming a digest, in a GitHub environment of its own, `paper-promotion`. The environment names no required reviewer, because each slot below would wait for an approval, and the only reviewer available is the login agents also run on. GitHub drops or delays scheduled runs, and [l3a0/quantitative-trading#587](https://github.com/l3a0/quantitative-trading/issues/587) measured about 11% of slots firing. So the job has a slot every 15 minutes from 23:00 to 12:45 UTC, 56 a night, which leaves a night with no run at about 0.15%. 23:00 UTC follows the session's stop and 12:45 UTC precedes the next session's timer under either clock. It first checks that its commit is `main`'s head, and stops with nothing reported where it is not, so a re-run after a merge never judges with older code. Then it takes these steps through `scripts/promote_paper.py`.
 
-   1. It reads shadow's records.
-   2. It verifies the digest's attestation.
-   3. It requires shadow's deploy record for it.
-   4. It writes the digest as paper's pin once shadow is healthy on it and paper is clear.
+   1. It finds the release of shadow's newest finished session, a session whose run has a stop record, across every deployment of shadow's. It judges that one digest, so a night the schedule drops never lets a later run promote an older digest over a newer one paper already runs.
+   2. It ends, writing nothing, where paper's pin already names the digest and paper holds its promotion record, because a promotion fires once per digest. It also ends where the pin names a digest shadow deployed after this one, by the times in shadow's deploy records, so a shadow rolled back by hand never takes paper back with it. It goes on where paper has no pin, or the pin names a digest shadow deployed before this one, which a new promotion and a pin write that failed after its record both leave. It also goes on, and writes the record, where the pin names the digest and paper holds no promotion record, which only a pin written by hand leaves. It refuses where paper's promotion record of this digest names another digest, where the pin names no digest, and where the pin names another digest and shadow's deploy record of either one is missing, names another digest or names no time. A pin naming a digest shadow deployed at the same instant as this one is kept.
+   3. It requires every deployment of shadow's to be healthy on the digest, by environment rule 2. A digest not yet healthy ends the run, writing nothing and paging nothing.
+   4. It requires shadow's deploy record for the digest, which names its commit.
+   5. It verifies the attestation, requiring `sign.yml` on `refs/heads/main` and that commit as the source.
+   6. Where the commit changes a file that starts `infra.yml`'s apply, it requires that the push's `tofu apply (paper)` job passed. It reads the job once and never waits, because it runs hours after the merge, so an apply still running ends the run as not yet ready. Without the apply, paper's session-start check refuses a release whose routes need a rule paper lacks.
+   7. It refuses a digest blocked in shadow's bucket or paper's, and a block read that fails.
+   8. It requires that paper is clear, by environment rule 2's list.
+   9. It refuses a blocked digest again, because a rollback can land while it runs.
+   10. It creates the promotion record holding the counts, only where none exists. A re-run finds its own, reads it back, and goes on where it names the same digest.
+   11. It writes the digest as paper's pin.
 
-   So a digest reaches paper only through an owner's merge.
+   Runs take turns in one concurrency group that cancels none halfway. The job prints only a pass for each step that passed, and one line naming the step that refused or waits, why, and the reason a refusal pages under. Each run reports to the promotion check, as environment rule 2 says. So a digest reaches paper only through an owner's merge.
 
    Live's pin moves only by the owner's hand, which is hard limit 1, and the board sits before the first switch to live. The owner pins live only a digest that has run on paper.
 
@@ -1219,25 +1226,37 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    - At least N sessions ran.
    - At least M decisions wrote a result that lists outputs rather than a halt.
-   - healthchecks.io's read-only API shows every expected ping received, meaning the check's `n_pings` rose by the plan's expected pings over those sessions and its status changes show no `down`.
+   - healthchecks.io's read-only API shows every expected ping received, meaning the deployment's check has no `down` status change from each session's first expected ping to the job's read, and its `last_ping` is at or after the session's last expected ping.
    - Every one of those decisions' orders matched what a replay of the same day emits.
 
-   A marked decision never counts toward M.
+   A marked decision never counts toward M. Every finished session on the digest in the last 14 days must be healthy, so one unhealthy session holds the digest until the owner's next merge builds a new one, or until that session is more than 14 days old.
 
    The replay reads each decision's own recorded inputs, matched by checksum, and never marketlake's sealed day, so a difference most often means a difference in code. A clock fault or a late send on shadow, which the replay on the decision's own time cannot meet, also reads as one. A difference a journaled record of shadow's can cause and explains, such as a hold or a switch pull where shadow stopped, counts as a match, as [What the comparison reads](06-runtime.md#what-the-comparison-reads) says. A drill's own record, the file that `ithildin drill record` writes to the account's bucket outside the journal, explains no difference. [#440](https://github.com/l3a0/ithildin-runtime/issues/440), deferred, holds the plan for code that would read a marker that a drill writes before it acts. A difference nothing explains blocks that digest's promotion and pages the owner once per session, and switches no strategy off. A comparison that cannot read an input never reads as a match.
 
    Monitoring's stage `monitoring/replay` records the comparison, in a row after the send stage, once per session at its last decision, as [The comparison with a replay of the same day](06-runtime.md#the-comparison-with-a-replay-of-the-same-day) says. Its result names the release digest the run's plan names, and the promotion job finds it through the run's `plan.json`. A decision where the send stage and one of its inputs halted plans no order on either side, so it matches with no replay. Every other decision's stages run again in a folder of monitoring's own, on what shadow recorded, with a broker that answers from shadow's stored reads and sends nothing, as [How a decision is replayed](06-runtime.md#how-a-decision-is-replayed) says.
 
+   The ping leg reads status changes rather than a count, because a read-only key cannot list pings, and a rise in `n_pings` needs a count from before the sessions, which no record holds and the promotion role cannot write. A withheld ping takes the check down once its 45-minute grace passes, so the leg still sees it. The price is that one lost ping followed by another inside the grace goes unseen. The job finds each deployment's check by its name, `ithildin-<environment>-<deployment>`, and refuses unless exactly one check matches.
+
    For slice 1, N is one session and M is one decision. Health is counted per digest, so a larger N would stall paper while merges come faster than every N sessions, and a bad promotion costs a halted paper session and no money. N rises once merges come less often than weekly, or the first time a defect gets past shadow.
 
    The promotion fires once per digest, and writes a promotion record holding the counts beside paper's pin. It refuses while paper has any of the following, and alarms with that reason.
 
-   - An open halt.
+   - An open halt, as `ithildin status` reads it, the journal's clears included.
+   - A fired loss stop.
    - A set switch.
-   - An override not yet applied.
-   - An account's lease held by a lost VM.
+   - An override not yet applied, which is any stored override, since no code applies one yet.
+   - An account's lease held by a lost VM, meaning one with a handler whose expiry has passed.
 
    A read that fails refuses too. A strategy's off switch on paper does not block it, because switching one strategy off says nothing against the digest.
+
+   Each run writes a 1 to the promotion check's `Ran` metric, and each refusal a 1 to its `Refused` metric, with the reason as the metric's one dimension. The promotion check is five CloudWatch alarms in paper's account, which `infra/modules/bootstrap` makes where an environment sets `promote_from`. One fires on a day with no report, treating a day with no data as one. One for each of four reasons fires on any refusal in the latest ten hours, so a refusal that repeats all night pages once that night, and one after ten quiet hours pages again. The day between nights is only a little over ten hours, and a late last run can fill it, so a refusal that repeats the next night, or another refusal under the same reason, may not page again. Its page's first line names the reason.
+
+   1. `paper-not-clear`: paper holds one of the list above.
+   2. `blocked`: a rollback blocked the digest in either bucket.
+   3. `read-failed`: a read of a bucket, GitHub or healthchecks.io failed.
+   4. `check-failed`: the attestation, the deploy record or the apply failed a check, paper's pin naming no digest, paper's promotion record of the digest naming another digest, or shadow's deploy record of the digest or of the pinned one missing, naming another digest or naming no time, the record or pin write failed, or the job's own code raised.
+
+   A digest waiting for its sessions pages nothing, and environment rule 2's comparison pages an unexplained difference itself.
 
 3. **A digest has run in an environment** when a run there recorded it in its plan, and that run's decisions finished without a "release changed" or restart-limit halt.
 
@@ -1253,7 +1272,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    The VM resolves the pin once at each start of the run into the pin file in memory-backed storage, and every unit start and restart that session uses it, so a restart on the same VM reaches no outside service. A replacement VM that starts mid-session runs the release the run's plan names, so a pin moved since the session started waits for the next session, as [An environment scales out to a cluster of three VMs](#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) says. A VM that finds its pin missing or unreadable fails its unit with "release pin missing or unreadable", which the host's `OnFailure` handler sends.
 
-   A rollback is `ithildin pin set`, which writes an earlier digest the environment has run, and a block record for the digest it replaced, both in the bucket of the environment it rolls back. The promotion job reads the block records in shadow's bucket and in paper's, and refuses a digest blocked in either. A block read that fails refuses the promotion and alarms, rather than reading as no block. So no promotion puts the rolled-back digest back in either environment. A block covers that one digest only. The owner's next merge builds a new digest, which can carry the same faulty code, and once shadow is healthy on it, after one session in slice 1, the promotion job promotes it to paper that night. The promotion skips paper while paper is not clear, meaning an open halt, a set switch, a pending override or a held lease. So the one hold a person can choose today is paper's kill switch kept set, which also stops paper trading, and it lasts only while the switch stays set. A hold that outlasts the next merge is open on [#32](https://github.com/l3a0/ithildin-runtime/issues/32).
+   A rollback is `ithildin pin set`, which writes an earlier digest the environment has run, and a block record for the digest it replaced, both in the bucket of the environment it rolls back. The promotion job reads the block records in shadow's bucket and in paper's, and refuses a digest blocked in either. A block read that fails refuses the promotion and alarms, rather than reading as no block. So no promotion puts the rolled-back digest back in either environment. A block covers that one digest only. The owner's next merge builds a new digest, which can carry the same faulty code, and once shadow is healthy on it, after one session in slice 1, the promotion job promotes it to paper that night. The promotion skips paper while paper is not clear, meaning an open halt, a fired loss stop, a set switch, a pending override or a held lease. So the one hold a person can choose today is paper's kill switch kept set, which also stops paper trading, and it lasts only while the switch stays set. A hold that outlasts the next merge is open on [#32](https://github.com/l3a0/ithildin-runtime/issues/32).
 
    The owner or the operator runs `ithildin pin set` on shadow and paper, and only the owner on live.
 
@@ -1263,11 +1282,14 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    The operator may put shadow's and paper's pin, and create-only block records and pin changes, and none of live's. Those are plain S3 writes, so the operator could write a pin without `ithildin pin set`, which is why the VM and the promotion job check every pin themselves. On the live bucket the operator may pull the switch, write a strategy's off switch, a new version over one that stands included, and read the log and state stores, as hard limit 1's one exception allows, and nothing else.
 
-   The promotion role may only do three things.
+   The promotion role, `ithildin-paper-promotion`, may only do four things, each beside the step of the job that uses it, which `tests/test_shadow_bootstrap.py` holds.
 
-   1. Put paper's pin and promotion record.
-   2. Read paper's switch, hard caps, overrides, leases, results, halts, strategy halts, journal, releases and block records.
-   3. Read shadow's plans, results, halts, heartbeats, block records and deploy records, which shadow's policy names as its one grant across environments.
+   1. Put paper's pin, and create a promotion record, never over one that exists.
+   2. List paper's bucket, and read paper's pin, promotion and block records, journal, hard caps, release blobs, loss stop, switch and lease. Its halts and overrides it only lists.
+   3. List shadow's bucket, and read each run's stop record, run halt, plan and decision results, the comparison with a replay, and shadow's deploy and block records. Shadow's bucket policy allows the same keys to the role alone, as its one grant across environments.
+   4. Write the promotion check's namespace, `Ithildin/Promotion`.
+
+   Neither bucket is listed under a prefix condition, because a missing key then answers 403 rather than 404, and the block read would fail on every digest no rollback blocked. The price is that the role can list the name of every key in both buckets.
 
    Each broker key sits under its environment's `/ithildin/<environment>/broker/`, granted to that environment's execution role by the parameter's full ARN. The refusals of [The broker key lives in a secret store](#rule-3-the-broker-key-lives-in-a-secret-store), which keep every role but execution's from reading a broker key, cover every broker path. Ping addresses and the address of the environment's own push topic sit apart, under `/ithildin/<environment>/heartbeat/`, and each environment holds only its checks' own UUID addresses, never the project's ping key, another environment's topic address or marketlake's.
 
@@ -1292,7 +1314,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    The deploy, promotion and infrastructure workflows have no `pull_request_target`, `workflow_run`, `issues` or `issue_comment` trigger, check out only the commit that started them, and read no event payload. Each GitHub environment's branch rule names `main` alone, with no tag rule.
 
-   A workflow lint, `tests/test_workflow_rules.py`, runs in the required `test` check and fails a workflow that breaks these rules: one that sets no `permissions` at its top or grants a write there, a job that holds a write or a token, or runs in a GitHub environment, which its list does not name with exactly those scopes and that environment, such a job that can run on more than a push or a dispatch on `main`, a workflow holding such a job that runs on anything but a push to `main`, a dispatch, a call or a pull request, a trigger of the four above in any workflow, a job that calls a workflow from another repository, such a job that runs in a container or service image, an action not pinned to a commit, or a checkout that keeps its token. It lists the triggers and the job conditions it allows rather than those it refuses, because many events run `main`'s code on a stranger's act, and it matches each condition as whole text, so a reworded condition is a change to the lint too. A scheduled job that holds a token, such as [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s promotion job, joins those lists when it is built. It names two older workflows it cannot fail, each with its reason: `ci.yml`, whose actions are pinned by version, whose checkouts keep their token, and which holds no token, no write and no environment, and `board.yml`, the build board's caller, whose triggers are `issues`, `issue_comment` and `workflow_run` of the four above, beside a schedule and a dispatch, never `pull_request_target`, and which the lint holds to exactly that set, whose one job calls the template's workflow by commit, and whose token reaches Pages alone.
+   A workflow lint, `tests/test_workflow_rules.py`, runs in the required `test` check and fails a workflow that breaks these rules: one that sets no `permissions` at its top or grants a write there, a job that holds a write or a token, or runs in a GitHub environment, which its list does not name with exactly those scopes and that environment, such a job that can run on more than a push or a dispatch on `main`, a workflow holding such a job that runs on anything but a push to `main`, a dispatch, a call or a pull request, a trigger of the four above in any workflow, a job that calls a workflow from another repository, such a job that runs in a container or service image, an action not pinned to a commit, or a checkout that keeps its token. It lists the triggers and the job conditions it allows rather than those it refuses, because many events run `main`'s code on a stranger's act, and it matches each condition as whole text, so a reworded condition is a change to the lint too. A scheduled workflow that holds a token, `promote.yml`, is on its list of scheduled workflows: it runs on its schedule alone, with no dispatch, and its one job runs only on a schedule on `main`. It names two older workflows it cannot fail, each with its reason: `ci.yml`, whose actions are pinned by version, whose checkouts keep their token, and which holds no token, no write and no environment, and `board.yml`, the build board's caller, whose triggers are `issues`, `issue_comment` and `workflow_run` of the four above, beside a schedule and a dispatch, never `pull_request_target`, and which the lint holds to exactly that set, whose one job calls the template's workflow by commit, and whose token reaches Pages alone.
 
    The test role trusts one workflow on `refs/heads/main`, each scheduled read-only role trusts one workflow and one event on `main`, and such a job never runs on `pull_request_target` or `workflow_run`.
 
@@ -1325,11 +1347,11 @@ Test needs no check, because a failed CI run is its alarm. Slice 1 runs one depl
 
 ##### Who can pause a heartbeat check
 
-The checks sit in marketlake's healthchecks.io project, so the runbook on [#11](https://github.com/l3a0/ithildin-runtime/issues/11) confirms that marketlake holds only ping addresses there, and no API key that could pause a check. The promotion job reads the project with a read-only API key, which cannot pause or delete a check. The key is stored only in the promotion job's GitHub environment, and named in design.md's `## Configuration` when the job is built. A [drill](../halts-and-drills.md#drills-with-no-alarm) confirms that.
+The checks sit in marketlake's healthchecks.io project, so the runbook on [#11](https://github.com/l3a0/ithildin-runtime/issues/11) confirms that marketlake holds only ping addresses there, and no API key that could pause a check. The promotion job reads the project with a read-only API key, which cannot pause or delete a check. The key is stored only in the promotion job's GitHub environment, `paper-promotion`, and design.md's `## Configuration` names it. A [drill](../halts-and-drills.md#drills-with-no-alarm) confirms that.
 
-##### What the promotion job does with the check count
+##### What the promotion job reads from the check
 
-This doc proposes, for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), that the promotion job reads the check count, and that a count it cannot read pages rather than reads as zero, and [#11](https://github.com/l3a0/ithildin-runtime/issues/11) holds how.
+The promotion job reads each deployment's check and its status changes, never a count, as environment rule 2 says. A read it cannot make refuses the promotion and pages under `read-failed`, rather than reading as no `down`.
 
 ##### What the session-ready check catches
 
@@ -1351,7 +1373,7 @@ Besides the first alarm, five pieces carry a cost or a step for the owner: the s
 
 #### Environment rule 9: how each check reaches the owner
 
-The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that reach their environment's push topic by the EventBridge route. The promotion check and the live drill check treat missing data as a failure. A session-ready check pages on a missed morning report, and on a schedule of its own that has stopped writing, as [What the session-ready check catches](#what-the-session-ready-check-catches) says. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
+The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that reach their environment's push topic by the EventBridge route. The promotion check's silence alarm and the live drill check treat missing data as a failure. A session-ready check pages on a missed morning report, and on a schedule of its own that has stopped writing, as [What the session-ready check catches](#what-the-session-ready-check-catches) says. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
 
 **Table:** How each check reaches the owner
 
@@ -1399,7 +1421,7 @@ The promotion check and the live drill check each have a second alarm action, an
 
 ##### Which accounts send the email
 
-As this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), paper's account holds the promotion check and live's holds the live drill check, so shadow holds neither alarm. Test's account holds one topic, `ithildin-test-alarms`, and shadow's holds one, `ithildin-shadow-alarms`, and each carries only its account's budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) and [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) say. Paper's holds `ithildin-paper-alarms`, which carries its budget alarm and, once it is built, the promotion check's email.
+Paper's account holds the promotion check, and, as this doc proposes for [#11](https://github.com/l3a0/ithildin-runtime/issues/11), live's holds the live drill check, so shadow holds neither alarm. Test's account holds one topic, `ithildin-test-alarms`, and shadow's holds one, `ithildin-shadow-alarms`, and each carries only its account's budget alarm, as [Set up the test environment](../what-a-person-runs.md#set-up-the-test-environment) and [Set up the shadow environment](../what-a-person-runs.md#set-up-the-shadow-environment) say. Paper's holds `ithildin-paper-alarms`, which carries its budget alarm and the promotion check's email, and its policy admits the promotion check's five alarms by name beside the account's budgets.
 
 ##### How the email route is set up
 
