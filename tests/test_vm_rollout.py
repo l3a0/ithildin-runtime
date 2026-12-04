@@ -292,6 +292,10 @@ def test_raising_the_capacity_waits_for_the_vm_as_a_create_does() -> None:
     change = capacity["resource_changes"][0]["change"]
     change["before"], change["after"] = change["after"], change["before"]
     assert rollout.classify(capacity) == ("none", 0)
+    # A capacity the plan does not know yet is null, marked in after_unknown, and may be 1.
+    change["after"] = {"desired_capacity": None}
+    change["after_unknown"] = {"desired_capacity": True}
+    assert rollout.classify(capacity) == ("create", 0)
 
 
 def test_a_group_created_with_no_vm_waits_for_none() -> None:
@@ -784,7 +788,8 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
     # What the step refuses, each cause, and the revert, run straight into the by-hand route,
     # so a cut sentence or a narrowed list fails here.
     for held in (
-        "That step refuses any plan that deletes, replaces or forgets the VM's network, template"
+        "The job's step `Read what the plan does to the VM` refuses any plan that deletes,"
+        " replaces or forgets the VM's network, template"
         " or group, and its error names each address it refuses, one to a line.",
         "A change to a setting AWS cannot change in place plans a replacement, as does a change"
         " on AWS's side, such as the zones that offer the VM's machine. Revert the change behind"
@@ -824,13 +829,15 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         " detached, and the VPC.",
         "Its plan creates again each deleted resource the configuration still declares, and where"
         " that includes the group, its rollout waits for the new VM to come into service.",
-        "A revert of the pull request that added the VM group also removes the session-ready"
-        " check and the rollout steps, so it is the change that retires the VM, which carries its"
-        " own steps, as the bullet on `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
+        "A revert of the pull request that added the VM group is no rollback, because it would"
+        " also take out the apply role's VM grants and the step that refuses the VM's deletes."
+        " Retiring the VM is a change made forward, which carries its own steps, as the bullet on"
+        " `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
         "Each other address's AWS id comes from `tofu -chdir=infra/shadow state show"
         " '<address>'`, run from the laptop after the `init` that step 9 of shadow's [Set it up,"
         " before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) runs.",
-        "by hand, and a removal waits for the change that stops declaring them, as the bullet on"
+        "by hand, and removing one for good waits for the change that stops declaring it, as the"
+        " bullet on"
         " `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
         "Until the new VM is in service, the session-ready check and the dead-man check page at"
         " their times, as they do while the capacity is 0, and both are expected.",
@@ -851,7 +858,8 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "The owner deletes by hand every address both errors name, and the session-ready check's"
         " schedule, schedule group, alarms and roles, because the route guard refuses the plan"
         " and the apply role deletes none of the rest.",
-        "The change also takes `Roll the VM out` and `Finish rolling the VM out` out of the job,"
+        "The change keeps `Read what the plan does to the VM` and its refusal, and takes only"
+        " `Roll the VM out` and `Finish rolling the VM out` out of the job,"
         " because `Roll the VM out` reads the `vm` output it removes, and `Finish rolling the VM"
         " out` reads that step's outputs.",
         "Deleting the resources before that change merges lets the next apply create them again.",
@@ -861,7 +869,8 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
     assert (
         "such as a new subnet range, stops shadow's apply job after its merge, before the job"
         " applies anything, and the owner deletes by hand from the owner's role each resource the"
-        " refusal names, and the group first where it names the template or the network, then"
+        " refusal names, and the group first where it names the template, the subnet, the"
+        " security group, the internet gateway or the VPC, then"
         " re-runs the stopped job, as [Roll back a bad apply on shadow]"
         "(../what-a-person-runs.md#roll-back-a-bad-apply-on-shadow) says." in deployment
     )

@@ -150,7 +150,9 @@ def classify(plan: dict) -> tuple[str, int]:
         stated = (group.get("after") or {}).get("desired_capacity")
         return ("none" if stated == 0 else "create"), int(before)
     capacity = [(group.get(k) or {}).get("desired_capacity") or 0 for k in ("before", "after")]
-    if group.get("actions") == ["update"] and capacity[1] > capacity[0]:
+    # As for a create, a capacity the plan does not know yet counts as a VM, so as raised.
+    unknown = (group.get("after_unknown") or {}).get("desired_capacity") is True
+    if group.get("actions") == ["update"] and (unknown or capacity[1] > capacity[0]):
         return "create", int(before)
     if changes.get(TEMPLATE, {}).get("actions") == ["update"]:
         return "refresh", int(before)
