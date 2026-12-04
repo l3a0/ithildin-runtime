@@ -237,6 +237,22 @@ def test_a_refresh_to_no_numbered_version_is_refused(version) -> None:
         rollout.refresh("g", "lt-1", version, 300, refreshing("Successful"))
 
 
+def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() -> None:
+    """A plan names the group and the template by their address in shadow's configuration.
+
+    An address the plan never holds reads as no change, so a template change would start
+    no refresh, and the rollout would only check.
+    """
+    shadow = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    module = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
+    calls = re.findall(r'^module "(\w+)" \{\n  source = "\.\./modules/vm"$', shadow, re.MULTILINE)
+    assert calls == ["vm"]
+    for address in (rollout.GROUP, rollout.TEMPLATE):
+        call, kind, name = address.removeprefix("module.").split(".")
+        assert call == "vm"
+        assert f'resource "{kind}" "{name}" {{' in module, address
+
+
 # -- how the shadow apply job runs it ------------------------------------------------
 
 
@@ -267,7 +283,7 @@ def test_the_plan_is_read_before_the_apply_and_the_rollout_after() -> None:
 
 
 def test_the_job_outlasts_the_rollouts_wait() -> None:
-    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    vm = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
     hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
     assert '"hook_timeout"] + 900' in step("Roll the VM out")["run"]
     assert JOB["timeout-minutes"] * 60 > hook + 900 + 30 * 60
@@ -381,8 +397,8 @@ print(json.dumps(answers[args[1]]))
 
 
 def vm_output() -> dict:
-    """The keys the step reads from `tofu output -json vm`, which vm.tf's output must hold."""
-    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    """The keys the step reads from `tofu output -json vm`, which the module's output holds."""
+    vm = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
     output = vm[vm.index('output "vm" {') :]
     for key in ("group", "launch_template", "latest_version", "hook_timeout"):
         assert re.search(rf"^\s*{key}\s*=", output, re.MULTILINE), key
@@ -791,7 +807,7 @@ def test_a_leg_with_nowhere_to_hand_on_fails(monkeypatch, capsys) -> None:
 
 
 def test_each_leg_fits_in_one_session_of_the_apply_role_and_together_they_cover_the_wait() -> None:
-    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    vm = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
     hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
     limit = hook + 900
     roles = (ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()

@@ -1,9 +1,10 @@
-"""Shadow's VM, `infra/shadow/vm.tf`, agrees with the release's table and the host's units.
+"""Shadow's VM agrees with the release's table and the host's units.
 
-`infra/shadow/tests/shadow.tftest.hcl` checks the plan under a mock provider. These cases
-read the configuration as text and hold each value it repeats from elsewhere to its source.
-They also run the start-up data's fetch, and the VM image's build and check from
-`infra/shadow/vm_image.tf`, under bash with stand-ins for the commands that reach out.
+`infra/shadow/vm.tf` calls `infra/modules/vm`, which holds the VM. The module's
+`tests/vm.tftest.hcl` checks the plan under a mock provider. These cases read the module
+and shadow's call of it as text, and hold each value they repeat from elsewhere to its
+source. They also run the start-up data's fetch, and the VM image's build and check from
+the module's `vm_image.tf`, under bash with stand-ins for the commands that reach out.
 """
 
 from __future__ import annotations
@@ -28,13 +29,15 @@ from ithildinruntime.runtime.deployment import ENVIRONMENTS, ready_schedule
 
 ROOT = Path(__file__).resolve().parents[1]
 SHADOW = ROOT / "infra" / "shadow"
-VM = (SHADOW / "vm.tf").read_text()
-IMAGE = (SHADOW / "vm_image.tf").read_text()
+MODULE = ROOT / "infra" / "modules" / "vm"
+CALL = (SHADOW / "vm.tf").read_text()
+VM = (MODULE / "vm.tf").read_text()
+IMAGE = (MODULE / "vm_image.tf").read_text()
 READY = (SHADOW / "session_ready.tf").read_text()
-START = (SHADOW / "vm_start.sh.tftpl").read_text()
-BUILD = (SHADOW / "vm_image.sh.tftpl").read_text()
-CHECK = (SHADOW / "vm_image_check.sh.tftpl").read_text()
-DOCUMENT = (SHADOW / "vm_image.yml.tftpl").read_text()
+START = (MODULE / "vm_start.sh.tftpl").read_text()
+BUILD = (MODULE / "vm_image.sh.tftpl").read_text()
+CHECK = (MODULE / "vm_image_check.sh.tftpl").read_text()
+DOCUMENT = (MODULE / "vm_image.yml.tftpl").read_text()
 MACHINE = tomllib.loads((ROOT / "host" / "shadow" / "machine.toml").read_text())
 
 
@@ -42,17 +45,52 @@ def local(name: str) -> str:
     # The value a locals block sets, not the template's argument that passes it on.
     found = [
         v
-        for v in re.findall(rf'^\s*{name}\s*=\s*"?([^"\n]*)"?\s*$', VM + IMAGE, re.MULTILINE)
+        for v in re.findall(rf'^\s*{name}\s*=\s*"?([^"\n]*)"?\s*$', VM + IMAGE + CALL, re.MULTILINE)
         if not v.startswith(("local.", "var."))
     ]
-    assert len(found) == 1, f"vm.tf and vm_image.tf set {name} {len(found)} times, not once"
+    assert len(found) == 1, f"the VM's files set {name} {len(found)} times, not once"
     return found[0]
 
 
+def argument(name: str) -> str:
+    """The value shadow's call of the module gives one of its inputs."""
+    call = CALL[CALL.index('module "vm" {') :]
+    call = call[: call.index("\n}\n")]
+    found = re.findall(rf'^\s*{name}\s*=\s*"?([^"\n]*)"?\s*$', call, re.MULTILINE)
+    assert len(found) == 1, f"shadow's call gives {name} {len(found)} times, not once"
+    return found[0]
+
+
+def shadows(name: str) -> str:
+    """A name the module makes, as shadow's call makes it."""
+    value = local(name).replace("${var.name_prefix}", argument("name_prefix"))
+    assert "${" not in value, value
+    return value
+
+
 def test_the_group_and_its_hook_are_the_names_the_provisioning_step_reads() -> None:
-    assert local("vm_name") == MACHINE["group"]
-    assert local("vm_hook") == MACHINE["hook"]
+    assert argument("environment") == "shadow"
+    assert shadows("vm_name") == MACHINE["group"]
+    assert shadows("vm_hook") == MACHINE["hook"]
     assert "name                 = local.vm_hook" in VM
+
+
+def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
+    """The module's tftest pins each resource of shadow's VM, so it plans with shadow's names.
+
+    Shadow's own tftest reads only the module's outputs, so this is what holds every other
+    setting of shadow's VM: an input shadow's call changes without the module's test would
+    otherwise leave that test checking a VM shadow does not run.
+    """
+    test = (MODULE / "tests" / "vm.tftest.hcl").read_text()
+    block = test[test.index("\nvariables {\n") :]
+    block = block[: block.index("\n}\n")]
+    for name in ("environment", "name_prefix"):
+        found = re.findall(rf'^  {name}\s*=\s*"([^"]*)"$', block, re.MULTILINE)
+        assert found == [argument(name)], name
+    assert re.findall(r"^  capacity\s*=\s*(\d+)$", block, re.MULTILINE) == [local("vm_capacity")]
+    assert argument("capacity") == "local.vm_capacity"
+    assert len(re.findall(r'^module "\w+" \{', CALL, re.MULTILINE)) == 1
 
 
 def test_the_hooks_heartbeat_outlasts_the_install_and_every_unit_the_hook_waits_on() -> None:
@@ -92,12 +130,15 @@ def test_the_start_up_data_installs_every_host_file_the_vm_reads() -> None:
         if p.is_file()
     )
     assert shadow, "host/shadow holds no files"
-    assert 'concat(["ithildin_host.py", "ithildin_provision.py"]' in VM
-    assert 'fileset("${local.host_root}/shadow", "**")' in VM
+    assert 'concat(["ithildin_host.py", "ithildin_provision.py"]' in CALL
+    assert 'fileset("${local.host_root}/shadow", "**")' in CALL
+    assert argument("host_files") == "local.host_sha256"
+    assert "files         = var.host_files" in VM
     # Each file is checked against its SHA-256 before anything is installed, and the
     # install is the provisioning step's own, which CI's units check runs on host/ci.
     assert 'echo "$sha  $fetched/$path" | sha256sum -c --quiet' in START
-    install = 'python3 "$fetched/ithildin_provision.py" install "$fetched" shadow'
+    install = 'python3 "$fetched/ithildin_provision.py" install "$fetched" ${environment}'
+    assert "environment   = var.environment" in VM
     assert START.count(install) == 1
     assert START.index("sha256sum -c --quiet\ndone") < START.index(install)
     units_check = (ROOT / "scripts" / "units_check.py").read_text()
@@ -234,7 +275,8 @@ def render(text: str, files: dict[str, str]) -> str:
     lines = "".join(f"{sha} {path}\n" for path, sha in files.items())
     text = re.sub(r"%\{ for path, sha in files ~\}\n.*?%\{ endfor ~\}\n", lines, text, flags=re.S)
     text = text.replace('${files["ithildin_provision.py"]}', files["ithildin_provision.py"])
-    text = text.replace("${group}", local("vm_name")).replace("${hook}", local("vm_hook"))
+    text = text.replace("${group}", shadows("vm_name")).replace("${hook}", shadows("vm_hook"))
+    text = text.replace("${environment}", argument("environment"))
     text = text.replace("${install_limit}", "900").replace("${commit}", "c" * 40)
     # Every template argument the part reads is one this render fills.
     assert not re.search(r"(?<!\$)\$\{", text), "the part reads an argument the render left"
@@ -590,7 +632,7 @@ def test_the_apply_job_outlasts_a_build_and_the_rollouts_wait() -> None:
     infra = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_text())
     job = infra["jobs"]["apply-shadow"]
     build = int(re.search(r'create = "(\d+)m"', IMAGE).group(1)) * 60
-    vm = (SHADOW / "vm.tf").read_text()
+    vm = (MODULE / "vm.tf").read_text()
     hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
     assert job["timeout-minutes"] * 60 > build + hook + 900 + 30 * 60
 
@@ -598,8 +640,8 @@ def test_the_apply_job_outlasts_a_build_and_the_rollouts_wait() -> None:
 def test_the_template_is_handed_the_group_and_the_hook_its_traps_abandon() -> None:
     assert "group         = local.vm_name" in VM
     assert "hook          = local.vm_hook" in VM
-    # vm.tf's names are the ones the provisioning step completes the hook on.
-    assert (local("vm_name"), local("vm_hook")) == (MACHINE["group"], MACHINE["hook"])
+    # The names shadow's call makes are the ones the provisioning step completes the hook on.
+    assert (shadows("vm_name"), shadows("vm_hook")) == (MACHINE["group"], MACHINE["hook"])
 
 
 PROVISION_BODY = "the provisioning script's bytes"

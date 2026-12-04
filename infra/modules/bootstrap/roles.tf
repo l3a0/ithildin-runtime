@@ -80,17 +80,17 @@ locals {
   # go back to a launch template version made before the image was baked, and #457 removes
   # it then. Image Builder launches the parent image under its own service-linked role, and
   # no grant can name the parent a recipe takes, so the preconditions in
-  # infra/shadow/vm_image.tf and vm.tf, which refuse any parent Canonical does not own, are
+  # infra/modules/vm/vm_image.tf and vm.tf, which refuse any parent Canonical does not own, are
   # the only limit on what the VM's image is baked from.
   canonical    = "099720109477"
   image_owners = [local.canonical, "amazon"]
 
   # EC2 Image Builder's records of the VM's image: its build settings, component, recipe,
   # distribution and build, each named ithildin-<environment>-vm-<key>, as
-  # infra/shadow/vm_image.tf names them. Image Builder distributes the image under its own
+  # infra/modules/vm/vm_image.tf names them. Image Builder distributes the image under its own
   # service-linked role, which may share an image, write a launch template or encrypt under
   # another account's key, and no grant can name what a distribution holds. So
-  # infra/shadow/tests/shadow.tftest.hcl, which refuses a distribution that shares, copies,
+  # infra/modules/vm/tests/vm.tftest.hcl, which refuses a distribution that shares, copies,
   # exports, writes anything or names a key, is the only limit on a share with a named
   # account and on the rest, as the preconditions are on the parent. The account's block on
   # public sharing of images, which docs/what-a-person-runs.md's setup checks, also stops a

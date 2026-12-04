@@ -11,9 +11,11 @@ per changed resource:
 3. The names of its changed top-level attributes, never their values.
 
 An import that changes nothing shows as ``no-op (import)``. The import's id holds the
-bucket's name, so it is never printed. A resource that is only created or only deleted
-lists no attribute names, since every attribute changes. A replacement lists them,
-because they say what forced it. Standard library only, so the workflow
+bucket's name, so it is never printed. A resource a ``moved`` block takes to a new
+address shows its action marked ``(moved)``, with its old address before its changed
+attributes, so a move that changes nothing shows as ``no-op (moved)``. A resource that is
+only created or only deleted lists no attribute names, since every attribute changes. A
+replacement lists them, because they say what forced it. Standard library only, so the workflow
 runs it with the runner's own ``python3``.
 
 Usage: ``tofu show -json plan.tfplan | python3 infra/ci/plan_summary.py [title]``
@@ -74,21 +76,27 @@ def _cell(text: str) -> str:
 
 
 def rows(plan: Mapping[str, Any]) -> list[tuple[str, str, str]]:
-    """One row per resource the plan changes or imports, in the plan's order."""
+    """One row per resource the plan changes, imports or moves, in the plan's order."""
     out = []
     for resource in plan.get("resource_changes") or []:
         change = resource["change"]
         actions = change["actions"]
         importing = change.get("importing") is not None
-        if actions == ["no-op"] and not importing:
+        moved_from = resource.get("previous_address")
+        if actions == ["no-op"] and not importing and not moved_from:
             continue
         action = _action(actions)
         if importing:
             action += " (import)"
+        if moved_from:
+            action += " (moved)"
         if actions in (["create"], ["delete"]):
             names = ""
         else:
             names = ", ".join(changed_attributes(change))
+        if moved_from:
+            moved = f"from {address_without_keys(moved_from)}"
+            names = f"{moved}; {names}" if names else moved
         out.append((address_without_keys(resource["address"]), action, names))
     return out
 

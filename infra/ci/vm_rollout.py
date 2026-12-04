@@ -49,8 +49,10 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 
-GROUP = "aws_autoscaling_group.vm"
-TEMPLATE = "aws_launch_template.vm"
+# The addresses infra/shadow's call of infra/modules/vm gives the group and the template.
+# tests/test_vm_rollout.py holds them to that call.
+GROUP = "module.vm.aws_autoscaling_group.vm"
+TEMPLATE = "module.vm.aws_launch_template.vm"
 POLL = 30.0
 # AWS's terminal states of an instance refresh.
 ENDED = {"Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFailed"}
