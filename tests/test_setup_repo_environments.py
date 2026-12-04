@@ -33,7 +33,8 @@ pytestmark = pytest.mark.skipif(
 # The stand-in answers `gh api` from state.json. A GET of the repository gives its owner,
 # a GET of an environment gives the environment or exits 1 with a 404's body, and --jq
 # runs the expression through jq, as gh does. The environment GETs are counted, and one
-# whose number is in `fail_gets` exits 1 with a 502's body. A PUT is appended to
+# whose number is in `fail_gets` exits 1 with the body of the state's `fail_status`, 502
+# unless it says otherwise. A PUT is appended to
 # puts.json and, unless the state says to ignore it, rewrites the environment from its
 # body, dropping the reviewers a PUT leaves out. A new environment's administrator bypass
 # is the state's `new_bypass`. An environment's `policies` lists the branches its
@@ -112,7 +113,8 @@ if method == "GET":
     state["gets"] = state.get("gets", 0) + 1
     save()
     if state["gets"] in state.get("fail_gets", []):
-        print('{"message":"Server Error","status":"502"}')
+        status = state.get("fail_status", "502")
+        print(json.dumps({"message": "Failed", "status": status}, separators=(",", ":")))
         sys.exit(1)
     if name not in envs:
         print(NOT_FOUND)
@@ -202,6 +204,7 @@ def _run(
     state: dict,
     dry_run: bool = False,
     whole_section: bool = False,
+    calls: list[str] | None = None,
     extra_env: dict | None = None,
 ) -> tuple[subprocess.CompletedProcess, list, dict]:
     bin_dir = tmp_path / "bin"
@@ -226,7 +229,13 @@ def _run(
             _function(text, "limit_environment_to_main"),
             _function(text, "read_environment"),
             _function(text, "require_owner_review"),
-            *(_paper_vm_calls() if whole_section else ["require_owner_review paper-vm"]),
+            *(
+                calls
+                if calls is not None
+                else _paper_vm_calls()
+                if whole_section
+                else ["require_owner_review paper-vm"]
+            ),
         ]
     )
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", **(extra_env or {})}
@@ -414,15 +423,16 @@ def test_an_environment_with_no_bypass_field_stops(tmp_path: Path) -> None:
     assert puts == []
 
 
+@pytest.mark.parametrize("status", ["502", "403"])
 def test_a_read_that_fails_stops_before_any_write_and_keeps_the_wait_timer(
-    tmp_path: Path,
+    tmp_path: Path, status: str
 ) -> None:
     env = _env("Team:9,User:42", wait=5)
-    state = {"owner": USER, "fail_gets": [1], "envs": {"paper-vm": env}}
+    state = {"owner": USER, "fail_gets": [1], "fail_status": status, "envs": {"paper-vm": env}}
     done, puts, after = _run(tmp_path, state)
     assert done.returncode == 1, done
     assert "paper-vm cannot be read, so the script stops here (gh answered:" in done.stderr
-    assert '"status":"502"' in done.stderr
+    assert f'"status":"{status}"' in done.stderr
     assert puts == []
     assert after["envs"]["paper-vm"] == env
 
@@ -440,12 +450,15 @@ def test_the_whole_section_makes_a_new_environment_that_admits_main_behind_the_o
     assert env["protection_rules"][-1]["reviewers"] == [{"type": "User", "reviewer": {"id": 42}}]
 
 
-def test_a_failed_read_in_the_branch_step_stops_before_any_write(tmp_path: Path) -> None:
+@pytest.mark.parametrize("status", ["502", "403"])
+def test_a_failed_read_in_the_branch_step_stops_before_any_write(
+    tmp_path: Path, status: str
+) -> None:
     env = _env()
     # The second environment GET is limit_environment_to_main's, and the third would be the
     # check after it. A write after the failed read would rewrite paper-vm and may drop its
     # reviewer, so the step must stop instead.
-    state = {"owner": USER, "fail_gets": [2, 3], "envs": {"paper-vm": env}}
+    state = {"owner": USER, "fail_gets": [2, 3], "fail_status": status, "envs": {"paper-vm": env}}
     done, puts, after = _run(tmp_path, state, whole_section=True)
     assert done.returncode == 1, done
     assert "paper-vm cannot be read, so the script stops here" in done.stderr
@@ -504,6 +517,41 @@ def test_a_dry_run_on_an_existing_environment_says_no_first_run_stop(tmp_path: P
     assert done.returncode == 0, done
     assert puts == []
     assert "a real first run stops there" not in done.stderr
+
+
+CUSTOM = {"protected_branches": False, "custom_branch_policies": True}
+PROTECTED = {"protected_branches": True, "custom_branch_policies": False}
+
+
+@pytest.mark.parametrize(
+    ("start", "writes", "policies"),
+    [
+        (None, [CUSTOM], ["main"]),
+        ({"deployment_branch_policy": None}, [CUSTOM], ["main"]),
+        ({"deployment_branch_policy": PROTECTED}, [], []),
+        ({"deployment_branch_policy": CUSTOM, "policies": ["main"]}, [], ["main"]),
+    ],
+    ids=["absent", "open-to-every-branch", "protected-branches", "already-allows-main"],
+)
+def test_limit_environment_to_main_on_an_environment_with_no_reviewer(
+    tmp_path: Path, start: dict | None, writes: list, policies: list
+) -> None:
+    envs = {} if start is None else {"test": {"protection_rules": [], **start}}
+    state = {"owner": USER, "envs": envs}
+    done, puts, after = _run(tmp_path, state, calls=["limit_environment_to_main test"])
+    assert done.returncode == 0, done
+    assert [p["body"]["deployment_branch_policy"] for p in puts] == writes
+    assert after["envs"]["test"].get("policies", []) == policies
+
+
+def test_a_dry_run_on_an_existing_environment_with_bypass_on_runs_to_its_end(
+    tmp_path: Path,
+) -> None:
+    state = {"owner": USER, "envs": {"paper-vm": _env(bypass=True)}}
+    done, puts, _ = _run(tmp_path, state, dry_run=True, whole_section=True)
+    assert done.returncode == 0, done
+    assert puts == []
+    assert "allows administrators to bypass its reviewer, which the owner unticks" in done.stderr
 
 
 def test_the_reviewer_is_set_before_main_may_deploy_to_paper_vm_and_checked_after() -> None:
