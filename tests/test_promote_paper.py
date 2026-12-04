@@ -936,8 +936,11 @@ def test_a_pin_the_job_cannot_place_in_shadow_s_deploys_refuses(
         ({"at": None}, "names no time"),
         ({"at": "yesterday"}, "names no time"),
         ({"digest": "sha256:" + "c" * 64}, "names another digest"),
+        # A record naming no digest, or not JSON at all, reads as naming another, as step 4's does.
+        ({"digest": None}, "names another digest"),
+        (None, "names another digest"),
     ],
-    ids=["no-zone", "not-a-string", "malformed", "another-digest"],
+    ids=["no-zone", "not-a-string", "malformed", "another-digest", "no-digest", "not-json"],
 )
 @pytest.mark.parametrize(
     ("bad", "which"),
@@ -953,13 +956,31 @@ def test_a_deploy_record_the_rule_cannot_read_refuses(
         if digest != bad:
             write_deploy(world.shadow, digest)
     body = {"format": 1, "digest": bad, "commit": COMMIT, "at": "2026-12-01T20:00:00Z"}
-    _put(world.shadow, deploy_record_key(bad), json.dumps({**body, **deploy}).encode())
+    data = b"not json" if deploy is None else json.dumps({**body, **deploy}).encode()
+    _put(world.shadow, deploy_record_key(bad), data)
     world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
     world.pins.clear()
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
     out = capsys.readouterr().out
     assert f"deploy record of {which} {names}" in out and "step 2 of 11" in out
+
+
+@pytest.mark.parametrize(
+    "deploy",
+    [{"digest": "sha256:" + "c" * 64}, {"commit": None}],
+    ids=["another-digest", "no-commit"],
+)
+def test_a_deploy_record_step_4_cannot_read_refuses(world: World, capsys, deploy) -> None:
+    # With no pin, step 2 reads no deploy record, so step 4 is the first to read it.
+    world.shadow = FolderStore(world.tmp / "step-4")
+    write_session(world.shadow)
+    body = {"format": 1, "digest": DIGEST, "commit": COMMIT, "at": "2026-12-03T14:00:00Z"}
+    _put(world.shadow, deploy_record_key(DIGEST), json.dumps({**body, **deploy}).encode())
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
+    out = capsys.readouterr().out
+    assert "names another digest or no commit" in out and "step 4 of 11" in out
 
 
 def test_a_judged_digest_with_no_deploy_record_refuses_at_step_2(world: World, capsys) -> None:
@@ -989,7 +1010,11 @@ def test_a_pin_on_a_digest_deployed_at_the_same_instant_is_kept(world: World, ca
     world.pins.clear()
     assert world.promote() == 0
     assert world.pins == [] and _pin(world) == OLDER
-    assert "shadow deployed after this one" in capsys.readouterr().out
+    said = (
+        "Paper's pin names a digest shadow deployed after this one or at the same instant, "
+        "so paper keeps it"
+    )
+    assert said in capsys.readouterr().out
 
 
 def test_a_deploy_record_with_no_time_refuses(world: World, capsys) -> None:

@@ -111,9 +111,9 @@ class Reason(StrEnum):
     NOT_CLEAR = "paper-not-clear"
     BLOCKED = "blocked"
     READ_FAILED = "read-failed"
-    # An attestation refused, a deploy record missing, naming another digest or naming no
-    # time, an apply that did not pass, a pin naming no digest, a promotion record naming
-    # another digest, a record or pin write that failed, or a step that raised.
+    # An attestation refused, a deploy record missing, naming another digest, or naming no
+    # time or no commit, an apply that did not pass, a pin naming no digest, a promotion
+    # record naming another digest, a record or pin write that failed, or a step that raised.
     CHECK_FAILED = "check-failed"
 
 
