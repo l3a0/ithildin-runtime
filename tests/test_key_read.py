@@ -69,7 +69,9 @@ class Simulator:
         # Each role's policy documents, and what the simulation of their widest reading allows.
         self.documents = documents if documents is not None else [{"Statement": []}]
         self.widely = widely
-        self.widely_lacking = tuple(widely_lacking)
+        # Values the widest simulation lacks: one tuple for every decision, or a tuple
+        # for each (action, resource) it names.
+        self.widely_lacking = widely_lacking
         self.asked: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
         self.widened: list[tuple[str, ...]] = []
 
@@ -79,10 +81,15 @@ class Simulator:
     def custom_decisions(self, policies, actions, resources):
         self.widened.append(tuple(policies))
         return [
-            (a, r, "allowed" if (a, r) in self.widely else "implicitDeny", self.widely_lacking)
+            (a, r, "allowed" if (a, r) in self.widely else "implicitDeny", self._lacks(a, r))
             for a in actions
             for r in resources
         ]
+
+    def _lacks(self, action, resource):
+        if isinstance(self.widely_lacking, dict):
+            return tuple(self.widely_lacking.get((action, resource), ()))
+        return tuple(self.widely_lacking)
 
     def roles(self):
         return list(self._roles)
@@ -214,6 +221,14 @@ def test_a_widest_reading_that_still_lacks_a_value_fails_naming_it() -> None:
     assert line.found == "its widest policies still lack values: aws:PrincipalTag/env"
 
 
+def test_a_widest_reading_that_lacks_a_value_on_one_read_by_path_alone_fails() -> None:
+    lacks = {("ssm:GetParametersByPath", ROOT_ARN): ("aws:PrincipalTag/env",)}
+    iam = Simulator([], lacking=("aws:PrincipalTag/env",), widely_lacking=lacks)
+    line = key_read.simulated(iam, "ithildin-shadow-tagged", "r", ACCOUNT, "shadow")
+    assert not line.held
+    assert line.found == "its widest policies still lack values: aws:PrincipalTag/env"
+
+
 def test_a_denial_that_lacked_a_value_its_widest_policies_cannot_use_holds() -> None:
     # The simulator names every condition key in a role's policies, such as one on a
     # metric's namespace, though no statement of them can grant a read of the key.
@@ -278,6 +293,13 @@ def test_a_service_linked_role_whose_widest_policies_grant_shows_and_does_not_fa
     line = key_read.simulated(iam, "AWSServiceRoleForImageBuilder", "r", ACCOUNT, "shadow", True)
     assert isinstance(line, key_read.ServiceLinked) and line.held
     assert line.found.endswith("values not given: aws:ResourceAccount)")
+
+
+def test_a_service_linked_role_whose_widest_policies_still_lack_a_value_shows_apart() -> None:
+    iam = Simulator([], lacking=("aws:PrincipalTag/env",), widely_lacking=("aws:PrincipalTag/env",))
+    line = key_read.simulated(iam, "AWSServiceRoleForImageBuilder", "r", ACCOUNT, "shadow", True)
+    assert isinstance(line, key_read.ServiceLinked) and line.held
+    assert line.found == "its widest policies still lack values: aws:PrincipalTag/env"
 
 
 @pytest.mark.parametrize(
