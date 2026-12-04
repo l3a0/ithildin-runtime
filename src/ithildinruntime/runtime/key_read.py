@@ -336,7 +336,7 @@ def own_account_refusal(ssm: Any) -> str | None:
         if said == "allowed":
             return (
                 f"{call} found {PROBE} in the caller's own account, where the probe needs "
-                "no such key, so the probe cannot show that account lets the reads through"
+                "that key absent, so an answer of access denied would not show who refused"
             )
         return (
             f"the caller's own account answered {said} to {call} of {PROBE}, "

@@ -991,7 +991,28 @@ def test_inside_in_an_account_with_no_execution_role_is_unrun_and_simulates_noth
     code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
     assert code == key_read.UNRUN
     assert said == "unrun: the account holds no role ithildin-shadow-execution\n"
-    assert ssm.calls == []
+    assert ssm.calls == [] and iam.asked == [] and iam.widened == []
+
+
+def test_inside_whose_execution_role_sits_at_another_path_is_unrun() -> None:
+    # Execution is matched by its full ARN at the root path, not by its name alone.
+    iam = Simulator([role("a"), role("ithildin-shadow-execution", "/x/")], no_execution=True)
+    ssm = Ssm("AccessDeniedException")
+    opened, _ = opener(Opened(ACCOUNT, iam, ssm))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.UNRUN and iam.asked == [] and ssm.calls == []
+
+
+def test_inside_for_paper_in_shadows_account_is_unrun_and_simulates_nothing() -> None:
+    # Another environment's account holds its own execution role, so a role ending in
+    # `-execution` is not enough: the name must be this environment's.
+    iam = Simulator([role("a"), ("ithildin-shadow-execution", EXECUTION)], no_execution=True)
+    ssm = Ssm("AccessDeniedException")
+    opened, _ = opener(Opened(ACCOUNT, iam, ssm))
+    code, said = run(["inside", "--environment", "paper", "--profile", "p"], opened)
+    assert code == key_read.UNRUN
+    assert said == "unrun: the account holds no role ithildin-paper-execution\n"
+    assert ssm.calls == [] and iam.asked == [] and iam.widened == []
 
 
 def test_inside_whose_listing_fails_is_unrun() -> None:
@@ -1345,6 +1366,11 @@ def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
         "starts `unrun`" in outcome[heads[2]]
         and 'print(f"unrun: ' in Path(key_read.__file__).read_text()
     )
+    # A probe refusal that comes back after its fix reaches #324 from a change too.
+    assert (
+        "or a repeated `unrun` line that step 3 of [Drill reading the broker key]"
+        "(#drill-reading-the-broker-key) sends there, on [#324]" in outcome[heads[1]]
+    )
     held = f"`exit {key_read.HELD}`"
     assert held in outcome[heads[2]] and held in outcome[heads[3]]
     # The earlier file goes back at once only after an unbroken attachment that passed.
@@ -1416,9 +1442,31 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # The key waits on the latest run since the policy was last put in place, and a change
     # writes no key while its drill is open.
     gate = section("#### What the drill after an attach shows")
-    assert "the latest run since paper's policy was last put in place" in gate
+    assert "the latest of paper's records on [#479]" in gate
+    assert "is a drill run where all three hold" in gate
+    assert "each line that paper's file was put in place" in gate
+    assert "and each detach" in gate
+    assert "The same holds for every later write of the key, a rotation included." in gate
+    setup = section("#### Set paper up, before the merge that adds its apply job")
+    assert "It waits until the latest of paper's records on [#479]" in setup
+    assert "no key is written while a change's or a detach's hold stands" in setup
+    put = section("#### Put an account's file in place")
+    assert (
+        "record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) a dated line" in put
+    )
     assert "and none starts `FAILED` or `unrun`" in gate
     assert "no new key is written until then" in section("#### Change an account's service")
+    # The gate counts only the three commands' lines, and step 1 quotes the stop's line.
+    assert (
+        "every line the drill's three commands print starts `held` or `service-linked`, "
+        "which leaves out `exit` lines and anything uv prints" in gate
+    )
+    one = drill_section[drill_section.index("1. **Every role in shadow's account but") :]
+    assert "`unrun: the account holds no role ithildin-<environment>-execution`" in one
+    two = attach[attach.index("2. **On paper, run the drill's first step") :]
+    assert "`unrun: the account holds no role ithildin-paper-execution` means" in two
+    assert "fix the profile or apply the bootstrap, and run it again" in two
+    assert "is recorded on [#479](https://github.com/l3a0/ithildin-runtime/issues/479)" in two
     # Step 3 says what the probe does, which the code above decides.
     probe = step3[: step3.index("\n\n")]
     for said in (
@@ -1428,7 +1476,15 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "in marketlake's own account and in the environment's region",
         "GetParameter and GetParameterHistory answer `ParameterNotFound`, "
         "and GetParameters answers with no error",
-        "goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324)",
+        "Only `AccessDeniedException` there means the role changed, and that goes on "
+        "[#324](https://github.com/l3a0/ithildin-runtime/issues/324), as does a line starting "
+        "`unrun: RoleNotOpened` that names `AccessDenied`",
+        "A line that says a call found `/ithildin/probe/broker/key` means someone made that "
+        "key in marketlake's account. The drill role cannot remove it, so it goes on "
+        "[#324](https://github.com/l3a0/ithildin-runtime/issues/324) too",
+        "An expired sign-in stops before the probe, on a line starting `unrun` that names "
+        "`ExpiredToken`, `TokenRetrievalError` or `NoLogin`, and is fixed by "
+        "`aws login --profile ithildin-owner` and run again",
     ):
         assert said in probe, said
     lets = {call: answer or "no error" for call, answer, _ in key_read._LET_THROUGH}
