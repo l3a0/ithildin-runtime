@@ -98,19 +98,40 @@ def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
     assert len(re.findall(r'^module "\w+" \{', CALL, re.MULTILINE)) == 1
 
 
+# Each resource shadow's VM held at infra/shadow's root at cd9bebc, before the move.
+# These are the addresses shadow's state held, so they are written out rather than read
+# from the module, whose names a later change may move.
+ROOT_ADDRESSES_BEFORE_THE_MOVE = {
+    "aws_autoscaling_group.vm",
+    "aws_imagebuilder_component.vm",
+    "aws_imagebuilder_distribution_configuration.vm",
+    "aws_imagebuilder_image.vm",
+    "aws_imagebuilder_image_recipe.vm",
+    "aws_imagebuilder_infrastructure_configuration.vm",
+    "aws_internet_gateway.vm",
+    "aws_launch_template.vm",
+    "aws_route_table.vm",
+    "aws_route_table_association.vm",
+    "aws_security_group.vm",
+    "aws_subnet.vm",
+    "aws_vpc.vm",
+    "aws_vpc_endpoint.s3",
+}
+
+
 def test_shadows_moved_blocks_carry_every_resource_of_its_vm_into_the_module() -> None:
     """Each resource shadow held at its root before the move keeps its place in the state.
 
     A resource whose moved block is missing or wrong plans a delete at its old address and
-    a create in the module. The apply role may delete none of the VM's resources, so the
-    apply would fail after its creates, and the delete of the group or the template would
-    be refused by vm_rollout.py's classify before that.
+    a create in the module. The apply role may delete none of the VM's resources, and
+    vm_rollout.py's classify refuses a delete of the group or the template at any address.
     """
     module = "\n".join(p.read_text() for p in sorted(MODULE.glob("*.tf")))
-    declared = set(re.findall(r'^resource "(\w+)" "(\w+)" \{', module, re.MULTILINE))
+    declared = {f"{k}.{n}" for k, n in re.findall(r'^resource "(\w+)" "(\w+)" \{', module, re.M)}
     moved = re.findall(r"^moved \{\n  from = (\S+)\n  to   = (\S+)\n\}", CALL, re.MULTILINE)
-    assert len(moved) == CALL.count("moved {") == 14
-    assert {source for source, _ in moved} == {f"{kind}.{name}" for kind, name in declared}
+    assert len(moved) == CALL.count("moved {")
+    assert {source for source, _ in moved} == ROOT_ADDRESSES_BEFORE_THE_MOVE
+    assert {target.removeprefix("module.vm.") for _, target in moved} == declared
     for source, target in moved:
         assert target == f"module.vm.{source}"
 

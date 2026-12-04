@@ -54,8 +54,9 @@ from collections.abc import Callable, Sequence
 GROUP = "module.vm.aws_autoscaling_group.vm"
 TEMPLATE = "module.vm.aws_launch_template.vm"
 # The kinds of the group and the template. A delete of either is refused at any address,
-# so a move that leaves one behind, or a revert that drops a move, cannot pass by being
-# at an address GROUP and TEMPLATE do not name.
+# so a later change that drops or mistypes a moved block cannot pass by being at an
+# address GROUP and TEMPLATE do not name. A revert of the move into infra/modules/vm keeps
+# this, as docs/what-a-person-runs.md's "Roll back a bad apply on shadow" says.
 KINDS = ("aws_autoscaling_group", "aws_launch_template")
 POLL = 30.0
 # AWS's terminal states of an instance refresh.

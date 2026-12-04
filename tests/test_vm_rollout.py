@@ -70,7 +70,7 @@ def test_a_plan_that_deletes_or_replaces_the_vm_is_refused(target, actions) -> N
     ],
 )
 def test_a_delete_of_the_group_or_the_template_is_refused_at_any_address(kind, address) -> None:
-    """A move with no moved block, or a revert of one, plans a delete at the old address.
+    """A move with no moved block, or a mistyped one, plans a delete at the old address.
 
     The apply role may delete neither, so the apply would fail part way, after its creates.
     """
@@ -82,6 +82,32 @@ def test_a_delete_of_the_group_or_the_template_is_refused_at_any_address(kind, a
     left = {"address": address, "type": kind, "change": {"actions": ["delete"]}}
     with pytest.raises(SystemExit, match=f"deletes or replaces {re.escape(address)},"):
         rollout.classify({"resource_changes": [moved, left]})
+
+
+def test_the_plan_of_the_move_into_the_module_reads_as_no_change_to_the_vm() -> None:
+    """The merge that moves the VM plans each resource as a no-op at its new address."""
+    rows = [
+        {
+            "address": address,
+            "type": kind,
+            "previous_address": address.removeprefix("module.vm."),
+            "change": {"actions": ["no-op"], "before": {"latest_version": 5}},
+        }
+        for address, kind in zip((rollout.GROUP, rollout.TEMPLATE), rollout.KINDS, strict=True)
+    ]
+    assert rollout.classify({"resource_changes": rows}) == ("none", 5)
+
+
+def test_a_delete_of_another_kind_is_not_the_rollouts_to_refuse() -> None:
+    """Other guards and the apply role's grants decide those, and the rollout reads on."""
+    alarm = {
+        "address": "module.ready.aws_cloudwatch_metric_alarm.schedule",
+        "type": "aws_cloudwatch_metric_alarm",
+        "change": {"actions": ["delete"]},
+    }
+    assert rollout.classify(
+        {"resource_changes": [alarm, *plan(template=["update"])["resource_changes"]]}
+    ) == ("refresh", 0)
 
 
 class Clock:
