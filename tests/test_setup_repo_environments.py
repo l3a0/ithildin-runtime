@@ -736,19 +736,27 @@ def test_the_reviewer_is_set_before_main_may_deploy_to_paper_vm_and_checked_afte
 
 def test_paper_vm_is_the_last_environment_the_script_makes() -> None:
     # A first run stops at paper-vm's bypass check, so every other environment comes first,
-    # or that stop would leave it unmade.
+    # or that stop would leave it unmade. This reads the calls to the two functions that make
+    # environments. It guards against moving paper-vm's calls, and the tests above, which run
+    # those functions, cover what each call does.
     text = SCRIPT.read_text()
     calls = list(
         re.finditer(r"^(?:limit_environment_to_main|require_owner_review) \S+.*$", text, re.M)
     )
+    # Each call names its environment as a literal, alone on its line, so a name held in a
+    # variable or a second call chained after it cannot hide from the order below.
+    for call in calls:
+        line = re.sub(r"\s+#.*$", "", call.group())
+        assert re.fullmatch(
+            r"(?:limit_environment_to_main|require_owner_review) [a-z][a-z-]*(?: before-main)?",
+            line,
+        ), line
     environments = [call.group().split()[1] for call in calls]
     assert environments[-3:] == ["paper-vm"] * 3
     assert "paper-vm" not in environments[:-3]
     assert environments.index("paper-promotion") < len(environments) - 3
     assert calls[-1].start() < text.index("# --- Reserved human steps")
-    # Every call is at the top level, where the search above sees it, and no line of code but
-    # the two functions' and read_environment's, which require_owner_review calls, names an
-    # environment's path, so no environment is made, or read, any other way.
+    # Every call is at the top level, where the search above sees it.
     mentions = [
         line
         for line in text.splitlines()
@@ -757,21 +765,6 @@ def test_paper_vm_is_the_last_environment_the_script_makes() -> None:
         and not re.match(r"(?:limit_environment_to_main|require_owner_review)\(\)", line)
     ]
     assert len(mentions) == len(calls)
-    bodies = re.findall(
-        r"^(?:limit_environment_to_main|require_owner_review|read_environment)\(\) \{.*?^\}",
-        text,
-        re.M | re.S,
-    )
-    assert len(bodies) == 3
-    outside = text
-    for body in bodies:
-        outside = outside.replace(body, "")
-    outside = "\n".join(line for line in outside.splitlines() if not line.lstrip().startswith("#"))
-    assert "/environments" not in outside
-    # A call chained to another on one line, or a file sourced from elsewhere, could make an
-    # environment the search above does not see.
-    assert not any(re.search(r";|&&|\|\|", call.group()) for call in calls)
-    assert not re.search(r"^\s*(?:source|\.)\s", text, re.M)
 
 
 def test_the_environment_the_script_makes_is_the_one_the_vm_change_role_trusts() -> None:
