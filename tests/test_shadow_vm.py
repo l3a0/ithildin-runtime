@@ -98,9 +98,41 @@ def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
     assert len(re.findall(r'^module "\w+" \{', CALL, re.MULTILINE)) == 1
 
 
-# Each resource shadow's VM held at infra/shadow's root at cd9bebc, before the move.
-# These are the addresses shadow's state held, so they are written out rather than read
-# from the module, whose names a later change may move.
+# Each input the module checks by a pattern, and the pattern written out. A widened pattern
+# lets through a value the environment's bootstrap or AWS refuses only at the apply, and
+# the module's refusal runs each feed one value, which cannot tell every widening apart.
+INPUT_PATTERNS = {
+    "environment": "^[a-z]+$",
+    "host_files": "^[0-9a-f]{64}$",
+    "host_commit": "^[0-9a-f]{40}$",
+    "lake_bucket": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
+    "lake_prefix": "^[a-z0-9][a-z0-9-]*$",
+}
+
+
+def test_the_modules_inputs_are_checked_by_the_patterns_written_here() -> None:
+    """Each pattern is exactly the one written here, and is shadow's own where shadow checks.
+
+    The module's tftest has a run per input showing its check refuses a value. This holds
+    what the check lets through, so a pattern widened in either file fails here.
+    """
+    module = (MODULE / "variables.tf").read_text()
+    shadow = (SHADOW / "variables.tf").read_text()
+    for name, pattern in INPUT_PATTERNS.items():
+        block = re.search(rf'^variable "{name}" \{{\n(.*?)^\}}', module, re.MULTILINE | re.DOTALL)
+        assert block, name
+        assert re.findall(r'regex\("([^"]*)"', block.group(1)) == [pattern], name
+        own = re.search(rf'^variable "{name}" \{{\n(.*?)^\}}', shadow, re.MULTILINE | re.DOTALL)
+        if own:
+            assert re.findall(r'regex\("([^"]*)"', own.group(1)) == [pattern], name
+    checked = re.findall(r'regex\("[^"]*", (?:sha|var\.(\w+))\)', module)
+    assert sorted(n or "host_files" for n in checked) == sorted(INPUT_PATTERNS)
+
+
+# Each resource infra/shadow's root declared for its VM at cd9bebc, before the move. Shadow's
+# state holds each at that address wherever the resource exists, and the image build's
+# records exist only while no image of the current key does. They are written out rather
+# than read from the module, whose names a later change may move.
 ROOT_ADDRESSES_BEFORE_THE_MOVE = {
     "aws_autoscaling_group.vm",
     "aws_imagebuilder_component.vm",
@@ -124,7 +156,8 @@ def test_shadows_moved_blocks_carry_every_resource_of_its_vm_into_the_module() -
 
     A resource whose moved block is missing or wrong plans a delete at its old address and
     a create in the module. The apply role may delete none of the VM's resources, and
-    vm_rollout.py's classify refuses a delete of the group or the template at any address.
+    vm_rollout.py's classify refuses a delete of the VM's network, template or group at any
+    address.
     """
     module = "\n".join(p.read_text() for p in sorted(MODULE.glob("*.tf")))
     declared = {f"{k}.{n}" for k, n in re.findall(r'^resource "(\w+)" "(\w+)" \{', module, re.M)}

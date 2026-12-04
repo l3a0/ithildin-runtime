@@ -8,8 +8,8 @@ the version the group named before it started. So the shadow apply job does four
    the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
    version before the apply. `create` is a plan that creates the group or raises its
    capacity, and `refresh` one that changes the launch template of a group that exists.
-   It refuses a plan that deletes or replaces the group or the template, which the apply
-   role could not carry out.
+   It refuses a plan that deletes or replaces the group, the template or a resource of the
+   VM's network, which the apply role could not carry out.
 2. `wait-create` waits, after such an apply, until the group's VM is in service, which it
    is only once the VM completed its launch hook.
 3. `refresh` starts an instance refresh when the apply made a newer template version than
@@ -53,11 +53,24 @@ from collections.abc import Callable, Sequence
 # tests/test_vm_rollout.py holds them to that call.
 GROUP = "module.vm.aws_autoscaling_group.vm"
 TEMPLATE = "module.vm.aws_launch_template.vm"
-# The kinds of the group and the template. A delete of either is refused at any address,
-# so a later change that drops or mistypes a moved block cannot pass by being at an
-# address GROUP and TEMPLATE do not name. A revert of the move into infra/modules/vm keeps
-# this, as docs/what-a-person-runs.md's "Roll back a bad apply on shadow" says.
-KINDS = ("aws_autoscaling_group", "aws_launch_template")
+# Every kind infra/modules/vm/vm.tf declares: the VM's network, its template and its group.
+# The apply role may delete none of them, so a delete of one is refused at any address,
+# before the apply creates anything. A later change that drops or mistypes a moved block
+# then stops here rather than part way through the apply. A revert of the move into
+# infra/modules/vm keeps this, as docs/what-a-person-runs.md's "Roll back a bad apply on
+# shadow" says. tests/test_vm_rollout.py holds the list to the file. The image build's
+# records are left out: they leave the state without being deleted.
+KINDS = (
+    "aws_vpc",
+    "aws_internet_gateway",
+    "aws_subnet",
+    "aws_route_table",
+    "aws_route_table_association",
+    "aws_vpc_endpoint",
+    "aws_security_group",
+    "aws_launch_template",
+    "aws_autoscaling_group",
+)
 POLL = 30.0
 # AWS's terminal states of an instance refresh.
 ENDED = {"Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFailed"}
@@ -91,7 +104,11 @@ def classify(plan: dict) -> tuple[str, int]:
         if kind in KINDS or change["address"] in (GROUP, TEMPLATE):
             if "delete" in change["change"]["actions"]:
                 address = change["address"]
-                raise SystemExit(f"the plan deletes or replaces {address}, which no apply may do")
+                raise SystemExit(
+                    f"the plan deletes or replaces {address}, which no apply may do. A move"
+                    " whose moved block is missing plans one, as docs/what-a-person-runs.md's"
+                    ' "Roll back a bad apply on shadow" says'
+                )
     changes = {
         change["address"]: change["change"]
         for change in plan.get("resource_changes", [])

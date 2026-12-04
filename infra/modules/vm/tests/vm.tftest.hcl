@@ -772,11 +772,12 @@ run "a_name_prefix_of_another_environment_is_refused" {
   expect_failures = [var.name_prefix]
 }
 
+# Each run below shows that one input's check refuses a value. What each check lets through
+# is held by tests/test_shadow_vm.py, which pins every pattern's text.
 run "an_environment_that_is_not_one_lowercase_word_is_refused" {
   command = plan
 
-  # A hyphen is refused, as are capitals, so a widened pattern that lets one through fails
-  # here. The prefix matches, so only the environment's own check refuses this.
+  # The prefix matches, so only the environment's own check refuses this.
   variables {
     environment = "paper-2"
     name_prefix = "ithildin-paper-2"
@@ -820,7 +821,7 @@ run "a_host_commit_that_is_no_full_sha_is_refused" {
 run "a_lake_bucket_that_is_no_s3_bucket_name_is_refused" {
   command = plan
 
-  # 64 characters, one past S3's limit, in letters S3 allows.
+  # 64 characters, one past S3's limit.
   variables {
     lake_bucket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   }
