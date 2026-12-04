@@ -10,7 +10,8 @@ the version the group named before it started. So the shadow apply job does four
    capacity, and `refresh` one that changes the launch template of a group that exists.
    It refuses a plan that deletes, replaces or forgets the group, the template or a
    resource of the VM's network. The apply role could not carry out a delete, and a forget
-   leaves the old one running outside the state while the apply builds another.
+   leaves the old one running outside the state, beside a new one where the plan also
+   creates it.
 2. `wait-create` waits, after such an apply, until the group's VM is in service, which it
    is only once the VM completed its launch hook.
 3. `refresh` starts an instance refresh when the apply made a newer template version than

@@ -691,9 +691,13 @@ def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
     # The deploy table sends an operator to the runbook's bullet rather than a re-run,
     # which the step would refuse again.
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    row = "\n| the merge's apply to shadow, where it has one, passed |"
+    row = runbook.split(row, 1)[1].split("\n", 1)[0]
     assert (
-        "failed at `Read what the plan does to the VM` with an error that the plan deletes,"
-        " replaces or forgets an address, re-run nothing" in runbook
+        "Where it failed at `Read what the plan does to the VM` with an error that the plan"
+        " deletes, replaces or forgets an address, re-run nothing, and clear it as the bullet"
+        " on shadow's VM in [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow)"
+        " says." in row
     )
 
 
@@ -735,7 +739,8 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "`lifecycle { destroy = false }` on a resource the plan would delete or replace",
         "plans a replacement",
         "keeps running outside the state",
-        "never by `tofu state rm`",
+        "makes nothing by hand, and never uses `tofu state rm`",
+        "Then re-run the stopped job",
     ):
         assert said in section
 
