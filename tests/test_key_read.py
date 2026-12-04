@@ -24,7 +24,10 @@ from ithildinruntime.adapters import (
     CannotNarrow,
     IamAnswers,
     IamUnanswered,
+    NoLogin,
+    NoProfile,
     NoRole,
+    RoleNotOpened,
     SsmAnswers,
     clients,
 )
@@ -394,7 +397,7 @@ def test_a_run_that_cannot_open_a_session_exits_with_the_code_the_runbook_quotes
         check=False,
     )
     assert ran.stdout.startswith("unrun: ")
-    assert "(ProfileNotFound)" in ran.stdout
+    assert ran.stdout == "unrun: NoProfile: the AWS config holds no profile absent\n"
     assert ran.returncode == key_read.UNRUN == 2
 
 
@@ -778,13 +781,26 @@ def test_inside_whose_listing_fails_is_unrun() -> None:
     assert code == key_read.UNRUN and "IamUnanswered" in said
 
 
-def test_a_session_that_cannot_be_opened_is_unrun_naming_no_account() -> None:
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (RoleNotOpened("AccessDenied"), "RoleNotOpened: the role was not opened (AccessDenied)"),
+        (NoLogin("owner"), "NoLogin: no AWS login was found for profile owner"),
+        (NoProfile("owner"), "NoProfile: the AWS config holds no profile owner"),
+        # Any other error loading the login is named by its type alone.
+        (
+            ClientError({"Error": {"Code": "AccessDenied", "Message": ACCOUNT}}, "AssumeRole"),
+            "the session could not be opened (ClientError)",
+        ),
+    ],
+)
+def test_a_session_that_cannot_be_opened_is_unrun_naming_no_account(error, line: str) -> None:
     def opened(profile, region, policy, name):
-        raise ClientError({"Error": {"Code": "AccessDenied", "Message": ACCOUNT}}, "AssumeRole")
+        raise error
 
     code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
     assert code == key_read.UNRUN and ACCOUNT not in said
-    assert said == "unrun: the session could not be opened (ClientError)\n"
+    assert said == f"unrun: {line}\n"
 
 
 def test_a_session_with_no_credentials_is_unrun_naming_the_error() -> None:
@@ -867,6 +883,15 @@ def test_narrowing_a_profile_with_no_role_raises(monkeypatch, tmp_path: Path) ->
     monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
     with pytest.raises(NoRole):
         clients.of_profile("owner", "us-east-1", "{}", "s")
+
+
+def test_narrowing_a_profile_the_config_does_not_hold_raises(monkeypatch, tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    config.write_text("[profile owner]\nregion = us-east-1\n")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    with pytest.raises(NoProfile) as raised:
+        clients.of_profile("missing", "us-east-1", "{}", "s")
+    assert raised.value.profile == "missing"
 
 
 def test_narrowing_a_role_with_no_profile_to_assume_it_from_raises(

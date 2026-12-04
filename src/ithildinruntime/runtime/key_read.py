@@ -67,7 +67,16 @@ import sys
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from ithildinruntime.adapters import CallerUnknown, CannotNarrow, IamUnanswered, NoRole, of_profile
+from ithildinruntime.adapters import (
+    CallerUnknown,
+    CannotNarrow,
+    IamUnanswered,
+    NoLogin,
+    NoProfile,
+    NoRole,
+    RoleNotOpened,
+    of_profile,
+)
 
 from .deployment import ENVIRONMENTS
 from .drill import FAILED, HELD, UNRUN, Line, key_reads, read
@@ -291,7 +300,15 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None, opened: Open = o
         return UNRUN
     try:
         lines = _run(given, opened)
-    except (NoRole, CannotNarrow, CallerUnknown, IamUnanswered) as error:
+    except (
+        NoRole,
+        CannotNarrow,
+        NoProfile,
+        NoLogin,
+        RoleNotOpened,
+        CallerUnknown,
+        IamUnanswered,
+    ) as error:
         print(f"unrun: {type(error).__name__}: {error}", file=out)
         return UNRUN
     except _Unrun as error:
