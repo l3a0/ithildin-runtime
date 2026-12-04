@@ -66,9 +66,9 @@ def test_a_plan_that_deletes_or_replaces_the_vm_is_refused(target, actions) -> N
 def test_a_plan_that_forgets_a_resource_of_the_vm_is_refused(address, actions) -> None:
     """A removed block plans a forget, and so does destroy = false on a deleted or replaced one.
 
-    A forget leaves the resource running, and the apply then builds a second network or
-    group beside it. The old group's VM would run outside the state, out of reach of the
-    capacity that takes the VM down.
+    A forget leaves the resource running outside the state, and where the plan also
+    creates it, the apply builds a second network or group beside it. A forgotten group's
+    VM would run out of reach of the capacity that takes the VM down.
     """
     kind = address.split(".")[-2]
     row = {"address": address, "type": kind, "change": {"actions": actions}}
@@ -312,8 +312,8 @@ def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() ->
     """A plan names the group and the template by their address in shadow's configuration.
 
     An address the plan never holds reads as no change, so a template change would start
-    no refresh, and the rollout would only check. The kinds whose delete or forget is
-    refused are every kind the module declares in any of its files, apart from the image
+    no refresh, and the rollout would only check. The kinds whose delete, replacement or
+    forget is refused are every kind the module declares in any of its files, apart from the image
     build's records, which the module forgets on purpose once an image of their inputs
     exists. No refused kind may carry destroy = false, because a delete or a replacement of
     it then plans a forget. A kind the apply role may delete would be left out of both on
@@ -570,7 +570,7 @@ def test_the_step_fails_an_apply_that_left_a_version_unrolled(tmp_path: Path) ->
 
 def test_the_plan_step_reads_the_saved_plan() -> None:
     assert (
-        'show -json "$RUNNER_TEMP/shadow.tfplan"'
+        'tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan"'
         in step("Read what the plan does to the VM")["run"]
     )
 
@@ -688,6 +688,13 @@ def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
     # run must reach stderr, which the runner reads for workflow commands too.
     line = "::error::the plan replaces module.vm.aws_autoscaling_group.vm,"
     assert errors.splitlines()[-1].startswith(line)
+    # The deploy table sends an operator to the runbook's bullet rather than a re-run,
+    # which the step would refuse again.
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    assert (
+        "failed at `Read what the plan does to the VM` with an error that the plan deletes,"
+        " replaces or forgets an address, re-run nothing" in runbook
+    )
 
 
 @pytest.mark.parametrize(
@@ -698,7 +705,7 @@ def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
         (["create", "delete"], None, "replaces module.vm.aws_vpc.vm,"),
         (["forget"], None, "forgets module.vm.aws_vpc.vm,"),
         (["forget", "create"], None, "forgets module.vm.aws_vpc.vm,"),
-        (["frobnicate"], None, "plans frobnicate on module.vm.aws_vpc.vm,"),
+        (["frobnicate", "create"], None, "plans frobnicate, create on module.vm.aws_vpc.vm,"),
         (
             ["delete"],
             "00000001",
@@ -722,8 +729,15 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
     assert line.endswith('"Roll back a bad apply on shadow" says why, and what to do')
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     section = runbook.split("\n#### Roll back a bad apply on shadow\n", 1)[1].split("\n#### ", 1)[0]
-    for cause in ("`moved` block plans a delete", "`removed` block", "plans a replacement"):
-        assert cause in section
+    for said in (
+        "`moved` block plans a delete",
+        "`removed` block plans a forget",
+        "`lifecycle { destroy = false }` on a resource the plan would delete or replace",
+        "plans a replacement",
+        "keeps running outside the state",
+        "never by `tofu state rm`",
+    ):
+        assert said in section
 
 
 def test_the_read_step_stops_when_the_plan_cannot_be_shown(tmp_path: Path) -> None:

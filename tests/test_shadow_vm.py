@@ -164,8 +164,8 @@ def test_shadows_moved_blocks_carry_every_resource_of_its_vm_into_the_module() -
 
     A resource whose moved block is missing or wrong plans a delete at its old address and
     a create in the module. The apply role may delete none of the VM's resources, and
-    vm_rollout.py's classify refuses a delete or a forget of the VM's network, template or
-    group at any address.
+    vm_rollout.py's classify refuses a delete, a replacement or a forget of the VM's
+    network, template or group at any address.
     """
     module = "\n".join(p.read_text() for p in sorted(MODULE.glob("*.tf")))
     declared = {f"{k}.{n}" for k, n in re.findall(r'^resource "(\w+)" "(\w+)" \{', module, re.M)}

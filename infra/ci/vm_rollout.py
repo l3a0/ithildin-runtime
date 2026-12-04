@@ -104,7 +104,7 @@ def aws(args: Sequence[str]) -> dict:
 
 
 def refusal(change: dict) -> str:
-    """The error line for a change no apply may make, as GitHub shows it on the run."""
+    """The error line for a change shadow's apply job may not make, as GitHub shows it."""
     actions = change["change"]["actions"]
     if "forget" in actions:
         done = "forgets"
