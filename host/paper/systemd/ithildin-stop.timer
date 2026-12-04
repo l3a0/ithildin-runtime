@@ -1,0 +1,11 @@
+[Unit]
+Description=ithildin: stop the run's units after the run's end
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+
+[Timer]
+OnCalendar=Mon..Fri *-*-* 17:30:00 America/New_York
+AccuracySec=1s
+Unit=ithildin-stop.service
+
+[Install]
+WantedBy=timers.target

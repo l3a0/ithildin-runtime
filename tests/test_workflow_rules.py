@@ -70,6 +70,7 @@ WRITERS: dict[tuple[str, str], tuple[frozenset[str], str | None]] = {
     # Each apply role trusts infra.yml on main in its own environment.
     ("infra.yml", "apply"): (frozenset({"id-token"}), "test"),
     ("infra.yml", "apply-shadow"): (frozenset({"id-token"}), "shadow"),
+    ("infra.yml", "apply-paper"): (frozenset({"id-token"}), "paper"),
     # Pages trusts the token, through the github-pages environment, which admits main
     # alone. EXCEPTIONS says why the board's triggers are allowed.
     ("board.yml", "board"): (frozenset({"pages", "id-token"}), None),

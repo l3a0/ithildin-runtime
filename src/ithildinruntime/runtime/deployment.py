@@ -223,9 +223,10 @@ class Environment:
         return f"{self.queue_prefix}-{component}"
 
 
-# Shadow's one account, whose bucket, region and deployment `core.ACCOUNTS` holds, so the
-# `ithildin` tool, which cannot import this module, reads the same copy.
+# Shadow's and paper's one account each, whose bucket, region and deployment `core.ACCOUNTS`
+# holds, so the `ithildin` tool, which cannot import this module, reads the same copy.
 _SHADOW = ACCOUNTS["shadow1"]
+_PAPER = ACCOUNTS["paper1"]
 
 ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
     {
@@ -238,6 +239,22 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             deployment=Deployment(
                 _SHADOW.deployment,
                 _SHADOW.name,
+                {"chan_bollinger": (BeforeClose(20),)},
+                check_cron="40 15 * * 1-5",
+            ),
+        ),
+        # Paper runs shadow's strategies on shadow's schedules, so its dead-man check keeps
+        # shadow's cron. Its queue prefix is the one infra/modules/bootstrap/main.tf grants
+        # paper's roles, `ithildin-paper-*`.
+        "paper": Environment(
+            name=_PAPER.environment,
+            mode=_PAPER.mode,
+            region=_PAPER.region,
+            bucket=_PAPER.bucket,
+            queue_prefix="ithildin-paper",
+            deployment=Deployment(
+                _PAPER.deployment,
+                _PAPER.name,
                 {"chan_bollinger": (BeforeClose(20),)},
                 check_cron="40 15 * * 1-5",
             ),

@@ -63,6 +63,18 @@ ACCOUNTS: Mapping[str, Account] = MappingProxyType(
             bucket="ithildin-runtime-shadow",
             strategies=("chan_bollinger",),
         ),
+        # Paper trades the strategies shadow trades. Its bucket and deployment follow from the
+        # environment's name, as infra/modules/bootstrap/main.tf derives them, so paper's roles
+        # admit these and no others.
+        "paper1": Account(
+            name="paper1",
+            environment="paper",
+            mode=Mode.PAPER,
+            deployment="paper",
+            region="us-east-1",
+            bucket="ithildin-runtime-paper",
+            strategies=("chan_bollinger",),
+        ),
     }
 )
 

@@ -1,14 +1,15 @@
-# Checks and applies the test and shadow environments' configurations under infra/.
+# Checks and applies the test, shadow and paper environments' configurations under infra/.
 #
 # On every pull request: tofu fmt, validate and tofu test against a mock provider, with
 # no AWS credential, and the `infra` job that the ruleset on main requires. They run
 # whether or not the pull request changes infra/, because a required check that no
 # workflow starts blocks the merge. On a push to main that changes infra/, host/,
 # .ubuntu-version or this file, or a manual dispatch from main: plan and apply infra/test in the `test` GitHub
-# environment, with the apply role infra/test/bootstrap creates, and infra/shadow in the
-# `shadow` GitHub environment, with the apply role infra/shadow/bootstrap creates. Each
-# bootstrap, and shadow's bucket, is the owner's to apply, from the laptop, as
-# docs/what-a-person-runs.md says.
+# environment, with the apply role infra/test/bootstrap creates, infra/shadow in the
+# `shadow` GitHub environment, with the apply role infra/shadow/bootstrap creates, and
+# infra/paper in the `paper` GitHub environment, with the apply role infra/paper/bootstrap
+# creates. Each bootstrap, and shadow's and paper's buckets, is the owner's to apply, from
+# the laptop, as docs/what-a-person-runs.md says.
 #
 # No job here is named `test`, because the ruleset on main requires a check by that
 # name and ci.yml provides it.
@@ -80,7 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config: [test/bootstrap, test, shadow/bootstrap, shadow/bucket, shadow, paper/bootstrap, paper/bucket, modules/bootstrap, modules/bucket, modules/routes, modules/session_ready]
+        config: [test/bootstrap, test, shadow/bootstrap, shadow/bucket, shadow, paper/bootstrap, paper/bucket, paper, modules/bootstrap, modules/bucket, modules/routes, modules/session_ready]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -230,7 +231,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The whole history, so the job finds the commit that last changed host/.
+          # The whole history, so the job finds the commit that last changed shadow's host
+          # files.
           fetch-depth: 0
 
       - name: Refuse an empty secret
@@ -269,12 +271,14 @@ jobs:
             -backend-config="$RUNNER_TEMP/shadow.tfbackend"
 
       # The VM fetches the host's files from GitHub at this commit, and checks each against
-      # the SHA-256 the apply reads from this checkout, which holds the same files.
-      - name: Find the commit that last changed host/
+      # the SHA-256 the apply reads from this checkout, which holds the same files. Only the
+      # files shadow's VM fetches move the commit, so a change to another environment's host
+      # files makes no new launch template version and leaves shadow's VM running.
+      - name: Find the commit that last changed shadow's host files
         run: |
-          commit="$(git log -1 --format=%H -- host/)"
+          commit="$(git log -1 --format=%H -- host/ithildin_host.py host/ithildin_provision.py host/shadow/)"
           if [ -z "$commit" ]; then
-            echo "::error::no commit changed host/ in this checkout's history"
+            echo "::error::no commit changed shadow's host files in this checkout's history"
             exit 1
           fi
           echo "TF_VAR_host_commit=$commit" >> "$GITHUB_ENV"
@@ -298,7 +302,7 @@ jobs:
       - name: Refuse a plan that removes or disables a queue, rule, target or queue policy
         run: |
           tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
-            | python3 infra/ci/refuse_route_deletes.py
+            | python3 infra/ci/refuse_route_deletes.py --environment shadow
 
       # Read from the saved plan before the apply, so a refresh starts only for the template
       # version this apply makes, never for the newest version a rolled-back refresh left.
@@ -397,3 +401,86 @@ jobs:
             python3 infra/ci/vm_rollout.py wait-refresh --group "$GROUP" --refresh-id "$REFRESH" \
               --version "$VERSION" --limit "$LIMIT" --waited "$WAITED"
           fi
+
+  # Paper's routes. It runs after the owner's merge with no second approval, as shadow's
+  # does, and holds nothing of shadow's VM: paper's VM and its session-ready check arrive
+  # with #397, and with them the host commit, the rollout steps and their secrets.
+  apply-paper:
+    name: tofu apply (paper)
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+    needs: [fmt, validate]
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    # The apply role trusts any job of this file on main in the `paper` environment. This
+    # is the only job here that runs in `paper`, and a job added there later reaches the
+    # role too.
+    environment: paper
+    # Applies take turns, and none is cancelled halfway, since a cancelled apply leaves
+    # its lock behind. docs/what-a-person-runs.md says how to clear one.
+    concurrency:
+      group: infra-paper
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Refuse an empty secret
+        env:
+          AWS_PAPER_APPLY_ROLE_ARN: ${{ secrets.AWS_PAPER_APPLY_ROLE_ARN }}
+          TF_STATE_BUCKET_PAPER: ${{ secrets.TF_STATE_BUCKET_PAPER }}
+        run: |
+          missing=0
+          for name in AWS_PAPER_APPLY_ROLE_ARN TF_STATE_BUCKET_PAPER; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty. docs/what-a-person-runs.md says where to set it."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_PAPER_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Initialise
+        env:
+          TF_STATE_BUCKET_PAPER: ${{ secrets.TF_STATE_BUCKET_PAPER }}
+        run: |
+          printf 'bucket = "%s"\n' "$TF_STATE_BUCKET_PAPER" > "$RUNNER_TEMP/paper.tfbackend"
+          tofu -chdir=infra/paper init -input=false -lockfile=readonly \
+            -backend-config="$RUNNER_TEMP/paper.tfbackend"
+
+      - name: Plan
+        run: |
+          tofu -chdir=infra/paper plan -input=false -lock-timeout=5m \
+            -out="$RUNNER_TEMP/paper.tfplan" > /dev/null
+
+      - name: Summarise the plan
+        run: |
+          tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
+            | python3 infra/ci/plan_summary.py "Plan this run applies to infra/paper" >> "$GITHUB_STEP_SUMMARY"
+
+      # Rules only grow on paper, as on shadow, and the guard refuses the plan before the
+      # apply for the same reasons.
+      - name: Refuse a plan that removes or disables a queue, rule, target or queue policy
+        run: |
+          tofu -chdir=infra/paper show -json "$RUNNER_TEMP/paper.tfplan" \
+            | python3 infra/ci/refuse_route_deletes.py --environment paper
+
+      - name: Apply
+        run: |
+          tofu -chdir=infra/paper apply -input=false -lock-timeout=5m \
+            "$RUNNER_TEMP/paper.tfplan" > /dev/null

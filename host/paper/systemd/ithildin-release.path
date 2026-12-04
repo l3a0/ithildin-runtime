@@ -1,0 +1,8 @@
+[Unit]
+Description=ithildin: start the workers once the local release file exists
+Documentation=https://github.com/l3a0/ithildin-runtime/blob/main/docs/architecture/07-deployment.md
+PartOf=ithildin.target
+
+[Path]
+PathExists=/run/ithildin/release/release
+Unit=ithildin-workers.target

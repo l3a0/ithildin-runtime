@@ -118,7 +118,11 @@ def test_good_settings_read_the_environment_from_the_release_table(
         (GOOD, "WRONG_TYPE", "gives environment no text"),
         (GOOD | {"heartbeat": ""}, None, "gives heartbeat no text"),
         (GOOD | {"extra": "x"}, None, "holds keys no reader knows: ['extra']"),
-        (GOOD | {"environment": "live"}, None, "knows no environment 'live', only ci, shadow"),
+        (
+            GOOD | {"environment": "live"},
+            None,
+            "knows no environment 'live', only ci, paper, shadow",
+        ),
         (GOOD, "environment = [", "is not TOML"),
     ],
     ids=[

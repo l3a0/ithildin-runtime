@@ -42,8 +42,8 @@ provider "aws" {
 }
 
 locals {
-  # tests/support/shadow_routes_file.py writes this file from the shadow deployment's stage
-  # table, and tests/test_shadow_routes.py fails when the committed copy differs.
+  # tests/support/environment_routes_file.py writes this file from the shadow deployment's stage
+  # table, and tests/test_environment_routes.py fails when the committed copy differs.
   routes_file = jsondecode(file("${path.module}/routes.json"))
 }
 
@@ -51,7 +51,7 @@ module "routes" {
   source = "../modules/routes"
 
   # runtime/deployment.py's queue_prefix and bucket for shadow, which
-  # tests/test_shadow_routes.py holds equal to these two lines.
+  # tests/test_environment_routes.py holds equal to these two lines.
   name_prefix = "ithildin-shadow"
   bucket      = "ithildin-runtime-shadow"
 

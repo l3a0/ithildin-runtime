@@ -1,21 +1,23 @@
-"""Shadow's routes file, `infra/shadow/routes.json`, and the command that writes it.
+"""Each AWS environment's routes file, `infra/<environment>/routes.json`, and the command that
+writes them.
 
-The file holds every route the shadow deployment's stage table needs, from
-`deployment_table` in `runtime/deployment.py`, so the queues and rules shadow's
-apply makes are the ones its workers read. `tests/test_shadow_routes.py` fails
-when the committed file differs from what this module writes. Rewrite it with
+A file holds every route the environment's deployment's stage table needs, from
+`deployment_table` in `runtime/deployment.py`, so the queues and rules its apply makes
+are the ones its workers read. `ROUTED` names the environments that have one: every row
+of `ENVIRONMENTS` that runs on AWS, shadow and paper today. `tests/test_environment_routes.py`
+fails when a committed file differs from what this module writes. Rewrite them all with
 
-    uv run python -m tests.support.shadow_routes_file
+    uv run python -m tests.support.environment_routes_file
 
 Each queue's visibility timeout is `Environment.visibility`, the value
 `runtime/entry.py` hands the SQS adapter, so a queue never hands a message out
 again while its worker still holds it.
 
-Rules only grow on shadow, as design.md's "Rules only grow, and a release checks
-them" says, so a rolled-back pin still finds every rule it needs. So the file holds
+Rules only grow on shadow, paper and live, as design.md's "Rules only grow, and a release
+checks them" says, so a rolled-back pin still finds every rule it needs. So a file holds
 the table's routes and every rule the committed file already holds, and a route the
 table drops keeps its rule and its reader's queue. What holds a rule against a hand
-edit or a revert that drops it from the file is the shadow apply job's guard,
+edit or a revert that drops it from the file is each apply job's guard,
 `infra/ci/refuse_route_deletes.py`, which refuses the plan before the apply, with the
 apply role's refusal of each delete as a backstop.
 
@@ -37,18 +39,24 @@ from ithildinruntime.core import EventKind, Route
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, deployment_table
 from ithildinruntime.runtime.loop import QueueSettings, routes, routes_file
 
-SHADOW = ENVIRONMENTS["shadow"]
+# Every environment on AWS, whose apply makes the queues and rules its routes file lists.
+ROUTED = tuple(name for name, place in ENVIRONMENTS.items() if place.machine is None)
 
-PATH = Path(__file__).parents[2] / "infra" / "shadow" / "routes.json"
-COMMAND = "uv run python -m tests.support.shadow_routes_file"
+INFRA = Path(__file__).parents[2] / "infra"
+COMMAND = "uv run python -m tests.support.environment_routes_file"
 
 # SQS's largest receive count.
 MAX_RECEIVES = 1000
 
 # EventBridge's default quota of rules on a bus, which Service Quotas lists as "Number of
-# rules". `tests/test_shadow_routes.py` fails once the file passes three quarters of it,
+# rules". `tests/test_environment_routes.py` fails once a file passes three quarters of it,
 # the warning that the quota is near, since rules only grow. A raised quota moves this.
 RULE_LIMIT = 300
+
+
+def path(environment: str) -> Path:
+    """Where `environment`'s routes file is committed, beside the configuration that reads it."""
+    return INFRA / environment / "routes.json"
 
 
 def kept(committed: str) -> tuple[Route, ...]:
@@ -66,24 +74,30 @@ def kept(committed: str) -> tuple[Route, ...]:
     return tuple(found)
 
 
-def text(committed: str | None = None) -> str:
+def text(environment: str, committed: str | None = None) -> str:
     """The file's exact text: the table's routes and every rule `committed` holds.
 
-    `committed` defaults to the file as it stands, or none where it does not exist.
+    `committed` defaults to the environment's file as it stands, or none where it does
+    not exist.
     """
+    place = ENVIRONMENTS[environment]
+    if place.machine is not None:
+        raise ValueError(f"{environment} runs on one machine with no AWS, so it has no routes")
     if committed is None:
-        committed = PATH.read_text() if PATH.exists() else '{"rules": []}'
+        written = path(environment)
+        committed = written.read_text() if written.exists() else '{"rules": []}'
     rules = (
-        *routes(deployment_table(SHADOW.deployment), SHADOW.deployment.name),
+        *routes(deployment_table(place.deployment), place.deployment.name),
         *kept(committed),
     )
     settings = QueueSettings(
-        visibility_timeout_seconds=SHADOW.visibility, max_receive_count=MAX_RECEIVES
+        visibility_timeout_seconds=place.visibility, max_receive_count=MAX_RECEIVES
     )
     queues = {r.reader: settings for r in rules}
-    return routes_file(rules, queues, SHADOW.bucket)
+    return routes_file(rules, queues, place.bucket)
 
 
 if __name__ == "__main__":
-    PATH.write_text(text())
-    print(f"wrote {PATH}")
+    for name in ROUTED:
+        path(name).write_text(text(name))
+        print(f"wrote {path(name)}")

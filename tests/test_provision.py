@@ -808,7 +808,7 @@ def test_each_machine_file_names_its_values_and_nothing_else(
         provision.read_machine()
 
 
-@pytest.mark.parametrize("name", ["shadow"])
+@pytest.mark.parametrize("name", ["shadow", "paper"])
 def test_the_environments_values_come_from_the_releases_table(name: str) -> None:
     """The committed file holds what the table, the bootstrap and the parameters' path say."""
     place = deployment.ENVIRONMENTS[name]

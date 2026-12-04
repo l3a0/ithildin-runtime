@@ -1,0 +1,7 @@
+# The environment's values host/ithildin_provision.py reads, from the release's table.
+environment = "paper"
+deployment = "paper"
+bucket = "ithildin-runtime-paper"
+group = "ithildin-paper-vm"
+hook = "ithildin-paper-launch"
+parameters = "/ithildin/paper/heartbeat"

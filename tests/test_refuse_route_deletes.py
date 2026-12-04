@@ -1,4 +1,4 @@
-"""The shadow apply job's guard refuses a plan that would remove or disable a route."""
+"""Shadow's and paper's apply jobs' guard refuses a plan that would remove or disable a route."""
 
 from __future__ import annotations
 
@@ -24,6 +24,8 @@ def _load() -> ModuleType:
 
 
 guard = _load()
+ON_SHADOW = ["--environment", "shadow"]
+RUNBOOK = Path(__file__).parents[1] / "docs" / "what-a-person-runs.md"
 
 
 def _plan(*changes: tuple[str, str, list[str]]) -> dict:
@@ -49,7 +51,7 @@ def _plan(*changes: tuple[str, str, list[str]]) -> dict:
 def test_a_delete_or_replace_of_a_routes_resource_is_refused(kind, actions) -> None:
     out = io.StringIO()
     plan = _plan((f'module.routes.{kind}.this["data-x"]', kind, actions))
-    assert guard.main(io.StringIO(json.dumps(plan)), out) == 1
+    assert guard.main(io.StringIO(json.dumps(plan)), out, ON_SHADOW) == 1
     assert f"module.routes.{kind}.this[…]: {'/'.join(actions)}" in out.getvalue()
     # The key, which can carry a value, is never printed.
     assert "data-x" not in out.getvalue()
@@ -67,7 +69,7 @@ def test_creates_updates_and_other_deletes_pass() -> None:
         ("aws_scheduler_schedule.due", "aws_scheduler_schedule", ["delete"]),
     )
     out = io.StringIO()
-    assert guard.main(io.StringIO(json.dumps(plan)), out) == 0
+    assert guard.main(io.StringIO(json.dumps(plan)), out, ON_SHADOW) == 0
 
 
 def _change(address: str, kind: str, actions: list[str], after: dict | None) -> dict:
@@ -79,7 +81,7 @@ def test_a_rule_left_disabled_is_refused(after) -> None:
     rule = 'module.routes.aws_cloudwatch_event_rule.this["data-x"]'
     plan = {"resource_changes": [_change(rule, "aws_cloudwatch_event_rule", ["update"], after)]}
     out = io.StringIO()
-    assert guard.main(io.StringIO(json.dumps(plan)), out) == 1
+    assert guard.main(io.StringIO(json.dumps(plan)), out, ON_SHADOW) == 1
     assert "module.routes.aws_cloudwatch_event_rule.this[…]: disable" in out.getvalue()
 
 
@@ -89,7 +91,7 @@ def test_a_rule_left_disabled_is_refused(after) -> None:
 def test_a_rule_left_enabled_or_unset_passes(after) -> None:
     rule = 'module.routes.aws_cloudwatch_event_rule.this["data-x"]'
     plan = {"resource_changes": [_change(rule, "aws_cloudwatch_event_rule", ["update"], after)]}
-    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 0
+    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO(), ON_SHADOW) == 0
 
 
 @pytest.mark.parametrize("unknown", [{"state": True}, {"is_enabled": True}])
@@ -103,7 +105,7 @@ def test_a_rule_whose_state_the_plan_does_not_know_yet_is_refused(unknown) -> No
     change["change"]["after_unknown"] = unknown
     plan = {"resource_changes": [change]}
     out = io.StringIO()
-    assert guard.main(io.StringIO(json.dumps(plan)), out) == 1
+    assert guard.main(io.StringIO(json.dumps(plan)), out, ON_SHADOW) == 1
     assert "module.routes.aws_cloudwatch_event_rule.this[…]: disable" in out.getvalue()
     assert "data-x" not in out.getvalue()
 
@@ -119,7 +121,7 @@ def test_a_rule_whose_state_the_plan_does_not_know_yet_is_refused(unknown) -> No
 def test_every_address_is_guarded_whatever_module_holds_it(address) -> None:
     kind = address.split(".")[-2]
     plan = _plan((address, kind, ["delete"]))
-    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 1
+    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO(), ON_SHADOW) == 1
 
 
 def test_a_rule_created_disabled_is_refused_wherever_it_sits() -> None:
@@ -127,41 +129,62 @@ def test_a_rule_created_disabled_is_refused_wherever_it_sits() -> None:
     rule = 'module.session_ready.aws_cloudwatch_event_rule.page["x"]'
     change = _change(rule, "aws_cloudwatch_event_rule", ["create"], {"state": "DISABLED"})
     plan = {"resource_changes": [change]}
-    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO()) == 1
+    assert guard.main(io.StringIO(json.dumps(plan)), io.StringIO(), ON_SHADOW) == 1
 
 
 def test_an_empty_plan_passes() -> None:
-    assert guard.main(io.StringIO(json.dumps({})), io.StringIO()) == 0
+    assert guard.main(io.StringIO(json.dumps({})), io.StringIO(), ON_SHADOW) == 0
 
 
-def _shadow_steps() -> list[dict]:
+def _steps(environment: str) -> list[dict]:
     jobs = yaml.safe_load(WORKFLOW.read_text())["jobs"]
-    return jobs["apply-shadow"]["steps"]
+    return jobs[f"apply-{environment}"]["steps"]
 
 
 def _run(steps: list[dict], name: str) -> dict:
     found = [s for s in steps if s.get("name") == name]
-    assert len(found) == 1, f"the shadow apply job has {len(found)} steps named {name!r}"
+    assert len(found) == 1, f"the apply job has {len(found)} steps named {name!r}"
     return found[0]
 
 
-def test_the_shadow_apply_job_runs_the_guard_on_the_plan_it_then_applies() -> None:
-    steps = _shadow_steps()
+@pytest.mark.parametrize("environment", guard.ENVIRONMENTS)
+def test_each_apply_job_runs_the_guard_on_the_plan_it_then_applies(environment: str) -> None:
+    steps = _steps(environment)
     names = [s.get("name") for s in steps]
     guard_name = "Refuse a plan that removes or disables a queue, rule, target or queue policy"
     assert names.index("Plan") < names.index(guard_name) < names.index("Apply")
     plan, guard_step, apply = _run(steps, "Plan"), _run(steps, guard_name), _run(steps, "Apply")
-    # The guard reads the plan file the Apply step applies, and nothing lets a failure pass.
+    # The guard reads the plan file the Apply step applies, names its own environment, and
+    # nothing lets a failure pass.
     assert " ".join(guard_step["run"].replace("\\\n", " ").split()) == (
-        'tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" '
-        "| python3 infra/ci/refuse_route_deletes.py"
+        f'tofu -chdir=infra/{environment} show -json "$RUNNER_TEMP/{environment}.tfplan" '
+        f"| python3 infra/ci/refuse_route_deletes.py --environment {environment}"
     )
-    assert '-out="$RUNNER_TEMP/shadow.tfplan"' in plan["run"]
+    assert f'-out="$RUNNER_TEMP/{environment}.tfplan"' in plan["run"]
     assert " ".join(apply["run"].replace("\\\n", " ").split()).endswith(
-        '"$RUNNER_TEMP/shadow.tfplan" > /dev/null'
+        f'"$RUNNER_TEMP/{environment}.tfplan" > /dev/null'
     )
     assert "auto-approve" not in apply["run"]
     for step in (plan, guard_step, apply):
         assert "continue-on-error" not in step and "if" not in step
     # bash adds pipefail, so a failed `tofu show` fails the guard too.
     assert yaml.safe_load(WORKFLOW.read_text())["defaults"]["run"]["shell"] == "bash"
+
+
+@pytest.mark.parametrize("environment", guard.ENVIRONMENTS)
+def test_a_refusal_names_its_environment_and_a_rollback_the_runbook_holds(environment) -> None:
+    out = io.StringIO()
+    plan = _plan(('module.routes.aws_sqs_queue.this["data"]', "aws_sqs_queue", ["delete"]))
+    assert guard.main(io.StringIO(json.dumps(plan)), out, ["--environment", environment]) == 1
+    said = out.getvalue().splitlines()[0]
+    assert f"rules only grow on {environment}," in said
+    section = f"Roll back a bad apply on {environment}"
+    assert f'"{section}" says.' in said
+    assert f"#### {section}\n" in RUNBOOK.read_text()
+
+
+@pytest.mark.parametrize("argv", [[], ["--environment", "test"]])
+def test_a_run_that_names_no_guarded_environment_is_refused(argv) -> None:
+    with pytest.raises(SystemExit) as ended:
+        guard.main(io.StringIO("{}"), io.StringIO(), argv)
+    assert ended.value.code == 2
