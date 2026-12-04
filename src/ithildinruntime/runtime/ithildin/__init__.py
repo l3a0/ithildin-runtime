@@ -22,8 +22,9 @@ and who may run it. This package holds the tool, its two reading commands in
 `switches.py`, the opening of a shadow account in `accounts.py` and a drill's
 record in `drills.py`, and the
 commands #354 to #356 add join it here. The two stops in
-`switches.py` write their blob before anything else, so a stop never waits on
-STS, GitHub or the journal.
+`switches.py` write their blob before anything else but the opening of the
+account's session, which asks STS to assume the account's role once, so a stop
+waits on no caller lookup, GitHub or the journal.
 
 1. **One tool, off the VM.** It runs under the person's own AWS login, as
    `runtime.save_answer` does, and reaches an account's bucket through
@@ -31,7 +32,12 @@ STS, GitHub or the journal.
    `ithildin-<environment>`, from the account's row, so a person signed in once
    reaches shadow's and paper's buckets each with its own account's role. A
    named profile also wins over keys a runbook step exported into the shell,
-   because botocore drops the environment's keys when a profile is named. It
+   because botocore drops the environment's keys when a profile is named. The
+   role is assumed under a session policy, `_policy`, that allows the four S3
+   actions `adapters.S3Store` needs on the account's own bucket and denies every
+   `ssm:`, `kms:` and `sts:` action, so a fault in the tool cannot read the
+   broker key, write a parameter or reach IAM. The profile itself stays the
+   role's, so code in the tool's process can still open a session of its own. It
    may import only `core`, `adapters`, `journal` and `runtime.opening`, the
    opening a backtest calls too, so a backtest and shadow open an account the
    same way. It reaches no part of the order path.
@@ -59,12 +65,23 @@ STS, GitHub or the journal.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import NoReturn, TextIO
 
-from ithildinruntime.adapters import NoProfile, S3Store, SystemTimer, of_login, profile_source
+from ithildinruntime.adapters import (
+    CannotNarrow,
+    NoLogin,
+    NoProfile,
+    NoRole,
+    RoleNotOpened,
+    S3Store,
+    SystemTimer,
+    of_profile,
+    profile_source,
+)
 from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .accounts import account_open
@@ -72,7 +89,15 @@ from .clears import Tools, halt_clear, stop_clear
 from .drills import drill_record
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
-from .switches import STOP_REASON, Unserved, strategy_off, strategy_on, switch_clear, switch_pull
+from .switches import (
+    STOP_REASON,
+    Unserved,
+    strategy_off,
+    strategy_on,
+    switch_clear,
+    switch_pull,
+    unopened,
+)
 
 __all__ = ["DONE", "PROFILE", "REFUSED", "UNREACHABLE", "UNSERVED", "USAGE", "main"]
 
@@ -88,6 +113,9 @@ UNSERVED = 4
 # The AWS profile each account is reached through, by its environment, as
 # docs/what-a-person-runs.md's `#### How to run the tool` says to set it up.
 PROFILE = "ithildin-{environment}"
+# The name of the session the tool opens on an account's role, which CloudTrail records.
+SESSION = "ithildin"
+_SETUP = "docs/what-a-person-runs.md's `#### How to run the tool`"
 
 # The two commands that stop trading, which take a default reason.
 _STOPS = {("switch", "pull"), ("strategy", "off")}
@@ -173,28 +201,69 @@ def _entry(text: str) -> int:
     return int(text)
 
 
+def _policy(bucket: str) -> str:
+    """The session policy of the tool's session on an account: its bucket's objects and listing.
+
+    It allows the actions `adapters.S3Store` calls need and nothing more: reading,
+    writing and deleting the bucket's objects, `head_object` included under
+    `s3:GetObject`, and listing it, which also makes S3 answer 404 rather than 403
+    for a key that holds nothing. It never allows `s3:*`, which would reach the
+    bucket's versions and retention. A session policy does not narrow what a
+    resource's policy grants to the session itself or to every principal, so the
+    deny of every `ssm:`, `kms:` and `sts:` action is what keeps the session from
+    the broker key, its key's decryption and another role. STS answers
+    `GetCallerIdentity`, which names the caller, under any deny. The bucket
+    encrypts with S3's own keys, so the deny of `kms:` stops no S3 call.
+    """
+    objects = {
+        "Effect": "Allow",
+        "Action": ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"],
+        "Resource": f"arn:aws:s3:::{bucket}/*",
+    }
+    listing = {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": f"arn:aws:s3:::{bucket}"}
+    deny = {"Effect": "Deny", "Action": ["kms:*", "ssm:*", "sts:*"], "Resource": "*"}
+    return json.dumps({"Version": "2012-10-17", "Statement": [objects, listing, deny]})
+
+
 def _tools(place: Account) -> Tools:
     """The tools a command runs with on a laptop: the account's AWS profile, and `gh`.
 
-    The profile is the account's environment's, `PROFILE`, opened by `of_login` as
-    it stands, with no session policy. A missing profile, and a login botocore cannot load, end
-    the command unreached in one line, which names the profile to add or the one
-    to sign in to: a role's profile is signed in through its `source_profile`.
+    The profile is the account's environment's, `PROFILE`. Its role is assumed
+    from the profile's `source_profile` under `_policy`, once, here. Each way
+    that fails ends the command unreached in one line, which names the profile
+    to add, to set up or to sign in to. A role's profile is signed in
+    through its `source_profile`. Only an error's code or type is said, never its
+    text, which can name the AWS account.
     """
     profile = PROFILE.format(environment=place.environment)
+    signed = profile
     try:
         signed = profile_source(profile) or profile
-        clients = of_login(profile, place.region)
-    except NoProfile:
+        clients = of_profile(profile, place.region, _policy(place.bucket), SESSION)
+    except NoProfile as error:
         raise Unreachable(
-            f"no AWS profile {profile} was found. Add it to ~/.aws/config as "
-            "docs/what-a-person-runs.md's `#### How to run the tool` says, and run it again"
+            f"no AWS profile {error.profile} was found. Add it to ~/.aws/config as {_SETUP} "
+            "says, and run it again"
         ) from None
-    try:
-        method = clients.method()
+    except (NoRole, CannotNarrow):
+        raise Unreachable(
+            f"the AWS profile {profile} names no role and source_profile to assume it from, so "
+            f"its session cannot be narrowed to the account's bucket. Set it up as {_SETUP} says, "
+            "and run it again"
+        ) from None
+    except NoLogin:
+        raise Unreachable(
+            f"no AWS login was found for profile {profile}. Sign in with aws login --profile "
+            f"{signed} and run it again"
+        ) from None
+    except RoleNotOpened as error:
+        raise Unreachable(
+            f"the role of profile {profile} was not opened ({error.code}). Sign in again with "
+            f"aws login --profile {signed} where the login has expired, or check that {signed} "
+            f"may assume the role, as {_SETUP} says, and run it again"
+        ) from None
     except Exception as error:
         # botocore raises here, before any request, for a login whose session it cannot load.
-        # Only the error's type is said, since its text can name the AWS account.
         name = type(error).__name__
         cure = (
             "Run the tool with uv run --locked --extra ithildin, which installs what an aws login "
@@ -205,11 +274,6 @@ def _tools(place: Account) -> Tools:
         raise Unreachable(
             f"the AWS login of profile {profile} could not be loaded ({name}). {cure}"
         ) from None
-    if method is None:
-        raise Unreachable(
-            f"no AWS login was found for profile {profile}. Sign in with aws login --profile "
-            f"{signed} and run it again"
-        )
     return Tools(S3Store(clients.s3(), place.bucket), clients.caller, GhCli(), SystemTimer().now)
 
 
@@ -271,7 +335,13 @@ def main(
             reason = STOP_REASON
         elif not reason:
             raise _Usage("--reason gives no reason")
-        made = tools(place)
+        try:
+            made = tools(place)
+        except Unreachable as error:
+            if (given.group, given.command) not in _STOPS:
+                raise
+            strategy = given.strategy if given.group == "strategy" else None
+            raise unopened(place, strategy, error) from None
         match given.group, given.command:
             case "halt", _:
                 halt_clear(made, place, given.haltid, reason, say)
