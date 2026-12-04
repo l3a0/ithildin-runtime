@@ -737,7 +737,8 @@ def test_the_cpu_baseline_is_the_baseline_of_every_machine_named_under_infra() -
     """
     root = Path(__file__).resolve().parents[1]
     named = machines_named_under(root / "infra")
-    assert named.get("shadow/vm.tf") == ["t4g.large"], named
+    # infra/modules/vm holds shadow's VM, which infra/shadow/vm.tf calls.
+    assert named.get("modules/vm/vm.tf") == ["t4g.large"], named
     for where, machines in named.items():
         for machine in machines:
             assert machine in BASELINES, f"add {machine}'s baseline from AWS's table to BASELINES"
@@ -745,7 +746,7 @@ def test_the_cpu_baseline_is_the_baseline_of_every_machine_named_under_infra() -
     assert CPU_LIMIT == round(0.75 * CPU_BASELINE, 9) == 0.225
     # The runbook's load row, the page on where each VM runs and load.py's own account of the
     # limit quote the limit and the baseline, so they move with them.
-    shadow = named["shadow/vm.tf"][0]
+    shadow = named["modules/vm/vm.tf"][0]
     quoted = {
         "docs/halts-and-drills.md": [
             f"passes {CPU_LIMIT:.1%}, which is 75% of the baseline of {CPU_BASELINE:.0%} "
