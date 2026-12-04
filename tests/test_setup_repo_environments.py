@@ -316,6 +316,10 @@ def test_an_owner_who_is_not_a_readable_user_stops_before_any_write(
     assert done.returncode == 1, done
     assert puts == []
     assert "paper-vm" not in after.get("envs", {})
+    if owner:
+        assert "o/r is owned by a Organization rather than a user, so no reviewer was set" in (
+            done.stderr
+        )
 
 
 def test_a_matching_environment_is_left_as_it_is(tmp_path: Path) -> None:
@@ -452,6 +456,15 @@ def test_a_read_that_fails_stops_before_any_write_and_keeps_the_wait_timer(
     assert f'"status":"{status}"' in done.stderr
     assert puts == []
     assert after["envs"]["paper-vm"] == env
+
+
+def test_a_dry_run_stops_where_a_read_fails_as_a_real_run_does(tmp_path: Path) -> None:
+    state = {"owner": USER, "fail_gets": [1], "envs": {"paper-vm": _env()}}
+    done, puts, _ = _run(tmp_path, state, dry_run=True, whole_section=True)
+    assert done.returncode == 1, done
+    assert "paper-vm cannot be read, so the script stops here (gh answered:" in done.stderr
+    assert "[dry-run]" not in done.stdout
+    assert puts == []
 
 
 def test_the_whole_section_makes_a_new_environment_that_admits_main_behind_the_owner(
