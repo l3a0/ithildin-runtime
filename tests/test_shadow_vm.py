@@ -98,35 +98,42 @@ def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
     assert len(re.findall(r'^module "\w+" \{', CALL, re.MULTILINE)) == 1
 
 
-# Each input the module checks by a pattern, and the pattern written out. A widened pattern
-# lets through a value the environment's bootstrap or AWS refuses only at the apply, and
-# the module's refusal runs each feed one value, which cannot tell every widening apart.
-INPUT_PATTERNS = {
-    "environment": "^[a-z]+$",
-    "host_files": "^[0-9a-f]{64}$",
-    "host_commit": "^[0-9a-f]{40}$",
-    "lake_bucket": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$",
-    "lake_prefix": "^[a-z0-9][a-z0-9-]*$",
+# Each check the module makes on an input, written out. A widened check lets through a value
+# the environment's bootstrap or AWS refuses only at the apply, and the module's refusal
+# runs each feed one value, which cannot tell every widening apart.
+INPUT_CHECKS = {
+    "environment": 'can(regex("^[a-z]+$", var.environment))',
+    "name_prefix": 'var.name_prefix == "ithildin-${var.environment}"',
+    "capacity": "contains([0, 1], var.capacity)",
+    "host_files": (
+        "length(var.host_files) > 0 && alltrue([for sha in values(var.host_files) :"
+        ' can(regex("^[0-9a-f]{64}$", sha))])'
+    ),
+    "host_commit": 'can(regex("^[0-9a-f]{40}$", var.host_commit))',
+    "lake_bucket": 'can(regex("^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", var.lake_bucket))',
+    "lake_prefix": 'can(regex("^[a-z0-9][a-z0-9-]*$", var.lake_prefix))',
 }
 
 
-def test_the_modules_inputs_are_checked_by_the_patterns_written_here() -> None:
-    """Each pattern is exactly the one written here, and is shadow's own where shadow checks.
+def conditions(text: str) -> dict[str, list[str]]:
+    """Each variable's validation conditions, by the variable's name."""
+    blocks = re.findall(r'^variable "(\w+)" \{\n(.*?)^\}', text, re.MULTILINE | re.DOTALL)
+    check = re.compile(r"^    condition +=\s*(.+)$", re.MULTILINE)
+    return {name: check.findall(body) for name, body in blocks}
+
+
+def test_the_modules_inputs_are_checked_by_the_conditions_written_here() -> None:
+    """Each input's check is exactly the one written here, and shadow's own where it checks.
 
     The module's tftest has a run per input showing its check refuses a value. This holds
-    what the check lets through, so a pattern widened in either file fails here.
+    each check's whole condition, so a check widened in either file fails here.
     """
-    module = (MODULE / "variables.tf").read_text()
-    shadow = (SHADOW / "variables.tf").read_text()
-    for name, pattern in INPUT_PATTERNS.items():
-        block = re.search(rf'^variable "{name}" \{{\n(.*?)^\}}', module, re.MULTILINE | re.DOTALL)
-        assert block, name
-        assert re.findall(r'regex\("([^"]*)"', block.group(1)) == [pattern], name
-        own = re.search(rf'^variable "{name}" \{{\n(.*?)^\}}', shadow, re.MULTILINE | re.DOTALL)
-        if own:
-            assert re.findall(r'regex\("([^"]*)"', own.group(1)) == [pattern], name
-    checked = re.findall(r'regex\("[^"]*", (?:sha|var\.(\w+))\)', module)
-    assert sorted(n or "host_files" for n in checked) == sorted(INPUT_PATTERNS)
+    module = conditions((MODULE / "variables.tf").read_text())
+    assert module == {name: [check] for name, check in INPUT_CHECKS.items()}
+    shadow = conditions((SHADOW / "variables.tf").read_text())
+    for name, checks in shadow.items():
+        if name in INPUT_CHECKS and checks:
+            assert checks == [INPUT_CHECKS[name]], name
 
 
 # Each resource infra/shadow's root declared for its VM at cd9bebc, before the move. Shadow's

@@ -57,8 +57,22 @@ def test_the_plan_gives_the_templates_newest_version_before_the_apply() -> None:
 @pytest.mark.parametrize("target", ["group", "template"])
 @pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
 def test_a_plan_that_deletes_or_replaces_the_vm_is_refused(target, actions) -> None:
-    with pytest.raises(SystemExit, match="deletes or replaces"):
+    with pytest.raises(SystemExit, match="deletes, replaces or forgets"):
         rollout.classify(plan(**{target: actions}))
+
+
+@pytest.mark.parametrize("actions", [["forget"], ["forget", "create"], ["create", "forget"]])
+@pytest.mark.parametrize("address", ["module.vm.aws_vpc.vm", "module.vm.aws_autoscaling_group.vm"])
+def test_a_plan_that_forgets_a_resource_of_the_vm_is_refused(address, actions) -> None:
+    """A removed block, or destroy = false, plans a forget, which leaves the resource running.
+
+    The apply would then build a second network or group beside it, and the old group's VM
+    would run outside the state, out of reach of the capacity that takes the VM down.
+    """
+    kind = address.split(".")[-2]
+    row = {"address": address, "type": kind, "change": {"actions": actions}}
+    with pytest.raises(SystemExit, match=f"forgets {re.escape(address)} "):
+        rollout.classify({"resource_changes": [row]})
 
 
 @pytest.mark.parametrize(
@@ -81,9 +95,11 @@ def test_a_delete_of_any_resource_of_the_vm_is_refused_at_any_address(kind, addr
         "change": {"actions": ["create"]},
     }
     left = {"address": address, "type": kind, "change": {"actions": ["delete"]}}
-    with pytest.raises(SystemExit, match=f"deletes or replaces {re.escape(address)},") as refused:
+    with pytest.raises(SystemExit, match=f"forgets {re.escape(address)} ") as refused:
         rollout.classify({"resource_changes": [moved, left]})
-    assert '"Roll back a bad apply on shadow"' in str(refused.value)
+    section = "Roll back a bad apply on shadow"
+    assert f'"{section}"' in str(refused.value)
+    assert f"\n#### {section}\n" in (ROOT / "docs" / "what-a-person-runs.md").read_text()
 
 
 def test_the_plan_of_the_move_into_the_module_reads_as_no_change_to_the_vm() -> None:
@@ -295,18 +311,24 @@ def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() ->
     """A plan names the group and the template by their address in shadow's configuration.
 
     An address the plan never holds reads as no change, so a template change would start
-    no refresh, and the rollout would only check. The kinds whose delete is refused are
-    every kind the module's vm.tf declares, so a resource added there is refused too.
+    no refresh, and the rollout would only check. The kinds whose delete or forget is
+    refused are every kind the module declares that leaves the state only by a delete, so a
+    resource added in any of its files is refused too. A kind the apply role may delete
+    would be left out of both on purpose.
     """
     shadow = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
-    module = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
+    module_dir = ROOT / "infra" / "modules" / "vm"
+    module = (module_dir / "vm.tf").read_text()
     calls = re.findall(r'^module "(\w+)" \{\n  source = "\.\./modules/vm"$', shadow, re.MULTILINE)
     assert calls == ["vm"]
     assert rollout.GROUP == "module.vm.aws_autoscaling_group.vm"
     assert rollout.TEMPLATE == "module.vm.aws_launch_template.vm"
-    kinds = re.findall(r'^resource "(\w+)" "\w+" \{', module, re.MULTILINE)
-    assert set(rollout.KINDS) == set(kinds)
-    assert len(rollout.KINDS) == len(kinds)
+    every = "\n".join(p.read_text() for p in sorted(module_dir.glob("*.tf")))
+    blocks = re.findall(r'^resource "(\w+)" "\w+" \{\n(.*?)^\}', every, re.MULTILINE | re.DOTALL)
+    kept = {kind for kind, body in blocks if "destroy = false" not in body}
+    assert kept
+    assert set(rollout.KINDS) == kept
+    assert len(set(rollout.KINDS)) == len(rollout.KINDS)
     for address in (rollout.GROUP, rollout.TEMPLATE):
         call, kind, name = address.removeprefix("module.").split(".")
         assert call == "vm"

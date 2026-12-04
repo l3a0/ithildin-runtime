@@ -773,7 +773,7 @@ run "a_name_prefix_of_another_environment_is_refused" {
 }
 
 # Each run below shows that one input's check refuses a value. What each check lets through
-# is held by tests/test_shadow_vm.py, which pins every pattern's text.
+# is held by tests/test_shadow_vm.py, which pins every check's whole condition.
 run "an_environment_that_is_not_one_lowercase_word_is_refused" {
   command = plan
 

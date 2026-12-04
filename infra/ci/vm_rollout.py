@@ -8,8 +8,9 @@ the version the group named before it started. So the shadow apply job does four
    the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
    version before the apply. `create` is a plan that creates the group or raises its
    capacity, and `refresh` one that changes the launch template of a group that exists.
-   It refuses a plan that deletes or replaces the group, the template or a resource of the
-   VM's network, which the apply role could not carry out.
+   It refuses a plan that deletes, replaces or forgets the group, the template or a
+   resource of the VM's network. The apply role could not carry out a delete, and a forget
+   leaves the old one running outside the state while the apply builds another.
 2. `wait-create` waits, after such an apply, until the group's VM is in service, which it
    is only once the VM completed its launch hook.
 3. `refresh` starts an instance refresh when the apply made a newer template version than
@@ -53,13 +54,14 @@ from collections.abc import Callable, Sequence
 # tests/test_vm_rollout.py holds them to that call.
 GROUP = "module.vm.aws_autoscaling_group.vm"
 TEMPLATE = "module.vm.aws_launch_template.vm"
-# Every kind infra/modules/vm/vm.tf declares: the VM's network, its template and its group.
-# The apply role may delete none of them, so a delete of one is refused at any address,
-# before the apply creates anything. A later change that drops or mistypes a moved block
-# then stops here rather than part way through the apply. A revert of the move into
+# Every kind infra/modules/vm declares that leaves the state only by a delete: the VM's
+# network, its template and its group. The apply role may delete none of them, so a plan
+# that deletes or forgets one is refused at any address, before the apply creates anything.
+# A later change that drops or mistypes a moved block then stops here rather than part way
+# through the apply. A revert of the move into
 # infra/modules/vm keeps this, as docs/what-a-person-runs.md's "Roll back a bad apply on
-# shadow" says. tests/test_vm_rollout.py holds the list to the file. The image build's
-# records are left out: they leave the state without being deleted.
+# shadow" says. tests/test_vm_rollout.py holds the list to the module. The image build's
+# records are left out: they leave the state by a forget, as they are meant to.
 KINDS = (
     "aws_vpc",
     "aws_internet_gateway",
@@ -71,6 +73,9 @@ KINDS = (
     "aws_launch_template",
     "aws_autoscaling_group",
 )
+# The actions a plan may take on a resource of those kinds. A delete, a replace and a
+# forget are each refused.
+ALLOWED = {"no-op", "read", "create", "update"}
 POLL = 30.0
 # AWS's terminal states of an instance refresh.
 ENDED = {"Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFailed"}
@@ -102,12 +107,15 @@ def classify(plan: dict) -> tuple[str, int]:
     for change in plan.get("resource_changes", []):
         kind = change.get("type")
         if kind in KINDS or change["address"] in (GROUP, TEMPLATE):
-            if "delete" in change["change"]["actions"]:
+            actions = change["change"]["actions"]
+            if not set(actions) <= ALLOWED:
                 address = change["address"]
                 raise SystemExit(
-                    f"the plan deletes or replaces {address}, which no apply may do. A move"
-                    " whose moved block is missing plans one, as docs/what-a-person-runs.md's"
-                    ' "Roll back a bad apply on shadow" says'
+                    f"the plan deletes, replaces or forgets {address} ({', '.join(actions)}),"
+                    " which no apply may do. A move whose moved block is missing plans this,"
+                    " and so does a change that forces a replacement, whose attributes the"
+                    " plan's summary lists. docs/what-a-person-runs.md's"
+                    ' "Roll back a bad apply on shadow" says what to do'
                 )
     changes = {
         change["address"]: change["change"]
