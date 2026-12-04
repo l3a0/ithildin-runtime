@@ -82,6 +82,12 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "absent-partition": Drill("An absent partition", "paper", push=False),
         "push-topic": Drill("The push topic", "paper", push=True),
         "stored-halt": Drill("A stage stored a halt that names no earlier one", "paper", push=True),
+        "move-flag": Drill(
+            "A close, or a quote's midpoint, past the written multiple of the lookback's "
+            "standard deviation, which alerts and halts nothing",
+            "paper",
+            push=True,
+        ),
         "switch-cancel-late": Drill(
             "A cancel the kill switch's pass waits on, left pending past its deadline",
             "paper",

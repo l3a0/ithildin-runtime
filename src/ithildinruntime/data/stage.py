@@ -17,6 +17,10 @@ things, in order.
    a first capture already stored. Settings that could not be built from the
    strategies' files halt here too, at each decision, so the reason is stored
    as the decision's result rather than lost with a worker that fails to start.
+   A worker may wrap the read, as shadow's does with its move drill blob. The
+   reading then names each blob besides the lake that shaped it, which the
+   result header names in its inputs, and why any of them halts the decision,
+   which holds whichever capture counts, because a redelivery reads the same blobs.
 3. **It stores the snapshot** through `core.Storage`'s rule for a capturing
    stage. The first capture wins, and a later read that differs, even only in
    its read time, is stored under its own attempt number, which alarms. The
@@ -83,9 +87,9 @@ from ithildinruntime.core import (
     sha256_of,
 )
 
-from .source import LakeSource, judge
+from .source import Reading, judge
 
-__all__ = ["COMPARED", "SNAPSHOT", "STAGE", "DataStage", "differences"]
+__all__ = ["COMPARED", "SNAPSHOT", "STAGE", "DataStage", "Source", "differences"]
 
 STAGE = DATA_STAGE
 SNAPSHOT = SNAPSHOT_OUTPUT
@@ -115,16 +119,29 @@ class _Item(Protocol):
     decision_at: datetime
 
 
+class Source(Protocol):
+    """The read the stage calls: `LakeSource`, or a caller's wrapper of it."""
+
+    @property
+    def instruments(self) -> tuple[InstrumentId, ...]: ...
+
+    @property
+    def measured(self) -> bool: ...
+
+    def read(self, decision_at: datetime, report: Progress) -> Reading: ...
+
+
 class DataStage:
     """The handler the receive loop calls for data's stage, for any number of decisions at once.
 
     `source` is the read, or the `Halt` that refused its settings, which every
-    decision then raises.
+    decision then raises. Its reading's `inputs` are the blobs besides the lake
+    that shaped it, which the result header names.
     """
 
     def __init__(
         self,
-        source: LakeSource | Halt,
+        source: Source | Halt,
         storage: Storage,
         clock: Clock,
         *,
@@ -159,7 +176,7 @@ class DataStage:
             stage=STAGE,
             kind=str(StageKind.CAPTURING),
             decision_at=at,
-            inputs={},
+            inputs={ref.key: ref.sha256 for ref in reading.inputs},
             release=self._release,
             config_hashes=self._config_hashes,
         )
@@ -190,6 +207,7 @@ class DataStage:
                 self._config_hashes,
                 source.measured,
             )
+        reasons = (*reasons, *reading.input_halts)
         halt = None
         if reasons:
             halt = self._storage.halt_record(Halt("; ".join(reasons)), cause=stored.counts)

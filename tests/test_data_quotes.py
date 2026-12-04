@@ -216,6 +216,7 @@ def _entry_point(lake: Path, tmp_path: Path) -> tuple[DecisionResult, Snapshot]:
     alarms = Alarms()
     clock = HistoryClock(readings=None)
     handler = data_handler(
+        mode=Mode.BACKTEST,
         bucket=buckets.lake,
         live=buckets.live,
         mirror=tmp_path / "mirror",

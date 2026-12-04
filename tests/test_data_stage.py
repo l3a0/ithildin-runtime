@@ -925,6 +925,7 @@ def test_a_change_to_one_strategys_file_leaves_every_other_strategys_hash_in_dat
     for name, table in tables.items():
         _, storage, _ = stage(lake, tmp_path / name)
         handler = data_handler(
+            mode=Mode.BACKTEST,
             bucket=FolderBucket(lake),
             live=FolderBucket(tmp_path / "no-live"),
             mirror=tmp_path / name / "mirror",
@@ -958,6 +959,7 @@ def test_the_entry_points_handler_reads_through_the_bucket_it_is_given(
 ) -> None:
     made, storage, _ = stage(lake, tmp_path)
     handler = data_handler(
+        mode=Mode.BACKTEST,
         bucket=FolderBucket(lake),
         live=FolderBucket(tmp_path / "no-live"),
         mirror=tmp_path / "other-mirror",

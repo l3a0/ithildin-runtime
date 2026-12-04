@@ -582,6 +582,10 @@ A blob that cannot be read halts every order, naming what is wrong: bytes that a
 
 A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/faults.json`, which a person writes by hand. So `read_drill` reads it rather than the codec, and takes each time written with a `Z`, to the second or with up to six fractional digits. [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) gives its form.
 
+#### The move drill blob
+
+The move flag a drill plants in shadow's data for one run is a blob at `runs/<deployment>/<run>/drills/move.json`, which a person writes by hand too. So `read_move_drill`, beside `read_drill`, reads it rather than the codec. It holds four members: `format`, which is 1, `decision_at`, a time written as `read_drill` takes one, `instrument`, one the run reads, and `multiple`, a string of digits above 0. Shadow's data worker reads it at each decision, as `ShadowMoveDrill` in `runtime/data_worker.py` says, and names it in data's result header at the decision it names. [Drill the move flag on shadow](../what-a-person-runs.md#drill-the-move-flag-on-shadow) gives its steps.
+
 #### The stress move's record
 
 Each measurement of a strategy's stress move is one `[[record]]` table of `core/stress_moves.toml`, a tracked file the release carries. A record is never removed or changed, so `tests/test_stress.py` pins every one by hand. One found wrong gains `withdrawn` with the reason, and no longer counts toward the largest m.
@@ -755,6 +759,7 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | The session-start comparison's result, holding the sequence number and hash it compared | `runs/<deployment>/<run>/comparison.json` |
 | A halt of the run, such as the supervisor's on an order in doubt or a cancel unsettled past its deadline, and the run's stop | `runs/<deployment>/<run>/halt.json`, `runs/<deployment>/<run>/stop.json` |
 | The faults a drill hands shadow's simulated broker for one run, which the owner writes and execution reads at each build of the broker, as [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch) says | `runs/<deployment>/<run>/drills/faults.json` |
+| The move flag a drill plants in shadow's data at one decision of a run, which the owner writes and data reads at each decision, as [Drill the move flag on shadow](../what-a-person-runs.md#drill-the-move-flag-on-shadow) says | `runs/<deployment>/<run>/drills/move.json` |
 | A supervisor's start record, one per start of the supervisor on a boot of its machine whose hold finished | `runs/<deployment>/<run>/starts/<boot>/<count>.json`, with the count padded to six digits |
 | The supervisor's record of one run of the outcome match and the retiring check, which only its role may create | `runs/<deployment>/<run>/match/<UTC time>.json` |
 | A stage's decision result, which holds its halt when it has one | `runs/<deployment>/<run>/<decision>/<stage>/result.json` |

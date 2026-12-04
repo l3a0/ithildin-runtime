@@ -29,6 +29,7 @@ __all__ = [
     "book_snapshot_key",
     "broker_read_key",
     "drill_faults_key",
+    "drill_move_key",
     "caps_key",
     "checkpoint_key",
     "claim_key",
@@ -286,6 +287,11 @@ def run_halt_key(deployment: str, run: str) -> str:
 def drill_faults_key(deployment: str, run: str) -> str:
     """The faults a drill hands shadow's simulated broker for one run, which the owner writes."""
     return f"{_run_prefix(deployment, run)}/drills/faults.json"
+
+
+def drill_move_key(deployment: str, run: str) -> str:
+    """The move flag a drill plants in one decision of shadow's run, which the owner writes."""
+    return f"{_run_prefix(deployment, run)}/drills/move.json"
 
 
 def run_stop_key(deployment: str, run: str) -> str:

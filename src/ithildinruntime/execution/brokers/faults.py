@@ -9,12 +9,16 @@ A count is of the calls made on one `SimulatedAccount` in one process, from 1.
 A cancel fault with an end, `CancelUntil`, is judged by time instead, so it
 holds across a restart and ends with no one deleting it. Shadow reads its
 lost cancel confirmations from a run's drill blob, which `read_drill` reads.
+
+`read_move_drill` reads shadow's other drill blob, which plants one move flag
+in data's snapshot at one decision, so a drill's two blobs are read in one place.
 """
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -38,9 +42,11 @@ __all__ = [
     "FillPart",
     "ForeignOrder",
     "Late",
+    "MoveDrill",
     "OrderFault",
     "ReadFault",
     "read_drill",
+    "read_move_drill",
 ]
 
 # The reads a fault can name. A search for an order reads `orders`, so it counts as one.
@@ -304,15 +310,80 @@ def read_drill(data: bytes) -> Faults:
 
 def _utc_second(value: object, order: str) -> datetime:
     """`value` read as a UTC time written with a `Z`, with up to six fractional digits or none."""
+    at = _utc(value)
+    if at is None:
+        raise ValueError(
+            f"the fault of {order} ends at {value!r}, not a UTC time such as 2026-12-04T20:48:00Z"
+        )
+    return at
+
+
+def _utc(value: object) -> datetime | None:
+    """`value` read as a UTC time written with a `Z`, or `None` where it is not one."""
     if isinstance(value, str):
         for form in (_UTC_SECOND, _UTC_MICROSECOND):
             try:
                 return datetime.strptime(value, form).replace(tzinfo=UTC)
             except ValueError:
                 continue
-    raise ValueError(
-        f"the fault of {order} ends at {value!r}, not a UTC time such as 2026-12-04T20:48:00Z"
-    )
+    return None
+
+
+@dataclass(frozen=True)
+class MoveDrill:
+    """The one move flag a drill plants in shadow's data: at which decision, on what, how far.
+
+    `multiple` stands in for the written spike multiple when the midpoint of
+    `instrument`'s quote at `decision_at` is judged, and for nothing else.
+    """
+
+    decision_at: datetime
+    instrument: InstrumentId
+    multiple: Decimal
+
+
+_MOVE_MEMBERS = {"format", "decision_at", "instrument", "multiple"}
+# A multiple is digits, with a fraction or none, so a float's rounding never reaches the rule.
+_MULTIPLE = re.compile(r"[0-9]+(\.[0-9]+)?")
+
+
+def read_move_drill(data: bytes, instruments: Collection[str]) -> MoveDrill:
+    """The move flag a run's drill blob plants, or `ValueError` saying why it plants none.
+
+    The blob is a JSON object of four members: `format`, which is 1,
+    `decision_at`, a UTC time written with a `Z` as `read_drill` takes one,
+    `instrument`, one of `instruments`, which are those the run reads, and
+    `multiple`, a decimal above 0 written as a string of digits, such as
+    `"0.5"`. Nothing else is read, and any other member is refused.
+    """
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"it is not JSON: {error}") from None
+    except RecursionError:
+        raise ValueError("it is not JSON this reader can take, since it nests too deeply") from None
+    if not isinstance(body, dict) or set(body) != _MOVE_MEMBERS:
+        raise ValueError(
+            'it is not an object of exactly "format", "decision_at", "instrument" and "multiple"'
+        )
+    if body["format"] != DRILL_FORMAT or type(body["format"]) is not int:
+        raise ValueError(f"its format is {body['format']!r}, not {DRILL_FORMAT}")
+    decision_at = _utc(body["decision_at"])
+    if decision_at is None:
+        raise ValueError(
+            f"its decision_at is {body['decision_at']!r}, not a UTC time such as "
+            "2026-12-04T20:40:00Z"
+        )
+    instrument = body["instrument"]
+    if not isinstance(instrument, str) or instrument not in instruments:
+        read = ", ".join(sorted(instruments))
+        raise ValueError(f"its instrument is {instrument!r}, not one the run reads, {read}")
+    multiple = body["multiple"]
+    if not isinstance(multiple, str) or not _MULTIPLE.fullmatch(multiple):
+        raise ValueError(f'its multiple is {multiple!r}, not a string of digits such as "0.5"')
+    if Decimal(multiple) <= 0:
+        raise ValueError(f"its multiple is {multiple}, not above 0")
+    return MoveDrill(decision_at, InstrumentId(instrument), Decimal(multiple))
 
 
 def _count(value: object, what: str) -> None:
