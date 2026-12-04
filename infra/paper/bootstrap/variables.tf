@@ -46,3 +46,9 @@ variable "lake_prefix" {
   default     = "lake"
   nullable    = false
 }
+
+variable "push_destination_arn" {
+  description = "The ARN of ithildin-paper-push, the API destination to paper's push topic, which the owner creates in step 5 of docs/what-a-person-runs.md's paper setup. The promotion check pages through it. It has no default, so an apply without it fails."
+  type        = string
+  nullable    = false
+}

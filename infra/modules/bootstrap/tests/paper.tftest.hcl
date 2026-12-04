@@ -55,6 +55,16 @@ override_resource {
   values = { arn = "arn:aws:iam::000000000000:role/ithildin-paper-vm" }
 }
 
+override_resource {
+  target = aws_iam_role.promotion_route[0]
+  values = { arn = "arn:aws:iam::000000000000:role/ithildin-paper-promotion-route" }
+}
+
+override_resource {
+  target = aws_sqs_queue.promotion_dead_letter[0]
+  values = { arn = "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-promotion-dead" }
+}
+
 # infra/paper/bootstrap's inputs, with example buckets.
 variables {
   environment      = "paper"
@@ -65,6 +75,10 @@ variables {
   simulated_broker = false
   replay_reads     = false
   lake_bucket      = "example-lake"
+
+  promote_from         = "shadow"
+  promotion_workflow   = "promote.yml"
+  push_destination_arn = "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-paper-push/11111111-2222-3333-4444-555555555555"
 }
 
 run "the_apply_role_trusts_infra_yml_in_the_paper_environment_on_main_and_paper_has_no_deploy_role" {
@@ -229,6 +243,138 @@ run "each_role_holds_exactly_its_reviewed_policy" {
     condition     = aws_iam_policy.vm_change[0].name == "ithildin-paper-vm-change-vm"
     error_message = "Paper's VM change role's managed policy is not named ithildin-paper-vm-change-vm."
   }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.promotion[0].policy) == jsondecode(file("${path.module}/tests/policies/paper/promotion.json"))
+    error_message = "Paper's promotion role's policy differs from tests/policies/paper/promotion.json."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.promotion_route[0].policy) == jsondecode(file("${path.module}/tests/policies/paper/promotion-route.json"))
+    error_message = "The promotion check's route role's policy differs from tests/policies/paper/promotion-route.json."
+  }
+}
+
+run "the_promotion_role_trusts_promote_yml_in_the_paper_promotion_environment_on_main" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role.promotion[0].assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Federated = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com" }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:l3a0@5200900/ithildin-runtime@1437672674:environment:paper-promotion:job_workflow_ref:l3a0/ithildin-runtime/.github/workflows/promote.yml@refs/heads/main"
+        }
+      }
+    }]
+    error_message = "Paper's promotion role's trust is not exactly promote.yml in the paper-promotion environment on main."
+  }
+
+  assert {
+    condition     = aws_iam_role.promotion[0].name == "ithildin-paper-promotion"
+    error_message = "Paper's promotion role is not named ithildin-paper-promotion, the name paper's bucket admits."
+  }
+}
+
+run "the_promotion_check_pages_a_silent_day_and_each_reason_by_email_and_push" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.promotion_silent[0].alarm_name == "ithildin-paper-promotion-silent"
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].namespace == "Ithildin/Promotion"
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].metric_name == "Ran"
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].statistic == "Sum"
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].period == 86400
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].evaluation_periods == 1
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].threshold == 1
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].comparison_operator == "LessThanThreshold"
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].treat_missing_data == "breaching"
+      && aws_cloudwatch_metric_alarm.promotion_silent[0].alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"])
+    )
+    error_message = "The promotion check's silence alarm does not fire on a day with no report, or does not email."
+  }
+
+  assert {
+    condition = alltrue([for reason in ["paper-not-clear", "blocked", "read-failed", "check-failed"] :
+      aws_cloudwatch_metric_alarm.promotion_refused[reason].alarm_name == "ithildin-paper-promotion-${reason}"
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].metric_name == "Refused"
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].dimensions["Reason"] == reason
+      && length(aws_cloudwatch_metric_alarm.promotion_refused[reason].dimensions) == 1
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].threshold == 1
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].period == 3600
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].evaluation_periods == 10
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].datapoints_to_alarm == 1
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].comparison_operator == "GreaterThanOrEqualToThreshold"
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].treat_missing_data == "notBreaching"
+      && aws_cloudwatch_metric_alarm.promotion_refused[reason].alarm_actions == toset(["arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"])
+      && startswith(aws_cloudwatch_metric_alarm.promotion_refused[reason].alarm_description, "paper: the promotion job refused to promote, for ${reason}: ")
+    ]) && length(aws_cloudwatch_metric_alarm.promotion_refused) == 4
+    error_message = "A reason the job reports has no alarm of its own that fires on one refusal and emails."
+  }
+
+  assert {
+    condition = alltrue([for page in ["silent", "paper-not-clear", "blocked", "read-failed", "check-failed"] :
+      jsondecode(aws_cloudwatch_event_rule.promotion[page].event_pattern).resources == ["arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-promotion-${page}"]
+      && jsondecode(aws_cloudwatch_event_rule.promotion[page].event_pattern).detail == { state = { value = ["ALARM"] } }
+      && aws_cloudwatch_event_target.promotion[page].arn == "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-paper-push/11111111-2222-3333-4444-555555555555"
+      && aws_cloudwatch_event_target.promotion[page].dead_letter_config[0].arn == "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-promotion-dead"
+      && startswith(jsondecode(aws_cloudwatch_event_target.promotion[page].input_transformer[0].input_template), "paper: the promotion job ")
+      && endswith(jsondecode(aws_cloudwatch_event_target.promotion[page].input_transformer[0].input_template), "\nAt <time>: <reason>")
+    ]) && length(aws_cloudwatch_event_target.promotion) == 5
+    error_message = "An alarm of the promotion check does not push its own first line through paper's push destination."
+  }
+
+  assert {
+    condition     = aws_iam_role.promotion_route[0].permissions_boundary == "arn:aws:iam::000000000000:policy/ithildin-paper-session-ready-route-boundary"
+    error_message = "The promotion check's route role does not take the route boundary."
+  }
+
+  # Only the promotion check's own five rules may take the route role or fill its queue.
+  assert {
+    condition = jsondecode(aws_iam_role.promotion_route[0].assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = "000000000000" }
+        ArnEquals    = { "aws:SourceArn" = [for page in ["blocked", "check-failed", "paper-not-clear", "read-failed", "silent"] : "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-promotion-${page}"] }
+      }
+    }]
+    error_message = "The promotion check's route role trusts more than its own five rules."
+  }
+
+  assert {
+    condition = jsondecode(aws_sqs_queue_policy.promotion_dead_letter[0].policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sqs:SendMessage"
+      Resource  = "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-promotion-dead"
+      Condition = { ArnEquals = { "aws:SourceArn" = [for page in ["blocked", "check-failed", "paper-not-clear", "read-failed", "silent"] : "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-promotion-${page}"] } }
+    }]
+    error_message = "The promotion check's dead-letter queue admits more than its own five rules."
+  }
+
+  # The topic admits this account's budgets, and the promotion check's five alarms by name.
+  assert {
+    condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement[1] == {
+      Sid       = "AdmitThePromotionChecksAlarms"
+      Effect    = "Allow"
+      Principal = { Service = "cloudwatch.amazonaws.com" }
+      Action    = "SNS:Publish"
+      Resource  = "arn:aws:sns:us-east-1:000000000000:ithildin-paper-alarms"
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = "000000000000" }
+        ArnEquals = { "aws:SourceArn" = [for page in ["blocked", "check-failed", "paper-not-clear", "read-failed", "silent"] :
+          "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-promotion-${page}"
+        ] }
+      }
+    } && length(jsondecode(aws_sns_topic_policy.alarms.policy).Statement) == 2
+    error_message = "Paper's alarm topic admits more than its budgets and the promotion check's five alarms."
+  }
 }
 
 run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_changes" {
@@ -239,7 +385,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
   # carries RefuseChangingTheVM like every role but the VM change role.
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.promotion[0].policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : length(setsubtract([
         "RefuseTheBrokerKey",
@@ -279,7 +425,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.promotion[0].policy],
       [aws_iam_role_policy.vm_change[0].policy, aws_iam_policy.vm_change[0].policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : alltrue([for s in jsondecode(p).Statement :
@@ -321,7 +467,7 @@ run "only_the_vm_change_role_holds_a_managed_policy" {
   }
 
   assert {
-    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "vm", "image", "vm-change", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"]))
+    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "vm", "image", "vm-change", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor", "promotion", "promotion-route"]))
     error_message = "A paper role is missing from the exclusive list of inline policies, or a deploy role is on it."
   }
 
@@ -335,7 +481,7 @@ run "only_the_vm_change_role_holds_a_managed_policy" {
   assert {
     condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
       v.role_name == "ithildin-paper-${k}" && length(v.policy_arns) == (k == "vm-change" ? 1 : 0)
-    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 12
+    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 14
     error_message = "A paper role other than the VM change role may hold an attached managed policy, or the VM change role holds more or fewer than one."
   }
 
@@ -630,7 +776,7 @@ run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.vm_change[0].policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.vm_change[0].policy, aws_iam_role_policy.promotion[0].policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
     ) : length(replace(p, "/\\s/", "")) <= 10240])
     error_message = "A paper role's inline policy passes IAM's 10,240 characters."

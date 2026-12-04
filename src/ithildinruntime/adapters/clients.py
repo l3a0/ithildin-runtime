@@ -362,7 +362,7 @@ class IamAnswers:
         try:
             pages = self._client.get_paginator("list_roles").paginate()
             return [(role["RoleName"], role["Arn"]) for page in pages for role in page["Roles"]]
-        except (BotoCoreError, ClientError, KeyError) as error:
+        except (BotoCoreError, ClientError, KeyError, TypeError) as error:
             raise IamUnanswered(_code(error)) from None
 
     def decisions(
@@ -372,7 +372,8 @@ class IamAnswers:
 
         Each is `(action, resource, decision, lacked)`, where the decision is
         `allowed`, `explicitDeny` or `implicitDeny`, and `lacked` names each context
-        key a policy's condition read and the simulator was not given. The simulator
+        key the simulator was not given and needed, whether a policy's condition
+        reads it or a policy variable in a resource names it. The simulator
         evaluates the role's own policies and any service control policy on its
         account, and assumes no role. A result's overall decision and each of its
         per-resource decisions are all returned, so an allow in either shows.
@@ -402,7 +403,7 @@ class IamAnswers:
                         )
                         for each in result.get("ResourceSpecificResults") or ()
                     ]
-        except (BotoCoreError, ClientError, KeyError) as error:
+        except (BotoCoreError, ClientError, KeyError, TypeError) as error:
             raise IamUnanswered(_code(error)) from None
         return found
 
@@ -422,7 +423,7 @@ class IamAnswers:
                     version = self._client.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
                     got = self._client.get_policy_version(PolicyArn=arn, VersionId=version)
                     found.append(_document(got["PolicyVersion"]["Document"]))
-        except (BotoCoreError, ClientError, KeyError, ValueError) as error:
+        except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as error:
             raise IamUnanswered(_code(error)) from None
         return found
 
@@ -456,7 +457,7 @@ class IamAnswers:
                         )
                         for each in result.get("ResourceSpecificResults") or ()
                     ]
-        except (BotoCoreError, ClientError, KeyError) as error:
+        except (BotoCoreError, ClientError, KeyError, TypeError) as error:
             raise IamUnanswered(_code(error)) from None
         return found
 

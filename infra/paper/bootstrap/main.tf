@@ -2,11 +2,13 @@
 # infra/modules/bootstrap: the OpenTofu state bucket, GitHub's OIDC provider, every role paper
 # runs, the VM change role, the image build's role, Auto Scaling's and EC2 Image Builder's
 # service-linked roles, the two permissions boundaries the session-ready check's roles must
-# take, and a budget alarm with the account's alarm topic.
+# take, a budget alarm with the account's alarm topic, and the promotion job's role and
+# check.
 # The owner applies this from the laptop, through OrganizationAccountAccessRole, as shadow's.
 # Paper differs from shadow in what its inputs below turn off.
 #
-# 1. No deploy role. Paper's pin is written only by the promotion job, which #398 adds.
+# 1. No deploy role. Paper's pin is written only by the promotion job, whose role and check
+#    the module makes here, because promote_from names shadow.
 # 2. The apply role is no VM change credential. It passes no VM role, holds no managed policy
 #    of VM grants, and carries the refusal of VM changes that every other role here but the
 #    VM change role carries. The VM
@@ -60,6 +62,11 @@ module "bootstrap" {
   replay_reads     = false
   lake_bucket      = var.lake_bucket
   lake_prefix      = var.lake_prefix
+
+  # The promotion job promotes shadow's healthy release into paper.
+  promote_from         = "shadow"
+  promotion_workflow   = "promote.yml"
+  push_destination_arn = var.push_destination_arn
 }
 
 # OpenTofu refuses an import block inside a module, so the three adoptions sit here.
@@ -117,4 +124,9 @@ output "schedule_boundary_arn" {
 output "route_boundary_arn" {
   description = "The boundary the session-ready check's route role must take, which #397 hands infra/modules/session_ready."
   value       = module.bootstrap.route_boundary_arn
+}
+
+output "promotion_role_arn" {
+  description = "The promotion role's ARN, for the paper-promotion environment's AWS_PAPER_PROMOTION_ROLE_ARN secret and shadow's bucket's promotion_principal_arns."
+  value       = module.bootstrap.promotion_role_arn
 }

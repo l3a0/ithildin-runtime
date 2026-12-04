@@ -100,6 +100,17 @@ run "each_github_trust_names_the_shadow_environment_and_one_workflow_file_on_mai
     condition     = aws_iam_openid_connect_provider.github.url == "https://token.actions.githubusercontent.com" && aws_iam_openid_connect_provider.github.client_id_list == toset(["sts.amazonaws.com"])
     error_message = "The OIDC provider is not GitHub's, with the sts audience alone."
   }
+
+  # Shadow's pin is the deploy job's alone, so nothing promotes into shadow.
+  assert {
+    condition = (
+      length(aws_iam_role.promotion) == 0 && length(aws_iam_role_policy.promotion) == 0
+      && length(aws_iam_role.promotion_route) == 0 && length(aws_cloudwatch_metric_alarm.promotion_silent) == 0
+      && length(aws_cloudwatch_metric_alarm.promotion_refused) == 0 && length(aws_cloudwatch_event_rule.promotion) == 0
+      && length(aws_sqs_queue.promotion_dead_letter) == 0
+    )
+    error_message = "Shadow has a promotion role or a promotion check."
+  }
 }
 
 run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {

@@ -63,6 +63,35 @@ run "paper_s_promotion_role_is_admitted_once_given" {
     )
     error_message = "A promotion principal passed in is not admitted to the bucket."
   }
+
+  # A read from paper's account needs an Allow here too, for the keys the role reads alone.
+  assert {
+    condition = [for s in jsondecode(module.bucket.policy).Statement : s if s.Effect == "Allow"] == [
+      {
+        Sid       = "LetPapersPromotionList"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::111111111111:role/ithildin-paper-promotion"] }
+        Action    = "s3:ListBucket"
+        Resource  = ["arn:aws:s3:::ithildin-runtime-shadow"]
+      },
+      {
+        Sid       = "LetPapersPromotionRead"
+        Effect    = "Allow"
+        Principal = { AWS = ["arn:aws:iam::111111111111:role/ithildin-paper-promotion"] }
+        Action    = "s3:GetObject"
+        Resource = [
+          "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/stop.json",
+          "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/halt.json",
+          "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/plan.json",
+          "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/result.json",
+          "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/monitoring/replay/replay.json",
+          "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
+          "arn:aws:s3:::ithildin-runtime-shadow/release/blocked/*",
+        ]
+      },
+    ]
+    error_message = "Shadow's bucket allows paper's promotion role more or less than listing it and reading the keys the role's own policy names."
+  }
 }
 
 run "a_promotion_principal_that_is_no_role_is_refused" {

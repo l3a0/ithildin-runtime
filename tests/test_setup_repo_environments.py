@@ -491,6 +491,7 @@ def test_the_whole_section_makes_a_new_environment_that_admits_main_behind_the_o
     assert done.stdout.rstrip().endswith(SUCCESS)
     assert done.stdout.count(SUCCESS) == 1
     allowed = "environment: paper-vm, allowing main"
+    assert done.stdout.splitlines().count(allowed) == 1
     assert done.stdout.count(allowed) == 1
     assert "before main may deploy" in done.stdout.split(allowed)[0]
     env = after["envs"]["paper-vm"]
@@ -607,6 +608,10 @@ def test_limit_environment_to_main_on_an_environment_with_no_reviewer(
     assert done.returncode == 0, done
     assert [p["body"]["deployment_branch_policy"] for p in puts] == writes
     assert after["envs"]["test"].get("policies", []) == policies
+    # The line says main is allowed only where this run wrote main, and is the whole line.
+    wrote_main = int("main" in policies and "main" not in (start or {}).get("policies", []))
+    assert done.stdout.splitlines().count("environment: test, allowing main") == wrote_main
+    assert done.stdout.count("allowing main") == wrote_main
 
 
 def test_a_dry_run_that_rewrites_an_environment_with_bypass_on_says_where_a_real_run_stops(
