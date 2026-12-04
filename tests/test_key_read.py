@@ -214,8 +214,8 @@ def test_a_value_lacked_on_every_resource_fails_though_each_resource_is_denied()
 
 
 def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
-    # docs/what-a-person-runs.md's `#### Drill reading the broker key` reads `exit 0` as
-    # every check held, `exit 1` as a failed drill, and `exit 2` as a check that could not run.
+    # docs/what-a-person-runs.md's `#### Drill reading the broker key` quotes exactly the
+    # codes the check returns, and each of its three steps expects the code of a run that held.
     page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
     start = page.index("#### Drill reading the broker key")
     section = page[start : page.index("\n#### ", start + 1)]
