@@ -193,6 +193,13 @@ def simulated(
     role holds only where that reading refuses every read and lacks no value
     too. Where a
     service-linked role's policy grants a read, the line is a `ServiceLinked`.
+
+    Each simulation of a role but a service-linked one carries the role's own ARN
+    as `aws:PrincipalArn`, which is the one key the account's service control
+    policy reads. The simulation of a role's widest reading leaves out every
+    service control policy, so a role whose own policy grants a read on a
+    condition fails there though the account's policy refuses it. That errs
+    toward failing.
     """
     region = ENVIRONMENTS[environment].region
     key = parameter_arn(region, account, key_name(environment))
@@ -200,9 +207,12 @@ def simulated(
     shown = {key: key_name(environment), **paths}
     asked = [(action, key) for action in KEY_READS] + [(PATH_READ, arn) for arn in paths]
     tried = f"role {name} is refused the key and every read by path, by IAM's simulator"
+    # A service control policy binds no service-linked role, so its ARN goes unsaid: a
+    # refusal the simulator applied to it would print held over a route that is open.
+    principal = None if service_linked else role
     try:
-        found = iam.decisions(role, list(KEY_READS), [key])
-        found += iam.decisions(role, [PATH_READ], list(paths))
+        found = iam.decisions(role, list(KEY_READS), [key], principal)
+        found += iam.decisions(role, [PATH_READ], list(paths), principal)
     except IamUnanswered as error:
         return Line(tried, False, f"the simulator gave no answer ({error})")
     decided = {(action, arn) for action, arn, _, _ in found}

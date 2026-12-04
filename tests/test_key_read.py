@@ -73,6 +73,8 @@ class Simulator:
         # for each (action, resource) it names.
         self.widely_lacking = widely_lacking
         self.asked: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+        # The aws:PrincipalArn each simulation of a role carried, or None.
+        self.principals: list[str | None] = []
         self.widened: list[tuple[str, ...]] = []
 
     def policies(self, role):
@@ -94,8 +96,9 @@ class Simulator:
     def roles(self):
         return list(self._roles)
 
-    def decisions(self, role, actions, resources):
+    def decisions(self, role, actions, resources, principal_arn):
         self.asked.append((role, tuple(actions), tuple(resources)))
+        self.principals.append(principal_arn)
         if role in self.unanswered:
             raise IamUnanswered("Throttling")
         return [
@@ -323,7 +326,7 @@ def test_a_service_linked_role_refused_every_read_holds_as_any_other() -> None:
 
 def test_a_decision_that_is_no_denial_fails() -> None:
     class Odd(Simulator):
-        def decisions(self, role, actions, resources):
+        def decisions(self, role, actions, resources, principal_arn):
             return [(a, r, "unknown", ()) for a in actions for r in resources]
 
     line = key_read.simulated(Odd([]), "ithildin-shadow-data", "r", ACCOUNT, "shadow")
@@ -338,7 +341,7 @@ def test_a_simulator_that_gives_no_answer_fails_the_role() -> None:
 
 def test_an_allow_on_every_resource_fails_though_each_resource_is_denied() -> None:
     class Star(Simulator):
-        def decisions(self, role, actions, resources):
+        def decisions(self, role, actions, resources, principal_arn):
             found = [(a, r, "implicitDeny", ()) for a in actions for r in resources]
             return found + [(a, "*", "allowed", ()) for a in actions if a == "ssm:GetParameter"]
 
@@ -348,7 +351,7 @@ def test_an_allow_on_every_resource_fails_though_each_resource_is_denied() -> No
 
 def test_a_value_lacked_on_every_resource_fails_though_each_resource_is_denied() -> None:
     class Star(Simulator):
-        def decisions(self, role, actions, resources):
+        def decisions(self, role, actions, resources, principal_arn):
             found = [(a, r, "implicitDeny", ()) for a in actions for r in resources]
             return found + [(actions[0], "*", "implicitDeny", ("aws:SourceVpce",))]
 
@@ -400,10 +403,65 @@ def test_a_run_that_cannot_open_a_session_exits_with_the_code_the_runbook_quotes
 
 def test_an_implicit_denial_holds_as_an_explicit_one_does() -> None:
     class Implicit(Simulator):
-        def decisions(self, role, actions, resources):
+        def decisions(self, role, actions, resources, principal_arn):
             return [(a, r, "implicitDeny", ()) for a in actions for r in resources]
 
     assert key_read.simulated(Implicit([]), "AWSServiceRoleForX", "r", ACCOUNT, "shadow").held
+
+
+class AccountPolicy(Simulator):
+    """A simulator over an account whose service control policy refuses every read.
+
+    Its refusal reads `aws:PrincipalArn` alone, as `infra/organization/*.json`'s do. Given
+    the role's ARN, it refuses. Given none, it reports no missing value, as IAM's simulator
+    does for a service control policy, and the role's own grant shows: the owner's
+    `AdministratorAccess`.
+    """
+
+    def decisions(self, role, actions, resources, principal_arn):
+        self.principals.append(principal_arn)
+        said = "explicitDeny" if principal_arn == role else "allowed"
+        return [(a, r, said, ()) for a in actions for r in resources]
+
+
+def test_the_owners_role_holds_under_the_accounts_service_control_policy() -> None:
+    owner = role("OrganizationAccountAccessRole")[1]
+    iam = AccountPolicy([])
+    line = key_read.simulated(iam, "OrganizationAccountAccessRole", owner, ACCOUNT, "shadow")
+    assert line.held, line.found
+    assert iam.principals == [owner, owner]
+
+
+def test_a_service_linked_role_is_simulated_with_no_principal_arn() -> None:
+    # A service control policy binds no service-linked role. Were its ARN given and the
+    # refusal applied, its line would say held over a route the policy does not shut.
+    linked = role("AWSServiceRoleForAutoScaling", "/aws-service-role/autoscaling.amazonaws.com/")
+    iam = AccountPolicy([])
+    line = key_read.simulated(iam, linked[0], linked[1], ACCOUNT, "shadow", True)
+    assert iam.principals == [None, None]
+    assert type(line) is key_read.ServiceLinked
+
+
+def test_the_simulation_carries_the_principal_arn_it_is_given() -> None:
+    paged = Paged([{"EvaluationResults": []}])
+    IamAnswers(paged).decisions("r", ["ssm:GetParameter"], [KEY_ARN], EXECUTION)
+    assert paged.given == [
+        (
+            "simulate_principal_policy",
+            {
+                "PolicySourceArn": "r",
+                "ActionNames": ["ssm:GetParameter"],
+                "ResourceArns": [KEY_ARN],
+                "ContextEntries": [
+                    {
+                        "ContextKeyName": "aws:PrincipalArn",
+                        "ContextKeyValues": [EXECUTION],
+                        "ContextKeyType": "string",
+                    }
+                ],
+            },
+        )
+    ]
 
 
 # -- IAM's answers ----------------------------------------------------------------------
@@ -457,7 +515,9 @@ def test_each_resources_own_decision_is_returned_beside_the_results() -> None:
         "EvalDecision": "allowed",
     }
     paged = Paged([{"EvaluationResults": [result]}, {"EvaluationResults": [later]}])
-    found = IamAnswers(paged).decisions("r", ["ssm:GetParametersByPath"], [ROOT_ARN, PATH_ARN])
+    found = IamAnswers(paged).decisions(
+        "r", ["ssm:GetParametersByPath"], [ROOT_ARN, PATH_ARN], None
+    )
     assert found == [
         ("ssm:GetParametersByPath", "*", "implicitDeny", ("aws:SourceVpce",)),
         ("ssm:GetParametersByPath", ROOT_ARN, "explicitDeny", ()),
@@ -492,7 +552,7 @@ def test_a_result_that_names_no_resource_reads_as_every_resource() -> None:
         ],
     }
     found = IamAnswers(Paged([{"EvaluationResults": [result]}])).decisions(
-        "r", ["ssm:GetParameter"], [KEY_ARN]
+        "r", ["ssm:GetParameter"], [KEY_ARN], None
     )
     assert found == [
         ("ssm:GetParameter", "*", "implicitDeny", ()),
@@ -592,7 +652,7 @@ def test_a_custom_simulation_returns_each_resources_own_decision_too() -> None:
 def test_a_listing_or_simulation_that_fails_raises_naming_no_account(error) -> None:
     calls = (
         lambda a: a.roles(),
-        lambda a: a.decisions("r", ["x"], ["y"]),
+        lambda a: a.decisions("r", ["x"], ["y"], None),
         lambda a: a.custom_decisions(["{}"], ["x"], ["y"]),
     )
     for call in calls:

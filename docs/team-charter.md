@@ -616,7 +616,7 @@ time is the scarce resource, so work reaches the owner already reviewed.
   one can be revoked alone (BM L\~3564).
   Checks the credential rules in the design doc's
   [A release is checked where it runs](design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault),
-  and the policy tests [#32](https://github.com/l3a0/ithildin-runtime/issues/32) builds for them, and that every
+  and the policy tests [#479](https://github.com/l3a0/ithildin-runtime/issues/479) and [#480](https://github.com/l3a0/ithildin-runtime/issues/480) build for them, and that every
   interface that can control a host or a container takes only authenticated calls, where the book's own setup listens on any address (DT p. 92).
 
 - **Vetoes:** a credential in a tracked file, an API key with withdrawal or

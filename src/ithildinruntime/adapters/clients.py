@@ -314,7 +314,7 @@ class IamAnswers:
             raise IamUnanswered(_code(error)) from None
 
     def decisions(
-        self, role: str, actions: list[str], resources: list[str]
+        self, role: str, actions: list[str], resources: list[str], principal_arn: str | None
     ) -> list[tuple[str, str, str, tuple[str, ...]]]:
         """IAM's policy simulator's decision on each action and resource for `role`.
 
@@ -324,11 +324,25 @@ class IamAnswers:
         evaluates the role's own policies and any service control policy on its
         account, and assumes no role. A result's overall decision and each of its
         per-resource decisions are all returned, so an allow in either shows.
+
+        Where `principal_arn` is given, the simulation carries it as the
+        `aws:PrincipalArn` context value. The simulator reports no missing context
+        value for a service control policy, so without it a policy's condition on
+        that key goes unread, and its refusal is not applied.
         """
         found = []
+        given: dict[str, Any] = {}
+        if principal_arn is not None:
+            given["ContextEntries"] = [
+                {
+                    "ContextKeyName": "aws:PrincipalArn",
+                    "ContextKeyValues": [principal_arn],
+                    "ContextKeyType": "string",
+                }
+            ]
         try:
             pages = self._client.get_paginator("simulate_principal_policy").paginate(
-                PolicySourceArn=role, ActionNames=actions, ResourceArns=resources
+                PolicySourceArn=role, ActionNames=actions, ResourceArns=resources, **given
             )
             for page in pages:
                 for result in page["EvaluationResults"]:

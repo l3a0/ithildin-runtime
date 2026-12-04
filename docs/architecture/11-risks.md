@@ -43,6 +43,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 ## Prices in Deployment
 
+- [What guards the key inside each environment's account](07-deployment.md#what-guards-the-key-inside-each-environments-account)
 - [What the separate accounts cost](07-deployment.md#what-the-separate-accounts-cost)
 - [What the containers cost](07-deployment.md#what-the-containers-cost)
 - [Where the VM's image comes from](07-deployment.md#where-the-vms-image-comes-from)

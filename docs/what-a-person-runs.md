@@ -17,6 +17,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Set up the test environment](#set-up-the-test-environment)
   - [Set up the shadow environment](#set-up-the-shadow-environment)
   - [Set up the paper environment](#set-up-the-paper-environment)
+  - [Guard each runtime account from the management account](#guard-each-runtime-account-from-the-management-account)
   - [Work on shadow's VM](#work-on-shadows-vm)
   - [Drill shadow before paper's gate](#drill-shadow-before-papers-gate)
   - [Publish the runtime's image](#publish-the-runtimes-image)
@@ -1260,6 +1261,69 @@ Run this once, after the merge that adds `tofu apply (paper)` and before the pul
 5. Check the backstop. The apply role trusts only GitHub's token, so ask IAM's policy simulator as the owner's role, after step 2's `init` of `infra/paper/bootstrap` in the same checkout: `aws iam simulate-principal-policy --policy-source-arn $(tofu -chdir=infra/paper/bootstrap output -raw apply_role_arn) --action-names events:DeleteRule events:RemoveTargets events:DisableRule sqs:DeleteQueue --resource-arns <a rule's ARN> <a queue's ARN> --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text`, with the ARNs from `aws events list-rules --name-prefix ithildin-paper-data` and `aws sqs get-queue-attributes --queue-url <the data queue's URL> --attribute-names QueueArn`, and expect `explicitDeny` for each.
 6. End paper's keys, as [Reach the paper account](#reach-the-paper-account) says.
 
+### Guard each runtime account from the management account
+
+A role's own policy cannot refuse the account's administrator or its root user, so the broker key needs a refusal that binds both. A service control policy does, because AWS Organizations applies it to every principal in a member account. `infra/organization/<environment>.json` holds the policy for each runtime account. It refuses the broker path to every principal but that environment's execution role, and refuses the routes that would let someone act as execution. [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) gives the reasoning, and `tests/test_service_control_policies.py` evaluates each file in the required `test` check.
+
+No OpenTofu configuration applies these files, because OpenTofu would need a state bucket in the management account, which holds nothing else. So no plan shows what an update changes, and each step below reads the attached policy back and compares it with the file.
+
+#### Where these steps run
+
+Every step runs in AWS CloudShell, a shell in the browser, signed in to the management account's console as its root user with its MFA device. The `ithildin-owner` user holds no Organizations action, and agent sessions on the owner's login reach that user. So no credential an agent session holds can detach or edit a policy, and the steps run where none can.
+
+Fetch each file from a commit on `main`, so the policy attached is one a review read. Set `commit` to the merge commit that last changed the file, in each CloudShell session:
+
+```bash
+commit=<the merge commit on main>
+for e in test shadow paper; do curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$commit/infra/organization/$e.json" -o "$e.json" || echo "no $e.json"; done
+```
+
+#### Attach each account's service control policy
+
+Attach paper's first, because paper's account is the one that will hold a key, then shadow's and test's. Run the steps once per environment, with `e` set to its name. No account's id enters a file or an issue. It lives in a shell variable for the session.
+
+1. **Check that service control policies are on.** Run `aws organizations list-roots --query 'Roots[0].PolicyTypes'`. Where it lists `SERVICE_CONTROL_POLICY` as `ENABLED`, go on. Where it does not, run `aws organizations enable-policy-type --root-id "$(aws organizations list-roots --query 'Roots[0].Id' --output text)" --policy-type SERVICE_CONTROL_POLICY`. That attaches AWS's `FullAWSAccess` policy to every account, which changes nothing a principal may do.
+2. **Find the account.** Run `aws organizations list-accounts --query 'Accounts[].[Name,Id]' --output text`, and set `account=<the environment's account id>` from its line.
+3. **Create the policy and attach it.** The file is sent minified, because AWS caps a service control policy at 5,120 characters and counts the spaces.
+
+   ```bash
+   policy=$(aws organizations create-policy --type SERVICE_CONTROL_POLICY --name "ithildin-$e-broker-key" --description "Refuses $e's broker key to all but its execution role" --content "$(jq -c . "$e.json")" --query Policy.PolicySummary.Id --output text)
+   aws organizations attach-policy --policy-id "$policy" --target-id "$account"
+   ```
+
+   Where the policy already exists, `create-policy` answers `DuplicatePolicyException`. Set `policy` from `aws organizations list-policies --filter SERVICE_CONTROL_POLICY --query "Policies[?Name=='ithildin-$e-broker-key'].Id" --output text` instead. An `attach-policy` on an account that already holds the policy answers `DuplicatePolicyAttachmentException`, which changes nothing.
+4. **Read it back.** Expect `same`, then the account's name alone, then `FullAWSAccess` and `ithildin-<e>-broker-key`.
+
+   ```bash
+   diff <(aws organizations describe-policy --policy-id "$policy" --query Policy.Content --output text | jq -cS .) <(jq -cS . "$e.json") && echo same
+   aws organizations list-targets-for-policy --policy-id "$policy" --query 'Targets[].Name' --output text
+   aws organizations list-policies-for-target --target-id "$account" --filter SERVICE_CONTROL_POLICY --query 'Policies[].Name' --output text
+   ```
+
+   A policy attached to the wrong account refuses that account's execution role. On shadow or test nothing would show it, since neither holds a key, so the second line is what catches it.
+5. **On paper, run the key-read drill**, both steps of [Drill reading the broker key](#drill-reading-the-broker-key), with `--environment paper`, `--profile ithildin-paper` for `inside`, and paper's account for `--key-account` with `--profile ithildin-shadow` for `outside`. Expect every line to start `held` or `service-linked`, the owner's role among them, and `exit 0`, before [#153](https://github.com/l3a0/ithildin-runtime/issues/153) writes the key.
+
+Record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) which environments hold their policy and the drill's outcome, naming no account id.
+
+#### Change an account's service control policy
+
+A merge that changes `infra/organization/<e>.json` reaches the account only when the owner updates the policy by hand.
+
+1. Fetch the file at the new merge commit, and set `policy` and `account` as steps 2 and 3 above do.
+2. Run step 4's `diff` before the update. Its output is what the update changes, and stands in for a plan. Answer no to anything the merge does not mean.
+3. Run `aws organizations update-policy --policy-id "$policy" --content "$(jq -c . "$e.json")"`, then step 4 again, and expect `same`.
+4. On paper, run the key-read drill again, as step 5 says.
+
+#### Detach a policy that refuses too much
+
+Where a policy refuses something it should not, such as execution's own read of its key, detach it. That restores the account at once.
+
+```bash
+aws organizations detach-policy --policy-id "$policy" --target-id "$account"
+```
+
+Then fix the file on a branch, merge it, and attach it again by the steps above. While it is detached, nothing refuses the broker path to the account's administrator, so no key is written and no session runs on that account until it is attached again.
+
 ### Work on shadow's VM
 
 Some steps run on shadow's VM itself: the reads after a memory or CPU page, clearing a marker its reader rejects, reading a unit that failed, measuring the session timer's start, and the drills that run from inside a container. Only the owner's role on shadow may open a session on the VM, through AWS Systems Manager's Session Manager, and every other role is refused remote sessions and remote commands, as [How the VM keeps other users from the key](architecture/07-deployment.md#how-the-vm-keeps-other-users-from-the-key) says. Every AWS command here names the profile that assumes shadow's `OrganizationAccountAccessRole`, called `ithildin-shadow` on this page, which [Reach the shadow account](#reach-the-shadow-account) sets up.
@@ -1461,7 +1525,7 @@ Sign in with `aws login --profile ithildin-owner` first, and run each step from 
 - A line starting `service-linked` names one of AWS's own roles whose policy grants a read. It does not fail the step, as step 1 says.
 - Any other output checked nothing, and the run is not recorded. That covers a line starting `unrun`, which ends `exit 2`, a `usage:` error, an error from uv or Python with no `FAILED` line, such as one from a folder that is not an up-to-date checkout of `main`, and a shell's error with no `exit` line at all. Read the error, sign in again or fix the command or the checkout, and run the step again.
 
-The drill is recorded as held only where both steps held. Until [#32](https://github.com/l3a0/ithildin-runtime/issues/32) lands, step 1 fails on the owner's role, so a step 1 that ends `exit 0` before then means the check did not work, and that run is not recorded.
+The drill is recorded as held only where both steps held. Until the account holds its service control policy, by [Attach each account's service control policy](#attach-each-accounts-service-control-policy), step 1 fails on the owner's role, so a step 1 that ends `exit 0` before then means the check did not work, and that run is not recorded.
 
 1. **Every role in shadow's account but execution's.** The check lists every role, AWS's own service-linked roles included, and leaves out only execution's, by its full ARN. For each other role it asks the simulator whether the role may read the key or its history, or read every parameter under `/`, `/ithildin`, `/ithildin/shadow` or the broker path. Then its own session, under the owner's role, makes five reads itself: the key twice, its path, `/` recursively and its history.
 
@@ -1471,8 +1535,8 @@ The drill is recorded as held only where both steps held. Until [#32](https://gi
 
    Expect one line for each role but execution's, then five for the session's own reads, every line starting `held` or `service-linked`, and `exit 0`. Two kinds of line differ from that today.
 
-   - **The owner's role, `OrganizationAccountAccessRole`, fails.** Nothing in this repository refuses it a read of the broker path. The account-level refusal that [#32](https://github.com/l3a0/ithildin-runtime/issues/32) builds is what will. Until that lands, expect its line and the session's five reads to fail, and the drill to be recorded as failed. Run it again once [#32](https://github.com/l3a0/ithildin-runtime/issues/32) has landed. A `held` on any of those six lines before then means the check did not work, because the role is known to be allowed.
-   - **AWS's own service-linked roles, at the path `/aws-service-role/`, show apart where AWS's policy grants a read.** Their names usually start `AWSServiceRoleFor`, but the check goes by the path. [AutoScalingServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AutoScalingServiceRolePolicy.html) and [AmazonSSMServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMServiceRolePolicy.html) each allow `ssm:GetParameters` on every parameter, so their lines start `service-linked` where shadow's account holds the role. The run on 2026-12-04 printed one, for Auto Scaling's. Only the AWS service can assume such a role, and nobody can widen its policy. The route it leaves, a launch template that names the key as its image, rests on [#32](https://github.com/l3a0/ithildin-runtime/issues/32)'s refusal of launch-template changes to every role but the deploy role. A service-linked role whose simulation left out a decision, or gave no answer, still fails.
+   - **The owner's role, `OrganizationAccountAccessRole`, holds only once the account holds its service control policy.** The role's own policy is AWS's `AdministratorAccess`, so only the account's policy, which [#479](https://github.com/l3a0/ithildin-runtime/issues/479) builds, refuses it the broker path. That policy reads the caller's role by the `aws:PrincipalArn` key, and IAM's simulator applies it only where the check gives that key, so the check gives each role's own ARN. Before the policy is attached, expect the role's line and the session's five reads to fail, and the drill to be recorded as failed. A `held` on any of those six lines before then means the check did not work, because the role is known to be allowed.
+   - **AWS's own service-linked roles, at the path `/aws-service-role/`, show apart where AWS's policy grants a read.** Their names usually start `AWSServiceRoleFor`, but the check goes by the path. [AutoScalingServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AutoScalingServiceRolePolicy.html) and [AmazonSSMServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMServiceRolePolicy.html) each allow `ssm:GetParameters` on every parameter, so their lines start `service-linked` where shadow's account holds the role. The run on 2026-12-04 printed one, for Auto Scaling's. Only the AWS service can assume such a role, and nobody can widen its policy. The route it leaves, a launch template that names the key as its image, rests on the account's service control policy, which refuses a change to a launch template, an image or the VM's group to every principal but the owner's role and the VM change credential, as [#479](https://github.com/l3a0/ithildin-runtime/issues/479) builds. A service control policy binds no service-linked role, so the check gives the simulator no `aws:PrincipalArn` for one, and its line shows what its own policy grants. A service-linked role whose simulation left out a decision, or gave no answer, still fails.
 
 2. **The roles of another account.** The test account's owner role may do anything in its own account, so only shadow's side can refuse its read. The check reads the key by its full ARN, which is the only name a read across accounts takes. It runs under the test account's profile from [Reach the test account](#reach-the-test-account), called `ithildin-test` here.
 
@@ -1485,7 +1549,7 @@ The drill is recorded as held only where both steps held. Until [#32](https://gi
 
 ##### Roles the drill covers without a read
 
-1. **A role at another path that reuses execution's name.** IAM refuses a second role of one name in one account, whatever its path, as [CreateRole](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html) says, so shadow's account cannot hold one beside execution's. A role of that name in another account is refused because shadow's parameter grants no other account anything, which is the refusal step 2 tries. In shadow's own account the only role of that name is execution's own, and step 1 leaves out exactly its ARN at the root path. Once [#32](https://github.com/l3a0/ithildin-runtime/issues/32) lands, its account-level refusal names execution's role by its full ARN, path included, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
+1. **A role at another path that reuses execution's name.** IAM refuses a second role of one name in one account, whatever its path, as [CreateRole](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html) says, so shadow's account cannot hold one beside execution's. A role of that name in another account is refused because shadow's parameter grants no other account anything, which is the refusal step 2 tries. In shadow's own account the only role of that name is execution's own, and step 1 leaves out exactly its ARN at the root path. The account's service control policy, from [#479](https://github.com/l3a0/ithildin-runtime/issues/479), names execution's role by its full ARN, path included, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
 2. **marketlake's roles.** marketlake's account is another account, and shadow's parameter grants no other account anything, so step 2's refusal stands for it on shadow. The drill makes no read under the owner's sign-in to marketlake's account, which is its root user. Before paper's gate, marketlake holds a read-only role for this drill, which is marketlake's change to make, and the drill reads from it as step 2 reads from the test account.
 
 Record with `--drill broker-key-read`, naming a session whose plan is stored, as [Record a drill](#record-a-drill) says.
