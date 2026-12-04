@@ -9,7 +9,16 @@ the runtime's clients.
 
 from .alerts import LogAlerts
 from .bucket import FolderBucket, S3Bucket
-from .clients import AwsClients, CallerUnknown, CredentialFileError, SsmAnswers
+from .clients import (
+    AwsClients,
+    CallerUnknown,
+    CredentialFileError,
+    IamAnswers,
+    IamUnanswered,
+    NoRole,
+    SsmAnswers,
+    of_profile,
+)
 from .clocks import HistoryClock, SystemTimer, WallClock
 from .folder import Faults, FolderStore
 from .host import ProcHost
@@ -38,7 +47,10 @@ __all__ = [
     "FolderBucket",
     "FolderStore",
     "HistoryClock",
+    "IamAnswers",
+    "IamUnanswered",
     "LogAlerts",
+    "NoRole",
     "PipeQueue",
     "ProcHost",
     "S3Bucket",
@@ -50,4 +62,5 @@ __all__ = [
     "TimeServers",
     "WallClock",
     "exchange",
+    "of_profile",
 ]

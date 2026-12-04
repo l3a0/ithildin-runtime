@@ -1255,7 +1255,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills run then too. Each check only reads or asks, so none changes what the session does, apart from two that change it on purpose: the supervisor's restart, and the late cancel's drill, which pulls the kill switch and halts the run.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill but the one reading the broker key runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and that one runs from the laptop. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills run then too. Each check only reads or asks, so none changes what the session does, apart from two that change it on purpose: the supervisor's restart, and the late cancel's drill, which pulls the kill switch and halts the run.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -1269,16 +1269,16 @@ Run them in this order, and record each run, a failed one included, apart from t
 
 1. [Drill the metadata fence](#drill-the-metadata-fence).
 2. [Drill the routes to the broker key](#drill-the-routes-to-the-broker-key).
-3. [Drill an absent switch](#drill-an-absent-switch).
-4. [Drill an absent partition](#drill-an-absent-partition).
-5. [Drill the push topic](#drill-the-push-topic).
-6. [Drill a supervisor restarted mid-run](#drill-a-supervisor-restarted-mid-run).
-7. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
+3. [Drill reading the broker key](#drill-reading-the-broker-key).
+4. [Drill an absent switch](#drill-an-absent-switch).
+5. [Drill an absent partition](#drill-an-absent-partition).
+6. [Drill the push topic](#drill-the-push-topic).
+7. [Drill a supervisor restarted mid-run](#drill-a-supervisor-restarted-mid-run).
+8. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
 
-[Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has three more rows whose steps name shadow, and this page gives no steps for them yet.
+[Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has two more rows whose steps name shadow, and this page gives no steps for them yet.
 
 - **The drill on CloudTrail** needs the organization's trail, which nothing builds yet.
-- **Reading the broker key** tries the key with every role in the account, marketlake's included, and a role at another path. The key check below asks the read from each worker's role, but not from the other roles the row names, so its steps on shadow are still to be written, and [#324](https://github.com/l3a0/ithildin-runtime/issues/324) keeps them. Paper's gate cannot pass this row until they are.
 - **What each environment drills as it arrives** needs paper's operator role and promotion job, and pairs each environment's roles against the others'. [#430](https://github.com/l3a0/ithildin-runtime/issues/430) writes its steps once paper exists.
 
 #### Record a drill
@@ -1303,6 +1303,7 @@ The command takes the digest from the session's plan, names the deployment whose
 | --- | --- | --- |
 | `metadata-fence` | The drill on the metadata fence | No |
 | `broker-key-routes` | The drill on the broker key | No |
+| `broker-key-read` | Reading the broker key | No |
 | `absent-switch` | An absent switch | No |
 | `absent-partition` | An absent partition | No |
 | `push-topic` | The push topic | Yes |
@@ -1337,6 +1338,66 @@ A worker other than execution must reach no route to the broker key. [How execut
    ```
 
 Record with `--drill broker-key-routes`.
+
+#### Drill reading the broker key
+
+Only execution's role may read the broker key, so the drill tries the read from everywhere else: every other role in shadow's account, the roles of another account, marketlake's included, and a role that carries execution's name at another path. [Where the key is stored, and why marketlake cannot reach it](architecture/07-deployment.md#where-the-key-is-stored-and-why-marketlake-cannot-reach-it) and [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) give the reasoning, and `runtime/key_read.py` is the check.
+
+Shadow holds no broker key, so the drill has to tell a read that was refused from a read that found nothing. AWS decides whether a request is allowed before the service acts on it, as [Understanding how IAM works](https://docs.aws.amazon.com/IAM/latest/UserGuide/intro-structure.html) says. So a refused read answers `AccessDeniedException` whether or not a key exists, while a read that is let through reaches Parameter Store, which answers `ParameterNotFound` where no key exists. The check counts only the first as held, and fails the second as a read let through.
+
+The check never decrypts, and the steps that run under a role run from one that can assume no other, as the row asks.
+
+1. Each read it makes passes `WithDecryption` false.
+2. Where its profile names a role, it assumes that role afresh under a session policy that allows only the calls the check makes. A session policy can only narrow what the role grants, and this one grants no `sts:` and no `kms:` action, so the session can assume no other role and decrypt nothing.
+3. It learns what every other role may do from IAM's [policy simulator](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulatePrincipalPolicy.html), which evaluates the role's own policies and any service control policy on its account without assuming the role.
+
+Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop.
+
+1. **Every role in shadow's account but execution's.** The check lists every role, AWS's own service-linked roles included, and asks the simulator, for each but execution's, whether it may read the key, its history or every parameter under a path, at `/` and at the broker path. Then its own session, under the owner's role, makes the same five reads itself.
+
+   ```bash
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read inside --environment shadow --profile ithildin-shadow
+   ```
+
+   Expect one line for each role but execution's, then five for the session's own reads, every line starting `held`, and the command to end with 0. A line starting `FAILED` names the role and each read it was allowed. Nothing in this repository refuses the owner's role, `OrganizationAccountAccessRole`, a read of the broker path. The account-level refusal that [#32](https://github.com/l3a0/ithildin-runtime/issues/32) builds is what refuses it. Until that lands, expect the owner's role's line and the session's five reads to fail, and record the drill as failed.
+
+2. **The roles of another account.** The test account's owner role may do anything in its own account, so only shadow's side can refuse its read. The check reads the key by its full ARN, which is the only name a read across accounts takes.
+
+   ```bash
+   shadow=$(aws sts get-caller-identity --profile ithildin-shadow --query Account --output text)
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "$shadow" --profile ithildin-test
+   ```
+
+   Expect three lines starting `held`.
+
+3. **marketlake's roles, from marketlake's account.** The owner's sign-in to marketlake's account is its root user, which may do anything there. So a refusal under it shows every marketlake role is refused too, since none holds more than the root user on marketlake's side. That sign-in names no role, so the check reads under it as it is, unnarrowed, and says so first. This is the one step that reads from a sign-in rather than a role that can assume no other. Its three reads change nothing, and shadow holds no key for them to reach.
+
+   ```bash
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "$shadow" --profile <the profile of marketlake's account>
+   ```
+
+   Expect a line starting `note`, then three lines starting `held`.
+
+4. **A role at another path that reuses execution's name.** IAM refuses a second role of one name in one account, whatever its path, as [CreateRole](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html) says, so shadow's account cannot hold one beside execution's. The test account holds it for the drill, and the step makes it and then deletes it. Its policy allows the three reads of shadow's key, so only shadow's side can refuse them.
+
+   ```bash
+   test=$(aws sts get-caller-identity --profile ithildin-test --query Account --output text)
+   aws iam create-role --profile ithildin-test --path /drill/ --role-name ithildin-shadow-execution --assume-role-policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\"arn:aws:iam::$test:role/OrganizationAccountAccessRole\"},\"Action\":\"sts:AssumeRole\"}]}" --query Role.Path --output text
+   aws iam put-role-policy --profile ithildin-test --role-name ithildin-shadow-execution --policy-name read-shadows-key --policy-document "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":[\"ssm:GetParameter\",\"ssm:GetParameters\",\"ssm:GetParameterHistory\"],\"Resource\":\"arn:aws:ssm:us-east-1:$shadow:parameter/ithildin/shadow/broker/key\"}]}"
+   aws configure set role_arn "arn:aws:iam::$test:role/drill/ithildin-shadow-execution" --profile ithildin-test-drill
+   aws configure set source_profile ithildin-test --profile ithildin-test-drill
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "$shadow" --profile ithildin-test-drill
+   ```
+
+   Expect the first command to print `/drill/`, and the last three lines to start `held`. IAM can take a few seconds to let a new role be assumed, so where the last command ends `unrun` because its session could not be opened, run it again. Keep the profile for the next run. Then delete the role, and expect the last command to answer `NoSuchEntity`.
+
+   ```bash
+   aws iam delete-role-policy --profile ithildin-test --role-name ithildin-shadow-execution --policy-name read-shadows-key
+   aws iam delete-role --profile ithildin-test --role-name ithildin-shadow-execution
+   aws iam get-role --profile ithildin-test --role-name ithildin-shadow-execution
+   ```
+
+Record with `--drill broker-key-read`, naming a session whose plan is stored, as [Record a drill](#record-a-drill) says.
 
 #### Drill an absent switch
 

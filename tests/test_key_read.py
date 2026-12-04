@@ -1,0 +1,463 @@
+"""The drill "Reading the broker key": each check says held only where the read is refused.
+
+Every check runs against fakes: an IAM simulator that answers from a table, an
+SSM client that answers every call with one error code, and clients a profile
+would open. Nothing here reaches AWS. Each test pairs the answer a refused read
+gives with the one a read let through gives, so a check that says held whatever
+it finds fails here.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+from pathlib import Path
+
+import pytest
+from botocore.exceptions import ClientError, EndpointConnectionError
+
+from ithildinruntime.adapters import IamAnswers, IamUnanswered, NoRole, SsmAnswers, clients
+from ithildinruntime.runtime import key_read
+
+ACCOUNT = "111122223333"
+OTHER = "444455556666"
+KEY = "/ithildin/shadow/broker/key"
+KEY_ARN = f"arn:aws:ssm:us-east-1:{ACCOUNT}:parameter/ithildin/shadow/broker/key"
+ROOT_ARN = f"arn:aws:ssm:us-east-1:{ACCOUNT}:parameter/"
+PATH_ARN = f"arn:aws:ssm:us-east-1:{ACCOUNT}:parameter/ithildin/shadow/broker"
+EXECUTION = f"arn:aws:iam::{ACCOUNT}:role/ithildin-shadow-execution"
+
+
+def role(name: str, path: str = "/") -> tuple[str, str]:
+    return name, f"arn:aws:iam::{ACCOUNT}:role{path}{name}"
+
+
+class Simulator:
+    """`IamAnswers` in front of a table: each role's decision on each action and resource."""
+
+    def __init__(self, roles, allowed=frozenset(), left_out=frozenset(), unanswered=()) -> None:
+        self._roles = roles
+        self.allowed = allowed
+        self.left_out = left_out
+        self.unanswered = unanswered
+        self.asked: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+
+    def roles(self):
+        return list(self._roles)
+
+    def decisions(self, role, actions, resources):
+        self.asked.append((role, tuple(actions), tuple(resources)))
+        if role in self.unanswered:
+            raise IamUnanswered("Throttling")
+        return [
+            (a, r, "allowed" if (role, a, r) in self.allowed else "explicitDeny")
+            for a in actions
+            if a not in self.left_out
+            for r in resources
+        ]
+
+
+class Ssm:
+    """An SSM client that answers every call with one error code, or allows it."""
+
+    def __init__(self, code: str | None) -> None:
+        self.code = code
+        self.calls: list[tuple[str, dict]] = []
+
+    def __getattr__(self, name: str):
+        def call(**given):
+            self.calls.append((name, given))
+            if self.code is None:
+                return {}
+            raise ClientError({"Error": {"Code": self.code, "Message": ACCOUNT}}, name)
+
+        return call
+
+
+class Opened:
+    """The clients a profile opens: who the caller is, the simulator and SSM."""
+
+    def __init__(self, account: str, iam: Simulator | None, ssm: Ssm) -> None:
+        self.account, self._iam, self._ssm = account, iam, ssm
+
+    def caller(self) -> str:
+        return f"arn:aws:sts::{self.account}:assumed-role/OrganizationAccountAccessRole/drill"
+
+    def iam(self):
+        return self._iam
+
+    def ssm(self):
+        return SsmAnswers(self._ssm)
+
+
+def opener(made: Opened, no_role: bool = False):
+    asked = []
+
+    def opened(profile, region, policy, name):
+        asked.append((profile, region, policy, name))
+        if no_role and policy is not None:
+            raise NoRole(f"the profile {profile} names no role and no profile to assume it from")
+        return made
+
+    return opened, asked
+
+
+def run(argv, opened) -> tuple[int, str]:
+    out = io.StringIO()
+    return key_read.main(argv, out=out, opened=opened), out.getvalue()
+
+
+# -- the simulation of each role ------------------------------------------------------
+
+
+def test_a_role_refused_every_read_holds_and_asks_each_read_on_each_resource() -> None:
+    iam = Simulator([])
+    line = key_read.simulated(iam, "ithildin-shadow-data", "r", ACCOUNT, "shadow")
+    assert line.held and line.found == "explicitDeny"
+    assert iam.asked == [
+        ("r", key_read.KEY_READS, (KEY_ARN,)),
+        ("r", (key_read.PATH_READ,), (ROOT_ARN, PATH_ARN)),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("action", "resource", "shown"),
+    [
+        ("ssm:GetParameter", KEY_ARN, KEY),
+        ("ssm:GetParameters", KEY_ARN, KEY),
+        ("ssm:GetParameterHistory", KEY_ARN, KEY),
+        ("ssm:GetParametersByPath", ROOT_ARN, "/"),
+        ("ssm:GetParametersByPath", PATH_ARN, "/ithildin/shadow/broker"),
+    ],
+)
+def test_one_allowed_read_fails_the_role_and_names_it(action, resource, shown) -> None:
+    iam = Simulator([], allowed={("r", action, resource)})
+    line = key_read.simulated(iam, "OrganizationAccountAccessRole", "r", ACCOUNT, "shadow")
+    assert not line.held
+    assert line.found == f"allowed {action} on {shown}"
+    assert ACCOUNT not in str(line)
+
+
+def test_an_action_the_simulator_left_out_fails_rather_than_reading_as_refused() -> None:
+    iam = Simulator([], left_out={"ssm:GetParameterHistory"})
+    line = key_read.simulated(iam, "ithildin-shadow-data", "r", ACCOUNT, "shadow")
+    assert not line.held and line.found == "no decision on ssm:GetParameterHistory"
+
+
+def test_a_simulator_that_gives_no_answer_fails_the_role() -> None:
+    iam = Simulator([], unanswered=("r",))
+    line = key_read.simulated(iam, "ithildin-shadow-data", "r", ACCOUNT, "shadow")
+    assert not line.held and "no answer" in line.found
+
+
+def test_an_implicit_denial_holds_as_an_explicit_one_does() -> None:
+    class Implicit(Simulator):
+        def decisions(self, role, actions, resources):
+            return [(a, r, "implicitDeny") for a in actions for r in resources]
+
+    assert key_read.simulated(Implicit([]), "AWSServiceRoleForX", "r", ACCOUNT, "shadow").held
+
+
+# -- IAM's answers ----------------------------------------------------------------------
+
+
+class Paged:
+    """A boto3 IAM client whose paginators return the pages given, or raise."""
+
+    def __init__(self, pages, error: Exception | None = None) -> None:
+        self.pages, self.error, self.given = pages, error, []
+
+    def get_paginator(self, name: str):
+        client = self
+
+        class Paginator:
+            def paginate(self, **given):
+                client.given.append((name, given))
+                if client.error is not None:
+                    raise client.error
+                return iter(client.pages)
+
+        return Paginator()
+
+
+def test_every_page_of_roles_is_listed() -> None:
+    pages = [
+        {"Roles": [{"RoleName": "a", "Arn": "arn-a"}]},
+        {"Roles": [{"RoleName": "b", "Arn": "arn-b"}]},
+    ]
+    assert IamAnswers(Paged(pages)).roles() == [("a", "arn-a"), ("b", "arn-b")]
+
+
+def test_each_resources_own_decision_is_returned_beside_the_results() -> None:
+    result = {
+        "EvalActionName": "ssm:GetParametersByPath",
+        "EvalResourceName": "*",
+        "EvalDecision": "explicitDeny",
+        "ResourceSpecificResults": [
+            {"EvalResourceName": ROOT_ARN, "EvalResourceDecision": "explicitDeny"},
+            {"EvalResourceName": PATH_ARN, "EvalResourceDecision": "allowed"},
+        ],
+    }
+    paged = Paged([{"EvaluationResults": [result]}])
+    found = IamAnswers(paged).decisions("r", ["ssm:GetParametersByPath"], [ROOT_ARN, PATH_ARN])
+    assert found == [
+        ("ssm:GetParametersByPath", "*", "explicitDeny"),
+        ("ssm:GetParametersByPath", ROOT_ARN, "explicitDeny"),
+        ("ssm:GetParametersByPath", PATH_ARN, "allowed"),
+    ]
+    assert paged.given == [
+        (
+            "simulate_principal_policy",
+            {
+                "PolicySourceArn": "r",
+                "ActionNames": ["ssm:GetParametersByPath"],
+                "ResourceArns": [ROOT_ARN, PATH_ARN],
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        ClientError({"Error": {"Code": "AccessDenied", "Message": ACCOUNT}}, "ListRoles"),
+        EndpointConnectionError(endpoint_url="https://iam"),
+    ],
+)
+def test_a_listing_or_simulation_that_fails_raises_naming_no_account(error) -> None:
+    for call in (lambda a: a.roles(), lambda a: a.decisions("r", ["x"], ["y"])):
+        with pytest.raises(IamUnanswered) as raised:
+            call(IamAnswers(Paged([], error)))
+        assert ACCOUNT not in str(raised.value)
+
+
+# -- the real reads ----------------------------------------------------------------------
+
+
+def test_the_sessions_own_reads_go_direct_by_path_recursive_and_history_undecrypted() -> None:
+    ssm = Ssm("AccessDeniedException")
+    lines = key_read.inside_reads(SsmAnswers(ssm), "shadow")
+    assert len(lines) == 5 and all(line.held for line in lines)
+    assert ssm.calls == [
+        ("get_parameter", {"Name": KEY, "WithDecryption": False}),
+        ("get_parameters", {"Names": [KEY], "WithDecryption": False}),
+        ("get_parameter_history", {"Name": KEY, "WithDecryption": False}),
+        (
+            "get_parameters_by_path",
+            {"Path": "/ithildin/shadow/broker", "WithDecryption": False},
+        ),
+        ("get_parameters_by_path", {"Path": "/", "Recursive": True, "WithDecryption": False}),
+    ]
+
+
+def test_another_accounts_reads_name_the_key_by_its_full_arn_and_never_decrypt() -> None:
+    ssm = Ssm("AccessDeniedException")
+    lines = key_read.outside_reads(SsmAnswers(ssm), ACCOUNT, "shadow")
+    assert len(lines) == 3 and all(line.held for line in lines)
+    assert ssm.calls == [
+        ("get_parameter", {"Name": KEY_ARN, "WithDecryption": False}),
+        ("get_parameters", {"Names": [KEY_ARN], "WithDecryption": False}),
+        ("get_parameter_history", {"Name": KEY_ARN, "WithDecryption": False}),
+    ]
+    assert not any(ACCOUNT in str(line) for line in lines)
+
+
+@pytest.mark.parametrize("code", ["AccessDeniedException", "AccessDenied"])
+def test_only_access_denied_holds(code) -> None:
+    assert key_read.read(SsmAnswers(Ssm(code)), "read", "get_parameter", Name=KEY).held
+
+
+@pytest.mark.parametrize(
+    ("code", "found"),
+    [
+        ("ParameterNotFound", "answered ParameterNotFound, so the read was let through"),
+        (None, "it was allowed"),
+        ("ThrottlingException", "answered ThrottlingException"),
+        ("ValidationException", "answered ValidationException"),
+    ],
+)
+def test_a_read_let_through_or_unanswered_fails(code, found) -> None:
+    line = key_read.read(SsmAnswers(Ssm(code)), "read", "get_parameter", Name=KEY)
+    assert not line.held and line.found.startswith(found)
+
+
+def test_a_read_with_no_answer_fails() -> None:
+    class Unreachable:
+        def __getattr__(self, name: str):
+            def call(**given):
+                raise EndpointConnectionError(endpoint_url="https://ssm")
+
+            return call
+
+    assert not key_read.read(SsmAnswers(Unreachable()), "read", "get_parameter", Name=KEY).held
+
+
+# -- the session policies ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("policy", [key_read.INSIDE_POLICY, key_read.OUTSIDE_POLICY])
+def test_a_narrowed_session_can_assume_no_role_and_decrypt_nothing(policy) -> None:
+    statements = json.loads(policy)["Statement"]
+    assert all(s["Effect"] == "Allow" for s in statements)
+    actions = [a for s in statements for a in s["Action"]]
+    assert not any(a.startswith(("sts:", "kms:")) or "*" in a for a in actions)
+
+
+def test_each_side_is_narrowed_to_the_calls_it_makes() -> None:
+    inside = json.loads(key_read.INSIDE_POLICY)["Statement"][0]["Action"]
+    outside = json.loads(key_read.OUTSIDE_POLICY)["Statement"][0]["Action"]
+    reads = ["ssm:GetParameter", "ssm:GetParameterHistory", "ssm:GetParameters"]
+    assert inside == sorted(
+        ["iam:ListRoles", "iam:SimulatePrincipalPolicy", *reads, "ssm:GetParametersByPath"]
+    )
+    assert outside == reads
+
+
+# -- one run from end to end -----------------------------------------------------------
+
+
+def test_inside_simulates_every_role_but_executions_and_reads_as_itself() -> None:
+    roles = [
+        role("ithildin-shadow-data"),
+        ("ithildin-shadow-execution", EXECUTION),
+        role("ithildin-shadow-execution-copy"),
+        role("AWSServiceRoleForAutoScaling", "/aws-service-role/autoscaling.amazonaws.com/"),
+        role("OrganizationAccountAccessRole"),
+    ]
+    iam = Simulator(roles)
+    ssm = Ssm("AccessDeniedException")
+    opened, asked = opener(Opened(ACCOUNT, iam, ssm))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "ithildin-shadow"], opened)
+    assert code == key_read.HELD
+    assert asked == [("ithildin-shadow", "us-east-1", key_read.INSIDE_POLICY, key_read.SESSION)]
+    simulated = {r for r, _, _ in iam.asked}
+    assert simulated == {arn for _, arn in roles} - {EXECUTION}
+    assert len(said.splitlines()) == 4 + 5 and ACCOUNT not in said
+
+
+def test_inside_fails_where_one_role_is_allowed_and_the_rest_still_show() -> None:
+    owner = role("OrganizationAccountAccessRole")
+    iam = Simulator(
+        [role("ithildin-shadow-data"), owner], allowed={(owner[1], "ssm:GetParameter", KEY_ARN)}
+    )
+    opened, _ = opener(Opened(ACCOUNT, iam, Ssm("AccessDeniedException")))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.FAILED
+    assert [line.split(":")[0] for line in said.splitlines()].count("FAILED") == 1
+
+
+def test_inside_fails_where_the_sessions_own_read_finds_no_key() -> None:
+    opened, _ = opener(Opened(ACCOUNT, Simulator([role("a")]), Ssm("ParameterNotFound")))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.FAILED and "ParameterNotFound" in said
+
+
+def test_inside_needs_a_profile_that_names_a_role() -> None:
+    opened, _ = opener(Opened(ACCOUNT, Simulator([role("a")]), Ssm("AccessDenied")), no_role=True)
+    code, said = run(["inside", "--environment", "shadow", "--profile", "marketlake"], opened)
+    assert code == key_read.UNRUN and said.startswith("unrun: NoRole")
+
+
+def test_inside_with_no_role_but_executions_is_unrun() -> None:
+    opened, _ = opener(Opened(ACCOUNT, Simulator([("x", EXECUTION)]), Ssm("AccessDenied")))
+    code, _ = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.UNRUN
+
+
+def test_inside_whose_listing_fails_is_unrun() -> None:
+    class Unlisted(Simulator):
+        def roles(self):
+            raise IamUnanswered("AccessDenied")
+
+    opened, _ = opener(Opened(ACCOUNT, Unlisted([]), Ssm("AccessDenied")))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.UNRUN and "IamUnanswered" in said
+
+
+def test_a_session_that_cannot_be_opened_is_unrun_naming_no_account() -> None:
+    def opened(profile, region, policy, name):
+        raise ClientError({"Error": {"Code": "AccessDenied", "Message": ACCOUNT}}, "AssumeRole")
+
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.UNRUN and ACCOUNT not in said
+
+
+def test_outside_is_narrowed_where_the_profile_names_a_role() -> None:
+    opened, asked = opener(Opened(OTHER, None, Ssm("AccessDeniedException")))
+    argv = ["outside", "--environment", "shadow", "--key-account", ACCOUNT, "--profile", "t"]
+    code, said = run(argv, opened)
+    assert code == key_read.HELD and len(said.splitlines()) == 3
+    assert asked == [("t", "us-east-1", key_read.OUTSIDE_POLICY, key_read.SESSION)]
+
+
+def test_outside_with_a_login_that_names_no_role_reads_unnarrowed_and_says_so() -> None:
+    opened, asked = opener(Opened(OTHER, None, Ssm("AccessDeniedException")), no_role=True)
+    argv = ["outside", "--environment", "shadow", "--key-account", ACCOUNT, "--profile", "m"]
+    code, said = run(argv, opened)
+    assert code == key_read.HELD
+    assert said.splitlines()[0].startswith("note: m names no role")
+    assert [policy for _, _, policy, _ in asked] == [key_read.OUTSIDE_POLICY, None]
+
+
+def test_outside_from_the_keys_own_account_is_unrun() -> None:
+    opened, _ = opener(Opened(ACCOUNT, None, Ssm("AccessDeniedException")))
+    argv = ["outside", "--environment", "shadow", "--key-account", ACCOUNT, "--profile", "t"]
+    assert run(argv, opened)[0] == key_read.UNRUN
+
+
+@pytest.mark.parametrize("given", ["11112222333", "1111222233334", "arn:aws:iam::1:root", ""])
+def test_outside_needs_a_twelve_digit_account(given) -> None:
+    opened, asked = opener(Opened(OTHER, None, Ssm("AccessDeniedException")))
+    argv = ["outside", "--environment", "shadow", "--key-account", given, "--profile", "t"]
+    assert run(argv, opened)[0] == key_read.UNRUN and asked == []
+
+
+# -- the profile a laptop opens --------------------------------------------------------
+
+
+def test_narrowing_a_profile_with_no_role_raises(monkeypatch, tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    config.write_text("[profile owner]\nregion = us-east-1\n")
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    with pytest.raises(NoRole):
+        clients.of_profile("owner", "us-east-1", "{}", "s")
+
+
+def test_narrowing_assumes_the_profiles_role_from_its_source_with_the_policy(
+    monkeypatch, tmp_path: Path
+) -> None:
+    config = tmp_path / "config"
+    role_arn = f"arn:aws:iam::{ACCOUNT}:role/OrganizationAccountAccessRole"
+    config.write_text(
+        f"[profile owner]\nregion = us-east-1\n[profile env]\nrole_arn = {role_arn}\n"
+        "source_profile = owner\n"
+    )
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    made = []
+
+    class Sts:
+        def assume_role(self, **given):
+            made.append(given)
+            keys = {"AccessKeyId": "a", "SecretAccessKey": "s", "SessionToken": "t"}
+            return {"Credentials": keys}
+
+    class Session:
+        def __init__(self, **given) -> None:
+            made.append(given)
+
+        def client(self, name: str):
+            assert name == "sts"
+            return Sts()
+
+    monkeypatch.setattr(clients.boto3, "Session", Session)
+    clients.of_profile("env", "us-east-1", key_read.OUTSIDE_POLICY, "drill")
+    assert made == [
+        {"profile_name": "owner", "region_name": "us-east-1"},
+        {"RoleArn": role_arn, "RoleSessionName": "drill", "Policy": key_read.OUTSIDE_POLICY},
+        {
+            "aws_access_key_id": "a",
+            "aws_secret_access_key": "s",
+            "aws_session_token": "t",
+            "region_name": "us-east-1",
+        },
+    ]

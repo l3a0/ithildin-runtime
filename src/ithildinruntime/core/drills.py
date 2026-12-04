@@ -77,6 +77,7 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "supervisor-restarted": Drill("A supervisor restarted mid-run", "paper", push=True),
         "metadata-fence": Drill("The drill on the metadata fence", "paper", push=False),
         "broker-key-routes": Drill("The drill on the broker key", "paper", push=False),
+        "broker-key-read": Drill("Reading the broker key", "paper", push=False),
         "absent-switch": Drill("An absent switch", "paper", push=False),
         "absent-partition": Drill("An absent partition", "paper", push=False),
         "push-topic": Drill("The push topic", "paper", push=True),
