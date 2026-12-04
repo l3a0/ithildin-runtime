@@ -171,6 +171,39 @@ def test_each_apply_job_runs_the_guard_on_the_plan_it_then_applies(environment: 
     assert yaml.safe_load(WORKFLOW.read_text())["defaults"]["run"]["shell"] == "bash"
 
 
+def test_the_guard_covers_every_environment_whose_routes_the_release_writes() -> None:
+    # The two tests above and below take their environments from the guard's own list, so
+    # this holds that list to the environments on AWS, which tests/support writes routes for.
+    from tests.support.environment_routes_file import ROUTED
+
+    assert tuple(sorted(guard.ENVIRONMENTS)) == tuple(sorted(ROUTED))
+
+
+@pytest.mark.parametrize("environment", guard.ENVIRONMENTS)
+def test_each_apply_job_takes_turns_hides_its_account_and_refuses_an_empty_secret(
+    environment: str,
+) -> None:
+    job = yaml.safe_load(WORKFLOW.read_text())["jobs"][f"apply-{environment}"]
+    # A cancelled apply leaves its lock behind, so none is cancelled halfway.
+    assert job["concurrency"] == {"group": f"infra-{environment}", "cancel-in-progress": False}
+    steps = job["steps"]
+    # The repository is public, so the account id stays masked and the plan stays out of the log.
+    logins = [s for s in steps if "configure-aws-credentials" in s.get("uses", "")]
+    assert logins and all(login["with"]["mask-aws-account-id"] is True for login in logins)
+    assert " ".join(_run(steps, "Plan")["run"].replace("\\\n", " ").split()).endswith(
+        f'-out="$RUNNER_TEMP/{environment}.tfplan" > /dev/null'
+    )
+    refuse = _run(steps, "Refuse an empty secret")["run"]
+    loop = next(
+        line.replace(";", " ").split()
+        for line in refuse.splitlines()
+        if line.strip().startswith("for name in")
+    )
+    up = environment.upper()
+    assert {f"AWS_{up}_APPLY_ROLE_ARN", f"TF_STATE_BUCKET_{up}"} <= set(loop)
+    assert refuse.strip().endswith('exit "$missing"')
+
+
 @pytest.mark.parametrize("environment", guard.ENVIRONMENTS)
 def test_a_refusal_names_its_environment_and_a_rollback_the_runbook_holds(environment) -> None:
     out = io.StringIO()

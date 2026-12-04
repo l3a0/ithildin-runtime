@@ -227,6 +227,10 @@ class Environment:
 # holds, so the `ithildin` tool, which cannot import this module, reads the same copy.
 _SHADOW = ACCOUNTS["shadow1"]
 _PAPER = ACCOUNTS["paper1"]
+# Paper runs shadow's strategies on shadow's schedules, to confirm the release shadow ran, so
+# both rows read these two values and cannot drift apart.
+_SHADOWS_SCHEDULES = {"chan_bollinger": (BeforeClose(20),)}
+_SHADOWS_CHECK_CRON = "40 15 * * 1-5"
 
 ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
     {
@@ -239,13 +243,12 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             deployment=Deployment(
                 _SHADOW.deployment,
                 _SHADOW.name,
-                {"chan_bollinger": (BeforeClose(20),)},
-                check_cron="40 15 * * 1-5",
+                dict(_SHADOWS_SCHEDULES),
+                check_cron=_SHADOWS_CHECK_CRON,
             ),
         ),
-        # Paper runs shadow's strategies on shadow's schedules, so its dead-man check keeps
-        # shadow's cron. Its queue prefix is the one infra/modules/bootstrap/main.tf grants
-        # paper's roles, `ithildin-paper-*`.
+        # Paper's schedules and dead-man cron are shadow's, above. Its queue prefix is the
+        # one infra/modules/bootstrap/main.tf grants paper's roles, `ithildin-paper-*`.
         "paper": Environment(
             name=_PAPER.environment,
             mode=_PAPER.mode,
@@ -255,8 +258,8 @@ ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
             deployment=Deployment(
                 _PAPER.deployment,
                 _PAPER.name,
-                {"chan_bollinger": (BeforeClose(20),)},
-                check_cron="40 15 * * 1-5",
+                dict(_SHADOWS_SCHEDULES),
+                check_cron=_SHADOWS_CHECK_CRON,
             ),
         ),
         # CI's units check: the real unit files over a folder, named pipes and a lake folder,

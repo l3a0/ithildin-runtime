@@ -1213,6 +1213,26 @@ def test_with_no_aws_login_the_tool_names_the_profile_to_sign_in_to(aws_config) 
     )
 
 
+def test_a_profile_that_assumes_no_role_names_itself_to_sign_in_to(aws_config) -> None:
+    # ithildin-paper here names no source_profile and holds no keys, so the profile to sign in
+    # to is its own.
+    aws_config.write_text(
+        CONFIG.replace(
+            "aws_access_key_id = PAPERKEY\naws_secret_access_key = papersecret\n",
+            "region = us-east-1\n",
+        )
+    )
+    out, err = io.StringIO(), io.StringIO()
+    code = ithildin.main(
+        ["stop", "clear", "--account", "paper1", "--fired", "2", "--reason", "x"], out=out, err=err
+    )
+    assert code == ithildin.UNREACHABLE
+    assert err.getvalue() == (
+        "ithildin: not reached: no AWS login was found for profile ithildin-paper. "
+        "Sign in with aws login --profile ithildin-paper and run it again\n"
+    )
+
+
 def test_a_login_botocore_finds_nothing_for_names_the_profile_to_sign_in_to(
     aws_config, monkeypatch
 ) -> None:

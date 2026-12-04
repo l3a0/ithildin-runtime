@@ -288,6 +288,26 @@ def test_the_job_passes_the_host_commit_from_a_full_history() -> None:
         assert name in refuse
 
 
+def test_the_host_commit_names_exactly_the_files_shadows_vm_fetches() -> None:
+    # vm.tf's host_files is what the VM fetches and checks by SHA-256. The workflow's
+    # pathspec, and the laptop's copy in the runbook, must name the same files, or a file
+    # the VM fetches can change without moving the commit it fetches from.
+    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    found = re.search(
+        r"host_files\s*=\s*concat\(\[([^\]]*)\],\s*"
+        r'\[for f in sort\(fileset\("\$\{local\.host_root\}/(\w+)"',
+        vm,
+    )
+    assert found, "infra/shadow/vm.tf's host_files changed form, so this test must read it again"
+    files = [f"host/{name}" for name in re.findall(r'"([^"]+)"', found[1])]
+    fetched = " ".join([*files, f"host/{found[2]}/"])
+    command = f"git log -1 --format=%H -- {fetched}"
+    assert command in step(HOST_STEP)["run"]
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    copies = re.findall(r"git log -1 --format=%H -- [^)`]*", runbook)
+    assert copies and all(copy == command for copy in copies)
+
+
 def _git(folder: Path, *argv: str) -> str:
     ran = subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *argv],
