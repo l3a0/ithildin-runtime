@@ -1217,6 +1217,58 @@ def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
             heads[2],
         ),
     ]
+    # A line that answered another code goes to the owner, and only a throttle or no
+    # answer at all is run again, so the owner's outcome names those two as exceptions.
+    printed.append(("answered", read(Ssm("ExpiredTokenException")), heads[1]))
+    exception = "reads `answered` with any code but `ThrottlingException` or `no answer`"
+    assert exception in outcome[heads[1]]
+    let_through = [phrase for phrase, _, head in printed if head == heads[0]]
     for phrase, line, head in printed:
         assert line.startswith("FAILED: ") and phrase in line, (phrase, line)
         assert f"`{phrase}`" in outcome[head], phrase
+        if head != heads[0]:
+            assert not any(each in line for each in let_through), line
+        for earlier in heads[: heads.index(head)]:
+            assert f"`{phrase}`" not in outcome[earlier], (phrase, earlier)
+    # A run that could not start prints `unrun`, and only `exit 0` passes.
+    assert (
+        "starts `unrun`" in outcome[heads[2]]
+        and 'print(f"unrun: ' in Path(key_read.__file__).read_text()
+    )
+    held = f"`exit {key_read.HELD}`"
+    assert held in outcome[heads[2]] and held in outcome[heads[3]]
+
+
+def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_nothing() -> None:
+    # `#### Drill reading the broker key` counts a FAILED line that got no answer as a
+    # step that checked nothing, and records the drill held only where every step held.
+    # Paper's attach runs the read from marketlake's account, because once shadow's
+    # policy is attached it is the one read that still shows paper's own refusal, and
+    # it checks first that marketlake's account lets the read through.
+    page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
+
+    def section(heading: str) -> str:
+        start = page.index(heading)
+        return page[start : page.index("\n#### ", start + 1)]
+
+    drill_section = section("#### Drill reading the broker key")
+    nothing = drill_section[drill_section.index("- Any other output checked nothing") :]
+    nothing = nothing[: nothing.index("\n")]
+    for phrase in (
+        "answered no answer",
+        "answered ThrottlingException",
+        "the simulator gave no answer",
+        "could not be read or simulated",
+    ):
+        assert f"`{phrase}`" in nothing, phrase
+    assert "The drill is recorded as held only where every step held." in drill_section
+    assert "unless every such line got no answer" in drill_section
+    attach = section("#### Attach each account's service control policy")
+    four = attach[attach.index("4. **Wait the minutes") : attach.index("5. **Put shadow's file")]
+    commands = [line for line in four.splitlines() if "key_read" in line]
+    assert len(commands) == 3
+    assert "--profile marketlake-key-read-drill" in commands[2]
+    probe = four.index("/ithildin/probe/broker/key --profile marketlake-key-read-drill")
+    assert four.index("ParameterNotFound: stop") > probe
+    assert probe < four.index(commands[2])
+    assert "run the three commands of step 4 of [Attach each account" in page
