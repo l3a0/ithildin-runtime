@@ -1357,7 +1357,7 @@ A change to either is a pull request of its own. The timer's unit reads `SESSION
 
 ### Drill shadow before paper's gate
 
-Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill but the one reading the broker key runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and that one runs from the laptop. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from two that change it on purpose: the supervisor's restart, and the late cancel's drill, which pulls the kill switch and halts the run.
+Paper's gate needs a passing record of each row below from shadow, on the digest under test, as [How a drill counts toward a gate](halts-and-drills.md#how-a-drill-counts-toward-a-gate) says. A record names the digest of the session the drill ran in, from that session's plan, so a release that reaches shadow later leaves each record on the old digest, and each drill runs again on the digest paper's gate reads. Each drill but the one reading the broker key runs in a session on the VM, opened as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, and that one runs from the laptop. The containers run only while a session's units run, from 09:00 to 17:30 New York time on a weekday, so the drills inside them run then too. Each check only reads or asks, so none changes what the session does, apart from three that change it on purpose: the supervisor's restart, the stored halt's drill, which halts the session's decision, and the late cancel's drill, which pulls the kill switch and halts the run.
 
 Before the first drill is recorded, the owner applies `infra/shadow/bucket` from a checkout of `main`, once [PR #433](https://github.com/l3a0/ithildin-runtime/pull/433), which made `drills/` create-only, has merged, with the `init` and `apply` of step 4 of [Set up the shadow environment](#set-up-the-shadow-environment). Until then nothing in the bucket refuses a rewrite or a delete of a record. Then read the policy back and expect `2`, one for each refusal that names the prefix:
 
@@ -1536,33 +1536,34 @@ Record with `--drill push-topic --push arrived` only where all three arrived on 
 
 #### Drill a stored halt
 
-The row `A stage stored a halt that names no earlier one` asks for one stage's own halt to reach the phone from a running shadow. Shadow sends no order, so a halt on the order path never fires there. The hard caps blob is the one input every decision reads that only the owner writes: execution's recover stage parses its `limits` at each decision and halts on a field this release does not read, as `core/limits.py`'s `parse_caps` says. So the drill adds one field to `limits`, lets one decision halt on it, and puts the original bytes back. It writes nothing under `runs/` or `journal/`, and a stage's halt ends with its decision, so no `clear` follows. The field leaves `release_needs_blob` and `holding_causes` as they were, so no release or hold changes.
+The row `A stage stored a halt that names no earlier one` asks for one stage's own halt to reach the phone from a running shadow. Shadow's simulated broker takes an order only on a day the plan sends one, so a halt on the order path cannot be planted on demand. The hard caps blob is the one input every decision reads that only the owner writes: execution's recover stage parses its `limits` at each decision and halts on a field this release does not read, as `core/limits.py`'s `parse_caps` says. So the drill adds one field to `limits`, lets one decision halt on it, and puts the original bytes back. It writes nothing under `runs/` or `journal/`, and a stage's halt ends with its decision, so no `clear` follows. The field leaves the loss stop, `release_needs_blob` and `holding_causes` as they were, so no stop, release or hold changes.
 
-Run it on a session day, once the plan is stored. Plant the field about 20 minutes before close−20, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows, and restore the caps as soon as the decision's results are stored.
+Run it on a session day, once the plan is stored, in a session where no other drill acts on the decision. Plant the field about 20 minutes before close−20, which `uv run --locked --extra ithildin ithildin status --account shadow1` shows. Shadow decides once a session, so the restore only has to land before the next session's decision, and it goes in as soon as the halt is seen.
 
-1. **Keep the original caps** in the machine's own config directory, and note the SHA-256 the last command prints.
+1. **Keep the original caps** in the machine's own config directory, and note the SHA-256 the last command prints. The copy refuses to overwrite an earlier one, because a second copy taken after step 2 would hold the planted field and step 4's check would then pass on it.
 
    ```bash
    mkdir -p ~/.config/ithildin-runtime/drills
-   aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/accounts/shadow1/caps.json ~/.config/ithildin-runtime/drills/caps-<YYYY-MM-DD>.json
-   shasum -a 256 ~/.config/ithildin-runtime/drills/caps-<YYYY-MM-DD>.json
+   test ! -e ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json && aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/accounts/shadow1/caps.json ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json
+   shasum -a 256 ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json
    ```
 
 2. **Plant the field.**
 
    ```bash
-   jq -c '.limits.drill_planted = "<YYYY-MM-DD>"' ~/.config/ithildin-runtime/drills/caps-<YYYY-MM-DD>.json | aws s3 cp --profile ithildin-shadow --region us-east-1 - s3://ithildin-runtime-shadow/accounts/shadow1/caps.json
+   jq -c '.limits.drill_planted = "<YYYY-MM-DD>"' ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json | aws s3 cp --profile ithildin-shadow --region us-east-1 - s3://ithildin-runtime-shadow/accounts/shadow1/caps.json
    ```
 
-3. **Expect the page** on the phone soon after close−20, titled `ithildin shadow: execution/recover stored a halt at the decision of <time>Z:`, followed by the caps blob's reason naming `drill_planted`. Expect one page, because risk, portfolio and the send pass recover's halt on and monitoring pages only the halt that names no earlier one. `ithildin status --account shadow1` shows the decision's stages, recover halted and the stages after it halted on recover's result.
-4. **Restore the caps** from the copy, then read them back and expect the SHA-256 of step 1. Where the caps are not restored before the next decision, that decision halts too and pages nothing, because halts of one reason page again only after a decision succeeds.
+3. **Expect the halt's page** on the phone soon after close−20, titled `ithildin shadow: monitoring.halt:` and a 16-character digest, whose body opens `shadow monitoring: execution/recover stored a halt at the decision of <time>Z: the caps blob holds 'drill_planted', which this release does not read`. Expect no other page naming the halt at the decision, because risk, portfolio and the send pass recover's halt on and monitoring pages only the halt that names no earlier one. `uv run --locked --extra ithildin ithildin status --account shadow1` shows recover halted and the stages after it halted on recover's result. Where the account holds a position, expect also, about 5 minutes after the close, the daily report's pages that its `fall` and `worst-loss` figures are missing, naming recover's result. They need no action. The comparison with the replay reads the decision as matched, because the send stage halted on an input's halt, so the session counts toward shadow's health on its digest until [#440](https://github.com/l3a0/ithildin-runtime/issues/440) leaves a drilled session out.
+4. **Restore the caps** from the copy, then read them back. Expect the SHA-256 of step 1, and `true` from the check that the field is gone. Where either differs, restore again from the copy and read back again before the next session's decision. Where the caps are not restored by then, that decision halts too and pages again, because a halt's page is claimed once in each run and each session is a run of its own.
 
    ```bash
-   aws s3 cp --profile ithildin-shadow --region us-east-1 ~/.config/ithildin-runtime/drills/caps-<YYYY-MM-DD>.json s3://ithildin-runtime-shadow/accounts/shadow1/caps.json
+   aws s3 cp --profile ithildin-shadow --region us-east-1 ~/.config/ithildin-runtime/drills/caps-shadow1-<YYYY-MM-DD>.json s3://ithildin-runtime-shadow/accounts/shadow1/caps.json
    aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/accounts/shadow1/caps.json - | shasum -a 256
+   aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/accounts/shadow1/caps.json - | jq '.limits | has("drill_planted") | not'
    ```
 
-Record with `--drill stored-halt --push arrived` where the page arrived on shadow's own topic, the stages after recover passed its halt on, and the restored caps match step 1's SHA-256, and with `--outcome failed` otherwise.
+Record with `--drill stored-halt --push arrived` where the halt's page arrived on shadow's own topic, the stages after recover passed its halt on, and the restored caps match step 1's SHA-256 with the field gone. Record with `--outcome failed` otherwise, with `--push arrived` or `--push missing` as the page came.
 
 #### Drill a supervisor restarted mid-run
 
