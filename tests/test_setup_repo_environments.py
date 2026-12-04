@@ -458,13 +458,29 @@ def test_a_read_that_fails_stops_before_any_write_and_keeps_the_wait_timer(
     assert after["envs"]["paper-vm"] == env
 
 
-def test_a_dry_run_stops_where_a_read_fails_as_a_real_run_does(tmp_path: Path) -> None:
-    state = {"owner": USER, "fail_gets": [1], "envs": {"paper-vm": _env()}}
-    done, puts, _ = _run(tmp_path, state, dry_run=True, whole_section=True)
+@pytest.mark.parametrize("failed_get", [1, 2], ids=["reviewer-check", "branch-step"])
+def test_a_dry_run_stops_where_a_read_fails_as_a_real_run_does(
+    tmp_path: Path, failed_get: int
+) -> None:
+    state = {"owner": USER, "fail_gets": [failed_get], "envs": {"paper-vm": _env()}}
+    done, _, _ = _run(tmp_path, state, dry_run=True, whole_section=True)
     assert done.returncode == 1, done
     assert "paper-vm cannot be read, so the script stops here (gh answered:" in done.stderr
-    assert "[dry-run]" not in done.stdout
-    assert puts == []
+    assert "[dry-run]" not in done.stderr
+    held = (
+        "holds the owner as its one reviewer with no administrator bypass, before main may deploy"
+    )
+    assert (held in done.stdout) == (failed_get == 2)
+
+
+def test_a_read_back_with_self_review_prevented_names_it(tmp_path: Path) -> None:
+    state = {"owner": USER, "ignore_put": True, "envs": {"paper-vm": _env(self_review=True)}}
+    done, _, _ = _run(tmp_path, state)
+    assert done.returncode == 1, done
+    assert (
+        "paper-vm reads back as 'User:42 true', not the owner alone with self-review allowed"
+        in done.stderr
+    )
 
 
 def test_the_whole_section_makes_a_new_environment_that_admits_main_behind_the_owner(
