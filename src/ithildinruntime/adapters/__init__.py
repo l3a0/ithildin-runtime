@@ -19,6 +19,7 @@ from .clients import (
     NoProfile,
     NoRole,
     SsmAnswers,
+    of_login,
     of_profile,
     profile_source,
 )
@@ -67,6 +68,7 @@ __all__ = [
     "TimeServers",
     "WallClock",
     "exchange",
+    "of_login",
     "of_profile",
     "profile_source",
 ]

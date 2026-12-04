@@ -1183,7 +1183,7 @@ def test_a_login_botocore_cannot_load_ends_unreached_and_asks_to_sign_in(monkeyp
             raise RuntimeError("Unable to load a existing login session")
 
     monkeypatch.setattr(tool, "profile_source", lambda profile: "ithildin-owner")
-    monkeypatch.setattr(tool, "of_profile", lambda *given: Expired())
+    monkeypatch.setattr(tool, "of_login", lambda *given: Expired())
     out, err = io.StringIO(), io.StringIO()
     assert ithildin.main(["status"], out=out, err=err) == ithildin.UNREACHABLE
     assert err.getvalue() == (
@@ -1247,7 +1247,7 @@ def test_a_login_that_needs_the_extra_installed_says_to_run_with_it(monkeypatch)
             raise MissingDependencyException("botocore[crt] is needed")
 
     monkeypatch.setattr(tool, "profile_source", lambda profile: "ithildin-owner")
-    monkeypatch.setattr(tool, "of_profile", lambda *given: Bare())
+    monkeypatch.setattr(tool, "of_login", lambda *given: Bare())
     out, err = io.StringIO(), io.StringIO()
     assert ithildin.main(["status"], out=out, err=err) == ithildin.UNREACHABLE
     assert err.getvalue() == (

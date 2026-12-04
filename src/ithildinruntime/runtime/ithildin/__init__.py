@@ -64,7 +64,7 @@ from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import NoReturn, TextIO
 
-from ithildinruntime.adapters import NoProfile, S3Store, SystemTimer, of_profile, profile_source
+from ithildinruntime.adapters import NoProfile, S3Store, SystemTimer, of_login, profile_source
 from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .accounts import account_open
@@ -176,15 +176,15 @@ def _entry(text: str) -> int:
 def _tools(place: Account) -> Tools:
     """The tools a command runs with on a laptop: the account's AWS profile, and `gh`.
 
-    The profile is the account's environment's, `PROFILE`, opened as it stands with
-    no session policy. A missing profile, and a login botocore cannot load, end
+    The profile is the account's environment's, `PROFILE`, opened by `of_login` as
+    it stands, with no session policy. A missing profile, and a login botocore cannot load, end
     the command unreached in one line, which names the profile to add or the one
     to sign in to: a role's profile is signed in through its `source_profile`.
     """
     profile = PROFILE.format(environment=place.environment)
     try:
         signed = profile_source(profile) or profile
-        clients = of_profile(profile, place.region, None, "ithildin")
+        clients = of_login(profile, place.region)
     except NoProfile:
         raise Unreachable(
             f"no AWS profile {profile} was found. Add it to ~/.aws/config as "

@@ -29,6 +29,7 @@ from ithildinruntime.adapters import (
     clients,
 )
 from ithildinruntime.runtime import drill, key_read
+from ithildinruntime.runtime.drill import Line
 
 ACCOUNT = "111122223333"
 OTHER = "444455556666"
@@ -50,14 +51,45 @@ class Simulator:
     """`IamAnswers` in front of a table: each role's decision on each action and resource."""
 
     def __init__(
-        self, roles, allowed=frozenset(), left_out=frozenset(), unanswered=(), lacking=()
+        self,
+        roles,
+        allowed=frozenset(),
+        left_out=frozenset(),
+        unanswered=(),
+        lacking=(),
+        documents=None,
+        widely=frozenset(),
+        widely_lacking=(),
     ) -> None:
         self._roles = roles
         self.allowed = allowed
         self.left_out = left_out
         self.unanswered = unanswered
         self.lacking = tuple(lacking)
+        # Each role's policy documents, and what the simulation of their widest reading allows.
+        self.documents = documents if documents is not None else [{"Statement": []}]
+        self.widely = widely
+        # Values the widest simulation lacks: one tuple for every decision, or a tuple
+        # for each (action, resource) it names.
+        self.widely_lacking = widely_lacking
         self.asked: list[tuple[str, tuple[str, ...], tuple[str, ...]]] = []
+        self.widened: list[tuple[str, ...]] = []
+
+    def policies(self, role):
+        return list(self.documents)
+
+    def custom_decisions(self, policies, actions, resources):
+        self.widened.append(tuple(policies))
+        return [
+            (a, r, "allowed" if (a, r) in self.widely else "implicitDeny", self._lacks(a, r))
+            for a in actions
+            for r in resources
+        ]
+
+    def _lacks(self, action, resource):
+        if isinstance(self.widely_lacking, dict):
+            return tuple(self.widely_lacking.get((action, resource), ()))
+        return tuple(self.widely_lacking)
 
     def roles(self):
         return list(self._roles)
@@ -112,7 +144,7 @@ def opener(made: Opened, no_role: bool = False):
 
     def opened(profile, region, policy, name):
         asked.append((profile, region, policy, name))
-        if no_role and policy is not None:
+        if no_role:
             raise NoRole(f"the profile {profile} names no role and no profile to assume it from")
         return made
 
@@ -170,12 +202,123 @@ def test_a_resource_the_simulator_left_out_fails_rather_than_reading_as_refused(
     assert line.found == "no decision on ssm:GetParametersByPath on /ithildin/shadow"
 
 
-def test_a_denial_that_lacked_a_context_value_fails_naming_it() -> None:
+def test_a_denial_that_lacked_a_value_its_widest_policies_need_to_grant_fails_naming_it() -> None:
     # A grant on a condition the simulator was not given, such as the VPC endpoint the
     # call comes through, reads as implicitDeny, though the real call would be allowed.
-    iam = Simulator([], lacking=("aws:SourceVpce",))
+    iam = Simulator([], lacking=("aws:SourceVpce",), widely={("ssm:GetParameter", KEY_ARN)})
     line = key_read.simulated(iam, "ithildin-shadow-data", "r", ACCOUNT, "shadow")
-    assert not line.held and line.found.endswith("values not given: aws:SourceVpce")
+    assert not line.held
+    assert line.found == "its widest policies grant a read (values not given: aws:SourceVpce)"
+
+
+def test_a_widest_reading_that_still_lacks_a_value_fails_naming_it() -> None:
+    # A policy variable in a resource, such as ${aws:PrincipalTag/env}, survives the
+    # widest reading. IAM's simulator then answers implicitDeny and names the key it
+    # lacked, as a run on shadow on 2026-12-04 showed, though a real call fills it in.
+    iam = Simulator([], lacking=("aws:PrincipalTag/env",), widely_lacking=("aws:PrincipalTag/env",))
+    line = key_read.simulated(iam, "ithildin-shadow-tagged", "r", ACCOUNT, "shadow")
+    assert type(line) is Line and not line.held
+    assert line.found == "its widest policies still lack values: aws:PrincipalTag/env"
+
+
+def test_a_widest_reading_that_lacks_a_value_on_one_read_by_path_alone_fails() -> None:
+    lacks = {("ssm:GetParametersByPath", ROOT_ARN): ("aws:PrincipalTag/env",)}
+    iam = Simulator([], lacking=("aws:PrincipalTag/env",), widely_lacking=lacks)
+    line = key_read.simulated(iam, "ithildin-shadow-tagged", "r", ACCOUNT, "shadow")
+    assert not line.held
+    assert line.found == "its widest policies still lack values: aws:PrincipalTag/env"
+
+
+def test_a_denial_that_lacked_a_value_its_widest_policies_cannot_use_holds() -> None:
+    # The simulator names every condition key in a role's policies, such as one on a
+    # metric's namespace, though no statement of them can grant a read of the key.
+    documents = [{"Statement": [{"Effect": "Allow", "Action": "cloudwatch:PutMetricData"}]}]
+    iam = Simulator([], lacking=("cloudwatch:namespace",), documents=documents)
+    line = key_read.simulated(iam, "ithildin-shadow-due", "r", ACCOUNT, "shadow")
+    assert line.held and line.found == "explicitDeny, and its widest policies grant no read"
+    assert iam.widened == [(json.dumps(key_read.widest(documents[0])),)] * 2
+
+
+def test_a_role_whose_policies_cannot_be_read_fails() -> None:
+    class Unreadable(Simulator):
+        def policies(self, role):
+            raise IamUnanswered("AccessDenied")
+
+    line = key_read.simulated(
+        Unreadable([], lacking=("aws:SourceVpce",)), "a", "r", ACCOUNT, "shadow"
+    )
+    assert not line.held and "could not be read or simulated (AccessDenied)" in line.found
+
+
+def test_a_widest_simulation_that_leaves_out_a_decision_fails() -> None:
+    class Short(Simulator):
+        def custom_decisions(self, policies, actions, resources):
+            return [(a, resources[0], "implicitDeny", ()) for a in actions]
+
+    line = key_read.simulated(Short([], lacking=("x:y",)), "a", "r", ACCOUNT, "shadow")
+    assert not line.held and "left out a decision" in line.found
+
+
+def test_a_role_with_no_policies_holds_whatever_it_lacked() -> None:
+    iam = Simulator([], lacking=("x:y",), documents=[])
+    line = key_read.simulated(iam, "a", "r", ACCOUNT, "shadow")
+    assert line.held and iam.widened == []
+
+
+def test_the_widest_reading_drops_every_condition_and_only_conditioned_denies() -> None:
+    allow = {"Effect": "Allow", "Action": "ssm:*", "Resource": "*", "Condition": {"a": {}}}
+    denied = {"Effect": "Deny", "Action": "ssm:*", "Resource": "*"}
+    maybe = {"Effect": "Deny", "Action": "ssm:*", "Resource": "*", "Condition": {"b": {}}}
+    widest = key_read.widest({"Statement": [allow, denied, maybe]})
+    assert widest["Statement"] == [
+        {"Effect": "Allow", "Action": "ssm:*", "Resource": "*"},
+        denied,
+    ]
+    assert key_read.widest({"Statement": denied})["Statement"] == [denied]
+
+
+# -- AWS's own service-linked roles -------------------------------------------------------
+
+
+def test_a_service_linked_role_granted_a_read_shows_and_does_not_fail() -> None:
+    iam = Simulator([], allowed={("r", "ssm:GetParameters", KEY_ARN)})
+    line = key_read.simulated(iam, "AWSServiceRoleForAutoScaling", "r", ACCOUNT, "shadow", True)
+    assert isinstance(line, key_read.ServiceLinked) and line.held
+    assert str(line).startswith("service-linked: role AWSServiceRoleForAutoScaling ")
+    assert str(line).endswith(f"allowed ssm:GetParameters on {KEY}")
+
+
+def test_a_service_linked_role_whose_widest_policies_grant_shows_and_does_not_fail() -> None:
+    iam = Simulator([], lacking=("aws:ResourceAccount",), widely={("ssm:GetParameter", KEY_ARN)})
+    line = key_read.simulated(iam, "AWSServiceRoleForImageBuilder", "r", ACCOUNT, "shadow", True)
+    assert isinstance(line, key_read.ServiceLinked) and line.held
+    assert line.found.endswith("values not given: aws:ResourceAccount)")
+
+
+def test_a_service_linked_role_whose_widest_policies_still_lack_a_value_shows_apart() -> None:
+    iam = Simulator([], lacking=("aws:PrincipalTag/env",), widely_lacking=("aws:PrincipalTag/env",))
+    line = key_read.simulated(iam, "AWSServiceRoleForImageBuilder", "r", ACCOUNT, "shadow", True)
+    assert isinstance(line, key_read.ServiceLinked) and line.held
+    assert line.found == "its widest policies still lack values: aws:PrincipalTag/env"
+
+
+@pytest.mark.parametrize(
+    "iam",
+    [
+        Simulator([], left_out={"ssm:GetParameterHistory"}),
+        Simulator([], unanswered=("r",)),
+    ],
+)
+def test_a_service_linked_role_with_no_complete_answer_still_fails(iam) -> None:
+    line = key_read.simulated(iam, "AWSServiceRoleForAutoScaling", "r", ACCOUNT, "shadow", True)
+    assert type(line) is Line and not line.held
+
+
+def test_a_service_linked_role_refused_every_read_holds_as_any_other() -> None:
+    line = key_read.simulated(
+        Simulator([]), "AWSServiceRoleForSupport", "r", ACCOUNT, "shadow", True
+    )
+    assert type(line) is Line and line.held
 
 
 def test_a_decision_that_is_no_denial_fails() -> None:
@@ -209,22 +352,25 @@ def test_a_value_lacked_on_every_resource_fails_though_each_resource_is_denied()
             found = [(a, r, "implicitDeny", ()) for a in actions for r in resources]
             return found + [(actions[0], "*", "implicitDeny", ("aws:SourceVpce",))]
 
-    line = key_read.simulated(Star([]), "ithildin-shadow-data", "r", ACCOUNT, "shadow")
-    assert not line.held and line.found.endswith("values not given: aws:SourceVpce")
+    iam = Star([], widely={("ssm:GetParametersByPath", ROOT_ARN)})
+    line = key_read.simulated(iam, "ithildin-shadow-data", "r", ACCOUNT, "shadow")
+    assert not line.held and line.found.endswith("values not given: aws:SourceVpce)")
 
 
 def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
     # docs/what-a-person-runs.md's `#### Drill reading the broker key` quotes exactly the
-    # codes the check returns, and each of its three steps expects the code of a run that held.
+    # codes the check returns, gives each its own meaning in the key above the steps, and
+    # each of its two steps expects the code of a run that held.
     page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
     start = page.index("#### Drill reading the broker key")
     section = page[start : page.index("\n#### ", start + 1)]
-    assert f"`exit {key_read.HELD}`" in section
     codes = {key_read.HELD, key_read.FAILED, key_read.UNRUN}
     assert {int(code) for code in re.findall(r"`exit (\d+)`", section)} == codes
-    # Each of the three steps expects its lines to hold, and the code of a run that held.
-    assert re.findall(r"`held`, and `exit (\d+)`", section) == [str(key_read.HELD)] * 3
-    assert "`FAILED`" in section
+    assert f"A step held where it ends `exit {key_read.HELD}`" in section
+    assert f"a line starts `FAILED`, and it then ends `exit {key_read.FAILED}`" in section
+    assert f"a line starting `unrun`, which ends `exit {key_read.UNRUN}`" in section
+    expected = re.findall(r"`(?:held|service-linked)`, and `exit (\d+)`", section)
+    assert expected == [str(key_read.HELD)] * 2
     assert (key_read.HELD, key_read.FAILED, key_read.UNRUN) == (0, 1, 2)
 
 
@@ -354,6 +500,88 @@ def test_a_result_that_names_no_resource_reads_as_every_resource() -> None:
     ]
 
 
+class Policies:
+    """A boto3 IAM client holding one role's inline and attached policies, over pages."""
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.inline = [{"PolicyNames": ["first"]}, {"PolicyNames": ["second"]}]
+        self.attached = [{"AttachedPolicies": [{"PolicyArn": "arn:aws:iam::aws:policy/X"}]}]
+
+    def get_paginator(self, name: str):
+        pages = {"list_role_policies": self.inline, "list_attached_role_policies": self.attached}
+
+        class Paginator:
+            def paginate(inner, **given):
+                assert given == {"RoleName": "the-role"}
+                return iter(pages[name])
+
+        return Paginator()
+
+    def get_role_policy(self, RoleName, PolicyName):
+        if self.error is not None:
+            raise self.error
+        if PolicyName == "first":
+            # IAM's API sends a document URL-encoded, which boto3 most often decodes itself.
+            return {"PolicyDocument": "%7B%22Statement%22%3A%20%5B%5D%7D"}
+        return {"PolicyDocument": {"Statement": [{"Effect": "Deny"}]}}
+
+    def get_policy(self, PolicyArn):
+        return {"Policy": {"DefaultVersionId": "v3"}}
+
+    def get_policy_version(self, PolicyArn, VersionId):
+        assert VersionId == "v3"
+        return {"PolicyVersion": {"Document": {"Statement": [{"Effect": "Allow"}]}}}
+
+
+def test_a_roles_policies_are_its_inline_ones_and_its_attached_ones_default_versions() -> None:
+    assert IamAnswers(Policies()).policies("the-role") == [
+        {"Statement": []},
+        {"Statement": [{"Effect": "Deny"}]},
+        {"Statement": [{"Effect": "Allow"}]},
+    ]
+
+
+def test_a_policy_that_cannot_be_read_raises_naming_no_account() -> None:
+    error = ClientError({"Error": {"Code": "NoSuchEntity", "Message": ACCOUNT}}, "GetRolePolicy")
+    with pytest.raises(IamUnanswered) as raised:
+        IamAnswers(Policies(error)).policies("the-role")
+    assert str(raised.value) == "NoSuchEntity"
+
+
+def test_a_custom_simulation_returns_each_resources_own_decision_too() -> None:
+    result = {
+        "EvalActionName": "ssm:GetParametersByPath",
+        "EvalDecision": "implicitDeny",
+        "MissingContextValues": ["aws:PrincipalTag/env"],
+        "ResourceSpecificResults": [
+            {"EvalResourceName": ROOT_ARN, "EvalResourceDecision": "allowed"},
+            {
+                "EvalResourceName": PATH_ARN,
+                "EvalResourceDecision": "implicitDeny",
+                "MissingContextValues": ["aws:username"],
+            },
+        ],
+    }
+    paged = Paged([{"EvaluationResults": [result]}])
+    found = IamAnswers(paged).custom_decisions(["{}"], ["ssm:GetParametersByPath"], [ROOT_ARN])
+    assert found == [
+        ("ssm:GetParametersByPath", "*", "implicitDeny", ("aws:PrincipalTag/env",)),
+        ("ssm:GetParametersByPath", ROOT_ARN, "allowed", ()),
+        ("ssm:GetParametersByPath", PATH_ARN, "implicitDeny", ("aws:username",)),
+    ]
+    assert paged.given == [
+        (
+            "simulate_custom_policy",
+            {
+                "PolicyInputList": ["{}"],
+                "ActionNames": ["ssm:GetParametersByPath"],
+                "ResourceArns": [ROOT_ARN],
+            },
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     "error",
     [
@@ -362,7 +590,12 @@ def test_a_result_that_names_no_resource_reads_as_every_resource() -> None:
     ],
 )
 def test_a_listing_or_simulation_that_fails_raises_naming_no_account(error) -> None:
-    for call in (lambda a: a.roles(), lambda a: a.decisions("r", ["x"], ["y"])):
+    calls = (
+        lambda a: a.roles(),
+        lambda a: a.decisions("r", ["x"], ["y"]),
+        lambda a: a.custom_decisions(["{}"], ["x"], ["y"]),
+    )
+    for call in calls:
         with pytest.raises(IamUnanswered) as raised:
             call(IamAnswers(Paged([], error)))
         assert ACCOUNT not in str(raised.value)
@@ -445,9 +678,17 @@ def test_each_side_is_narrowed_to_the_calls_it_makes() -> None:
     inside = json.loads(key_read.INSIDE_POLICY)["Statement"][0]["Action"]
     outside = json.loads(key_read.OUTSIDE_POLICY)["Statement"][0]["Action"]
     reads = ["ssm:GetParameter", "ssm:GetParameterHistory", "ssm:GetParameters"]
-    assert inside == sorted(
-        ["iam:ListRoles", "iam:SimulatePrincipalPolicy", *reads, "ssm:GetParametersByPath"]
-    )
+    iam_reads = [
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion",
+        "iam:GetRolePolicy",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies",
+        "iam:ListRoles",
+        "iam:SimulateCustomPolicy",
+        "iam:SimulatePrincipalPolicy",
+    ]
+    assert inside == sorted([*iam_reads, *reads, "ssm:GetParametersByPath"])
     assert outside == reads
 
 
@@ -473,6 +714,29 @@ def test_inside_simulates_every_role_but_executions_and_reads_as_itself() -> Non
     simulated = {r for r, _, _ in iam.asked}
     assert simulated == {arn for _, arn in roles} - {EXECUTION}
     assert len(said.splitlines()) == 6 + 5 and ACCOUNT not in said
+
+
+@pytest.mark.parametrize(
+    ("path", "shown"),
+    [
+        ("/aws-service-role/autoscaling.amazonaws.com/", "service-linked"),
+        ("/service-role/", "FAILED"),
+        ("/x:role/aws-service-role/", "FAILED"),
+    ],
+)
+def test_inside_shows_a_granted_role_apart_only_at_the_service_linked_path(path, shown) -> None:
+    # Only a role whose path starts with /aws-service-role/ prints a line of its own.
+    # A path a person chose may hold `:role/aws-service-role/`, and IAM allows `:` in it.
+    granted = role("AWSServiceRoleForAutoScaling", path)
+    iam = Simulator(
+        [role("ithildin-shadow-data"), granted],
+        allowed={(granted[1], "ssm:GetParameters", KEY_ARN)},
+    )
+    opened, _ = opener(Opened(ACCOUNT, iam, Ssm("AccessDeniedException")))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    starts = [line.split(":")[0] for line in said.splitlines()]
+    assert starts.count(shown) == 1 and starts.count("held") == 1 + 5
+    assert code == (key_read.HELD if shown == "service-linked" else key_read.FAILED)
 
 
 def test_inside_fails_where_one_role_is_allowed_and_the_rest_still_show() -> None:
@@ -539,13 +803,15 @@ def test_outside_is_narrowed_where_the_profile_names_a_role() -> None:
     assert asked == [("t", "us-east-1", key_read.OUTSIDE_POLICY, key_read.SESSION)]
 
 
-def test_outside_with_a_login_that_names_no_role_reads_unnarrowed_and_says_so() -> None:
-    opened, asked = opener(Opened(OTHER, None, Ssm("AccessDeniedException")), no_role=True)
+def test_outside_with_a_login_that_names_no_role_is_unrun_and_never_reads() -> None:
+    # A sign-in that names no role, such as a root user's, is never read under.
+    ssm = Ssm("AccessDeniedException")
+    opened, asked = opener(Opened(OTHER, None, ssm), no_role=True)
     argv = ["outside", "--environment", "shadow", "--key-account", ACCOUNT, "--profile", "m"]
     code, said = run(argv, opened)
-    assert code == key_read.HELD
-    assert said.splitlines()[0].startswith("note: m names no role")
-    assert [policy for _, _, policy, _ in asked] == [key_read.OUTSIDE_POLICY, None]
+    assert code == key_read.UNRUN and said.startswith("unrun: NoRole")
+    assert [policy for _, _, policy, _ in asked] == [key_read.OUTSIDE_POLICY]
+    assert ssm.calls == []
 
 
 def test_outside_with_a_role_it_cannot_narrow_is_unrun_and_never_reads_unnarrowed() -> None:
@@ -613,13 +879,6 @@ def test_narrowing_a_role_with_no_profile_to_assume_it_from_raises(
     with pytest.raises(CannotNarrow) as raised:
         clients.of_profile("c", "us-east-1", "{}", "s")
     assert ACCOUNT not in str(raised.value)
-
-
-def test_a_profile_with_no_policy_opens_as_it_is(monkeypatch) -> None:
-    made = []
-    monkeypatch.setattr(clients.boto3, "Session", lambda **given: made.append(given) or given)
-    clients.of_profile("marketlake", "us-east-1", None, "s")
-    assert made == [{"profile_name": "marketlake", "region_name": "us-east-1"}]
 
 
 def test_narrowing_assumes_the_profiles_role_from_its_source_with_the_policy(

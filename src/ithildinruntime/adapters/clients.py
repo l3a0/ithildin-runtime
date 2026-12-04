@@ -31,6 +31,8 @@ The file holds AWS's shared-credentials form under `[default]`:
 from __future__ import annotations
 
 import configparser
+import json
+import urllib.parse
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -87,7 +89,7 @@ class NoProfile(Exception):
 
 
 class NoRole(Exception):
-    """A profile that must be narrowed names no role, so only its own login can be used."""
+    """A profile that must be narrowed names no role, so it cannot be narrowed."""
 
 
 class CannotNarrow(Exception):
@@ -188,7 +190,7 @@ class AwsClients:
         return SsmAnswers(client)
 
     def iam(self) -> IamAnswers:
-        """What IAM answers the broker key's read drill, which lists roles and simulates reads."""
+        """What IAM answers the key-read drill: roles, their policies and simulated reads."""
         return IamAnswers(self._session.client("iam"))
 
     def sqs(self) -> Any:
@@ -216,22 +218,19 @@ class AwsClients:
         return sqs.get_queue_url(QueueName=name)["QueueUrl"]
 
 
-def of_profile(profile: str, region: str, policy: str | None, name: str) -> AwsClients:
-    """The clients of one AWS CLI profile on a laptop, narrowed to `policy` where one is given.
+def of_profile(profile: str, region: str, policy: str, name: str) -> AwsClients:
+    """The clients of one AWS CLI profile on a laptop, narrowed to `policy`.
 
-    With a policy, the profile must name a role and the profile it is assumed from.
-    The role is assumed afresh from that profile with `policy` as the session's
-    policy. A session policy narrows only what the role's own policies grant. A
-    resource's policy that grants every principal can still reach the session,
-    so a caller that must keep the session from an action, such as `sts:` or
-    `kms:`, puts an explicit deny of it in `policy`, as `runtime.key_read` does.
-    With no policy, the profile's own
-    login is used as it is. Where a policy is given, raises `NoRole` where the
-    profile names no role, and `CannotNarrow` where it names a role and no
-    profile to assume it from. `name` is the session's name, which CloudTrail records.
+    The profile must name a role and the profile it is assumed from. The role is
+    assumed afresh from that profile with `policy` as the session's policy. A
+    session policy narrows only what the role's own policies grant. A resource's
+    policy that grants every principal can still reach the session, so a caller
+    that must keep the session from an action, such as `sts:` or `kms:`, puts an
+    explicit deny of it in `policy`, as `runtime.key_read` does. Raises `NoRole`
+    where the profile names no role, and `CannotNarrow` where it names a role and
+    no profile to assume it from. `name` is the session's name, which CloudTrail
+    records.
     """
-    if policy is None:
-        return AwsClients._of(boto3.Session(profile_name=profile, region_name=region))
     scoped = botocore.session.Session(profile=profile).get_scoped_config()
     role, source = scoped.get("role_arn"), scoped.get("source_profile")
     if not role:
@@ -247,6 +246,15 @@ def of_profile(profile: str, region: str, policy: str | None, name: str) -> AwsC
         region_name=region,
     )
     return AwsClients._of(session)
+
+
+def of_login(profile: str, region: str) -> AwsClients:
+    """The clients of one AWS CLI profile on a laptop, opened as it stands.
+
+    No session policy narrows it, so a caller that must narrow a role uses
+    `of_profile` instead. The `ithildin` tool opens an account's profile this way.
+    """
+    return AwsClients._of(boto3.Session(profile_name=profile, region_name=region))
 
 
 def profile_source(profile: str) -> str | None:
@@ -287,10 +295,11 @@ class SsmAnswers:
 
 
 class IamAnswers:
-    """What IAM answers `runtime/key_read.py`'s drill: the account's roles, and simulated reads.
+    """What IAM answers `runtime/key_read.py`'s drill: roles, their policies, and simulated reads.
 
     Each answer is complete or raises `IamUnanswered`, because a role left out of
-    the listing, or an action left out of a simulation, would read as one refused.
+    the listing, a policy left out of a role's, or an action left out of a
+    simulation, would read as one refused.
     """
 
     def __init__(self, client: Any) -> None:
@@ -344,6 +353,67 @@ class IamAnswers:
         except (BotoCoreError, ClientError, KeyError) as error:
             raise IamUnanswered(_code(error)) from None
         return found
+
+    def policies(self, role: str) -> list[Any]:
+        """Every policy document of the role named `role`: its inline ones and its attached ones."""
+        found: list[Any] = []
+        try:
+            inline = self._client.get_paginator("list_role_policies").paginate(RoleName=role)
+            for page in inline:
+                for name in page["PolicyNames"]:
+                    got = self._client.get_role_policy(RoleName=role, PolicyName=name)
+                    found.append(_document(got["PolicyDocument"]))
+            attached = self._client.get_paginator("list_attached_role_policies")
+            for page in attached.paginate(RoleName=role):
+                for each in page["AttachedPolicies"]:
+                    arn = each["PolicyArn"]
+                    version = self._client.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
+                    got = self._client.get_policy_version(PolicyArn=arn, VersionId=version)
+                    found.append(_document(got["PolicyVersion"]["Document"]))
+        except (BotoCoreError, ClientError, KeyError, ValueError) as error:
+            raise IamUnanswered(_code(error)) from None
+        return found
+
+    def custom_decisions(
+        self, policies: list[str], actions: list[str], resources: list[str]
+    ) -> list[tuple[str, str, str, tuple[str, ...]]]:
+        """IAM's simulator's decision on each action and resource under `policies` alone.
+
+        Each is `(action, resource, decision, missing)`, from a result's overall
+        decision and from each of its per-resource decisions, so an allow in either
+        shows. `missing` names the context keys the decision lacked, as `decisions`
+        does, such as one a policy variable in a resource names.
+        """
+        found = []
+        try:
+            pages = self._client.get_paginator("simulate_custom_policy").paginate(
+                PolicyInputList=policies, ActionNames=actions, ResourceArns=resources
+            )
+            for page in pages:
+                for result in page["EvaluationResults"]:
+                    action = result["EvalActionName"]
+                    resource = result.get("EvalResourceName", "*")
+                    lacked = tuple(result.get("MissingContextValues") or ())
+                    found.append((action, resource, result["EvalDecision"], lacked))
+                    found += [
+                        (
+                            action,
+                            each["EvalResourceName"],
+                            each["EvalResourceDecision"],
+                            tuple(each.get("MissingContextValues") or ()),
+                        )
+                        for each in result.get("ResourceSpecificResults") or ()
+                    ]
+        except (BotoCoreError, ClientError, KeyError) as error:
+            raise IamUnanswered(_code(error)) from None
+        return found
+
+
+def _document(given: Any) -> Any:
+    """A policy document as IAM's answer gives it, decoded where it came as text."""
+    if isinstance(given, str):
+        return json.loads(urllib.parse.unquote(given))
+    return given
 
 
 def _code(error: Exception) -> str:
