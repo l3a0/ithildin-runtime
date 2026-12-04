@@ -741,9 +741,9 @@ resource "aws_iam_role_policy" "apply" {
 # VM group. So these sit in a managed policy of the one role alone, which IAM caps at 6,144.
 # The refusals every role here carries stay in the role's inline policy, and a Deny there
 # refuses across both. tests/policies/shadow/apply-vm.json and
-# tests/policies/paper/vm-change-vm.json pin each environment's. Shadow's is the larger, at
-# 5,976 characters, so a grant that no longer fits goes in a second managed policy, attached
-# through the same lookup in aws_iam_role_policy_attachments_exclusive.each.
+# tests/policies/paper/vm-change-vm.json pin each environment's. Shadow's is the larger and
+# sits near the 6,144-character cap, so a grant that no longer fits goes in a second managed
+# policy, attached through the same lookup in aws_iam_role_policy_attachments_exclusive.each.
 locals {
   vm_grants = [
     {

@@ -3,9 +3,10 @@
 `paper-vm` is the GitHub environment whose required reviewer gates paper's VM change role,
 and paper's VM reads paper's broker key. `require_owner_review` sets the owner as its one
 reviewer with self-review allowed, reads that back, and stops where administrator bypass
-is on. Each case runs the script's own functions, cut from its text, against a stand-in
+is on. Most cases run the script's own functions, cut from its text, against a stand-in
 `gh` that answers from a state file and records every write, so a check that stopped
-refusing fails a case with no network.
+refusing fails a case with no network. The last two read the script's text and the VM
+change role's trust, for the order of the calls and the environment's name.
 """
 
 from __future__ import annotations
@@ -25,21 +26,28 @@ SCRIPT = ROOT / "scripts" / "setup-repo.sh"
 REPO = "o/r"
 OWNER_ID = 42
 
-pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the stand-in gh applies --jq with jq")
+pytestmark = pytest.mark.skipif(
+    shutil.which("jq") is None, reason="the stand-in gh applies --jq with jq"
+)
 
 # The stand-in answers `gh api` from state.json. A GET of the repository gives its owner,
-# a GET of an environment gives the environment or exits 1 as a 404 does, and --jq runs
-# the expression through jq, as gh does. A PUT is appended to puts.json and, unless the
-# state says to ignore it, rewrites the environment from its body. A new environment's
-# administrator bypass is the state's `new_bypass`.
-FAKE_GH = r'''
+# a GET of an environment gives the environment or exits 1 with a 404's body, and --jq
+# runs the expression through jq, as gh does. The environment GETs are counted, and one
+# whose number is in `fail_gets` exits 1 with a 502's body. A PUT is appended to
+# puts.json and, unless the state says to ignore it, rewrites the environment from its
+# body, dropping the reviewers a PUT leaves out. A new environment's administrator bypass
+# is the state's `new_bypass`. An environment's `policies` lists the branches its
+# deployment branch policies admit.
+FAKE_GH = r"""
 import json, subprocess, sys
 from pathlib import Path
 here = Path(__file__).parent
 state = json.loads((here / "state.json").read_text())
+def save():
+    (here / "state.json").write_text(json.dumps(state))
 args = sys.argv[1:]
 assert args[0] == "api", args
-method, jq, path = "GET", None, None
+method, jq, path, has_input, fields = "GET", None, None, False, {}
 rest = args[1:]
 i = 0
 while i < len(rest):
@@ -49,7 +57,10 @@ while i < len(rest):
     elif a == "--jq":
         jq = rest[i + 1]; i += 2
     elif a == "--input":
-        i += 2
+        has_input = True; i += 2
+    elif a in ("-F", "-f"):
+        key, _, value = rest[i + 1].partition("=")
+        fields[key] = value; i += 2
     elif path is None:
         path = a; i += 1
     else:
@@ -57,7 +68,8 @@ while i < len(rest):
 def out(doc):
     text = json.dumps(doc)
     if jq is not None:
-        text = subprocess.run(["jq", "-r", jq], input=text, capture_output=True, text=True, check=True).stdout
+        jq_run = ["jq", "-r", jq]
+        text = subprocess.run(jq_run, input=text, capture_output=True, text=True, check=True).stdout
         sys.stdout.write(text)
     else:
         print(text)
@@ -69,14 +81,39 @@ if method == "GET" and len(parts) == 3:
     sys.exit(0)
 name = parts[4]
 envs = state.setdefault("envs", {})
+if len(parts) == 6:
+    env = envs.get(name)
+    if env is None:
+        sys.exit(1)
+    if method == "POST":
+        env.setdefault("policies", []).append(fields["name"])
+        save()
+        sys.exit(0)
+    out({"branch_policies": [{"name": n, "type": "branch"} for n in env.get("policies", [])]})
+    sys.exit(0)
 if method == "GET":
+    state["gets"] = state.get("gets", 0) + 1
+    save()
+    if state["gets"] in state.get("fail_gets", []):
+        print('{"message":"Server Error","status":"502"}')
+        sys.exit(1)
     if name not in envs:
         print('{"message":"Not Found","status":"404"}')
         sys.exit(1)
-    out(envs[name])
+    out({k: v for k, v in envs[name].items() if k != "policies"})
     sys.exit(0)
 if method == "PUT":
-    body = json.loads(sys.stdin.read())
+    if has_input:
+        body = json.loads(sys.stdin.read())
+    else:
+        body = {
+            "deployment_branch_policy": {
+                "protected_branches": fields["deployment_branch_policy[protected_branches]"]
+                == "true",
+                "custom_branch_policies": fields["deployment_branch_policy[custom_branch_policies]"]
+                == "true",
+            }
+        }
     puts = json.loads((here / "puts.json").read_text())
     puts.append({"env": name, "body": body})
     (here / "puts.json").write_text(json.dumps(puts))
@@ -85,46 +122,70 @@ if method == "PUT":
         rules = []
         if body.get("wait_timer"):
             rules.append({"type": "wait_timer", "wait_timer": body["wait_timer"]})
-        rules.append({
-            "type": "required_reviewers",
-            "prevent_self_review": body["prevent_self_review"],
-            "reviewers": [{"type": r["type"], "reviewer": {"id": r["id"]}} for r in body["reviewers"]],
-        })
+        if body.get("reviewers"):
+            rules.append({
+                "type": "required_reviewers",
+                "prevent_self_review": body["prevent_self_review"],
+                "reviewers": [
+                    {"type": r["type"], "reviewer": {"id": r["id"]}} for r in body["reviewers"]
+                ],
+            })
         envs[name] = {
-            "can_admins_bypass": old["can_admins_bypass"],
+            **{k: old[k] for k in ("can_admins_bypass",) if k in old},
             "protection_rules": rules,
             "deployment_branch_policy": body["deployment_branch_policy"],
+            "policies": old.get("policies", []),
         }
-        (here / "state.json").write_text(json.dumps(state))
+        save()
     sys.exit(0)
 sys.exit(f"unexpected call {args}")
-'''
+"""
 
 
 def _function(text: str, name: str) -> str:
     # A function ends at the first `}` alone on a line followed by a blank line, since the
     # heredoc inside require_owner_review closes its JSON with a `}` alone on a line too.
+    assert len(re.findall(rf"^{name}\(\) \{{$", text, re.M)) == 1, name
     match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n\n", text, re.S | re.M)
     assert match, f"{name} is not in setup-repo.sh"
     return match.group(0)
 
 
-def _env(reviewers: str = "User:42", self_review: bool = False, bypass: bool = False, wait: int = 0,
-         branch: dict | None = None) -> dict:
+def _env(
+    reviewers: str = "User:42",
+    self_review: bool = False,
+    bypass: bool | None = False,
+    wait: int = 0,
+    branch: dict | None = None,
+) -> dict:
     rules = [{"type": "wait_timer", "wait_timer": wait}] if wait else []
     found = []
     for item in reviewers.split(","):
         kind, ident = item.split(":")
         found.append({"type": kind, "reviewer": {"id": int(ident)}})
-    rules.append({"type": "required_reviewers", "prevent_self_review": self_review, "reviewers": found})
+    rules.append(
+        {"type": "required_reviewers", "prevent_self_review": self_review, "reviewers": found}
+    )
     return {
-        "can_admins_bypass": bypass,
+        **({} if bypass is None else {"can_admins_bypass": bypass}),
         "protection_rules": rules,
-        "deployment_branch_policy": branch if branch is not None else {"protected_branches": False, "custom_branch_policies": True},
+        "deployment_branch_policy": branch
+        if branch is not None
+        else {"protected_branches": False, "custom_branch_policies": True},
     }
 
 
-def _run(tmp_path: Path, state: dict, dry_run: bool = False) -> tuple[subprocess.CompletedProcess, list, dict]:
+def _paper_vm_calls() -> list[str]:
+    return [
+        line
+        for line in SCRIPT.read_text().splitlines()
+        if line.endswith(" paper-vm") and not line.startswith("#")
+    ]
+
+
+def _run(
+    tmp_path: Path, state: dict, dry_run: bool = False, whole_section: bool = False
+) -> tuple[subprocess.CompletedProcess, list, dict]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     (bin_dir / "fake_gh.py").write_text(FAKE_GH)
@@ -134,37 +195,52 @@ def _run(tmp_path: Path, state: dict, dry_run: bool = False) -> tuple[subprocess
     gh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{bin_dir / "fake_gh.py"}" "$@"\n')
     gh.chmod(0o755)
     text = SCRIPT.read_text()
-    harness = "\n".join([
-        "set -euo pipefail",
-        f"repo={REPO}",
-        f"dry_run={'1' if dry_run else ''}",
-        _function(text, "run"),
-        _function(text, "reviewers_of"),
-        _function(text, "require_owner_review"),
-        "require_owner_review paper-vm",
-    ])
+    harness = "\n".join(
+        [
+            "set -euo pipefail",
+            f"repo={REPO}",
+            f"dry_run={'1' if dry_run else ''}",
+            _function(text, "run"),
+            _function(text, "limit_environment_to_main"),
+            _function(text, "read_environment"),
+            _function(text, "require_owner_review"),
+            *(_paper_vm_calls() if whole_section else ["require_owner_review paper-vm"]),
+        ]
+    )
     env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}"}
-    done = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, env=env, timeout=60)
+    done = subprocess.run(
+        ["bash", "-c", harness], capture_output=True, text=True, env=env, timeout=60
+    )
     puts = json.loads((bin_dir / "puts.json").read_text())
     after = json.loads((bin_dir / "state.json").read_text())
     return done, puts, after
 
 
-SUCCESS = "paper-vm reads back the owner as its one reviewer, with self-review allowed and no administrator bypass"
+SUCCESS = (
+    "paper-vm reads back the owner as its one reviewer,"
+    " with self-review allowed and no administrator bypass"
+)
 USER = {"id": OWNER_ID, "type": "User"}
 
 
-def test_a_new_environment_gets_the_owner_alone_and_stops_until_bypass_is_off(tmp_path: Path) -> None:
+def test_a_new_environment_gets_the_owner_alone_and_stops_until_bypass_is_off(
+    tmp_path: Path,
+) -> None:
     done, puts, after = _run(tmp_path, {"owner": USER, "new_bypass": True})
     assert done.returncode == 1, done
     assert "allows administrators to bypass its reviewer" in done.stderr
     assert SUCCESS not in done.stdout
-    assert [p["body"] for p in puts] == [{
-        "wait_timer": 0,
-        "prevent_self_review": False,
-        "reviewers": [{"type": "User", "id": OWNER_ID}],
-        "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
-    }]
+    assert [p["body"] for p in puts] == [
+        {
+            "wait_timer": 0,
+            "prevent_self_review": False,
+            "reviewers": [{"type": "User", "id": OWNER_ID}],
+            "deployment_branch_policy": {
+                "protected_branches": False,
+                "custom_branch_policies": True,
+            },
+        }
+    ]
     assert after["envs"]["paper-vm"]["deployment_branch_policy"]["custom_branch_policies"] is True
 
 
@@ -183,8 +259,12 @@ def test_a_write_that_does_not_take_stops_with_no_success_line(tmp_path: Path) -
     assert len(puts) == 1
 
 
-@pytest.mark.parametrize("owner", [{"id": 7, "type": "Organization"}, None], ids=["organisation", "unreadable"])
-def test_an_owner_who_is_not_a_readable_user_stops_before_any_write(tmp_path: Path, owner: dict | None) -> None:
+@pytest.mark.parametrize(
+    "owner", [{"id": 7, "type": "Organization"}, None], ids=["organisation", "unreadable"]
+)
+def test_an_owner_who_is_not_a_readable_user_stops_before_any_write(
+    tmp_path: Path, owner: dict | None
+) -> None:
     done, puts, after = _run(tmp_path, {"owner": owner})
     assert done.returncode == 1, done
     assert puts == []
@@ -206,20 +286,26 @@ def test_a_matching_environment_with_bypass_on_stops(tmp_path: Path) -> None:
     assert puts == []
 
 
-def test_a_rewrite_keeps_the_wait_timer_and_branch_rule_and_drops_every_other_reviewer(tmp_path: Path) -> None:
+def test_a_rewrite_keeps_the_wait_timer_and_branch_rule_and_drops_every_other_reviewer(
+    tmp_path: Path,
+) -> None:
     branch = {"protected_branches": True, "custom_branch_policies": False}
     state = {"owner": USER, "envs": {"paper-vm": _env("Team:9,User:42", True, False, 5, branch)}}
     done, puts, _ = _run(tmp_path, state)
     assert done.returncode == 0, done
-    assert [p["body"] for p in puts] == [{
-        "wait_timer": 5,
-        "prevent_self_review": False,
-        "reviewers": [{"type": "User", "id": OWNER_ID}],
-        "deployment_branch_policy": branch,
-    }]
+    assert [p["body"] for p in puts] == [
+        {
+            "wait_timer": 5,
+            "prevent_self_review": False,
+            "reviewers": [{"type": "User", "id": OWNER_ID}],
+            "deployment_branch_policy": branch,
+        }
+    ]
 
 
-def test_an_environment_open_to_every_branch_is_rewritten_with_custom_policies(tmp_path: Path) -> None:
+def test_an_environment_open_to_every_branch_is_rewritten_with_custom_policies(
+    tmp_path: Path,
+) -> None:
     env = _env()
     env["deployment_branch_policy"] = None
     done, puts, _ = _run(tmp_path, {"owner": USER, "envs": {"paper-vm": env}})
@@ -237,13 +323,76 @@ def test_a_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert "paper-vm" not in after.get("envs", {})
 
 
-def test_the_reviewer_is_set_before_main_may_deploy_to_paper_vm() -> None:
-    calls = [line for line in SCRIPT.read_text().splitlines() if line.endswith(" paper-vm") and not line.startswith("#")]
-    assert calls == ["require_owner_review paper-vm", "limit_environment_to_main paper-vm"]
+def test_a_write_that_does_not_take_on_an_existing_environment_stops(tmp_path: Path) -> None:
+    env = _env()
+    env["protection_rules"] = []
+    state = {"owner": USER, "ignore_put": True, "envs": {"paper-vm": env}}
+    done, puts, _ = _run(tmp_path, state)
+    assert done.returncode == 1, done
+    assert "paper-vm reads back as 'none'" in done.stderr
+    assert SUCCESS not in done.stdout
+    assert len(puts) == 1
+
+
+def test_an_environment_with_no_bypass_field_stops(tmp_path: Path) -> None:
+    done, puts, _ = _run(tmp_path, {"owner": USER, "envs": {"paper-vm": _env(bypass=None)}})
+    assert done.returncode == 1, done
+    assert "allows administrators to bypass its reviewer" in done.stderr
+    assert SUCCESS not in done.stdout
+    assert puts == []
+
+
+def test_a_read_that_fails_stops_before_any_write_and_keeps_the_wait_timer(
+    tmp_path: Path,
+) -> None:
+    env = _env("Team:9,User:42", wait=5)
+    state = {"owner": USER, "fail_gets": [1], "envs": {"paper-vm": env}}
+    done, puts, after = _run(tmp_path, state)
+    assert done.returncode == 1, done
+    assert "paper-vm cannot be read, so nothing was written to it" in done.stderr
+    assert puts == []
+    assert after["envs"]["paper-vm"] == env
+
+
+def test_the_whole_section_makes_a_new_environment_that_admits_main_behind_the_owner(
+    tmp_path: Path,
+) -> None:
+    done, _, after = _run(tmp_path, {"owner": USER, "new_bypass": False}, whole_section=True)
+    assert done.returncode == 0, done
+    assert done.stdout.rstrip().endswith(SUCCESS)
+    env = after["envs"]["paper-vm"]
+    assert env["policies"] == ["main"]
+    assert env["protection_rules"][-1]["reviewers"] == [{"type": "User", "reviewer": {"id": 42}}]
+
+
+def test_a_failed_read_in_the_branch_step_cannot_leave_paper_vm_without_its_reviewer(
+    tmp_path: Path,
+) -> None:
+    env = _env()
+    env["policies"] = ["main"]
+    # The second environment GET is limit_environment_to_main's. It fails, so that step
+    # writes the branch rule alone, which drops the reviewer, and the check after it
+    # must set the reviewer again.
+    state = {"owner": USER, "fail_gets": [2], "envs": {"paper-vm": env}}
+    done, puts, after = _run(tmp_path, state, whole_section=True)
+    assert done.returncode == 0, done
+    assert len(puts) == 2
+    assert done.stdout.rstrip().endswith(SUCCESS)
+    final = after["envs"]["paper-vm"]
+    assert final["protection_rules"][-1]["reviewers"] == [{"type": "User", "reviewer": {"id": 42}}]
+    assert final["policies"] == ["main"]
+
+
+def test_the_reviewer_is_set_before_main_may_deploy_to_paper_vm_and_checked_after() -> None:
+    assert _paper_vm_calls() == [
+        "require_owner_review paper-vm",
+        "limit_environment_to_main paper-vm",
+        "require_owner_review paper-vm",
+    ]
 
 
 def test_the_environment_the_script_makes_is_the_one_the_vm_change_role_trusts() -> None:
     roles = (ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()
-    assert ':environment:${local.environment}-vm:job_workflow_ref:' in roles
+    assert ":environment:${local.environment}-vm:job_workflow_ref:" in roles
     paper = (ROOT / "infra" / "paper" / "bootstrap" / "main.tf").read_text()
     assert re.search(r'environment\s*=\s*"paper"', paper)

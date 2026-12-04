@@ -304,21 +304,35 @@ limit_environment_to_main paper
 # whoever merged it, which is always the owner, so with self-review prevented
 # no run could ever be approved. Administrators may not bypass the reviewer.
 #
-# The reviewer is set before `main` may deploy here, so a stop part of the way
-# through a first run leaves an environment no branch deploys from, never one
-# that deploys with no reviewer. The reviewers are read first and written only
-# where they differ or the environment has no branch rule. A PUT rewrites the
-# environment, so the write sends back the branch rule and the wait timer it
-# read, and with no rule it sends custom branch policies with no branch listed.
-# The reviewers are read back after the write, and a mismatch stops the script.
-# GitHub's API cannot turn administrator bypass off, so where it reads back on,
-# the script stops and says which box the owner unticks.
+# The reviewer is set before `main` may deploy here, so a stop after the script
+# writes the reviewer leaves an environment no branch deploys from, never one
+# that deploys with no reviewer. The environment is read once, for its
+# reviewers, its bypass setting, its branch rule and its wait timer, and is
+# written only where the reviewers differ or it has no branch rule. A PUT
+# rewrites the environment, so the write sends back the branch rule and the
+# wait timer that read found, and with no rule it sends custom branch policies
+# with no branch listed. The reviewers are read back after the write, and a
+# mismatch stops the script. GitHub's API cannot turn administrator bypass off,
+# so where it reads back on, the script stops and says which box the owner
+# unticks. `can_admins_bypass` is in no schema GitHub publishes, though a read
+# returns it, so a read without it stops the script the same way.
 #
-# An environment that does not exist answers 404, and `gh` prints that error's
-# body to stdout, so the exit status decides, as it does for Pages above.
-# reviewers_of prints "<type>:<id>,... <prevent_self_review> bypass:<bool>",
-# "none bypass:<bool>" with no reviewer rule, or "absent".
-reviewers_of() {
+# Only a 404 reads as an environment that does not exist. `gh` prints that
+# error's body to stdout, so its status decides. Any other failed read stops
+# the script before it writes, because a PUT built from a read that failed
+# would send defaults in place of what the environment holds.
+#
+# limit_environment_to_main reads a failed read as an absent environment and
+# then writes the branch rule alone, which may drop the reviewer. So the
+# reviewer is checked again once `main` may deploy, and set again where it is
+# gone.
+#
+# read_environment prints three fields separated by tabs: the reviewers as
+# "<type>:<id>,... <prevent_self_review> bypass:<bool>", or "none bypass:<bool>"
+# with no reviewer rule; the branch rule as JSON; and the wait timer. An
+# environment that does not exist prints "absent", "null" and 0, and a read
+# that fails otherwise prints "unreadable".
+read_environment() {
   local found
   # shellcheck disable=SC2016 # the $e is jq's, not the shell's
   if found="$(gh api "repos/$repo/environments/$1" --jq \
@@ -327,10 +341,15 @@ reviewers_of() {
      | (if length == 0 then "none"
         else .[0] | "\([.reviewers[] | "\(.type):\(.reviewer.id)"] | sort | join(",")) \(.prevent_self_review)"
         end)
-       + " bypass:\($e.can_admins_bypass)"' 2>/dev/null)"; then
+       + " bypass:\($e.can_admins_bypass)"
+       + "\t" + ($e.deployment_branch_policy | tojson)
+       + "\t" + ([$e.protection_rules[]? | select(.type == "wait_timer") | .wait_timer][0] // 0 | tostring)' \
+    2>/dev/null)"; then
     echo "$found"
+  elif [[ "$found" == *'"status":"404"'* ]]; then
+    printf 'absent\tnull\t0\n'
   else
-    echo "absent"
+    echo "unreadable"
   fi
 }
 
@@ -346,9 +365,12 @@ require_owner_review() {
     exit 1
   fi
   want="User:$owner_id false"
-  current="$(reviewers_of "$env_name")"
-  if ! branch_rule="$(gh api "repos/$repo/environments/$env_name" --jq '.deployment_branch_policy' 2>/dev/null)" \
-    || [[ -z "$branch_rule" || "$branch_rule" == "null" ]]; then
+  IFS=$'\t' read -r current branch_rule wait_timer <<<"$(read_environment "$env_name")"
+  if [[ "$current" == "unreadable" ]]; then
+    echo "environment: $env_name cannot be read, so nothing was written to it" >&2
+    exit 1
+  fi
+  if [[ "$branch_rule" == "null" ]]; then
     branch_rule=""
   fi
   if [[ "${current% bypass:*}" == "$want" && -n "$branch_rule" ]]; then
@@ -357,10 +379,6 @@ require_owner_review() {
     echo "environment: $env_name, requiring the owner's review, with self-review allowed (was: ${current% bypass:*})"
     if [[ -z "$branch_rule" ]]; then
       branch_rule='{"protected_branches":false,"custom_branch_policies":true}'
-    fi
-    if ! wait_timer="$(gh api "repos/$repo/environments/$env_name" \
-      --jq '[.protection_rules[]? | select(.type == "wait_timer") | .wait_timer][0] // 0' 2>/dev/null)"; then
-      wait_timer=0
     fi
     run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<JSON
 {
@@ -374,7 +392,7 @@ JSON
       echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass" >&2
       return 0
     fi
-    current="$(reviewers_of "$env_name")"
+    IFS=$'\t' read -r current _ _ <<<"$(read_environment "$env_name")"
     if [[ "${current% bypass:*}" != "$want" ]]; then
       echo "environment: $env_name reads back as '${current% bypass:*}', not the owner alone with self-review allowed" >&2
       exit 1
@@ -393,6 +411,7 @@ JSON
 
 require_owner_review paper-vm
 limit_environment_to_main paper-vm
+require_owner_review paper-vm
 
 # --- Reserved human steps ----------------------------------------------------
 # A pointer rather than a copy. This script is kept and re-run by every repo

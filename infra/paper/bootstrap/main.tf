@@ -8,7 +8,8 @@
 #
 # 1. No deploy role. Paper's pin is written only by the promotion job, which #398 adds.
 # 2. The apply role is no VM change credential. It passes no VM role, holds no managed policy
-#    of VM grants, and carries the refusal of VM changes every other role carries. The VM
+#    of VM grants, and carries the refusal of VM changes that every other role here but the
+#    VM change role carries. The VM
 #    change role, ithildin-paper-vm-change, changes paper's VM, from a job in the paper-vm
 #    GitHub environment behind the owner's approval. Paper's account bakes its own VM image
 #    from the same inputs as shadow's, so no principal of shadow's account can change what
