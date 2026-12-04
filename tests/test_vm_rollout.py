@@ -32,6 +32,8 @@ def plan(before: int | None = None, **changes: list[str]) -> dict:
         change: dict = {"actions": v}
         if k == "template" and before is not None:
             change["before"] = {"latest_version": before}
+        if k == "group" and "create" in v:
+            change["after"] = {"desired_capacity": 1}
         rows.append({"address": names[k], "change": change})
     return {"resource_changes": rows}
 
@@ -57,8 +59,79 @@ def test_the_plan_gives_the_templates_newest_version_before_the_apply() -> None:
 @pytest.mark.parametrize("target", ["group", "template"])
 @pytest.mark.parametrize("actions", [["delete"], ["delete", "create"], ["create", "delete"]])
 def test_a_plan_that_deletes_or_replaces_the_vm_is_refused(target, actions) -> None:
-    with pytest.raises(SystemExit, match="deletes or replaces"):
+    with pytest.raises(SystemExit, match="(deletes|replaces) module"):
         rollout.classify(plan(**{target: actions}))
+
+
+@pytest.mark.parametrize("actions", [["forget"], ["forget", "create"], ["create", "forget"]])
+@pytest.mark.parametrize("address", ["module.vm.aws_vpc.vm", "module.vm.aws_autoscaling_group.vm"])
+def test_a_plan_that_forgets_a_resource_of_the_vm_is_refused(address, actions) -> None:
+    """A removed block plans a forget, and so does destroy = false on a deleted or replaced one.
+
+    A forget leaves the resource running outside the state, and where the plan also
+    creates it, the apply builds a second network or group beside it. A forgotten group's
+    VM would run out of reach of the capacity that takes the VM down.
+    """
+    kind = address.split(".")[-2]
+    row = {"address": address, "type": kind, "change": {"actions": actions}}
+    with pytest.raises(SystemExit, match=f"forgets {re.escape(address)},"):
+        rollout.classify({"resource_changes": [row]})
+
+
+@pytest.mark.parametrize(
+    ("kind", "address"),
+    [
+        *[(kind, f"{kind}.vm") for kind in rollout.KINDS],
+        ("aws_autoscaling_group", "module.other.aws_autoscaling_group.vm"),
+    ],
+)
+def test_a_delete_of_any_resource_of_the_vm_is_refused_at_any_address(kind, address) -> None:
+    """A move with no moved block, or a mistyped one, plans a delete at the old address.
+
+    The apply role may delete none of them, so the apply would fail part way, after its
+    creates, and would first build a second network beside the VM's. The refusal names the
+    runbook's section on rolling the move back.
+    """
+    moved = {
+        "address": rollout.GROUP,
+        "type": "aws_autoscaling_group",
+        "change": {"actions": ["create"]},
+    }
+    left = {"address": address, "type": kind, "change": {"actions": ["delete"]}}
+    with pytest.raises(SystemExit, match=f"deletes {re.escape(address)},") as refused:
+        rollout.classify({"resource_changes": [moved, left]})
+    section = "Roll back a bad apply on shadow"
+    assert f'"{section}"' in str(refused.value)
+    assert f"\n#### {section}\n" in (ROOT / "docs" / "what-a-person-runs.md").read_text()
+
+
+def test_the_plan_of_the_move_into_the_module_reads_as_no_change_to_the_vm() -> None:
+    """The merge that moves the VM plans each resource as a no-op at its new address."""
+    rows = [
+        {
+            "address": address,
+            "type": kind,
+            "previous_address": address.removeprefix("module.vm."),
+            "change": {"actions": ["no-op"], "before": {"latest_version": 5}},
+        }
+        for address, kind in (
+            (rollout.GROUP, "aws_autoscaling_group"),
+            (rollout.TEMPLATE, "aws_launch_template"),
+        )
+    ]
+    assert rollout.classify({"resource_changes": rows}) == ("none", 5)
+
+
+def test_a_delete_of_another_kind_is_not_the_rollouts_to_refuse() -> None:
+    """Other guards and the apply role's grants decide those, and the rollout reads on."""
+    alarm = {
+        "address": "module.ready.aws_cloudwatch_metric_alarm.schedule",
+        "type": "aws_cloudwatch_metric_alarm",
+        "change": {"actions": ["delete"]},
+    }
+    assert rollout.classify(
+        {"resource_changes": [alarm, *plan(template=["update"])["resource_changes"]]}
+    ) == ("refresh", 0)
 
 
 class Clock:
@@ -219,6 +292,59 @@ def test_raising_the_capacity_waits_for_the_vm_as_a_create_does() -> None:
     change = capacity["resource_changes"][0]["change"]
     change["before"], change["after"] = change["after"], change["before"]
     assert rollout.classify(capacity) == ("none", 0)
+    # A capacity the plan does not know yet is absent from after, marked in after_unknown,
+    # and may be 1, so a raise from 0 waits for the VM.
+    change["before"], change["after"] = {"desired_capacity": 0}, {}
+    change["after_unknown"] = {"desired_capacity": True}
+    assert rollout.classify(capacity) == ("create", 0)
+    # Only a capacity marked true is unknown. One marked false is known, and 0 stays 0.
+    change["after"], change["after_unknown"] = {"desired_capacity": 0}, {"desired_capacity": False}
+    assert rollout.classify(capacity) == ("none", 0)
+    change["after"], change["after_unknown"] = {}, {"desired_capacity": True}
+    # Where a VM already runs, the template's change still decides.
+    change["before"] = {"desired_capacity": 1}
+    template = {"address": rollout.TEMPLATE, "change": {"actions": ["update"]}}
+    template["change"]["before"] = {"latest_version": 4}
+    capacity["resource_changes"].append(template)
+    assert rollout.classify(capacity) == ("refresh", 4)
+
+
+def test_a_group_created_with_no_vm_waits_for_none() -> None:
+    """A group created at capacity 0, such as after the owner deleted it while the capacity is
+    0, has no VM to come into service, so the job checks it rather than waiting its limit."""
+    created = {
+        "resource_changes": [
+            {
+                "address": rollout.GROUP,
+                "change": {"actions": ["create"], "before": None, "after": {"desired_capacity": 0}},
+            }
+        ]
+    }
+    assert rollout.classify(created) == ("none", 0)
+    # The group names the template's newest version from the start, so a template change in
+    # the same plan needs no refresh either.
+    template = {"address": rollout.TEMPLATE, "change": {"actions": ["update"]}}
+    template["change"]["before"] = {"latest_version": 7}
+    assert rollout.classify({"resource_changes": [*created["resource_changes"], template]}) == (
+        "none",
+        7,
+    )
+    created["resource_changes"][0]["change"]["after"]["desired_capacity"] = 1
+    assert rollout.classify(created) == ("create", 0)
+
+
+def test_a_group_created_at_a_capacity_the_plan_does_not_know_waits_for_its_vm() -> None:
+    """A capacity only the apply decides may be 1, and check would fail on a VM still starting."""
+    change = {
+        "actions": ["create"],
+        "before": None,
+        "after": {},
+        "after_unknown": {"desired_capacity": True},
+    }
+    plan_ = {"resource_changes": [{"address": rollout.GROUP, "change": change}]}
+    assert rollout.classify(plan_) == ("create", 0)
+    del change["after"]
+    assert rollout.classify(plan_) == ("create", 0)
 
 
 def test_a_template_change_that_makes_no_version_starts_no_refresh_and_checks() -> None:
@@ -235,6 +361,38 @@ def test_a_template_change_that_makes_no_version_starts_no_refresh_and_checks() 
 def test_a_refresh_to_no_numbered_version_is_refused(version) -> None:
     with pytest.raises(SystemExit, match="no numbered template version"):
         rollout.refresh("g", "lt-1", version, 300, refreshing("Successful"))
+
+
+def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() -> None:
+    """A plan names the group and the template by their address in shadow's configuration.
+
+    An address the plan never holds reads as no change, so a template change would start
+    no refresh, and the rollout would only check. The kinds whose delete, replacement or
+    forget is refused are every kind the module declares in any of its files, apart from the image
+    build's records, which the module forgets on purpose once an image of their inputs
+    exists. No refused kind may carry destroy = false, because a delete or a replacement of
+    it then plans a forget. A kind the apply role may delete would be left out of both on
+    purpose.
+    """
+    shadow = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    module_dir = ROOT / "infra" / "modules" / "vm"
+    module = (module_dir / "vm.tf").read_text()
+    calls = re.findall(r'^module "(\w+)" \{\n  source = "\.\./modules/vm"$', shadow, re.MULTILINE)
+    assert calls == ["vm"]
+    assert rollout.GROUP == "module.vm.aws_autoscaling_group.vm"
+    assert rollout.TEMPLATE == "module.vm.aws_launch_template.vm"
+    every = "\n".join(p.read_text() for p in sorted(module_dir.glob("*.tf")))
+    blocks = re.findall(r'^resource "(\w+)" "\w+" \{\n(.*?)^\}', every, re.MULTILINE | re.DOTALL)
+    forgotten = re.compile(r"^\s+destroy\s*=\s*false\s*$", re.MULTILINE)
+    image = {kind for kind, _ in blocks if kind.startswith("aws_imagebuilder_")}
+    assert image and all(forgotten.search(body) for kind, body in blocks if kind in image)
+    assert set(rollout.KINDS) == {kind for kind, _ in blocks} - image
+    assert len(set(rollout.KINDS)) == len(rollout.KINDS)
+    assert not [kind for kind, body in blocks if kind in rollout.KINDS and forgotten.search(body)]
+    for address in (rollout.GROUP, rollout.TEMPLATE):
+        call, kind, name = address.removeprefix("module.").split(".")
+        assert call == "vm"
+        assert f'resource "{kind}" "{name}" {{' in module, address
 
 
 # -- how the shadow apply job runs it ------------------------------------------------
@@ -267,7 +425,7 @@ def test_the_plan_is_read_before_the_apply_and_the_rollout_after() -> None:
 
 
 def test_the_job_outlasts_the_rollouts_wait() -> None:
-    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    vm = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
     hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
     assert '"hook_timeout"] + 900' in step("Roll the VM out")["run"]
     assert JOB["timeout-minutes"] * 60 > hook + 900 + 30 * 60
@@ -381,8 +539,8 @@ print(json.dumps(answers[args[1]]))
 
 
 def vm_output() -> dict:
-    """The keys the step reads from `tofu output -json vm`, which vm.tf's output must hold."""
-    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    """The keys the step reads from `tofu output -json vm`, which the module's output holds."""
+    vm = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
     output = vm[vm.index('output "vm" {') :]
     for key in ("group", "launch_template", "latest_version", "hook_timeout"):
         assert re.search(rf"^\s*{key}\s*=", output, re.MULTILINE), key
@@ -467,7 +625,7 @@ def test_the_step_fails_an_apply_that_left_a_version_unrolled(tmp_path: Path) ->
 
 def test_the_plan_step_reads_the_saved_plan() -> None:
     assert (
-        'show -json "$RUNNER_TEMP/shadow.tfplan"'
+        'tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan"'
         in step("Read what the plan does to the VM")["run"]
     )
 
@@ -546,7 +704,7 @@ def test_a_refused_aws_call_names_the_call_and_never_the_account(monkeypatch) ->
     )
 
 
-def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple[int, str]:
+def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple[int, str, str]:
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     code = 1 if show_fails else 0
@@ -568,23 +726,195 @@ def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple
         capture_output=True,
         text=True,
     )
-    return done.returncode, output.read_text()
+    return done.returncode, output.read_text(), done.stderr
 
 
 def test_the_read_step_hands_the_rollout_and_the_version_before_on(tmp_path: Path) -> None:
-    code, output = run_read_step(tmp_path, plan(before=3, group=["no-op"], template=["update"]))
+    code, output, _ = run_read_step(tmp_path, plan(before=3, group=["no-op"], template=["update"]))
     assert code == 0
     assert output.splitlines() == ["rollout=refresh", "before=3"]
     assert step("Roll the VM out")["env"]["BEFORE"] == "${{ steps.vm.outputs.before }}"
 
 
 def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
-    code, output = run_read_step(tmp_path, plan(group=["delete", "create"]))
+    code, output, errors = run_read_step(tmp_path, plan(group=["delete", "create"]))
     assert code != 0 and output == ""
+    # The step's stdout goes into a variable, so the line that annotates the
+    # run must reach stderr, which the runner reads for workflow commands too.
+    line = "::error::the plan replaces module.vm.aws_autoscaling_group.vm,"
+    assert errors.splitlines()[-1].startswith(line)
+    # The deploy table sends an operator to the runbook's bullet rather than a re-run,
+    # which the step would refuse again.
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    row = "\n| the merge's apply to shadow, where it has one, passed |"
+    row = runbook.split(row, 1)[1].split("\n", 1)[0]
+    assert (
+        "Where it failed at `Read what the plan does to the VM` with an error that the plan"
+        " deletes, replaces or forgets an address, re-run nothing until the bullet on shadow's"
+        " VM in [Roll back a bad apply on shadow](#roll-back-a-bad-apply-on-shadow) says to." in row
+    )
+
+
+@pytest.mark.parametrize(
+    ("actions", "deposed", "said"),
+    [
+        (["delete"], None, "deletes module.vm.aws_vpc.vm,"),
+        (["delete", "create"], None, "replaces module.vm.aws_vpc.vm,"),
+        (["create", "delete"], None, "replaces module.vm.aws_vpc.vm,"),
+        (["forget"], None, "forgets module.vm.aws_vpc.vm,"),
+        (["forget", "create"], None, "forgets module.vm.aws_vpc.vm,"),
+        (["frobnicate", "create"], None, "plans frobnicate, create on module.vm.aws_vpc.vm,"),
+        (
+            ["delete"],
+            "00000001",
+            "deletes the old object an unfinished replacement left at module.vm.aws_vpc.vm,",
+        ),
+    ],
+)
+def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, deposed, said) -> None:
+    """The error line names the address and what the plan does to it, and the runbook's section.
+
+    The runbook says what plans each, and what to do. A line that starts ::error:: is shown on
+    the run's page and in GitHub's email for a failed run, as refuse_route_deletes.py's is.
+    """
+    row = {"address": "module.vm.aws_vpc.vm", "type": "aws_vpc", "change": {"actions": actions}}
+    if deposed:
+        row["deposed"] = deposed
+    with pytest.raises(SystemExit) as refused:
+        rollout.classify({"resource_changes": [row]})
+    line = str(refused.value)
+    assert line.startswith(f"::error::the plan {said} which shadow's apply job may not do.")
+    assert line.endswith('"Roll back a bad apply on shadow" says why, and what to do')
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    section = runbook.split("\n#### Roll back a bad apply on shadow\n", 1)[1].split("\n#### ", 1)[0]
+    bullet = section.split("\n- **Shadow's VM:**", 1)[1].split("\n", 1)[0]
+    for said in (
+        "`moved` block plans a delete",
+        "`removed` block plans a forget",
+        "`lifecycle { destroy = false }` on a resource the plan would delete or replace",
+        "plans a replacement",
+        "keeps running outside the state",
+    ):
+        assert said in bullet
+    # What the step refuses, each cause, and the revert, run straight into the by-hand route,
+    # so a cut sentence or a narrowed list fails here.
+    for held in (
+        "The job's step `Read what the plan does to the VM` refuses any plan that deletes,"
+        " replaces or forgets the VM's network, template"
+        " or group, and its error names each address it refuses, one to a line.",
+        "A change to a setting AWS cannot change in place plans a replacement, as does a change"
+        " on AWS's side, such as the zones that offer the VM's machine. Revert the change behind"
+        " it. Where no change in the repository is behind it, or the owner means it,",
+        "Until the change behind the refusal is reverted or the owner deletes what the error"
+        " names, every shadow apply stops at `Read what the plan does to the VM`, a revert of"
+        " another change included.",
+        "Removing the group, its network, its launch template or the session-ready check, and"
+        " deregistering an old image of the VM, is the owner's, from the owner's role, by hand,",
+    ):
+        assert held in bullet
+    # The owner replaces nothing by hand, so the bullet never says so.
+    assert "Removing or replacing" not in bullet
+    # Each step the owner takes by hand, and the link to the re-run, so a cut or a moved
+    # link fails here.
+    for step in (
+        "Where no change in the repository is behind it, or the owner means it, the owner"
+        " deletes in AWS, between sessions, every address the error names",
+        "never uses `tofu state rm`",
+        "Where the error names the launch template, the subnet, the security group, the internet"
+        " gateway or the VPC, the owner deletes the group first, with `aws autoscaling"
+        " delete-auto-scaling-group --profile ithildin-shadow --region us-east-1"
+        " --auto-scaling-group-name ithildin-shadow-vm --force-delete`",
+        "`aws autoscaling describe-auto-scaling-groups --profile ithildin-shadow --region"
+        " us-east-1 --auto-scaling-group-names ithildin-shadow-vm` lists no group",
+        "The rest go in the order EC2 allows",
+        "re-run the stopped job as [Re-run a failed apply on shadow]"
+        "(#re-run-a-failed-apply-on-shadow) says",
+        "where that includes the group, its rollout waits for the new VM",
+        "Where `vm_capacity` is 0, the group comes back with no VM, and the rollout waits for"
+        " none.",
+        "makes nothing by hand, and never uses `tofu state rm`, which leaves the live resource"
+        " running outside the state.",
+        "An apply never changes the template a group that exists names, and EC2 refuses to delete"
+        " the subnet, the security group or the internet gateway while a VM uses them.",
+        "The rest go in the order EC2 allows: the route table association and the S3 endpoint,"
+        " then the route table, the security group, the subnet, the internet gateway once"
+        " detached, and the VPC.",
+        "Its plan creates again each deleted resource the configuration still declares, and where"
+        " that includes the group, its rollout waits for the new VM to come into service.",
+        "A revert of the pull request that added the VM group is no rollback. It removes the"
+        " session-ready check and the step that refuses the VM's deletes, and its job stops at"
+        " `Refuse a plan that removes or disables a queue, rule, target or queue policy` before it"
+        " applies anything."
+        " Retiring the VM is a change made forward, which carries its own steps, as the bullet on"
+        " `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
+        "Each other address's AWS id comes from `tofu -chdir=infra/shadow state show"
+        " '<address>'`, run from the laptop after the `init` that step 9 of shadow's [Set it up,"
+        " before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) runs.",
+        "by hand, and removing one for good waits for the change that stops declaring it, as the"
+        " bullet on"
+        " `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
+        "Until the new VM is in service, the session-ready check and the dead-man check page at"
+        " their times, as they do while the capacity is 0, and both are expected.",
+    ):
+        assert step in bullet
+    # Retiring the VM's grants: the change that retires the resources carries its own steps,
+    # because the route guard refuses it before the VM's step, and the rollout reads an output
+    # it removes. Deleting first lets the next apply create them again.
+    retire = section.split("\n- **`infra/shadow/bootstrap` and `infra/shadow/bucket`:**", 1)[1]
+    retire = retire.split("\n- **", 1)[0]
+    for held in (
+        "after a change that retires those resources has merged and its apply has passed. That"
+        " change carries its own steps, written with it, because the bullet on shadow's VM covers"
+        " only the VM's resources",
+        "Shadow's apply job refuses it first at `Refuse a plan that removes or disables a queue,"
+        " rule, target or queue policy`, which names the session-ready check's rule, target,"
+        " queue and queue policy, and then at `Read what the plan does to the VM`.",
+        "The owner deletes by hand every address both errors name, and the session-ready check's"
+        " schedule, schedule group, alarms and roles, because the route guard refuses the plan"
+        " and the apply role deletes none of the rest.",
+        "The change keeps `Read what the plan does to the VM` and its refusal, and takes `Roll"
+        " the VM out`, `Finish rolling the VM out` and the two steps that renew the credentials"
+        " for them out of the job,"
+        " because `Roll the VM out` reads the `vm` output it removes, and `Finish rolling the VM"
+        " out` reads that step's outputs, and the two renewals serve only those steps.",
+        "Deleting the resources before that change merges lets the next apply create them again.",
+    ):
+        assert held in retire
+    deployment = (ROOT / "docs" / "architecture" / "07-deployment.md").read_text()
+    assert (
+        "such as a new subnet range, stops shadow's apply job after its merge, before the job"
+        " applies anything, and the owner deletes by hand from the owner's role each resource the"
+        " refusal names, and the group first where it names the template, the subnet, the"
+        " security group, the internet gateway or the VPC, then"
+        " re-runs the stopped job, as [Roll back a bad apply on shadow]"
+        "(../what-a-person-runs.md#roll-back-a-bad-apply-on-shadow) says." in deployment
+    )
+
+
+def test_a_refusal_names_every_address_the_plan_refuses() -> None:
+    """A subnet's replacement also replaces its route table association, which sorts first.
+
+    So the error names both, and the owner clears them in one run rather than one per re-run.
+    """
+    rows = [
+        {"address": address, "type": address.split(".")[-2], "change": {"actions": actions}}
+        for address, actions in (
+            ("module.vm.aws_route_table_association.vm", ["delete", "create"]),
+            ("module.vm.aws_security_group.vm", ["update"]),
+            ("module.vm.aws_subnet.vm", ["delete", "create"]),
+        )
+    ]
+    with pytest.raises(SystemExit) as refused:
+        rollout.classify({"resource_changes": rows})
+    lines = str(refused.value).splitlines()
+    assert [line.split(",")[0] for line in lines] == [
+        "::error::the plan replaces module.vm.aws_route_table_association.vm",
+        "::error::the plan replaces module.vm.aws_subnet.vm",
+    ]
 
 
 def test_the_read_step_stops_when_the_plan_cannot_be_shown(tmp_path: Path) -> None:
-    code, output = run_read_step(tmp_path, plan(template=["update"]), show_fails=True)
+    code, output, _ = run_read_step(tmp_path, plan(template=["update"]), show_fails=True)
     assert code != 0 and output == ""
 
 
@@ -791,7 +1121,7 @@ def test_a_leg_with_nowhere_to_hand_on_fails(monkeypatch, capsys) -> None:
 
 
 def test_each_leg_fits_in_one_session_of_the_apply_role_and_together_they_cover_the_wait() -> None:
-    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    vm = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
     hook = int(re.search(r"^\s*hook_timeout\s*=\s*(\d+)$", vm, re.MULTILINE).group(1))
     limit = hook + 900
     roles = (ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()
