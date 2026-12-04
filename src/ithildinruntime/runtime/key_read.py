@@ -335,8 +335,8 @@ def own_account_refusal(ssm: Any) -> str | None:
             continue
         if said == "allowed":
             return (
-                f"{call} found {PROBE} in the caller's own account, where the probe needs "
-                "that key absent, so an answer of access denied would not show who refused"
+                f"{call} found {PROBE} in the caller's own account, so someone made a key "
+                "under the probe's name there, and that goes on #324"
             )
         return (
             f"the caller's own account answered {said} to {call} of {PROBE}, "
@@ -407,7 +407,8 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
         execution = execution_role(account, environment)
         if execution not in {arn for _, arn in listed}:
             # The environment's bootstrap makes execution's role, so an account without it
-            # may be another environment's, whose refusals say nothing about this one.
+            # is another environment's, or one whose bootstrap has not been applied, and its
+            # refusals say nothing about this environment's key.
             raise _Unrun(f"the account holds no role ithildin-{environment}-execution")
         roles = [r for r in listed if r[1] != execution]
         if not roles:

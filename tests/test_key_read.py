@@ -1182,8 +1182,10 @@ def test_a_probe_read_the_callers_account_does_not_let_through_is_unrun_and_read
     assert code == key_read.UNRUN and said.count("\n") == 1 and ACCOUNT not in said
     if answer is None:
         # A key that exists is not a refusal, so the line says what was found.
-        assert said.startswith(f"unrun: {call} found {key_read.PROBE} in the caller's own")
-        assert "refusal" not in said
+        assert said == (
+            f"unrun: {call} found {key_read.PROBE} in the caller's own account, so someone "
+            "made a key under the probe's name there, and that goes on #324\n"
+        )
     else:
         # The line names the answer's code, which decides where the person sends it.
         assert said.startswith(f"unrun: the caller's own account answered {answer} to {call} of ")
@@ -1297,6 +1299,10 @@ def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
     outcome = {head: section[a:b] for head, a, b in zip(heads, places, ends, strict=True)}
 
     assert "the first that fits applies, in the order they are listed" in section
+    assert (
+        "Where the run after a fix prints the same line again, that line counts as a line no run "
+        "can settle." in outcome[heads[2]]
+    )
 
     class Unreachable:
         def __getattr__(self, name: str):
@@ -1437,23 +1443,31 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     five = attach[attach.index("5. **Put shadow's file") :]
     assert (
         "where the run after a fix prints the same line again, stop, and record it on "
-        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner." in five
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner, and on "
+        "[#324](https://github.com/l3a0/ithildin-runtime/issues/324) too where step 3 of" in five
     )
-    # The key waits on the latest run since the policy was last put in place, and a change
-    # writes no key while its drill is open.
+    # The key waits on a fresh passing run just before each write, and on no hold standing.
     gate = section("#### What the drill after an attach shows")
-    assert "the latest of paper's records on [#479]" in gate
-    assert "is a drill run where all three hold" in gate
-    assert "each line that paper's file was put in place" in gate
-    assert "and each detach" in gate
-    assert "The same holds for every later write of the key, a rotation included." in gate
+    assert (
+        "writes paper's key, and every later write of it, a rotation included, only right "
+        "after a run of paper's three drill commands that meets all three conditions below, "
+        "and only while no hold from [Change" in gate
+    )
+    assert "or [Detach a policy that refuses too much](" in gate
+    assert "says step 3 printed `same` and step 5 listed the expected names;" in gate
+    assert "the key still waits for a run that meets all three" in gate
     setup = section("#### Set paper up, before the merge that adds its apply job")
-    assert "It waits until the latest of paper's records on [#479]" in setup
+    assert "It waits for a run of paper's three drill commands, made just before the write" in setup
     assert "no key is written while a change's or a detach's hold stands" in setup
     put = section("#### Put an account's file in place")
     assert (
+        "On paper, once step 5 names paper's account alone, or once step 3 stops the steps, "
         "record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) a dated line" in put
     )
+    assert "stop unless it prints `same`.** On paper, before stopping, record the line" in put
+    assert "naming the policy and the environment of the account it reached" in put
+    detach = section("#### Detach a policy that refuses too much")
+    assert "naming the environment and the policy `ithildin-<e>-broker-key`" in detach
     assert "and none starts `FAILED` or `unrun`" in gate
     assert "no new key is written until then" in section("#### Change an account's service")
     # The gate counts only the three commands' lines, and step 1 quotes the stop's line.
@@ -1466,7 +1480,26 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     two = attach[attach.index("2. **On paper, run the drill's first step") :]
     assert "`unrun: the account holds no role ithildin-paper-execution` means" in two
     assert "fix the profile or apply the bootstrap, and run it again" in two
-    assert "is recorded on [#479](https://github.com/l3a0/ithildin-runtime/issues/479)" in two
+    two = two[: two.index("\n3. ")]
+    assert "Where it prints anything else, do not attach, and go by the line." in two
+    assert (
+        "is recorded on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner."
+        in two
+    )
+    assert "2. Any other line starting `unrun`, or a `FAILED` line that got no answer" in two
+    assert "aws sts get-caller-identity --profile ithildin-paper --query Account" in two
+    assert "leaves out only execution's, by its full ARN" in one
+    assert (
+        ", for the owner to have it removed in marketlake's account, and every run stops on the "
+        "same line until then" in step3
+    )
+    assert "only after the latest paper run meets all three conditions" in five
+    assert "and whether step 3 printed `same` and step 5 listed the expected names" in put
+    charter = (Path(__file__).parents[1] / "docs" / "team-charter.md").read_text()
+    assert (
+        "No agent does any of this while agent sessions on the owner's login are stopped" in charter
+    )
+    assert "The alarms, the dead-man check and the deploys a merge starts keep running." in charter
     # Step 3 says what the probe does, which the code above decides.
     probe = step3[: step3.index("\n\n")]
     for said in (
