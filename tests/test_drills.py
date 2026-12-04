@@ -159,6 +159,43 @@ def _tables() -> dict[tuple[str, str], str]:
     return found
 
 
+PATHS = (
+    "**Table:** Each path a page takes to the phone, and the shadow drill whose record carries it"
+)
+
+
+def _paths() -> list[list[str]]:
+    """Each row of the table of paths a page takes, as its cells."""
+    table = DOC.read_text().split(PATHS, 1)[1].split("\n\n", 2)[1]
+    return [
+        [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        for line in table.splitlines()[2:]
+    ]
+
+
+def test_each_drill_the_table_of_paths_names_is_one_the_tool_records() -> None:
+    # Paper's gate reads a carried row's record under the drill this table names, so a name
+    # the tool never records would leave the row with no record that could pass it.
+    named = 0
+    for _path, _pages, drill in _paths():
+        for name in re.findall(r"`([a-z]+(?:-[a-z]+)+)`", drill):
+            named += 1
+            built = "https://github.com/l3a0/ithildin-runtime/issues/489" in drill
+            assert name in DRILLS or (name == "move-flag" and built), name
+    assert named >= 4
+
+
+def test_each_row_the_table_of_paths_names_is_a_row_the_doc_holds() -> None:
+    # A row is named as its alarm names it, which may be the start of the row's first cell.
+    first = {row for row, _gate in _rows()}
+    named = 0
+    for _path, pages, _drill in _paths():
+        for name in re.findall(r"`([A-Z][^`]* [^`]*)`", pages):
+            named += 1
+            assert any(row.startswith(name) for row in first), name
+    assert named >= 10
+
+
 @pytest.mark.parametrize("drill", sorted(DRILLS))
 def test_a_drill_records_a_push_exactly_where_its_row_raises_an_alarm(drill: str) -> None:
     # The push topic's row has no alarm of its own, and its steps send three pushes.

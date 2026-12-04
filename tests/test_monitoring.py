@@ -1100,6 +1100,15 @@ def test_a_flag_on_a_quotes_midpoint_and_a_close_below_the_low_page_apart(world:
         "A close below its bar's low",
         "A close, or a quote's midpoint, past the written multiple",
     ]
+    # Each flag's own page, since paper's gate counts this test as the rows' record of it.
+    below = [a for a in world.channel.alarms if a.row == "A close below its bar's low"]
+    assert [(a.cause, a.reason) for a in below] == [
+        (
+            "monitoring.below-low:GLD:2026-11-27-close-below-low",
+            "GLD's close of 2026-11-27 is 6.5 against 65: close below the bar's low. no volume "
+            "weighed. Nothing halts on it, and the decision trades on the price as it arrived",
+        )
+    ]
 
 
 def test_a_flag_whose_instrument_no_key_can_name_halts_after_every_other_page(
