@@ -32,6 +32,8 @@ def plan(before: int | None = None, **changes: list[str]) -> dict:
         change: dict = {"actions": v}
         if k == "template" and before is not None:
             change["before"] = {"latest_version": before}
+        if k == "group" and "create" in v:
+            change["after"] = {"desired_capacity": 1}
         rows.append({"address": names[k], "change": change})
     return {"resource_changes": rows}
 
@@ -290,6 +292,22 @@ def test_raising_the_capacity_waits_for_the_vm_as_a_create_does() -> None:
     change = capacity["resource_changes"][0]["change"]
     change["before"], change["after"] = change["after"], change["before"]
     assert rollout.classify(capacity) == ("none", 0)
+
+
+def test_a_group_created_with_no_vm_waits_for_none() -> None:
+    """A group created at capacity 0, such as after the owner deleted it while the capacity is
+    0, has no VM to come into service, so the job checks it rather than waiting its limit."""
+    created = {
+        "resource_changes": [
+            {
+                "address": rollout.GROUP,
+                "change": {"actions": ["create"], "before": None, "after": {"desired_capacity": 0}},
+            }
+        ]
+    }
+    assert rollout.classify(created) == ("none", 0)
+    created["resource_changes"][0]["change"]["after"]["desired_capacity"] = 1
+    assert rollout.classify(created) == ("create", 0)
 
 
 def test_a_template_change_that_makes_no_version_starts_no_refresh_and_checks() -> None:
@@ -763,25 +781,43 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "Where no change in the repository is behind it, or the owner means it, the owner"
         " deletes in AWS, between sessions, every address the error names",
         "never uses `tofu state rm`",
-        "the owner deletes the group first, with `aws autoscaling delete-auto-scaling-group"
+        "Where the error names the launch template, the subnet, the security group, the internet"
+        " gateway or the VPC, the owner deletes the group first, with `aws autoscaling"
+        " delete-auto-scaling-group --profile ithildin-shadow --region us-east-1"
         " --auto-scaling-group-name ithildin-shadow-vm --force-delete`",
+        "`aws autoscaling describe-auto-scaling-groups --profile ithildin-shadow --region"
+        " us-east-1 --auto-scaling-group-names ithildin-shadow-vm` lists no group",
         "The rest go in the order EC2 allows",
         "re-run the stopped job as [Re-run a failed apply on shadow]"
         "(#re-run-a-failed-apply-on-shadow) says",
         "where that includes the group, its rollout waits for the new VM",
+        "Where `vm_capacity` is 0, the group comes back with no VM, and the rollout waits for"
+        " none.",
     ):
         assert step in bullet
-    # Retiring the VM's grants: the change that stops declaring the resources merges before
-    # the owner deletes them, or the next apply creates them again.
+    # Retiring the VM's grants: the change that retires the resources carries its own steps,
+    # because the route guard refuses it before the VM's step, and the rollout reads an output
+    # it removes. Deleting first lets the next apply create them again.
     retire = section.split("\n- **`infra/shadow/bootstrap` and `infra/shadow/bucket`:**", 1)[1]
-    assert (
-        "First a change that stops `infra/shadow` declaring those resources merges, and"
-        " shadow's apply job refuses it. Then the owner removes them by hand and re-runs the"
-        " stopped job, as the bullet on shadow's VM says." in retire.split("\n", 1)[0]
-    )
+    retire = retire.split("\n- **", 1)[0]
+    for held in (
+        "after a change that retires those resources has merged and its apply has passed. That"
+        " change carries its own steps, written with it, because the bullet on shadow's VM covers"
+        " only the VM's resources",
+        "Shadow's apply job refuses it first at `Refuse a plan that removes or disables a queue,"
+        " rule, target or queue policy`, which names the session-ready check's rule, target,"
+        " queue and queue policy, and then at `Read what the plan does to the VM`.",
+        "The owner deletes by hand every address both errors name, and the session-ready check's"
+        " schedule, schedule group, alarms and roles, because the apply role deletes none of them.",
+        "The change also takes `Roll the VM out` and `Finish rolling the VM out` out of the job,"
+        " because both read the `vm` output it removes.",
+        "Deleting the resources before that change merges lets the next apply create them again.",
+    ):
+        assert held in retire
     deployment = (ROOT / "docs" / "architecture" / "07-deployment.md").read_text()
     assert (
-        "the owner deletes the old resource by hand from the owner's role, then re-runs the"
+        "the owner deletes each resource the refusal names by hand from the owner's role, then"
+        " re-runs the"
         " stopped job, as [Roll back a bad apply on shadow]"
         "(../what-a-person-runs.md#roll-back-a-bad-apply-on-shadow) says." in deployment
     )

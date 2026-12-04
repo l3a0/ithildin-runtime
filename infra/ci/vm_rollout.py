@@ -6,8 +6,8 @@ the version the group named before it started. So the shadow apply job does four
 
 1. `classify` reads the job's saved plan, as `tofu show -json` prints it, and prints what
    the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
-   version before the apply. `create` is a plan that creates the group or raises its
-   capacity, and `refresh` one that changes the launch template of a group that exists.
+   version before the apply. `create` is a plan that creates the group with a VM or raises
+   its capacity, and `refresh` one that changes the launch template of a group that exists.
    It refuses a plan that deletes, replaces or forgets the group, the template or a
    resource of the VM's network. The apply role could not carry out a delete, and a forget
    leaves the old one running outside the state, beside a new one where the plan also
@@ -142,9 +142,10 @@ def classify(plan: dict) -> tuple[str, int]:
     }
     before = (changes.get(TEMPLATE, {}).get("before") or {}).get("latest_version") or 0
     group = changes.get(GROUP, {})
-    if "create" in group.get("actions", []):
-        return "create", int(before)
     capacity = [(group.get(k) or {}).get("desired_capacity") or 0 for k in ("before", "after")]
+    # A group created at capacity 0 has no VM to wait for, and check passes on it.
+    if "create" in group.get("actions", []) and capacity[1] > 0:
+        return "create", int(before)
     if group.get("actions") == ["update"] and capacity[1] > capacity[0]:
         return "create", int(before)
     if changes.get(TEMPLATE, {}).get("actions") == ["update"]:
