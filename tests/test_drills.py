@@ -142,6 +142,36 @@ def test_the_tool_records_exactly_the_drills_the_runbook_gives_steps_for() -> No
     }
 
 
+def _tables() -> dict[tuple[str, str], str]:
+    """Each table row, by its first cell and its gate, to the first heading of its table."""
+    found: dict[tuple[str, str], str] = {}
+    heading = ""
+    for line in DOC.read_text().splitlines():
+        if not line.startswith("| "):
+            heading = ""
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        if not heading:
+            heading = cells[0]
+        elif not line.startswith("| ---"):
+            assert (cells[0], cells[-1]) not in found, line
+            found[(cells[0], cells[-1])] = heading
+    return found
+
+
+@pytest.mark.parametrize("drill", sorted(DRILLS))
+def test_a_drill_records_a_push_exactly_where_its_row_raises_an_alarm(drill: str) -> None:
+    # The push topic's row has no alarm of its own, and its steps send three pushes.
+    row = DRILLS[drill]
+    assert row.push == (_tables()[(row.row, row.gate)] == "Alarm" or drill == "push-topic")
+
+
+def test_no_drill_the_tool_records_asks_for_an_email() -> None:
+    # The runbook's short-name table has no email column yet. The first drill that asks for an
+    # email adds one, and replaces this test with a comparison against that column.
+    assert [name for name, drill in DRILLS.items() if drill.email] == []
+
+
 def test_a_drill_that_held_is_recorded_on_the_digest_its_session_ran() -> None:
     store = planned()
     code, out, err = run(store, *record("absent-switch", "--outcome", "held", "--note", "no blob"))
