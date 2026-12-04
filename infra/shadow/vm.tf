@@ -6,9 +6,10 @@
 #    and a gateway endpoint for S3. The VM has a public IPv4 address and no inbound rule.
 #    It lets out HTTPS and the public time server alone. AWS's security groups filter
 #    neither Amazon's DNS nor the link-local time server.
-# 2. The launch template boots Canonical's Ubuntu image, pinned by id. Its start-up data,
-#    vm_start.sh.tftpl, installs Docker and gh, fetches the host's files from GitHub at one
-#    commit, checks each against its SHA-256 and starts the units a boot starts.
+# 2. The launch template boots the VM's image, which vm_image.tf bakes from Canonical's
+#    Ubuntu image with Docker and gh. Its start-up data, vm_start.sh.tftpl, fetches the
+#    host's files from GitHub at one commit, checks each against its SHA-256 and starts the
+#    units a boot starts.
 # 3. The group names a numbered version of the template and never changes it here, because
 #    a refresh rolls back only to the version the group named before it started. The shadow
 #    apply job starts the refresh itself, with the version its own plan made, as
@@ -39,21 +40,6 @@ locals {
   instance_type  = "t4g.large"
   root_volume_gb = 20
 
-  # Canonical's Ubuntu 26.04 LTS for arm64, gp3, serial 20261127, from Canonical's image
-  # locator. The precondition below holds its name to .ubuntu-version, the release the
-  # image's base and every CI runner use.
-  image_id       = "ami-031e7294c1e3c8a56"
-  canonical      = "099720109477"
-  ubuntu_release = trimspace(file("${path.module}/../../.ubuntu-version"))
-
-  # The start-up data's packages. Docker comes from Ubuntu's archive at a fixed snapshot,
-  # over HTTPS, so each boot of one template version installs the same version. gh comes
-  # from GitHub's release, because the archive's 2.46.0 has no `gh attestation`. Moving
-  # either is a template change, which rolls out by refresh.
-  apt_snapshot = "20261130T000000Z"
-  gh_version   = "2.106.0"
-  gh_sha256    = "8951c515bd53f48b5b98803441d88673651beac96cebbc07a04c3311867148e5"
-
   # The host's files, each with its SHA-256 from this checkout, which is main's head. The
   # commit that last changed host/ holds the same files, and the VM fetches them from there.
   host_root   = "${path.module}/../../host"
@@ -71,9 +57,6 @@ locals {
 
   start_up = templatefile("${path.module}/vm_start.sh.tftpl", {
     install_limit = local.install_limit
-    apt_snapshot  = local.apt_snapshot
-    gh_version    = local.gh_version
-    gh_sha256     = local.gh_sha256
     commit        = var.host_commit
     lake_bucket   = var.lake_bucket
     lake_prefix   = var.lake_prefix
@@ -111,7 +94,11 @@ resource "aws_subnet" "vm" {
   vpc_id               = aws_vpc.vm.id
   cidr_block           = "10.42.0.0/26"
   availability_zone_id = sort(data.aws_ec2_instance_type_offerings.vm.locations)[0]
-  tags                 = merge(local.vm_tags, { Name = local.vm_name })
+  # Image Builder's build instance takes its public address from the subnet, since its
+  # infrastructure cannot ask for one, and it reaches the internet through it. The VM's
+  # template asks for one itself.
+  map_public_ip_on_launch = true
+  tags                    = merge(local.vm_tags, { Name = local.vm_name })
 }
 
 resource "aws_route_table" "vm" {
@@ -148,7 +135,9 @@ resource "aws_security_group" "vm" {
   description = "Shadow VM: no inbound rule, and out only HTTPS and the public time server"
   vpc_id      = aws_vpc.vm.id
 
-  # GitHub's registry and releases, the archive's snapshot, AWS's APIs and Session Manager.
+  # The VM's: GitHub's registry and file server, AWS's APIs and Session Manager. The image
+  # build's, which runs here too: the archive's snapshot, GitHub's releases, Image Builder
+  # and Systems Manager.
   egress {
     description = "HTTPS"
     protocol    = "tcp"
@@ -171,18 +160,19 @@ resource "aws_security_group" "vm" {
 
 # -- the launch template ------------------------------------------------------------
 
+# The image the template names, read from this account's own images alone.
 data "aws_ami" "vm" {
-  owners = [local.canonical]
+  owners = ["self"]
 
   filter {
     name   = "image-id"
-    values = [local.image_id]
+    values = [local.vm_image]
   }
 }
 
 resource "aws_launch_template" "vm" {
   name          = local.vm_name
-  image_id      = local.image_id
+  image_id      = local.vm_image
   instance_type = local.instance_type
   user_data     = base64encode(local.start_up)
 
@@ -242,15 +232,27 @@ resource "aws_launch_template" "vm" {
   tags = local.vm_tags
 
   lifecycle {
-    # The pinned image is Canonical's, for arm64, of the release .ubuntu-version names,
+    # The image's parent is Canonical's, for arm64, of the release .ubuntu-version names,
     # because the forwarder reads the host's journal with the image's own journalctl.
     precondition {
       condition = (
-        data.aws_ami.vm.owner_id == local.canonical
-        && data.aws_ami.vm.architecture == "arm64"
-        && strcontains(data.aws_ami.vm.name, "-${local.ubuntu_release}-arm64-server-")
+        data.aws_ami.parent.owner_id == local.canonical
+        && data.aws_ami.parent.architecture == "arm64"
+        && strcontains(data.aws_ami.parent.name, "-${local.ubuntu_release}-arm64-server-")
       )
-      error_message = "The VM's image is not Canonical's Ubuntu ${local.ubuntu_release} for arm64, the release .ubuntu-version names."
+      error_message = "The VM image's parent is not Canonical's Ubuntu ${local.ubuntu_release} for arm64, the release .ubuntu-version names."
+    }
+
+    # The image is one this account baked for shadow from that parent, for arm64. Its key
+    # needs no check here, since the image is either the build of this key or the one the
+    # lookup found by it.
+    precondition {
+      condition = (
+        data.aws_ami.vm.architecture == "arm64"
+        && lookup(data.aws_ami.vm.tags, "ithildin:parent-image", "") == local.parent_image
+        && lookup(data.aws_ami.vm.tags, "ithildin:environment", "") == "shadow"
+      )
+      error_message = "The VM's image is not one this account baked for shadow from the parent vm_image.tf names."
     }
 
     # AWS takes at most 16 KB of start-up data, before its base64.
@@ -313,6 +315,8 @@ output "vm" {
     launch_template  = aws_launch_template.vm.id
     latest_version   = aws_launch_template.vm.latest_version
     hook_timeout     = local.hook_timeout
+    image            = local.vm_image
+    image_key        = local.image_key
     start_up_bytes   = length(local.start_up)
     host_files       = local.host_files
     ubuntu_release   = local.ubuntu_release

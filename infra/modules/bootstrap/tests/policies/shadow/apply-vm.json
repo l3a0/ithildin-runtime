@@ -11,9 +11,46 @@
       },
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:iam::000000000000:role/ithildin-shadow-vm"
+        "arn:aws:iam::000000000000:role/ithildin-shadow-vm",
+        "arn:aws:iam::000000000000:role/ithildin-shadow-image"
       ],
-      "Sid": "PassTheVMsRoleToEC2"
+      "Sid": "PassTheVMsAndTheImageBuildsRolesToEC2"
+    },
+    {
+      "Action": [
+        "imagebuilder:CreateComponent",
+        "imagebuilder:CreateImageRecipe",
+        "imagebuilder:CreateDistributionConfiguration",
+        "imagebuilder:CreateInfrastructureConfiguration",
+        "imagebuilder:UpdateInfrastructureConfiguration",
+        "imagebuilder:UpdateDistributionConfiguration",
+        "imagebuilder:CreateImage",
+        "imagebuilder:GetComponent",
+        "imagebuilder:GetImageRecipe",
+        "imagebuilder:GetDistributionConfiguration",
+        "imagebuilder:GetInfrastructureConfiguration",
+        "imagebuilder:GetImage",
+        "imagebuilder:TagResource",
+        "imagebuilder:UntagResource",
+        "imagebuilder:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:imagebuilder:us-east-1:000000000000:*/ithildin-shadow-vm*"
+      ],
+      "Sid": "BuildTheVMsImage"
+    },
+    {
+      "Action": [
+        "imagebuilder:GetWorkflow",
+        "iam:GetInstanceProfile"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:imagebuilder:us-east-1:aws:workflow/*",
+        "arn:aws:iam::000000000000:instance-profile/ithildin-shadow-image"
+      ],
+      "Sid": "ReadImageBuildersWorkflowAndTheBuildsProfile"
     },
     {
       "Action": [
@@ -189,6 +226,22 @@
         "arn:aws:ec2:us-east-1::image/*"
       ],
       "Sid": "LaunchOnlyImagesAWSOrCanonicalPublish"
+    },
+    {
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ithildin:environment": "shadow",
+          "ec2:Owner": "000000000000"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1::image/*"
+      ],
+      "Sid": "LaunchTheImagesThisAccountBakesForTheVM"
     },
     {
       "Action": [

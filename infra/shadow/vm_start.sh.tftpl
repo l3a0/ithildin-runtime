@@ -1,7 +1,7 @@
 #!/bin/bash
 # Shadow's VM's start-up data, which infra/shadow/vm.tf writes. cloud-init runs it once, at
-# the VM's first boot, as root. It stops at its first failure, and its failure traps then
-# complete the launch hook with ABANDON, so the group ends the VM within minutes rather than
+# the VM's first boot, as root. It stops at its first failure, and its failure traps, or
+# step 2's own stop, then complete the launch hook with ABANDON, so the group ends the VM within minutes rather than
 # at the hook's heartbeat, an hour later. docs/architecture/07-deployment.md says what the
 # group does next, and the cases that still wait for the heartbeat.
 set -euo pipefail
@@ -32,40 +32,27 @@ curl -fsSL --retry 3 -o "$provision.part" "https://raw.githubusercontent.com/l3a
 echo "${files["ithildin_provision.py"]}  $provision.part" | sha256sum -c --quiet
 mv "$provision.part" "$provision"
 
-# 1. Nothing upgrades in place. An OS patch or a Docker upgrade rolls out by refresh. A
-#    first boot may already be running apt's daily jobs, and snapd may still be seeding.
+# 1. Nothing upgrades in place. An OS patch or a Docker upgrade is a new image, which rolls
+#    out by refresh. The image already has apt's automatic upgrades off, and snapd may still
+#    be seeding.
 systemctl disable --now unattended-upgrades.service apt-daily.timer apt-daily-upgrade.timer || true
 systemctl stop apt-daily.service apt-daily-upgrade.service || true
 snap wait system seed.loaded
 snap refresh --hold
 say "automatic upgrades are off and every snap is held"
 
-# 2. Docker from Ubuntu's archive at one snapshot, over HTTPS, the one way out the VM has.
-#    The release's codename comes from the booted image, which the launch template holds
-#    to .ubuntu-version.
-codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
-rm -f /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources /etc/apt/sources.list
-cat > /etc/apt/sources.list.d/ithildin.sources <<SOURCES
-Types: deb
-URIs: https://snapshot.ubuntu.com/ubuntu/${apt_snapshot}
-Suites: $codename $codename-updates $codename-security
-Components: main universe
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-SOURCES
-apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 update
-DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=300 \
-  install -y --no-install-recommends docker.io
-say "installed $(docker --version)"
+# 2. Docker and gh come baked into the image, which infra/shadow/vm_image.tf builds, so this
+#    script reaches neither Ubuntu's archive nor GitHub's releases. An image without either
+#    stops here, before step 3 fetches the host's files, and abandons the hook as a trap
+#    does, since an exit runs no ERR trap.
+if ! command -v docker > /dev/null || ! command -v gh > /dev/null; then
+  abandon
+  say "the image lacks docker or gh, so it is not the image vm_image.tf bakes"
+  exit 1
+fi
+say "the image holds $(docker --version) and $(gh --version | sed -n 1p)"
 
-# 3. gh from GitHub's release, checked against the SHA-256 this template carries.
-gh_deb=/tmp/gh_${gh_version}_linux_arm64.deb
-curl -fsSL --retry 3 -o "$gh_deb" "https://github.com/cli/cli/releases/download/v${gh_version}/gh_${gh_version}_linux_arm64.deb"
-echo "${gh_sha256}  $gh_deb" | sha256sum -c --quiet
-dpkg -i "$gh_deb"
-rm -f "$gh_deb"
-say "installed gh ${gh_version}"
-
-# 4. The host's files, from GitHub at the commit that last changed host/, each checked
+# 3. The host's files, from GitHub at the commit that last changed host/, each checked
 #    against its SHA-256 before anything is installed.
 fetched=$(mktemp -d)
 while read -r sha path; do
@@ -90,11 +77,11 @@ MACHINE
 chmod 0644 /etc/ithildin/provision.toml
 say "installed the host's files from ${commit}"
 
-# 5. The verifier's trusted root, so a verify needs no GitHub credential.
+# 4. The verifier's trusted root, so a verify needs no GitHub credential.
 GH_TOKEN=none GH_CONFIG_DIR=$(mktemp -d) gh attestation trusted-root > /usr/lib/ithildin/trusted_root.jsonl
 chmod 0644 /usr/lib/ithildin/trusted_root.jsonl
 
-# 6. The units a boot starts.
+# 5. The units a boot starts.
 systemctl enable ithildin-settings.service ithildin-firewall.service ithildin-hook.service \
   ithildin-boot.service ithildin-credentials.timer ithildin-start.timer ithildin-stop.timer
 systemctl restart docker.service

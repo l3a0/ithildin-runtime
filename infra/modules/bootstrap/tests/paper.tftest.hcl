@@ -188,6 +188,12 @@ run "the_apply_role_holds_no_managed_policy_and_no_role_holds_one" {
     error_message = "Paper has a managed policy of VM grants."
   }
 
+  # Paper's VM changes through #397's VM change role, so paper bakes no image here.
+  assert {
+    condition     = length(aws_iam_role.image) == 0 && length(aws_iam_instance_profile.image) == 0 && length(aws_iam_role_policy.image) == 0 && length(aws_iam_service_linked_role.imagebuilder) == 0
+    error_message = "Paper's bootstrap makes the image build's role or Image Builder's service-linked role, which only a VM-changing apply role uses."
+  }
+
   assert {
     condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "vm", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"]))
     error_message = "A paper role is missing from the exclusive list of inline policies, or a deploy role is on it."

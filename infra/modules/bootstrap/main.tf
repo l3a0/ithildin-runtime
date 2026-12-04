@@ -1,15 +1,16 @@
 # What a runtime environment's account needs before a merge can apply or deploy to it: the
-# OpenTofu state bucket, GitHub's OIDC provider, every role the environment runs, Auto
-# Scaling's service-linked role, the two permissions boundaries the session-ready check's
-# roles must take, and a budget alarm with the account's alarm topic.
+# OpenTofu state bucket, GitHub's OIDC provider, every role the environment runs, the role
+# its VM image's build runs under where its apply role changes the VM, Auto Scaling's and EC2
+# Image Builder's service-linked roles, the two permissions boundaries the session-ready
+# check's roles must take, and a budget alarm with the account's alarm topic.
 # infra/shadow/bootstrap and infra/paper/bootstrap each call this once, in that environment's
 # own account. The owner applies each from the laptop, through OrganizationAccountAccessRole,
 # because the roles it creates cannot apply it. So a change to any role's grant waits for that
 # apply, on every environment. docs/what-a-person-runs.md's "Set up the shadow environment"
 # carries shadow's steps, and roles.tf says where each grant comes from.
 #
-# OpenTofu refuses an import block inside a module, so the two this configuration adopts, the
-# state bucket and Auto Scaling's service-linked role, sit in each root that calls it.
+# OpenTofu refuses an import block inside a module, so those this configuration adopts, the
+# state bucket and the service-linked roles, sit in each root that calls it.
 
 terraform {
   required_version = "~> 1.13"
