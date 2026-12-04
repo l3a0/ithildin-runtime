@@ -614,6 +614,21 @@ run "the_image_build_runs_in_the_vms_network_on_its_machine_with_imdsv2_alone" {
     error_message = "The image build does not run on the VM's machine type, under the image build's role, with IMDSv2 alone, terminated on failure."
   }
 
+  # Image Builder refuses a build's settings whose instance tags hold a reserved key, which the
+  # mock provider here does not. CreateInfrastructureConfiguration's API reference reserves
+  # Name, CreatedBy, Ec2ImageBuilderArn, Tags and any key that starts with aws:. On 2026-12-04
+  # the refusal of Name failed shadow's apply.
+  assert {
+    condition = (
+      length(setintersection(
+        toset(keys(aws_imagebuilder_infrastructure_configuration.vm[0].resource_tags)),
+        toset(["Name", "CreatedBy", "Ec2ImageBuilderArn", "Tags"]),
+      )) == 0
+      && alltrue([for k in keys(aws_imagebuilder_infrastructure_configuration.vm[0].resource_tags) : !startswith(k, "aws:")])
+    )
+    error_message = "The image build's instance tags hold a key Image Builder reserves: Name, CreatedBy, Ec2ImageBuilderArn, Tags, or one that starts with aws:."
+  }
+
   # The build reaches the internet through a public address, which the subnet gives it.
   assert {
     condition     = aws_subnet.vm.map_public_ip_on_launch == true

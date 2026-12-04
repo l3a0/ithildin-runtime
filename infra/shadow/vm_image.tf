@@ -113,7 +113,10 @@ resource "aws_imagebuilder_infrastructure_configuration" "vm" {
     http_put_response_hop_limit = 1
   }
 
-  resource_tags = merge(local.vm_tags, { Name = "${local.vm_name}-image-build" })
+  # Image Builder refuses the keys Name, CreatedBy, Ec2ImageBuilderArn and Tags here, and any
+  # key that starts with aws:, as reserved. CreateInfrastructureConfiguration's API reference
+  # lists them under resourceTags.
+  resource_tags = local.vm_tags
   tags          = local.vm_tags
 
   lifecycle {
