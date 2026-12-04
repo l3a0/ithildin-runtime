@@ -10,9 +10,10 @@ tests drive them over a folder store.
    last `LOOK_BACK` are read, because a listing of a deployment's whole history grows with
    every decision. One digest a run, so a night the schedule drops never lets a later run
    promote an older digest over a newer one paper already runs.
-2. **Whether paper has taken it.** A promotion record for the digest and paper's pin naming
-   it mean the job is done. A record with a pin that names another digest is a run whose pin
-   write failed after its record, or a rollback, which the block checks then refuse.
+2. **Whether paper has taken it.** A promotion record for the digest means the job is done,
+   unless paper's pin names no digest or one promoted before it, which is a run whose pin
+   write failed after its record. A pin naming a digest promoted after it means shadow was
+   rolled back onto a digest paper has moved past, and paper stays where it is.
 3. **Whether every deployment is healthy on it.** For each deployment, every finished
    session of the window whose stop names the digest must hold all of these, and at least
    `SESSIONS` such sessions and `DECISIONS` counted decisions must exist.
@@ -30,11 +31,8 @@ tests drive them over a folder store.
    halt and the comparison matched it.
 4. **Whether a block names it**, in shadow's bucket or paper's. A block read that fails
    refuses, rather than reading as no block.
-5. **Whether paper is clear**: no open halt, which `core.open_firings` reads as `ithildin
-   status` does, no loss stop fired, no kill switch set, no override stored, and no lease
-   held past its expiry, which only a lost VM leaves. No code applies an override yet, so
-   any override stored counts as not yet applied. A strategy's off switch does not count,
-   because switching one strategy off says nothing against the digest.
+5. **Whether paper is clear**, which `runtime.ithildin.clearance.hold` reads, because it reads
+   paper's journal, which the import rule keeps out of this package.
 6. **The promotion record**, created only where none exists. A re-run finds its own, reads it
    back, and goes on where it names the same digest.
 
@@ -55,31 +53,22 @@ from typing import Protocol
 from ithildinruntime.core import (
     REPLAY_OUTPUT,
     REPLAY_STAGE,
-    Account,
     BlobMissing,
     BlobStore,
     CodecError,
     DecisionResult,
-    Halt,
     KeyExists,
-    Lease,
     Plan,
     RunStop,
-    StopState,
     StoreError,
-    SwitchUnreadable,
-    account_lease_key,
     blocked_record_key,
     decision_part,
     decode,
     decode_output,
     deploy_record_key,
-    loss_stop_key,
-    open_firings,
     output_key,
     plan_key,
     promotion_record_key,
-    read_kill_switch,
     read_result_key,
     release_pin_key,
     result_key,
@@ -87,7 +76,6 @@ from ithildinruntime.core import (
     run_stop_key,
     sha256_of,
 )
-from ithildinruntime.journal import Journal, read_stop
 from ithildinruntime.monitoring.replay import Compared, ReplayResult
 
 __all__ = [
@@ -101,12 +89,10 @@ __all__ = [
     "Reason",
     "Refused",
     "check_name",
-    "clear",
     "deploy_commit",
     "healthy",
     "newest_digest",
     "not_blocked",
-    "overrides_prefix",
     "promotion_record",
     "taken",
 ]
@@ -182,11 +168,6 @@ def check_name(environment: str, deployment: str) -> str:
     return f"ithildin-{environment}-{deployment}"
 
 
-def overrides_prefix(account: str) -> str:
-    """The folder of an account's overrides, `core.override_key`'s parent."""
-    return f"accounts/{account}/overrides/"
-
-
 def _read(store: BlobStore, key: str, what: str) -> bytes | None:
     try:
         return store.get(key)
@@ -253,14 +234,37 @@ def newest_digest(shadow: BlobStore, deployments: Iterable[str], now: datetime) 
 
 
 def taken(paper: BlobStore, digest: str) -> bool:
-    """Whether paper holds a promotion record for the digest and its pin already names it."""
+    """Whether paper has already taken the digest, so the run writes nothing.
+
+    A digest with no promotion record has not been taken. One with a record has been, unless
+    paper's pin names no digest or a digest promoted before it, which is a run whose pin write
+    failed after its record, so a re-run goes on and writes the pin. A pin naming a digest
+    promoted after it means paper moved on, so a shadow rolled back onto an earlier digest
+    never takes paper back with it. A pin naming a digest with no promotion record refuses.
+    """
     record = _read(paper, promotion_record_key(digest), "paper's promotion record")
     if record is None:
         return False
     if _field(record, "digest") != digest:
         raise Refused(Reason.CHECK_FAILED, "paper's promotion record names another digest")
     pin = _read(paper, release_pin_key(), "paper's pin")
-    return pin is not None and _field(pin, "digest") == digest
+    if pin is None:
+        return False
+    pinned = _field(pin, "digest")
+    if pinned == digest:
+        return True
+    if not isinstance(pinned, str):
+        raise Refused(Reason.CHECK_FAILED, "paper's pin names no digest")
+    try:
+        other = _read(paper, promotion_record_key(pinned), "the pinned digest's promotion record")
+    except ValueError:
+        raise Refused(Reason.CHECK_FAILED, "paper's pin names no digest") from None
+    if other is None:
+        raise Refused(Reason.CHECK_FAILED, "paper's pin names a digest with no promotion record")
+    ours, theirs = _field(record, "at"), _field(other, "at")
+    if not isinstance(ours, str) or not isinstance(theirs, str):
+        raise Refused(Reason.CHECK_FAILED, "a promotion record names no time")
+    return theirs > ours
 
 
 def _field(data: bytes, name: str) -> object:
@@ -411,72 +415,6 @@ def not_blocked(store: BlobStore, digest: str, bucket: str) -> None:
             Reason.READ_FAILED, f"{bucket}'s block record could not be read: {error.answer}"
         ) from None
     raise Refused(Reason.BLOCKED, f"a rollback blocked the digest in {bucket}'s bucket")
-
-
-def clear(paper: BlobStore, account: Account, now: datetime) -> None:
-    """Refuse while paper holds anything that stops it, or while a read of one fails."""
-    name = account.name
-    try:
-        view = Journal(paper, name).view()
-    except Halt:
-        raise Refused(
-            Reason.READ_FAILED, "paper's journal is not one this checkout reads"
-        ) from None
-    except StoreError as error:
-        raise Refused(
-            Reason.READ_FAILED, f"paper's journal could not be read: {error.answer}"
-        ) from None
-    failed: list[StoreError] = []
-
-    def find(key: str) -> bytes | None:
-        try:
-            return paper.get(key)
-        except BlobMissing:
-            return None
-        except StoreError as error:
-            failed.append(error)
-            raise
-
-    def keys(prefix: str) -> list[str]:
-        return _listed(paper, prefix, None, "paper's halts")
-
-    firings = open_firings(
-        keys, find, name, view.clears, {u.seq: view.clears_after(u.seq) for u in view.unmatched}
-    )
-    if failed:
-        raise Refused(
-            Reason.READ_FAILED,
-            f"a blob the release test reads could not be read: {failed[0].answer}",
-        )
-    if firings:
-        raise Refused(Reason.NOT_CLEAR, f"paper holds {len(firings)} open halts")
-    state, error = read_stop(view.stop, lambda: paper.get(loss_stop_key(name)))
-    if state is StopState.UNREADABLE:
-        raise Refused(Reason.READ_FAILED, f"paper's loss stop could not be read: {_answer(error)}")
-    if state is StopState.FIRED:
-        raise Refused(Reason.NOT_CLEAR, "paper's loss stop has fired")
-    try:
-        pulled = read_kill_switch(paper, name)
-    except SwitchUnreadable as unread:
-        raise Refused(
-            Reason.READ_FAILED, f"paper's kill switch could not be read: {_answer(unread.error)}"
-        ) from None
-    if pulled is not None:
-        raise Refused(Reason.NOT_CLEAR, "paper's kill switch is set")
-    if _listed(paper, overrides_prefix(name), None, "paper's overrides"):
-        raise Refused(Reason.NOT_CLEAR, "paper holds an override not yet applied")
-    lease = _decoded(paper, account_lease_key(name), Lease, "paper's lease")
-    if (
-        lease is not None
-        and lease.handler is not None
-        and lease.expires is not None
-        and lease.expires <= now
-    ):
-        raise Refused(Reason.NOT_CLEAR, "paper's lease is held past its expiry, by a lost VM")
-
-
-def _answer(error: BaseException | None) -> str:
-    return error.answer if isinstance(error, StoreError) else type(error).__name__
 
 
 def promotion_record(

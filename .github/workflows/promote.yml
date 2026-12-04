@@ -94,6 +94,7 @@ jobs:
           ACTOR: ${{ github.actor }}
           REPO: ${{ github.repository }}
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          COMMIT: ${{ github.sha }}
           HEALTHCHECKS_READ_KEY: ${{ secrets.HEALTHCHECKS_READ_KEY }}
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin > /dev/null

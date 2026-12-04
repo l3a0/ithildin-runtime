@@ -39,13 +39,17 @@ from ithildinruntime.core import (
     PlanDecision,
     RunHalt,
     RunStop,
+    StoreUnavailable,
     account_lease_key,
     blocked_record_key,
     deploy_record_key,
     encode,
     encode_output,
     kill_switch_key,
+    loss_stop_key,
     output_key,
+    override_key,
+    overrides_prefix,
     plan_key,
     promotion_record_key,
     release_pin_key,
@@ -107,25 +111,37 @@ def write_session(
     halted: bool = False,
     replay_release: str | None = None,
     replay_bytes: bytes | None = None,
+    *,
+    plan_release: str | None = None,
+    earlier: tuple[datetime, ...] = (),
+    pings: tuple[datetime, ...] = (),
+    no_decisions: bool = False,
+    replay_sha: str | None = None,
+    replay_halted: bool = False,
 ) -> None:
-    """One finished shadow session of one decision, as shadow's runtime stores it."""
+    """One finished shadow session, as shadow's runtime stores it.
+
+    Its last decision is at `at`, with a data result and the comparison. `earlier` adds
+    decisions before it with no result of their own, and `pings` adds ping-only times.
+    """
+    decisions = () if no_decisions else (*earlier, at)
     plan = Plan(
-        format=1, deployment="shadow", run=run, mode=Mode.SHADOW, release=release,
-        decisions=(PlanDecision(at, ("chan_bollinger",)),), pings=(),
+        format=1, deployment="shadow", run=run, mode=Mode.SHADOW,
+        release=plan_release or release,
+        decisions=tuple(PlanDecision(t, ("chan_bollinger",)) for t in decisions), pings=pings,
     )  # fmt: skip
     _put(shadow, plan_key("shadow", run), encode(plan))
-    halt = (
-        HaltRecord(
-            reason="a stage halted", cause=None, restart_records=(), found_outputs=(), unstored=()
-        )
-        if halted
-        else None
+    halt = HaltRecord(
+        reason="a stage halted", cause=None, restart_records=(), found_outputs=(), unstored=()
     )
-    data = DecisionResult(header=_header("data", at, run, release), outputs=(), halt=halt)
+    data = DecisionResult(
+        header=_header("data", at, run, release), outputs=(), halt=halt if halted else None
+    )
     _put(shadow, result_key("shadow", run, at, "data"), encode(data))
     replay = ReplayResult(
         session=at.date(), release=replay_release or release, started_at=at, ended_at=at,
-        seconds=1, replayed=1, decisions=(DecisionCompared(at, end, "no difference"),),
+        seconds=1, replayed=1,
+        decisions=tuple(DecisionCompared(t, end, "no difference") for t in (*earlier, at)),
     )  # fmt: skip
     file = encode_output(
         ReplayResult, OutputFile(_header(REPLAY_STAGE, at, run, release), (replay,), False)
@@ -135,8 +151,8 @@ def write_session(
     _put(shadow, key, stored)
     result = DecisionResult(
         header=_header(REPLAY_STAGE, at, run, release),
-        outputs=(BlobRef(key, sha256_of(stored)),),
-        halt=None,
+        outputs=(BlobRef(key, replay_sha or sha256_of(stored)),),
+        halt=halt if replay_halted else None,
     )
     _put(shadow, result_key("shadow", run, at, REPLAY_STAGE), encode(result))
     stop = RunStop(
@@ -204,7 +220,13 @@ class World:
 
     def run(self, command: list[str]) -> subprocess.CompletedProcess:
         if command[:3] == ["gh", "attestation", "verify"]:
-            assert command[command.index("--source-digest") + 1] == COMMIT
+            assert command == [
+                "gh", "attestation", "verify", f"oci://ghcr.io/{REPO}@{DIGEST}",
+                "--repo", REPO,
+                "--signer-workflow", f"{REPO}/.github/workflows/sign.yml",
+                "--source-ref", "refs/heads/main",
+                "--source-digest", COMMIT,
+            ]  # fmt: skip
             return _done(self.attested)
         if command[:3] == ["gh", "api", "--paginate"]:
             return _done(out=json.dumps({"files": self.files}))
@@ -282,7 +304,7 @@ def _block_paper(world: World) -> None:
 
 
 def _override(world: World) -> None:
-    _put(world.paper, "accounts/paper1/overrides/" + "b" * 64 + ".json", b"{}")
+    _put(world.paper, override_key("paper1", "b" * 64), b"{}")
 
 
 def _lost_lease(world: World) -> None:
@@ -296,6 +318,10 @@ def _lost_lease(world: World) -> None:
 
 def _halt(world: World) -> None:
     _put(world.paper, "accounts/paper1/halts/execution-recover-20261203T204000Z-01.json", b"{}")
+
+
+def _loss_stop(world: World) -> None:
+    _put(world.paper, loss_stop_key("paper1"), b"{}")
 
 
 def _no_deploy(world: World) -> None:
@@ -323,6 +349,7 @@ def _checks_fail(world: World) -> None:
         (_override, Reason.NOT_CLEAR, "an override not yet applied"),
         (_lost_lease, Reason.NOT_CLEAR, "held past its expiry"),
         (_halt, Reason.NOT_CLEAR, "open halts"),
+        (_loss_stop, Reason.NOT_CLEAR, "paper's loss stop has fired"),
         (_block_shadow, Reason.BLOCKED, "ithildin-runtime-shadow's bucket"),
         (_block_paper, Reason.BLOCKED, "ithildin-runtime-paper's bucket"),
         (_no_deploy, Reason.CHECK_FAILED, "no deploy record"),
@@ -361,8 +388,6 @@ def test_a_read_that_fails_refuses_rather_than_reading_as_no_block(world: World)
     class Failing(FolderStore):
         def head(self, key: str):
             if key.startswith("release/blocked/"):
-                from ithildinruntime.core import StoreUnavailable
-
                 raise StoreUnavailable(key, "503 SlowDown")
             return super().head(key)
 
@@ -385,6 +410,13 @@ def test_only_the_newest_finished_session_s_digest_is_judged(world: World) -> No
     assert world.reports == [None] and _pin(world) is None
 
 
+def _only_session(world: World, **session) -> None:
+    """Shadow holding one session, written with these changes, and its deploy record."""
+    world.shadow = FolderStore(world.tmp / "only")
+    write_session(world.shadow, **session)
+    write_deploy(world.shadow)
+
+
 @pytest.mark.parametrize(
     "unhealthy",
     [
@@ -402,8 +434,21 @@ def test_only_the_newest_finished_session_s_digest_is_judged(world: World) -> No
             run_halt_key("shadow", RUN),
             encode(RunHalt(format=1, deployment="shadow", run=RUN, reason="x", halted_at=AT)),
         ),
+        lambda w: _only_session(w, plan_release=OLDER),
+        lambda w: _only_session(w, no_decisions=True),
+        lambda w: _only_session(w, replay_sha="e" * 64),
+        lambda w: _only_session(w, replay_halted=True),
     ],
-    ids=["not-compared", "differs", "another-release", "run-halt"],
+    ids=[
+        "not-compared",
+        "differs",
+        "another-release",
+        "run-halt",
+        "plan-names-another",
+        "no-decisions",
+        "other-bytes",
+        "comparison-halted",
+    ],
 )
 def test_an_unhealthy_session_on_the_digest_keeps_it_waiting(
     world: World, unhealthy, capsys
@@ -411,6 +456,14 @@ def test_an_unhealthy_session_on_the_digest_keeps_it_waiting(
     unhealthy(world)
     assert world.promote() == 0
     assert "waits" in capsys.readouterr().out
+    assert world.reports == [None] and _pin(world) is None
+
+
+def test_a_halted_comparison_reads_as_no_comparison(world: World, capsys) -> None:
+    # The comparison's own result holds the halt, so the session stored no replay to compare.
+    _only_session(world, replay_halted=True)
+    assert world.promote() == 0
+    assert "stored no comparison with a replay" in capsys.readouterr().out
     assert world.reports == [None] and _pin(world) is None
 
 
@@ -466,7 +519,16 @@ def test_a_fault_of_the_job_s_own_pages_as_a_check_that_failed(
     monkeypatch.setattr(job, "attested", lambda: 1 / 0)
     assert job() == 1
     assert world.reports == [Reason.CHECK_FAILED]
-    assert "raised ZeroDivisionError" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "raised ZeroDivisionError" in out and "division" not in out
+
+    def leaky() -> None:
+        raise RuntimeError("arn:aws:s3:::bucket-123456789012")
+
+    monkeypatch.setattr(job, "attested", leaky)
+    assert job() == 1
+    out = capsys.readouterr().out
+    assert "raised RuntimeError" in out and "123456789012" not in out
 
 
 class Answers:
@@ -516,20 +578,31 @@ def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
         Answers({"checks": [_check(last="yesterday")]}, []),
         Answers({"checks": [_check()]}, [{"timestamp": "x", "up": 0}]),
         Answers({"checks": [_check()]}, {"flips": []}),
+        Answers({"checks": [{**_check(), "unique_key": "../x"}]}, []),
+        Answers({"checks": [_check()]}, OSError("401 for key hc-read-123456789012")),
     ],
-    ids=["none", "two", "no-answer", "bad-last-ping", "bad-flip", "not-a-list"],
+    ids=["none", "two", "no-answer", "bad-last-ping", "bad-flip", "not-a-list", "path", "leak"],
 )
 def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers) -> None:
     api = SCRIPT.Healthchecks("read-only", answers)
     with pytest.raises(Refused) as refused:
         api.downs(api.find(CHECK), AT)
     assert refused.value.reason is Reason.READ_FAILED
+    # A refusal names the read, never healthchecks.io's own words, which can carry a key.
+    assert "123456789012" not in str(refused.value) and "../" not in answers.urls[-1]
+
+
+def test_a_down_at_the_session_s_first_expected_time_counts() -> None:
+    answers = Answers({"checks": [_check()]}, [{"timestamp": AT.isoformat(), "up": 0}])
+    api = SCRIPT.Healthchecks("read-only", answers)
+    assert api.downs(api.find(CHECK), AT) == [AT]
+    assert api.downs(api.find(CHECK), AT + timedelta(seconds=1)) == []
 
 
 def test_the_job_names_the_role_s_keys() -> None:
     # The bootstrap's policy grants these, and infra/modules/bootstrap's tests pin it.
     assert promotion_record_key(DIGEST) == f"release/promotions/{DIGEST}.json"
-    assert promotion.overrides_prefix("paper1") == "accounts/paper1/overrides/"
+    assert overrides_prefix("paper1") == "accounts/paper1/overrides/"
     assert promotion.check_name("shadow", "shadow") == CHECK
     assert SCRIPT.SHADOW.bucket == "ithildin-runtime-shadow"
     assert SCRIPT.PAPER.bucket == "ithildin-runtime-paper"
@@ -538,6 +611,12 @@ def test_the_job_names_the_role_s_keys() -> None:
 def _promote_job() -> dict:
     loaded = yaml.safe_load((ROOT / ".github" / "workflows" / "promote.yml").read_text())
     return loaded
+
+
+def test_the_workflow_masks_the_account_id() -> None:
+    (job,) = _promote_job()["jobs"].values()
+    (login,) = [s for s in job["steps"] if "configure-aws-credentials" in s.get("uses", "")]
+    assert login["with"]["mask-aws-account-id"] is True
 
 
 def test_the_workflow_runs_the_script_on_its_schedule_alone() -> None:
@@ -649,3 +728,208 @@ def test_the_job_reports_to_the_namespace_and_reasons_the_check_alarms_on() -> N
     assert f'promotion_namespace = "{SCRIPT.NAMESPACE}"' in text
     block = text.split("promotion_reasons = {", 1)[1].split("\n  }", 1)[0]
     assert re.findall(r'^\s*"([a-z-]+)"\s*=', block, re.MULTILINE) == [r.value for r in Reason]
+
+
+class Failing(FolderStore):
+    """A folder store whose reads and listings under the given prefixes fail as S3 can."""
+
+    def __init__(self, root: Path, gets: tuple[str, ...] = (), lists: tuple[str, ...] = ()):
+        super().__init__(root)
+        self.gets, self.lists = gets, lists
+
+    def get(self, key: str) -> bytes:
+        if key.startswith(self.gets):
+            raise StoreUnavailable(key, "503 SlowDown")
+        return super().get(key)
+
+    def head(self, key: str):
+        if key.startswith(self.gets):
+            raise StoreUnavailable(key, "503 SlowDown")
+        return super().head(key)
+
+    def list(self, prefix: str, after: str | None = None):
+        if prefix.startswith(self.lists):
+            raise StoreUnavailable(prefix, "503 SlowDown")
+        return super().list(prefix, after)
+
+
+@pytest.mark.parametrize(
+    ("bucket", "gets", "lists", "said"),
+    [
+        ("paper", ("accounts/paper1/stop.json",), (), "paper's loss stop could not be read"),
+        ("paper", ("accounts/paper1/switch.json",), (), "paper's kill switch could not be read"),
+        ("paper", (), ("journal/paper1/",), "paper's journal could not be read"),
+        ("paper", (), ("accounts/paper1/halts/",), "paper's halts could not be listed"),
+        ("paper", (), ("accounts/paper1/overrides/",), "paper's overrides could not be listed"),
+        ("paper", ("leases/accounts/paper1.json",), (), "paper's lease could not be read"),
+        ("shadow", (f"runs/shadow/{RUN}/halt.json",), (), "run halt could not be read"),
+    ],
+    ids=["loss-stop", "kill-switch", "journal", "halts", "overrides", "lease", "run-halt"],
+)
+def test_a_read_that_fails_refuses_rather_than_reading_as_nothing_stored(
+    world: World, capsys, bucket: str, gets: tuple[str, ...], lists: tuple[str, ...], said: str
+) -> None:
+    failing = Failing(world.tmp / bucket, gets, lists)
+    if bucket == "paper":
+        world.paper = failing
+    else:
+        world.shadow = failing
+    assert world.promote() == 1
+    out = capsys.readouterr().out
+    assert said in out and f"refused, for {Reason.READ_FAILED}" in out
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
+
+
+def test_the_ping_leg_reads_from_the_session_s_first_expected_time(world: World) -> None:
+    world.shadow = FolderStore(world.tmp / "pings")
+    write_session(world.shadow, pings=(AT - timedelta(hours=1),))
+    write_deploy(world.shadow)
+    world.checks.down.append(AT - timedelta(minutes=30))
+    assert world.promote() == 0
+    assert world.checks.since == [AT - timedelta(hours=1)] and _pin(world) is None
+
+
+def test_a_last_ping_at_the_session_s_last_expected_time_counts(world: World) -> None:
+    world.checks.last_ping = AT
+    assert world.promote() == 0 and _pin(world) == DIGEST
+
+
+def test_a_decision_with_no_result_of_its_own_counts_toward_none(world: World) -> None:
+    world.shadow = FolderStore(world.tmp / "two")
+    write_session(world.shadow, earlier=(AT - timedelta(hours=1),))
+    write_deploy(world.shadow)
+    assert world.promote() == 0
+    record = json.loads(world.paper.get(promotion_record_key(DIGEST)))
+    assert record["decisions"] == {"shadow": 1}
+
+
+@pytest.mark.parametrize(("expires", "refused"), [(NOW, True), (NOW + timedelta(seconds=1), False)])
+def test_a_lease_is_lost_once_its_expiry_has_come(
+    world: World, expires: datetime, refused: bool
+) -> None:
+    lease = Lease(
+        format=1, vm="vm", boot="boot", container="c", restart_count=0, handler="h",
+        release=OLDER, run="2026-12-03", taken=AT, expires=expires,
+        status=None, count=1, owed=False, owed_from=None, owed_expired=None,
+    )  # fmt: skip
+    _put(world.paper, account_lease_key("paper1"), encode(lease))
+    assert world.promote() == (1 if refused else 0)
+    assert (_pin(world) is None) is refused
+
+
+def test_a_fault_of_the_job_s_own_writes_nothing_after_it(world: World, monkeypatch) -> None:
+    job = world.job()
+    monkeypatch.setattr(job, "healthy", lambda: 1 / 0)
+    assert job() == 1
+    assert world.pins == [] and _pin(world) is None
+    with pytest.raises(BlobMissing):
+        world.paper.get(promotion_record_key(DIGEST))
+
+
+def _promote_older_first(world: World) -> None:
+    """Paper took OLDER, then DIGEST, each with its record, as two nights' runs leave them."""
+    for digest, at in ((OLDER, "2026-12-01T23:00:00Z"), (DIGEST, "2026-12-03T23:00:00Z")):
+        body = {"format": 1, "digest": digest, "at": at}
+        _put(world.paper, promotion_record_key(digest), json.dumps(body).encode())
+    world.put_pin((json.dumps({"digest": DIGEST}) + "\n").encode())
+    world.pins.clear()
+
+
+def test_a_shadow_rolled_back_onto_a_digest_paper_moved_past_never_takes_paper_back(
+    world: World, capsys
+) -> None:
+    _promote_older_first(world)
+    # Shadow went back to OLDER and ran a healthy session on it, inside the run's window.
+    world.shadow = FolderStore(world.tmp / "rolled-back")
+    _put(world.shadow, blocked_record_key(DIGEST), b"{}")
+    write_session(world.shadow, release=OLDER)
+    write_deploy(world.shadow, OLDER)
+    assert world.promote() == 0
+    assert world.pins == [] and _pin(world) == DIGEST and world.reports == [None]
+    assert "paper has not taken the digest yet" not in capsys.readouterr().out
+
+
+def test_a_re_run_after_a_failed_pin_write_over_an_earlier_digest_writes_the_pin(
+    world: World,
+) -> None:
+    _put(
+        world.paper,
+        promotion_record_key(OLDER),
+        json.dumps({"format": 1, "digest": OLDER, "at": "2026-12-01T23:00:00Z"}).encode(),
+    )
+    world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
+    world.pins.clear()
+    world.pin_fails = True
+    assert world.promote() == 1
+    world.pin_fails = False
+    assert world.promote() == 0 and _pin(world) == DIGEST
+
+
+def test_a_pin_naming_a_digest_with_no_promotion_record_refuses(world: World) -> None:
+    _put(
+        world.paper,
+        promotion_record_key(DIGEST),
+        json.dumps({"format": 1, "digest": DIGEST, "at": "2026-12-03T23:00:00Z"}).encode(),
+    )
+    world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
+    world.pins.clear()
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
+
+
+def test_a_kept_record_naming_another_digest_refuses(world: World) -> None:
+    body = {"format": 1, "digest": OLDER, "at": "2026-12-03T23:00:00Z"}
+    _put(world.paper, promotion_record_key(DIGEST), json.dumps(body).encode())
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
+
+
+def test_what_a_run_reports_is_what_the_check_s_alarms_read() -> None:
+    text = (ROOT / "infra/modules/bootstrap/promotion.tf").read_text()
+    assert 'metric_name         = "Ran"' in text and 'metric_name         = "Refused"' in text
+    assert "dimensions          = { Reason = each.key }" in text
+    assert SCRIPT.metric_data(None) == [{"MetricName": "Ran", "Value": 1, "Unit": "Count"}]
+    for reason in Reason:
+        ran, refused = SCRIPT.metric_data(reason)
+        assert ran["MetricName"] == "Ran"
+        assert refused["MetricName"] == "Refused" and refused["Value"] == 1
+        assert refused["Dimensions"] == [{"Name": "Reason", "Value": reason.value}]
+
+
+def test_a_report_that_fails_exits_failed_and_prints_none_of_its_error(
+    world: World, capsys
+) -> None:
+    def report(reason: Reason | None) -> None:
+        raise RuntimeError("arn:aws:cloudwatch:us-east-1:123456789012 refused")
+
+    job = world.job()
+    job.report = report
+    assert job() == 1
+    out = capsys.readouterr().out
+    assert "could not report to the promotion check" in out and "123456789012" not in out
+
+
+@pytest.mark.parametrize(
+    ("answer", "head"),
+    [(_done(out="c" * 40 + "\n"), True), (_done(out="e" * 40 + "\n"), False), (_done(1), False)],
+    ids=["head", "older", "no-answer"],
+)
+def test_only_a_run_of_main_s_head_promotes(answer, head: bool) -> None:
+    seen: list[list[str]] = []
+
+    def run(command: list[str]) -> subprocess.CompletedProcess:
+        seen.append(command)
+        return answer
+
+    assert SCRIPT.runs_main_head(REPO, COMMIT, run) is head
+    assert seen == [["gh", "api", f"repos/{REPO}/git/ref/heads/main", "--jq", ".object.sha"]]
+
+
+def test_the_apply_check_names_each_job_it_requires(world: World) -> None:
+    assert SCRIPT.APPLY_JOBS == ("tofu apply (paper)",)
+    world.files = [{"filename": "infra/paper/routes.json"}]
+    world.jobs = [
+        {"name": "tofu apply (paper)", "status": "completed", "conclusion": "success"},
+        {"name": "something else", "status": "completed", "conclusion": "failure"},
+    ]
+    assert world.promote() == 0 and _pin(world) == DIGEST

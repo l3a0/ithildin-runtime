@@ -7,8 +7,9 @@ accounts. docs/architecture/07-deployment.md's environment rule 1 lists the step
 in this order.
 
 1. **Shadow's newest finished session names a digest.** One digest a run.
-2. **Paper has not taken it yet.** A promotion record for it and paper's pin naming it end
-   the run with nothing written.
+2. **Paper has not taken it yet.** A promotion record for it ends the run with nothing
+   written, unless paper's pin names no digest or one promoted before it, which a failed pin
+   write leaves. `runtime.promotion.taken` says why.
 3. **Every deployment shadow's table lists is healthy on it**, by environment rule 2. A
    digest not yet healthy ends the run with nothing written and pages nothing.
 4. **Shadow holds a deploy record for it**, which names its commit.
@@ -34,8 +35,12 @@ A public repository's logs are readable by anyone, so it prints only a pass for 
 or one line naming the step that refused and why in words of its own, and never what the
 AWS CLI, boto3, gh or healthchecks.io printed, which can name an account.
 
+Before the first step, a run whose own commit is not `main`'s head promotes nothing and
+reports nothing, so a re-run of an older night's run never judges with older code.
+
 Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, with the run's id and
-attempt in `RUN` and healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`.
+attempt in `RUN`, the run's commit in `COMMIT` and healthchecks.io's read-only key in
+`HEALTHCHECKS_READ_KEY`.
 """
 
 from __future__ import annotations
@@ -55,9 +60,11 @@ from deploy_shadow import APPLY_WORKFLOW, SIGNER, starts_the_apply
 from ithildinruntime.core import ACCOUNTS, BlobStore, release_pin_key
 from ithildinruntime.runtime import promotion
 from ithildinruntime.runtime.deployment import ENVIRONMENTS
+from ithildinruntime.runtime.ithildin import clearance
 from ithildinruntime.runtime.promotion import Check, NotYet, Reason, Refused
 
-APPLY_JOB = "tofu apply (paper)"
+# The jobs of the push's apply run that must pass before paper takes its digest, each by its name.
+APPLY_JOBS = ("tofu apply (paper)",)
 # The promotion check's namespace, which infra/modules/bootstrap's alarms read and the
 # promotion role alone may write.
 NAMESPACE = "Ithildin/Promotion"
@@ -238,18 +245,21 @@ class Promote:
             raise Refused(
                 Reason.CHECK_FAILED, f"GitHub named no single {APPLY_WORKFLOW} run for the push"
             ) from None
-        state = "wait" if jobs is None else wait_for_checks.verdict(jobs, [APPLY_JOB])[0]
+        named = " and ".join(APPLY_JOBS)
+        state = "wait" if jobs is None else wait_for_checks.verdict(jobs, list(APPLY_JOBS))[0]
         if state == "wait":
-            raise NotYet(f"{APPLY_WORKFLOW}'s {APPLY_JOB} job for the push has not finished")
+            raise NotYet(f"{APPLY_WORKFLOW}'s {named} job for the push has not finished")
         if state == "fail":
-            raise Refused(Reason.CHECK_FAILED, f"{APPLY_WORKFLOW}'s {APPLY_JOB} job did not pass")
+            raise Refused(Reason.CHECK_FAILED, f"{APPLY_WORKFLOW}'s {named} job did not pass")
 
     def not_blocked(self) -> None:
         promotion.not_blocked(self.shadow, self.digest, SHADOW.bucket)
         promotion.not_blocked(self.paper, self.digest, PAPER.bucket)
 
     def clear(self) -> None:
-        promotion.clear(self.paper, ACCOUNTS[PAPER.deployment.account], self.at)
+        hold = clearance.hold(self.paper, ACCOUNTS[PAPER.deployment.account], self.at, "paper")
+        if hold is not None:
+            raise Refused(Reason.READ_FAILED if hold.unread else Reason.NOT_CLEAR, hold.why)
 
     def record(self) -> None:
         assert self.health is not None
@@ -347,14 +357,47 @@ def _client(service: str):
     return boto3.client(service, config=config)
 
 
+def runs_main_head(repo: str, commit: str, run: Run = _run) -> bool:
+    """Whether the run's own commit is `main`'s head, read from GitHub.
+
+    A scheduled run starts from `main`'s head, and a re-run keeps its first run's commit. So a
+    re-run of an older night's run would judge with that night's code under the promotion role,
+    and the job refuses it before any step, rather than let a later tightening be skipped.
+    """
+    done = run(["gh", "api", f"repos/{repo}/git/ref/heads/main", "--jq", ".object.sha"])
+    return done.returncode == 0 and done.stdout.strip() == commit
+
+
+def metric_data(reason: Reason | None) -> list[dict]:
+    """What one run reports to the promotion check: `Ran`, and `Refused` under its reason."""
+    data: list[dict] = [{"MetricName": "Ran", "Value": 1, "Unit": "Count"}]
+    if reason is not None:
+        data.append({
+            "MetricName": "Refused", "Value": 1, "Unit": "Count",
+            "Dimensions": [{"Name": "Reason", "Value": reason.value}],
+        })  # fmt: skip
+    return data
+
+
 def main(argv: list[str]) -> int:
     if len(argv) != 1:
         print("::error::Usage: promote_paper.py <owner/repo>")
         return 1
     run_id = os.environ.get("RUN", "")
     key = os.environ.get("HEALTHCHECKS_READ_KEY", "")
-    if not run_id or not key:
-        print("::error::RUN, the run's id and attempt, or HEALTHCHECKS_READ_KEY is empty.")
+    commit = os.environ.get("COMMIT", "")
+    if not run_id or not key or not commit:
+        print(
+            "::error::RUN, the run's id and attempt, COMMIT, the run's commit, or "
+            "HEALTHCHECKS_READ_KEY is empty."
+        )
+        return 1
+    if not runs_main_head(argv[0], commit):
+        # Nothing is reported, so a re-run pages nothing, and the next slot starts from the head.
+        print(
+            "::error::the run's commit is not main's head, or GitHub did not say, so it "
+            "promotes nothing. The next scheduled run starts from main's head."
+        )
         return 1
     from ithildinruntime.adapters.s3 import S3Store
 
@@ -366,13 +409,7 @@ def main(argv: list[str]) -> int:
         )
 
     def report(reason: Reason | None) -> None:
-        data = [{"MetricName": "Ran", "Value": 1, "Unit": "Count"}]
-        if reason is not None:
-            data.append({
-                "MetricName": "Refused", "Value": 1, "Unit": "Count",
-                "Dimensions": [{"Name": "Reason", "Value": reason.value}],
-            })  # fmt: skip
-        cloudwatch.put_metric_data(Namespace=NAMESPACE, MetricData=data)
+        cloudwatch.put_metric_data(Namespace=NAMESPACE, MetricData=metric_data(reason))
 
     return Promote(
         argv[0], run_id, S3Store(s3, SHADOW.bucket), S3Store(s3, PAPER.bucket),

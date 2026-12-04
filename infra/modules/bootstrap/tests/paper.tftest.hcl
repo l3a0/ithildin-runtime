@@ -240,6 +240,31 @@ run "the_promotion_check_pages_a_silent_day_and_each_reason_by_email_and_push" {
     error_message = "The promotion check's route role does not take the route boundary."
   }
 
+  # Only the promotion check's own five rules may take the route role or fill its queue.
+  assert {
+    condition = jsondecode(aws_iam_role.promotion_route[0].assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = {
+        StringEquals = { "aws:SourceAccount" = "000000000000" }
+        ArnEquals    = { "aws:SourceArn" = [for page in ["blocked", "check-failed", "paper-not-clear", "read-failed", "silent"] : "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-promotion-${page}"] }
+      }
+    }]
+    error_message = "The promotion check's route role trusts more than its own five rules."
+  }
+
+  assert {
+    condition = jsondecode(aws_sqs_queue_policy.promotion_dead_letter[0].policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Service = "events.amazonaws.com" }
+      Action    = "sqs:SendMessage"
+      Resource  = "arn:aws:sqs:us-east-1:000000000000:ithildin-paper-promotion-dead"
+      Condition = { ArnEquals = { "aws:SourceArn" = [for page in ["blocked", "check-failed", "paper-not-clear", "read-failed", "silent"] : "arn:aws:events:us-east-1:000000000000:rule/ithildin-paper-promotion-${page}"] } }
+    }]
+    error_message = "The promotion check's dead-letter queue admits more than its own five rules."
+  }
+
   # The topic admits this account's budgets, and the promotion check's five alarms by name.
   assert {
     condition = jsondecode(aws_sns_topic_policy.alarms.policy).Statement[1] == {

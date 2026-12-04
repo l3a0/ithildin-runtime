@@ -1173,7 +1173,7 @@ flowchart TB
     merge["The owner's merge to main"] --> publish["Publishing workflow<br/>builds the image once, tests it,<br/>then pushes and attests its runtime image"]
     publish --> deploy["Deploy job<br/>writes the deploy record and shadow's pin"]
     deploy --> shadow["Shadow runs the digest"]
-    shadow --> promote{"Promotion job after each session<br/>is shadow healthy, paper clear,<br/>and the digest blocked in neither bucket?"}
+    shadow --> promote{"Promotion job each night<br/>is shadow healthy, paper clear,<br/>and the digest blocked in neither bucket?"}
     promote -- "Yes" --> paper["Write paper's pin and promotion record"]
     promote -- "No" --> refuse["No promotion"]
     paper --> live["Only the owner moves live's pin, by hand"]
@@ -1207,7 +1207,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
    A promotion job, `promote.yml`'s `promote`, runs on a schedule each night, with no manual trigger and no input naming a digest, in a GitHub environment of its own, `paper-promotion`. GitHub drops or delays scheduled runs, and [l3a0/quantitative-trading#587](https://github.com/l3a0/quantitative-trading/issues/587) measured about 11% of slots firing. So the job has a slot every 15 minutes from 23:00 to 12:45 UTC, 56 a night, which leaves a night with no run at about 0.15%. 23:00 UTC follows the session's stop and 12:45 UTC precedes the next session's timer under either clock. It takes these steps through `scripts/promote_paper.py`.
 
    1. It finds the release of shadow's newest finished session, a session whose run has a stop record, across every deployment of shadow's. It judges that one digest, so a night the schedule drops never lets a later run promote an older digest over a newer one paper already runs.
-   2. It ends, writing nothing, where paper holds a promotion record for the digest and paper's pin names it.
+   2. It ends, writing nothing, where paper holds a promotion record for the digest, because a promotion fires once per digest. The one exception is a pin that names no digest or a digest promoted before this one, which a pin write that failed after its record leaves, and there the run goes on and writes the pin. So a shadow rolled back by hand onto a digest paper has moved past never takes paper back with it.
    3. It requires every deployment of shadow's to be healthy on the digest, by environment rule 2. A digest not yet healthy ends the run, writing nothing and paging nothing.
    4. It requires shadow's deploy record for the digest, which names its commit.
    5. It verifies the attestation, requiring `sign.yml` on `refs/heads/main` and that commit as the source.
@@ -1229,7 +1229,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
    - healthchecks.io's read-only API shows every expected ping received, meaning the deployment's check has no `down` status change from each session's first expected ping to the job's read, and its `last_ping` is at or after the session's last expected ping.
    - Every one of those decisions' orders matched what a replay of the same day emits.
 
-   A marked decision never counts toward M.
+   A marked decision never counts toward M. Every finished session on the digest in the last 14 days must be healthy, so one unhealthy session holds the digest until the owner's next merge builds a new one, or until that session is more than 14 days old.
 
    The replay reads each decision's own recorded inputs, matched by checksum, and never marketlake's sealed day, so a difference most often means a difference in code. A clock fault or a late send on shadow, which the replay on the decision's own time cannot meet, also reads as one. A difference a journaled record of shadow's can cause and explains, such as a hold or a switch pull where shadow stopped, counts as a match, as [What the comparison reads](06-runtime.md#what-the-comparison-reads) says. A drill's own record, the file that `ithildin drill record` writes to the account's bucket outside the journal, explains no difference. [#440](https://github.com/l3a0/ithildin-runtime/issues/440), deferred, holds the plan for code that would read a marker that a drill writes before it acts. A difference nothing explains blocks that digest's promotion and pages the owner once per session, and switches no strategy off. A comparison that cannot read an input never reads as a match.
 
@@ -1249,7 +1249,7 @@ Eleven environment rules keep the environments apart. Environment rules 1 to 8 f
 
    A read that fails refuses too. A strategy's off switch on paper does not block it, because switching one strategy off says nothing against the digest.
 
-   Each run writes a 1 to the promotion check's `Ran` metric, and each refusal a 1 to its `Refused` metric, with the reason as the metric's one dimension. The promotion check is five CloudWatch alarms in paper's account, which `infra/modules/bootstrap` makes where an environment sets `promote_from`. One fires on a day with no report, treating a day with no data as one. One for each of four reasons fires on any refusal in the latest ten hours, so a refusal that repeats all night pages once that night, and its page's first line names the reason.
+   Each run writes a 1 to the promotion check's `Ran` metric, and each refusal a 1 to its `Refused` metric, with the reason as the metric's one dimension. The promotion check is five CloudWatch alarms in paper's account, which `infra/modules/bootstrap` makes where an environment sets `promote_from`. One fires on a day with no report, treating a day with no data as one. One for each of four reasons fires on any refusal in the latest ten hours, so a refusal that repeats all night pages once that night, and one after ten quiet hours pages again. Its page's first line names the reason.
 
    1. `paper-not-clear`: paper holds one of the list above.
    2. `blocked`: a rollback blocked the digest in either bucket.
@@ -1373,7 +1373,7 @@ Besides the first alarm, five pieces carry a cost or a step for the owner: the s
 
 #### Environment rule 9: how each check reaches the owner
 
-The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that reach their environment's push topic by the EventBridge route. The promotion check and the live drill check treat missing data as a failure. A session-ready check pages on a missed morning report, and on a schedule of its own that has stopped writing, as [What the session-ready check catches](#what-the-session-ready-check-catches) says. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
+The deployment checks stay on healthchecks.io, outside AWS, because they must still page during an AWS outage. The session-ready checks, the promotion check and the live drill check are [CloudWatch alarms](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/AlarmThatSendsEmail.html) that reach their environment's push topic by the EventBridge route. The promotion check's silence alarm and the live drill check treat missing data as a failure. A session-ready check pages on a missed morning report, and on a schedule of its own that has stopped writing, as [What the session-ready check catches](#what-the-session-ready-check-catches) says. That keeps marketlake's shared healthchecks.io project at 12 checks, marketlake's nine and the three deployment checks, of the free plan's 20, under the 75% limit of 15. The count is the shared project's, so a check either repository adds moves it.
 
 **Table:** How each check reaches the owner
 

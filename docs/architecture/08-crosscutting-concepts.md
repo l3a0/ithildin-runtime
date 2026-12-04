@@ -529,7 +529,7 @@ Five rules hold the table.
 
 A time stated as minutes before the close resolves through the same function from that session's close. Two such times are a strategy's close−20 decision and the market-on-close cutoff, which is close−12 in the hard caps this doc recommends, under Alpaca's close−10. The plan, every key, every timestamp the platform writes and every comparison hold only that instant.
 
-The promotion job's schedule is a GitHub Actions cron, which runs in UTC, so it runs at 22:00 UTC, after the close in both summer and winter.
+The promotion job's schedule is a GitHub Actions cron, which runs in UTC, so its slots run from 23:00 to 12:45 UTC, after the session's stop and before the next session's timer in both summer and winter.
 
 #### How a computed value is rounded
 
