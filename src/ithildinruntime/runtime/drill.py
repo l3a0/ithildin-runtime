@@ -272,6 +272,9 @@ def key_reads(ssm: Any, environment: str) -> list[Line]:
     """The five reads of the broker key: itself, twice, its path, `/` recursively, its history.
 
     Each passes `WithDecryption` false, so a read that is let through decrypts nothing.
+    A grant of a read by path on `/ithildin` or `/ithildin/<environment>` reaches the key
+    too. These reads try only `/` and the broker path, and `runtime.key_read`'s
+    simulation asks about every parent path for each role.
     """
     path = f"/ithildin/{environment}/broker/"
     key = f"{path}key"

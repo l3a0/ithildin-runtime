@@ -215,9 +215,11 @@ def of_profile(profile: str, region: str, policy: str | None, name: str) -> AwsC
 
     With a policy, the profile must name a role and the profile it is assumed from.
     The role is assumed afresh from that profile with `policy` as the session's
-    policy, which can only narrow what the role grants, so the session holds no
-    more than `policy` allows. A policy that grants no `sts:` action leaves a
-    session that can assume no other role. With no policy, the profile's own
+    policy. A session policy narrows only what the role's own policies grant. A
+    resource's policy that grants every principal can still reach the session,
+    so a caller that must keep the session from an action, such as `sts:` or
+    `kms:`, puts an explicit deny of it in `policy`, as `runtime.key_read` does.
+    With no policy, the profile's own
     login is used as it is. Where a policy is given, raises `NoRole` where the
     profile names no role, and `CannotNarrow` where it names a role and no
     profile to assume it from. `name` is the session's name, which CloudTrail records.
@@ -242,7 +244,9 @@ def of_profile(profile: str, region: str, policy: str | None, name: str) -> AwsC
 
 
 class SsmAnswers:
-    """What SSM answers a call, for `runtime/drill.py`'s drill on the routes to the broker key.
+    """What SSM answers a call, for the drills that try to reach the broker key.
+
+    `runtime/drill.py` makes its calls on the VM, and `runtime/key_read.py` from a laptop.
 
     The drill asks for what a role must be refused, so the answer it needs is the
     error's code, `allowed` where SSM answered with no error, or that no answer came.

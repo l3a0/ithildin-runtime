@@ -39,9 +39,10 @@ access denied holds, and `ParameterNotFound` fails, as a read let through.
 It prints one line a check, starting `held` or `FAILED`, and ends with 0 only
 where every check held, 1 where one failed, and 2 where it could not run, such
 as a profile with no role for `inside`, a listing of roles that failed, or an
-`outside` run from the key's own account. The broker key's name is
-`/ithildin/<environment>/broker/key`, as 07-deployment.md's
-`#### What guards the key inside each environment's account` says.
+`outside` run from the key's own account. It reads the key as
+`/ithildin/<environment>/broker/key`, the name `runtime.drill` reads, as
+07-deployment.md's `#### What guards the key inside each environment's account`
+says.
 """
 
 from __future__ import annotations

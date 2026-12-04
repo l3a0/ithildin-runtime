@@ -267,6 +267,26 @@ def test_each_resources_own_decision_is_returned_beside_the_results() -> None:
     ]
 
 
+def test_a_result_that_names_no_resource_reads_as_every_resource() -> None:
+    # The simulator may leave a result's own resource name out and give each resource's
+    # decision below it, so the result's decision stands for "*" and is still judged.
+    result = {
+        "EvalActionName": "ssm:GetParameter",
+        "EvalDecision": "implicitDeny",
+        "MissingContextValues": None,
+        "ResourceSpecificResults": [
+            {"EvalResourceName": KEY_ARN, "EvalResourceDecision": "implicitDeny"}
+        ],
+    }
+    found = IamAnswers(Paged([{"EvaluationResults": [result]}])).decisions(
+        "r", ["ssm:GetParameter"], [KEY_ARN]
+    )
+    assert found == [
+        ("ssm:GetParameter", "*", "implicitDeny", ()),
+        ("ssm:GetParameter", KEY_ARN, "implicitDeny", ()),
+    ]
+
+
 @pytest.mark.parametrize(
     "error",
     [
