@@ -1351,7 +1351,15 @@ The check never decrypts, and the steps that run under a role run from one that 
 2. Where its profile names a role, it assumes that role afresh under a session policy that allows only the calls the check makes, and denies every `sts:` and `kms:` action. A session policy can only narrow what the role grants, and an explicit deny wins even over a key's own policy that grants every principal in the account, as the AWS managed `aws/ssm` key's does. So the session can assume no other role and decrypt nothing.
 3. It learns what every other role may do from IAM's [policy simulator](https://docs.aws.amazon.com/IAM/latest/APIReference/API_SimulatePrincipalPolicy.html), which evaluates the role's own policies and any service control policy on its account without assuming the role.
 
-Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop.
+Sign in with `aws login --profile ithildin-owner` first, and run each step from a checkout of `main` on the laptop. Each step prints one line a check and then its exit code, and is read the same way.
+
+- **`held`** starts a line whose check was refused, which is what every line should say.
+- **`FAILED`** starts a line whose check was not refused, and what follows its last colon says why.
+  - `allowed`, or another decision that is not a denial, means a policy grants that read. Remove the grant, unless the line is one of those step 1 expects. Otherwise put the line on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) where the grant is meant.
+  - `a denial rests on values not given` means a policy's condition reads a value the simulator lacked, such as the network a call comes from, so the real call might be allowed. Read the role's policies for the values the line names.
+  - `no decision on`, `the simulator gave no answer` or `answered no answer` means AWS gave no usable answer, and says nothing about a grant. Run the step again, and put the line on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) if it repeats.
+  - Any other answer to a read goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) as it stands.
+- **`unrun`** means nothing was checked, and the command ends with `exit 2`. An `unrun` run is not recorded. Where the error's name starts `Login`, or is `NoCredentialsError`, sign in again. Otherwise check the profile the step names, and run the step again.
 
 1. **Every role in shadow's account but execution's.** The check lists every role, AWS's own service-linked roles included, and leaves out only execution's, by its full ARN. For each other role it asks the simulator whether the role may read the key or its history, or read every parameter under `/`, `/ithildin`, `/ithildin/shadow` or the broker path. Then its own session, under the owner's role, makes five reads itself: the key twice, its path, `/` recursively and its history.
 
@@ -1359,37 +1367,29 @@ Sign in with `aws login --profile ithildin-owner` first, and run each step from 
    uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read inside --environment shadow --profile ithildin-shadow; echo "exit $?"
    ```
 
-   Expect one line for each role but execution's, then five for the session's own reads, every line starting `held`, and `exit 0`. Adding `| grep -v '^held'` before `; echo` shows only the lines that did not hold. Two kinds of line are expected to fail today, and the drill is recorded as failed while either does.
+   Expect one line for each role but execution's, then five for the session's own reads, every line starting `held`, and `exit 0`. Two kinds of line are expected to fail today, and the drill is recorded as failed while either does.
 
    - **The owner's role, `OrganizationAccountAccessRole`.** Nothing in this repository refuses it a read of the broker path. The account-level refusal that [#32](https://github.com/l3a0/ithildin-runtime/issues/32) builds is what will. Until that lands, expect its line and the session's five reads to fail, and run the drill again once it has. A `held` on any of those six lines before then means the check did not work, because the role is known to be allowed.
-   - **Auto Scaling's service-linked role, `AWSServiceRoleForAutoScaling`.** Its AWS managed policy allows `ssm:GetParameters` on every parameter, as [AutoScalingServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AutoScalingServiceRolePolicy.html) says, so it can resolve a launch template that names a parameter as its image. Only Auto Scaling can assume it, and no service control policy binds a service-linked role, as the [service control policies page](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html) says, so the refusal of [#32](https://github.com/l3a0/ithildin-runtime/issues/32) will not change its line. [#324](https://github.com/l3a0/ithildin-runtime/issues/324) holds the question of how the drill counts it.
-
-   Read any other line that did not hold by what it says after the role's name.
-
-   - **`allowed`, or another decision that is not a denial.** A policy grants the role that read. Where the role's name starts `AWSServiceRoleFor`, the grant is AWS's own and cannot be removed, as `AmazonSSMServiceRolePolicy` allows `ssm:GetParameters` on every parameter too. Put that line on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) beside Auto Scaling's. Otherwise remove the grant, or put the line on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) where the grant is meant.
-   - **`a denial rests on values not given`.** A policy's condition reads a value the simulator was not given, such as the network a call comes from, so the real call might be allowed. The line names each value. Read the role's policies for that condition.
-   - **`no decision on` or `the simulator gave no answer`.** The check could not judge that role, and nothing says a grant exists. Run the step again, and put the line on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) if it repeats.
+   - **AWS's own service-linked roles, whose names start `AWSServiceRoleFor`, where AWS's policy grants a read.** [AutoScalingServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AutoScalingServiceRolePolicy.html) and [AmazonSSMServiceRolePolicy](https://docs.aws.amazon.com/aws-managed-policy/latest/reference/AmazonSSMServiceRolePolicy.html) each allow `ssm:GetParameters` on every parameter. Only the AWS service can assume such a role, nobody can remove its grant, and no service control policy binds it, as the [service control policies page](https://docs.aws.amazon.com/organizations/latest/userguide/orgs_manage_policies_scps.html) says. So [#32](https://github.com/l3a0/ithildin-runtime/issues/32) will not change these lines. [#324](https://github.com/l3a0/ithildin-runtime/issues/324) holds the question of how the drill counts them.
 
 2. **The roles of another account.** The test account's owner role may do anything in its own account, so only shadow's side can refuse its read. The check reads the key by its full ARN, which is the only name a read across accounts takes. It runs under the test account's profile from [Reach the test account](#reach-the-test-account), called `ithildin-test` here.
 
    ```bash
    shadow=$(aws sts get-caller-identity --profile ithildin-shadow --query Account --output text)
-   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "${shadow:?}" --profile ithildin-test
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "${shadow:?}" --profile ithildin-test; echo "exit $?"
    ```
 
-   Expect three lines starting `held`, and `exit 0` where `; echo "exit $?"` follows the command. AWS's pages do not say what Parameter Store answers a read from another account of a parameter it was never shared with, so the first run is the measurement. A line that answers `ParameterNotFound` or anything else fails, and its answer goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324).
+   Expect three lines starting `held`, and `exit 0`. AWS's pages do not say what Parameter Store answers a read from another account of a parameter it was never shared with, so the first run is the measurement. A line that answers `ParameterNotFound` or anything else fails, and its answer goes on [#324](https://github.com/l3a0/ithildin-runtime/issues/324).
 
 3. **marketlake's roles, from marketlake's account.** Sign in with `aws login --profile <the profile of marketlake's account>` first, in the same terminal tab as step 2, which sets `shadow`. The owner's sign-in to marketlake's account is its root user, which may do anything there. So a refusal under it shows every marketlake role is refused too, since none holds more than the root user on marketlake's side. That sign-in names no role, so the check reads under it as it is, unnarrowed, and says so first. This is the one step that reads from a sign-in rather than a role that can assume no other. Its three reads change nothing, and shadow holds no key for them to reach.
 
    ```bash
-   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "${shadow:?}" --profile <the profile of marketlake's account>
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment shadow --key-account "${shadow:?}" --profile <the profile of marketlake's account>; echo "exit $?"
    ```
 
-   Expect a line starting `note`, then three lines starting `held`.
+   Expect a line starting `note`, then three lines starting `held`, and `exit 0`.
 
 A role at another path that reuses execution's name has no step of its own. IAM refuses a second role of one name in one account, whatever its path, as [CreateRole](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html) says, so shadow's account cannot hold one beside execution's. A role of that name in another account is refused because shadow's parameter grants no other account anything, which is the refusal step 2 tries. In shadow's own account the only role of that name is execution's own, and step 1 leaves out exactly its ARN at the root path. Once [#32](https://github.com/l3a0/ithildin-runtime/issues/32) lands, its account-level refusal names execution's role by its full ARN, path included, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
-
-A line starting `unrun` ends the command with 2 and means nothing was checked. Where it names `LoginRefreshRequired` or `NoCredentialsError`, sign in again and run the step again.
 
 Record with `--drill broker-key-read`, naming a session whose plan is stored, as [Record a drill](#record-a-drill) says.
 

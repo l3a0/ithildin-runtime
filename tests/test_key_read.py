@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 
 import pytest
-from botocore.exceptions import ClientError, EndpointConnectionError
+from botocore.exceptions import ClientError, EndpointConnectionError, NoCredentialsError
 
 from ithildinruntime.adapters import (
     CannotNarrow,
@@ -189,6 +189,16 @@ def test_a_simulator_that_gives_no_answer_fails_the_role() -> None:
     assert not line.held and "no answer" in line.found
 
 
+def test_an_allow_on_every_resource_fails_though_each_resource_is_denied() -> None:
+    class Star(Simulator):
+        def decisions(self, role, actions, resources):
+            found = [(a, r, "implicitDeny", ()) for a in actions for r in resources]
+            return found + [(a, "*", "allowed", ()) for a in actions if a == "ssm:GetParameter"]
+
+    line = key_read.simulated(Star([]), "ithildin-shadow-data", "r", ACCOUNT, "shadow")
+    assert not line.held and line.found == "allowed ssm:GetParameter on *"
+
+
 def test_an_implicit_denial_holds_as_an_explicit_one_does() -> None:
     class Implicit(Simulator):
         def decisions(self, role, actions, resources):
@@ -275,7 +285,11 @@ def test_a_result_that_names_no_resource_reads_as_every_resource() -> None:
         "EvalDecision": "implicitDeny",
         "MissingContextValues": None,
         "ResourceSpecificResults": [
-            {"EvalResourceName": KEY_ARN, "EvalResourceDecision": "implicitDeny"}
+            {
+                "EvalResourceName": KEY_ARN,
+                "EvalResourceDecision": "implicitDeny",
+                "MissingContextValues": None,
+            }
         ],
     }
     found = IamAnswers(Paged([{"EvaluationResults": [result]}])).decisions(
@@ -453,6 +467,15 @@ def test_a_session_that_cannot_be_opened_is_unrun_naming_no_account() -> None:
 
     code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
     assert code == key_read.UNRUN and ACCOUNT not in said
+    assert said == "unrun: the session could not be opened (ClientError)\n"
+
+
+def test_a_session_with_no_credentials_is_unrun_naming_the_error() -> None:
+    def opened(profile, region, policy, name):
+        raise NoCredentialsError()
+
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.UNRUN and "(NoCredentialsError)" in said
 
 
 def test_outside_is_narrowed_where_the_profile_names_a_role() -> None:

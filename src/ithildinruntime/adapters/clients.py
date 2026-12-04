@@ -177,7 +177,7 @@ class AwsClients:
             raise CallerUnknown(f"STS did not name the caller ({type(error).__name__})") from None
 
     def ssm(self) -> SsmAnswers:
-        """What SSM answers each call of the broker key's drill, which sends each call once."""
+        """What SSM answers each call of the drills on the broker key, which send each call once."""
         client = self._session.client("ssm", config=Config(retries={"total_max_attempts": 1}))
         return SsmAnswers(client)
 
