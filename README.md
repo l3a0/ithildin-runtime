@@ -28,8 +28,11 @@ its tests show it works.
   and every drill.
 - [infra/](infra/) holds the test, shadow and paper environments' OpenTofu
   configuration, which [.github/workflows/infra.yml](.github/workflows/infra.yml)
-  checks on every pull request, as the required `infra` check, and applies after
-  each merge that changes it.
+  checks on every pull request, as the required `infra` check. After a merge that
+  changes it, the workflow applies `infra/test`, `infra/shadow` and
+  `infra/paper`. The owner applies each environment's bootstrap, and shadow's and
+  paper's buckets, from the laptop, as
+  [docs/what-a-person-runs.md](docs/what-a-person-runs.md) says.
 - The issue tracker holds the scope of everything unbuilt.
 - The [build board](https://l3a0.github.io/ithildin-runtime/) shows what is
   in flight and what to take next, rebuilt from the tracker.
