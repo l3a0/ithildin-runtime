@@ -1571,7 +1571,7 @@ Run it on a session day, once the plan is stored, in a session where no other dr
 
    Do this before the next session's decision. Where the caps are not restored by then, that decision halts too and pages again, because a halt's page is claimed once in each run and each session is a run of its own.
 
-Record with `--drill stored-halt --push arrived` where the halt's page arrived on shadow's own topic, no other `monitoring.halt` page came from that decision, the stages after recover passed its halt on, and the restored caps match step 1's SHA-256 with the field gone. Record with `--outcome failed` otherwise, with `--push arrived` or `--push missing` as the page came.
+Record with `--drill stored-halt --push arrived` where every expectation of steps 3 and 4 held, which includes the halt's page arriving on shadow's own topic and no other `monitoring.halt` page coming from that decision. Record with `--outcome failed` otherwise, with `--push arrived` or `--push missing` as the halt's page came, and say in the note which expectation did not hold.
 
 #### Drill a supervisor restarted mid-run
 
