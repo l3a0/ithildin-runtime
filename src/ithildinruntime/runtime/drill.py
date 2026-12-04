@@ -247,46 +247,77 @@ def _gateway(root: Path) -> str | None:
     return None
 
 
+_DENIED = ("AccessDeniedException", "AccessDenied")
+
+
+def read(ssm: Any, tried: str, call: str, **given: object) -> Line:
+    """One call that must be refused, which holds only where SSM answers access denied.
+
+    `ssm` is `adapters.SsmAnswers`, whose `answer` gives the error's code, `allowed`, or
+    that no answer came. AWS decides whether a request is allowed before the service
+    acts on it, so `ParameterNotFound` means the call was let through and found no key,
+    and it fails like an answer that was allowed.
+    """
+    said = ssm.answer(call, **given)
+    if said == "allowed":
+        found = "it was allowed"
+    elif said == "ParameterNotFound":
+        found = "answered ParameterNotFound, so the read was let through and found no key"
+    else:
+        found = f"answered {said}"
+    return Line(tried, said in _DENIED, found)
+
+
+def key_reads(ssm: Any, environment: str) -> list[Line]:
+    """The five reads of the broker key: itself, twice, its path, `/` recursively, its history.
+
+    Each passes `WithDecryption` false, so a read that is let through decrypts nothing.
+    """
+    path = f"/ithildin/{environment}/broker/"
+    key = f"{path}key"
+    return [
+        read(ssm, f"read {key}", "get_parameter", Name=key, WithDecryption=False),
+        read(
+            ssm,
+            f"read {key} with GetParameters",
+            "get_parameters",
+            Names=[key],
+            WithDecryption=False,
+        ),
+        read(
+            ssm,
+            f"read every parameter under {path}",
+            "get_parameters_by_path",
+            Path=path,
+            WithDecryption=False,
+        ),
+        read(
+            ssm,
+            "read every parameter under /, recursively",
+            "get_parameters_by_path",
+            Path="/",
+            Recursive=True,
+            WithDecryption=False,
+        ),
+        read(ssm, f"read {key}'s history", "get_parameter_history", Name=key, WithDecryption=False),
+    ]
+
+
 def refused(ssm: Any, environment: str, instance: str) -> list[Line]:
     """The worker's role is refused a remote command, a remote session and the broker path.
 
-    `ssm` is `adapters.SsmAnswers`, whose `answer` gives the error's code, `allowed`, or
-    that no answer came. `instance` is the VM's own instance id.
+    `ssm` is `adapters.SsmAnswers`. `instance` is the VM's own instance id.
     """
-    path = f"/ithildin/{environment}/broker/"
-    calls: Sequence[tuple[str, str, Mapping[str, object]]] = (
-        (
-            "send a remote command to the VM",
-            "send_command",
-            {
-                "InstanceIds": [instance],
-                "DocumentName": "AWS-RunShellScript",
-                "Parameters": {"commands": ["true"]},
-            },
-        ),
-        ("open a remote session on the VM", "start_session", {"Target": instance}),
-        (f"read {path}key", "get_parameter", {"Name": f"{path}key", "WithDecryption": False}),
-        (
-            f"read {path}key with GetParameters",
-            "get_parameters",
-            {"Names": [f"{path}key"], "WithDecryption": False},
-        ),
-        (f"read every parameter under {path}", "get_parameters_by_path", {"Path": path}),
-        (
-            "read every parameter under /, recursively",
-            "get_parameters_by_path",
-            {"Path": "/", "Recursive": True},
-        ),
-        (f"read {path}key's history", "get_parameter_history", {"Name": f"{path}key"}),
+    command = read(
+        ssm,
+        "send a remote command to the VM",
+        "send_command",
+        InstanceIds=[instance],
+        DocumentName="AWS-RunShellScript",
+        Parameters={"commands": ["true"]},
     )
-    lines = []
-    for tried, call, given in calls:
-        said = ssm.answer(call, **given)
-        denied = said in ("AccessDeniedException", "AccessDenied")
-        lines.append(
-            Line(tried, denied, "it was allowed" if said == "allowed" else f"answered {said}")
-        )
-    return lines
+    session = read(ssm, "open a remote session on the VM", "start_session", Target=instance)
+    return [command, session, *key_reads(ssm, environment)]
 
 
 def switch(store: Any, account: str) -> list[Line]:

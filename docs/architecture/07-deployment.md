@@ -151,7 +151,7 @@ No marketlake role can reach it, because a role acts in another account only whe
 
 Inside each environment's account four controls hold.
 
-1. **Only the execution user reads the key.** A grant of `ssm:GetParameter` on the key's parameter goes to the execution user's credential alone.
+1. **Only the execution user reads the key.** The key's parameter is `/ithildin/<environment>/broker/key`, and a grant of `ssm:GetParameter` on it goes to the execution user's credential alone.
 
    - Every other role in the account, the other workers', the owner's, the operator's and the deploy roles, refuses `ssm:GetParameter`, `ssm:GetParameters` and `ssm:GetParameterHistory` on the broker path, `/ithildin/<environment>/broker/`.
    - Those roles also refuse `ssm:GetParametersByPath` on every path, because a recursive read of a parent path returns every parameter below it.

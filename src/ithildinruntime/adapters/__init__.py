@@ -12,6 +12,7 @@ from .bucket import FolderBucket, S3Bucket
 from .clients import (
     AwsClients,
     CallerUnknown,
+    CannotNarrow,
     CredentialFileError,
     IamAnswers,
     IamUnanswered,
@@ -40,6 +41,7 @@ __all__ = [
     "AskFailed",
     "AwsClients",
     "CallerUnknown",
+    "CannotNarrow",
     "CloudWatchReady",
     "CredentialFileError",
     "Exchange",

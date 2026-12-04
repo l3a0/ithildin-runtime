@@ -49,6 +49,7 @@ __all__ = [
     "REREAD",
     "AwsClients",
     "CallerUnknown",
+    "CannotNarrow",
     "CredentialFileError",
     "IamAnswers",
     "IamUnanswered",
@@ -80,7 +81,15 @@ class IamUnanswered(Exception):
 
 
 class NoRole(Exception):
-    """A profile that must be narrowed names no role, or no profile to assume it from."""
+    """A profile that must be narrowed names no role, so only its own login can be used."""
+
+
+class CannotNarrow(Exception):
+    """A profile names a role, but no profile to assume it from, so it cannot be narrowed.
+
+    botocore would assume such a role itself, from an environment's or an instance's
+    credential, with nothing narrowing it, so the caller is told rather than handed it.
+    """
 
 
 def read_credential_file(path: Path) -> dict[str, str]:
@@ -209,15 +218,18 @@ def of_profile(profile: str, region: str, policy: str | None, name: str) -> AwsC
     policy, which can only narrow what the role grants, so the session holds no
     more than `policy` allows. A policy that grants no `sts:` action leaves a
     session that can assume no other role. With no policy, the profile's own
-    login is used as it is. Raises `NoRole` where a policy is given and the
-    profile names no role. `name` is the session's name, which CloudTrail records.
+    login is used as it is. Where a policy is given, raises `NoRole` where the
+    profile names no role, and `CannotNarrow` where it names a role and no
+    profile to assume it from. `name` is the session's name, which CloudTrail records.
     """
     if policy is None:
         return AwsClients._of(boto3.Session(profile_name=profile, region_name=region))
     scoped = botocore.session.Session(profile=profile).get_scoped_config()
     role, source = scoped.get("role_arn"), scoped.get("source_profile")
-    if not role or not source:
-        raise NoRole(f"the profile {profile} names no role and no profile to assume it from")
+    if not role:
+        raise NoRole(f"the profile {profile} names no role")
+    if not source:
+        raise CannotNarrow(f"the profile {profile} names a role and no profile to assume it from")
     sts = boto3.Session(profile_name=source, region_name=region).client("sts")
     given = sts.assume_role(RoleArn=role, RoleSessionName=name, Policy=policy)["Credentials"]
     session = boto3.Session(
@@ -270,14 +282,15 @@ class IamAnswers:
 
     def decisions(
         self, role: str, actions: list[str], resources: list[str]
-    ) -> list[tuple[str, str, str]]:
+    ) -> list[tuple[str, str, str, tuple[str, ...]]]:
         """IAM's policy simulator's decision on each action and resource for `role`.
 
-        Each is `(action, resource, decision)`, where the decision is `allowed`,
-        `explicitDeny` or `implicitDeny`. The simulator evaluates the role's own
-        policies and any service control policy on its account, and assumes no
-        role. A result's overall decision and each of its per-resource decisions
-        are all returned, so an allow in either shows.
+        Each is `(action, resource, decision, lacked)`, where the decision is
+        `allowed`, `explicitDeny` or `implicitDeny`, and `lacked` names each context
+        key a policy's condition read and the simulator was not given. The simulator
+        evaluates the role's own policies and any service control policy on its
+        account, and assumes no role. A result's overall decision and each of its
+        per-resource decisions are all returned, so an allow in either shows.
         """
         found = []
         try:
@@ -287,9 +300,21 @@ class IamAnswers:
             for page in pages:
                 for result in page["EvaluationResults"]:
                     action = result["EvalActionName"]
-                    found.append((action, result["EvalResourceName"], result["EvalDecision"]))
+                    found.append(
+                        (
+                            action,
+                            result.get("EvalResourceName", "*"),
+                            result["EvalDecision"],
+                            tuple(result.get("MissingContextValues") or ()),
+                        )
+                    )
                     found += [
-                        (action, each["EvalResourceName"], each["EvalResourceDecision"])
+                        (
+                            action,
+                            each["EvalResourceName"],
+                            each["EvalResourceDecision"],
+                            tuple(each.get("MissingContextValues") or ()),
+                        )
                         for each in result.get("ResourceSpecificResults") or ()
                     ]
         except (BotoCoreError, ClientError, KeyError) as error:
