@@ -1,8 +1,9 @@
 # What a runtime environment's account needs before a merge can apply or deploy to it: the
-# OpenTofu state bucket, GitHub's OIDC provider, every role the environment runs, the role
-# its VM image's build runs under where its apply role changes the VM, Auto Scaling's and EC2
-# Image Builder's service-linked roles, the two permissions boundaries the session-ready
-# check's roles must take, and a budget alarm with the account's alarm topic.
+# OpenTofu state bucket, GitHub's OIDC provider, every role the environment runs, the VM
+# change role where its apply role does not change the VM, the role its VM image's build runs
+# under, Auto Scaling's and EC2 Image Builder's service-linked roles, the two permissions
+# boundaries the session-ready check's roles must take, and a budget alarm with the account's
+# alarm topic.
 # infra/shadow/bootstrap and infra/paper/bootstrap each call this once, in that environment's
 # own account. The owner applies each from the laptop, through OrganizationAccountAccessRole,
 # because the roles it creates cannot apply it. So a change to any role's grant waits for that

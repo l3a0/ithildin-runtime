@@ -122,7 +122,7 @@ run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
 
   # The image build's instance holds its own role, which EC2 in this account alone assumes.
   assert {
-    condition = jsondecode(aws_iam_role.image[0].assume_role_policy).Statement == [{
+    condition = jsondecode(aws_iam_role.image.assume_role_policy).Statement == [{
       Effect    = "Allow"
       Principal = { Service = "ec2.amazonaws.com" }
       Action    = "sts:AssumeRole"
@@ -132,7 +132,7 @@ run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
   }
 
   assert {
-    condition     = aws_iam_instance_profile.image[0].role == "ithildin-shadow-image" && aws_iam_instance_profile.image[0].name == "ithildin-shadow-image"
+    condition     = aws_iam_instance_profile.image.role == "ithildin-shadow-image" && aws_iam_instance_profile.image.name == "ithildin-shadow-image"
     error_message = "The image build's instance profile does not carry the image build's role."
   }
 
@@ -195,7 +195,7 @@ run "each_role_holds_exactly_its_reviewed_policy" {
   }
 
   assert {
-    condition     = jsondecode(aws_iam_role_policy.image[0].policy) == jsondecode(file("${path.module}/tests/policies/shadow/image.json"))
+    condition     = jsondecode(aws_iam_role_policy.image.policy) == jsondecode(file("${path.module}/tests/policies/shadow/image.json"))
     error_message = "The image build's role's policy differs from tests/policies/shadow/image.json."
   }
 
@@ -214,7 +214,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
   # policy together still fails.
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image[0].policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : length(setsubtract([
         "RefuseTheBrokerKey",
@@ -230,7 +230,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_policy.apply_vm[0].policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image[0].policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_policy.apply_vm[0].policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : alltrue([for s in jsondecode(p).Statement :
         alltrue([for a in s.Action : a != "*" && a != "ssm:StartSession" && a != "ssm:SendCommand" && a != "ssm:GetParametersByPath" && !startswith(a, "iam:Attach")]) if s.Effect == "Allow"
@@ -240,7 +240,7 @@ run "every_role_refuses_the_broker_key_remote_sessions_and_parameter_writes" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image[0].policy],
+      [aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : alltrue([for s in jsondecode(p).Statement :
         alltrue([for a in s.Action : !startswith(a, "iam:")]) if s.Effect == "Allow"
@@ -432,6 +432,12 @@ run "each_role_holds_its_one_inline_policy_and_only_the_apply_role_a_managed_one
     condition     = jsonencode(aws_iam_role_policy_attachments_exclusive.each["apply"].policy_arns) == jsonencode(["arn:aws:iam::000000000000:policy/ithildin-shadow-apply-vm"])
     error_message = "The apply role's one attached policy is not its VM grants."
   }
+
+  # Shadow's apply role changes the VM, so shadow has no VM change role of its own.
+  assert {
+    condition     = length(aws_iam_role.vm_change) == 0 && length(aws_iam_role_policy.vm_change) == 0 && length(aws_iam_policy.vm_change) == 0
+    error_message = "Shadow has a VM change role, though its apply role changes the VM."
+  }
 }
 
 run "auto_scaling_and_image_builder_get_their_service_linked_roles_here_since_the_apply_role_may_not_create_them" {
@@ -443,7 +449,7 @@ run "auto_scaling_and_image_builder_get_their_service_linked_roles_here_since_th
   }
 
   assert {
-    condition     = aws_iam_service_linked_role.imagebuilder[0].aws_service_name == "imagebuilder.amazonaws.com"
+    condition     = aws_iam_service_linked_role.imagebuilder.aws_service_name == "imagebuilder.amazonaws.com"
     error_message = "The bootstrap does not create Image Builder's service-linked role, which the VM image's first build needs and the apply role may not make."
   }
 
@@ -473,7 +479,7 @@ run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image[0].policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.deploy[0].policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
     ) : length(replace(p, "/\\s/", "")) <= 10240])
     error_message = "A role's inline policy passes IAM's 10,240 characters."

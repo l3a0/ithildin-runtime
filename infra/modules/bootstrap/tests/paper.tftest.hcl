@@ -3,10 +3,12 @@
 #
 # Each paper role's policy is written out whole under tests/policies/paper/.
 # tests/test_shadow_bootstrap.py holds each of those files equal to shadow's with shadow's
-# names made paper's, apart from the differences the module's inputs make: no deploy role, no
-# managed policy of VM grants, an apply role that passes no VM role and carries the refusal of
-# VM changes, and an execution role with no grant on the simulated broker's log. The checks
-# shadow.tftest.hcl makes of the inputs' validation hold here too, since both run one module.
+# names made paper's, apart from the differences the module's inputs make: no deploy role, an
+# apply role that holds no managed policy of VM grants, passes no VM role and carries the
+# refusal of VM changes, a VM change role that holds those grants instead, less the launch of
+# Canonical's images, and an execution role with no grant on the simulated broker's log. The
+# checks shadow.tftest.hcl makes of the inputs' validation hold here too, since both run one
+# module.
 
 mock_provider "aws" {
   mock_data "aws_caller_identity" {
@@ -36,6 +38,11 @@ override_resource {
 override_resource {
   target = aws_iam_policy.route_boundary
   values = { arn = "arn:aws:iam::000000000000:policy/ithildin-paper-session-ready-route-boundary" }
+}
+
+override_resource {
+  target = aws_iam_policy.vm_change[0]
+  values = { arn = "arn:aws:iam::000000000000:policy/ithildin-paper-vm-change-vm" }
 }
 
 override_resource {
@@ -85,6 +92,45 @@ run "the_apply_role_trusts_infra_yml_in_the_paper_environment_on_main_and_paper_
   }
 }
 
+# Reach to paper's VM is reach to paper's broker key, so the one role that changes it trusts
+# only infra.yml on main in the paper-vm GitHub environment, whose reviewer is the owner.
+run "the_vm_change_role_trusts_infra_yml_in_the_paper_vm_environment_on_main_alone" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_iam_role.vm_change[0].assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Federated = "arn:aws:iam::000000000000:oidc-provider/token.actions.githubusercontent.com" }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = "repo:l3a0@5200900/ithildin-runtime@1437672674:environment:paper-vm:job_workflow_ref:l3a0/ithildin-runtime/.github/workflows/infra.yml@refs/heads/main"
+        }
+      }
+    }]
+    error_message = "Paper's VM change role's trust is not exactly infra.yml in the paper-vm environment on main."
+  }
+
+  # Pinned apart from the whole statement, so an edit that widens the subject and the
+  # statement above together still fails: one condition operator, no wildcard, the paper-vm
+  # environment and infra.yml on main.
+  assert {
+    condition = alltrue([for s in jsondecode(aws_iam_role.vm_change[0].assume_role_policy).Statement :
+      keys(s.Condition) == ["StringEquals"]
+      && length(regexall("[*?]", s.Condition.StringEquals["token.actions.githubusercontent.com:sub"])) == 0
+      && strcontains(s.Condition.StringEquals["token.actions.githubusercontent.com:sub"], ":environment:paper-vm:")
+      && endswith(s.Condition.StringEquals["token.actions.githubusercontent.com:sub"], "/infra.yml@refs/heads/main")
+    ])
+    error_message = "Paper's VM change role's trust reaches past infra.yml on main in the paper-vm environment."
+  }
+
+  assert {
+    condition     = aws_iam_role.vm_change[0].name == "ithildin-paper-vm-change"
+    error_message = "Paper's VM change role is not named ithildin-paper-vm-change, which paper's bucket policy admits."
+  }
+}
+
 run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
   command = plan
 
@@ -101,6 +147,22 @@ run "the_vm_role_is_ec2s_and_each_process_trusts_only_the_vm_role" {
   assert {
     condition     = aws_iam_instance_profile.vm.role == "ithildin-paper-vm" && aws_iam_instance_profile.vm.name == "ithildin-paper-vm"
     error_message = "Paper's VM instance profile does not carry the VM's role."
+  }
+
+  # Paper's account bakes its own VM image, so its build instance holds paper's own role.
+  assert {
+    condition = jsondecode(aws_iam_role.image.assume_role_policy).Statement == [{
+      Effect    = "Allow"
+      Principal = { Service = "ec2.amazonaws.com" }
+      Action    = "sts:AssumeRole"
+      Condition = { StringEquals = { "aws:SourceAccount" = "000000000000" } }
+    }]
+    error_message = "Paper's image build's role is not trusted by EC2 in this account alone."
+  }
+
+  assert {
+    condition     = aws_iam_instance_profile.image.role == "ithildin-paper-image" && aws_iam_instance_profile.image.name == "ithildin-paper-image"
+    error_message = "Paper's image build's instance profile does not carry the image build's role."
   }
 
   assert {
@@ -136,6 +198,26 @@ run "each_role_holds_exactly_its_reviewed_policy" {
     ])
     error_message = "A paper process's policy differs from its file under tests/policies/paper/."
   }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.image.policy) == jsondecode(file("${path.module}/tests/policies/paper/image.json"))
+    error_message = "Paper's image build's role's policy differs from tests/policies/paper/image.json."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role_policy.vm_change[0].policy) == jsondecode(file("${path.module}/tests/policies/paper/vm-change.json"))
+    error_message = "Paper's VM change role's policy differs from tests/policies/paper/vm-change.json."
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_policy.vm_change[0].policy) == jsondecode(file("${path.module}/tests/policies/paper/vm-change-vm.json"))
+    error_message = "Paper's VM change role's managed policy differs from tests/policies/paper/vm-change-vm.json."
+  }
+
+  assert {
+    condition     = aws_iam_policy.vm_change[0].name == "ithildin-paper-vm-change-vm"
+    error_message = "Paper's VM change role's managed policy is not named ithildin-paper-vm-change-vm."
+  }
 }
 
 run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_changes" {
@@ -143,10 +225,10 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
 
   # Pinned apart from the whole files, so an edit that drops a refusal from one file and the
   # policy together still fails. On paper the apply role is no VM change credential, so it
-  # carries RefuseChangingTheVM like every other role.
+  # carries RefuseChangingTheVM like every role but the VM change role.
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : length(setsubtract([
         "RefuseTheBrokerKey",
@@ -161,9 +243,33 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
     error_message = "A paper role lacks one of the refusals every paper role carries."
   }
 
+  # The VM change role carries every refusal the others carry but the refusal of VM changes,
+  # which would refuse the changes it exists to make.
+  assert {
+    condition = length(setsubtract([
+      "RefuseTheBrokerKey",
+      "RefuseRecursiveParameterReads",
+      "RefuseParameterWrites",
+      "RefuseRemoteSessionsAndCommands",
+      "RefuseChangingTheEnvironmentTag",
+      "RefuseRemovingTags",
+      "RefuseOtherAccountsRoles",
+      "RefusePassingAnyOtherRole",
+    ], [for s in jsondecode(aws_iam_role_policy.vm_change[0].policy).Statement : s.Sid if s.Effect == "Deny"])) == 0
+    error_message = "Paper's VM change role lacks one of the refusals every paper role carries."
+  }
+
+  assert {
+    condition = alltrue([for p in [aws_iam_role_policy.vm_change[0].policy, aws_iam_policy.vm_change[0].policy] :
+      alltrue([for s in jsondecode(p).Statement : s.Sid != "RefuseChangingTheVM" && s.Sid != "LaunchOnlyImagesAWSOrCanonicalPublish"])
+    ])
+    error_message = "Paper's VM change role carries the refusal of VM changes, or may launch Canonical's images."
+  }
+
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy],
+      [aws_iam_role_policy.vm_change[0].policy, aws_iam_policy.vm_change[0].policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
       ) : alltrue([for s in jsondecode(p).Statement :
         alltrue([for a in s.Action : a != "*" && a != "ssm:StartSession" && a != "ssm:SendCommand" && a != "ssm:GetParametersByPath" && !startswith(a, "iam:Attach")]) if s.Effect == "Allow"
@@ -180,22 +286,31 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
   }
 }
 
-run "the_apply_role_holds_no_managed_policy_and_no_role_holds_one" {
+run "only_the_vm_change_role_holds_a_managed_policy" {
   command = plan
 
   assert {
     condition     = length(aws_iam_policy.apply_vm) == 0
-    error_message = "Paper has a managed policy of VM grants."
+    error_message = "Paper's apply role has a managed policy of VM grants."
   }
 
-  # Paper's VM changes through #397's VM change role, so paper bakes no image here.
+  # Paper's account bakes its own image, so its bootstrap makes Image Builder's service-linked
+  # role, which neither the apply role nor the VM change role may create.
   assert {
-    condition     = length(aws_iam_role.image) == 0 && length(aws_iam_instance_profile.image) == 0 && length(aws_iam_role_policy.image) == 0 && length(aws_iam_service_linked_role.imagebuilder) == 0
-    error_message = "Paper's bootstrap makes the image build's role or Image Builder's service-linked role, which only a VM-changing apply role uses."
+    condition     = aws_iam_service_linked_role.imagebuilder.aws_service_name == "imagebuilder.amazonaws.com"
+    error_message = "Paper's bootstrap does not create Image Builder's service-linked role, which paper's first image build needs."
   }
 
   assert {
-    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "vm", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"]))
+    condition = alltrue([for p in [aws_iam_role_policy.vm_change[0].policy, aws_iam_policy.vm_change[0].policy] :
+      alltrue([for s in jsondecode(p).Statement :
+        alltrue([for a in s.Action : a != "iam:CreateServiceLinkedRole"]) if s.Effect == "Allow"
+    ])])
+    error_message = "Paper's VM change role may create a service-linked role."
+  }
+
+  assert {
+    condition     = jsonencode(sort(keys(aws_iam_role_policies_exclusive.each))) == jsonencode(sort(["apply", "vm", "image", "vm-change", "alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk", "supervisor"]))
     error_message = "A paper role is missing from the exclusive list of inline policies, or a deploy role is on it."
   }
 
@@ -208,9 +323,14 @@ run "the_apply_role_holds_no_managed_policy_and_no_role_holds_one" {
 
   assert {
     condition = alltrue([for k, v in aws_iam_role_policy_attachments_exclusive.each :
-      v.role_name == "ithildin-paper-${k}" && length(v.policy_arns) == 0
-    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 10
-    error_message = "A paper role may hold an attached managed policy."
+      v.role_name == "ithildin-paper-${k}" && length(v.policy_arns) == (k == "vm-change" ? 1 : 0)
+    ]) && length(aws_iam_role_policy_attachments_exclusive.each) == 12
+    error_message = "A paper role other than the VM change role may hold an attached managed policy, or the VM change role holds more or fewer than one."
+  }
+
+  assert {
+    condition     = jsonencode(aws_iam_role_policy_attachments_exclusive.each["vm-change"].policy_arns) == jsonencode(["arn:aws:iam::000000000000:policy/ithildin-paper-vm-change-vm"])
+    error_message = "Paper's VM change role's one attached policy is not its VM grants."
   }
 }
 
@@ -499,9 +619,14 @@ run "every_policy_fits_iams_size_limits_with_the_longest_bucket_names" {
 
   assert {
     condition = alltrue([for p in concat(
-      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy],
+      [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.vm_change[0].policy],
       [for v in values(aws_iam_role_policy.process) : v.policy],
     ) : length(replace(p, "/\\s/", "")) <= 10240])
     error_message = "A paper role's inline policy passes IAM's 10,240 characters."
+  }
+
+  assert {
+    condition     = length(replace(aws_iam_policy.vm_change[0].policy, "/\\s/", "")) <= 6144
+    error_message = "Paper's VM change role's managed policy passes IAM's 6,144 characters."
   }
 }

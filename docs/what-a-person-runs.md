@@ -1165,11 +1165,11 @@ To put the 30 rules back before the pull request merges, re-run the apply of `ma
 
 Paper is the stage after shadow, and its account must hold its roles, its bucket and its routes before anything paper runs can start. [#396](https://github.com/l3a0/ithildin-runtime/issues/396) built the roles and the bucket, and [#425](https://github.com/l3a0/ithildin-runtime/issues/425) the routes and these steps. Paper's VM and its session-ready check arrive with [#397](https://github.com/l3a0/ithildin-runtime/issues/397), so until then nothing runs on paper and nothing pages. The configuration sits under `infra/paper/`, in three parts, as shadow's does.
 
-1. `infra/paper/bootstrap/` holds the state bucket, GitHub's OIDC provider, every role paper runs, Auto Scaling's service-linked role where the account lacks it, the two permissions boundaries, and a budget alarm at 75 US dollars a month with the account's alarm topic. It calls `infra/modules/bootstrap`, as shadow's does. The owner applies it.
+1. `infra/paper/bootstrap/` holds the state bucket, GitHub's OIDC provider, every role paper runs, the VM change role, the image build's role, Auto Scaling's and EC2 Image Builder's service-linked roles where the account lacks them, the two permissions boundaries, and a budget alarm at 75 US dollars a month with the account's alarm topic. It calls `infra/modules/bootstrap`, as shadow's does. The owner applies it.
 2. `infra/paper/bucket/` holds paper's bucket, from `infra/modules/bucket`. The owner applies it, and no workflow does.
 3. `infra/paper/` holds the queues and rules `infra/paper/routes.json` lists. `.github/workflows/infra.yml`'s `tofu apply (paper)` job applies it after each merge that changes `infra/`, `host/`, `.ubuntu-version` or the workflow, and on a manual dispatch from `main`. The owner applies it once by hand, before the merge that adds the job.
 
-Paper's roles differ from shadow's only where the module's inputs say. Paper has no deploy role, its apply role passes no VM role and carries the refusal of VM changes every other role carries, its execution role keeps no simulated broker's log, and its monitoring role replays nothing.
+Paper's roles differ from shadow's only where the module's inputs say. Paper has no deploy role, its apply role passes no VM role and carries the refusal of VM changes every other role carries, and its VM change role, `ithildin-paper-vm-change`, holds the VM's grants instead, behind the owner's approval in the `paper-vm` GitHub environment. Its execution role keeps no simulated broker's log, and its monitoring role replays nothing. Paper's account bakes its own VM image, as [Where the VM's image comes from](architecture/07-deployment.md#where-the-vms-image-comes-from) says.
 
 #### Reach the paper account
 
@@ -1237,6 +1237,20 @@ Paper's and shadow's bootstraps both call `infra/modules/bootstrap`, and their b
 4. End paper's keys.
 
 A component that starts a read or a write no grant allows halts on paper until paper's apply.
+
+##### Add paper's VM change role and the `paper-vm` environment
+
+The merge that adds paper's VM change role, its image build's role and Image Builder's service-linked role reaches both accounts, at the owner's apply, before the merge that adds paper's VM job under [#486](https://github.com/l3a0/ithildin-runtime/issues/486). That job assumes the role and waits in `paper-vm`, so both must exist before it merges.
+
+1. **Apply shadow's bootstrap first.** Run step 3's `init` and `apply` of shadow's [Set it up, before the merge that adds it](#set-it-up-before-the-merge-that-adds-it-1) from `main`, as [Change a role's grant or the bucket's settings](#change-a-roles-grant-or-the-buckets-settings) says. Expect four lines that say a resource `has moved`, for the image build's role, its instance profile, its policy and Image Builder's service-linked role, each from an address ending in `[0]`, and `Plan: 0 to add, 0 to change, 0 to destroy.` Answer no to anything else.
+2. **Check paper's account for Image Builder's role**, in a tab holding paper's keys: run `aws iam get-role --role-name AWSServiceRoleForImageBuilder --query Role.Arn --output text`. An error naming `NoSuchEntity` means the bootstrap creates the role. Where it prints an ARN, add `-var adopt_imagebuilder_role=true` to the `apply` below. Any other error means stop.
+3. **Apply paper's bootstrap** from `main`, with step 2's `init` and `apply` of [Set paper up, before the merge that adds its apply job](#set-paper-up-before-the-merge-that-adds-its-apply-job). Expect `Plan: 11 to add, 0 to change, 0 to destroy.`, or `1 to import, 10 to add` where step 2 added the variable, and nothing else. The 11 are listed below. Answer no to any other plan.
+   1. The VM change role `ithildin-paper-vm-change`, its inline policy `change-papers-vm`, and its managed policy `ithildin-paper-vm-change-vm`.
+   2. The image build's role `ithildin-paper-image`, its instance profile and its inline policy `build-papers-image`.
+   3. Image Builder's service-linked role.
+   4. One entry each for `image` and `vm-change` in the two exclusive lists, which hold each role to its one inline policy and its attached ones.
+4. **Create the `paper-vm` GitHub environment.** Run `DRY_RUN=1 scripts/setup-repo.sh l3a0/ithildin-runtime`, read what it would send, then run it without `DRY_RUN`. It creates `paper-vm`, limited to `main`, with the owner as its one required reviewer and "Prevent self-review" off, and reads both settings back. It stops with an error where they read back otherwise. Self-review stays off because the run a merge starts is triggered by the owner who merged it, so with it on no run could ever be approved. The environment's secrets arrive with [#486](https://github.com/l3a0/ithildin-runtime/issues/486).
+5. **Check the role's ARN** with `tofu -chdir=infra/paper/bootstrap output -raw vm_change_role_arn`, which [#486](https://github.com/l3a0/ithildin-runtime/issues/486)'s secret takes, then end paper's keys.
 
 #### Clear a lock a failed apply leaves on paper
 

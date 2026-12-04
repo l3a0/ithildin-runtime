@@ -8,7 +8,9 @@ with shadow's names made paper's, apart from the differences the module's inputs
 evaluator below reads shadow's files, and paper's again with each row's names made paper's,
 which paper's row in the release's table gives. The
 apply role's grants pass IAM's limit on one role's inline policies, so its VM grants sit in a
-managed policy, `apply-vm.json`, and the apply role is read here as both files together.
+managed policy, `apply-vm.json`, and the apply role is read here as both files together. On
+paper the VM change role holds those grants instead, in `vm-change-vm.json`, and is read as
+that file and `vm-change.json` together.
 These tests judge the files from the other side: a small evaluator of IAM's allow and deny
 reads each file and answers whether a role may make one call on one key, which
 `core/keys.py` builds, so a grant too narrow for a call the code makes, or wide enough for
@@ -59,12 +61,14 @@ SHA = "a" * 64
 INSTANCE = f"arn:aws:ec2:{REGION_ACCOUNT}:instance/i-1"
 
 
-# The managed policy each role holds beside its inline one, by its file's name.
+# The managed policy each role holds beside its inline one, by its file's name, in each
+# environment's folder.
 ATTACHED = {"apply": "apply-vm"}
+PAPER_ATTACHED = {"vm-change": "vm-change-vm"}
 
 
 def _policy(role: str, folder: Path = POLICIES) -> list[dict]:
-    attached = ATTACHED.get(role) if folder == POLICIES else None
+    attached = (ATTACHED if folder == POLICIES else PAPER_ATTACHED).get(role)
     files = [role, *([attached] if attached else [])]
     return [s for f in files for s in json.loads((folder / f"{f}.json").read_text())["Statement"]]
 
@@ -559,8 +563,10 @@ def test_paper_takes_each_name_from_shadows_by_its_environments_name() -> None:
             )
 
 
-# Paper holds every role shadow does but the deploy and image build's.
-PAPER_ROLES = sorted(p.stem for p in PAPER_POLICIES.glob("*.json"))
+# Paper holds every role shadow does but the deploy role, and the VM change role besides.
+PAPER_ROLES = sorted(
+    p.stem for p in PAPER_POLICIES.glob("*.json") if p.stem not in PAPER_ATTACHED.values()
+)
 
 
 def _inline_alone(role: str, action: str, resource: str) -> bool:
@@ -578,9 +584,9 @@ def _on_paper(role: str, action: str, resource: str) -> str | None:
     """Which of the module's inputs refuses paper a call shadow's row allows, or None.
 
     Paper's root sets `apply_changes_vm`, `simulated_broker` and `replay_reads` false, as
-    `BOOTSTRAPS` holds, so its apply role holds none of the VM's managed grants until #397
-    builds paper's VM, its execution role keeps no simulated broker's log, and its
-    monitoring role reads no caps or release blob, since only shadow replays.
+    `BOOTSTRAPS` holds, so its apply role holds none of the VM's managed grants, which its
+    VM change role holds instead, its execution role keeps no simulated broker's log, and
+    its monitoring role reads no caps or release blob, since only shadow replays.
     """
     if role == "apply" and not _inline_alone(role, action, resource):
         return "apply_changes_vm"
@@ -618,6 +624,49 @@ def test_each_paper_role_may_make_only_the_calls_rule_5_gives_it(role, action, r
         assert not allowed(role, action, resource, even_if_conditional=True, folder=PAPER_POLICIES)
 
 
+def _managed_alone(role: str, action: str, resource: str) -> bool:
+    """Shadow's answer from `role`'s managed policy alone, without its inline one."""
+    statements = json.loads((POLICIES / f"{ATTACHED[role]}.json").read_text())["Statement"]
+    return any(
+        s["Effect"] == "Allow" and "Condition" not in s and _covers(s, action, resource)
+        for s in statements
+    )
+
+
+def _vm_change_rows() -> list[tuple[str, str, str, bool]]:
+    """Shadow's apply rows, asked of paper's VM change role under paper's names.
+
+    The VM change role holds the VM grants shadow's apply role holds in its managed policy,
+    and none of its inline ones, so a call shadow's apply role makes through the managed
+    policy alone is one the VM change role makes, and every other call is refused.
+    """
+    return [
+        (
+            "vm-change",
+            action,
+            as_paper(resource),
+            expected and _managed_alone("apply", action, resource),
+        )
+        for role, action, resource, expected in ROWS
+        if role == "apply"
+    ]
+
+
+def test_the_vm_change_role_is_asked_both_what_it_may_and_may_not_do() -> None:
+    answers = {expected for _, _, _, expected in _vm_change_rows()}
+    assert answers == {True, False}
+
+
+@pytest.mark.parametrize(("role", "action", "resource", "expected"), _vm_change_rows())
+def test_papers_vm_change_role_makes_only_the_vm_calls_shadows_apply_role_makes(
+    role, action, resource, expected
+):
+    if expected:
+        assert allowed(role, action, resource, folder=PAPER_POLICIES)
+    else:
+        assert not allowed(role, action, resource, even_if_conditional=True, folder=PAPER_POLICIES)
+
+
 @pytest.mark.parametrize(
     "action", ["sqs:DeleteQueue", "events:DeleteRule", "events:RemoveTargets", "events:DisableRule"]
 )
@@ -637,12 +686,15 @@ def test_the_apply_role_refuses_removing_a_routes_queue_rule_or_target_whatever_
         assert not [s for s in _policy("apply") if _refuses(s, action, resource)]
 
 
-@pytest.mark.parametrize("role", EVERY_ROLE)
+@pytest.mark.parametrize(
+    ("role", "folder"),
+    [*((r, POLICIES) for r in EVERY_ROLE), *((r, PAPER_POLICIES) for r in PAPER_ROLES)],
+)
 @pytest.mark.parametrize("action", REMOTE)
-def test_every_role_refuses_every_way_into_the_vm(role, action):
+def test_every_role_refuses_every_way_into_the_vm(role, folder, action):
     refused = [
         s
-        for s in _policy(role)
+        for s in _policy(role, folder)
         if _refuses(s, action, f"arn:aws:ec2:{REGION_ACCOUNT}:instance/i-1")
     ]
     assert refused, f"{role} carries no refusal of {action}"
@@ -651,6 +703,9 @@ def test_every_role_refuses_every_way_into_the_vm(role, action):
 def test_the_policy_files_are_every_role_the_bootstrap_makes() -> None:
     expected = [*EVERY_ROLE, *ATTACHED.values()]
     assert sorted(p.stem for p in POLICIES.glob("*.json")) == sorted(expected)
+    # Paper has no deploy role, and its VM change role holds the VM's grants.
+    paper = [*(r for r in EVERY_ROLE if r != "deploy"), "vm-change", *PAPER_ATTACHED.values()]
+    assert sorted(p.stem for p in PAPER_POLICIES.glob("*.json")) == sorted(paper)
 
 
 # The names the bootstrap and the bucket repeat from the release's table.
@@ -730,7 +785,9 @@ def _resources(text: str) -> list[tuple[str, str]]:
     return re.findall(r'^resource\s+"([a-z0-9_]+)"\s+"([A-Za-z0-9_-]+)"', text, re.MULTILINE)
 
 
-def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one() -> None:
+def test_each_role_holds_one_inline_policy_and_only_the_vm_change_credential_a_managed_one() -> (
+    None
+):
     # The plan-mode pins compare each named policy with its file, and cannot see a policy
     # resource they do not name, so a second inline policy, or a managed policy other than
     # the apply role's VM grants and the two boundaries, is refused here, where the
@@ -740,17 +797,19 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
     assert not re.search(r"^\s*module\s", text, re.MULTILINE)
     resources = [r for r in _resources(text) if r[0].startswith("aws_iam_")]
     policies = sorted(name for kind, name in resources if kind == "aws_iam_role_policy")
-    assert policies == ["apply", "deploy", "image", "process", "vm"]
+    assert policies == ["apply", "deploy", "image", "process", "vm", "vm_change"]
     managed = sorted(name for kind, name in resources if kind == "aws_iam_policy")
-    assert managed == ["apply_vm", "route_boundary", "schedule_boundary"]
+    assert managed == ["apply_vm", "route_boundary", "schedule_boundary", "vm_change"]
     # Every attachment of a managed policy, to a role, a user or a group, goes through the
-    # one per-role exclusive list, which names the VM grants once, by reference or by name,
-    # so they reach no other principal.
+    # one per-role exclusive list, which names each set of VM grants once, by reference or by
+    # name, so they reach no other principal.
     exclusive = "aws_iam_role_policy_attachments_exclusive"
     assert [r for r in resources if "attachment" in r[0]] == [(exclusive, "each")]
     assert ("aws_iam_role_policies_exclusive", "each") in resources
     assert len(re.findall(r"aws_iam_policy\.apply_vm\[", text)) == 1
+    assert len(re.findall(r"aws_iam_policy\.vm_change\[", text)) == 1
     assert text.count("-apply-vm") == 1
+    assert text.count("-vm-change-vm") == 1
     assert "managed_policy_arns" not in text
 
 
@@ -761,9 +820,13 @@ def test_each_role_holds_one_inline_policy_and_only_the_apply_role_a_managed_one
 _PASSED_ON = {
     name: f"var.{name}" for name in ("state_bucket", "budget_limit", "lake_bucket", "lake_prefix")
 }
-# Each root adopts the state bucket the owner creates by hand, and adopts Auto Scaling's role
-# only where the owner finds the account already holds it.
-_ADOPTS = {"adopt_existing": "true", "adopt_autoscaling_role": "false"}
+# Each root adopts the state bucket the owner creates by hand, and adopts Auto Scaling's and
+# Image Builder's roles only where the owner finds the account already holds them.
+_ADOPTS = {
+    "adopt_existing": "true",
+    "adopt_autoscaling_role": "false",
+    "adopt_imagebuilder_role": "false",
+}
 BOOTSTRAPS = {
     "shadow": (
         ["main.tf", "moved.tf", "variables.tf"],
@@ -781,7 +844,6 @@ BOOTSTRAPS = {
             "budget_limit": "75",
             "deploy_workflow": "publish.yml",
             "lake_prefix": "lake",
-            "adopt_imagebuilder_role": "false",
             **_ADOPTS,
         },
     ),
@@ -857,8 +919,8 @@ def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
     assert {k: v.strip('"') for k, v in passed.items()} == arguments
     assert _defaults(root) == defaults
     # OpenTofu refuses an import inside a module, so each root adopts the state bucket the
-    # owner creates by hand, and Auto Scaling's role where the account holds it, into the
-    # module, each only behind its own switch.
+    # owner creates by hand, and Auto Scaling's and Image Builder's roles where the account
+    # holds them, into the module, each only behind its own switch.
     blocks = re.findall(r"^import\s+\{\n(.*?)^\}", text, re.MULTILINE | re.DOTALL)
     assert len(blocks) == len(re.findall(r"^import\b", text, re.MULTILINE))
     imports = set()
@@ -873,16 +935,8 @@ def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
         "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/"
     )
     role = f"{service_roles}autoscaling.amazonaws.com/AWSServiceRoleForAutoScaling"
-    # Only shadow builds the VM's image, so only shadow adopts Image Builder's role.
-    builds = {
-        (
-            f'var.adopt_imagebuilder_role ? toset(["{service_roles}'
-            'imagebuilder.amazonaws.com/AWSServiceRoleForImageBuilder"]) : toset([])',
-            "module.bootstrap.aws_iam_service_linked_role.imagebuilder[0]",
-            "each.value",
-        )
-    }
-    assert imports - builds == {
+    builds = f"{service_roles}imagebuilder.amazonaws.com/AWSServiceRoleForImageBuilder"
+    assert imports == {
         (
             "var.adopt_existing ? toset([var.state_bucket]) : toset([])",
             "module.bootstrap.aws_s3_bucket.state",
@@ -893,8 +947,14 @@ def test_each_bootstrap_root_only_calls_the_module(environment: str) -> None:
             "module.bootstrap.aws_iam_service_linked_role.autoscaling",
             "each.value",
         ),
+        # Every account bakes the VM image it launches, so every root adopts Image
+        # Builder's role where the account already holds it.
+        (
+            f'var.adopt_imagebuilder_role ? toset(["{builds}"]) : toset([])',
+            "module.bootstrap.aws_iam_service_linked_role.imagebuilder",
+            "each.value",
+        ),
     }
-    assert (imports & builds == builds) == (arguments["apply_changes_vm"] == "true")
 
 
 @pytest.mark.parametrize("environment", BOOTSTRAPS)
@@ -923,6 +983,9 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
         "aws_iam_instance_profile.image",
         "aws_iam_role_policy.image",
         "aws_iam_service_linked_role.imagebuilder",
+        "aws_iam_role.vm_change",
+        "aws_iam_role_policy.vm_change",
+        "aws_iam_policy.vm_change",
     }
     counted = {"aws_iam_policy.apply_vm", "aws_iam_role.deploy", "aws_iam_role_policy.deploy"}
     _, module = _configuration(MODULE)
@@ -937,6 +1000,32 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
         assert target == f"module.bootstrap.{source}" + ("[0]" if source in counted else "")
 
 
+def test_the_modules_moved_blocks_uncount_shadows_image_roles_alone() -> None:
+    # Shadow made the image build's role and Image Builder's role as one of a count while
+    # only it baked an image. The module's moved blocks carry each to its address now, so
+    # shadow's next apply moves them rather than destroy and make them again, which would
+    # break the trust Image Builder's build instance profile holds in the role.
+    _, module = _configuration(MODULE)
+    moved = re.findall(
+        r"^moved\s+\{\n\s*from\s*=\s*(\S+)\n\s*to\s*=\s*(\S+)\n\}", module, re.MULTILINE
+    )
+    assert len(moved) == module.count("moved {")
+    uncounted = [
+        "aws_iam_role.image",
+        "aws_iam_instance_profile.image",
+        "aws_iam_role_policy.image",
+        "aws_iam_service_linked_role.imagebuilder",
+    ]
+    assert moved == [(f"{address}[0]", address) for address in uncounted]
+    declared = {f"{kind}.{name}" for kind, name in _resources(module)}
+    assert set(uncounted) <= declared
+    for address in uncounted:
+        kind, name = address.split(".")
+        block = re.search(rf'^resource "{kind}" "{name}" \{{\n(.*?)^\}}', module, re.M | re.S)
+        assert block is not None, address
+        assert not re.search(r"^\s*count\s*=", block.group(1), re.MULTILINE), address
+
+
 def _papers(doc: dict) -> dict:
     text = json.dumps(doc).replace(SHADOW.name, PAPER.name)
     return json.loads(text.replace(SHADOW.name.capitalize(), PAPER.name.capitalize()))
@@ -947,10 +1036,48 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     # environment holds and the other does not, which no input explains.
     shadow = {p.stem: json.loads(p.read_text()) for p in POLICIES.glob("*.json")}
     paper = {p.stem: json.loads(p.read_text()) for p in PAPER_POLICIES.glob("*.json")}
-    # Paper has no deploy role, its apply role holds no managed policy of VM grants, and it
-    # bakes no image of its own.
-    assert sorted(paper) == sorted(set(shadow) - {"deploy", "apply-vm", "image"})
+    # Paper has no deploy role, and its apply role holds no managed policy of VM grants,
+    # which its VM change role holds instead.
+    assert sorted(paper) == sorted(
+        (set(shadow) - {"deploy", "apply-vm"}) | {"vm-change", "vm-change-vm"}
+    )
     expected = {name: _papers(doc) for name, doc in shadow.items() if name in paper}
+    # Paper's VM change role holds shadow's apply role's VM grants, less the launch of
+    # Canonical's images, which shadow keeps only until a VM has run on its baked image.
+    vm_grants = _papers(shadow["apply-vm"])
+    canonical = [
+        s for s in vm_grants["Statement"] if s["Sid"] == "LaunchOnlyImagesAWSOrCanonicalPublish"
+    ]
+    assert len(canonical) == 1
+    vm_grants["Statement"].remove(canonical[0])
+    expected["vm-change-vm"] = vm_grants
+    # Its inline policy holds the apply role's state grants on its own key, passes the VM's
+    # and the image build's roles and no other, and carries every refusal every other role
+    # carries but the refusal of VM changes.
+    state = _papers(shadow["apply"])["Statement"][:3]
+    assert [s["Sid"] for s in state] == [
+        "ListTheStateBucket",
+        "ReadAndWriteInfraPapersStateAndLock",
+        "ReleaseTheLock",
+    ]
+    state = json.loads(
+        json.dumps(state)
+        .replace("/paper/terraform", "/paper-vm/terraform")
+        .replace("InfraPapersState", "InfraPaperVMsState")
+    )
+    roles = [f"arn:aws:iam::000000000000:role/{PAPER.queue_prefix}-{n}" for n in ("vm", "image")]
+    passing = {
+        "Sid": "RefusePassingAnyOtherRole",
+        "Effect": "Deny",
+        "Action": ["iam:PassRole"],
+        "NotResource": roles,
+    }
+    common = [
+        s
+        for s in expected["vm"]["Statement"]
+        if s["Effect"] == "Deny" and s["Sid"] not in ("RefusePassingRoles", "RefuseChangingTheVM")
+    ]
+    expected["vm-change"] = {"Version": "2012-10-17", "Statement": [*state, passing, *common]}
     # Paper's apply role passes neither the VM's role nor the image build's, and carries
     # the refusal of VM changes.
     apply = expected["apply"]["Statement"]
@@ -1043,6 +1170,74 @@ def test_every_role_but_the_apply_role_refuses_each_change_that_runs_code_on_the
 def test_the_apply_role_refuses_no_change_to_the_vm(action) -> None:
     for resource in (VM_GROUP, ec2("launch-template/lt-1"), ec2("instance/i-1")):
         assert not [s for s in _policy("apply") if _refuses(s, action, resource)]
+
+
+PAPER_VM_GROUP = group(OTHER_VM)
+
+
+@pytest.mark.parametrize("role", [r for r in PAPER_ROLES if r != "vm-change"])
+@pytest.mark.parametrize("action", VM_CHANGES)
+def test_every_paper_role_but_the_vm_change_role_refuses_each_change_that_runs_code_on_the_vm(
+    role, action
+):
+    # Paper's apply role is no VM change credential, so it is refused these too.
+    for resource in (PAPER_VM_GROUP, ec2("launch-template/lt-1"), ec2("instance/i-1")):
+        assert [s for s in _policy(role, PAPER_POLICIES) if _refuses(s, action, resource)], (
+            role,
+            action,
+        )
+
+
+@pytest.mark.parametrize("action", VM_CHANGES)
+def test_papers_vm_change_role_refuses_no_change_to_the_vm(action) -> None:
+    for resource in (PAPER_VM_GROUP, ec2("launch-template/lt-1"), ec2("instance/i-1")):
+        assert not [
+            s for s in _policy("vm-change", PAPER_POLICIES) if _refuses(s, action, resource)
+        ]
+
+
+def test_papers_vm_change_role_passes_the_vms_and_the_image_builds_roles_to_ec2_alone() -> None:
+    statements = _policy("vm-change", PAPER_POLICIES)
+    roles = [f"arn:aws:iam::000000000000:role/{PAPER.queue_prefix}-{n}" for n in ("vm", "image")]
+    passing = [s for s in statements if s["Effect"] == "Allow" and "iam:PassRole" in s["Action"]]
+    assert passing == [
+        {
+            "Sid": "PassTheVMsAndTheImageBuildsRolesToEC2",
+            "Effect": "Allow",
+            "Action": ["iam:PassRole"],
+            "Resource": roles,
+            "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}},
+        }
+    ]
+    # Any other role, such as a process's, is refused outright, whatever a grant says.
+    other = f"arn:aws:iam::000000000000:role/{PAPER.queue_prefix}-execution"
+    assert [s for s in statements if _refuses(s, "iam:PassRole", other)]
+    assert not [s for r in roles for s in statements if _refuses(s, "iam:PassRole", r)]
+
+
+def test_papers_vm_change_role_launches_only_images_paper_bakes() -> None:
+    # A template made under the VM change role names a baked image from its first version,
+    # so it holds no grant to launch Canonical's images, which shadow keeps only until a VM
+    # has run on its baked image.
+    launches = [
+        s
+        for s in _policy("vm-change", PAPER_POLICIES)
+        if s["Effect"] == "Allow" and _covers(s, "ec2:RunInstances", image())
+    ]
+    assert launches == [
+        {
+            "Sid": "LaunchTheImagesThisAccountBakesForTheVM",
+            "Effect": "Allow",
+            "Action": ["ec2:RunInstances"],
+            "Resource": [image("*")],
+            "Condition": {
+                "StringEquals": {
+                    "ec2:Owner": "000000000000",
+                    "aws:ResourceTag/ithildin:environment": PAPER.name,
+                }
+            },
+        }
+    ]
 
 
 def _statement(role: str, sid: str) -> dict:

@@ -8,6 +8,11 @@ output "apply_role_arn" {
   value       = aws_iam_role.apply.arn
 }
 
+output "vm_change_role_arn" {
+  description = "The VM change role's ARN, for the <environment>-vm GitHub environment's VM change role secret, or null where the apply role changes the VM, as on shadow."
+  value       = one(aws_iam_role.vm_change[*].arn)
+}
+
 output "deploy_role_arn" {
   description = "The deploy role's ARN, for the GitHub environment's deploy role secret, or null where the environment has no deploy role."
   value       = one(aws_iam_role.deploy[*].arn)
