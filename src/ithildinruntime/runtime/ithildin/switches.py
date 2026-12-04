@@ -3,10 +3,13 @@
 docs/what-a-person-runs.md's `##### Stop trading` and `##### Resume trading`
 say what each does for a person. Four rules hold for all four.
 
-1. **A stop never waits on anything.** `switch pull` and `strategy off` write
-   their blob first, before STS names the caller, before `release_check.check`
-   and before the journal is read, because the blob is what stops trading:
-   execution reads `switch.json` and `off.json` before each order. Only the
+1. **A stop waits on nothing but its session.** Opening the account's session
+   asks STS to assume the account's role once, as `_tools` in `__init__.py`
+   says, and a stop cannot write without it. Then `switch pull` and
+   `strategy off` write their blob first, before STS names the caller, before
+   `release_check.check` and before the journal is read, because the blob is
+   what stops trading: execution reads `switch.json` and `off.json` before each
+   order. Only the
    entry waits on those. Where one refuses or does not answer, the command
    says the stop stands unjournaled and why, and where an append of the entry
    gets no answer, it reads the journal and says whether the entry is there,
@@ -70,7 +73,15 @@ from ithildinruntime.journal import (
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
 from .release_check import Refused, Unreachable, check
 
-__all__ = ["STOP_REASON", "Unserved", "strategy_off", "strategy_on", "switch_clear", "switch_pull"]
+__all__ = [
+    "STOP_REASON",
+    "Unserved",
+    "strategy_off",
+    "strategy_on",
+    "switch_clear",
+    "switch_pull",
+    "unopened",
+]
 
 # The reason a stop journals when the person gives none, because stopping should never be slow.
 STOP_REASON = "stopped from the command line, with no reason given"
@@ -88,7 +99,8 @@ _RESTING = "cancel what rests at the broker's own console"
 def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
     """Write a new version of the kill switch, journal its pull, and say whether it was served.
 
-    The version is written before anything else is asked: before STS names the
+    Once the session is open, the version is written before anything else is
+    asked: before STS names the
     caller, before the release check and before the journal is read, so none
     of them can keep the switch from landing. Its stored time is read back
     with `head`, and where `head` shows another tag a later pull replaced it
@@ -115,7 +127,7 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         if account.mode in _NO_BROKER:
             raise
         # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
-        raise type(error)(f"{error}. Meanwhile, {_console(account, stands=False)}") from None
+        raise type(error)(f"{error}. {_meanwhile(account, None)}") from None
     pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
     say(f"{pulled}, beside a pull already set" if replaced else pulled)
     try:
@@ -218,7 +230,8 @@ def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
 def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:
     """Write a new version of the strategy's `off.json`, journal it, and list its orders.
 
-    The version is written before anything else is asked, as `switch_pull`'s
+    Once the session is open, the version is written before anything else is
+    asked, as `switch_pull`'s
     is, and over any that stands, so a `strategy on` that read an earlier
     version deletes nothing. Each run is a switch-off of its own, so a version
     an earlier run left unjournaled is replaced and stays unjournaled. No sort
@@ -242,13 +255,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     except (Refused, Unreachable) as error:
         if account.mode in _NO_BROKER:
             raise
-        stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
-        rest = (
-            f". {NO_SITE[0].upper()}{NO_SITE[1:]}"
-            if account.mode is Mode.SHADOW
-            else f", or {_RESTING}"
-        )
-        raise type(error)(f"{error}. Meanwhile, {stop}{rest}") from None
+        raise type(error)(f"{error}. {_meanwhile(account, strategy)}") from None
     off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
     try:
@@ -507,7 +514,7 @@ def _blob(account: Account, reason: str, strategy: str | None = None) -> bytes:
     S3's tag is the MD5 of a body stored in one part, so two pulls of the same
     bytes within one second, the stored time's grain, would read as one pull.
     Nothing reads the members, since the blob stops trading by standing. It
-    names no caller, because the blob is written before STS is asked, and the
+    names no caller, because the blob is written before STS names one, and the
     journal's entry names who. A reason past what an entry holds is cut to that
     length here, so the blob stays small, and the entry's own bound refuses it
     once the blob stands.
@@ -708,6 +715,41 @@ def _end(failed: Refused | Unreachable | None, said: str) -> NoReturn:
     if failed is not None:
         raise Unserved(f"{said}. Also, {failed}")
     raise Unserved(said)
+
+
+def unopened(account: Account, strategy: str | None, error: Unreachable) -> Unreachable:
+    """A stop whose account's session did not open, so this run wrote nothing.
+
+    `strategy` is None for `switch pull` and the strategy for `strategy off`. The
+    line says what this run did not do, since an earlier stop may still stand.
+    The session's own line already names its cure, and where the login has
+    expired or is missing, every step that reaches the bucket, by the tool or by
+    hand, needs the same sign-in. So the line adds a step only where one needs no
+    AWS sign-in: the broker's own console, on an account with a broker.
+    """
+    what = (
+        "this run did not pull the switch"
+        if strategy is None
+        else f"this run did not turn {strategy} off"
+    )
+    said = f"{error}. Nothing was written, so {what}"
+    if account.mode in _NO_BROKER or account.mode is Mode.SHADOW:
+        return Unreachable(said)
+    step = _CONSOLE if strategy is None else _RESTING
+    return Unreachable(f"{said}. Meanwhile, {step}")
+
+
+def _meanwhile(account: Account, strategy: str | None) -> str:
+    """A person's step while a stop of the switch, or of `strategy`, may not be in force."""
+    if strategy is None:
+        return f"Meanwhile, {_console(account, stands=False)}"
+    stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
+    rest = (
+        f". {NO_SITE[0].upper()}{NO_SITE[1:]}"
+        if account.mode is Mode.SHADOW
+        else f", or {_RESTING}"
+    )
+    return f"Meanwhile, {stop}{rest}"
 
 
 def _console(account: Account, stands: bool = True) -> str:

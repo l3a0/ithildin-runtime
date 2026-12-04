@@ -60,6 +60,20 @@ def test_the_issues_sample_blob_parses() -> None:
     )
 
 
+def test_a_limit_this_release_does_not_read_halts_the_caps_alone() -> None:
+    """The drill's planted field halts `parse_caps` and changes no answer of the other parsers."""
+    planted = blob(
+        LIMITS | {"drill_planted": "2026-12-04"},
+        release_needs_blob=False,
+        holding_causes=["quote_fault"],
+    )
+    plain = blob(release_needs_blob=False, holding_causes=["quote_fault"])
+    with pytest.raises(Halt, match="holds 'drill_planted', which this release does not read"):
+        parse_caps(planted, "paper")
+    for read in (core.parse_loss_stop, core.parse_release_needs_blob, core.parse_holding_causes):
+        assert read(planted, "paper") == read(plain, "paper")
+
+
 def test_other_sections_belong_to_other_readers() -> None:
     read = parse_caps(blob(holds={"release_needs_blob": True, "x": 0.5}, reasons=["why"]), "paper")
     assert read == parse_caps(blob(), "paper")
