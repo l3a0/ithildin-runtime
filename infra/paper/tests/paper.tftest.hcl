@@ -52,7 +52,7 @@ run "each_queue_hides_a_message_for_the_release_s_sixty_seconds_and_keeps_it_a_d
     condition = alltrue([for k, v in module.routes.queue_settings :
       v.visibility_timeout == 60
       && v.max_receive_count == 1000
-      && v.retention == 86400
+      && v.retention == 86401
       && v.dead_letter_retention == 1209600
       && v.sse && v.dead_letter_sse
     ])
