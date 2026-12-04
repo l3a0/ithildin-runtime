@@ -793,6 +793,17 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "where that includes the group, its rollout waits for the new VM",
         "Where `vm_capacity` is 0, the group comes back with no VM, and the rollout waits for"
         " none.",
+        "makes nothing by hand, and never uses `tofu state rm`, which leaves the live resource"
+        " running outside the state.",
+        "An apply never changes the template a group that exists names, and EC2 refuses to delete"
+        " the subnet, the security group or the internet gateway while a VM uses them.",
+        "The rest go in the order EC2 allows: the route table association and the S3 endpoint,"
+        " then the route table, the security group, the subnet, the internet gateway once"
+        " detached, and the VPC.",
+        "Its plan creates again each deleted resource the configuration still declares, and where"
+        " that includes the group, its rollout waits for the new VM to come into service.",
+        "Until the new VM is in service, the session-ready check and the dead-man check page at"
+        " their times, as they do while the capacity is 0, and both are expected.",
     ):
         assert step in bullet
     # Retiring the VM's grants: the change that retires the resources carries its own steps,
