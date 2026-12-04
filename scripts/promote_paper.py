@@ -9,8 +9,9 @@ this order.
 
 1. **Shadow's newest finished session names a digest.** One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
-   it with its promotion record, or names a digest shadow deployed after it, so paper's pin
-   never moves back. `runtime.promotion.taken` says why.
+   it with its promotion record, or names a digest shadow deployed after it or at the same
+   instant, so paper's pin never moves back. A pin naming it with no promotion record goes on
+   and writes the record. `runtime.promotion.taken` says why.
 3. **Every deployment shadow's table lists is healthy on it**, by environment rule 2. A
    digest not yet healthy ends the run with nothing written and pages nothing.
 4. **Shadow holds a deploy record for it**, which names its commit.

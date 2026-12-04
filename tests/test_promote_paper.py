@@ -931,18 +931,44 @@ def test_a_pin_the_job_cannot_place_in_shadow_s_deploys_refuses(
     "deploy",
     [
         {"at": "2026-12-01T20:00:00"},
-        {"digest": DIGEST},
+        {"at": None},
+        {"digest": "sha256:" + "c" * 64},
     ],
-    ids=["no-zone", "another-digest"],
+    ids=["no-zone", "not-a-string", "another-digest"],
 )
-def test_a_deploy_record_the_rule_cannot_read_refuses(world: World, capsys, deploy) -> None:
+@pytest.mark.parametrize(
+    ("bad", "which"),
+    [(OLDER, "paper's pinned digest"), (DIGEST, "the digest")],
+    ids=["pinned", "judged"],
+)
+def test_a_deploy_record_the_rule_cannot_read_refuses(
+    world: World, capsys, deploy, bad, which
+) -> None:
+    world.shadow = FolderStore(world.tmp / "bad-deploy")
+    write_session(world.shadow)
+    for digest in (OLDER, DIGEST):
+        if digest != bad:
+            write_deploy(world.shadow, digest)
+    body = {"format": 1, "digest": bad, "commit": COMMIT, "at": "2026-12-01T20:00:00Z"}
+    _put(world.shadow, deploy_record_key(bad), json.dumps({**body, **deploy}).encode())
     world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
-    body = {"format": 1, "digest": OLDER, "commit": COMMIT, "at": "2026-12-01T20:00:00Z"}
-    _put(world.shadow, deploy_record_key(OLDER), json.dumps({**body, **deploy}).encode())
     world.pins.clear()
     assert world.promote() == 1
     assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
-    assert "deploy record of paper's pinned digest names no time" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"deploy record of {which} names no time" in out and "step 2 of 11" in out
+
+
+def test_a_judged_digest_with_no_deploy_record_refuses_at_step_2(world: World, capsys) -> None:
+    world.shadow = FolderStore(world.tmp / "no-deploy")
+    write_session(world.shadow)
+    write_deploy(world.shadow, OLDER)
+    world.put_pin((json.dumps({"digest": OLDER}) + "\n").encode())
+    world.pins.clear()
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and _pin(world) == OLDER
+    out = capsys.readouterr().out
+    assert "shadow holds no deploy record of the digest" in out and "step 2 of 11" in out
 
 
 def test_a_pin_on_the_digest_with_no_record_still_writes_the_record(world: World) -> None:

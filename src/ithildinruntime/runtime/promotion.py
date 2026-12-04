@@ -12,8 +12,8 @@ tests drive them over a folder store.
    promote an older digest over a newer one paper already runs.
 2. **Whether paper has taken it.** Paper's pin never moves to a digest shadow deployed
    before the one the pin names, by shadow's deploy records. So the run ends where the pin
-   names the digest and paper holds its record, or names a digest deployed later, as a
-   shadow rolled back by hand leaves. `taken` says why.
+   names the digest and paper holds its record, or names a digest deployed later or at the
+   same instant, as a shadow rolled back by hand leaves. `taken` says why.
 3. **Whether every deployment is healthy on it.** For each deployment, every finished
    session of the window whose stop names the digest must hold all of these, and at least
    `SESSIONS` such sessions and `DECISIONS` counted decisions must exist.
@@ -111,9 +111,9 @@ class Reason(StrEnum):
     NOT_CLEAR = "paper-not-clear"
     BLOCKED = "blocked"
     READ_FAILED = "read-failed"
-    # An attestation refused, a missing deploy record, an apply that did not pass, a pin or
-    # promotion record that disagrees with shadow's deploy records, a record or pin write that
-    # failed, or a step that raised.
+    # An attestation refused, a deploy record missing or with no time, an apply that did not
+    # pass, a pin or promotion record that names no digest or another, a record or pin write
+    # that failed, or a step that raised.
     CHECK_FAILED = "check-failed"
 
 
@@ -243,6 +243,8 @@ def taken(paper: BlobStore, shadow: BlobStore, digest: str) -> str | None:
     rolled back by hand leaves.
     It goes on where paper has no pin, or where the pin names a digest shadow deployed before
     this one, which a new promotion and a pin write that failed after its record both leave.
+    It also goes on, and writes the record, where the pin names the digest and paper holds no
+    promotion record, which only a pin written by hand leaves.
     Shadow's deploy records give each digest's time, and every digest paper takes has one.
     """
     record = _read(paper, promotion_record_key(digest), "paper's promotion record")

@@ -35,7 +35,7 @@ locals {
     "paper-not-clear" = "${local.environment} holds an open halt, a set kill switch, a fired loss stop, a pending override or a lease held by a lost VM"
     "blocked"         = "a rollback blocked the release in one of the two buckets"
     "read-failed"     = "a record the job reads could not be read"
-    "check-failed"    = "the release's attestation, its deploy record or its apply failed a check, paper's pin and promotion records disagree with shadow's deploy records, the promotion record or pin could not be written, or the job's own code raised"
+    "check-failed"    = "the release's attestation, its deploy record or its apply failed a check, paper's pin or promotion record names no digest or another, or shadow holds no deploy record of a digest the pin check reads, the promotion record or pin could not be written, or the job's own code raised"
   }
   promotion_pages = merge(
     {
