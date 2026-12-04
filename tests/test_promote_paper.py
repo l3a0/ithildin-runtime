@@ -1081,6 +1081,7 @@ def test_a_kept_promotion_record_that_cannot_be_read_back_refuses(tmp_path: Path
     with pytest.raises(Refused) as refused:
         promotion.promotion_record(_Vanishing(tmp_path), _health(), COMMIT, "9-1", NOW)
     assert refused.value.reason is Reason.CHECK_FAILED
+    assert "a run before created is gone" in refused.value.why
 
 
 @pytest.mark.parametrize("kept", [{"digest": OLDER}, None], ids=["another-digest", "not-json"])

@@ -468,7 +468,9 @@ def promotion_record(
             Reason.CHECK_FAILED, f"the promotion record could not be created: {error.answer}"
         ) from None
     kept = _read(paper, key, "the promotion record a run before created")
-    if kept is None or _field(kept, "digest") != health.digest:
+    if kept is None:
+        raise Refused(Reason.CHECK_FAILED, "the promotion record a run before created is gone")
+    if _field(kept, "digest") != health.digest:
         raise Refused(
             Reason.CHECK_FAILED, "the promotion record kept for the digest names another digest"
         )
