@@ -805,8 +805,9 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "A change to a setting AWS cannot change in place plans a replacement, as does a change"
         " on AWS's side, such as the zones that offer the VM's machine. Revert the change behind"
         " it. Where no change in the repository is behind it, or the owner means it,",
-        "Until one of these happens, every shadow apply stops at `Read what the plan does to the"
-        " VM`, a revert of another change included.",
+        "Until the change behind the refusal is reverted or the owner deletes what the error"
+        " names, every shadow apply stops at `Read what the plan does to the VM`, a revert of"
+        " another change included.",
         "Removing the group, its network, its launch template or the session-ready check, and"
         " deregistering an old image of the VM, is the owner's, from the owner's role, by hand,",
     ):
@@ -840,9 +841,10 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         " detached, and the VPC.",
         "Its plan creates again each deleted resource the configuration still declares, and where"
         " that includes the group, its rollout waits for the new VM to come into service.",
-        "A revert of the pull request that added the VM group is no rollback. It takes out the"
-        " step that refuses the VM's deletes, so its apply would start and fail part way at"
-        " deletes the apply role may not make, and it also removes the session-ready check."
+        "A revert of the pull request that added the VM group is no rollback. It removes the"
+        " session-ready check and the step that refuses the VM's deletes, and its job stops at"
+        " `Refuse a plan that removes or disables a queue, rule, target or queue policy` before it"
+        " applies anything."
         " Retiring the VM is a change made forward, which carries its own steps, as the bullet on"
         " `infra/shadow/bootstrap` and `infra/shadow/bucket` says.",
         "Each other address's AWS id comes from `tofu -chdir=infra/shadow state show"
@@ -874,7 +876,7 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         " the VM out`, `Finish rolling the VM out` and the two steps that renew the credentials"
         " for them out of the job,"
         " because `Roll the VM out` reads the `vm` output it removes, and `Finish rolling the VM"
-        " out` reads that step's outputs.",
+        " out` reads that step's outputs, and the two renewals serve only those steps.",
         "Deleting the resources before that change merges lets the next apply create them again.",
     ):
         assert held in retire
