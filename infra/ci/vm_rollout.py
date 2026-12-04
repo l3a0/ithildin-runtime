@@ -56,7 +56,8 @@ GROUP = "module.vm.aws_autoscaling_group.vm"
 TEMPLATE = "module.vm.aws_launch_template.vm"
 # Every kind infra/modules/vm declares that leaves the state only by a delete: the VM's
 # network, its template and its group. The apply role may delete none of them, so a plan
-# that deletes or forgets one is refused at any address, before the apply creates anything.
+# that deletes, replaces or forgets one is refused at any address, before the apply
+# creates anything.
 # A later change that drops or mistypes a moved block then stops here rather than part way
 # through the apply. A revert of the move into
 # infra/modules/vm keeps this, as docs/what-a-person-runs.md's "Roll back a bad apply on
@@ -115,9 +116,9 @@ def refusal(change: dict) -> str:
         done = "plans " + ", ".join(actions) + " on"
     what = change["address"]
     if change.get("deposed"):
-        what = f"a copy an earlier failed apply left of {what}"
+        what = f"the old object an unfinished replacement left at {what}"
     return (
-        f"::error::the plan {done} {what}, which no apply may do."
+        f"::error::the plan {done} {what}, which shadow's apply job may not do."
         ' docs/what-a-person-runs.md\'s "Roll back a bad apply on shadow" says why, and what to do'
     )
 

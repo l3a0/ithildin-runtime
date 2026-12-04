@@ -64,10 +64,11 @@ def test_a_plan_that_deletes_or_replaces_the_vm_is_refused(target, actions) -> N
 @pytest.mark.parametrize("actions", [["forget"], ["forget", "create"], ["create", "forget"]])
 @pytest.mark.parametrize("address", ["module.vm.aws_vpc.vm", "module.vm.aws_autoscaling_group.vm"])
 def test_a_plan_that_forgets_a_resource_of_the_vm_is_refused(address, actions) -> None:
-    """A removed block, or destroy = false, plans a forget, which leaves the resource running.
+    """A removed block plans a forget, and so does destroy = false on a deleted or replaced one.
 
-    The apply would then build a second network or group beside it, and the old group's VM
-    would run outside the state, out of reach of the capacity that takes the VM down.
+    A forget leaves the resource running, and the apply then builds a second network or
+    group beside it. The old group's VM would run outside the state, out of reach of the
+    capacity that takes the VM down.
     """
     kind = address.split(".")[-2]
     row = {"address": address, "type": kind, "change": {"actions": actions}}
@@ -314,8 +315,9 @@ def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() ->
     no refresh, and the rollout would only check. The kinds whose delete or forget is
     refused are every kind the module declares in any of its files, apart from the image
     build's records, which the module forgets on purpose once an image of their inputs
-    exists. No refused kind may carry destroy = false, because that plans a forget. A kind
-    the apply role may delete would be left out of both on purpose.
+    exists. No refused kind may carry destroy = false, because a delete or a replacement of
+    it then plans a forget. A kind the apply role may delete would be left out of both on
+    purpose.
     """
     shadow = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
     module_dir = ROOT / "infra" / "modules" / "vm"
@@ -647,7 +649,7 @@ def test_a_refused_aws_call_names_the_call_and_never_the_account(monkeypatch) ->
     )
 
 
-def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple[int, str]:
+def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple[int, str, str]:
     bin_ = tmp_path / "bin"
     bin_.mkdir()
     code = 1 if show_fails else 0
@@ -669,19 +671,23 @@ def run_read_step(tmp_path: Path, plan: dict, show_fails: bool = False) -> tuple
         capture_output=True,
         text=True,
     )
-    return done.returncode, output.read_text()
+    return done.returncode, output.read_text(), done.stderr
 
 
 def test_the_read_step_hands_the_rollout_and_the_version_before_on(tmp_path: Path) -> None:
-    code, output = run_read_step(tmp_path, plan(before=3, group=["no-op"], template=["update"]))
+    code, output, _ = run_read_step(tmp_path, plan(before=3, group=["no-op"], template=["update"]))
     assert code == 0
     assert output.splitlines() == ["rollout=refresh", "before=3"]
     assert step("Roll the VM out")["env"]["BEFORE"] == "${{ steps.vm.outputs.before }}"
 
 
 def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
-    code, output = run_read_step(tmp_path, plan(group=["delete", "create"]))
+    code, output, errors = run_read_step(tmp_path, plan(group=["delete", "create"]))
     assert code != 0 and output == ""
+    # The step's stdout goes into a variable, so the line that annotates the
+    # run must reach stderr, which the runner reads for workflow commands too.
+    line = "::error::the plan replaces module.vm.aws_autoscaling_group.vm,"
+    assert errors.splitlines()[-1].startswith(line)
 
 
 @pytest.mark.parametrize(
@@ -692,10 +698,11 @@ def test_the_read_step_stops_a_plan_that_deletes_the_vm(tmp_path: Path) -> None:
         (["create", "delete"], None, "replaces module.vm.aws_vpc.vm,"),
         (["forget"], None, "forgets module.vm.aws_vpc.vm,"),
         (["forget", "create"], None, "forgets module.vm.aws_vpc.vm,"),
+        (["frobnicate"], None, "plans frobnicate on module.vm.aws_vpc.vm,"),
         (
             ["delete"],
             "00000001",
-            "deletes a copy an earlier failed apply left of module.vm.aws_vpc.vm,",
+            "deletes the old object an unfinished replacement left at module.vm.aws_vpc.vm,",
         ),
     ],
 )
@@ -711,7 +718,7 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
     with pytest.raises(SystemExit) as refused:
         rollout.classify({"resource_changes": [row]})
     line = str(refused.value)
-    assert line.startswith(f"::error::the plan {said} which no apply may do.")
+    assert line.startswith(f"::error::the plan {said} which shadow's apply job may not do.")
     assert line.endswith('"Roll back a bad apply on shadow" says why, and what to do')
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
     section = runbook.split("\n#### Roll back a bad apply on shadow\n", 1)[1].split("\n#### ", 1)[0]
@@ -720,7 +727,7 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
 
 
 def test_the_read_step_stops_when_the_plan_cannot_be_shown(tmp_path: Path) -> None:
-    code, output = run_read_step(tmp_path, plan(template=["update"]), show_fails=True)
+    code, output, _ = run_read_step(tmp_path, plan(template=["update"]), show_fails=True)
     assert code != 0 and output == ""
 
 
