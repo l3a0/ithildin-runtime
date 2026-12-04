@@ -18,6 +18,7 @@ def test_the_admin_role_bypasses_main_s_rules_on_pull_requests_only() -> None:
 
 def test_the_ruleset_names_main_as_well_as_the_default_branch() -> None:
     # With the default branch alone, an admin who changed the default branch would take
-    # main, and promote.yml on it, out of the ruleset.
+    # main, and the publish, sign and infra workflows a push to it starts, out of the
+    # ruleset. GitHub reads the list as a set, so its order is not pinned.
     include = json.loads(RULESET.read_text("utf-8"))["conditions"]["ref_name"]["include"]
-    assert include == ["~DEFAULT_BRANCH", "refs/heads/main"]
+    assert sorted(include) == sorted(["~DEFAULT_BRANCH", "refs/heads/main"])
