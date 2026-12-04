@@ -389,6 +389,10 @@ def principals(environment: str) -> set[str]:
     return made | named | planted | standing
 
 
+# The bootstrap module's workers other than execution, as its roles file lists them.
+WORKERS = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "monitoring"]
+
+
 def needed(environment: str) -> list[tuple[str, str, str]]:
     """Requests outside every statement's class, as principal, action, resource.
 
@@ -434,7 +438,13 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
             f"arn:aws:iam::{ACCOUNT}:oidc-provider/other.example.com",
         ),
         (role("stand-in-administrator"), "iam:PassRole", ours(environment, "vm-change")),
-        (role("stand-in-administrator"), "iam:CreateRole", ours(environment, "alpha")),
+        # A write on each of the module's other workers' roles, whose names sit beside the
+        # roles the statement names, such as data beside deploy and portfolio beside
+        # promotion, so a role pattern widened by a wildcard fails.
+        *(
+            (role("stand-in-administrator"), "iam:PutRolePolicy", ours(environment, worker))
+            for worker in WORKERS
+        ),
     ]
 
 
@@ -467,8 +477,8 @@ def problems(environment: str, text: str) -> list[str]:
     # its declared wildcards, and each declared wildcard is named, so a statement widened
     # by a new action, or narrowed from a wildcard to the actions its cases name, fails.
     # A case's stand-in for any action under a wildcard names no real action, so it is
-    # left out. Each resource reaches one of its cases, and `needed()` asks about one
-    # beside each, so a resource added or widened past its class fails.
+    # left out. Each resource reaches one of its cases, and `needed()` asks about the
+    # resources beside each, so a resource added or widened past its class fails.
     for statement in _listed_statements(policy):
         sid = statement.get("Sid")
         requests = expected.get(sid, ([], set()))[0]
@@ -663,6 +673,15 @@ def _add_resource(sid: str, resource: str) -> Callable[[dict[str, Any], str], No
     return mutate
 
 
+def _set_resource_entry(sid: str, old: str, new: str) -> Callable[[dict[str, Any], str], None]:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        statement = _statement(policy, sid)
+        was, now = old.replace("ENV", environment), new.replace("ENV", environment)
+        statement["Resource"] = [now if r == was else r for r in _listed(statement["Resource"])]
+
+    return mutate
+
+
 def _repeat(sid: str) -> Callable[[dict[str, Any], str], None]:
     def mutate(policy: dict[str, Any], environment: str) -> None:
         policy["Statement"].append(copy.deepcopy(_statement(policy, sid)))
@@ -737,6 +756,11 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
     ),
     "the IAM writes widened to a role no case names": _add_resource(
         "RefuseChangingWhoActsAsExecution", "arn:aws:iam::*:role/ithildin-ENV-alpha"
+    ),
+    "the promotion role widened to every role it starts": _set_resource_entry(
+        "RefuseChangingWhoActsAsExecution",
+        "arn:aws:iam::*:role/ithildin-ENV-promotion",
+        "arn:aws:iam::*:role/ithildin-ENV-p*",
     ),
     "a resource no case asks about": _add_resource(
         "RefuseChangingWhoActsAsExecution", "arn:aws:iam::*:role/ithildin-ENV-unasked"
@@ -989,6 +1013,14 @@ def test_a_condition_it_does_not_implement_cannot_be_judged(condition: dict[str,
     }
     with pytest.raises(Unsupported):
         refusals(policy, OWNER, "s:X", "r")
+
+
+def test_the_workers_are_the_modules_own() -> None:
+    roles = (REPO_ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()
+    listed = re.search(r"components\s*=\s*\[([^\]]*)\]", roles)
+    assert listed is not None
+    components = re.findall(r'"([a-z]+)"', listed.group(1))
+    assert sorted(WORKERS) == sorted(c for c in components if c != "execution")
 
 
 def test_the_pinned_roles_are_read() -> None:
