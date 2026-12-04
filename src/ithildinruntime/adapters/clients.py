@@ -184,7 +184,7 @@ class AwsClients:
         return SsmAnswers(client)
 
     def iam(self) -> IamAnswers:
-        """What IAM answers the broker key's read drill: roles, their policies and simulated reads."""
+        """What IAM answers the key-read drill: roles, their policies and simulated reads."""
         return IamAnswers(self._session.client("iam"))
 
     def sqs(self) -> Any:
