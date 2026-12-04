@@ -741,6 +741,22 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "keeps running outside the state",
     ):
         assert said in bullet
+    # What the step refuses, each cause, and the revert, run straight into the by-hand route,
+    # so a cut sentence or a narrowed list fails here.
+    for held in (
+        "That step refuses any plan that deletes, replaces or forgets the VM's network, template"
+        " or group, and its error names each address it refuses, one to a line.",
+        "A change to a setting AWS cannot change in place plans a replacement, as does a change"
+        " on AWS's side, such as the zones that offer the VM's machine. Revert the change behind"
+        " it. Where no change in the repository is behind it, or the owner means it,",
+        "Until one of these happens, every shadow apply stops at that step, a revert of another"
+        " change included.",
+        "Removing the group, its network, its launch template or the session-ready check, and"
+        " deregistering an old image of the VM, is the owner's, from the owner's role, by hand.",
+    ):
+        assert held in bullet
+    # The owner replaces nothing by hand, so the bullet never says so.
+    assert "Removing or replacing" not in bullet
     # Each step the owner takes by hand, and the link to the re-run, so a cut or a moved
     # link fails here.
     for step in (
@@ -755,6 +771,14 @@ def test_a_refusal_says_what_the_plan_does_where_github_shows_it(actions, depose
         "where that includes the group, its rollout waits for the new VM",
     ):
         assert step in bullet
+    # Retiring the VM's grants: the change that stops declaring the resources merges before
+    # the owner deletes them, or the next apply creates them again.
+    retire = section.split("\n- **`infra/shadow/bootstrap` and `infra/shadow/bucket`:**", 1)[1]
+    assert (
+        "First a change that stops `infra/shadow` declaring those resources merges, and"
+        " shadow's apply job refuses it. Then the owner removes them by hand and re-runs the"
+        " stopped job, as the bullet on shadow's VM says." in retire.split("\n", 1)[0]
+    )
     deployment = (ROOT / "docs" / "architecture" / "07-deployment.md").read_text()
     assert (
         "the owner deletes the old resource by hand from the owner's role, then re-runs the"
