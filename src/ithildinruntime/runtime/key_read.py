@@ -177,12 +177,16 @@ def widest(document: Any) -> dict[str, Any]:
     it stays. A policy variable in a resource stays as written, so the simulation
     of this reading still names the value it lacks, and the caller fails on it.
 
-    A document or a statement that is not a JSON object raises `ValueError`,
-    because reading it as granting nothing would let the role hold.
+    A document that is not a JSON object or holds no `Statement`, and a
+    statement that is not a JSON object or whose `Effect` is not `Allow` or
+    `Deny`, raise `ValueError`, because reading any of them as granting nothing
+    would let the role hold.
     """
     if not isinstance(document, dict):
         raise ValueError("a policy document that is not a JSON object")
-    statements = document.get("Statement", [])
+    if "Statement" not in document:
+        raise ValueError("a policy document with no Statement")
+    statements = document["Statement"]
     if isinstance(statements, dict):
         statements = [statements]
     if not isinstance(statements, list):
@@ -191,7 +195,9 @@ def widest(document: Any) -> dict[str, Any]:
     for statement in statements:
         if not isinstance(statement, dict):
             raise ValueError("a policy statement that is not a JSON object")
-        if statement.get("Effect") == "Allow":
+        if statement.get("Effect") not in ("Allow", "Deny"):
+            raise ValueError("a policy statement whose Effect is not Allow or Deny")
+        if statement["Effect"] == "Allow":
             kept.append({k: v for k, v in statement.items() if k != "Condition"})
         elif "Condition" not in statement:
             kept.append(statement)
@@ -241,13 +247,22 @@ def simulated(
     lacked = sorted({value for *_, values in found for value in values})
     if not lacked:
         return Line(tried, True, said)
+    unread = "its policies could not be read or simulated ({})"
     try:
-        policies = [json.dumps(widest(each)) for each in iam.policies(name)]
+        documents = iam.policies(name)
+    except IamUnanswered as error:
+        return Line(tried, False, unread.format(error))
+    try:
+        policies = [json.dumps(widest(each)) for each in documents]
+    except ValueError as error:
+        # Only widest's own messages, which hold nothing from the document, reach the line.
+        return Line(tried, False, unread.format(error))
+    try:
         widened = iam.custom_decisions(policies, list(KEY_READS), [key]) if policies else []
         if policies:
             widened += iam.custom_decisions(policies, [PATH_READ], list(paths))
-    except (IamUnanswered, ValueError) as error:
-        return Line(tried, False, f"its policies could not be read or simulated ({error})")
+    except IamUnanswered as error:
+        return Line(tried, False, unread.format(error))
     named = {(action, arn) for action, arn, *_ in widened}
     if policies and any(pair not in named for pair in asked):
         return Line(tried, False, "the simulation of its widest policies left out a decision")

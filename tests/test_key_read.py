@@ -310,20 +310,44 @@ def test_the_widest_reading_drops_every_condition_and_only_conditioned_denies() 
     assert key_read.widest({"Statement": denied})["Statement"] == [denied]
 
 
+GRANT = {"Action": "ssm:*", "Resource": "*", "Condition": {"a": {}}}
+
+
 @pytest.mark.parametrize(
-    "document",
+    ("document", "message"),
     [
-        [{"Effect": "Allow", "Action": "ssm:*", "Resource": "*"}],
-        "{}",
-        None,
-        {"Statement": "Allow ssm:*"},
-        {"Statement": 7},
-        {"Statement": ["Allow ssm:*"]},
+        ([{"Effect": "Allow", "Action": "ssm:*", "Resource": "*"}], "is not a JSON object"),
+        ("{}", "is not a JSON object"),
+        (None, "is not a JSON object"),
+        ({}, "with no Statement"),
+        ({"statement": [{"Effect": "Allow", **GRANT}]}, "with no Statement"),
+        ({"Statement": 7}, "statements that are not a JSON list"),
+        ({"Statement": "Allow ssm:*"}, "statements that are not a JSON list"),
+        ({"Statement": ["Allow ssm:*"]}, "statement that is not a JSON object"),
+        ({"Statement": [{"Effect": "allow", **GRANT}]}, "Effect is not Allow or Deny"),
+        ({"Statement": [GRANT]}, "Effect is not Allow or Deny"),
     ],
 )
-def test_a_document_that_is_not_an_object_raises_rather_than_granting_nothing(document) -> None:
-    with pytest.raises(ValueError):
+def test_a_malformed_document_raises_rather_than_granting_nothing(document, message) -> None:
+    with pytest.raises(ValueError, match=message):
         key_read.widest(document)
+
+
+def test_the_widest_reading_keeps_the_other_shapes_the_grammar_allows() -> None:
+    allow = {"Effect": "Allow", "NotAction": "iam:*", "NotResource": "x", "Principal": "*"}
+    deny = {"Effect": "Deny", "NotAction": "ssm:*", "Resource": "*"}
+    assert key_read.widest({"Statement": [allow, deny]})["Statement"] == [allow, deny]
+
+
+def test_a_role_whose_policy_is_malformed_prints_a_failed_line_and_exits_failed() -> None:
+    iam = Simulator([role("ithildin-shadow-data")], lacking=("x:y",), documents=[{}])
+    code, out = run(
+        ["inside", "--environment", "shadow", "--profile", "p"],
+        opener(Opened(ACCOUNT, iam, Ssm("AccessDeniedException")))[0],
+    )
+    assert code == key_read.FAILED
+    assert out.splitlines()[0].startswith("FAILED: role ithildin-shadow-data ")
+    assert out.splitlines()[0].endswith("(a policy document with no Statement)")
 
 
 def test_a_role_whose_policy_is_not_an_object_fails() -> None:
@@ -661,6 +685,31 @@ def test_every_page_of_a_custom_simulation_is_read() -> None:
         ("ssm:GetParameter", KEY_ARN, "implicitDeny", ()),
         ("ssm:GetParameterHistory", KEY_ARN, "allowed", ()),
     ]
+
+
+@pytest.mark.parametrize("left_out", ["EvalResourceDecision", "EvalResourceName"])
+@pytest.mark.parametrize("method", ["decisions", "custom_decisions"])
+def test_a_resources_own_result_with_a_field_left_out_raises(method, left_out) -> None:
+    each = {"EvalResourceName": KEY_ARN, "EvalResourceDecision": "implicitDeny"}
+    del each[left_out]
+    result = {
+        "EvalActionName": "ssm:GetParameter",
+        "EvalDecision": "implicitDeny",
+        "ResourceSpecificResults": [each],
+    }
+    answers = IamAnswers(Paged([{"EvaluationResults": [result]}]))
+    with pytest.raises(IamUnanswered) as raised:
+        getattr(answers, method)("r", ["ssm:GetParameter"], [KEY_ARN])
+    assert str(raised.value) == "KeyError"
+
+
+@pytest.mark.parametrize("results", [None, ["not a result"]])
+@pytest.mark.parametrize("method", ["decisions", "custom_decisions"])
+def test_a_simulation_page_of_the_wrong_shape_raises(method, results) -> None:
+    answers = IamAnswers(Paged([{"EvaluationResults": results}]))
+    with pytest.raises(IamUnanswered) as raised:
+        getattr(answers, method)("r", ["ssm:GetParameter"], [KEY_ARN])
+    assert str(raised.value) == "TypeError"
 
 
 def test_a_custom_simulation_with_a_decision_left_out_raises() -> None:

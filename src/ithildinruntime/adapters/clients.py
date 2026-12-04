@@ -403,7 +403,7 @@ class IamAnswers:
                         )
                         for each in result.get("ResourceSpecificResults") or ()
                     ]
-        except (BotoCoreError, ClientError, KeyError) as error:
+        except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as error:
             raise IamUnanswered(_code(error)) from None
         return found
 
@@ -457,7 +457,7 @@ class IamAnswers:
                         )
                         for each in result.get("ResourceSpecificResults") or ()
                     ]
-        except (BotoCoreError, ClientError, KeyError) as error:
+        except (BotoCoreError, ClientError, KeyError, TypeError, ValueError) as error:
             raise IamUnanswered(_code(error)) from None
         return found
 
