@@ -243,6 +243,40 @@ LAUNCHES = [
 ]
 
 
+# The wildcards a file may name beyond the actions its cases and the module's lists hold.
+# Every other action a file names must be one of those, exactly, so a wildcard that covers
+# a case but reaches past it, such as ec2:* in the VM's statement, fails.
+WILDCARDS = {
+    "RefuseChangingWhoActsAsExecution": [
+        f"iam:{verb}*"
+        for verb in (
+            "Add",
+            "Attach",
+            "Create",
+            "Delete",
+            "Detach",
+            "Put",
+            "Remove",
+            "Set",
+            "Tag",
+            "Untag",
+            "Update",
+        )
+    ],
+    "RefuseRemoteSessionsAndCommands": ["drs:*", "mgn:*"],
+}
+
+
+def _module_patterns(sid: str) -> set[str]:
+    """The actions a statement of the module's pinned role policies lists, as written."""
+    found: set[str] = set()
+    for pinned in PINNED.glob("*/*.json"):
+        for statement in _listed_statements(json.loads(pinned.read_text())):
+            if statement.get("Sid") == sid:
+                found.update(_listed(statement["Action"]))
+    return found
+
+
 def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]:
     """Each statement's Sid, the requests it must refuse, and the principals it spares."""
     others = [e for e in ENVIRONMENTS if e != environment]
@@ -372,6 +406,14 @@ def needed(environment: str) -> list[tuple[str, str, str]]:
         ),
         (role("stand-in-administrator"), "s3:PutObject", "arn:aws:s3:::ithildin-bucket/x"),
         (role("stand-in-administrator"), "ssm:PutParameter", _parameter("elsewhere/x")),
+        # A read or write on each service a statement covers, so a wildcard over that
+        # service, which reaches the statement's own cases too, fails.
+        (role("stand-in-administrator"), "ec2:DescribeInstances", "*"),
+        (role("stand-in-administrator"), "autoscaling:DescribeAutoScalingGroups", "*"),
+        (role("stand-in-administrator"), "imagebuilder:GetImage", "*"),
+        (role("stand-in-administrator"), "iam:GetRole", ours(environment, "execution")),
+        (role("stand-in-administrator"), "iam:CreateRole", ours(environment, "strategy")),
+        (role("stand-in-administrator"), "iam:PassRole", ours(environment, "image")),
     ]
 
 
@@ -400,13 +442,17 @@ def problems(environment: str, text: str) -> list[str]:
                     found.append(f"{sid}: {principal} is refused {action} on {resource} by {said}")
                 elif principal not in spared and sid not in said:
                     found.append(f"{sid}: {principal} is not refused {action} on {resource}")
-    # Each action and resource a statement names reaches one of its cases, so a statement
-    # widened by a new action or resource, which no case asks about, fails.
+    # Each action a statement names is one its cases or the module's lists name, or one of
+    # its declared wildcards, and each resource reaches one of its cases, so a statement
+    # widened by a new action or resource fails.
     for statement in _listed_statements(policy):
-        requests = expected.get(statement.get("Sid"), ([], set()))[0]
+        sid = statement.get("Sid")
+        requests = expected.get(sid, ([], set()))[0]
+        named = {a.lower() for a, _ in requests}
+        named |= {a.lower() for a in (*_module_patterns(sid), *WILDCARDS.get(sid, []))}
         for action in _listed(statement["Action"]):
-            if not any(fnmatchcase(a.lower(), action.lower()) for a, _ in requests):
-                found.append(f"{statement.get('Sid')}: no case asks about {action}")
+            if action.lower() not in named:
+                found.append(f"{sid}: no case or list names {action}")
         for resource in _listed(statement["Resource"]):
             if not any(fnmatchcase(r, resource) for _, r in requests):
                 found.append(f"{statement.get('Sid')}: no case asks about {resource}")
@@ -617,6 +663,26 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
     "a parameter write refused to the owner by another statement": _add_action(
         "RefuseRecursiveParameterReads", "ssm:PutParameter"
     ),
+    "the VM's statement widened to every EC2 action": _add_action("RefuseChangingTheVM", "ec2:*"),
+    "the VM's statement widened to every EC2 creation": _add_action(
+        "RefuseChangingTheVM", "ec2:Create*"
+    ),
+    "the sessions' statement widened to every Systems Manager start": _add_action(
+        "RefuseRemoteSessionsAndCommands", "ssm:Start*"
+    ),
+    "the VM's statement widened to every Image Builder action": _add_action(
+        "RefuseChangingTheVM", "imagebuilder:*"
+    ),
+    "the VM's statement widened to every Auto Scaling action": _add_action(
+        "RefuseChangingTheVM", "autoscaling:*"
+    ),
+    "the IAM writes widened to every resource": _set_resource(
+        "RefuseChangingWhoActsAsExecution", "*"
+    ),
+    "the IAM writes widened to every IAM action": _add_action(
+        "RefuseChangingWhoActsAsExecution", "iam:*"
+    ),
+    "the pass refusal widened to every role": _set_resource("RefusePassingTheVMsRole", "*"),
     "a session document's rewrite left out": _drop_action(
         "RefuseRemoteSessionsAndCommands", "ssm:UpdateDocument"
     ),
