@@ -26,10 +26,10 @@ its tests show it works.
   recorded quotes would be refused.
 - [docs/halts-and-drills.md](docs/halts-and-drills.md) holds the steps of a sort
   and every drill.
-- [infra/](infra/) holds the test environment's OpenTofu configuration, which
-  [.github/workflows/infra.yml](.github/workflows/infra.yml) checks on every pull
-  request, as the required `infra` check, and applies after each merge that
-  changes it.
+- [infra/](infra/) holds the test, shadow and paper environments' OpenTofu
+  configuration, which [.github/workflows/infra.yml](.github/workflows/infra.yml)
+  checks on every pull request, as the required `infra` check, and applies after
+  each merge that changes it.
 - The issue tracker holds the scope of everything unbuilt.
 - The [build board](https://l3a0.github.io/ithildin-runtime/) shows what is
   in flight and what to take next, rebuilt from the tracker.
