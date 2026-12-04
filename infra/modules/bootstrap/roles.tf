@@ -25,7 +25,7 @@
 # 5. One role per process that calls AWS, each trusting only the VM's role by its exact
 #    ARN: the supervisor and the seven workers. The forwarder calls no AWS service, so it
 #    has none.
-# 5. Where another environment promotes into this one, the promotion job's role and the
+# 6. Where another environment promotes into this one, the promotion job's role and the
 #    route of the promotion check, which promotion.tf holds.
 #
 # Three inputs set how an environment differs. apply_changes_vm makes the apply role the VM
@@ -154,7 +154,8 @@ locals {
       # association and an Instance Connect key are refused too. A change to the VM's user
       # data, its launch template or its group also runs code on it, which refuse_vm_changes
       # below refuses to every role here but the one that changes the VM: the apply role
-      # where apply_changes_vm is set, and the VM change role where it is not.
+      # where apply_changes_vm is set, and the VM change role where it is not. The promotion
+      # check's route role carries none of these, because it may only send its page.
       Sid    = "RefuseRemoteSessionsAndCommands"
       Effect = "Deny"
       Action = [

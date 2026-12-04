@@ -104,7 +104,7 @@ run "the_apply_role_trusts_infra_yml_in_the_paper_environment_on_main_and_paper_
     error_message = "Paper's apply role is not named ithildin-paper-apply."
   }
 
-  # Paper's pin is written only by the promotion job, which #398 adds.
+  # Paper's pin is written only by the promotion job, whose role promotion.tf makes here.
   assert {
     condition     = length(aws_iam_role.deploy) == 0 && length(aws_iam_role_policy.deploy) == 0
     error_message = "Paper has a deploy role."
@@ -382,7 +382,8 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
 
   # Pinned apart from the whole files, so an edit that drops a refusal from one file and the
   # policy together still fails. On paper the apply role is no VM change credential, so it
-  # carries RefuseChangingTheVM like every role but the VM change role.
+  # carries RefuseChangingTheVM like every role but the VM change role and the promotion
+  # check's route role, which may only send its page.
   assert {
     condition = alltrue([for p in concat(
       [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.promotion[0].policy],

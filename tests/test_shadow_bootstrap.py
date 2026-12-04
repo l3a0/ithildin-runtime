@@ -577,9 +577,14 @@ PAPER_REFUSING_ROLES = [r for r in PAPER_ROLES if r != "promotion-route"]
 
 def test_the_promotion_checks_route_role_may_only_send_its_page() -> None:
     statements = _policy("promotion-route", PAPER_POLICIES)
-    assert [(s["Effect"], s["Action"]) for s in statements] == [
-        ("Allow", ["events:InvokeApiDestination"])
+    destination = (
+        "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-paper-push/"
+        "11111111-2222-3333-4444-555555555555"
+    )
+    assert [(s["Effect"], s["Action"], s["Resource"]) for s in statements] == [
+        ("Allow", ["events:InvokeApiDestination"], [destination])
     ]
+    assert all(set(s) <= {"Sid", "Effect", "Action", "Resource"} for s in statements)
 
 
 def _inline_alone(role: str, action: str, resource: str) -> bool:

@@ -734,6 +734,18 @@ def test_the_reviewer_is_set_before_main_may_deploy_to_paper_vm_and_checked_afte
     ]
 
 
+def test_paper_vm_is_the_last_environment_the_script_makes() -> None:
+    # A first run stops at paper-vm's bypass check, so every other environment comes first,
+    # or that stop would leave it unmade.
+    text = SCRIPT.read_text()
+    calls = re.findall(r"^(?:limit_environment_to_main|require_owner_review) \S+.*$", text, re.M)
+    environments = [call.split()[1] for call in calls]
+    assert environments[-3:] == ["paper-vm"] * 3
+    assert "paper-vm" not in environments[:-3]
+    assert environments.index("paper-promotion") < len(environments) - 3
+    assert text.index(calls[-1]) < text.index("# --- Reserved human steps")
+
+
 def test_the_environment_the_script_makes_is_the_one_the_vm_change_role_trusts() -> None:
     roles = (ROOT / "infra" / "modules" / "bootstrap" / "roles.tf").read_text()
     assert ":environment:${local.environment}-vm:job_workflow_ref:" in roles
