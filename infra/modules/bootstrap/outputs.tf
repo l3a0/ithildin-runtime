@@ -27,3 +27,8 @@ output "route_boundary_arn" {
   description = "The boundary the session-ready check's route role must take, which the environment hands infra/modules/session_ready."
   value       = aws_iam_policy.route_boundary.arn
 }
+
+output "promotion_role_arn" {
+  description = "The promotion role's ARN, for the promotion GitHub environment's AWS_<ENVIRONMENT>_PROMOTION_ROLE_ARN secret and the source environment's bucket, or null where no environment promotes into this one."
+  value       = one(aws_iam_role.promotion[*].arn)
+}

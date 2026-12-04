@@ -93,3 +93,36 @@ variable "lake_prefix" {
     error_message = "lake_prefix is one folder name of lowercase letters, digits and hyphens."
   }
 }
+
+variable "promote_from" {
+  description = "The environment whose healthy release the promotion job promotes into this one, shadow on paper. It names that environment's bucket and deployment, which the promotion role reads. Null makes no promotion role and no promotion check, as on shadow, whose pin only the deploy job writes."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.promote_from == null || can(regex("^[a-z]+$", var.promote_from))
+    error_message = "promote_from is one word of lowercase letters, such as shadow."
+  }
+}
+
+variable "promotion_workflow" {
+  description = "The one workflow file whose job, in the environment's promotion GitHub environment, the promotion role trusts. Set exactly when promote_from is."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.promotion_workflow == null || can(regex("^[a-z0-9][a-z0-9_-]*\\.yml$", var.promotion_workflow))
+    error_message = "promotion_workflow is a workflow file's name under .github/workflows, such as promote.yml."
+  }
+}
+
+variable "push_destination_arn" {
+  description = "The ARN of the API destination to the environment's push topic, ithildin-<environment>-push, which the owner creates by hand. The promotion check pages through it. Set exactly when promote_from is."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.push_destination_arn == null || can(regex("^arn:aws:events:us-east-1:[0-9]{12}:api-destination/ithildin-[a-z]+-push/[A-Za-z0-9-]+$", var.push_destination_arn))
+    error_message = "The push destination is an EventBridge API destination's ARN, named ithildin-<environment>-push, in us-east-1."
+  }
+}

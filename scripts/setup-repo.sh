@@ -4,15 +4,16 @@
 # l3a0/repo-template at commit 4bb3f7f301300ed3f86a4992e6792fba3f7d3ed7,
 # the merge of l3a0/repo-template#26. Three changes are local: this
 # paragraph, the closing note naming repo-template's README.md, since this
-# repo's README has no seeding section, and the `test`, `shadow` and `paper`
+# repo's README has no seeding section, the `test`, `shadow` and `paper`
 # environments, which .github/workflows/infra.yml applies each environment's
-# infrastructure in.
+# infrastructure in, and the `paper-promotion` environment, which
+# .github/workflows/promote.yml promotes to paper from.
 # .github/labels.json comes unchanged from the same commit. "This template"
 # below means l3a0/repo-template.
 #
 # Apply this template's GitHub-side policy to a repository.
 #
-# Eight things live on GitHub rather than in tracked files, so a fresh clone of
+# Nine things live on GitHub rather than in tracked files, so a fresh clone of
 # the template carries none of them.
 #
 # 1. The branch ruleset that makes `main` require a pull request, read from
@@ -26,6 +27,8 @@
 # 6. The test environment, limited to `main` the same way, with no reviewer.
 # 7. The shadow environment, limited to `main` the same way, with no reviewer.
 # 8. The paper environment, limited to `main` the same way, with no reviewer.
+# 9. The paper-promotion environment, limited to `main` the same way, with no
+#    reviewer.
 #
 # Reading the first two from the repo's own files keeps those files the source
 # of truth.
@@ -291,6 +294,18 @@ limit_environment_to_main shadow
 # apply role's ARN and the state bucket, are the owner's to set, as
 # docs/what-a-person-runs.md says, so no tracked file names the paper account.
 limit_environment_to_main paper
+
+# --- The paper-promotion environment ----------------------------------------
+# promote.yml's scheduled job promotes shadow's healthy release to paper in this
+# environment. The promotion role's trust names it, so only a job on `main` in
+# it reaches the role. It has no reviewer, because the owner's merge is the
+# approval and the job runs on a schedule, up to 56 slots a night that would
+# each wait for one. The only reviewer available is also the login agents run
+# on, so a reviewer would stop nothing that instruction does not. Its two
+# secrets, the promotion role's ARN and healthchecks.io's read-only key, are
+# the owner's to set, as docs/what-a-person-runs.md says, and no other job
+# reads the key.
+limit_environment_to_main paper-promotion
 
 # --- Reserved human steps ----------------------------------------------------
 # A pointer rather than a copy. This script is kept and re-run by every repo
