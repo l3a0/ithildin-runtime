@@ -721,11 +721,11 @@ def unopened(account: Account, strategy: str | None, error: Unreachable) -> Unre
     """A stop whose account's session did not open, so this run wrote nothing.
 
     `strategy` is None for `switch pull` and the strategy for `strategy off`. The
-    line says what this run did not do, since an earlier stop may still stand,
-    and names a step that does not open the session again. Every command of the
-    tool opens the same session, so on shadow the step for either stop is the
-    switch written by hand, and on an account with a broker it is the broker's
-    own console. An account with no broker gets no step.
+    line says what this run did not do, since an earlier stop may still stand.
+    The session's own line already names its cure, and every step that reaches
+    the bucket, by the tool or by hand, needs the same sign-in. So the line adds
+    a step only where one needs no AWS sign-in: the broker's own console, on an
+    account with a broker.
     """
     what = (
         "this run did not pull the switch"
@@ -733,14 +733,9 @@ def unopened(account: Account, strategy: str | None, error: Unreachable) -> Unre
         else f"this run did not turn {strategy} off"
     )
     said = f"{error}. Nothing was written, so {what}"
-    if account.mode in _NO_BROKER:
+    if account.mode in _NO_BROKER or account.mode is Mode.SHADOW:
         return Unreachable(said)
-    if account.mode is Mode.SHADOW:
-        step = _console(account, stands=False)
-        if strategy is not None:
-            step = f"to stop the whole account, {step}"
-    else:
-        step = _CONSOLE if strategy is None else _RESTING
+    step = _CONSOLE if strategy is None else _RESTING
     return Unreachable(f"{said}. Meanwhile, {step}")
 
 

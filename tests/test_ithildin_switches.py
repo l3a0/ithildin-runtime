@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import io
 import json
-from dataclasses import replace
 from datetime import timedelta
 
 import pytest
@@ -1977,26 +1976,18 @@ def unopened_stop(name: str, account: str = NAME) -> str:
     return err.getvalue()
 
 
-BY_HAND = switches._console(replace(PAPER, mode=Mode.SHADOW), stands=False)
 WHAT = {"pull": "this run did not pull the switch", "off": f"this run did not turn {CHAN} off"}
 
 
-@pytest.mark.parametrize(
-    ("name", "meanwhile"),
-    [
-        ("pull", f"Meanwhile, {BY_HAND}"),
-        ("off", f"Meanwhile, to stop the whole account, {BY_HAND}"),
-    ],
-)
-def test_a_stop_whose_session_does_not_open_says_this_run_wrote_nothing_and_what_to_do(
-    name: str, meanwhile: str, monkeypatch
+@pytest.mark.parametrize("name", ["pull", "off"])
+def test_a_stop_on_shadow_whose_session_does_not_open_says_this_run_wrote_nothing(
+    name: str, monkeypatch
 ) -> None:
-    """The step never runs the tool again, since every command opens the same session."""
+    """The session's line names its cure, and a write by hand needs the same sign-in."""
     monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
     assert unopened_stop(name) == (
-        f"ithildin: not reached: {UNOPENED}. Nothing was written, so {WHAT[name]}. {meanwhile}\n"
+        f"ithildin: not reached: {UNOPENED}. Nothing was written, so {WHAT[name]}\n"
     )
-    assert "--account" not in meanwhile
 
 
 @pytest.mark.parametrize(
