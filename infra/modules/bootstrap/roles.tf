@@ -1093,7 +1093,7 @@ resource "aws_iam_role_policy" "vm" {
 
 # -- the image build's role ---------------------------------------------------------
 
-# EC2 Image Builder bakes the VM's image, from infra/<environment>/vm_image.tf, on a build
+# EC2 Image Builder bakes the VM's image, from infra/modules/vm/vm_image.tf, on a build
 # instance that holds this role, only where apply_changes_vm is set. The build reaches the
 # internet for its packages and needs no AWS resource of the environment's.
 resource "aws_iam_role" "image" {

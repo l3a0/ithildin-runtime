@@ -328,7 +328,8 @@ output "vm" {
     image_key       = local.image_key
     start_up_bytes  = length(local.start_up)
     # A tuple, as the list the configuration gave before the move was, so the output's
-    # type does not change. keys() lists the paths in the order the caller's list does.
+    # type does not change. keys() lists the paths in lexical order, which is the order
+    # shadow's list already has, and infra/shadow/tests/shadow.tftest.hcl holds it.
     host_files       = [for f in keys(var.host_files) : f]
     ubuntu_release   = local.ubuntu_release
     zone_id          = aws_subnet.vm.availability_zone_id

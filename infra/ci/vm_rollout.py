@@ -53,6 +53,10 @@ from collections.abc import Callable, Sequence
 # tests/test_vm_rollout.py holds them to that call.
 GROUP = "module.vm.aws_autoscaling_group.vm"
 TEMPLATE = "module.vm.aws_launch_template.vm"
+# The kinds of the group and the template. A delete of either is refused at any address,
+# so a move that leaves one behind, or a revert that drops a move, cannot pass by being
+# at an address GROUP and TEMPLATE do not name.
+KINDS = ("aws_autoscaling_group", "aws_launch_template")
 POLL = 30.0
 # AWS's terminal states of an instance refresh.
 ENDED = {"Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFailed"}
@@ -81,14 +85,17 @@ def aws(args: Sequence[str]) -> dict:
 
 def classify(plan: dict) -> tuple[str, int]:
     """What the plan does to the VM, and the template's newest version before it."""
+    for change in plan.get("resource_changes", []):
+        kind = change.get("type")
+        if kind in KINDS or change["address"] in (GROUP, TEMPLATE):
+            if "delete" in change["change"]["actions"]:
+                address = change["address"]
+                raise SystemExit(f"the plan deletes or replaces {address}, which no apply may do")
     changes = {
         change["address"]: change["change"]
         for change in plan.get("resource_changes", [])
         if change["address"] in (GROUP, TEMPLATE)
     }
-    for address, change in changes.items():
-        if "delete" in change["actions"]:
-            raise SystemExit(f"the plan deletes or replaces {address}, which no apply may do")
     before = (changes.get(TEMPLATE, {}).get("before") or {}).get("latest_version") or 0
     group = changes.get(GROUP, {})
     if "create" in group.get("actions", []):

@@ -61,6 +61,29 @@ def test_a_plan_that_deletes_or_replaces_the_vm_is_refused(target, actions) -> N
         rollout.classify(plan(**{target: actions}))
 
 
+@pytest.mark.parametrize(
+    ("kind", "address"),
+    [
+        ("aws_autoscaling_group", "aws_autoscaling_group.vm"),
+        ("aws_launch_template", "aws_launch_template.vm"),
+        ("aws_autoscaling_group", "module.other.aws_autoscaling_group.vm"),
+    ],
+)
+def test_a_delete_of_the_group_or_the_template_is_refused_at_any_address(kind, address) -> None:
+    """A move with no moved block, or a revert of one, plans a delete at the old address.
+
+    The apply role may delete neither, so the apply would fail part way, after its creates.
+    """
+    moved = {
+        "address": rollout.GROUP,
+        "type": "aws_autoscaling_group",
+        "change": {"actions": ["create"]},
+    }
+    left = {"address": address, "type": kind, "change": {"actions": ["delete"]}}
+    with pytest.raises(SystemExit, match=f"deletes or replaces {re.escape(address)},"):
+        rollout.classify({"resource_changes": [moved, left]})
+
+
 class Clock:
     def __init__(self) -> None:
         self.now = 0.0
@@ -247,6 +270,9 @@ def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() ->
     module = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
     calls = re.findall(r'^module "(\w+)" \{\n  source = "\.\./modules/vm"$', shadow, re.MULTILINE)
     assert calls == ["vm"]
+    assert rollout.GROUP == "module.vm.aws_autoscaling_group.vm"
+    assert rollout.TEMPLATE == "module.vm.aws_launch_template.vm"
+    assert rollout.KINDS == ("aws_autoscaling_group", "aws_launch_template")
     for address in (rollout.GROUP, rollout.TEMPLATE):
         call, kind, name = address.removeprefix("module.").split(".")
         assert call == "vm"

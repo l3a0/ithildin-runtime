@@ -14,9 +14,11 @@ variable "name_prefix" {
   type        = string
   nullable    = false
 
+  # The environment's bootstrap grants every name from ithildin-<environment>, so a prefix
+  # of another environment plans names its apply role is refused.
   validation {
-    condition     = can(regex("^ithildin-[a-z]+$", var.name_prefix))
-    error_message = "name_prefix is ithildin- and one lowercase word, such as ithildin-shadow."
+    condition     = var.name_prefix == "ithildin-${var.environment}"
+    error_message = "name_prefix is ithildin-<environment>, the prefix the environment's bootstrap grants."
   }
 }
 

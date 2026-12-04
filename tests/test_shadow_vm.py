@@ -78,9 +78,11 @@ def test_the_group_and_its_hook_are_the_names_the_provisioning_step_reads() -> N
 def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
     """The module's tftest pins each resource of shadow's VM, so it plans with shadow's names.
 
-    Shadow's own tftest reads only the module's outputs, so this is what holds every other
-    setting of shadow's VM: an input shadow's call changes without the module's test would
-    otherwise leave that test checking a VM shadow does not run.
+    Shadow's own tftest reads only the module's outputs, so this holds the inputs shadow's
+    call gives to what the module's test plans with: the names and the capacity as literals,
+    and the commit, the lake and the host files as shadow's own variables and checkout. An
+    input shadow's call changes without the module's test would otherwise leave that test
+    checking a VM shadow does not run.
     """
     test = (MODULE / "tests" / "vm.tftest.hcl").read_text()
     block = test[test.index("\nvariables {\n") :]
@@ -90,7 +92,27 @@ def test_the_modules_test_runs_with_the_inputs_shadows_call_gives() -> None:
         assert found == [argument(name)], name
     assert re.findall(r"^  capacity\s*=\s*(\d+)$", block, re.MULTILINE) == [local("vm_capacity")]
     assert argument("capacity") == "local.vm_capacity"
+    for name in ("host_commit", "lake_bucket", "lake_prefix"):
+        assert argument(name) == f"var.{name}", name
+    assert argument("host_files") == "local.host_sha256"
     assert len(re.findall(r'^module "\w+" \{', CALL, re.MULTILINE)) == 1
+
+
+def test_shadows_moved_blocks_carry_every_resource_of_its_vm_into_the_module() -> None:
+    """Each resource shadow held at its root before the move keeps its place in the state.
+
+    A resource whose moved block is missing or wrong plans a delete at its old address and
+    a create in the module. The apply role may delete none of the VM's resources, so the
+    apply would fail after its creates, and the delete of the group or the template would
+    be refused by vm_rollout.py's classify before that.
+    """
+    module = "\n".join(p.read_text() for p in sorted(MODULE.glob("*.tf")))
+    declared = set(re.findall(r'^resource "(\w+)" "(\w+)" \{', module, re.MULTILINE))
+    moved = re.findall(r"^moved \{\n  from = (\S+)\n  to   = (\S+)\n\}", CALL, re.MULTILINE)
+    assert len(moved) == CALL.count("moved {") == 14
+    assert {source for source, _ in moved} == {f"{kind}.{name}" for kind, name in declared}
+    for source, target in moved:
+        assert target == f"module.vm.{source}"
 
 
 def test_the_hooks_heartbeat_outlasts_the_install_and_every_unit_the_hook_waits_on() -> None:

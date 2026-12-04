@@ -1,7 +1,8 @@
 # Plan-mode checks on the VM the module makes, against literals, under a mock provider. The
 # file's variables are the inputs infra/shadow/vm.tf's call gives, with stand-ins for the
 # host's files, its commit and the lake, and tests/test_shadow_vm.py holds the two equal. So
-# every run below pins shadow's VM as the configuration made it before it moved here.
+# every run that keeps them pins shadow's VM as the configuration made it before it moved
+# here. The runs that set paper's inputs check that nothing here is shadow's alone.
 # infra/shadow/tests/shadow.tftest.hcl checks what shadow's own outputs show.
 
 mock_provider "aws" {
@@ -706,4 +707,129 @@ run "an_image_baked_for_the_environment_is_refused_on_another" {
   }
 
   expect_failures = [aws_launch_template.vm]
+}
+
+# Paper's image build, under paper's names and the profile paper's bootstrap creates.
+run "another_environment_builds_its_image_under_its_own_names_and_profile" {
+  command = plan
+
+  variables {
+    environment = "paper"
+    name_prefix = "ithildin-paper"
+  }
+
+  override_data {
+    target = data.aws_ami_ids.built
+    values = {
+      ids = []
+    }
+  }
+
+  override_data {
+    target = data.aws_ami.vm
+    values = {
+      architecture = "arm64"
+      tags = {
+        "ithildin:environment"  = "paper"
+        "ithildin:parent-image" = "ami-031e7294c1e3c8a56"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_imagebuilder_infrastructure_configuration.vm[0].instance_profile_name == "ithildin-paper-image"
+      && aws_imagebuilder_infrastructure_configuration.vm[0].description == "Where paper's VM image is built."
+      && aws_imagebuilder_infrastructure_configuration.vm[0].resource_tags["ithildin:environment"] == "paper"
+      && aws_imagebuilder_component.vm[0].name == "ithildin-paper-vm-${output.vm.image_key}"
+      && aws_imagebuilder_image_recipe.vm[0].name == aws_imagebuilder_component.vm[0].name
+      && aws_imagebuilder_distribution_configuration.vm[0].name == aws_imagebuilder_component.vm[0].name
+      && aws_imagebuilder_infrastructure_configuration.vm[0].name == aws_imagebuilder_component.vm[0].name
+    )
+    error_message = "Paper's image build does not run under ithildin-paper-image, or its records are not named ithildin-paper-vm-<key>."
+  }
+
+  assert {
+    condition = alltrue([
+      for d in aws_imagebuilder_distribution_configuration.vm[0].distribution : (
+        one(d.ami_distribution_configuration).name == "ithildin-paper-vm-${output.vm.image_key}-{{ imagebuilder:buildDate }}"
+        && one(d.ami_distribution_configuration).ami_tags["Name"] == "ithildin-paper-vm"
+        && one(d.ami_distribution_configuration).ami_tags["ithildin:environment"] == "paper"
+      )
+    ])
+    error_message = "Paper's image is not named for paper or does not carry paper's tag."
+  }
+}
+
+run "a_name_prefix_of_another_environment_is_refused" {
+  command = plan
+
+  variables {
+    environment = "paper"
+    name_prefix = "ithildin-shadow"
+  }
+
+  expect_failures = [var.name_prefix]
+}
+
+run "an_environment_that_is_not_one_lowercase_word_is_refused" {
+  command = plan
+
+  variables {
+    environment = "Shadow"
+  }
+
+  expect_failures = [var.environment]
+}
+
+run "a_host_file_without_its_sha256_is_refused" {
+  command = plan
+
+  variables {
+    host_files = {
+      "ithildin_host.py" = "not-a-sha256"
+    }
+  }
+
+  expect_failures = [var.host_files]
+}
+
+run "no_host_file_is_refused" {
+  command = plan
+
+  variables {
+    host_files = {}
+  }
+
+  expect_failures = [var.host_files]
+}
+
+run "a_host_commit_that_is_no_full_sha_is_refused" {
+  command = plan
+
+  variables {
+    host_commit = "main"
+  }
+
+  expect_failures = [var.host_commit]
+}
+
+run "a_lake_bucket_that_is_no_s3_bucket_name_is_refused" {
+  command = plan
+
+  variables {
+    lake_bucket = "Example_Lake"
+  }
+
+  expect_failures = [var.lake_bucket]
+}
+
+run "a_lake_prefix_of_more_than_one_folder_is_refused" {
+  command = plan
+
+  variables {
+    lake_prefix = "lake/raw"
+  }
+
+  expect_failures = [var.lake_prefix]
 }
