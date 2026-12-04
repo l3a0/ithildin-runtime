@@ -173,7 +173,7 @@ for each bought module and what slice 1 uses instead.
 ### The owner (human)
 
 Product owner and the only person who can put capital at risk. Sets the order
-of the backlog, rules on questions an issue reserves, merges, which deploys to shadow and paper, deploys to live by hand, and switches anything to live. Moving agents off the owner's admin login is deferred, and [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds that work. Until the move, hard limit 1, that no agent places a live order or moves money, and hard limit 6, that the owner merges, hold by instruction alone. `main`'s ruleset stops every login pushing straight to `main` while it stands, though the same admin login can change the ruleset itself. Two more
+of the backlog, rules on questions an issue reserves, merges, which deploys to shadow and paper, deploys to live by hand, and switches anything to live. Moving agents off the owner's admin login is deferred, and [#32](https://github.com/l3a0/ithildin-runtime/issues/32) holds that work. Until the move, hard limit 1, that no agent places a live order or moves money, and hard limit 6, that the owner merges, hold by instruction alone. `main`'s ruleset refuses a push straight to `main`, though the admin login can change the repository's settings and undo that. Two more
 actions are the owner's alone in live trading: releasing a loss stop or the
 kill switch once it has fired, apart from the kill switch pull a live drill
 the owner approved makes and clears, and switching a strategy back on. In shadow
