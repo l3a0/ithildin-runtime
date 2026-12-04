@@ -24,7 +24,10 @@ from ithildinruntime.adapters import (
     CannotNarrow,
     IamAnswers,
     IamUnanswered,
+    NoLogin,
+    NoProfile,
     NoRole,
+    RoleNotOpened,
     SsmAnswers,
     clients,
 )
@@ -778,13 +781,26 @@ def test_inside_whose_listing_fails_is_unrun() -> None:
     assert code == key_read.UNRUN and "IamUnanswered" in said
 
 
-def test_a_session_that_cannot_be_opened_is_unrun_naming_no_account() -> None:
+@pytest.mark.parametrize(
+    ("error", "line"),
+    [
+        (RoleNotOpened("AccessDenied"), "RoleNotOpened: STS did not open the role (AccessDenied)"),
+        (NoLogin("owner"), "NoLogin: no AWS login was found for profile owner"),
+        (NoProfile("owner"), "NoProfile: the AWS config holds no profile owner"),
+        # Any other error loading the login is named by its type alone.
+        (
+            ClientError({"Error": {"Code": "AccessDenied", "Message": ACCOUNT}}, "AssumeRole"),
+            "the session could not be opened (ClientError)",
+        ),
+    ],
+)
+def test_a_session_that_cannot_be_opened_is_unrun_naming_no_account(error, line: str) -> None:
     def opened(profile, region, policy, name):
-        raise ClientError({"Error": {"Code": "AccessDenied", "Message": ACCOUNT}}, "AssumeRole")
+        raise error
 
     code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
     assert code == key_read.UNRUN and ACCOUNT not in said
-    assert said == "unrun: the session could not be opened (ClientError)\n"
+    assert said == f"unrun: {line}\n"
 
 
 def test_a_session_with_no_credentials_is_unrun_naming_the_error() -> None:

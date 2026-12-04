@@ -1178,12 +1178,11 @@ def test_an_unmatched_entrys_time_that_cannot_be_read_is_said(answer, code) -> N
 def test_a_login_botocore_cannot_load_ends_unreached_and_asks_to_sign_in(monkeypatch) -> None:
     import ithildinruntime.runtime.ithildin as tool
 
-    class Expired:
-        def method(self):
-            raise RuntimeError("Unable to load a existing login session")
+    def expired(*given):
+        raise RuntimeError("Unable to load a existing login session")
 
     monkeypatch.setattr(tool, "profile_source", lambda profile: "ithildin-owner")
-    monkeypatch.setattr(tool, "of_login", lambda *given: Expired())
+    monkeypatch.setattr(tool, "of_profile", expired)
     out, err = io.StringIO(), io.StringIO()
     assert ithildin.main(["status"], out=out, err=err) == ithildin.UNREACHABLE
     assert err.getvalue() == (
@@ -1242,12 +1241,11 @@ def test_a_login_that_needs_the_extra_installed_says_to_run_with_it(monkeypatch)
     class MissingDependencyException(Exception):
         pass
 
-    class Bare:
-        def method(self):
-            raise MissingDependencyException("botocore[crt] is needed")
+    def bare(*given):
+        raise MissingDependencyException("botocore[crt] is needed")
 
     monkeypatch.setattr(tool, "profile_source", lambda profile: "ithildin-owner")
-    monkeypatch.setattr(tool, "of_login", lambda *given: Bare())
+    monkeypatch.setattr(tool, "of_profile", bare)
     out, err = io.StringIO(), io.StringIO()
     assert ithildin.main(["status"], out=out, err=err) == ithildin.UNREACHABLE
     assert err.getvalue() == (

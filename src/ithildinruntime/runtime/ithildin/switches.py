@@ -3,10 +3,13 @@
 docs/what-a-person-runs.md's `##### Stop trading` and `##### Resume trading`
 say what each does for a person. Four rules hold for all four.
 
-1. **A stop never waits on anything.** `switch pull` and `strategy off` write
-   their blob first, before STS names the caller, before `release_check.check`
-   and before the journal is read, because the blob is what stops trading:
-   execution reads `switch.json` and `off.json` before each order. Only the
+1. **A stop waits on nothing but its session.** Opening the account's session
+   asks STS to assume the account's role once, as `_tools` in `__init__.py`
+   says, and a stop cannot write without it. Then `switch pull` and
+   `strategy off` write their blob first, before STS names the caller, before
+   `release_check.check` and before the journal is read, because the blob is
+   what stops trading: execution reads `switch.json` and `off.json` before each
+   order. Only the
    entry waits on those. Where one refuses or does not answer, the command
    says the stop stands unjournaled and why, and where an append of the entry
    gets no answer, it reads the journal and says whether the entry is there,
@@ -507,7 +510,7 @@ def _blob(account: Account, reason: str, strategy: str | None = None) -> bytes:
     S3's tag is the MD5 of a body stored in one part, so two pulls of the same
     bytes within one second, the stored time's grain, would read as one pull.
     Nothing reads the members, since the blob stops trading by standing. It
-    names no caller, because the blob is written before STS is asked, and the
+    names no caller, because the blob is written before STS names one, and the
     journal's entry names who. A reason past what an entry holds is cut to that
     length here, so the blob stays small, and the entry's own bound refuses it
     once the blob stands.

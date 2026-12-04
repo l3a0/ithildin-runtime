@@ -1153,10 +1153,11 @@ def test_sts_names_the_caller_and_its_refusal_names_no_account(monkeypatch) -> N
     assert str(said.value) == "STS did not name the caller (ClientError)"
 
 
-# What #425 adds: each account is reached through its own environment's AWS profile.
+# What #425 adds: each account is reached through its own environment's AWS profile, and #474
+# narrows the session the tool opens on each account's role to that account's bucket.
 
-# The owner's profile, which `aws login` signs in, holds no credential here, so a role assumed
-# from it cannot load, as on a laptop that has not signed in.
+# The owner's profile, which `aws login` signs in, holds no credential here, as on a laptop that
+# has not signed in. Each account's profile assumes its role from it.
 CONFIG = """\
 [profile ithildin-owner]
 region = us-east-1
@@ -1166,9 +1167,15 @@ role_arn = arn:aws:iam::000000000000:role/OrganizationAccountAccessRole
 source_profile = ithildin-owner
 
 [profile ithildin-paper]
-aws_access_key_id = PAPERKEY
-aws_secret_access_key = papersecret
+role_arn = arn:aws:iam::111111111111:role/OrganizationAccountAccessRole
+source_profile = ithildin-owner
 """
+SIGNED_IN = CONFIG.replace(
+    "[profile ithildin-owner]\nregion = us-east-1\n",
+    "[profile ithildin-owner]\nregion = us-east-1\naws_access_key_id = OWNERKEY\n"
+    "aws_secret_access_key = ownersecret\n",
+)
+SETUP = "docs/what-a-person-runs.md's `#### How to run the tool`"
 
 
 @pytest.fixture
@@ -1179,10 +1186,55 @@ def aws_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("AWS_PROFILE", raising=False)
     monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
     monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
+    monkeypatch.setenv("AWS_EC2_METADATA_DISABLED", "true")
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("AWS_ACCESS_KEY_ID", "EXPORTEDKEY")
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "exported")
     return config
+
+
+def sts_answers(monkeypatch: pytest.MonkeyPatch, answer) -> list[tuple[str | None, dict]]:
+    """Stand STS in for `of_profile`: each `AssumeRole` is recorded and gets `answer`.
+
+    `answer` is an error to raise, or None for a session's keys. Each record is the access key
+    the source profile's session signs with, and what `AssumeRole` was asked.
+    """
+    import boto3
+
+    from ithildinruntime.adapters import clients
+
+    asked: list[tuple[str | None, dict]] = []
+
+    class Sts:
+        def __init__(self, key: str | None) -> None:
+            self.key = key
+
+        def assume_role(self, **given):
+            asked.append((self.key, given))
+            if answer is not None:
+                raise answer
+            keys = {"AccessKeyId": "ROLEKEY", "SecretAccessKey": "s", "SessionToken": "t"}
+            return {"Credentials": keys}
+
+    class Session(boto3.Session):
+        def client(self, name: str, *args, **kwargs):
+            if name != "sts":
+                return super().client(name, *args, **kwargs)
+            found = self.get_credentials()
+            return Sts(None if found is None else found.access_key)
+
+    monkeypatch.setattr(clients.boto3, "Session", Session)
+    return asked
+
+
+def unreached(argv: list[str]) -> tuple[int, str]:
+    out, err = io.StringIO(), io.StringIO()
+    code = ithildin.main(argv, out=out, err=err)
+    assert out.getvalue() == ""
+    return code, err.getvalue()
+
+
+STOP_CLEAR = ["stop", "clear", "--account", NAME, "--fired", "2", "--reason", "x"]
 
 
 def test_each_account_has_a_profile_named_for_its_environment() -> None:
@@ -1194,86 +1246,160 @@ def test_each_account_has_a_profile_named_for_its_environment() -> None:
     }
 
 
-def test_an_accounts_own_profile_wins_over_keys_exported_into_the_shell(aws_config) -> None:
-    made = ithildin._tools(account("paper1"))
+@pytest.mark.parametrize("name", ["shadow1", "paper1"])
+def test_the_tool_narrows_each_accounts_session_to_its_own_bucket(name: str, monkeypatch) -> None:
+    import boto3
+
+    from ithildinruntime.adapters import AwsClients
+
+    # Another region than every account's, so a region the tool names itself shows.
+    place = replace(account(name), region="eu-west-2")
+    asked = []
+
+    def opened(*given):
+        asked.append(given)
+        session = boto3.Session(aws_access_key_id="a", aws_secret_access_key="s")
+        return AwsClients._of(session)
+
+    monkeypatch.setattr(ithildin, "profile_source", lambda profile: "ithildin-owner")
+    monkeypatch.setattr(ithildin, "of_profile", opened)
+    made = ithildin._tools(place)
+    assert made.store._bucket == place.bucket
+    [(profile, region, policy, session)] = asked
+    assert (profile, region, session) == (f"ithildin-{place.environment}", "eu-west-2", "ithildin")
+    assert json.loads(policy) == {
+        "Version": "2012-10-17",
+        "Statement": [
+            {
+                "Effect": "Allow",
+                "Action": ["s3:DeleteObject", "s3:GetObject", "s3:PutObject"],
+                "Resource": f"arn:aws:s3:::{place.bucket}/*",
+            },
+            {
+                "Effect": "Allow",
+                "Action": ["s3:ListBucket"],
+                "Resource": f"arn:aws:s3:::{place.bucket}",
+            },
+            {"Effect": "Deny", "Action": ["kms:*", "ssm:*", "sts:*"], "Resource": "*"},
+        ],
+    }
+
+
+def test_keys_exported_into_the_shell_never_reach_assume_role(aws_config, monkeypatch) -> None:
+    aws_config.write_text(SIGNED_IN)
+    asked = sts_answers(monkeypatch, None)
+    place = account("paper1")
+    made = ithildin._tools(place)
+    assert asked == [
+        (
+            "OWNERKEY",
+            {
+                "RoleArn": "arn:aws:iam::111111111111:role/OrganizationAccountAccessRole",
+                "RoleSessionName": "ithildin",
+                "Policy": ithildin._policy(place.bucket),
+            },
+        )
+    ]
     clients = made.caller.__self__
-    assert clients._session.get_credentials().access_key == "PAPERKEY"
+    assert clients._session.get_credentials().access_key == "ROLEKEY"
     assert made.store._bucket == "ithildin-runtime-paper"
 
 
 def test_with_no_aws_login_the_tool_names_the_profile_to_sign_in_to(aws_config) -> None:
-    out, err = io.StringIO(), io.StringIO()
-    code = ithildin.main(
-        ["stop", "clear", "--account", NAME, "--fired", "2", "--reason", "x"], out=out, err=err
-    )
-    assert code == ithildin.UNREACHABLE
-    assert err.getvalue() == (
-        "ithildin: not reached: the AWS login of profile ithildin-shadow could not be loaded "
-        "(InvalidConfigError). Sign in with aws login --profile ithildin-owner and run it again\n"
-    )
-
-
-def test_a_profile_that_assumes_no_role_names_itself_to_sign_in_to(aws_config) -> None:
-    # ithildin-paper here names no source_profile and holds no keys, so the profile to sign in
-    # to is its own.
-    aws_config.write_text(
-        CONFIG.replace(
-            "aws_access_key_id = PAPERKEY\naws_secret_access_key = papersecret\n",
-            "region = us-east-1\n",
-        )
-    )
-    out, err = io.StringIO(), io.StringIO()
-    code = ithildin.main(
-        ["stop", "clear", "--account", "paper1", "--fired", "2", "--reason", "x"], out=out, err=err
-    )
-    assert code == ithildin.UNREACHABLE
-    assert err.getvalue() == (
-        "ithildin: not reached: no AWS login was found for profile ithildin-paper. "
-        "Sign in with aws login --profile ithildin-paper and run it again\n"
-    )
-
-
-def test_a_login_botocore_finds_nothing_for_names_the_profile_to_sign_in_to(
-    aws_config, monkeypatch
-) -> None:
-    from ithildinruntime.adapters import AwsClients
-
-    monkeypatch.setattr(AwsClients, "method", lambda self: None)
-    out, err = io.StringIO(), io.StringIO()
-    code = ithildin.main(
-        ["stop", "clear", "--account", NAME, "--fired", "2", "--reason", "x"], out=out, err=err
-    )
-    assert code == ithildin.UNREACHABLE
-    assert err.getvalue() == (
+    assert unreached(STOP_CLEAR) == (
+        ithildin.UNREACHABLE,
         "ithildin: not reached: no AWS login was found for profile ithildin-shadow. Sign in "
-        "with aws login --profile ithildin-owner and run it again\n"
+        "with aws login --profile ithildin-owner and run it again\n",
     )
+
+
+@pytest.mark.parametrize(
+    "paper",
+    [
+        # Keys and no role: the profile names no role, so nothing narrows it.
+        "aws_access_key_id = PAPERKEY\naws_secret_access_key = papersecret\n",
+        # A role assumed from the environment's keys, which botocore would open unnarrowed.
+        "role_arn = arn:aws:iam::111111111111:role/Admin\ncredential_source = Environment\n",
+    ],
+)
+def test_a_profile_the_tool_cannot_narrow_names_the_step_that_sets_it_up(
+    aws_config, paper: str
+) -> None:
+    aws_config.write_text(
+        CONFIG.split("[profile ithildin-paper]")[0] + "[profile ithildin-paper]\n" + paper
+    )
+    code, said = unreached(
+        ["stop", "clear", "--account", "paper1", "--fired", "2", "--reason", "x"]
+    )
+    assert code == ithildin.UNREACHABLE
+    assert said == (
+        "ithildin: not reached: the AWS profile ithildin-paper names no role and source_profile "
+        "to assume it from, so its session cannot be narrowed to the account's bucket. Set it "
+        f"up as {SETUP} says, and run it again\n"
+    )
+    assert "111111111111" not in said
 
 
 def test_a_missing_profile_is_refused_in_one_line_naming_it(aws_config) -> None:
     aws_config.write_text(CONFIG.split("[profile ithildin-paper]")[0])
-    out, err = io.StringIO(), io.StringIO()
-    code = ithildin.main(["switch", "pull", "--account", "paper1"], out=out, err=err)
-    assert (code, out.getvalue()) == (ithildin.UNREACHABLE, "")
-    assert err.getvalue() == (
+    assert unreached(["switch", "pull", "--account", "paper1"]) == (
+        ithildin.UNREACHABLE,
         "ithildin: not reached: no AWS profile ithildin-paper was found. Add it to ~/.aws/config "
-        "as docs/what-a-person-runs.md's `#### How to run the tool` says, and run it again\n"
+        f"as {SETUP} says, and run it again\n",
+    )
+
+
+def test_a_missing_source_profile_is_named_as_the_profile_to_add(aws_config) -> None:
+    aws_config.write_text(
+        "[profile ithildin-shadow]" + CONFIG.split("[profile ithildin-shadow]")[1]
+    )
+    assert unreached(STOP_CLEAR) == (
+        ithildin.UNREACHABLE,
+        "ithildin: not reached: no AWS profile ithildin-owner was found. Add it to ~/.aws/config "
+        f"as {SETUP} says, and run it again\n",
+    )
+
+
+def test_sts_refusing_the_role_is_named_by_its_code_alone(aws_config, monkeypatch) -> None:
+    from botocore.exceptions import ClientError
+
+    aws_config.write_text(SIGNED_IN)
+    message = "User arn:aws:iam::222222222222:user/o is not authorized on 000000000000"
+    error = ClientError({"Error": {"Code": "AccessDenied", "Message": message}}, "AssumeRole")
+    sts_answers(monkeypatch, error)
+    code, said = unreached(STOP_CLEAR)
+    assert (code, said) == (
+        ithildin.UNREACHABLE,
+        "ithildin: not reached: STS did not open the role of profile ithildin-shadow "
+        "(AccessDenied). If the login has expired, sign in with aws login --profile "
+        "ithildin-owner and run it again\n",
+    )
+
+
+def test_an_sts_that_does_not_answer_is_named_by_its_type(aws_config, monkeypatch) -> None:
+    from botocore.exceptions import EndpointConnectionError
+
+    aws_config.write_text(SIGNED_IN)
+    sts_answers(monkeypatch, EndpointConnectionError(endpoint_url="https://sts.amazonaws.com"))
+    assert unreached(STOP_CLEAR) == (
+        ithildin.UNREACHABLE,
+        "ithildin: not reached: STS did not open the role of profile ithildin-shadow "
+        "(EndpointConnectionError). If the login has expired, sign in with aws login --profile "
+        "ithildin-owner and run it again\n",
     )
 
 
 def test_bare_commands_reach_every_account_through_its_own_profile(aws_config) -> None:
-    """Paper's missing login says so on paper's line, and shadow's on shadow's."""
+    """Paper's missing profile says so on paper's line, and shadow's missing login on shadow's."""
     aws_config.write_text(CONFIG.split("[profile ithildin-paper]")[0])
     for argv in (["status"], ["halt", "explain"]):
         out, err = io.StringIO(), io.StringIO()
         assert ithildin.main(argv, out=out, err=err) == ithildin.UNREACHABLE
         assert err.getvalue().splitlines() == [
-            "ithildin: shadow1: not reached: the AWS login of profile ithildin-shadow could not "
-            "be loaded (InvalidConfigError). Sign in with aws login --profile ithildin-owner and "
-            "run it again",
+            "ithildin: shadow1: not reached: no AWS login was found for profile ithildin-shadow. "
+            "Sign in with aws login --profile ithildin-owner and run it again",
             "ithildin: paper1: not reached: no AWS profile ithildin-paper was found. Add it to "
-            "~/.aws/config as docs/what-a-person-runs.md's `#### How to run the tool` says, and "
-            "run it again",
+            f"~/.aws/config as {SETUP} says, and run it again",
         ]
 
 
