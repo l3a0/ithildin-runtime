@@ -229,12 +229,20 @@ fi
 # say whether it keeps reviewers or a wait timer it is not sent, so an
 # environment an owner already limited, to protected branches or to its own
 # policies, keeps what it has. A policy already there for another branch is
-# left alone too, because removing one is the owner's call.
+# left alone too, because removing one is the owner's call. Only a 404 reads as
+# an environment that does not exist. Any other failed read stops the script
+# before it writes, because a write after a read that failed would rewrite an
+# environment that already exists, and may drop its reviewer.
 limit_environment_to_main() {
   local env_name="$1" env_policy branch_policies
   if ! env_policy="$(gh api "repos/$repo/environments/$env_name" \
     --jq '.deployment_branch_policy | if . == null then "none" elif .custom_branch_policies then "custom" else "protected" end' 2>/dev/null)"; then
-    env_policy="absent"
+    if [[ "$env_policy" == *'"status":"404"'* ]]; then
+      env_policy="absent"
+    else
+      echo "environment: $env_name cannot be read, so the script stops here" >&2
+      exit 1
+    fi
   fi
   case "$env_policy" in
     absent | none)
@@ -322,10 +330,14 @@ limit_environment_to_main paper
 # the script before it writes, because a PUT built from a read that failed
 # would send defaults in place of what the environment holds.
 #
-# limit_environment_to_main reads a failed read as an absent environment and
-# then writes the branch rule alone, which may drop the reviewer. So the
-# reviewer is checked again once `main` may deploy, and set again where it is
-# gone.
+# limit_environment_to_main writes the branch rule alone where the environment
+# is absent or has no branch rule, and a PUT that leaves out the reviewers may
+# drop them. So the reviewer is checked again once `main` may deploy, and set
+# again where it is gone. A stop on a re-run leaves `main` admitted, with the
+# reviewer as the run found it or set it.
+#
+# The first check runs with `before-main` and says so in its last line, so the
+# success line prints only once, from the check after `main` may deploy.
 #
 # read_environment prints three fields separated by tabs: the reviewers as
 # "<type>:<id>,... <prevent_self_review> bypass:<bool>", or "none bypass:<bool>"
@@ -354,7 +366,7 @@ read_environment() {
 }
 
 require_owner_review() {
-  local env_name="$1" owner owner_id owner_type want current branch_rule wait_timer
+  local env_name="$1" stage="${2:-}" owner owner_id owner_type want current branch_rule wait_timer body
   if ! owner="$(gh api "repos/$repo" --jq '"\(.owner.id) \(.owner.type)"' 2>/dev/null)"; then
     echo "environment: $env_name, cannot read the owner of $repo" >&2
     exit 1
@@ -367,7 +379,7 @@ require_owner_review() {
   want="User:$owner_id false"
   IFS=$'\t' read -r current branch_rule wait_timer <<<"$(read_environment "$env_name")"
   if [[ "$current" == "unreadable" ]]; then
-    echo "environment: $env_name cannot be read, so nothing was written to it" >&2
+    echo "environment: $env_name cannot be read, so the script stops here" >&2
     exit 1
   fi
   if [[ "$branch_rule" == "null" ]]; then
@@ -380,16 +392,11 @@ require_owner_review() {
     if [[ -z "$branch_rule" ]]; then
       branch_rule='{"protected_branches":false,"custom_branch_policies":true}'
     fi
-    run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<JSON
-{
-  "wait_timer": $wait_timer,
-  "prevent_self_review": false,
-  "reviewers": [{"type": "User", "id": $owner_id}],
-  "deployment_branch_policy": $branch_rule
-}
-JSON
+    body="{\"wait_timer\": $wait_timer, \"prevent_self_review\": false, \"reviewers\": [{\"type\": \"User\", \"id\": $owner_id}], \"deployment_branch_policy\": $branch_rule}"
+    run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"$body"
     if [[ -n "$dry_run" ]]; then
-      echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass" >&2
+      echo "[dry-run] with the body $body" >&2
+      echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass. A new environment reads back with bypass on, so a real first run stops there, before main may deploy" >&2
       return 0
     fi
     IFS=$'\t' read -r current _ _ <<<"$(read_environment "$env_name")"
@@ -406,10 +413,14 @@ JSON
     echo "environment: $env_name allows administrators to bypass its reviewer. Untick \"Allow administrators to bypass configured protection rules\" on its page under the repository's Settings, Environments, save, and run this script again" >&2
     exit 1
   fi
-  echo "environment: $env_name reads back the owner as its one reviewer, with self-review allowed and no administrator bypass"
+  if [[ "$stage" == "before-main" ]]; then
+    echo "environment: $env_name holds the owner as its one reviewer with no administrator bypass, before main may deploy"
+  else
+    echo "environment: $env_name reads back the owner as its one reviewer, with self-review allowed and no administrator bypass"
+  fi
 }
 
-require_owner_review paper-vm
+require_owner_review paper-vm before-main
 limit_environment_to_main paper-vm
 require_owner_review paper-vm
 

@@ -37,7 +37,9 @@ pytestmark = pytest.mark.skipif(
 # puts.json and, unless the state says to ignore it, rewrites the environment from its
 # body, dropping the reviewers a PUT leaves out. A new environment's administrator bypass
 # is the state's `new_bypass`. An environment's `policies` lists the branches its
-# deployment branch policies admit.
+# deployment branch policies admit, and `post_drops_reviewers` makes adding one drop the
+# reviewers, which GitHub does not do as far as its documentation says, so the check after
+# `main` is allowed has something to find.
 FAKE_GH = r"""
 import json, subprocess, sys
 from pathlib import Path
@@ -87,6 +89,9 @@ if len(parts) == 6:
         sys.exit(1)
     if method == "POST":
         env.setdefault("policies", []).append(fields["name"])
+        if state.get("post_drops_reviewers"):
+            rules = env["protection_rules"]
+            env["protection_rules"] = [r for r in rules if r["type"] != "required_reviewers"]
         save()
         sys.exit(0)
     out({"branch_policies": [{"name": n, "type": "branch"} for n in env.get("policies", [])]})
@@ -176,11 +181,8 @@ def _env(
 
 
 def _paper_vm_calls() -> list[str]:
-    return [
-        line
-        for line in SCRIPT.read_text().splitlines()
-        if line.endswith(" paper-vm") and not line.startswith("#")
-    ]
+    calls = r"^(require_owner_review|limit_environment_to_main) paper-vm( |$)"
+    return [line for line in SCRIPT.read_text().splitlines() if re.match(calls, line)]
 
 
 def _run(
@@ -286,11 +288,12 @@ def test_a_matching_environment_with_bypass_on_stops(tmp_path: Path) -> None:
     assert puts == []
 
 
+@pytest.mark.parametrize("reviewers", ["Team:9,User:42", "User:42,Team:9", "Team:42"])
 def test_a_rewrite_keeps_the_wait_timer_and_branch_rule_and_drops_every_other_reviewer(
-    tmp_path: Path,
+    tmp_path: Path, reviewers: str
 ) -> None:
     branch = {"protected_branches": True, "custom_branch_policies": False}
-    state = {"owner": USER, "envs": {"paper-vm": _env("Team:9,User:42", True, False, 5, branch)}}
+    state = {"owner": USER, "envs": {"paper-vm": _env(reviewers, False, False, 5, branch)}}
     done, puts, _ = _run(tmp_path, state)
     assert done.returncode == 0, done
     assert [p["body"] for p in puts] == [
@@ -310,9 +313,43 @@ def test_an_environment_open_to_every_branch_is_rewritten_with_custom_policies(
     env["deployment_branch_policy"] = None
     done, puts, _ = _run(tmp_path, {"owner": USER, "envs": {"paper-vm": env}})
     assert done.returncode == 0, done
-    assert [p["body"]["deployment_branch_policy"] for p in puts] == [
-        {"protected_branches": False, "custom_branch_policies": True}
+    assert [p["body"] for p in puts] == [
+        {
+            "wait_timer": 0,
+            "prevent_self_review": False,
+            "reviewers": [{"type": "User", "id": OWNER_ID}],
+            "deployment_branch_policy": {
+                "protected_branches": False,
+                "custom_branch_policies": True,
+            },
+        }
     ]
+
+
+def test_the_owner_alone_with_self_review_prevented_is_rewritten_to_allow_it(
+    tmp_path: Path,
+) -> None:
+    done, puts, _ = _run(tmp_path, {"owner": USER, "envs": {"paper-vm": _env(self_review=True)}})
+    assert done.returncode == 0, done
+    assert [p["body"]["prevent_self_review"] for p in puts] == [False]
+
+
+def test_the_reviewer_is_the_repository_owner_whatever_its_id(tmp_path: Path) -> None:
+    owner = {"id": 77, "type": "User"}
+    done, puts, after = _run(tmp_path, {"owner": owner, "new_bypass": False})
+    assert done.returncode == 0, done
+    assert [p["body"]["reviewers"] for p in puts] == [[{"type": "User", "id": 77}]]
+    rules = after["envs"]["paper-vm"]["protection_rules"]
+    assert rules[-1]["reviewers"] == [{"type": "User", "reviewer": {"id": 77}}]
+
+
+def test_a_read_back_that_fails_stops_and_names_it(tmp_path: Path) -> None:
+    state = {"owner": USER, "new_bypass": False, "fail_gets": [2]}
+    done, puts, _ = _run(tmp_path, state)
+    assert done.returncode == 1, done
+    assert "paper-vm reads back as 'unreadable'" in done.stderr
+    assert SUCCESS not in done.stdout
+    assert len(puts) == 1
 
 
 def test_a_dry_run_writes_nothing(tmp_path: Path) -> None:
@@ -320,6 +357,8 @@ def test_a_dry_run_writes_nothing(tmp_path: Path) -> None:
     assert done.returncode == 0, done
     assert puts == []
     assert "[dry-run] gh api --method PUT repos/o/r/environments/paper-vm" in done.stderr
+    assert '"reviewers": [{"type": "User", "id": 42}]' in done.stderr
+    assert "a real first run stops there" in done.stderr
     assert "paper-vm" not in after.get("envs", {})
 
 
@@ -349,7 +388,7 @@ def test_a_read_that_fails_stops_before_any_write_and_keeps_the_wait_timer(
     state = {"owner": USER, "fail_gets": [1], "envs": {"paper-vm": env}}
     done, puts, after = _run(tmp_path, state)
     assert done.returncode == 1, done
-    assert "paper-vm cannot be read, so nothing was written to it" in done.stderr
+    assert "paper-vm cannot be read, so the script stops here" in done.stderr
     assert puts == []
     assert after["envs"]["paper-vm"] == env
 
@@ -360,23 +399,32 @@ def test_the_whole_section_makes_a_new_environment_that_admits_main_behind_the_o
     done, _, after = _run(tmp_path, {"owner": USER, "new_bypass": False}, whole_section=True)
     assert done.returncode == 0, done
     assert done.stdout.rstrip().endswith(SUCCESS)
+    assert done.stdout.count(SUCCESS) == 1
+    assert "before main may deploy" in done.stdout.split("allowing main")[0]
     env = after["envs"]["paper-vm"]
     assert env["policies"] == ["main"]
     assert env["protection_rules"][-1]["reviewers"] == [{"type": "User", "reviewer": {"id": 42}}]
 
 
-def test_a_failed_read_in_the_branch_step_cannot_leave_paper_vm_without_its_reviewer(
-    tmp_path: Path,
-) -> None:
+def test_a_failed_read_in_the_branch_step_stops_before_any_write(tmp_path: Path) -> None:
     env = _env()
-    env["policies"] = ["main"]
-    # The second environment GET is limit_environment_to_main's. It fails, so that step
-    # writes the branch rule alone, which drops the reviewer, and the check after it
-    # must set the reviewer again.
-    state = {"owner": USER, "fail_gets": [2], "envs": {"paper-vm": env}}
+    # The second environment GET is limit_environment_to_main's, and the third would be the
+    # check after it. A write after the failed read would rewrite paper-vm and may drop its
+    # reviewer, so the step must stop instead.
+    state = {"owner": USER, "fail_gets": [2, 3], "envs": {"paper-vm": env}}
+    done, puts, after = _run(tmp_path, state, whole_section=True)
+    assert done.returncode == 1, done
+    assert "paper-vm cannot be read, so the script stops here" in done.stderr
+    assert puts == []
+    assert after["envs"]["paper-vm"].get("policies", []) == []
+    assert after["envs"]["paper-vm"]["protection_rules"] == env["protection_rules"]
+
+
+def test_the_check_after_main_is_allowed_sets_a_lost_reviewer_again(tmp_path: Path) -> None:
+    state = {"owner": USER, "post_drops_reviewers": True, "envs": {"paper-vm": _env()}}
     done, puts, after = _run(tmp_path, state, whole_section=True)
     assert done.returncode == 0, done
-    assert len(puts) == 2
+    assert len(puts) == 1
     assert done.stdout.rstrip().endswith(SUCCESS)
     final = after["envs"]["paper-vm"]
     assert final["protection_rules"][-1]["reviewers"] == [{"type": "User", "reviewer": {"id": 42}}]
@@ -385,7 +433,7 @@ def test_a_failed_read_in_the_branch_step_cannot_leave_paper_vm_without_its_revi
 
 def test_the_reviewer_is_set_before_main_may_deploy_to_paper_vm_and_checked_after() -> None:
     assert _paper_vm_calls() == [
-        "require_owner_review paper-vm",
+        "require_owner_review paper-vm before-main",
         "limit_environment_to_main paper-vm",
         "require_owner_review paper-vm",
     ]
