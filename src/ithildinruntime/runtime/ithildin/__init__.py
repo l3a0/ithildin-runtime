@@ -89,7 +89,15 @@ from .clears import Tools, halt_clear, stop_clear
 from .drills import drill_record
 from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
-from .switches import STOP_REASON, Unserved, strategy_off, strategy_on, switch_clear, switch_pull
+from .switches import (
+    STOP_REASON,
+    Unserved,
+    strategy_off,
+    strategy_on,
+    switch_clear,
+    switch_pull,
+    unopened,
+)
 
 __all__ = ["DONE", "PROFILE", "REFUSED", "UNREACHABLE", "UNSERVED", "USAGE", "main"]
 
@@ -200,12 +208,12 @@ def _policy(bucket: str) -> str:
     writing and deleting the bucket's objects, `head_object` included under
     `s3:GetObject`, and listing it, which also makes S3 answer 404 rather than 403
     for a key that holds nothing. It never allows `s3:*`, which would reach the
-    bucket's versions and retention. A session policy cannot narrow what a
-    resource's own policy grants, so the deny of every `ssm:`, `kms:` and `sts:`
-    action is what keeps the session from the broker key, its key's decryption and
-    another role. STS's `GetCallerIdentity`, which names the caller, is answered
-    under any deny. The bucket encrypts with S3's own keys, so the deny of `kms:`
-    stops no S3 call.
+    bucket's versions and retention. A session policy does not narrow what a
+    resource's policy grants to the session itself or to every principal, so the
+    deny of every `ssm:`, `kms:` and `sts:` action is what keeps the session from
+    the broker key, its key's decryption and another role. STS answers
+    `GetCallerIdentity`, which names the caller, under any deny. The bucket
+    encrypts with S3's own keys, so the deny of `kms:` stops no S3 call.
     """
     objects = {
         "Effect": "Allow",
@@ -221,9 +229,9 @@ def _tools(place: Account) -> Tools:
     """The tools a command runs with on a laptop: the account's AWS profile, and `gh`.
 
     The profile is the account's environment's, `PROFILE`. Its role is assumed
-    from the profile's `source_profile` under `_policy`, so STS is asked once
-    here. Each way that fails ends the command unreached in one line, which names
-    the profile to add, to set up or to sign in to. A role's profile is signed in
+    from the profile's `source_profile` under `_policy`, once, here. Each way
+    that fails ends the command unreached in one line, which names the profile
+    to add, to set up or to sign in to. A role's profile is signed in
     through its `source_profile`. Only an error's code or type is said, never its
     text, which can name the AWS account.
     """
@@ -250,8 +258,9 @@ def _tools(place: Account) -> Tools:
         ) from None
     except RoleNotOpened as error:
         raise Unreachable(
-            f"STS did not open the role of profile {profile} ({error.code}). If the login has "
-            f"expired, sign in with aws login --profile {signed} and run it again"
+            f"the role of profile {profile} was not opened ({error.code}). Sign in again with "
+            f"aws login --profile {signed} where the login has expired, or check that {signed} "
+            f"may assume the role, as {_SETUP} says, and run it again"
         ) from None
     except Exception as error:
         # botocore raises here, before any request, for a login whose session it cannot load.
@@ -326,7 +335,13 @@ def main(
             reason = STOP_REASON
         elif not reason:
             raise _Usage("--reason gives no reason")
-        made = tools(place)
+        try:
+            made = tools(place)
+        except Unreachable as error:
+            if (given.group, given.command) not in _STOPS:
+                raise
+            strategy = given.strategy if given.group == "strategy" else None
+            raise unopened(place, strategy, error) from None
         match given.group, given.command:
             case "halt", _:
                 halt_clear(made, place, given.haltid, reason, say)

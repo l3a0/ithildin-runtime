@@ -73,7 +73,15 @@ from ithildinruntime.journal import (
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
 from .release_check import Refused, Unreachable, check
 
-__all__ = ["STOP_REASON", "Unserved", "strategy_off", "strategy_on", "switch_clear", "switch_pull"]
+__all__ = [
+    "STOP_REASON",
+    "Unserved",
+    "strategy_off",
+    "strategy_on",
+    "switch_clear",
+    "switch_pull",
+    "unopened",
+]
 
 # The reason a stop journals when the person gives none, because stopping should never be slow.
 STOP_REASON = "stopped from the command line, with no reason given"
@@ -118,7 +126,7 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         if account.mode in _NO_BROKER:
             raise
         # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
-        raise type(error)(f"{error}. Meanwhile, {_console(account, stands=False)}") from None
+        raise type(error)(f"{error}. {_meanwhile(account, None)}") from None
     pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
     say(f"{pulled}, beside a pull already set" if replaced else pulled)
     try:
@@ -245,13 +253,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     except (Refused, Unreachable) as error:
         if account.mode in _NO_BROKER:
             raise
-        stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
-        rest = (
-            f". {NO_SITE[0].upper()}{NO_SITE[1:]}"
-            if account.mode is Mode.SHADOW
-            else f", or {_RESTING}"
-        )
-        raise type(error)(f"{error}. Meanwhile, {stop}{rest}") from None
+        raise type(error)(f"{error}. {_meanwhile(account, strategy)}") from None
     off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
     try:
@@ -711,6 +713,34 @@ def _end(failed: Refused | Unreachable | None, said: str) -> NoReturn:
     if failed is not None:
         raise Unserved(f"{said}. Also, {failed}")
     raise Unserved(said)
+
+
+def unopened(account: Account, strategy: str | None, error: Unreachable) -> Unreachable:
+    """A stop whose account's session did not open, so it wrote nothing.
+
+    `strategy` is None for `switch pull` and the strategy for `strategy off`. The
+    line says the stop is not in force, and names the step a person takes
+    meanwhile, as a stop whose own write failed does, because the session is
+    opened before the stop's blob is written.
+    """
+    what = "the switch is not pulled" if strategy is None else f"{strategy} is not off"
+    said = f"{error}. Nothing was written, so {what}"
+    if account.mode in _NO_BROKER:
+        return Unreachable(said)
+    return Unreachable(f"{said}. {_meanwhile(account, strategy)}")
+
+
+def _meanwhile(account: Account, strategy: str | None) -> str:
+    """A person's step while a stop of the switch, or of `strategy`, may not be in force."""
+    if strategy is None:
+        return f"Meanwhile, {_console(account, stands=False)}"
+    stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
+    rest = (
+        f". {NO_SITE[0].upper()}{NO_SITE[1:]}"
+        if account.mode is Mode.SHADOW
+        else f", or {_RESTING}"
+    )
+    return f"Meanwhile, {stop}{rest}"
 
 
 def _console(account: Account, stands: bool = True) -> str:

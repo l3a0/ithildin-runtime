@@ -1342,7 +1342,7 @@ def test_a_profile_the_tool_cannot_narrow_names_the_step_that_sets_it_up(
 
 def test_a_missing_profile_is_refused_in_one_line_naming_it(aws_config) -> None:
     aws_config.write_text(CONFIG.split("[profile ithildin-paper]")[0])
-    assert unreached(["switch", "pull", "--account", "paper1"]) == (
+    assert unreached([*STOP_CLEAR[:2], "--account", "paper1", *STOP_CLEAR[4:]]) == (
         ithildin.UNREACHABLE,
         "ithildin: not reached: no AWS profile ithildin-paper was found. Add it to ~/.aws/config "
         f"as {SETUP} says, and run it again\n",
@@ -1360,6 +1360,13 @@ def test_a_missing_source_profile_is_named_as_the_profile_to_add(aws_config) -> 
     )
 
 
+NOT_OPENED = (
+    "ithildin: not reached: the role of profile ithildin-shadow was not opened ({}). Sign in "
+    "again with aws login --profile ithildin-owner where the login has expired, or check that "
+    f"ithildin-owner may assume the role, as {SETUP} says, and run it again\n"
+)
+
+
 def test_sts_refusing_the_role_is_named_by_its_code_alone(aws_config, monkeypatch) -> None:
     from botocore.exceptions import ClientError
 
@@ -1367,26 +1374,80 @@ def test_sts_refusing_the_role_is_named_by_its_code_alone(aws_config, monkeypatc
     message = "User arn:aws:iam::222222222222:user/o is not authorized on 000000000000"
     error = ClientError({"Error": {"Code": "AccessDenied", "Message": message}}, "AssumeRole")
     sts_answers(monkeypatch, error)
-    code, said = unreached(STOP_CLEAR)
-    assert (code, said) == (
-        ithildin.UNREACHABLE,
-        "ithildin: not reached: STS did not open the role of profile ithildin-shadow "
-        "(AccessDenied). If the login has expired, sign in with aws login --profile "
-        "ithildin-owner and run it again\n",
-    )
+    assert unreached(STOP_CLEAR) == (ithildin.UNREACHABLE, NOT_OPENED.format("AccessDenied"))
 
 
-def test_an_sts_that_does_not_answer_is_named_by_its_type(aws_config, monkeypatch) -> None:
-    from botocore.exceptions import EndpointConnectionError
+@pytest.mark.parametrize("error", ["EndpointConnectionError", "ReadTimeoutError"])
+def test_an_sts_that_does_not_answer_is_named_by_its_type(
+    aws_config, monkeypatch, error: str
+) -> None:
+    from botocore import exceptions
 
     aws_config.write_text(SIGNED_IN)
-    sts_answers(monkeypatch, EndpointConnectionError(endpoint_url="https://sts.amazonaws.com"))
-    assert unreached(STOP_CLEAR) == (
-        ithildin.UNREACHABLE,
-        "ithildin: not reached: STS did not open the role of profile ithildin-shadow "
-        "(EndpointConnectionError). If the login has expired, sign in with aws login --profile "
-        "ithildin-owner and run it again\n",
-    )
+    sts_answers(monkeypatch, getattr(exceptions, error)(endpoint_url="https://sts.amazonaws.com"))
+    assert unreached(STOP_CLEAR) == (ithildin.UNREACHABLE, NOT_OPENED.format(error))
+
+
+def test_an_error_of_the_logins_own_refresh_is_no_refusal_of_the_role(
+    aws_config, monkeypatch
+) -> None:
+    """A login's refresh runs while `AssumeRole` is signed, and its errors are the login's."""
+    from botocore.exceptions import ClientError
+
+    aws_config.write_text(SIGNED_IN)
+    refused = {"Error": {"Code": "ThrottlingException", "Message": "slow down"}}
+    for error in (ClientError(refused, "CreateOAuth2Token"), RuntimeError("no session")):
+        sts_answers(monkeypatch, error)
+        assert unreached(STOP_CLEAR) == (
+            ithildin.UNREACHABLE,
+            "ithildin: not reached: the AWS login of profile ithildin-shadow could not be loaded "
+            f"({type(error).__name__}). Sign in with aws login --profile ithildin-owner and run "
+            "it again\n",
+        )
+
+
+def test_no_login_names_the_source_profile_to_sign_in_to(aws_config) -> None:
+    from ithildinruntime.adapters import NoLogin, clients
+
+    with pytest.raises(NoLogin) as raised:
+        clients.of_profile("ithildin-shadow", "us-east-1", ithildin._policy("b"), "ithildin")
+    assert raised.value.profile == "ithildin-owner"
+
+
+def test_the_policy_allows_every_s3_call_the_store_makes() -> None:
+    """Each client call in `adapters.S3Store` maps to an S3 action, and `_policy` allows it.
+
+    A call the map does not name fails here, so a new call to S3 says what it needs.
+    """
+    import ast
+
+    from ithildinruntime.adapters import s3
+
+    needs = {
+        "put_object": "s3:PutObject",
+        "get_object": "s3:GetObject",
+        "head_object": "s3:GetObject",
+        "delete_object": "s3:DeleteObject",
+        "list_objects_v2": "s3:ListBucket",
+    }
+    called = set()
+    for node in ast.walk(ast.parse(Path(s3.__file__).read_text())):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        owner = node.func.value
+        if isinstance(owner, ast.Attribute) and owner.attr == "_client":
+            if node.func.attr == "get_paginator":
+                called.add(node.args[0].value)
+            else:
+                called.add(node.func.attr)
+    assert called == set(needs)
+    allowed = {
+        action
+        for each in json.loads(ithildin._policy("b"))["Statement"]
+        if each["Effect"] == "Allow"
+        for action in each["Action"]
+    }
+    assert {needs[call] for call in called} == allowed
 
 
 def test_bare_commands_reach_every_account_through_its_own_profile(aws_config) -> None:

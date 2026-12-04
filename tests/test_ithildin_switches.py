@@ -1956,3 +1956,75 @@ def test_a_stop_whose_reread_after_an_unanswered_append_is_refused_refuses(kind)
     assert code == ithildin.REFUSED and key in store.blobs
     assert f"{stands}, but whether it is journaled is not known" in err
     assert "refused the read of the journal" in err
+
+
+# What #474 adds: the tool opens the account's session before a stop writes, so a stop whose
+# session does not open has written nothing, and says so with the step a person takes meanwhile.
+
+UNOPENED = "the role was not opened (ExpiredToken)"
+
+
+def unopened_tools(place: Account) -> Tools:
+    raise Unreachable(UNOPENED)
+
+
+def unopened_stop(name: str, account: str = NAME) -> str:
+    argv = [account if part == NAME else part for part in STOPS[name][0]]
+    out, err = io.StringIO(), io.StringIO()
+    assert ithildin.main(argv, tools=unopened_tools, out=out, err=err) == ithildin.UNREACHABLE
+    assert out.getvalue() == ""
+    return err.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("name", "what", "meanwhile"),
+    [
+        (
+            "pull",
+            "the switch is not pulled",
+            "Meanwhile, write the switch blob by hand under the owner's role",
+        ),
+        (
+            "off",
+            f"{CHAN} is not off",
+            f"Meanwhile, stop the whole account with `ithildin switch pull --account {NAME}`. "
+            f"{NO_SITE[0].upper()}{NO_SITE[1:]}",
+        ),
+    ],
+)
+def test_a_stop_whose_session_does_not_open_says_it_is_not_in_force_and_what_to_do(
+    name: str, what: str, meanwhile: str, monkeypatch
+) -> None:
+    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
+    said = unopened_stop(name)
+    assert said.startswith(
+        f"ithildin: not reached: {UNOPENED}. Nothing was written, so {what}. {meanwhile}"
+    ), said
+
+
+@pytest.mark.parametrize(
+    ("name", "step"), [("pull", switches._CONSOLE), ("off", switches._RESTING)]
+)
+def test_a_stop_on_an_account_with_a_broker_names_the_brokers_console(
+    name: str, step: str, monkeypatch
+) -> None:
+    monkeypatch.setattr(switches, "_NO_BROKER", frozenset())
+    said = unopened_stop(name, "paper1")
+    assert said.startswith(f"ithildin: not reached: {UNOPENED}. Nothing was written, so ")
+    assert step in said and NO_SITE[1:] not in said
+
+
+@pytest.mark.parametrize("name", ["pull", "off"])
+def test_a_stop_on_an_account_with_no_broker_names_no_console(name: str, monkeypatch) -> None:
+    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
+    what = "the switch is not pulled" if name == "pull" else f"{CHAN} is not off"
+    assert unopened_stop(name, "paper1") == (
+        f"ithildin: not reached: {UNOPENED}. Nothing was written, so {what}\n"
+    )
+
+
+def test_a_command_that_is_no_stop_keeps_the_sessions_line_alone() -> None:
+    out, err = io.StringIO(), io.StringIO()
+    argv = ["switch", "clear", "--account", NAME, "--reason", "x"]
+    assert ithildin.main(argv, tools=unopened_tools, out=out, err=err) == ithildin.UNREACHABLE
+    assert err.getvalue() == f"ithildin: not reached: {UNOPENED}\n"

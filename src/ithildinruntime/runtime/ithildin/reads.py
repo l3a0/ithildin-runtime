@@ -5,9 +5,10 @@ shows a person. A page's second line names one of them, so both run during an
 incident, when the store itself may be failing. Five rules follow.
 
 1. **Neither writes.** Both read through the store's `get`, `head` and `list`
-   alone, and neither asks STS or GitHub, so a person whose `gh` is signed out
-   can still read. tests/test_ithildin_reads.py runs both with a store whose
-   every write raises.
+   alone. Neither asks GitHub anything, nor STS anything past opening the
+   account's session, so a person whose `gh` is signed out can still read.
+   tests/test_ithildin_reads.py runs both with a store whose every write
+   raises.
 2. **A failed read hides nothing else.** Each item that cannot be read prints
    one line naming its key and the store's answer, and the rest still prints.
    The command's exit code is the worst seen: `UNREACHABLE` where the store did

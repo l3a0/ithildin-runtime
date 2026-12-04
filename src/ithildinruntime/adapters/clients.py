@@ -110,13 +110,16 @@ class NoLogin(Exception):
 
 
 class RoleNotOpened(Exception):
-    """STS refused to assume the role, or did not answer, named by its error's code or type.
+    """The role was not assumed, named by its error's code or type alone.
 
-    The code alone is kept, because STS's message names the role's ARN, and so the account.
+    STS refused `AssumeRole`, or no answer came from STS or from the login's own
+    refresh, which botocore runs while it signs the request and which cannot be
+    told apart from STS by a connection error. The code alone is kept, because
+    STS's message names the role's ARN, and so the account.
     """
 
     def __init__(self, code: str) -> None:
-        super().__init__(f"STS did not open the role ({code})")
+        super().__init__(f"the role was not opened ({code})")
         self.code = code
 
 
@@ -254,8 +257,8 @@ def of_profile(profile: str, region: str, policy: str, name: str) -> AwsClients:
     """The clients of one AWS CLI profile on a laptop, narrowed to `policy`.
 
     The profile must name a role and the profile it is assumed from. The role is
-    assumed afresh from that profile with `policy` as the session's policy, so
-    STS is asked once, here, and never again while the clients last. A session
+    assumed afresh from that profile with `policy` as the session's policy, once,
+    here, and never again while the clients last. A session
     policy narrows only what the role's own policies grant. A resource's policy
     that grants every principal can still reach the session, so a caller that
     must keep the session from an action, such as `sts:` or `kms:`, puts an
@@ -265,14 +268,18 @@ def of_profile(profile: str, region: str, policy: str, name: str) -> AwsClients:
     It raises one error of its own for each way the session can fail to open,
     and lets any other error loading the login pass as botocore raised it.
 
-    1. `NoRole` where the profile names no role.
-    2. `CannotNarrow` where it names a role and no profile to assume it from.
-    3. `NoProfile` where the AWS config holds no profile of the source's name.
+    1. `NoProfile` where the AWS config holds no profile `profile`, or none of
+       its source's name.
+    2. `NoRole` where the profile names no role.
+    3. `CannotNarrow` where it names a role and no profile to assume it from.
     4. `NoLogin` where the source profile holds no login, so STS was asked nothing.
-    5. `RoleNotOpened` where STS refused the role or did not answer, by its code
-       or its type alone, because STS's message names the account.
+    5. `RoleNotOpened` where STS refused `AssumeRole`, or no answer came, by its
+       code or its type alone, because STS's message names the account.
     """
-    scoped = botocore.session.Session(profile=profile).get_scoped_config()
+    try:
+        scoped = botocore.session.Session(profile=profile).get_scoped_config()
+    except ProfileNotFound:
+        raise NoProfile(profile) from None
     role, source = scoped.get("role_arn"), scoped.get("source_profile")
     if not role:
         raise NoRole(f"the profile {profile} names no role")
@@ -287,6 +294,9 @@ def of_profile(profile: str, region: str, policy: str, name: str) -> AwsClients:
     except NoCredentialsError:
         raise NoLogin(source) from None
     except ClientError as error:
+        # The login's own refresh can raise one too, which is an error loading the login.
+        if error.operation_name != "AssumeRole":
+            raise
         raise RoleNotOpened(_code(error)) from None
     except (StsConnectionError, HTTPClientError) as error:
         raise RoleNotOpened(type(error).__name__) from None
