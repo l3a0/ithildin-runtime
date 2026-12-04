@@ -1447,6 +1447,8 @@ Run them in this order, and record each run, a failed one included, apart from t
 8. [Drill a supervisor restarted mid-run](#drill-a-supervisor-restarted-mid-run).
 9. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
 
+The records of drills 7, 8 and 9 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says.
+
 [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has two more rows whose steps name shadow, and this page gives no steps for them yet.
 
 - **The drill on CloudTrail** needs the organization's trail, which nothing builds yet.
