@@ -36,6 +36,7 @@ from ithildinruntime.core import (
     decode_output,
     drill_move_key,
     output_key,
+    parse_strategy,
     sha256_of,
 )
 from ithildinruntime.data import DataStage, LakeSource
@@ -58,7 +59,7 @@ LATER = AT + timedelta(days=1)
 SESSION = date(2026, 12, 3)
 # The written multiple, which flags none of these prices, as chan_bollinger.toml's does not.
 WRITTEN = Decimal(10)
-# Closes that move about 1 percent a session, so the midpoint's 3 percent is about 2.6 of them.
+# Closes that move about 1 percent a session, so the midpoint's 3 percent is 3.70 of them.
 CLOSES = ("100", "101", "100", "101", "100", "101", "100")
 MIDPOINT = Decimal("104.03")
 
@@ -108,15 +109,32 @@ class Source:
     instruments = (GLD, USO)
     measured = False
 
-    def __init__(self, mid: Decimal = MIDPOINT, flags: dict | None = None) -> None:
+    def __init__(
+        self,
+        mid: Decimal = MIDPOINT,
+        flags: dict | None = None,
+        *,
+        crossed: bool = False,
+        quoted: bool = True,
+    ) -> None:
         self.mid = mid
         self.flags = flags
+        self.crossed = crossed
+        self.quoted = quoted
         self.reads = 0
 
     def read(self, decision_at: datetime, report=lambda: None) -> Reading:
         self.reads += 1
+        made = snapshot(decision_at, self.mid, self.flags)
+        if self.crossed:
+            # A bid above the ask, which the first rule flags, around the same midpoint.
+            gld = made.quotes[GLD]
+            crossed = replace(gld, bid=gld.ask, ask=gld.bid)
+            made = replace(made, quotes={**made.quotes, GLD: crossed})
+        if not self.quoted:
+            made = replace(made, quotes={USO: made.quotes[USO]})
         return Reading(
-            snapshot(decision_at, self.mid, self.flags),
+            made,
             (),
             0,
             0.0,
@@ -140,13 +158,13 @@ def blob(**changed: object) -> bytes:
     return json.dumps({**made, **changed}).encode()
 
 
-def storage(root: Path) -> Storage:
+def storage(root: Path, alarms: Alarms | None = None) -> Storage:
     return Storage(
         FolderStore(root),
         timer=_Timer(),
         pause=lambda s: None,
         retry=Retry(deadline=timedelta(seconds=1), pause=0.1, longest_pause=0.1),
-        alerts=Alarms(),
+        alerts=alarms or Alarms(),
         owner_step="none",
     )
 
@@ -267,6 +285,57 @@ def test_the_blob_plants_one_move_flag_on_the_midpoint_and_changes_no_price(
     assert planted_at(WRITTEN) == ()
 
 
+# The midpoint moves 3.70 standard deviations, so a multiple just under plants and one over
+# does not, which holds the blob's multiple rather than any multiple near it.
+@pytest.mark.parametrize(("multiple", "plants"), [("3.6", True), ("3.8", False), ("2", True)])
+def test_the_blobs_multiple_decides_whether_a_flag_is_planted(
+    tmp_path: Path, multiple: str, plants: bool
+) -> None:
+    written(tmp_path, blob(multiple=multiple))
+    flags = reader(tmp_path).read(AT).snapshot.flags
+    assert bool(flags) is plants
+    if plants:
+        assert f"past the drill's {multiple}." in planted(flags).note
+        assert "past the written" not in planted(flags).note
+
+
+def test_a_decision_minutes_after_the_one_the_blob_names_plants_nothing(tmp_path: Path) -> None:
+    written(tmp_path, blob())
+    reading = reader(tmp_path).read(AT + timedelta(minutes=5))
+    assert reading.snapshot.flags == {} and reading.inputs == ()
+
+
+def test_an_instrument_with_no_quote_plants_nothing(tmp_path: Path) -> None:
+    written(tmp_path, blob())
+    reading = reader(tmp_path, Source(quoted=False)).read(AT)
+    assert reading.snapshot.flags == {}
+    assert reading.inputs == (BlobRef(KEY, sha256_of(blob())),)
+
+
+@pytest.mark.parametrize("mid", [MIDPOINT, Decimal(100)])
+def test_a_crossed_quote_gains_no_flag_of_the_first_rule_from_the_drill(
+    tmp_path: Path, mid: Decimal
+) -> None:
+    """The drill plants a move flag only, and a contradiction stays the lake read's to flag."""
+    written(tmp_path, blob(multiple="0.000001"))
+    flags = reader(tmp_path, Source(mid=mid, crossed=True)).read(AT).snapshot.flags
+    if mid == MIDPOINT:
+        assert [f.rule for f in flags[GLD]] == [MOVE]
+    else:
+        assert flags == {}
+
+
+@pytest.mark.parametrize("measured", [True, False])
+def test_the_reader_hands_on_the_lakes_instruments_and_measured(
+    tmp_path: Path, measured: bool
+) -> None:
+    source = Source()
+    source.instruments = (USO,)  # type: ignore[misc]
+    source.measured = measured  # type: ignore[misc]
+    made = reader(tmp_path, source)
+    assert made.instruments == (USO,) and made.measured is measured
+
+
 def test_a_midpoint_the_written_multiple_flagged_keeps_its_one_flag(tmp_path: Path) -> None:
     real = SpikeFlag(SESSION, "midpoint", MIDPOINT, Decimal(100), MOVE, "the written one")
     written(tmp_path, blob())
@@ -276,7 +345,9 @@ def test_a_midpoint_the_written_multiple_flagged_keeps_its_one_flag(tmp_path: Pa
     assert reading.inputs == (BlobRef(KEY, sha256_of(blob())),)
 
 
-def test_a_midpoint_equal_to_the_last_close_is_no_move_at_any_multiple(tmp_path: Path) -> None:
+def test_a_midpoint_equal_to_the_last_close_plants_nothing_at_a_tiny_multiple(
+    tmp_path: Path,
+) -> None:
     written(tmp_path, blob(multiple="0.000001"))
     reading = reader(tmp_path, Source(mid=Decimal(100))).read(AT)
     assert reading.snapshot.flags == {}
@@ -317,18 +388,27 @@ def test_a_store_that_does_not_answer_the_blobs_read_halts_before_anything_is_st
         def find_blob(self, key: str) -> bytes | None:
             raise Halt(f"S3 did not answer a read of {key}")
 
-    made = ShadowMoveDrill(Source(), Silent(), KEY)  # type: ignore[arg-type]
+    made = DataStage(
+        ShadowMoveDrill(Source(), Silent(), KEY),  # type: ignore[arg-type]
+        storage(tmp_path),
+        _Clock(),
+        deployment=DEPLOYMENT,
+        run=RUN,
+        release="r1",
+        config_hashes={"chan": "0" * 64},
+    )
     with pytest.raises(Halt, match=f"S3 did not answer a read of {KEY}"):
-        made.read(AT)
+        made(Item(AT, "data"), _Reports())
+    assert not (tmp_path / output_key(DEPLOYMENT, RUN, AT, "data", "snapshot")).exists()
 
 
 # Data's stage
 
 
-def stage(root: Path, source: Source) -> DataStage:
+def stage(root: Path, source: Source, alarms: Alarms | None = None) -> DataStage:
     return DataStage(
         ShadowMoveDrill(source, storage(root), KEY),  # type: ignore[arg-type]
-        storage(root),
+        storage(root, alarms),
         _Clock(),
         deployment=DEPLOYMENT,
         run=RUN,
@@ -415,20 +495,49 @@ def test_a_redelivery_that_finds_the_first_capture_halts_on_a_bad_blob_too(
     )
 
 
+def test_a_redelivery_after_the_blob_was_written_names_the_counted_captures_inputs(
+    tmp_path: Path,
+) -> None:
+    """The first capture read no blob, so it counts unplanted, and the result says so."""
+    alarms = Alarms()
+    stage(tmp_path, Source())(Item(AT, "data"), _Reports())
+    written(tmp_path, blob())
+    again = stage(tmp_path, Source(), alarms)(Item(AT, "data"), _Reports())
+    assert len(again.outputs) == 2
+    assert dict(again.header.inputs) == {}
+    (reason,) = alarms.reasons
+    assert "These differ: the blobs besides the lake it read, flags" in reason
+    # The attempt the later read stored names the blob it read.
+    attempt = attempt_key(DEPLOYMENT, RUN, AT, "data", "snapshot", 2)
+    held = decode_output((tmp_path / attempt).read_bytes(), Snapshot)
+    assert dict(held.header.inputs) == {KEY: sha256_of(blob())}
+
+
+def test_a_redelivery_that_halts_on_a_bad_blob_names_that_blob_in_its_result(
+    tmp_path: Path,
+) -> None:
+    stage(tmp_path, Source())(Item(AT, "data"), _Reports())
+    written(tmp_path, blob(instrument="SPY"))
+    again = stage(tmp_path, Source())(Item(AT, "data"), _Reports())
+    assert again.halt is not None
+    assert dict(again.header.inputs) == {KEY: sha256_of(blob(instrument="SPY"))}
+
+
 # Only shadow
+
+CHAN = (
+    'instruments = ["GLD", "USO"]\n[data]\nlookback = 40\nstale_lag = 0\n'
+    "spike_multiple = 10\n[data.quotes]\nmax_age_seconds = 90\nmax_spread_share = 0.02\n"
+    "[data.first_sessions]\nGLD = 2006-04-26\nUSO = 2006-04-26\n"
+)
+TABLE = Table(stages=(DATA_ROW,), strategies=(parse_strategy("chan", CHAN.encode()),))
 
 
 @pytest.mark.parametrize("mode", [Mode.BACKTEST, Mode.PAPER, Mode.LIVE])
 def test_only_shadow_builds_the_reader(tmp_path: Path, mode: Mode) -> None:
     def handler(mode: Mode) -> DataStage:
         from ithildinruntime.adapters import FolderBucket, HistoryClock
-        from ithildinruntime.core import parse_strategy
 
-        text = (
-            'instruments = ["GLD", "USO"]\n[data]\nlookback = 40\nstale_lag = 0\n'
-            "spike_multiple = 10\n[data.quotes]\nmax_age_seconds = 90\nmax_spread_share = 0.02\n"
-            "[data.first_sessions]\nGLD = 2006-04-26\nUSO = 2006-04-26\n"
-        )
         return data_handler(
             mode=mode,
             bucket=FolderBucket(tmp_path / "lake"),
@@ -441,11 +550,60 @@ def test_only_shadow_builds_the_reader(tmp_path: Path, mode: Mode) -> None:
             deployment=DEPLOYMENT,
             run=RUN,
             release="r1",
-            table=Table(stages=(DATA_ROW,), strategies=(parse_strategy("chan", text.encode()),)),
+            table=TABLE,
         )
 
     assert isinstance(handler(Mode.SHADOW)._source, ShadowMoveDrill)  # noqa: SLF001
     assert type(handler(mode)._source) is LakeSource  # noqa: SLF001
+
+
+@pytest.mark.parametrize("mode", list(Mode))
+def test_the_data_worker_hands_its_mode_to_the_handler_it_builds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: Mode
+) -> None:
+    """`run_data` builds the reader on a shadow worker and on no other."""
+    import threading
+    from types import SimpleNamespace
+
+    from ithildinruntime.adapters import FolderBucket, HistoryClock
+    from ithildinruntime.runtime import entry
+    from ithildinruntime.runtime.data_worker import DataBuckets
+
+    built: list[DataStage] = []
+
+    def serve(worker: entry.Worker, component: str, handlers_for) -> int:
+        plan = SimpleNamespace(run=RUN, release="r1")
+        built.append(handlers_for(plan)["data"])
+        return 0
+
+    monkeypatch.setattr(entry, "_serve", serve)
+    worker = entry.Worker(
+        mode=mode,
+        deployment=DEPLOYMENT,
+        account="a",
+        run=RUN,
+        store=None,  # type: ignore[arg-type]
+        storage=storage(tmp_path / "store"),
+        queue=None,  # type: ignore[arg-type]
+        bucket="b",
+        table=TABLE,
+        timer=_Timer(),  # type: ignore[arg-type]
+        alerts=Alarms(),  # type: ignore[arg-type]
+        beat=lambda: None,
+        stop=threading.Event(),
+    )
+    lake = DataBuckets(FolderBucket(tmp_path / "lake"), FolderBucket(tmp_path / "lake-live"))
+    entry.run_data(
+        worker,
+        clock=HistoryClock(readings=None),
+        measured=False,
+        lake=lake,
+        mirror=tmp_path / "mirror",
+        servers=None,
+    )
+    (handler,) = built
+    wanted = ShadowMoveDrill if mode is Mode.SHADOW else LakeSource
+    assert type(handler._source) is wanted  # noqa: SLF001
 
 
 # Monitoring's page
@@ -455,7 +613,8 @@ def test_monitoring_pages_the_planted_flag_with_the_drills_note(tmp_path: Path) 
     from tests.test_monitoring import FIRST, World
 
     written(tmp_path, blob())
-    flags = reader(tmp_path).read(AT).snapshot.flags
+    stage(tmp_path, Source())(Item(AT, "data"), _Reports())
+    flags = stored(tmp_path)[0].flags
     world = World(tmp_path / "world")
     world.decide(FIRST, flags=flags)
     (alarm,) = world.channel.alarms
@@ -463,7 +622,8 @@ def test_monitoring_pages_the_planted_flag_with_the_drills_note(tmp_path: Path) 
     assert alarm.reason.startswith(
         "GLD's midpoint of 2026-12-03 is 104.030 against 100: close-to-close move past the "
         f"written multiple. a drill planted this flag through {KEY}, judging the midpoint at "
-        "the multiple 0.5 the blob names rather than the written one. "
+        "the multiple 0.5 the blob names rather than the written one. a move of the midpoint "
+        "by 3.70 standard deviations, past the drill's 0.5. "
     )
     # Its claim stands for the session's midpoint, so a second read pages nothing more.
     world.decide(FIRST + timedelta(minutes=5), flags=flags)
@@ -501,7 +661,6 @@ def test_a_shadow_handler_plants_through_the_real_lake_and_a_paper_one_does_not(
 ) -> None:
     """Each handler finds the same blob at the key form in its own store."""
     from ithildinruntime.adapters import HistoryClock
-    from ithildinruntime.core import parse_strategy
     from ithildinruntime.data import source as source_module
     from ithildinruntime.runtime.data_worker import data_buckets
     from tests.support.segments import AT as LAKE_AT

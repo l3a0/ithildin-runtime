@@ -243,7 +243,7 @@ never shares the paper account's lease.
    none holds randomness. The account's own checks answer a repeated id, a wrong
    type and zero shares, and `reject` gives a fixed rejection. On shadow a drill
    hands it one fault alone, a cancel whose confirmation is lost, through the
-   run's drill blob, ending at a UTC time no later than its order's cancel
+   run's faults blob, ending at a UTC time no later than its order's cancel
    cutoff, as
    [Drill the late cancel under a pulled switch](../what-a-person-runs.md#drill-the-late-cancel-under-a-pulled-switch)
    says.

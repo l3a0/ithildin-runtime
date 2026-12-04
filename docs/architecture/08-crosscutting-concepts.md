@@ -584,7 +584,7 @@ A drill's faults for one run are a blob at `runs/<deployment>/<run>/drills/fault
 
 #### The move drill blob
 
-The move flag a drill plants in shadow's data for one run is a blob at `runs/<deployment>/<run>/drills/move.json`, which a person writes by hand too. So `read_move_drill`, beside `read_drill`, reads it rather than the codec. It holds four members: `format`, which is 1, `decision_at`, a time written as `read_drill` takes one, `instrument`, one the run reads, and `multiple`, a string of digits above 0. Shadow's data worker reads it at each decision, as `ShadowMoveDrill` in `runtime/data_worker.py` says, and names it in data's result header at the decision it names. [Drill the move flag on shadow](../what-a-person-runs.md#drill-the-move-flag-on-shadow) gives its steps.
+The move flag a drill plants in shadow's data for one run is a blob at `runs/<deployment>/<run>/drills/move.json`, which a person writes by hand too. So `read_move_drill`, beside `read_drill`, reads it rather than the codec. It holds four members: `format`, which is 1, `decision_at`, a time written as `read_drill` takes one, `instrument`, one the run reads, and `multiple`, a string of digits above 0. Shadow's data worker reads it at each decision, as `ShadowMoveDrill` in `runtime/data_worker.py` says, and names it in the header of the snapshot it reads at the decision the blob names, and in data's result there unless an earlier capture of that decision counts. Its `format` moves apart from the faults blob's, so a change to one never refuses the other. [Drill the move flag on shadow](../what-a-person-runs.md#drill-the-move-flag-on-shadow) gives its steps.
 
 #### The stress move's record
 

@@ -24,11 +24,11 @@ things, in order.
 3. **It stores the snapshot** through `core.Storage`'s rule for a capturing
    stage. The first capture wins, and a later read that differs, even only in
    its read time, is stored under its own attempt number, which alarms. The
-   alarm's reason names what differs: the header's format, release or
-   strategies' configuration hashes, and any bar, status, flag, ledger,
-   quote, segment, partition, row, fault, provisional mark or read of the
-   record of splits, and whether the
-   clock was past a bound, or says that a capture holds other than one
+   alarm's reason names what differs: the header's format, release,
+   strategies' configuration hashes or blobs read besides the lake, and any
+   bar, status, flag, ledger, quote, segment, partition, row, fault,
+   provisional mark or read of the record of splits, and whether the clock
+   was past a bound, or says that a capture holds other than one
    snapshot, that the first capture is no snapshot the codec reads, or that only
    the read time or the clock's reading differs, as on a redelivery after a crash.
    Where only the segments and their rows differ, the later capture names one
@@ -56,6 +56,8 @@ things, in order.
    trades on the price as it arrived.
 5. **It returns the result**, which the loop stores last. The result lists
    the snapshot that counts first, and the attempt that differed after it.
+   Its header names the blobs that shaped the snapshot that counts, and any
+   blob of the later read that halts the decision.
 """
 
 from __future__ import annotations
@@ -211,7 +213,29 @@ class DataStage:
         halt = None
         if reasons:
             halt = self._storage.halt_record(Halt("; ".join(reasons)), cause=stored.counts)
+        if stored.ref != stored.counts:
+            header = dataclasses.replace(header, inputs=_counted_inputs(first, reading))
         return DecisionResult(header=header, outputs=outputs, halt=halt)
+
+
+def _counted_inputs(first: Sequence[bytes], reading: Reading) -> dict[str, str]:
+    """The inputs a result names where an earlier capture counts.
+
+    Every later stage reads the capture that counts, so the result names the
+    blobs that shaped it, read from its own header, and not those of a later
+    read it never saw. A blob that halts the decision shaped the result through
+    that halt, so the result names the later read's blobs too wherever one does.
+    """
+    inputs: dict[str, str] = {}
+    try:
+        if first:
+            inputs.update(decode_output(first[0], Snapshot).header.inputs)
+    except Exception:
+        # A capture that cannot be read halts in `_counted`, which says why.
+        inputs = {}
+    if reading.input_halts:
+        inputs.update({ref.key: ref.sha256 for ref in reading.inputs})
+    return inputs
 
 
 def _counted(
@@ -282,6 +306,8 @@ def differences(first: bytes, later: bytes, *, measured: bool) -> str:
         header.append("the release")
     if dict(one.header.config_hashes) != dict(two.header.config_hashes):
         header.append("the strategies' configuration hashes")
+    if dict(one.header.inputs) != dict(two.header.inputs):
+        header.append("the blobs besides the lake it read")
     snapshot = []
     if _without_read_time(a.bars) != _without_read_time(b.bars):
         snapshot.append("bars")

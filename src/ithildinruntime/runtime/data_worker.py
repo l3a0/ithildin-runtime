@@ -185,7 +185,7 @@ class ShadowMoveDrill:
     finds joins that decision's snapshot with a note naming the blob and the
     drill. Every price, bar, quote and other flag stays as read, and where the
     written multiple already flagged that midpoint, the snapshot keeps its one
-    flag. The result header names the blob at the decision it names.
+    flag. The snapshot's header names the blob at the decision it names.
 
     A blob that `read_move_drill` refuses halts the decision with a reason
     naming the key and why. The reason joins the reading's `input_halts`, so
@@ -259,9 +259,13 @@ def _planted(snapshot: Snapshot, drill: MoveDrill, key: str, sessions: SessionTa
     if not found:
         return snapshot
     (flag,) = found
+    # The rule's own text calls the multiple it judged at the written one, which here it is not.
+    said = flag.note.replace(
+        f"past the written {drill.multiple}", f"past the drill's {drill.multiple}", 1
+    )
     note = (
         f"a drill planted this flag through {key}, judging the midpoint at the multiple "
-        f"{drill.multiple} the blob names rather than the written one. {flag.note}"
+        f"{drill.multiple} the blob names rather than the written one. {said}"
     )
     flags = dict(snapshot.flags)
     flags[drill.instrument] = (*held, dataclasses.replace(flag, note=note))

@@ -42,6 +42,7 @@ __all__ = [
     "FillPart",
     "ForeignOrder",
     "Late",
+    "MOVE_DRILL_FORMAT",
     "MoveDrill",
     "OrderFault",
     "ReadFault",
@@ -342,6 +343,9 @@ class MoveDrill:
     multiple: Decimal
 
 
+# The one format of a move drill blob `read_move_drill` reads, which moves apart from the
+# faults blob's, so a change to one blob never refuses the other.
+MOVE_DRILL_FORMAT = 1
 _MOVE_MEMBERS = {"format", "decision_at", "instrument", "multiple"}
 # A multiple is digits, with a fraction or none, so a float's rounding never reaches the rule.
 _MULTIPLE = re.compile(r"[0-9]+(\.[0-9]+)?")
@@ -366,8 +370,8 @@ def read_move_drill(data: bytes, instruments: Collection[str]) -> MoveDrill:
         raise ValueError(
             'it is not an object of exactly "format", "decision_at", "instrument" and "multiple"'
         )
-    if body["format"] != DRILL_FORMAT or type(body["format"]) is not int:
-        raise ValueError(f"its format is {body['format']!r}, not {DRILL_FORMAT}")
+    if body["format"] != MOVE_DRILL_FORMAT or type(body["format"]) is not int:
+        raise ValueError(f"its format is {body['format']!r}, not {MOVE_DRILL_FORMAT}")
     decision_at = _utc(body["decision_at"])
     if decision_at is None:
         raise ValueError(
