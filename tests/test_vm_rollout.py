@@ -273,15 +273,87 @@ def test_the_job_outlasts_the_rollouts_wait() -> None:
     assert JOB["timeout-minutes"] * 60 > hook + 900 + 30 * 60
 
 
+HOST_STEP = "Find the commit that last changed shadow's host files"
+
+
 def test_the_job_passes_the_host_commit_from_a_full_history() -> None:
     checkout = JOB["steps"][0]
     assert checkout["with"]["fetch-depth"] == 0
     assert (
-        "git log -1 --format=%H -- host/" in step("Find the commit that last changed host/")["run"]
+        "git log -1 --format=%H -- host/ithildin_host.py host/ithildin_provision.py host/shadow/"
+        in step(HOST_STEP)["run"]
     )
     refuse = step("Refuse an empty secret")["run"]
     for name in ("SHADOW_PUSH_DESTINATION_ARN", "SHADOW_LAKE_BUCKET"):
         assert name in refuse
+
+
+def test_the_host_commit_names_exactly_the_files_shadows_vm_fetches() -> None:
+    # vm.tf's host_files is what the VM fetches and checks by SHA-256. The workflow's
+    # pathspec, and the laptop's copy in the runbook, must name the same files, or a file
+    # the VM fetches can change without moving the commit it fetches from.
+    vm = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    found = re.search(
+        r"host_files\s*=\s*concat\(\[([^\]]*)\],\s*"
+        r'\[for f in sort\(fileset\("\$\{local\.host_root\}/(\w+)"',
+        vm,
+    )
+    assert found, "infra/shadow/vm.tf's host_files changed form, so this test must read it again"
+    files = [f"host/{name}" for name in re.findall(r'"([^"]+)"', found[1])]
+    fetched = " ".join([*files, f"host/{found[2]}/"])
+    command = f"git log -1 --format=%H -- {fetched}"
+    assert command in step(HOST_STEP)["run"]
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    copies = re.findall(r"git log -1 --format=%H -- [^)`]*", runbook)
+    assert copies and all(copy == command for copy in copies)
+
+
+def _git(folder: Path, *argv: str) -> str:
+    ran = subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *argv],
+        cwd=folder,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return ran.stdout.strip()
+
+
+def _host_commit(folder: Path) -> str:
+    out = folder / "github_env"
+    out.write_text("")
+    subprocess.run(
+        ["bash", "-c", step(HOST_STEP)["run"]],
+        cwd=folder,
+        env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin", "GITHUB_ENV": str(out)},
+        check=True,
+    )
+    (line,) = out.read_text().splitlines()
+    return line.removeprefix("TF_VAR_host_commit=")
+
+
+@pytest.mark.parametrize("other", ["host/paper/machine.toml", "host/ci/tmpfiles.d/ithildin.conf"])
+def test_another_environments_host_files_leave_shadows_commit_where_it_was(
+    tmp_path: Path, other: str
+) -> None:
+    """The step's own command, on a history whose last change is to another's host files."""
+    _git(tmp_path, "init", "-q")
+    for path in ("host/ithildin_host.py", "host/ithildin_provision.py", "host/shadow/a.conf"):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text("shadow's\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "shadow")
+    shadows = _git(tmp_path, "rev-parse", "HEAD")
+    (tmp_path / other).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / other).write_text("another's\n")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "another")
+    assert _host_commit(tmp_path) == shadows
+    # A change to a file shadow's VM fetches does move it.
+    for path in ("host/shadow/a.conf", "host/ithildin_host.py", "host/ithildin_provision.py"):
+        (tmp_path / path).write_text(f"changed {path}\n")
+        _git(tmp_path, "commit", "-qam", path)
+        assert _host_commit(tmp_path) == _git(tmp_path, "rev-parse", "HEAD")
 
 
 # -- the workflow's own step, run under bash against stand-ins for tofu and AWS ------------

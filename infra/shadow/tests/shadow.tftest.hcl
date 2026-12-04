@@ -137,7 +137,7 @@ run "each_worker_has_its_queues_named_as_the_release_names_them" {
   command = plan
 
   # runtime/deployment.py's Environment.queue_name gives ithildin-shadow-<reader>, which
-  # tests/test_shadow_routes.py holds from the Python side.
+  # tests/test_environment_routes.py holds from the Python side.
   assert {
     condition = module.routes.queues == {
       for reader in ["alpha", "cost", "data", "execution", "monitoring", "portfolio", "risk"] : reader => {

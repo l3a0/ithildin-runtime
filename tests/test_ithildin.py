@@ -199,7 +199,7 @@ def test_an_account_the_table_does_not_name_is_refused() -> None:
         Memory(), "stop", "clear", "--account", "live1", "--fired", "2", "--reason", "r"
     )
     assert code == ithildin.REFUSED and out == ""
-    assert err == "ithildin: refused: the release knows no account 'live1', only shadow1\n"
+    assert err == "ithildin: refused: the release knows no account 'live1', only paper1, shadow1\n"
 
 
 # Only the tool deletes
@@ -1153,7 +1153,89 @@ def test_sts_names_the_caller_and_its_refusal_names_no_account(monkeypatch) -> N
     assert str(said.value) == "STS did not name the caller (ClientError)"
 
 
-def test_with_no_aws_login_the_tool_says_so_and_ends_unreached(monkeypatch) -> None:
+# What #425 adds: each account is reached through its own environment's AWS profile.
+
+# The owner's profile, which `aws login` signs in, holds no credential here, so a role assumed
+# from it cannot load, as on a laptop that has not signed in.
+CONFIG = """\
+[profile ithildin-owner]
+region = us-east-1
+
+[profile ithildin-shadow]
+role_arn = arn:aws:iam::000000000000:role/OrganizationAccountAccessRole
+source_profile = ithildin-owner
+
+[profile ithildin-paper]
+aws_access_key_id = PAPERKEY
+aws_secret_access_key = papersecret
+"""
+
+
+@pytest.fixture
+def aws_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A laptop's AWS config, with keys a runbook step exported still in the shell."""
+    config = tmp_path / "config"
+    config.write_text(CONFIG)
+    monkeypatch.delenv("AWS_PROFILE", raising=False)
+    monkeypatch.setenv("AWS_CONFIG_FILE", str(config))
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", str(tmp_path / "credentials"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "EXPORTEDKEY")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "exported")
+    return config
+
+
+def test_each_account_has_a_profile_named_for_its_environment() -> None:
+    assert {
+        a.name: ithildin.PROFILE.format(environment=a.environment) for a in ACCOUNTS.values()
+    } == {
+        "shadow1": "ithildin-shadow",
+        "paper1": "ithildin-paper",
+    }
+
+
+def test_an_accounts_own_profile_wins_over_keys_exported_into_the_shell(aws_config) -> None:
+    made = ithildin._tools(account("paper1"))
+    clients = made.caller.__self__
+    assert clients._session.get_credentials().access_key == "PAPERKEY"
+    assert made.store._bucket == "ithildin-runtime-paper"
+
+
+def test_with_no_aws_login_the_tool_names_the_profile_to_sign_in_to(aws_config) -> None:
+    out, err = io.StringIO(), io.StringIO()
+    code = ithildin.main(
+        ["stop", "clear", "--account", NAME, "--fired", "2", "--reason", "x"], out=out, err=err
+    )
+    assert code == ithildin.UNREACHABLE
+    assert err.getvalue() == (
+        "ithildin: not reached: the AWS login of profile ithildin-shadow could not be loaded "
+        "(InvalidConfigError). Sign in with aws login --profile ithildin-owner and run it again\n"
+    )
+
+
+def test_a_profile_that_assumes_no_role_names_itself_to_sign_in_to(aws_config) -> None:
+    # ithildin-paper here names no source_profile and holds no keys, so the profile to sign in
+    # to is its own.
+    aws_config.write_text(
+        CONFIG.replace(
+            "aws_access_key_id = PAPERKEY\naws_secret_access_key = papersecret\n",
+            "region = us-east-1\n",
+        )
+    )
+    out, err = io.StringIO(), io.StringIO()
+    code = ithildin.main(
+        ["stop", "clear", "--account", "paper1", "--fired", "2", "--reason", "x"], out=out, err=err
+    )
+    assert code == ithildin.UNREACHABLE
+    assert err.getvalue() == (
+        "ithildin: not reached: no AWS login was found for profile ithildin-paper. "
+        "Sign in with aws login --profile ithildin-paper and run it again\n"
+    )
+
+
+def test_a_login_botocore_finds_nothing_for_names_the_profile_to_sign_in_to(
+    aws_config, monkeypatch
+) -> None:
     from ithildinruntime.adapters import AwsClients
 
     monkeypatch.setattr(AwsClients, "method", lambda self: None)
@@ -1163,8 +1245,36 @@ def test_with_no_aws_login_the_tool_says_so_and_ends_unreached(monkeypatch) -> N
     )
     assert code == ithildin.UNREACHABLE
     assert err.getvalue() == (
-        "ithildin: not reached: no AWS login was found. Sign in with aws login and run it again\n"
+        "ithildin: not reached: no AWS login was found for profile ithildin-shadow. Sign in "
+        "with aws login --profile ithildin-owner and run it again\n"
     )
+
+
+def test_a_missing_profile_is_refused_in_one_line_naming_it(aws_config) -> None:
+    aws_config.write_text(CONFIG.split("[profile ithildin-paper]")[0])
+    out, err = io.StringIO(), io.StringIO()
+    code = ithildin.main(["switch", "pull", "--account", "paper1"], out=out, err=err)
+    assert (code, out.getvalue()) == (ithildin.UNREACHABLE, "")
+    assert err.getvalue() == (
+        "ithildin: not reached: no AWS profile ithildin-paper was found. Add it to ~/.aws/config "
+        "as docs/what-a-person-runs.md's `#### How to run the tool` says, and run it again\n"
+    )
+
+
+def test_bare_commands_reach_every_account_through_its_own_profile(aws_config) -> None:
+    """Paper's missing login says so on paper's line, and shadow's on shadow's."""
+    aws_config.write_text(CONFIG.split("[profile ithildin-paper]")[0])
+    for argv in (["status"], ["halt", "explain"]):
+        out, err = io.StringIO(), io.StringIO()
+        assert ithildin.main(argv, out=out, err=err) == ithildin.UNREACHABLE
+        assert err.getvalue().splitlines() == [
+            "ithildin: shadow1: not reached: the AWS login of profile ithildin-shadow could not "
+            "be loaded (InvalidConfigError). Sign in with aws login --profile ithildin-owner and "
+            "run it again",
+            "ithildin: paper1: not reached: no AWS profile ithildin-paper was found. Add it to "
+            "~/.aws/config as docs/what-a-person-runs.md's `#### How to run the tool` says, and "
+            "run it again",
+        ]
 
 
 def past_verdict_alone(store: Memory) -> Journal:

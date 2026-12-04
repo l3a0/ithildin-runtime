@@ -5,7 +5,7 @@ variable "push_destination_arn" {
 }
 
 variable "host_commit" {
-  description = "The commit that last changed host/, from which the VM fetches the host's files. The shadow apply job passes it from its checkout of main."
+  description = "The commit that last changed the host files shadow's VM fetches, host/ithildin_host.py, host/ithildin_provision.py and host/shadow/, from which the VM fetches them. The shadow apply job passes it from its checkout of main."
   type        = string
   nullable    = false
 

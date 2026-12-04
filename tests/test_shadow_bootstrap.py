@@ -5,7 +5,8 @@ Shadow's and paper's bootstraps both call `infra/modules/bootstrap`, whose
 `tests/policies/shadow/`, which were rendered from the code, so a policy and its file agree
 by construction. Paper's files under `tests/policies/paper/` are held here equal to shadow's
 with shadow's names made paper's, apart from the differences the module's inputs make. The
-evaluator below reads shadow's files, because paper's join the release's table later. The
+evaluator below reads shadow's files, and paper's again with each row's names made paper's,
+which paper's row in the release's table gives. The
 apply role's grants pass IAM's limit on one role's inline policies, so its VM grants sit in a
 managed policy, `apply-vm.json`, and the apply role is read here as both files together.
 These tests judge the files from the other side: a small evaluator of IAM's allow and deny
@@ -38,13 +39,17 @@ from ithildinruntime.core import Mode, keys
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
 
 SHADOW = ENVIRONMENTS["shadow"]
+PAPER = ENVIRONMENTS["paper"]
 ACCOUNT = SHADOW.deployment.account
 DEPLOYMENT = SHADOW.deployment.name
 ROOT = Path(__file__).parents[1]
 INFRA = ROOT / "infra" / "shadow"
 MODULE = ROOT / "infra" / "modules" / "bootstrap"
 POLICIES = MODULE / "tests" / "policies" / "shadow"
-PAPER_POLICIES = MODULE / "tests" / "policies" / "paper"
+PAPER_POLICIES = MODULE / "tests" / "policies" / PAPER.name
+# Another environment's account and VM group, which no shadow role may reach.
+OTHER_ACCOUNT = PAPER.deployment.account
+OTHER_VM = f"{PAPER.queue_prefix}-vm"
 BUCKET = f"arn:aws:s3:::{SHADOW.bucket}"
 REGION_ACCOUNT = "us-east-1:000000000000"
 
@@ -58,9 +63,10 @@ INSTANCE = f"arn:aws:ec2:{REGION_ACCOUNT}:instance/i-1"
 ATTACHED = {"apply": "apply-vm"}
 
 
-def _policy(role: str) -> list[dict]:
-    files = [role, *([ATTACHED[role]] if role in ATTACHED else [])]
-    return [s for f in files for s in json.loads((POLICIES / f"{f}.json").read_text())["Statement"]]
+def _policy(role: str, folder: Path = POLICIES) -> list[dict]:
+    attached = ATTACHED.get(role) if folder == POLICIES else None
+    files = [role, *([attached] if attached else [])]
+    return [s for f in files for s in json.loads((folder / f"{f}.json").read_text())["Statement"]]
 
 
 def _listed(value: str | list[str]) -> list[str]:
@@ -93,13 +99,21 @@ def _refuses(statement: dict, action: str, resource: str) -> bool:
     )
 
 
-def allowed(role: str, action: str, resource: str, *, even_if_conditional: bool = False) -> bool:
+def allowed(
+    role: str,
+    action: str,
+    resource: str,
+    *,
+    even_if_conditional: bool = False,
+    folder: Path = POLICIES,
+) -> bool:
     """IAM's answer for `role`'s own policy alone: an explicit deny wins, then any allow.
 
     `even_if_conditional` counts an Allow that carries a condition, which a row expecting
-    a refusal asks for, since some request may meet the condition.
+    a refusal asks for, since some request may meet the condition. `folder` holds the
+    environment's policy files, shadow's by default.
     """
-    statements = _policy(role)
+    statements = _policy(role, folder)
     if any(_refuses(s, action, resource) for s in statements):
         return False
     return any(
@@ -228,7 +242,7 @@ ROWS = [
     ],
     # The daily report reads the account's journal, and no other account's.
     ("monitoring", "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), True),
-    ("monitoring", "s3:GetObject", obj(keys.journal_entry_key("paper1", 7)), False),
+    ("monitoring", "s3:GetObject", obj(keys.journal_entry_key(OTHER_ACCOUNT, 7)), False),
     *[
         (role, "s3:GetObject", obj(keys.journal_entry_key(ACCOUNT, 7)), False)
         for role in ("data", "alpha", "cost", "risk", "portfolio")
@@ -238,8 +252,8 @@ ROWS = [
     ("execution", "s3:PutObject", obj(keys.sim_account_key(ACCOUNT, 1)), True),
     ("execution", "s3:GetObject", obj(keys.sim_account_key(ACCOUNT, 1)), True),
     ("execution", "s3:DeleteObject", obj(keys.sim_account_key(ACCOUNT, 1)), False),
-    ("execution", "s3:PutObject", obj(keys.sim_account_key("paper1", 1)), False),
-    ("execution", "s3:GetObject", obj(keys.sim_account_key("paper1", 1)), False),
+    ("execution", "s3:PutObject", obj(keys.sim_account_key(OTHER_ACCOUNT, 1)), False),
+    ("execution", "s3:GetObject", obj(keys.sim_account_key(OTHER_ACCOUNT, 1)), False),
     *[
         (role, action, obj(keys.sim_account_key(ACCOUNT, 1)), False)
         for role in ("data", "alpha", "cost", "risk", "portfolio", "monitoring", "supervisor")
@@ -260,8 +274,8 @@ ROWS = [
         for key in (keys.caps_key(ACCOUNT), keys.release_key(ACCOUNT, SHA))
     ],
     # The replay reads this account's caps and releases, and no other account's (#390).
-    ("monitoring", "s3:GetObject", obj(keys.caps_key("paper1")), False),
-    ("monitoring", "s3:GetObject", obj(keys.release_key("paper1", SHA)), False),
+    ("monitoring", "s3:GetObject", obj(keys.caps_key(OTHER_ACCOUNT)), False),
+    ("monitoring", "s3:GetObject", obj(keys.release_key(OTHER_ACCOUNT, SHA)), False),
     ("monitoring", "s3:GetObject", obj(keys.kill_switch_key(ACCOUNT)), False),
     *[
         (role, action, obj(key), False)
@@ -351,7 +365,7 @@ ROWS = [
     # nothing it creates for the VM or the session-ready check.
     ("apply", "autoscaling:StartInstanceRefresh", VM_GROUP, True),
     ("apply", "autoscaling:PutLifecycleHook", VM_GROUP, True),
-    ("apply", "autoscaling:StartInstanceRefresh", group("ithildin-paper-vm"), False),
+    ("apply", "autoscaling:StartInstanceRefresh", group(OTHER_VM), False),
     ("apply", "autoscaling:CompleteLifecycleAction", VM_GROUP, False),
     *[
         ("apply", action, resource, False)
@@ -408,7 +422,7 @@ ROWS = [
         ("apply", action, imagebuilder(resource), False)
         for action, resource in (
             ("imagebuilder:CreateComponent", "component/other/1.0.0/1"),
-            ("imagebuilder:CreateImage", "image/ithildin-paper-vm-0a/1.0.0/1"),
+            ("imagebuilder:CreateImage", f"image/{OTHER_VM}-0a/1.0.0/1"),
             ("imagebuilder:DeleteImage", f"image/{KEYED}/1.0.0/1"),
             ("imagebuilder:DeleteComponent", f"component/{KEYED}/1.0.0/1"),
             ("imagebuilder:CreateImagePipeline", "image-pipeline/ithildin-shadow-vm"),
@@ -502,7 +516,7 @@ def test_the_evaluator_reads_conditions_and_brackets_the_safe_way(monkeypatch) -
         {"Effect": "Allow", "Action": "s3:PutObject", "Resource": "a[b]*"},
         {"Effect": "Deny", "Action": "s3:PutObject", "Resource": "*", "Condition": {"x": 1}},
     ]
-    monkeypatch.setattr(sys.modules[__name__], "_policy", lambda role: statements)
+    monkeypatch.setattr(sys.modules[__name__], "_policy", lambda role, folder=None: statements)
     # A conditional Allow grants the call only to a row that asks whether it is refused.
     assert not allowed("r", "s3:GetObject", "a[b]x")
     assert allowed("r", "s3:GetObject", "a[b]x", even_if_conditional=True)
@@ -517,6 +531,91 @@ def test_each_role_may_make_only_the_calls_rule_5_gives_it(role, action, resourc
         assert allowed(role, action, resource)
     else:
         assert not allowed(role, action, resource, even_if_conditional=True)
+
+
+def as_paper(text: str) -> str:
+    """`text` with shadow's names made paper's, and paper's shadow's, as each row gives them."""
+    swapped = {SHADOW.name: PAPER.name, PAPER.name: SHADOW.name}
+    return re.sub(f"{SHADOW.name}|{PAPER.name}", lambda found: swapped[found[0]], text)
+
+
+def test_paper_takes_each_name_from_shadows_by_its_environments_name() -> None:
+    """What makes `as_paper` sound: every name paper's row gives is shadow's, swapped."""
+    for place, other in ((SHADOW, PAPER), (PAPER, SHADOW)):
+        for name in (
+            place.bucket,
+            place.queue_prefix,
+            place.deployment.name,
+            place.deployment.account,
+            *(place.queue_name(worker) for worker in WORKERS),
+        ):
+            assert other.name not in name
+            assert re.sub(place.name, other.name, name) in (
+                other.bucket,
+                other.queue_prefix,
+                other.deployment.name,
+                other.deployment.account,
+                *(other.queue_name(worker) for worker in WORKERS),
+            )
+
+
+# Paper holds every role shadow does but the deploy and image build's.
+PAPER_ROLES = sorted(p.stem for p in PAPER_POLICIES.glob("*.json"))
+
+
+def _inline_alone(role: str, action: str, resource: str) -> bool:
+    """Shadow's answer from `role`'s inline policy alone, without its managed policy."""
+    statements = json.loads((POLICIES / f"{role}.json").read_text())["Statement"]
+    if any(_refuses(s, action, resource) for s in statements):
+        return False
+    return any(
+        s["Effect"] == "Allow" and "Condition" not in s and _covers(s, action, resource)
+        for s in statements
+    )
+
+
+def _on_paper(role: str, action: str, resource: str) -> str | None:
+    """Which of the module's inputs refuses paper a call shadow's row allows, or None.
+
+    Paper's root sets `apply_changes_vm`, `simulated_broker` and `replay_reads` false, as
+    `BOOTSTRAPS` holds, so its apply role holds none of the VM's managed grants until #397
+    builds paper's VM, its execution role keeps no simulated broker's log, and its
+    monitoring role reads no caps or release blob, since only shadow replays.
+    """
+    if role == "apply" and not _inline_alone(role, action, resource):
+        return "apply_changes_vm"
+    if role == "execution" and "/sim/" in resource:
+        return "simulated_broker"
+    caps = obj(keys.caps_key(ACCOUNT))
+    if role == "monitoring" and (resource == caps or "/releases/" in resource):
+        return "replay_reads"
+    return None
+
+
+def _paper_rows() -> list[tuple[str, str, str, bool]]:
+    return [
+        (role, action, as_paper(resource), expected and _on_paper(role, action, resource) is None)
+        for role, action, resource, expected in ROWS
+        if role in PAPER_ROLES
+    ]
+
+
+def test_each_input_that_refuses_paper_a_call_refuses_one_a_row_names() -> None:
+    """Each of the three is held by a row, so none of the exceptions above is idle."""
+    found = {
+        _on_paper(role, action, resource)
+        for role, action, resource, expected in ROWS
+        if expected and role in PAPER_ROLES
+    }
+    assert found == {None, "apply_changes_vm", "simulated_broker", "replay_reads"}
+
+
+@pytest.mark.parametrize(("role", "action", "resource", "expected"), _paper_rows())
+def test_each_paper_role_may_make_only_the_calls_rule_5_gives_it(role, action, resource, expected):
+    if expected:
+        assert allowed(role, action, resource, folder=PAPER_POLICIES)
+    else:
+        assert not allowed(role, action, resource, even_if_conditional=True, folder=PAPER_POLICIES)
 
 
 @pytest.mark.parametrize(
@@ -670,8 +769,8 @@ BOOTSTRAPS = {
         ["main.tf", "moved.tf", "variables.tf"],
         {
             "source": "../../modules/bootstrap",
-            "environment": "shadow",
-            "account": "shadow1",
+            "environment": SHADOW.name,
+            "account": SHADOW.deployment.account,
             "deploy_workflow": "var.deploy_workflow",
             "apply_changes_vm": "true",
             "simulated_broker": "true",
@@ -690,8 +789,8 @@ BOOTSTRAPS = {
         ["main.tf", "variables.tf"],
         {
             "source": "../../modules/bootstrap",
-            "environment": "paper",
-            "account": "paper1",
+            "environment": PAPER.name,
+            "account": PAPER.deployment.account,
             "apply_changes_vm": "false",
             "simulated_broker": "false",
             "replay_reads": "false",
@@ -839,7 +938,8 @@ def test_shadows_moved_blocks_carry_every_resource_it_held_into_the_module() -> 
 
 
 def _papers(doc: dict) -> dict:
-    return json.loads(json.dumps(doc).replace("shadow", "paper").replace("Shadow", "Paper"))
+    text = json.dumps(doc).replace(SHADOW.name, PAPER.name)
+    return json.loads(text.replace(SHADOW.name.capitalize(), PAPER.name.capitalize()))
 
 
 def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
@@ -856,7 +956,7 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     apply = expected["apply"]["Statement"]
     passing = [s for s in apply if s["Sid"] == "RefusePassingAnyOtherRole"][0]
     for name in ("vm", "image"):
-        role_arn = f"arn:aws:iam::000000000000:role/ithildin-paper-{name}"
+        role_arn = f"arn:aws:iam::000000000000:role/{PAPER.queue_prefix}-{name}"
         assert role_arn in passing["NotResource"]
         passing["NotResource"].remove(role_arn)
     vm_changes = [s for s in expected["vm"]["Statement"] if s["Sid"] == "RefuseChangingTheVM"]
@@ -881,7 +981,7 @@ def test_papers_bucket_differs_from_shadows_only_in_the_roles_it_admits() -> Non
     expected = _papers(shadow)
     unlisted = [s for s in expected["Statement"] if s["Sid"] == "RefuseUnlistedPrincipals"][0]
     roles = unlisted["Condition"]["StringNotLike"]["aws:PrincipalArn"]
-    role = "arn:aws:iam::000000000000:role/ithildin-paper-"
+    role = f"arn:aws:iam::000000000000:role/{PAPER.queue_prefix}-"
     # Paper has no deploy role, and admits #397's VM change role and #398's promotion role
     # by name before either exists.
     at = roles.index(f"{role}deploy")

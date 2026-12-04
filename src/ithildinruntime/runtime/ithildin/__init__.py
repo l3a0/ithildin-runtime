@@ -27,9 +27,14 @@ STS, GitHub or the journal.
 
 1. **One tool, off the VM.** It runs under the person's own AWS login, as
    `runtime.save_answer` does, and reaches an account's bucket through
-   `adapters.S3Store`. It may import only `core`, `adapters`, `journal` and
-   `runtime.opening`, the opening a backtest calls too, so a backtest and
-   shadow open an account the same way. It reaches no part of the order path.
+   `adapters.S3Store`. Each account is reached through the AWS profile
+   `ithildin-<environment>`, from the account's row, so a person signed in once
+   reaches shadow's and paper's buckets each with its own account's role. A
+   named profile also wins over keys a runbook step exported into the shell,
+   because botocore drops the environment's keys when a profile is named. It
+   may import only `core`, `adapters`, `journal` and `runtime.opening`, the
+   opening a backtest calls too, so a backtest and shadow open an account the
+   same way. It reaches no part of the order path.
    It reads the account's bucket and region from `core.ACCOUNTS`, and refuses
    an account that table does not name. The table names no live account, so no command reaches live.
 2. **Each entry names who wrote it.** Every entry of a kind only a person
@@ -59,7 +64,7 @@ from collections.abc import Callable, Sequence
 from decimal import Decimal, InvalidOperation
 from typing import NoReturn, TextIO
 
-from ithildinruntime.adapters import AwsClients, S3Store, SystemTimer
+from ithildinruntime.adapters import NoProfile, S3Store, SystemTimer, of_login, profile_source
 from ithildinruntime.core import ACCOUNTS, Account, StoreError, account
 
 from .accounts import account_open
@@ -69,7 +74,7 @@ from .reads import halt_explain, status
 from .release_check import GhCli, Refused, Unreachable
 from .switches import STOP_REASON, Unserved, strategy_off, strategy_on, switch_clear, switch_pull
 
-__all__ = ["DONE", "REFUSED", "UNREACHABLE", "UNSERVED", "USAGE", "main"]
+__all__ = ["DONE", "PROFILE", "REFUSED", "UNREACHABLE", "UNSERVED", "USAGE", "main"]
 
 # The tool's exit codes: done or nothing to do, refused, wrong arguments, a store, STS or
 # GitHub that did not answer, and a kill switch pulled whose cancels no entry says are done.
@@ -79,6 +84,10 @@ USAGE = 2
 UNREACHABLE = 3
 UNSERVED = 4
 
+
+# The AWS profile each account is reached through, by its environment, as
+# docs/what-a-person-runs.md's `#### How to run the tool` says to set it up.
+PROFILE = "ithildin-{environment}"
 
 # The two commands that stop trading, which take a default reason.
 _STOPS = {("switch", "pull"), ("strategy", "off")}
@@ -165,8 +174,22 @@ def _entry(text: str) -> int:
 
 
 def _tools(place: Account) -> Tools:
-    """The tools a command runs with on a laptop: the person's AWS login, and `gh`."""
-    clients = AwsClients(place.region)
+    """The tools a command runs with on a laptop: the account's AWS profile, and `gh`.
+
+    The profile is the account's environment's, `PROFILE`, opened by `of_login` as
+    it stands, with no session policy. A missing profile, and a login botocore cannot load, end
+    the command unreached in one line, which names the profile to add or the one
+    to sign in to: a role's profile is signed in through its `source_profile`.
+    """
+    profile = PROFILE.format(environment=place.environment)
+    try:
+        signed = profile_source(profile) or profile
+        clients = of_login(profile, place.region)
+    except NoProfile:
+        raise Unreachable(
+            f"no AWS profile {profile} was found. Add it to ~/.aws/config as "
+            "docs/what-a-person-runs.md's `#### How to run the tool` says, and run it again"
+        ) from None
     try:
         method = clients.method()
     except Exception as error:
@@ -177,11 +200,16 @@ def _tools(place: Account) -> Tools:
             "Run the tool with uv run --locked --extra ithildin, which installs what an aws login "
             "needs"
             if name == "MissingDependencyException"
-            else "Sign in with aws login and run it again"
+            else f"Sign in with aws login --profile {signed} and run it again"
         )
-        raise Unreachable(f"the AWS login could not be loaded ({name}). {cure}") from None
+        raise Unreachable(
+            f"the AWS login of profile {profile} could not be loaded ({name}). {cure}"
+        ) from None
     if method is None:
-        raise Unreachable("no AWS login was found. Sign in with aws login and run it again")
+        raise Unreachable(
+            f"no AWS login was found for profile {profile}. Sign in with aws login --profile "
+            f"{signed} and run it again"
+        )
     return Tools(S3Store(clients.s3(), place.bucket), clients.caller, GhCli(), SystemTimer().now)
 
 

@@ -8,29 +8,34 @@ already left the rule with no queue that admits it. A rule disabled through `Put
 carries no condition IAM can refuse, so this step is the only check on that. It guards
 every address, a resource outside the routes module included, because AWS acts on a
 queue's or a rule's name and a plan's address says nothing of which name it reaches. So
-the shadow apply job pipes
-``tofu show -json <plan>`` into this script between plan and apply, and the apply runs
-only when it exits 0.
+each apply job of shadow and paper pipes ``tofu show -json <plan>`` into this script
+between plan and apply, naming its environment, and the apply runs only when it exits 0.
+The refusal names that environment and the runbook's section that rolls it back.
 
 It prints each refused change's address, with any ``count`` or ``for_each`` key replaced
 by ``[…]``, and its actions, never a value, because a public repository's logs are
 readable by anyone. Standard library only, so the workflow runs it with the runner's own
 ``python3``.
 
-Usage: ``tofu show -json plan.tfplan | python3 infra/ci/refuse_route_deletes.py``
+Usage: ``tofu show -json plan.tfplan | python3 infra/ci/refuse_route_deletes.py --environment <e>``
 """
 
 from __future__ import annotations
 
+import argparse
 import json
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, TextIO
 
 sys.path.insert(0, str(Path(__file__).parent))
 
 from plan_summary import address_without_keys  # noqa: E402
+
+# The environments whose apply job runs the guard, each with a runbook section that rolls
+# a bad apply back. Test's apply removes rules freely, so it runs none.
+ENVIRONMENTS = ("shadow", "paper")
 
 # Every resource the routes module makes. A delete of any of them silences a rule.
 GUARDED = frozenset(
@@ -75,14 +80,18 @@ def refused(plan: Mapping[str, Any]) -> list[str]:
     return sorted(found)
 
 
-def main(stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout) -> int:
+def main(
+    stdin: TextIO = sys.stdin, stdout: TextIO = sys.stdout, argv: Sequence[str] | None = None
+) -> int:
+    parser = argparse.ArgumentParser(prog="refuse_route_deletes.py")
+    parser.add_argument("--environment", required=True, choices=ENVIRONMENTS)
+    environment = parser.parse_args(argv).environment
     lines = refused(json.load(stdin))
     if lines:
         print(
             "::error::the plan deletes, replaces or disables a queue, rule, target or queue "
-            "policy, "
-            "and rules only grow on shadow, as docs/what-a-person-runs.md's "
-            '"Roll back a bad apply on shadow" says.',
+            f"policy, and rules only grow on {environment}, as docs/what-a-person-runs.md's "
+            f'"Roll back a bad apply on {environment}" says.',
             file=stdout,
         )
         for line in lines:

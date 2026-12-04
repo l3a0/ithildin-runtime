@@ -16,9 +16,12 @@ from .clients import (
     CredentialFileError,
     IamAnswers,
     IamUnanswered,
+    NoProfile,
     NoRole,
     SsmAnswers,
+    of_login,
     of_profile,
+    profile_source,
 )
 from .clocks import HistoryClock, SystemTimer, WallClock
 from .folder import Faults, FolderStore
@@ -52,6 +55,7 @@ __all__ = [
     "IamAnswers",
     "IamUnanswered",
     "LogAlerts",
+    "NoProfile",
     "NoRole",
     "PipeQueue",
     "ProcHost",
@@ -64,5 +68,7 @@ __all__ = [
     "TimeServers",
     "WallClock",
     "exchange",
+    "of_login",
     "of_profile",
+    "profile_source",
 ]

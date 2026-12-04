@@ -41,7 +41,7 @@ import boto3
 import botocore.session
 from botocore.config import Config
 from botocore.credentials import CredentialProvider, CredentialResolver, RefreshableCredentials
-from botocore.exceptions import BotoCoreError, ClientError
+from botocore.exceptions import BotoCoreError, ClientError, ProfileNotFound
 
 from .sqs import LONGEST_WAIT, READ_MARGIN
 
@@ -55,9 +55,11 @@ __all__ = [
     "CredentialFileError",
     "IamAnswers",
     "IamUnanswered",
+    "NoProfile",
     "NoRole",
     "SsmAnswers",
     "of_profile",
+    "profile_source",
 ]
 
 # How often the credential file is read again. botocore refreshes a credential
@@ -80,6 +82,10 @@ class CallerUnknown(Exception):
 
 class IamUnanswered(Exception):
     """IAM gave no complete answer, named by its error's code alone, which names no account."""
+
+
+class NoProfile(Exception):
+    """The AWS config on the laptop holds no profile of the name a command gives."""
 
 
 class NoRole(Exception):
@@ -240,6 +246,29 @@ def of_profile(profile: str, region: str, policy: str, name: str) -> AwsClients:
         region_name=region,
     )
     return AwsClients._of(session)
+
+
+def of_login(profile: str, region: str) -> AwsClients:
+    """The clients of one AWS CLI profile on a laptop, opened as it stands.
+
+    No session policy narrows it, so a caller that must narrow a role uses
+    `of_profile` instead. The `ithildin` tool opens an account's profile this way.
+    """
+    return AwsClients._of(boto3.Session(profile_name=profile, region_name=region))
+
+
+def profile_source(profile: str) -> str | None:
+    """The profile that `profile` assumes its role from, or None where it names none.
+
+    A role's profile is reached through its `source_profile`, which is the one a
+    person signs in to with `aws login`. Raises `NoProfile` where the AWS config
+    holds no profile `profile`.
+    """
+    try:
+        found = botocore.session.Session(profile=profile).get_scoped_config().get("source_profile")
+    except ProfileNotFound:
+        raise NoProfile(f"the AWS config holds no profile {profile}") from None
+    return str(found) if found else None
 
 
 class SsmAnswers:

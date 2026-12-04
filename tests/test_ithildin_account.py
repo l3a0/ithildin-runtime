@@ -8,7 +8,6 @@ broker's log hold, so a half-made opening shows as one. Every figure is made up.
 from __future__ import annotations
 
 import io
-from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 
@@ -139,10 +138,12 @@ def test_a_brokers_half_with_other_cash_is_refused_and_the_journal_stays_empty()
     assert store.blobs == before
 
 
-@pytest.mark.parametrize("mode", [Mode.PAPER])
-def test_an_account_whose_broker_is_not_simulated_is_refused(mode: Mode) -> None:
+def test_an_account_whose_broker_is_not_simulated_is_refused() -> None:
+    # The table's own row, so a paper1 row that read as shadow, and would let a simulated
+    # opening into paper's bucket, fails here. `paper` mode is what refuses it.
     store = Memory()
-    paper = replace(account(NAME), name="paper1", environment="paper", mode=mode)
+    paper = account("paper1")
+    assert paper.mode is Mode.PAPER
     made = Tools(store, lambda: BY, None, lambda: NOW)  # type: ignore[arg-type]
     with pytest.raises(Refused, match="paper1 is a paper account"):
         account_open(made, paper, CASH, print)

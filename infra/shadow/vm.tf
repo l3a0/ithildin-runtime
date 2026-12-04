@@ -41,7 +41,9 @@ locals {
   root_volume_gb = 20
 
   # The host's files, each with its SHA-256 from this checkout, which is main's head. The
-  # commit that last changed host/ holds the same files, and the VM fetches them from there.
+  # commit that last changed these files holds the same files, and the VM fetches them from
+  # there. Another environment's host files do not move that commit, so a change to them
+  # leaves shadow's start-up data and its VM as they are.
   host_root   = "${path.module}/../../host"
   host_files  = concat(["ithildin_host.py", "ithildin_provision.py"], [for f in sort(fileset("${local.host_root}/shadow", "**")) : "shadow/${f}"])
   host_sha256 = { for f in local.host_files : f => filesha256("${local.host_root}/${f}") }

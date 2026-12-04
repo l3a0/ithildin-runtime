@@ -96,6 +96,15 @@ WRITER = "f" * 32
 WHO = "assumed-role/owner/session"
 
 
+@pytest.fixture(autouse=True)
+def _one_account(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bare commands read `NAME` alone, since each test here holds one account's store.
+
+    `test_bare_commands_reach_every_account_through_its_own_profile` reads them all.
+    """
+    monkeypatch.setattr(ithildin, "ACCOUNTS", {NAME: SHADOW})
+
+
 class ReadOnly(Memory):
     """A store in memory that refuses every write, so a command that writes fails its test."""
 
@@ -422,7 +431,7 @@ def test_status_of_an_account_the_table_does_not_name_is_refused() -> None:
     store, _ = base()
     code, out, err = run(store, "status", "--account", "live1")
     assert (code, out) == (ithildin.REFUSED, [])
-    assert err == "ithildin: refused: the release knows no account 'live1', only shadow1\n"
+    assert err == "ithildin: refused: the release knows no account 'live1', only paper1, shadow1\n"
 
 
 # ithildin halt explain
@@ -1170,18 +1179,16 @@ def test_a_login_botocore_cannot_load_ends_unreached_and_asks_to_sign_in(monkeyp
     import ithildinruntime.runtime.ithildin as tool
 
     class Expired:
-        def __init__(self, region: str) -> None:
-            pass
-
         def method(self):
             raise RuntimeError("Unable to load a existing login session")
 
-    monkeypatch.setattr(tool, "AwsClients", Expired)
+    monkeypatch.setattr(tool, "profile_source", lambda profile: "ithildin-owner")
+    monkeypatch.setattr(tool, "of_login", lambda *given: Expired())
     out, err = io.StringIO(), io.StringIO()
     assert ithildin.main(["status"], out=out, err=err) == ithildin.UNREACHABLE
     assert err.getvalue() == (
-        f"ithildin: {NAME}: not reached: the AWS login could not be loaded (RuntimeError). Sign "
-        "in with aws login and run it again\n"
+        f"ithildin: {NAME}: not reached: the AWS login of profile ithildin-shadow could not be "
+        "loaded (RuntimeError). Sign in with aws login --profile ithildin-owner and run it again\n"
     )
 
 
@@ -1236,19 +1243,17 @@ def test_a_login_that_needs_the_extra_installed_says_to_run_with_it(monkeypatch)
         pass
 
     class Bare:
-        def __init__(self, region: str) -> None:
-            pass
-
         def method(self):
             raise MissingDependencyException("botocore[crt] is needed")
 
-    monkeypatch.setattr(tool, "AwsClients", Bare)
+    monkeypatch.setattr(tool, "profile_source", lambda profile: "ithildin-owner")
+    monkeypatch.setattr(tool, "of_login", lambda *given: Bare())
     out, err = io.StringIO(), io.StringIO()
     assert ithildin.main(["status"], out=out, err=err) == ithildin.UNREACHABLE
     assert err.getvalue() == (
-        f"ithildin: {NAME}: not reached: the AWS login could not be loaded "
-        "(MissingDependencyException). Run the tool with uv run --locked --extra ithildin, which "
-        "installs what an aws login needs\n"
+        f"ithildin: {NAME}: not reached: the AWS login of profile ithildin-shadow could not be "
+        "loaded (MissingDependencyException). Run the tool with uv run --locked --extra "
+        "ithildin, which installs what an aws login needs\n"
     )
 
 
