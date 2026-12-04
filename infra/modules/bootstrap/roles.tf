@@ -21,6 +21,8 @@
 # 4. One role per process that calls AWS, each trusting only the VM's role by its exact
 #    ARN: the supervisor and the seven workers. The forwarder calls no AWS service, so it
 #    has none.
+# 5. Where another environment promotes into this one, the promotion job's role and the
+#    route of the promotion check, which promotion.tf holds.
 #
 # Three inputs set how an environment differs. apply_changes_vm makes the apply role the VM
 # change credential, as on shadow, simulated_broker grants execution the simulated
@@ -1257,6 +1259,8 @@ locals {
     },
     { for r in aws_iam_role.image : "image" => { role = r.name, policy = aws_iam_role_policy.image[0].name } },
     { for d in aws_iam_role.deploy : "deploy" => { role = d.name, policy = aws_iam_role_policy.deploy[0].name } },
+    { for r in aws_iam_role.promotion : "promotion" => { role = r.name, policy = aws_iam_role_policy.promotion[0].name } },
+    { for r in aws_iam_role.promotion_route : "promotion-route" => { role = r.name, policy = aws_iam_role_policy.promotion_route[0].name } },
     { for c in local.components : c => { role = aws_iam_role.process[c].name, policy = aws_iam_role_policy.process[c].name } },
   )
 }

@@ -1,0 +1,261 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper"
+      ],
+      "Sid": "ListTheBucket"
+    },
+    {
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow"
+      ],
+      "Sid": "ListTheSourceBucket"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/stop.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/halt.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/plan.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/result.json",
+        "arn:aws:s3:::ithildin-runtime-shadow/runs/shadow/*/monitoring/replay/replay.json"
+      ],
+      "Sid": "ReadTheSourcesSessions"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-shadow/release/deploys/*",
+        "arn:aws:s3:::ithildin-runtime-shadow/release/blocked/*"
+      ],
+      "Sid": "ReadTheSourcesDeployAndBlockRecords"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/release/pin.json",
+        "arn:aws:s3:::ithildin-runtime-paper/release/promotions/*",
+        "arn:aws:s3:::ithildin-runtime-paper/release/blocked/*"
+      ],
+      "Sid": "ReadThePinAndThePromotionAndBlockRecords"
+    },
+    {
+      "Action": [
+        "s3:GetObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/journal/paper1/*",
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/caps.json",
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/releases/*",
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/stop.json",
+        "arn:aws:s3:::ithildin-runtime-paper/accounts/paper1/switch.json",
+        "arn:aws:s3:::ithildin-runtime-paper/leases/accounts/paper1.json"
+      ],
+      "Sid": "ReadWhetherTheAccountIsClear"
+    },
+    {
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/release/promotions/*",
+        "arn:aws:s3:::ithildin-runtime-paper/release/pin.json"
+      ],
+      "Sid": "CreateAPromotionRecordAndPutThePin"
+    },
+    {
+      "Action": [
+        "s3:PutObject"
+      ],
+      "Condition": {
+        "Null": {
+          "s3:if-none-match": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:s3:::ithildin-runtime-paper/release/promotions/*"
+      ],
+      "Sid": "RefuseRewritingAPromotionRecord"
+    },
+    {
+      "Action": [
+        "cloudwatch:PutMetricData"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "cloudwatch:namespace": "Ithildin/Promotion"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "ReportToThePromotionCheck"
+    },
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefusePassingRoles"
+    },
+    {
+      "Action": [
+        "ec2:CreateLaunchTemplate",
+        "ec2:CreateLaunchTemplateVersion",
+        "ec2:ModifyLaunchTemplate",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:CreateReplaceRootVolumeTask",
+        "ec2:RunInstances",
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:UpdateAutoScalingGroup",
+        "autoscaling:CreateLaunchConfiguration",
+        "autoscaling:StartInstanceRefresh",
+        "autoscaling:RollbackInstanceRefresh",
+        "ec2:CreateImage",
+        "ec2:RegisterImage",
+        "ec2:CopyImage",
+        "ec2:ImportImage",
+        "ec2:CreateRestoreImageTask",
+        "ec2:RestoreImageFromRecycleBin",
+        "ec2:EnableImage",
+        "ec2:DisableImageDeprecation",
+        "imagebuilder:Create*",
+        "imagebuilder:Update*",
+        "imagebuilder:Import*",
+        "imagebuilder:StartImagePipelineExecution",
+        "imagebuilder:DistributeImage",
+        "imagebuilder:RetryImage",
+        "imagebuilder:StartResourceStateUpdate",
+        "imagebuilder:SendWorkflowStepAction"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheVM"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*/broker/*"
+      ],
+      "Sid": "RefuseTheBrokerKey"
+    },
+    {
+      "Action": [
+        "ssm:GetParametersByPath"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRecursiveParameterReads"
+    },
+    {
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*"
+      ],
+      "Sid": "RefuseParameterWrites"
+    },
+    {
+      "Action": [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemoteSessionsAndCommands"
+    },
+    {
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Condition": {
+        "ForAnyValue:StringEqualsIgnoreCase": {
+          "aws:TagKeys": [
+            "ithildin:environment"
+          ]
+        },
+        "Null": {
+          "ec2:CreateAction": "true"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseChangingTheEnvironmentTag"
+    },
+    {
+      "Action": [
+        "ec2:DeleteTags"
+      ],
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseRemovingTags"
+    },
+    {
+      "Action": [
+        "sts:AssumeRole"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:iam::000000000000:role/*"
+      ],
+      "Sid": "RefuseOtherAccountsRoles"
+    }
+  ],
+  "Version": "2012-10-17"
+}

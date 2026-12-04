@@ -18,6 +18,10 @@
 # each halts folder and drills/, is refused at its start, because its first requests cannot carry
 # If-None-Match.
 #
+# A read from another account, such as paper's promotion role reading shadow's records,
+# needs an Allow here as well as in the reader's own policy, so cross_account_reads adds one
+# for the keys it names and nothing else.
+#
 # The policy is a jsonencode() literal rather than an aws_iam_policy_document, because
 # under tofu test's mock provider that data source returns a random string and no test
 # could read the statements.
@@ -227,6 +231,22 @@ locals {
         }
       },
     ] : s if var.max_retention_days != null],
+    flatten([for g in var.cross_account_reads : [
+      {
+        Sid       = "${g.sid}List"
+        Effect    = "Allow"
+        Principal = { AWS = g.principal_arns }
+        Action    = "s3:ListBucket"
+        Resource  = [local.bucket_arn]
+      },
+      {
+        Sid       = "${g.sid}Read"
+        Effect    = "Allow"
+        Principal = { AWS = g.principal_arns }
+        Action    = "s3:GetObject"
+        Resource  = [for k in g.keys : "${local.bucket_arn}/${k}"]
+      },
+    ] if length(g.principal_arns) > 0]),
   )
 }
 

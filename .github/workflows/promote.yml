@@ -1,0 +1,104 @@
+# The promotion job: on a schedule each night, promote shadow's healthy release to paper, or
+# refuse to, through scripts/promote_paper.py, whose docstring lists its steps.
+#
+# It runs on a schedule alone, with no manual dispatch and no input naming a digest, so a
+# digest reaches paper only through an owner's merge, as docs/architecture/07-deployment.md's
+# environment rule 1 says. It never runs on `pull_request_target`, `workflow_run`, `issues`
+# or `issue_comment`, checks out only `main`'s head, which a scheduled run starts from, and
+# reads no event payload.
+#
+# The promotion role trusts this file on main in the `paper-promotion` GitHub environment
+# alone, and `promote` is the one job here that runs there. That environment also holds
+# healthchecks.io's read-only key, so no other job reads it.
+#
+# GitHub drops or delays scheduled runs, and l3a0/quantitative-trading#587 measured about 11%
+# of slots firing. So the job has a slot every 15 minutes from 23:00 to 12:45 UTC, 56 a
+# night, which leaves a night with no run at about 0.15%. 23:00 UTC follows the session's
+# stop, 17:30 New York time, under either clock, and 12:45 UTC precedes the next session's
+# timer, 09:00 New York time, under either clock. A run is safe to repeat: once paper has
+# taken a digest, every later run writes nothing. The promotion check pages a day with no
+# run. GitHub also turns a public repository's schedules off after 60 days with no activity,
+# which the same check pages.
+
+name: Promote
+
+on:
+  schedule:
+    - cron: "*/15 23 * * *"
+    - cron: "*/15 0-12 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  promote:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 30
+    environment: paper-promotion
+    # Runs take turns, and none is cancelled halfway, so two never interleave the record and
+    # the pin. GitHub keeps one waiting, which the next slot replaces.
+    concurrency:
+      group: promote-paper
+      cancel-in-progress: false
+    # Every scope but the token reads: the commit, infra.yml's run for its push, the image's
+    # manifest and its attestation.
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+      attestations: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Refuse an empty secret
+        env:
+          AWS_PAPER_PROMOTION_ROLE_ARN: ${{ secrets.AWS_PAPER_PROMOTION_ROLE_ARN }}
+          HEALTHCHECKS_READ_KEY: ${{ secrets.HEALTHCHECKS_READ_KEY }}
+        run: |
+          for name in AWS_PAPER_PROMOTION_ROLE_ARN HEALTHCHECKS_READ_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty. docs/what-a-person-runs.md says where to set it."
+              exit 1
+            fi
+          done
+
+      # `latest-known` installs the newest uv the pinned commit holds a checksum for, and
+      # `require-checksums` fails the step rather than take a checksum the action fetches at
+      # run time. No cache, which a job with unpinned actions could have saved under the
+      # same key. uv.lock pins every wheel the job installs by SHA-256.
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: latest-known
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install the runtime package
+        run: uv sync --locked --no-dev
+
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_PAPER_PROMOTION_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+
+      # gh reads the image's manifest from the registry to verify its attestation, and the
+      # package is private until the owner makes it public, so the step logs in first, as
+      # publish.yml's deploy does, and the next step logs out whatever happened.
+      - name: Promote shadow's healthy release to paper
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}-${{ github.run_attempt }}
+          HEALTHCHECKS_READ_KEY: ${{ secrets.HEALTHCHECKS_READ_KEY }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin > /dev/null
+          uv run --locked --no-dev python scripts/promote_paper.py "$REPO"
+
+      - name: Log out of the registry
+        if: always()
+        run: docker logout ghcr.io
