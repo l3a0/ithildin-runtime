@@ -222,9 +222,13 @@ COMMANDS = [
     "drs:UpdateLaunchConfiguration",
     "mgn:StartCutover",
     "mgn:UpdateLaunchConfiguration",
+    # An action only the service's wildcard covers, so a file that names actions fails.
+    "drs:AnyAction",
+    "mgn:AnyAction",
 ]
 # An instance launched outside RunInstances, a root volume swapped by hand, and a tag on
-# the VM or an image, which the recovery services and the VM's image lookup both read.
+# any EC2 resource, at its creation too, since the recovery services and the VM's image
+# lookup both read tags.
 LAUNCHES = [
     "ec2:CreateFleet",
     "ec2:ModifyFleet",
@@ -259,6 +263,15 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
     profile = f"arn:aws:iam::{ACCOUNT}:instance-profile/ithildin-{environment}-vm"
     provider = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
     instance = f"arn:aws:ec2:us-east-1:{ACCOUNT}:instance/i-0123456789abcdef0"
+    # A request names a resource's ARN, so the VM's statement is asked about real ones too.
+    vm_parts = [
+        "*",
+        instance,
+        f"arn:aws:ec2:us-east-1:{ACCOUNT}:launch-template/lt-0123456789abcdef0",
+        "arn:aws:ec2:us-east-1::image/ami-0123456789abcdef0",
+        f"arn:aws:autoscaling:us-east-1:{ACCOUNT}:autoScalingGroup:uuid:"
+        f"autoScalingGroupName/ithildin-{environment}-vm",
+    ]
     return {
         "RefuseTheBrokerKey": (
             [(a, k) for a in reads for k in keys],
@@ -270,9 +283,13 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
         ),
         "RefuseParameterWrites": (
             [
-                (a, _parameter(p))
+                (a, p)
                 for a in [*_module_list("RefuseParameterWrites"), *SHARING]
-                for p in (f"ithildin/{environment}/broker/key", f"ithildin/{environment}/deadman")
+                for p in (
+                    _parameter(f"ithildin/{environment}/broker/key"),
+                    _parameter(f"ithildin/{environment}/deadman"),
+                    _parameter(f"ithildin/{environment}/broker/key", "us-west-2"),
+                )
             ],
             owner,
         ),
@@ -293,7 +310,7 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
             owner,
         ),
         "RefuseChangingTheVM": (
-            [(a, "*") for a in [*_module_list("RefuseChangingTheVM"), *LAUNCHES]],
+            [(a, r) for a in [*_module_list("RefuseChangingTheVM"), *LAUNCHES] for r in vm_parts],
             changers,
         ),
         "RefuseLeavingTheOrganization": ([("organizations:LeaveOrganization", "*")], set()),
@@ -497,6 +514,21 @@ def _widen_changer(widened: Callable[[str], str]) -> Callable[[dict[str, Any], s
     return mutate
 
 
+def _spare_each(sid: str, arns: list[str]) -> Callable[[dict[str, Any], str], None]:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        for arn in arns:
+            _spare(sid, arn)(policy, environment)
+
+    return mutate
+
+
+def _set_resource(sid: str, resource: str) -> Callable[[dict[str, Any], str], None]:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        _statement(policy, sid)["Resource"] = resource.replace("ENV", environment)
+
+    return mutate
+
+
 def _key_only(policy: dict[str, Any], environment: str) -> None:
     _statement(policy, "RefuseTheBrokerKey")["Resource"] = (
         "arn:aws:ssm:*:*:parameter/ithildin/*/broker/key"
@@ -525,6 +557,20 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
     "a recovery into the VM left out": _drop_action("RefuseRemoteSessionsAndCommands", "drs:*"),
     "a migration into the VM left out": _drop_action("RefuseRemoteSessionsAndCommands", "mgn:*"),
     "a tag on the VM left out": _drop_action("RefuseChangingTheVM", "ec2:CreateTags"),
+    "the VM's statement matching no real resource": _set_resource("RefuseChangingTheVM", "?"),
+    "the key's refusal narrowed to one region": _set_resource(
+        "RefuseTheBrokerKey", "arn:aws:ssm:us-east-1:*:parameter/ithildin/*/broker/*"
+    ),
+    "a parameter write narrowed to one region": _set_resource(
+        "RefuseParameterWrites", "arn:aws:ssm:us-east-1:*:parameter/ithildin/*"
+    ),
+    "the roles made outside the bootstrap spared the key": _spare_each(
+        "RefuseTheBrokerKey",
+        ["arn:aws:iam::*:role/ithildin-ENV-session-ready-*", "arn:aws:iam::*:role/ithildin-ENV-ci"],
+    ),
+    "the managed policies narrowed to the apply role's": _set_resource(
+        "RefuseChangingWhoActsAsExecution", "arn:aws:iam::*:policy/ithildin-ENV-apply-vm"
+    ),
     "a condition on a key the simulator does not fill in": _unfilled_key,
     "the owner spared the key": _spare("RefuseTheBrokerKey", OWNER.replace(ACCOUNT, "*")),
     "the stand-in spared a write": _spare(
@@ -614,6 +660,26 @@ def test_each_mutant_fails_the_cases(mutant: str, environment: str) -> None:
     {**MUTANTS, **CHANGER_MUTANTS}[mutant](policy, environment)
     assert policy != before, "the mutant changed nothing"
     assert problems(environment, json.dumps(policy, indent=2)) != []
+
+
+@pytest.mark.parametrize("environment", ["shadow", "paper"])
+def test_no_pinned_role_is_refused_what_its_own_policy_grants(environment: str) -> None:
+    # A refusal widened past its class, such as the key's to every parameter, refuses a role
+    # something it needs, like the VM's read of its heartbeat addresses. Each pinned role's
+    # every allowed action and resource is asked of the policy, wildcards read as names.
+    policy = json.loads(_text(environment))
+    refused = []
+    for pinned in sorted((PINNED / environment).glob("*.json")):
+        who = ours(environment, "apply" if pinned.stem == "apply-vm" else pinned.stem)
+        for statement in _listed_statements(json.loads(pinned.read_text())):
+            if statement.get("Effect") != "Allow" or "Action" not in statement:
+                continue
+            for action in _listed(statement["Action"]):
+                for resource in _listed(statement.get("Resource", "*")):
+                    said = refusals(policy, who, action.replace("*", "Anything"), resource)
+                    if said:
+                        refused.append((pinned.stem, action, resource, said))
+    assert refused == []
 
 
 @pytest.mark.parametrize("environment", ENVIRONMENTS)

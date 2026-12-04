@@ -1219,7 +1219,7 @@ The order matters, and each step needs the one before it. The merge that adds `t
 8. **Apply the routes**, from the build's branch, with `tofu -chdir=infra/paper init -backend-config=$HOME/.config/ithildin-runtime/paper.tfbackend` and then `tofu -chdir=infra/paper apply`. A first apply plans `92 to add`: a queue, a dead-letter queue, a queue policy and a redrive policy for each of the 7 workers, and a rule and a target for each of the 32 routes. Every name starts `ithildin-paper-`.
 9. **Grant paper's data worker the lake.** Put the data role's ARN, from `tofu -chdir=infra/paper/bootstrap output -raw data_role_arn`, under `paper` in marketlake's `RUNTIME_READERS` secret and in its `live.tfvars`, as step 4 of [l3a0/marketlake#1051](https://github.com/l3a0/marketlake/issues/1051) says and shadow's step 10 does, and apply marketlake's `infra/live/` from the laptop. A `live.tfvars` without paper's line drops paper's grant at the owner's next laptop apply of marketlake. Until then every download paper's data worker makes is refused.
 
-Then end paper's keys, as [Reach the paper account](#reach-the-paper-account) says. Putting paper's broker key in Parameter Store is the owner's step too, which [#153](https://github.com/l3a0/ithildin-runtime/issues/153) writes once it fixes the key's name. It waits until paper's account holds its service control policy and the drill after the attach has held, as [Attach each account's service control policy](#attach-each-accounts-service-control-policy) says.
+Then end paper's keys, as [Reach the paper account](#reach-the-paper-account) says. Putting paper's broker key in Parameter Store is the owner's step too, which [#153](https://github.com/l3a0/ithildin-runtime/issues/153) writes once it fixes the key's name. It waits until the drill after paper's attach allows it, as [What the drill after an attach shows](#what-the-drill-after-an-attach-shows) says.
 
 Two checks follow the merge.
 
@@ -1269,9 +1269,9 @@ No OpenTofu configuration applies these files, because OpenTofu would need a sta
 
 #### Where these steps run
 
-Every step that attaches, changes or detaches a policy runs in AWS CloudShell, a shell in the browser, signed in to the management account's console as its root user with its MFA device. The `ithildin-owner` user holds no Organizations action, and agent sessions on the owner's login reach that user. So no credential an agent session holds can detach or edit a policy, and the steps run where none can. The price is a root sign-in for every change, which CloudTrail records in the management account. The key-read drill runs on the laptop, under the owner's login, as its own section says.
+Every step that creates, changes, attaches or detaches a policy runs in AWS CloudShell, a shell in the browser, signed in to the management account's console as its root user with its MFA device. The `ithildin-owner` user holds no Organizations action, and agent sessions on the owner's login reach that user. So no credential an agent session holds can detach or edit a policy, and the steps run where none can. The price is a root sign-in for every change, which CloudTrail records in the management account. The reads of the broker key and the key-read drill run on the laptop, under the owner's login.
 
-Fetch the files at the tip of `main` into a new folder each time, so the policy attached is one a review read and no file is left from an earlier session. Any line `no <name>.json` means stop.
+Fetch the files at the tip of `main` into a new folder each time, so the policy put in place is one a review read and no file is left from an earlier session. Any line `no <name>.json` means stop.
 
 ```bash
 cd "$(mktemp -d)"
@@ -1279,37 +1279,60 @@ commit=$(curl -fsSL https://api.github.com/repos/l3a0/ithildin-runtime/commits/m
 for f in test shadow paper; do curl -fsSL "https://raw.githubusercontent.com/l3a0/ithildin-runtime/$commit/infra/organization/$f.json" -o "$f.json" || echo "no $f.json"; done
 ```
 
-Every later step names the environment it acts on, as `e=<test, shadow or paper>`, and sets `account` and `policy` for it.
+Run `aws organizations list-roots --query 'Roots[0].PolicyTypes'` once. Where it does not list `SERVICE_CONTROL_POLICY` as `ENABLED`, run `aws organizations enable-policy-type --root-id "$(aws organizations list-roots --query 'Roots[0].Id' --output text)" --policy-type SERVICE_CONTROL_POLICY`. That attaches AWS's `FullAWSAccess` policy to every account, which changes nothing a principal may do.
 
-1. **Check that service control policies are on.** Run `aws organizations list-roots --query 'Roots[0].PolicyTypes'`. Where it lists `SERVICE_CONTROL_POLICY` as `ENABLED`, go on. Where it does not, run `aws organizations enable-policy-type --root-id "$(aws organizations list-roots --query 'Roots[0].Id' --output text)" --policy-type SERVICE_CONTROL_POLICY`. That attaches AWS's `FullAWSAccess` policy to every account, which changes nothing a principal may do.
-2. **Find the account.** Run `aws organizations list-accounts --query 'Accounts[].[Name,Id]' --output text`, and set `account=<the environment's account id>` from its line. No account's id enters a file or an issue.
-3. **Find the policy, once it exists.** Run `policy=$(aws organizations list-policies --filter SERVICE_CONTROL_POLICY --query "Policies[?Name=='ithildin-$e-broker-key'].Id" --output text)`.
-4. **Read it back.** Expect `same`, then the account's name alone, then `FullAWSAccess` and `ithildin-<e>-broker-key`.
+#### Put an account's file in place
+
+Every attach, change and re-attach below runs these five steps, so one procedure is the one drilled. Each starts by typing the environment, never by reusing one left in the shell.
+
+1. **Name the environment and its account.** Type `e=<test, shadow or paper>`. Run `aws organizations list-accounts --query 'Accounts[].[Name,Id]' --output text`, and set `account=<that environment's account id>`. No account's id enters a file or an issue.
+2. **Create the policy, or update it to the file.** The file is sent minified, because AWS caps a service control policy at 10,240 characters and counts the spaces the CLI sends.
+
+   ```bash
+   policy=$(aws organizations list-policies --filter SERVICE_CONTROL_POLICY --query "Policies[?Name=='ithildin-$e-broker-key'].Id" --output text)
+   if [ -z "$policy" ]; then policy=$(aws organizations create-policy --type SERVICE_CONTROL_POLICY --name "ithildin-$e-broker-key" --description "Refuses $e's broker key to all but its execution role" --content "$(jq -c . "$e.json")" --query Policy.PolicySummary.Id --output text); else aws organizations update-policy --policy-id "$policy" --content "$(jq -c . "$e.json")" >/dev/null; fi
+   ```
+
+3. **Read the content back, and stop unless it prints `same`.**
 
    ```bash
    diff <(aws organizations describe-policy --policy-id "$policy" --query Policy.Content --output text | jq -cS .) <(jq -cS . "$e.json") && echo same
+   ```
+
+4. **Attach it.** Run `aws organizations attach-policy --policy-id "$policy" --target-id "$account"`. On an account that already holds it, the answer is `DuplicatePolicyAttachmentException`, which changes nothing.
+5. **Read the attachment back.** Expect the account's name alone, then `FullAWSAccess` and `ithildin-<e>-broker-key`. A second account's name means the policy reached the wrong account. Detach it from that account at once, with that account's id, because it refuses that account's execution role its key.
+
+   ```bash
    aws organizations list-targets-for-policy --policy-id "$policy" --query 'Targets[].Name' --output text
    aws organizations list-policies-for-target --target-id "$account" --filter SERVICE_CONTROL_POLICY --query 'Policies[].Name' --output text
    ```
 
-   A policy attached to the wrong account refuses that account's execution role. On shadow or test nothing would show it, since neither holds a key, so the second line is what catches it.
+To undo a change, fetch the files at the commit before the merge instead of the tip, check that commit is on `main` with `curl -fsSL "https://api.github.com/repos/l3a0/ithildin-runtime/compare/main...$commit" | jq -r .status`, which prints `behind`, and put that file in place. A policy's first version has no earlier file, so its only way back is the detach.
 
 #### Attach each account's service control policy
 
-Attach test's first, then paper's, then shadow's. Test holds no key, so its attach and a drill of its detach risk nothing. Paper's drill reads paper's key from shadow's account, which shows paper's refusal only while shadow's account holds no policy of its own, as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. Attach or update paper's policy only between sessions, after the stop timer.
+Attach test's first, then paper's, then shadow's. Test holds no key, so its attach and a drill of the way back risk nothing. Paper's drill reads paper's key from shadow's account, which shows paper's refusal only while shadow's account holds no policy of its own, as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. Attach paper's only between sessions, after the stop timer.
 
-1. **Set the environment and the account**, by steps 1 and 2 of [Where these steps run](#where-these-steps-run).
-2. **Create the policy and attach it.** The file is sent minified, because AWS caps a service control policy at 10,240 characters and counts the spaces the CLI sends.
+1. **On test, drill the way back.** From the laptop, read test's broker path, which holds nothing.
 
    ```bash
-   policy=$(aws organizations create-policy --type SERVICE_CONTROL_POLICY --name "ithildin-$e-broker-key" --description "Refuses $e's broker key to all but its execution role" --content "$(jq -c . "$e.json")" --query Policy.PolicySummary.Id --output text)
-   aws organizations attach-policy --policy-id "$policy" --target-id "$account"
+   aws ssm get-parameter --name /ithildin/test/broker/key --profile ithildin-test
    ```
 
-   Where the policy already exists, `create-policy` answers `DuplicatePolicyException`, and step 3 of [Where these steps run](#where-these-steps-run) sets `policy` instead. An `attach-policy` on an account that already holds the policy answers `DuplicatePolicyAttachmentException`, which changes nothing.
-3. **Read it back**, by step 4 of [Where these steps run](#where-these-steps-run).
-4. **On test, drill the way back.** Run `aws organizations detach-policy --policy-id "$policy" --target-id "$account"`, then the third line of the read-back, and expect `FullAWSAccess` alone. Attach it again with the `attach-policy` line above, and expect both names. Record the outcome on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id, before paper's attach. An update to an earlier file, under [Change an account's service control policy](#change-an-accounts-service-control-policy), uses the same `update-policy` and read-back commands as any change, so this drill covers both ways back.
-5. **On paper, run the key-read drill from the laptop**, a few minutes after the attach, since AWS takes a moment to apply a new policy, and before shadow's attach. Run both steps of [Drill reading the broker key](#drill-reading-the-broker-key) with paper's names.
+   1. Before the attach, expect `ParameterNotFound`, because the test account's owner role may read its own parameters.
+   2. Put test's file in place. Repeat the read each minute until it answers `AccessDeniedException`, and note the minutes.
+   3. Run `aws organizations detach-policy --policy-id "$policy" --target-id "$account"` in CloudShell. Repeat the read each minute until it answers `ParameterNotFound`, and note the minutes.
+   4. Put test's file in place again, which runs `update-policy` on a detached policy, as a re-attach after a detach does. Repeat the read until it answers `AccessDeniedException`.
+
+   Record the three answers and the minutes each took on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. The longest of them is the wait below. An undo of a change puts an earlier file in place by the same five steps, so this drill covers it too.
+2. **On paper, run the drill's first step before the attach**, and note which lines start `service-linked`. Expect the owner's role and the session's five reads to fail and `exit 1`, because nothing refuses the owner's role yet.
+
+   ```bash
+   uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read inside --environment paper --profile ithildin-paper; echo "exit $?"
+   ```
+
+3. **Put paper's file in place.**
+4. **Wait the minutes the test drill measured, then run both steps of the drill**, before shadow's attach.
 
    ```bash
    uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read inside --environment paper --profile ithildin-paper; echo "exit $?"
@@ -1317,22 +1340,22 @@ Attach test's first, then paper's, then shadow's. Test holds no key, so its atta
    uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read outside --environment paper --key-account "${paper:?}" --profile ithildin-shadow; echo "exit $?"
    ```
 
-   [What the drill after an attach shows](#what-the-drill-after-an-attach-shows) says what to record and whether [#153](https://github.com/l3a0/ithildin-runtime/issues/153) may write the key.
+5. **Put shadow's file in place.**
 
 #### What the drill after an attach shows
 
-Before the attach, note which lines start `service-linked`. A role the account does not hold prints no line.
+[#153](https://github.com/l3a0/ithildin-runtime/issues/153) writes paper's key only after a run where all three hold, as [#479](https://github.com/l3a0/ithildin-runtime/issues/479) asks:
 
-**Table:** What each result of the drill after an attach means
+1. both read-backs held;
+2. every line of the drill starts `held` or `service-linked`;
+3. both steps end `exit 0`.
 
-| Result | Record | Next |
-| --- | --- | --- |
-| Every line starts `held` or `service-linked`, each line that started `service-linked` before still does, and both steps end `exit 0` | `held` | [#153](https://github.com/l3a0/ithildin-runtime/issues/153) may write the key |
-| As above, except that a line that started `service-linked` before now starts `held` | `held`, with a note on [#324](https://github.com/l3a0/ithildin-runtime/issues/324) that the simulator applied the account's policy to a service-linked role, which a real call does not bind | [#153](https://github.com/l3a0/ithildin-runtime/issues/153) may write the key, because the routes such a role leaves rest on the policy's other statements |
-| The session's five reads of its own hold, and only the simulator's line for the owner's role fails | `failed`, with a note on [#324](https://github.com/l3a0/ithildin-runtime/issues/324), which owns the simulator check | [#153](https://github.com/l3a0/ithildin-runtime/issues/153) may write the key, because the five reads are the owner's role's own calls |
-| Any of the five reads succeeds, or any other line fails | `failed` | Leave the policy attached, since it refuses no more than before, fix the file on a branch, and update it. [#153](https://github.com/l3a0/ithildin-runtime/issues/153) waits |
+Record every run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. Any other result goes there for the owner, and the key waits. A run that fails within the measured minutes is run once more before it counts.
 
-Record each run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) too, naming no account id.
+Two results also go on [#324](https://github.com/l3a0/ithildin-runtime/issues/324), which owns the simulator check.
+
+- A line that started `service-linked` before the attach starts `held` after it. The simulator then applied the account's policy to a role a real call does not bind.
+- The session's five reads hold, and only the simulator's line for the owner's role fails.
 
 #### The drill's read from another account once both accounts hold a policy
 
@@ -1340,31 +1363,28 @@ Each policy refuses the broker path in every account, not only its own, so a pri
 
 #### Change an account's service control policy
 
-A merge that changes `infra/organization/<e>.json` reaches the account only when the owner updates the policy by hand.
+A merge that changes `infra/organization/<e>.json` reaches the account only when the owner puts it in place. On paper, change it only between sessions, after the stop timer.
 
-1. Fetch the files, and set `e`, `account` and `policy`, by [Where these steps run](#where-these-steps-run).
-2. Compare what is attached with the file, one line of JSON per line, before the update. The output is what the update changes, and stands in for a plan. Stop on anything the merge does not mean.
+1. Fetch the files, type `e`, and set `account` and `policy` by steps 1 and 2's first line of [Put an account's file in place](#put-an-accounts-file-in-place).
+2. Compare what is attached with the file, one line of JSON per line. The output is what the change does, and stands in for a plan. Stop on anything the merge does not mean.
 
    ```bash
    diff <(aws organizations describe-policy --policy-id "$policy" --query Policy.Content --output text | jq -S .) <(jq -S . "$e.json")
    ```
 
-3. Run `aws organizations update-policy --policy-id "$policy" --content "$(jq -c . "$e.json")"`, then the read-back, and expect `same`.
-4. On paper, run the key-read drill again, as step 5 of [Attach each account's service control policy](#attach-each-accounts-service-control-policy) says, and read its `outside` step as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says.
-
-To undo an update, fetch the files at the commit before the merge instead of the tip, and run sub-steps 2 and 3 with them. Check that commit is on `main` first: `curl -fsSL "https://api.github.com/repos/l3a0/ithildin-runtime/compare/main...$commit" | jq -r .status` prints `behind`. That restores the policy without the gap a detach leaves. A policy's first version has no earlier file, so its only way back is the detach.
+3. Put the file in place.
+4. On paper, wait the measured minutes and run both steps of the drill. Where any of the session's five reads, or any read from another account, gets through, put the previous file back at once, as the undo above says, because the key may already be written. Then fix the file on a branch.
 
 #### Detach a policy that refuses too much
 
-Where a policy refuses something it should not, such as execution's own read of its key, and an update cannot restore an earlier file in time, detach it. Set `e`, `account` and `policy` first.
+Where a policy refuses something it should not, such as execution's own read of its key, and putting the previous file back cannot be done in time, detach it.
 
-```bash
-aws organizations detach-policy --policy-id "$policy" --target-id "$account"
-```
+1. **On an account with a broker, pull its kill switch first**, by [`ithildin switch pull`](#ithildin-switch-pull---account-a), so execution sends nothing new once it reads its key again. Cancel at the broker's own site each order the pull's line names, and leave the switch pulled until the policy is attached again and execution reads its key.
+2. **Detach it.** Type `e`, set `account` and `policy` as above, and run `aws organizations detach-policy --policy-id "$policy" --target-id "$account"`. It takes effect within the minutes the test drill measured.
+3. **Record the detach** on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id.
+4. **Attach it again** once the fixed file is merged, by [Put an account's file in place](#put-an-accounts-file-in-place), which updates the detached policy to the fixed file before it attaches it.
 
-The detach takes effect within a few minutes, as an attach does. Until execution reads its key again, cancel each order still open in the account at the broker's own site, and journal each cancel with `ithildin override`, as for a kill switch whose cancels are not done.
-
-Record the detach on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no account id. Then fix the file on a branch, merge it, and attach it again by the steps above. While it is detached, nothing refuses the broker path to the account's administrator. A key already written stays readable by the owner's role, so no agent session runs on the owner's login for that account, and no new key is written, until the policy is attached again.
+While it is detached, nothing refuses the broker path to the account's administrator. A key already written stays readable by the owner's role, so no agent session runs on the owner's login for that account, and no new key is written, until the policy is attached again.
 
 ### Work on shadow's VM
 
@@ -1591,8 +1611,8 @@ The drill is recorded as held only where both steps held. Until the account hold
 
 ##### Roles the drill covers without a read
 
-1. **A role at another path that reuses execution's name.** IAM refuses a second role of one name in one account, whatever its path, as [CreateRole](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html) says, so shadow's account cannot hold one beside execution's. A role of that name in another account is refused because shadow's parameter grants no other account anything, which is the refusal step 2 tries. In shadow's own account the only role of that name is execution's own, and step 1 leaves out exactly its ARN at the root path. The account's service control policy, from [#479](https://github.com/l3a0/ithildin-runtime/issues/479), names execution's role by its full ARN, path included, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
-2. **marketlake's roles.** marketlake's account is another account, and shadow's parameter grants no other account anything, so step 2's refusal stands for it on shadow. The drill makes no read under the owner's sign-in to marketlake's account, which is its root user. Before paper's gate, marketlake holds a read-only role for this drill, which is marketlake's change to make, and the drill reads from it as step 2 reads from the test account.
+1. **A role at another path that reuses execution's name.** IAM refuses a second role of one name in one account, whatever its path, as [CreateRole](https://docs.aws.amazon.com/IAM/latest/APIReference/API_CreateRole.html) says, so shadow's account cannot hold one beside execution's. A role of that name in another account is refused because shadow's parameter grants no other account anything, which is the refusal step 2 tries while the calling account holds no policy of its own, as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says. In shadow's own account the only role of that name is execution's own, and step 1 leaves out exactly its ARN at the root path. The account's service control policy, from [#479](https://github.com/l3a0/ithildin-runtime/issues/479), names execution's role by its full ARN, path included, as [What guards the key inside each environment's account](architecture/07-deployment.md#what-guards-the-key-inside-each-environments-account) says.
+2. **marketlake's roles.** marketlake's account is another account, and shadow's parameter grants no other account anything, so step 2's refusal stands for it on shadow, read as [The drill's read from another account once both accounts hold a policy](#the-drills-read-from-another-account-once-both-accounts-hold-a-policy) says once test's account holds its policy. The drill makes no read under the owner's sign-in to marketlake's account, which is its root user. Before paper's gate, marketlake holds a read-only role for this drill, which is marketlake's change to make, and the drill reads from it as step 2 reads from the test account.
 
 Record with `--drill broker-key-read`, naming a session whose plan is stored, as [Record a drill](#record-a-drill) says.
 
