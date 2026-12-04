@@ -216,7 +216,8 @@ locals {
   # the apply picks the VM's image from this account's images by its tags. Where
   # apply_changes_vm is set, as on shadow, the apply role is the VM change credential.
   # Elsewhere the apply role carries this refusal too, and the VM change role alone is
-  # spared it.
+  # spared it, apart from the promotion check's route role, which carries none of these
+  # because it may only send its page.
   refuse_vm_changes = {
     Sid    = "RefuseChangingTheVM"
     Effect = "Deny"

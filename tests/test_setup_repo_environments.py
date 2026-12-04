@@ -738,12 +738,34 @@ def test_paper_vm_is_the_last_environment_the_script_makes() -> None:
     # A first run stops at paper-vm's bypass check, so every other environment comes first,
     # or that stop would leave it unmade.
     text = SCRIPT.read_text()
-    calls = re.findall(r"^(?:limit_environment_to_main|require_owner_review) \S+.*$", text, re.M)
-    environments = [call.split()[1] for call in calls]
+    calls = list(
+        re.finditer(r"^(?:limit_environment_to_main|require_owner_review) \S+.*$", text, re.M)
+    )
+    environments = [call.group().split()[1] for call in calls]
     assert environments[-3:] == ["paper-vm"] * 3
     assert "paper-vm" not in environments[:-3]
     assert environments.index("paper-promotion") < len(environments) - 3
-    assert text.index(calls[-1]) < text.index("# --- Reserved human steps")
+    assert calls[-1].start() < text.index("# --- Reserved human steps")
+    # Every call is at the top level, where the search above sees it, and nothing but the two
+    # functions and read_environment, which they call, reaches an environment.
+    mentions = [
+        line
+        for line in text.splitlines()
+        if re.search(r"\b(?:limit_environment_to_main|require_owner_review)\b", line)
+        and not line.lstrip().startswith("#")
+        and not re.match(r"(?:limit_environment_to_main|require_owner_review)\(\)", line)
+    ]
+    assert len(mentions) == len(calls)
+    bodies = re.findall(
+        r"^(?:limit_environment_to_main|require_owner_review|read_environment)\(\) \{.*?^\}",
+        text,
+        re.M | re.S,
+    )
+    assert len(bodies) == 3
+    outside = text
+    for body in bodies:
+        outside = outside.replace(body, "")
+    assert "environments/" not in outside
 
 
 def test_the_environment_the_script_makes_is_the_one_the_vm_change_role_trusts() -> None:

@@ -1,9 +1,10 @@
 # Paper's bucket, from infra/modules/bucket. Its settings are the owner's alone, so the
 # owner applies this from the laptop and no workflow does, as 07-deployment.md's
 # "Environment rule 10: how an environment's infrastructure is applied" says. Every role it
-# names is created by infra/paper/bootstrap, which the owner applies first. The bucket's
-# policy matches each principal by a condition on aws:PrincipalArn, so naming a role before
-# it exists is safe, and the bucket needs no second apply when a role arrives.
+# names but the owner's is created by infra/paper/bootstrap, which the owner applies
+# first. The bucket's policy matches each principal by a condition on aws:PrincipalArn, so
+# naming a role before it exists is safe, and the bucket needs no second apply when a role
+# arrives.
 
 terraform {
   required_version = "~> 1.13"
