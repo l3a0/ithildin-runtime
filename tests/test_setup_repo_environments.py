@@ -756,7 +756,7 @@ def test_paper_vm_is_the_last_environment_the_script_makes() -> None:
     assert "paper-vm" not in environments[:-3]
     assert environments.index("paper-promotion") < len(environments) - 3
     assert calls[-1].start() < text.index("# --- Reserved human steps")
-    # Every call is at the top level, where the search above sees it.
+    # Every line naming either function is a call the search above sees.
     mentions = [
         line
         for line in text.splitlines()
