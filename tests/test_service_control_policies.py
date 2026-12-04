@@ -204,7 +204,8 @@ POLICY_WRITES = ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:
 SHARING = ["ssm:PutResourcePolicy", "ssm:DeleteResourcePolicy"]
 # A command on the VM: a batch of associations; a maintenance window's task, which
 # Systems Manager runs under its own service-linked role where the task names no role; a
-# rewrite of Session Manager's preferences, whose shell profile runs at the start of the
+# new or rewritten Systems Manager document, which a command or an association can name,
+# such as Session Manager's preferences, whose shell profile runs at the start of the
 # owner's next session; and a recovery or migration into the VM, which Elastic Disaster
 # Recovery and Application Migration Service run under their own service-linked roles.
 COMMANDS = [
@@ -278,7 +279,8 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
             {ours(environment, "execution")},
         ),
         "RefuseRecursiveParameterReads": (
-            [("ssm:GetParametersByPath", _parameter(p)) for p in paths],
+            [("ssm:GetParametersByPath", _parameter(p)) for p in paths]
+            + [("ssm:GetParametersByPath", _parameter("", "us-west-2"))],
             set(),
         ),
         "RefuseParameterWrites": (
@@ -289,6 +291,7 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
                     _parameter(f"ithildin/{environment}/broker/key"),
                     _parameter(f"ithildin/{environment}/deadman"),
                     _parameter(f"ithildin/{environment}/broker/key", "us-west-2"),
+                    _parameter("ithildin/other/x"),
                 )
             ],
             owner,
@@ -352,6 +355,26 @@ def principals(environment: str) -> set[str]:
     return made | named | planted | standing
 
 
+def needed(environment: str) -> list[tuple[str, str, str]]:
+    """Requests outside every statement's class, as principal, action, resource.
+
+    No statement may refuse one. They catch a refusal widened in place, such as the key's
+    to every parameter, which the cases alone cannot see because each asks only whether a
+    request is refused.
+    """
+    return [
+        (OWNER, "ec2:TerminateInstances", "*"),
+        (OWNER, "ssm:PutParameter", _parameter(f"ithildin/{environment}/broker/key")),
+        (
+            ours(environment, "vm"),
+            "ssm:GetParameter",
+            _parameter(f"ithildin/{environment}/heartbeat/x"),
+        ),
+        (role("stand-in-administrator"), "s3:PutObject", "arn:aws:s3:::ithildin-bucket/x"),
+        (role("stand-in-administrator"), "ssm:PutParameter", _parameter("elsewhere/x")),
+    ]
+
+
 def problems(environment: str, text: str) -> list[str]:
     """Every way the policy file's `text` fails its environment's cases, or none."""
     found = []
@@ -377,6 +400,22 @@ def problems(environment: str, text: str) -> list[str]:
                     found.append(f"{sid}: {principal} is refused {action} on {resource} by {said}")
                 elif principal not in spared and sid not in said:
                     found.append(f"{sid}: {principal} is not refused {action} on {resource}")
+    # Each action and resource a statement names reaches one of its cases, so a statement
+    # widened by a new action or resource, which no case asks about, fails.
+    for statement in _listed_statements(policy):
+        requests = expected.get(statement.get("Sid"), ([], set()))[0]
+        for action in _listed(statement["Action"]):
+            if not any(fnmatchcase(a.lower(), action.lower()) for a, _ in requests):
+                found.append(f"{statement.get('Sid')}: no case asks about {action}")
+        for resource in _listed(statement["Resource"]):
+            if not any(fnmatchcase(r, resource) for _, r in requests):
+                found.append(f"{statement.get('Sid')}: no case asks about {resource}")
+    for principal, action, resource in needed(environment):
+        said = refusals(policy, principal, action, resource)
+        if said:
+            found.append(
+                f"{principal} is refused {action} on {resource}, which it needs, by {said}"
+            )
     return found
 
 
@@ -522,6 +561,14 @@ def _spare_each(sid: str, arns: list[str]) -> Callable[[dict[str, Any], str], No
     return mutate
 
 
+def _add_action(sid: str, action: str) -> Callable[[dict[str, Any], str], None]:
+    def mutate(policy: dict[str, Any], environment: str) -> None:
+        statement = _statement(policy, sid)
+        statement["Action"] = [*_listed(statement["Action"]), action]
+
+    return mutate
+
+
 def _set_resource(sid: str, resource: str) -> Callable[[dict[str, Any], str], None]:
     def mutate(policy: dict[str, Any], environment: str) -> None:
         _statement(policy, sid)["Resource"] = resource.replace("ENV", environment)
@@ -550,6 +597,25 @@ MUTANTS: dict[str, Callable[[dict[str, Any], str], None]] = {
     ),
     "execution's exemption widened to any resource type": _widen_execution(
         "arn:aws:iam::*:*role/ithildin-ENV-execution"
+    ),
+    "the recursive read narrowed to one region": _set_resource(
+        "RefuseRecursiveParameterReads", "arn:aws:ssm:us-east-1:*:*"
+    ),
+    "a parameter write narrowed to the environment's own path": _set_resource(
+        "RefuseParameterWrites", "arn:aws:ssm:*:*:parameter/ithildin/ENV/*"
+    ),
+    "the key's refusal widened to every parameter under /ithildin/": _set_resource(
+        "RefuseTheBrokerKey", "arn:aws:ssm:*:*:parameter/ithildin/*"
+    ),
+    "the parameter writes widened to every resource": _set_resource("RefuseParameterWrites", "*"),
+    "a statement given an action no case asks about": _add_action(
+        "RefuseLeavingTheOrganization", "ec2:DescribeInstances"
+    ),
+    "the owner refused the termination a VM drill takes": _add_action(
+        "RefuseLeavingTheOrganization", "ec2:TerminateInstances"
+    ),
+    "a parameter write refused to the owner by another statement": _add_action(
+        "RefuseRecursiveParameterReads", "ssm:PutParameter"
     ),
     "a session document's rewrite left out": _drop_action(
         "RefuseRemoteSessionsAndCommands", "ssm:UpdateDocument"
