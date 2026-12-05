@@ -3,10 +3,9 @@
 promote.yml's `promote` job runs this on a schedule, in the `paper-promotion` GitHub
 environment, with the promotion role in paper's account, which reads shadow's records across
 accounts. docs/architecture/07-deployment.md's environment rule 1 lists the steps, and
-`ithildinruntime.runtime.promotion` holds each that reads or writes a bucket, except step 8's
+`ithildinruntime.runtime.promotion` holds each that reads or writes a bucket, except step 9's
 read of paper's controls, which `runtime.ithildin.clearance.hold` makes, and step 7's reads of
-GitHub and `git`. It takes these in
-this order.
+GitHub and `git`. It takes these in this order.
 
 1. **Shadow's newest finished session names a digest.** One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
@@ -24,7 +23,8 @@ this order.
 7. **Paper's VM runs the host files the digest's commit holds**, on every digest, whether or
    not its commit started an infra.yml run. It finds the commit V of the newest
    `tofu apply (paper VM)` attempt that passed, in infra.yml's push and dispatch runs on
-   `main`, newest first, a page at a time, and compares `HOST_PATHS` at V with the digest's
+   `main`, newest first, a page at a time, refuses a V that is not on `main`'s history, and
+   compares `HOST_PATHS` at V with the digest's
    commit D through `git`, so the job checks out the whole history. A match passes. Where D
    is an ancestor of V, paper's VM is ahead and the run waits, since shadow's next digest
    promotes. Where it is behind, the run waits while a paper VM attempt newer than V is in
@@ -214,10 +214,13 @@ def _apply_started(job: Mapping) -> bool:
     """Whether a finished attempt's `Apply` step started, and so may have changed the VM.
 
     GitHub lists no step for a job that never reached a runner, such as one the owner
-    rejected, and lists a step it never reached as `skipped`. A list it cannot read counts as
-    started, so the step refuses rather than read the VM as unchanged.
+    rejected, and lists a step it never reached as `skipped`. A list it cannot read, or one
+    that holds no single `Apply` step, counts as started, so the step refuses rather than read
+    the VM as unchanged.
     """
     steps = job.get("steps")
+    if not isinstance(steps, list):
+        return True
     if not steps:
         return False
     named = [s for s in steps if isinstance(s, Mapping) and s.get("name") == APPLY_STEP]
@@ -227,6 +230,30 @@ def _apply_started(job: Mapping) -> bool:
     if step.get("status") in ("queued", "pending"):
         return False
     return not (step.get("status") == "completed" and step.get("conclusion") == "skipped")
+
+
+def _jobs(read: Callable[[str], Mapping], repo: str, ran: object) -> list:
+    """Every job of every attempt of one run, a page at a time until GitHub's count is reached.
+
+    A re-run lists its jobs again under `filter=all`, so a run re-run often outgrows one page.
+    """
+    listed: list = []
+    page = 1
+    while True:
+        found = read(f"repos/{repo}/actions/runs/{ran}/jobs?filter=all&per_page=100&page={page}")
+        jobs = found.get("jobs") if isinstance(found, Mapping) else None
+        total = found.get("total_count") if isinstance(found, Mapping) else None
+        if not isinstance(jobs, list) or not isinstance(total, int) or isinstance(total, bool):
+            raise Refused(Reason.READ_FAILED, f"GitHub's list of run {ran}'s jobs cannot be read")
+        listed.extend(jobs)
+        if len(listed) == total:
+            return listed
+        if not jobs or len(listed) > total:
+            raise Refused(
+                Reason.READ_FAILED,
+                f"GitHub's list of run {ran}'s jobs holds {len(listed)}, not its count {total}",
+            )
+        page += 1
 
 
 def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
@@ -261,24 +288,30 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
             ):
                 continue
             ran = run.get("id")
-            jobs = read(f"repos/{repo}/actions/runs/{ran}/jobs?filter=all&per_page=100")
-            listed = jobs.get("jobs") if isinstance(jobs, Mapping) else None
-            if not isinstance(listed, list) or jobs.get("total_count") != len(listed):
-                raise Refused(
-                    Reason.READ_FAILED, f"GitHub's list of run {ran}'s jobs is not one whole page"
-                )
+            listed = _jobs(read, repo, ran)
             names = {job.get("name") for job in listed if isinstance(job, Mapping)}
-            attempts = sorted(
-                (j for j in listed if isinstance(j, Mapping) and j.get("name") == VM_JOB),
-                key=lambda j: j.get("run_attempt") or 0,
-                reverse=True,
-            )
+            attempts = [j for j in listed if isinstance(j, Mapping) and j.get("name") == VM_JOB]
+            for job in attempts:
+                count = job.get("run_attempt")
+                if not isinstance(count, int) or isinstance(count, bool) or count < 1:
+                    raise Refused(
+                        Reason.READ_FAILED,
+                        f"GitHub gave run {ran}'s {VM_JOB} job no attempt number",
+                    )
+            attempts.sort(key=lambda j: j["run_attempt"], reverse=True)
             if not attempts:
-                # GitHub lists a job only once the jobs it needs have finished, so a run that
-                # lists the gate, or has not finished, may still run the VM job.
-                if VM_INPUTS_JOB in names or run.get("status") != "completed":
+                # GitHub lists a job only once the jobs it needs have finished, so a run still
+                # running may yet run the VM job. A finished run lists every job, a skipped one
+                # included, so one that lists the gate and no VM job is a list the step cannot
+                # read.
+                if run.get("status") != "completed":
                     in_flight = in_flight or f"run {ran}'s {VM_JOB} job, not listed yet"
                     continue
+                if VM_INPUTS_JOB in names:
+                    raise Refused(
+                        Reason.READ_FAILED,
+                        f"run {ran} has finished and lists {VM_INPUTS_JOB} with no {VM_JOB} job",
+                    )
                 raise Refused(
                     Reason.CHECK_FAILED,
                     f"no {VM_JOB} job on main has passed since run {ran}, which predates it",
@@ -326,11 +359,13 @@ class Promote:
         read_apply: Callable[[str, str], list[Mapping] | None] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         git: Run = lambda args: _run(["git", *args]),
+        head: str = "HEAD",
     ) -> None:
         self.repo, self.run_id = repo, run_id
         self.shadow, self.paper, self.checks = shadow, paper, checks
         self.put_pin, self.report, self.run, self.now = put_pin, report, run, now
-        self.git = git
+        # `main`'s head, which the run checked out and checked against GitHub before any step.
+        self.git, self.head = git, head
         self.read_apply = read_apply or (
             lambda repo, commit: wait_for_checks.ci_jobs(repo, commit, APPLY_WORKFLOW)
         )
@@ -427,6 +462,18 @@ class Promote:
         vm, digest = built.commit, self.commit
         if not COMMIT_ID.fullmatch(digest):
             raise Refused(Reason.READ_FAILED, "the digest's commit is not a commit id git reads")
+        # A run on a tag named `main` names `main` as its branch, so V counts only where it is
+        # on `main`'s history, which no one but the owner's merges writes.
+        on_main = self.git(["merge-base", "--is-ancestor", vm, self.head])
+        if on_main.returncode == 1:
+            raise Refused(
+                Reason.CHECK_FAILED,
+                f"run {built.run}'s passed {VM_JOB} job ran on {vm}, not on main's history",
+            )
+        if on_main.returncode != 0:
+            raise Refused(
+                Reason.READ_FAILED, f"git could not say whether {vm} is on main's history"
+            )
         # Only the step's own lines are printed, never git's, as the docstring says.
         diff = self.git(["diff", "--name-only", vm, digest, "--", *HOST_PATHS])
         if diff.returncode != 0:
@@ -447,9 +494,12 @@ class Promote:
                 Reason.READ_FAILED, f"git could not say whether {vm} follows the digest's commit"
             )
         if built.in_flight is not None:
+            # A job that waits for approval holds the VM job's concurrency group, so a newer
+            # one queued behind it waits on the owner too, and the line names both.
             raise NotYet(
                 f"paper's VM runs the host files of {vm}, older than the digest's, "
                 f"and {built.in_flight} has not finished"
+                + (f", behind {built.met}" if built.met else "")
             )
         raise Refused(
             Reason.CHECK_FAILED,
@@ -619,7 +669,7 @@ def main(argv: list[str]) -> int:
 
     return Promote(
         argv[0], run_id, S3Store(s3, SHADOW.bucket), S3Store(s3, PAPER.bucket),
-        Healthchecks(key), put_pin, report,
+        Healthchecks(key), put_pin, report, head=commit,
     )()  # fmt: skip
 
 
