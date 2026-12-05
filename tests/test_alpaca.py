@@ -458,6 +458,35 @@ def test_any_other_failure_of_a_submit_raises_and_holds_no_word_of_its(error) ->
     assert len(script.asked) == 1
 
 
+@pytest.mark.parametrize(
+    "error",
+    [requests.exceptions.ReadTimeout(), reset(), refused_connect()],
+    ids=["read-timeout", "reset", "refused"],
+)
+@pytest.mark.parametrize("call", ["account", "positions", "lookup"])
+def test_a_read_that_fails_raises_and_chains_nothing(error, call) -> None:
+    """A read raises after its handler, as a submit does, so no failed request is chained."""
+    made, script = broker(error)
+    with pytest.raises(BrokerUnavailable) as raised:
+        getattr(made, call)(*(["mine"] if call == "lookup" else []))
+    assert raised.value.error == type(error).__name__
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    assert len(script.asked) == 1
+
+
+def test_an_answer_that_cannot_be_decoded_chains_no_part_of_its_body() -> None:
+    made, _ = broker(Reply(200, b'{"account_number": "PA0000"'))
+    with pytest.raises(BrokerUnavailable, match="Unreadable") as raised:
+        made.account()
+    chained: list[BaseException] = []
+    one: BaseException | None = raised.value
+    while one is not None and len(chained) < 8:
+        chained.append(one)
+        one = one.__cause__ or one.__context__
+    assert all(not isinstance(e, ValueError) for e in chained)
+    assert all("PA0000" not in repr(vars(e)) for e in chained)
+
+
 # Cancel and lookup
 
 
@@ -486,8 +515,9 @@ def test_a_cancel_answered_204_is_pending_with_the_id_it_asked_for() -> None:
         (Reply(429, b""), Outcome.UNKNOWN),
         (Reply(500, b""), Outcome.UNKNOWN),
         (Reply(200, b"not json"), Outcome.UNKNOWN),
+        (Reply(200, b""), Outcome.ACCEPTED),
     ],
-    ids=lambda v: str(v.status) if isinstance(v, Reply) else str(v),
+    ids=lambda v: f"{v.status}-{len(v.body)}" if isinstance(v, Reply) else str(v),
 )
 def test_each_answer_to_a_cancel_is_one_outcome_after_one_request(reply, outcome) -> None:
     made, script = broker(reply)
@@ -628,7 +658,20 @@ def test_a_page_that_repeats_an_id_ends_the_list_not_whole(call) -> None:
     made, script = broker(Reply(200, body(first)), Reply(200, body(second)))
     found = getattr(made, call)(*([] if call == "open_orders" else [AT - timedelta(days=1)]))
     assert found.whole is False and len(script.asked) == 2
-    assert [page.body for page in found.received] == [body(first)]
+    # The page is kept as it came, so every row it lists reaches the kill switch's cancels.
+    assert [page.body for page in found.received] == [body(first), body(second)]
+
+
+@pytest.mark.parametrize("call", ["open_orders", "fills"])
+def test_a_page_that_repeats_an_id_of_its_own_ends_the_list_not_whole(call) -> None:
+    if call == "open_orders":
+        page = [an_order(1, "o-1"), an_order(2), an_order(1, "o-1")]
+    else:
+        page = [a_fill(1), a_fill(2), a_fill(1)]
+    made, script = broker(Reply(200, body(page)))
+    found = getattr(made, call)(*([] if call == "open_orders" else [AT - timedelta(days=1)]))
+    assert found.whole is False and len(script.asked) == 1
+    assert [page.body for page in found.received] == [body(page)]
 
 
 def test_a_list_that_fails_on_any_page_raises() -> None:
@@ -712,6 +755,8 @@ def test_a_key_alpaca_refuses_fails_the_read_it_meets(status) -> None:
     with pytest.raises(BrokerUnavailable) as raised:
         made.account()
     assert raised.value.call == "account"
+    # A 401 names the key itself, so its halt says so (#153).
+    assert raised.value.error == ("Unauthorized" if status == 401 else "Refused")
     assert raised.value.__cause__ is None and raised.value.__context__ is None
 
 

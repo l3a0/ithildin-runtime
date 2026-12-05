@@ -233,9 +233,11 @@ class AwsClients:
         """One `SecureString` the process reads decrypted, such as paper's broker key.
 
         Paper's execution reads its key at each build of the broker, the kill
-        switch's passes included, so a key store that does not answer holds a
-        build at most two tries of `SECRET_TIMEOUT` to connect and as long to
-        read, and the next build tries again.
+        switch's passes included. Each read makes at most two tries, each
+        waiting at most `SECRET_TIMEOUT` to connect and as long for each next
+        part of the answer, so a key store that sends nothing gives up in about
+        two `SECRET_TIMEOUT`s, one that answers slowly can hold a build longer,
+        and the next build tries again.
         """
         config = Config(
             retries={"total_max_attempts": 2},

@@ -212,6 +212,10 @@ class Refused(Exception):
     """Alpaca refused the request with a status the call does not read as an answer."""
 
 
+class Unauthorized(Refused):
+    """Alpaca refused the key itself, with a 401, as a revoked or mistyped key meets."""
+
+
 class Unreadable(Exception):
     """An answer the adapter cannot read into the platform's values."""
 
@@ -511,9 +515,10 @@ class AlpacaBroker:
     ) -> tuple[tuple[ReceivedPage, ...], bool]:
         """Every page of the order list, oldest first: by `after`, then by `after_order_id`.
 
-        A page that repeats an id an earlier page held ends the read as not
-        whole, without that page, so a cursor that does not move on reads as
-        a list in doubt rather than one that names an order twice.
+        A page that repeats an id, its own or an earlier page's, ends the read
+        as not whole, with that page kept as it came, so a cursor that does
+        not move on reads as a list in doubt, and every row it listed still
+        reaches the kill switch's cancels by the broker's id.
         """
         base = {"direction": "asc", "limit": str(ORDER_PAGE), "nested": "false"}
         params = {**base, **first}
@@ -531,8 +536,8 @@ class AlpacaBroker:
                 ids = [_text(_object(row), "id") for row in rows]
             except Unreadable:
                 raise BrokerUnavailable(name, Unreadable) from None
-            if not seen.isdisjoint(ids):
-                return tuple(pages[:-1]), False
+            if len(set(ids)) != len(ids) or not seen.isdisjoint(ids):
+                return tuple(pages), False
             seen.update(ids)
             last = ids[-1] if ids else None
             if len(rows) < ORDER_PAGE or last is None:
@@ -545,7 +550,7 @@ class AlpacaBroker:
     ) -> tuple[tuple[ReceivedPage, ...], bool]:
         """Every page of an activities read, oldest first, each from the last one's id.
 
-        A page that repeats an id ends the read as not whole, as the order list does.
+        A page that repeats an id ends the read as not whole, kept, as the order list does.
         """
         params = {**first, "direction": "asc", "page_size": str(RECORD_PAGE)}
         pages: list[ReceivedPage] = []
@@ -562,8 +567,8 @@ class AlpacaBroker:
                 ids = [_text(_object(row), "id") for row in rows]
             except Unreadable:
                 raise BrokerUnavailable(name, Unreadable) from None
-            if not seen.isdisjoint(ids):
-                return tuple(pages[:-1]), False
+            if len(set(ids)) != len(ids) or not seen.isdisjoint(ids):
+                return tuple(pages), False
             seen.update(ids)
             last = ids[-1] if ids else None
             if len(rows) < RECORD_PAGE or last is None:
@@ -601,6 +606,8 @@ def _never_left(error: BaseException) -> bool:
 
 
 def _refusal(status: int) -> type[Exception]:
+    if status == 401:
+        return Unauthorized
     if status == 429:
         return RateLimited
     if status >= 500:
@@ -652,7 +659,9 @@ def _json(body: bytes) -> object:
     try:
         return json.loads(body, parse_float=Decimal, parse_int=Decimal)
     except (ValueError, UnicodeDecodeError):
-        raise Unreadable() from None
+        pass
+    # Raised after the handler, so the decode error, which holds the body, is not chained.
+    raise Unreadable()
 
 
 def _object(value: object) -> Mapping[str, object]:

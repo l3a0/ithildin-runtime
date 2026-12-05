@@ -842,7 +842,7 @@ def parts_for(
     host = ProcHost() if component == "monitoring" else None
     key = None
     if component == "execution" and place.mode is Mode.PAPER and clients is not None:
-        # Read at each decision's build of the broker, so a rotated key needs no restart.
+        # Read at each build of the broker, so a rotated key needs no restart.
         key = clients.secret(key_name(place.name)).read
     return Parts(worker, clock, servers, lake, settings.mirror, measures(place.mode), host, key)
 

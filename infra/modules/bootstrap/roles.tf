@@ -457,8 +457,8 @@ locals {
       },
       ] : [], var.broker_key_read ? [
       {
-        # The broker key, read decrypted into execution's memory at each decision's build of
-        # the broker. key_reader_refusals narrows RefuseTheBrokerKey to every other read.
+        # The broker key, read decrypted into execution's memory at each build of the
+        # broker. key_reader_refusals narrows RefuseTheBrokerKey to every other read.
         Sid      = "ReadTheBrokerKey"
         Effect   = "Allow"
         Action   = ["ssm:GetParameter"]

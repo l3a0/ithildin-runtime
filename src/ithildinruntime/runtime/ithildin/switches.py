@@ -746,7 +746,9 @@ def _meanwhile(account: Account, strategy: str | None, *, refused: bool = False)
 
     Where the store `refused` a strategy's switch-off on an account with a
     broker, a pull under the same login meets the same refusal, so the step is
-    the switch written by hand first, then the broker's console.
+    the switch written by hand first, then the broker's console. Shadow's line
+    keeps the pull, as before #153, and the pull's own refusal names the
+    switch written by hand.
     """
     if strategy is None or (refused and account.mode is not Mode.SHADOW):
         return f"Meanwhile, {_console(account, stands=False)}"

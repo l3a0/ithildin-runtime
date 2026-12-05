@@ -485,6 +485,50 @@ def test_9_a_fault_building_alpacas_adapter_is_not_paged_as_the_key(
     assert case.alarms.alarms == []
 
 
+def test_9_a_pulled_switch_on_paper_cancels_nothing_while_the_key_fails_and_runs_once_it_reads(
+    case: Case, monkeypatch
+) -> None:
+    """A pass that cannot read the key builds no broker, halts naming the console, and pages.
+
+    The next pass reads the key again, so a failed read is never cached and a
+    pulled switch is not left inert (#153).
+    """
+    from ithildinruntime.core import kill_switch_key
+    from ithildinruntime.execution.brokers.alpaca import AlpacaBroker
+    from tests.test_alpaca import Reply, Script
+
+    reads: list[int] = []
+
+    def key() -> str:
+        reads.append(1)
+        if len(reads) == 1:
+            raise KeyUnreadable("ThrottlingException")
+        return KEY
+
+    scripts: list[Script] = []
+
+    def adapter(alias, key_id, secret, url, clock):  # type: ignore[no-untyped-def]
+        scripts.append(Script(*[Reply(200, b"[]")] * 6))
+        return AlpacaBroker(alias, key_id, secret, url, clock, transport=scripts[-1])
+
+    monkeypatch.setattr(execution_worker, "AlpacaBroker", adapter)
+    case.opened()
+    worker = case.worker(Mode.PAPER, key=key, decisions=tuple(AT[:2]))
+    worker.switch._clock.wait_until(AT[0], lambda: None)
+    pulled = b'{"pulled": "drill"}'
+    case.store.create(kill_switch_key(ACCOUNT), pulled, sha256_of(pulled))
+    with pytest.raises(Halt) as first:
+        worker.switch(lambda: None)
+    assert first.value.reason.startswith("the broker key cannot be read (ThrottlingException)")
+    assert "the broker's own site" in first.value.reason
+    assert scripts == []
+    (alarm,) = case.alarms.alarms
+    assert alarm.row == "The broker key cannot be read"
+    assert worker.switch(lambda: None) is True
+    assert len(reads) == 2
+    assert [asked["method"] for asked in scripts[0].asked][:1] == ["GET"]
+
+
 def test_9_two_starts_of_one_run_draw_two_writers(case: Case) -> None:
     case.opened()
     writers = []
