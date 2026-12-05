@@ -52,10 +52,14 @@ locals {
   })
 
   # The key names every record of one build. The two scripts carry the snapshot and gh, so
-  # they and the parent image are every input. The component's document is left out, because
-  # it opens with the environment's name, and the key would then differ between shadow and
-  # paper for one build. So paper bakes under the key of the inputs shadow ran.
-  image_key  = substr(sha256(jsonencode([local.parent_image, local.image_build, local.image_check])), 0, 16)
+  # they, the parent image and the component's document are every input. The document is
+  # hashed as its template, before it is rendered, because the rendered text opens with the
+  # environment's name, and the key would then differ between shadow and paper for one
+  # build. So paper bakes under the key of the inputs shadow ran, and a change to the
+  # document's steps still makes a new key.
+  image_key = substr(sha256(jsonencode([
+    local.parent_image, file("${path.module}/vm_image.yml.tftpl"), local.image_build, local.image_check,
+  ])), 0, 16)
   image_name = "${local.vm_name}-${local.image_key}"
 
   # The image already built from these inputs, newest first, if there is one.

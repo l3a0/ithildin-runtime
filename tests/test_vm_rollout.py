@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import re
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -363,7 +365,7 @@ def test_a_refresh_to_no_numbered_version_is_refused(version) -> None:
         rollout.refresh("g", "lt-1", version, 300, refreshing("Successful"))
 
 
-def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() -> None:
+def test_the_plan_is_read_at_the_addresses_each_call_of_the_module_gives() -> None:
     """A plan names the group and the template by their address in shadow's configuration.
 
     An address the plan never holds reads as no change, so a template change would start
@@ -1425,8 +1427,68 @@ def test_an_approval_of_an_older_run_applies_nothing(tmp_path: Path) -> None:
     assert "Apply paper's VM from main's head" in done.stdout
 
 
-def test_a_head_that_cannot_be_read_applies_nothing(tmp_path: Path) -> None:
-    assert run_head_step(tmp_path, "", code=2).returncode != 0
+@pytest.mark.parametrize("code", [2, 128])
+def test_a_head_that_cannot_be_read_applies_nothing_and_says_why(tmp_path: Path, code) -> None:
+    # 2 is what --exit-code returns where main matches no ref, and 128 a failed connection.
+    done = run_head_step(tmp_path, "", code=code)
+    assert done.returncode == 1
+    assert "did not say which commit is main's head, so this run applies nothing" in done.stdout
+    assert "Apply paper's VM from main's head" in done.stdout
+
+
+def test_an_older_run_is_told_to_approve_the_newest_or_dispatch(tmp_path: Path) -> None:
+    said = run_head_step(tmp_path, "b" * 40 + "\\trefs/heads/main\\n").stdout
+    assert "Approve the newest run's paper VM job, or dispatch a run from main" in said
+
+
+def test_the_cli_classifies_for_the_environment_it_is_given(monkeypatch, capsys) -> None:
+    """The workflow pipes the plan into `classify --environment paper`, which must reach it."""
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(plan(group=["delete"]))))
+    with pytest.raises(SystemExit) as error:
+        rollout.main(["classify", "--environment", "paper"])
+    assert '"Roll back a bad apply on paper"' in str(error.value)
+
+
+def test_a_refresh_with_no_new_version_checks_for_the_environment(capsys) -> None:
+    """With no new version the refresh only checks, and a failed check names paper's steps."""
+    done = rollout.refresh(
+        "g", "lt-1", "6", 60, described("5", "6", capacity=0), before=6, environment="paper"
+    )
+    assert done == 1
+    assert "'Clear a failed VM rollout on paper'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["classify", "refresh", "check"])
+def test_each_command_that_prints_steps_requires_an_environment(command) -> None:
+    argv = {
+        "classify": ["classify"],
+        "refresh": [
+            "refresh",
+            "--group",
+            "g",
+            "--template",
+            "lt",
+            "--version",
+            "6",
+            "--limit",
+            "9",
+        ],
+        "check": ["check", "--group", "g", "--template", "lt"],
+    }[command]
+    with pytest.raises(SystemExit) as error:
+        rollout.main(argv)
+    assert error.value.code == 2
+
+
+def test_papers_machine_names_the_group_and_hook_its_call_makes() -> None:
+    """host/paper/machine.toml names what infra/paper/vm's prefix makes in infra/modules/vm."""
+    machine = tomllib.loads((ROOT / "host" / "paper" / "machine.toml").read_text())
+    call = (ROOT / "infra" / "paper" / "vm" / "vm.tf").read_text()
+    module = (ROOT / "infra" / "modules" / "vm" / "vm.tf").read_text()
+    (prefix,) = re.findall(r'name_prefix\s*=\s*"([^"]+)"', call)
+    assert 'vm_name = "${var.name_prefix}-vm"' in module
+    assert 'vm_hook = "${var.name_prefix}-launch"' in module
+    assert (machine["group"], machine["hook"]) == (f"{prefix}-vm", f"{prefix}-launch")
 
 
 def test_a_refusal_names_papers_job_and_papers_rollback() -> None:

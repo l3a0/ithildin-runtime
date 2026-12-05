@@ -117,7 +117,7 @@ run "papers_vm_is_a_group_of_no_vm_named_for_paper" {
   }
 
   assert {
-    condition     = output.vm.image == "ami-0b4ed0000000000c3" && output.vm.image_key == "f09fbdc7b74841e8"
+    condition     = output.vm.image == "ami-0b4ed0000000000c3" && output.vm.image_key == "ba0b3eef8660769e"
     error_message = "Paper's VM does not boot the image its lookup found by the key shadow's image has for the same inputs."
   }
 
@@ -141,10 +141,15 @@ run "papers_vm_fetches_papers_host_files" {
   }
 
   assert {
-    condition = local.host_sha256 == {
+    condition = output.vm.host_sha256 == tomap({
       for f in output.vm.host_files : f => filesha256("${path.module}/../../../host/${f}")
-    }
+    })
     error_message = "Paper's VM does not check each of paper's host files against its SHA-256 from this checkout."
+  }
+
+  assert {
+    condition     = output.vm.host_commit == "0123456789abcdef0123456789abcdef01234567"
+    error_message = "Paper's VM does not fetch its host files from the commit the job passes."
   }
 }
 
@@ -166,7 +171,7 @@ run "a_first_plan_bakes_papers_image" {
   }
 
   assert {
-    condition     = output.vm.image == "ami-0b4ed0000000000d4" && output.vm.image_key == "f09fbdc7b74841e8"
+    condition     = output.vm.image == "ami-0b4ed0000000000d4" && output.vm.image_key == "ba0b3eef8660769e"
     error_message = "Paper's first plan does not bake its image under the key of the inputs shadow ran."
   }
 }

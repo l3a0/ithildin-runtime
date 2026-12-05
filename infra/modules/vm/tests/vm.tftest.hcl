@@ -623,8 +623,8 @@ run "the_start_up_data_and_the_images_document_are_the_text_last_rendered_to_rol
   }
 
   assert {
-    condition     = output.vm.image_key == "f09fbdc7b74841e8" && base64decode(aws_launch_template.vm.user_data) == local.start_up
-    error_message = "The image key is not the one rendered for #486, f09fbdc7b74841e8, or the template does not carry the start-up data."
+    condition     = output.vm.image_key == "ba0b3eef8660769e" && base64decode(aws_launch_template.vm.user_data) == local.start_up
+    error_message = "The image key is not the one rendered for #486, ba0b3eef8660769e, or the template does not carry the start-up data."
   }
 }
 
@@ -700,7 +700,7 @@ run "another_environment_names_and_tags_everything_by_its_own_prefix_and_name" {
   # The key is the parent and the two scripts alone, so paper's image carries the key of the
   # inputs shadow ran, though the component's document names each environment's VM.
   assert {
-    condition     = output.vm.image_key == "f09fbdc7b74841e8" && strcontains(local.image_document, "name: ithildin-paper-vm\n")
+    condition     = output.vm.image_key == "ba0b3eef8660769e" && strcontains(local.image_document, "name: ithildin-paper-vm\n")
     error_message = "Paper's image key differs from shadow's for the same build, so paper's image would not carry the key of the inputs shadow ran."
   }
 }

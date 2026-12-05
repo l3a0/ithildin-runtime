@@ -20,9 +20,10 @@ this order.
    infra.yml's push run, read once with scripts/deploy_shadow.py's `starts_the_apply` and
    scripts/wait_for_checks.py's rules. An apply still running waits for a later slot. Paper's
    session-start check refuses a release whose routes need a rule paper lacks. Where the push
-   ran `tofu apply (paper VM)`, that job passed too, so paper runs a release only on the host
-   files it was built with. A push that never ran it, because it changed nothing paper's VM
-   reads or came before the job existed, passes. One that failed, or waits for the owner's
+   ran `tofu apply (paper VM)`, that job passed too, so paper runs a release on the host
+   files that push applied. A push that never ran it, because it changed nothing paper's VM
+   reads or came before the job existed, passes, even where an earlier push's paper VM job
+   is unapplied, which #518 closes. One that failed, or waits for the owner's
    approval in `paper-vm`, refuses and pages, because only the owner clears it.
 7. **Neither shadow's bucket nor paper's blocks the digest**, and a block read that fails
    refuses.

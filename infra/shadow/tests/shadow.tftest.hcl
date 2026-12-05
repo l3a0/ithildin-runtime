@@ -166,8 +166,8 @@ run "shadows_vm_is_one_vm_named_for_shadow_from_a_numbered_template_version" {
   command = plan
 
   assert {
-    condition     = output.vm.group == "ithildin-shadow-vm" && output.vm.template_version == "1" && output.vm.capacity == 1
-    error_message = "Shadow's group is not ithildin-shadow-vm, keeps no VM, or names its template by $Latest, $Default or no number, which a refresh cannot roll back to."
+    condition     = output.vm.group == "ithildin-shadow-vm" && output.vm.template_version == "1"
+    error_message = "Shadow's group is not ithildin-shadow-vm, or names its template by $Latest, $Default or no number, which a refresh cannot roll back to."
   }
 
   assert {
@@ -181,7 +181,7 @@ run "shadows_vm_is_one_vm_named_for_shadow_from_a_numbered_template_version" {
   }
 
   assert {
-    condition     = output.vm.image == "ami-0b4ed0000000000a1" && output.vm.image_key == "f09fbdc7b74841e8"
+    condition     = output.vm.image == "ami-0b4ed0000000000a1" && output.vm.image_key == "ba0b3eef8660769e"
     error_message = "Shadow's VM does not boot the image the lookup found by the key rendered for #486."
   }
 

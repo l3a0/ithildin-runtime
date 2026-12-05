@@ -43,7 +43,7 @@ terraform {
 locals {
   vm_name = "${var.name_prefix}-vm"
   # host/<environment>/machine.toml names the group and the hook, and
-  # tests/test_shadow_vm.py holds the two equal for shadow.
+  # tests/test_shadow_vm.py holds the two equal for shadow, tests/test_vm_rollout.py for paper.
   vm_hook = "${var.name_prefix}-launch"
   vm_tags = { "ithildin:environment" = var.environment }
 
@@ -331,7 +331,11 @@ output "vm" {
     # A tuple, as the list the configuration gave before the move was, so the output's
     # type does not change. keys() lists the paths in lexical order, which is the order
     # shadow's list already has, and infra/shadow/tests/shadow.tftest.hcl holds it.
-    host_files       = [for f in keys(var.host_files) : f]
+    host_files = [for f in keys(var.host_files) : f]
+    # Each host file's SHA-256 and the commit the VM fetches them from, as the start-up data
+    # carries them, so a test of the calling configuration can hold what it passes in.
+    host_sha256      = var.host_files
+    host_commit      = var.host_commit
     ubuntu_release   = local.ubuntu_release
     zone_id          = aws_subnet.vm.availability_zone_id
     group_hook       = one(aws_autoscaling_group.vm.initial_lifecycle_hook)

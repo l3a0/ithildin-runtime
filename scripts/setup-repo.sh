@@ -340,8 +340,8 @@ limit_environment_to_main paper
 limit_environment_to_main paper-promotion
 
 # --- The paper-vm environment -----------------------------------------------
-# infra.yml will change paper's VM in this environment, once #486 adds that
-# job, and the VM change role's trust names it, so only a job on `main` in it
+# infra.yml's `tofu apply (paper VM)` job changes paper's VM in this
+# environment, and the VM change role's trust names it, so only a job on `main` in it
 # reaches the role. Reach to paper's VM is reach to paper's broker key, so each
 # run waits for the owner's approval. The owner is its one reviewer, and
 # "Prevent self-review" stays off: the run a merge starts is triggered by

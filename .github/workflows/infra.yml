@@ -577,9 +577,12 @@ jobs:
         env:
           COMMIT: ${{ github.sha }}
         run: |
-          head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" || {
+            echo "::error::GitHub did not say which commit is main's head, so this run applies nothing to paper's VM. docs/what-a-person-runs.md's \"Apply paper's VM from main's head\" says what to do."
+            exit 1
+          }
           if [ "$head" != "$COMMIT" ]; then
-            echo "::error::this run's commit is not main's head, so it applies nothing to paper's VM. A later run carries main's head, and docs/what-a-person-runs.md's \"Apply paper's VM from main's head\" says when to start one."
+            echo "::error::this run's commit is not main's head, so it applies nothing to paper's VM. Approve the newest run's paper VM job, or dispatch a run from main, as docs/what-a-person-runs.md's \"Apply paper's VM from main's head\" says."
             exit 1
           fi
 
