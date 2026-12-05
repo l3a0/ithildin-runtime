@@ -174,18 +174,63 @@ def _paths() -> list[list[str]]:
     ]
 
 
-def test_the_table_of_paths_holds_each_path_once() -> None:
-    assert [path for path, _pages, _drill in _paths()] == [
-        "Monitoring's claim under the run, `runs/<deployment>/<run>/monitoring/pages/`",
-        "Monitoring's claim under `flags/<deployment>/`",
-        "Monitoring's claim under `load/`",
-        "Monitoring's push with no claim",
-        "The forwarder on the host",
-        "The host's `OnFailure` handler",
-        "healthchecks.io's ntfy integration",
-        "The EventBridge route from a CloudWatch alarm, which [How each check reaches the owner]"
-        "(architecture/07-deployment.md#environment-rule-9-how-each-check-reaches-the-owner) "
-        "describes",
+def test_the_table_of_paths_gives_each_path_its_drill_and_its_rows() -> None:
+    # Each path with the drills its record cell names and the rows its pages cell names. A row
+    # moved to another path, or a drill moved to another path, hands a page to a record that
+    # never showed its route, so the whole map is pinned rather than its names as a set.
+    assert [
+        (path, re.findall(r"`([^`]+)`", drill), re.findall(r"`([A-Z][^`]*)`", pages))
+        for path, pages, drill in _paths()
+    ] == [
+        (
+            "Monitoring's claim under the run, `runs/<deployment>/<run>/monitoring/pages/`",
+            ["stored-halt"],
+            ["A stage stored a halt that names no earlier one"],
+        ),
+        (
+            "Monitoring's claim under `flags/<deployment>/`",
+            ["move-flag"],
+            [
+                "A close, or a quote's midpoint, past the written multiple",
+                "A close below its bar's low",
+            ],
+        ),
+        (
+            "Monitoring's claim under `load/`",
+            [],
+            [
+                "Load reaches the level where the rewrite's planning starts",
+                "Load nears the 1x limit",
+            ],
+        ),
+        (
+            "Monitoring's push with no claim",
+            ["stored-halt"],
+            [
+                "A handler failed with an error it did not handle",
+                "A worker's plan it cannot run",
+                "A claim on a page that monitoring cannot read",
+                "Pages a day reach 75% of the push server's daily limit",
+            ],
+        ),
+        ("The forwarder on the host", ["switch-cancel-late"], []),
+        (
+            "The host's `OnFailure` handler",
+            ["supervisor-restarted"],
+            ["A unit or the Docker daemon failed, restarts or reached its limit"],
+        ),
+        ("healthchecks.io's ntfy integration", [], ["Dead-man"]),
+        (
+            "The EventBridge route from a CloudWatch alarm, which "
+            "[How each check reaches the owner]"
+            "(architecture/07-deployment.md#environment-rule-9-how-each-check-reaches-the-owner) "
+            "describes",
+            [],
+            [
+                "A session-ready check's report is late",
+                "The session-ready check's schedule stopped writing",
+            ],
+        ),
     ]
 
 
@@ -201,12 +246,7 @@ def test_each_drill_the_table_of_paths_names_records_a_push_the_tool_records() -
                 continue
             assert name in DRILLS, name
             assert DRILLS[name].push, name
-    assert sorted(set(named)) == [
-        "move-flag",
-        "stored-halt",
-        "supervisor-restarted",
-        "switch-cancel-late",
-    ]
+    assert named
 
 
 def test_each_row_the_table_of_paths_names_is_a_row_the_doc_holds() -> None:
@@ -218,7 +258,7 @@ def test_each_row_the_table_of_paths_names_is_a_row_the_doc_holds() -> None:
         for name in re.findall(r"`([A-Z][^`]*)`", pages):
             named += 1
             assert name in first or name in kinds, name
-    assert named == 13
+    assert named
 
 
 @pytest.mark.parametrize("drill", sorted(DRILLS))
