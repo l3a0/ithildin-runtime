@@ -291,6 +291,23 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
     assert {name for _first, drills in rows for name in drills} <= given
 
 
+def test_the_runbook_checks_the_records_of_every_drill_the_table_of_paths_names() -> None:
+    # The runbook checks the VM behind each record that carries another row's push, naming the
+    # drills by their number in its list. A drill the table gains or loses would leave that
+    # sentence stale, so the drills it numbers must be the drills the table's cells link.
+    linked = set()
+    for _path, _pages, drill in _paths():
+        linked |= set(re.findall(r"what-a-person-runs\.md#(drill-[a-z0-9-]+)", drill))
+    section = RUNBOOK.read_text().split("### Drill shadow before paper's gate", 1)[1]
+    listed = dict(re.findall(r"^(\d+)\. \[Drill [^\]]+\]\(#(drill-[a-z0-9-]+)\)", section, re.M))
+    numbers = re.search(r"The records of drills ([\d, and]+) also carry", section)
+    assert numbers
+    named = {listed[n] for n in re.findall(r"\d+", numbers.group(1))}
+    assert named == linked
+    before = re.search(r"Before running drills ([\d, and]+) at all", section)
+    assert before and before.group(1) == numbers.group(1)
+
+
 def test_each_field_the_runbook_reads_from_a_drill_record_is_one_the_record_holds() -> None:
     # Paper's gate counts a carried record on the fields the runbook prints with jq. A renamed
     # field prints null, so the record reads as failing and the drill runs again for nothing.
