@@ -181,8 +181,8 @@ run "shadows_vm_is_one_vm_named_for_shadow_from_a_numbered_template_version" {
   }
 
   assert {
-    condition     = output.vm.image == "ami-0b4ed0000000000a1" && output.vm.image_key == "edd987af74a11ecf"
-    error_message = "Shadow's VM does not boot the image the lookup found by the key shadow's image had at cd9bebc."
+    condition     = output.vm.image == "ami-0b4ed0000000000a1" && output.vm.image_key == "ba0b3eef8660769e"
+    error_message = "Shadow's VM does not boot the image the lookup found by the key rendered for #486."
   }
 
   assert {

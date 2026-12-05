@@ -1,16 +1,22 @@
-"""Roll shadow's VM out after an apply: wait for the first VM, or start a refresh and wait.
+"""Roll an environment's VM out after an apply: wait for its first VM, or refresh and wait.
 
-infra/shadow's group never writes its launch template, because hashicorp/aws 6.73.0 would
-change the group's template before it starts the refresh, and a refresh rolls back only to
-the version the group named before it started. So the shadow apply job does four things.
+infra/modules/vm's group never writes its launch template, because hashicorp/aws 6.73.0
+would change the group's template before it starts the refresh, and a refresh rolls back
+only to the version the group named before it started. So the job that applies the VM,
+shadow's apply job or paper's VM job, does four things, each under `--environment`, which
+names the job and the runbook's steps in what it prints.
 
 1. `classify` reads the job's saved plan, as `tofu show -json` prints it, and prints what
    the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
    version before the apply. `create` is a plan that creates the group with a VM or raises
    its capacity, a capacity the plan does not know yet counting as a VM, and `refresh` one
-   that changes the launch template of a group that exists.
+   that changes the launch template of a group that exists. A group the plan creates at a
+   capacity of 0 reads as `none`, since no VM comes to wait for. A template change on a
+   group of no VM reads as `refresh`, as on a group with one. No run has yet measured a
+   refresh of a group with no VM, and since `check` fails until the group names the newest
+   version, a refresh that does not move such a group fails closed.
    It refuses a plan that deletes, replaces or forgets the group, the template or a
-   resource of the VM's network. The apply role could not carry out a delete, and a forget
+   resource of the VM's network. The VM change credential could not carry out a delete, and a forget
    leaves the old one running outside the state, beside a new one where the plan also
    creates it. Its error has one line for each address it refuses.
 2. `wait-create` waits, after such an apply, until the group's VM is in service, which it
@@ -23,8 +29,9 @@ the version the group named before it started. So the shadow apply job does four
 4. `check`, after every other apply, fails unless the group names the template's newest
    version and, where its capacity is above 0, holds a healthy VM in service. So a
    rollout that failed, rolled back, timed out or never started keeps failing every later
-   shadow apply until a merge makes a newer version that rolls out. It never starts a
-   refresh itself, because the newest version may be one a refresh already rolled back.
+   apply of that environment's VM until a merge makes a newer version that rolls out. It
+   never starts a refresh itself, because the newest version may be one a refresh already
+   rolled back.
    It also runs after `wait-create`, so an apply that raises the capacity and changes the
    template in one plan fails rather than passing on the older version.
 
@@ -35,8 +42,8 @@ credentials before each. A wait given `--leg` stops at the end of it while time 
 writes `again`, how long it has waited and, for a refresh, the refresh's id as the step's
 outputs, and exits with `STILL_WAITING`. The job's next step renews the credentials and
 waits for the rest of the limit, `--waited` saying how much is gone, with `wait-create` or
-`wait-refresh`. Until #11 routes Auto Scaling's events
-to the push topic, that failed job is the only signal of a failed refresh on shadow.
+`wait-refresh`. Until #11 routes Auto Scaling's events to the push topic, that failed job is
+the only signal of a failed refresh.
 
 The repository is public, so nothing printed names an account, an ARN or an instance.
 """
@@ -51,13 +58,14 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Sequence
+from typing import NamedTuple
 
-# The addresses infra/shadow's call of infra/modules/vm gives the group and the template.
-# tests/test_vm_rollout.py holds them to that call.
+# The addresses infra/shadow's and infra/paper/vm's calls of infra/modules/vm give the group
+# and the template. tests/test_vm_rollout.py holds them to both calls.
 GROUP = "module.vm.aws_autoscaling_group.vm"
 TEMPLATE = "module.vm.aws_launch_template.vm"
 # Every kind infra/modules/vm declares that leaves the state only by a delete: the VM's
-# network, its template and its group. The apply role may delete none of them, so a plan
+# network, its template and its group. The VM change credential may delete none of them, so a plan
 # that deletes, replaces or forgets one is refused at any address, before the apply
 # creates anything.
 # A later change that drops or mistypes a moved block then stops here rather than part way
@@ -93,6 +101,27 @@ ERROR_CODE = re.compile(r"An error occurred \(([A-Za-z][A-Za-z0-9.]*|\d{3})\)")
 Aws = Callable[[Sequence[str]], dict]
 
 
+class Job(NamedTuple):
+    """The job that applies an environment's VM, and the runbook's steps it points to."""
+
+    name: str
+    # docs/what-a-person-runs.md's heading for a plan the rollout refuses.
+    rollback: str
+    # Its heading for a rollout that failed.
+    clear: str
+
+
+# tests/test_vm_rollout.py holds each heading to the runbook.
+JOBS = {
+    "shadow": Job(
+        "shadow's apply job", "Roll back a bad apply on shadow", "Clear a failed VM rollout"
+    ),
+    "paper": Job(
+        "paper's VM job", "Roll back a bad apply on paper", "Clear a failed VM rollout on paper"
+    ),
+}
+
+
 def aws(args: Sequence[str]) -> dict:
     done = subprocess.run(
         ["aws", *args, "--output", "json"], capture_output=True, text=True, check=False
@@ -105,8 +134,8 @@ def aws(args: Sequence[str]) -> dict:
     return json.loads(done.stdout or "{}")
 
 
-def refusal(change: dict) -> str:
-    """The error line for a change shadow's apply job may not make, as GitHub shows it."""
+def refusal(change: dict, environment: str = "shadow") -> str:
+    """The error line for a change the environment's VM job may not make, as GitHub shows it."""
     actions = change["change"]["actions"]
     if "forget" in actions:
         done = "forgets"
@@ -119,17 +148,18 @@ def refusal(change: dict) -> str:
     what = change["address"]
     if change.get("deposed"):
         what = f"the old object an unfinished replacement left at {what}"
+    job = JOBS[environment]
     return (
-        f"::error::the plan {done} {what}, which shadow's apply job may not do."
-        ' docs/what-a-person-runs.md\'s "Roll back a bad apply on shadow" says why, and what to do'
+        f"::error::the plan {done} {what}, which {job.name} may not do."
+        f' docs/what-a-person-runs.md\'s "{job.rollback}" says why, and what to do'
     )
 
 
-def classify(plan: dict) -> tuple[str, int]:
+def classify(plan: dict, environment: str = "shadow") -> tuple[str, int]:
     """What the plan does to the VM, and the template's newest version before it."""
     # Every refused address gets its own line, so one run names all the owner must clear.
     refused = [
-        refusal(change)
+        refusal(change, environment)
         for change in plan.get("resource_changes", [])
         if (change.get("type") in KINDS or change["address"] in (GROUP, TEMPLATE))
         and not set(change["change"]["actions"]) <= ALLOWED
@@ -163,7 +193,7 @@ def classify(plan: dict) -> tuple[str, int]:
     return "none", int(before)
 
 
-def check(group: str, template: str, call: Aws = aws) -> int:
+def check(group: str, template: str, call: Aws = aws, environment: str = "shadow") -> int:
     """Fail unless the group runs the template's newest version, with a VM in service."""
     groups = call(
         ["autoscaling", "describe-auto-scaling-groups", "--auto-scaling-group-names", group]
@@ -179,7 +209,7 @@ def check(group: str, template: str, call: Aws = aws) -> int:
         print(
             f"{group}: runs version {named}, not the template's newest, {newest}. A refresh "
             "to it failed, rolled back, is still running or never started. "
-            "docs/what-a-person-runs.md's 'Clear a failed VM rollout' says what to do",
+            f"docs/what-a-person-runs.md's '{JOBS[environment].clear}' says what to do",
             file=sys.stderr,
         )
         return 1
@@ -248,12 +278,13 @@ def refresh(
     sleep: Callable[[float], None] = time.sleep,
     before: int | None = None,
     leg: float | None = None,
+    environment: str = "shadow",
 ) -> int:
     if not version.isdigit():
         raise SystemExit(f"the refresh names no numbered template version: {version!r}")
     if before is not None and int(version) <= before:
         print(f"{group}: the apply made no new template version, so no refresh starts")
-        return check(group, template, call)
+        return check(group, template, call, environment)
     desired = {"LaunchTemplate": {"LaunchTemplateId": template, "Version": version}}
     preferences = {"AutoRollback": True, "MinHealthyPercentage": 100, "MaxHealthyPercentage": 200}
     started = call(
@@ -319,7 +350,7 @@ def wait_refresh(
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("classify", help="read a plan's JSON on standard input")
+    classifying = sub.add_parser("classify", help="read a plan's JSON on standard input")
     waiting = sub.add_parser("wait-create")
     waiting.add_argument("--group", required=True)
     waiting.add_argument("--limit", type=float, required=True)
@@ -341,20 +372,29 @@ def main(argv: Sequence[str] | None = None) -> int:
     checking = sub.add_parser("check")
     checking.add_argument("--group", required=True)
     checking.add_argument("--template", required=True)
+    # Each command that prints the job's name or a runbook heading names its environment.
+    for named in (classifying, rolling, checking):
+        named.add_argument("--environment", required=True, choices=sorted(JOBS))
     args = parser.parse_args(argv)
     if args.command == "classify":
-        print(*classify(json.load(sys.stdin)))
+        print(*classify(json.load(sys.stdin), args.environment))
         return 0
     if args.command == "wait-create":
         return wait_create(args.group, args.limit, leg=args.leg, waited=args.waited)
     if args.command == "check":
-        return check(args.group, args.template)
+        return check(args.group, args.template, environment=args.environment)
     if args.command == "wait-refresh":
         return wait_refresh(
             args.group, args.refresh_id, args.version, args.limit, waited=args.waited
         )
     return refresh(
-        args.group, args.template, args.version, args.limit, before=args.before, leg=args.leg
+        args.group,
+        args.template,
+        args.version,
+        args.limit,
+        before=args.before,
+        leg=args.leg,
+        environment=args.environment,
     )
 
 

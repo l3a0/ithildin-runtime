@@ -1,6 +1,6 @@
 #!/bin/bash
-# The build of shadow's VM image, which infra/shadow/vm_image.tf hands EC2 Image Builder as
-# its component's build step. It runs once, as root, on Canonical's image that
+# The build of an environment's VM image, which infra/modules/vm/vm_image.tf hands EC2 Image
+# Builder as its component's build step. It runs once, as root, on Canonical's image that
 # .ubuntu-version names, and Image Builder makes the VM's image from the instance it ran on.
 # It stops at its first failure, and then Image Builder makes no image.
 set -euo pipefail

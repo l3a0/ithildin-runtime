@@ -107,8 +107,8 @@ locals {
   # account and on the rest, as the preconditions are on the parent. The account's block on
   # public sharing of images, which docs/what-a-person-runs.md's setup checks, also stops a
   # public share. Paper's VM change role holds these grants too, and the test refuses such a
-  # distribution with paper's inputs as well as shadow's, for paper's bake, which #486 builds
-  # by calling the module.
+  # distribution with paper's inputs as well as shadow's, for paper's bake, which
+  # infra/paper/vm builds by calling the module.
   imagebuilder = "arn:aws:imagebuilder:us-east-1:${local.account_id}"
   vm_image     = "ithildin-${local.environment}-vm"
 

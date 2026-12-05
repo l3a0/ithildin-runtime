@@ -4,7 +4,9 @@
 # "Where the VM's image comes from" says why it is built this way.
 #
 # 1. The inputs are Canonical's image, the archive's snapshot, gh's release and its SHA-256,
-#    and the build and check scripts. Their hash is the image's key.
+#    the build and check scripts, and the template of the document that runs them. Their
+#    hash is the image's key, which names no environment, so shadow and paper bake one set
+#    of inputs under one key.
 # 2. The plan looks for an available image this account owns that carries the key as a tag.
 #    Where one exists, the launch template names it and nothing is built.
 # 3. Where none exists, the apply makes Image Builder's component, recipe, distribution and
@@ -13,8 +15,9 @@
 #    vm_image_check.sh.tftpl, makes the image with the key and the environment's tag, and
 #    terminates the build instance.
 # 4. The next plan finds the image by its key, so those records leave the state without
-#    being deleted. The apply role deletes nothing, and every image it made stays until the
-#    owner deregisters it, so a rollout can roll back to a launch template version that
+#    being deleted. The VM change credential, shadow's apply role or paper's VM change
+#    role, deletes nothing, and every image it made stays until the owner deregisters it,
+#    so a rollout can roll back to a launch template version that
 #    names an earlier image while that image is still registered.
 #
 # A change to host/ alone changes none of the inputs, so it builds no image.
@@ -49,9 +52,15 @@ locals {
     check = local.image_check
   })
 
-  # The key names every record of one build. The component's document carries the snapshot,
-  # gh and both scripts, so it and the parent image are every input.
-  image_key  = substr(sha256(jsonencode([local.parent_image, local.image_document])), 0, 16)
+  # The key names every record of one build. The two scripts carry the snapshot and gh, so
+  # they, the parent image and the component's document are every input. The document is
+  # hashed as its template, before it is rendered, because the rendered text opens with the
+  # environment's name, and the key would then differ between shadow and paper for one
+  # build. So paper bakes under the key of the inputs shadow ran, and a change to the
+  # document's steps still makes a new key.
+  image_key = substr(sha256(jsonencode([
+    local.parent_image, file("${path.module}/vm_image.yml.tftpl"), local.image_build, local.image_check,
+  ])), 0, 16)
   image_name = "${local.vm_name}-${local.image_key}"
 
   # The image already built from these inputs, newest first, if there is one.
@@ -96,7 +105,8 @@ data "aws_ami" "parent" {
 # HTTPS and the time server alone. The build instance holds the image build's role from the
 # environment's bootstrap, requires IMDSv2, and is terminated when its build fails. Like every
 # record of a build, it is named by the key and forgotten rather than deleted, so a revert of
-# this file, or an apply that finds the image, deletes nothing the apply role may not delete.
+# this file, or an apply that finds the image, deletes nothing the VM change credential may
+# not delete.
 resource "aws_imagebuilder_infrastructure_configuration" "vm" {
   count = local.image_built ? 0 : 1
 
@@ -171,7 +181,7 @@ resource "aws_imagebuilder_image_recipe" "vm" {
 }
 
 # The image carries its key, its parent and its two pins as tags, beside the environment's
-# tag, which is what lets the apply role launch it.
+# tag, which is what lets the VM change credential launch it.
 resource "aws_imagebuilder_distribution_configuration" "vm" {
   count = local.image_built ? 0 : 1
 
