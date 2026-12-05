@@ -23,7 +23,17 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
    keeps the run's mode, so each owner step its stages write names shadow's.
    The argument takes a `StoredBrokers` alone, and a worker built with it in
    any mode but shadow raises, so it never stands in for live's refusal.
-4. Every other mode, a backtest over any other store, and a stage table whose row of
+4. Paper trades through Alpaca's adapter, `execution.brokers.alpaca`, at
+   `PAPER_URL`, which is fixed here so a key pasted from a live account reaches
+   no live account. It reads the broker key at each build of the broker, so a
+   key rotated between sessions needs no restart. A build, and so a read,
+   comes at recover and at send of each decision, at the read after the
+   close, and at each pass of a pulled kill switch. A
+   key that cannot be read, or that is not the JSON object of `key_id` and
+   `secret_key`, halts the decision it is read for under `KEY_UNREADABLE`,
+   naming the error's code alone and no part of the value. A run handed no
+   reader of the key builds no broker.
+5. Every other mode, a backtest over any other store, and a stage table whose row of
    recover is not the one this file declares, build no broker. A row of send that is
    not the one this file declares halts send alone, and one of the read after the
    close halts that read alone. Each decision of recover and send, and the read
@@ -42,13 +52,14 @@ sets it so, at 20 seconds against the loop's 30.
 
 from __future__ import annotations
 
+import json
 import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from ithildinruntime.adapters import FolderStore
+from ithildinruntime.adapters import FolderStore, KeyUnreadable
 from ithildinruntime.core import (
     CLOSE_STAGE,
     DATA_STAGE,
@@ -59,6 +70,7 @@ from ithildinruntime.core import (
     SHADOW_NO_BROKER,
     AccountRead,
     Ack,
+    Alarm,
     Alerts,
     BlobRef,
     BlobStore,
@@ -83,17 +95,20 @@ from ithildinruntime.core import (
     Storage,
     drill_faults_key,
     encode,
+    error_name,
     read_records,
     sha256_of,
 )
 from ithildinruntime.execution.account import Account
 from ithildinruntime.execution.alarms import (
+    KEY_UNREADABLE,
     LEASE_HELD_LONG,
     PROCESS_ENDING,
     PROCESS_ENDS,
     SWITCH_CANCEL_LATE,
     SWITCH_NOT_DONE,
 )
+from ithildinruntime.execution.brokers.alpaca import AlpacaBroker
 from ithildinruntime.execution.brokers.faults import Faults, read_drill
 from ithildinruntime.execution.brokers.log import SimulatedAccount
 from ithildinruntime.execution.brokers.prices import StoredPrices
@@ -144,9 +159,8 @@ CLOSE_ROW = Stage(CLOSE_STAGE, StageKind.CAPTURING, inputs=(SEND_STAGE,), keeps_
 # send, and at most 35 seconds before a dead holder's lease can be taken over, twice over.
 HELD_AFTER = 2 * (PERIOD + MARGIN).total_seconds()
 
-# The parts of #10 paper waits for: its own, and all of #150, which shadow needed only part of.
-_SHADOW = "#150"
-_PAPER = "#153"
+# Alpaca's paper API. A live key pasted into paper's parameter reaches no live account here.
+PAPER_URL = "https://paper-api.alpaca.markets"
 
 
 class ExecutionWorker:
@@ -181,6 +195,7 @@ class ExecutionWorker:
         decisions: tuple[datetime, ...] = (),
         closed: bool = False,
         brokers: StoredBrokers | None = None,
+        key: Callable[[], str] | None = None,
     ) -> None:
         if brokers is not None and (
             Mode(mode) is not Mode.SHADOW or type(brokers) is not StoredBrokers
@@ -208,7 +223,7 @@ class ExecutionWorker:
         made = (store, storage, account, clock, deployment, run, faults or Faults())
         # The replay's broker is chosen by this argument alone, on shadow alone.
         self._brokers: Callable[[datetime], Broker] | Halt = (
-            _brokers(mode, *made) if brokers is None else brokers
+            _brokers(mode, *made, key=key, alarm=self._key_alarm) if brokers is None else brokers
         )
         stage = table.stage(RECOVER_STAGE)
         if stage != RECOVER_ROW:
@@ -289,6 +304,10 @@ class ExecutionWorker:
             config_hashes=dict(hashes),
             closed=closed,
         )
+
+    def _key_alarm(self, alarm: Alarm) -> None:
+        """Page that paper's broker key could not be read, before the decision halts."""
+        self.account.alarm(alarm, lambda: None)
 
     def _send(
         self,
@@ -445,12 +464,15 @@ def _brokers(
     deployment: str,
     run: str,
     faults: Faults,
+    *,
+    key: Callable[[], str] | None = None,
+    alarm: Callable[[Alarm], object] = lambda alarm: None,
 ) -> Callable[[datetime], Broker] | Halt:
     """One decision's broker as the mode builds it, or why this run has none.
 
     `faults` is what a backtest's simulated broker fails by. Shadow takes its own from
     its run's faults blob at each build, through `_Shadow`, and halts where it is handed
-    any here.
+    any here. `key` reads paper's broker key, and `alarm` pages where it cannot.
     """
     try:
         known = Mode(mode)
@@ -469,7 +491,14 @@ def _brokers(
                 drill_faults_key(deployment, run),
             )
         case Mode.PAPER:
-            return Halt(f"no broker is built on paper until {_PAPER} is, once {_SHADOW} is closed")
+            if faults != Faults():
+                return Halt(
+                    "no broker is built on paper for a run handed faults, which only a backtest "
+                    "takes"
+                )
+            if key is None:
+                return Halt("no broker is built on paper: the run has no reader of its broker key")
+            return _Paper(account, clock, key, alarm)
         case Mode.LIVE:
             return Halt("no broker is built on live, which only the owner switches an account to")
         case Mode.BACKTEST:
@@ -499,6 +528,65 @@ def _simulated(
         return SimulatedBroker(log, clock, prices, faults)
 
     return broker
+
+
+class _Paper:
+    """Paper's broker for each decision: Alpaca's adapter, under the key read at each build.
+
+    The key is one `SecureString` holding a JSON object of `key_id` and
+    `secret_key`. A read that fails, or a value of another form, pages under
+    `KEY_UNREADABLE` and halts the decision, naming the error's code or the
+    form's fault alone, so no part of the value reaches a halt or a page.
+    """
+
+    def __init__(
+        self,
+        account: str,
+        clock: Clock,
+        key: Callable[[], str],
+        alarm: Callable[[Alarm], object],
+    ) -> None:
+        self._account = account
+        self._clock = clock
+        self._key = key
+        self._alarm = alarm
+
+    def __call__(self, at: datetime) -> Broker:
+        try:
+            key_id, secret = _key_parts(self._key())
+        except KeyUnreadable as error:
+            code = error.code
+        except _KeyForm:
+            code = "NotTheKeysForm"
+        except Exception as error:
+            code = error_name(error)
+        else:
+            # A fault building the adapter is no fault of the key, so it is not paged as one.
+            return AlpacaBroker(self._account, key_id, secret, PAPER_URL, self._clock)
+        reason = (
+            f"the broker key cannot be read ({code}), so no broker is built for the decision "
+            f"at {at.isoformat()}"
+        )
+        self._alarm(KEY_UNREADABLE(reason))
+        raise Halt(reason)
+
+
+class _KeyForm(Exception):
+    """A key that is not a JSON object of exactly `key_id` and `secret_key`, each text."""
+
+
+def _key_parts(value: str) -> tuple[str, str]:
+    try:
+        held = json.loads(value)
+    except ValueError:
+        held = None
+    # Raised after the handler, so the decode error, which holds the key, is not chained.
+    if not isinstance(held, dict) or set(held) != {"key_id", "secret_key"}:
+        raise _KeyForm()
+    key_id, secret = held["key_id"], held["secret_key"]
+    if not (isinstance(key_id, str) and key_id and isinstance(secret, str) and secret):
+        raise _KeyForm()
+    return key_id, secret
 
 
 class _Shadow:

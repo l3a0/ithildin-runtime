@@ -123,6 +123,8 @@ LIBRARIES: dict[str, str] = {
     "pyarrow": "data",
     "alpaca": "brokers",
     "alpaca_trade_api": "brokers",
+    # Alpaca's adapter sends each request itself, so it alone holds the HTTP client.
+    "requests": "brokers",
     # The one codec writes every blob, so only `core` writes canonical JSON.
     "rfc8785": "core",
 }

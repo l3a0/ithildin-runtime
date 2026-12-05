@@ -43,6 +43,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 ## Prices in Deployment
 
+- [How execution holds the key, and the drill that tries every route to it](07-deployment.md#how-execution-holds-the-key-and-the-drill-that-tries-every-route-to-it)
 - [What guards the key inside each environment's account](07-deployment.md#what-guards-the-key-inside-each-environments-account)
 - [What the separate accounts cost](07-deployment.md#what-the-separate-accounts-cost)
 - [What the containers cost](07-deployment.md#what-the-containers-cost)
@@ -103,6 +104,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [What data reads for several strategies](../design.md#what-data-reads-for-several-strategies)
 - [Where each series starts](../design.md#where-each-series-starts)
 - [A lookback that crosses a change of series](../design.md#a-lookback-that-crosses-a-change-of-series)
+- [Keep the order path isolated](../design.md#keep-the-order-path-isolated)
 - [Faults are expected, and the platform checks itself while it runs](../design.md#faults-are-expected-and-the-platform-checks-itself-while-it-runs)
 - [Every change can be undone or switched off](../design.md#every-change-can-be-undone-or-switched-off)
 - [A release is checked where it runs, and nothing heals by hiding a fault](../design.md#a-release-is-checked-where-it-runs-and-nothing-heals-by-hiding-a-fault)

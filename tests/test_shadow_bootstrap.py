@@ -605,6 +605,7 @@ def _on_paper(role: str, action: str, resource: str) -> str | None:
     `BOOTSTRAPS` holds, so its apply role holds none of the VM's managed grants, which its
     VM change role holds instead, its execution role keeps no simulated broker's log, and
     its monitoring role reads no caps or release blob, since only shadow replays.
+    `_paper_grants` names the one call paper allows that shadow refuses.
     """
     if role == "apply" and not _inline_alone(role, action, resource):
         return "apply_changes_vm"
@@ -616,12 +617,67 @@ def _on_paper(role: str, action: str, resource: str) -> str | None:
     return None
 
 
+def _paper_grants(role: str, action: str, resource: str) -> bool:
+    """Whether paper allows a call shadow's row refuses: execution's read of its broker key.
+
+    Paper's root sets `broker_key_read` true, as `BOOTSTRAPS` holds, so its execution role
+    alone reads `/ithildin/paper/broker/key` by `GetParameter`, and nothing more.
+    """
+    return (role, action, resource) == (
+        "execution",
+        "ssm:GetParameter",
+        parameter("/ithildin/shadow/broker/key"),
+    )
+
+
 def _paper_rows() -> list[tuple[str, str, str, bool]]:
     return [
-        (role, action, as_paper(resource), expected and _on_paper(role, action, resource) is None)
+        (
+            role,
+            action,
+            as_paper(resource),
+            (expected and _on_paper(role, action, resource) is None)
+            or _paper_grants(role, action, resource),
+        )
         for role, action, resource, expected in ROWS
         if role in PAPER_ROLES
     ]
+
+
+def test_paper_grants_one_call_shadow_refuses_and_a_row_names_it() -> None:
+    granted = [r for r in ROWS if _paper_grants(*r[:3])]
+    assert [expected for *_, expected in granted] == [False]
+
+
+# Paper's execution reads its own key alone: no other read of the broker path, no other
+# environment's key, and no other parameter.
+@pytest.mark.parametrize(
+    ("action", "name", "expected"),
+    [
+        ("ssm:GetParameter", "/ithildin/paper/broker/key", True),
+        ("ssm:GetParameters", "/ithildin/paper/broker/key", False),
+        ("ssm:GetParameterHistory", "/ithildin/paper/broker/key", False),
+        ("ssm:GetParametersByPath", "/ithildin/paper/broker/key", False),
+        ("ssm:PutParameter", "/ithildin/paper/broker/key", False),
+        ("ssm:GetParameter", "/ithildin/paper/broker/other", False),
+        ("ssm:GetParameter", "/ithildin/live/broker/key", False),
+        ("ssm:GetParameter", "/ithildin/paper/heartbeat/push_topic", False),
+    ],
+)
+def test_papers_execution_reads_its_broker_key_and_nothing_else(action, name, expected) -> None:
+    resource = parameter(name).replace("ithildin/shadow", "ithildin/paper")
+    if expected:
+        assert allowed("execution", action, resource, folder=PAPER_POLICIES)
+    else:
+        assert not allowed(
+            "execution", action, resource, even_if_conditional=True, folder=PAPER_POLICIES
+        )
+    # No other role reads anything under the broker path.
+    for role in PAPER_ROLES:
+        if role != "execution" and "/broker/" in name:
+            assert not allowed(
+                role, action, resource, even_if_conditional=True, folder=PAPER_POLICIES
+            )
 
 
 def test_each_input_that_refuses_paper_a_call_refuses_one_a_row_names() -> None:
@@ -872,6 +928,7 @@ BOOTSTRAPS = {
             "apply_changes_vm": "true",
             "simulated_broker": "true",
             "replay_reads": "true",
+            "broker_key_read": "false",
             **_PASSED_ON,
         },
         {
@@ -890,6 +947,7 @@ BOOTSTRAPS = {
             "apply_changes_vm": "false",
             "simulated_broker": "false",
             "replay_reads": "false",
+            "broker_key_read": "true",
             "promote_from": SHADOW.name,
             "promotion_workflow": "promote.yml",
             "push_destination_arn": "var.push_destination_arn",
@@ -1153,6 +1211,35 @@ def test_paper_differs_from_shadow_only_where_the_modules_inputs_say() -> None:
     sim = [s for s in execution if s["Sid"] == "CreateAndReadTheSimulatedBrokersCalls"]
     assert len(sim) == 1
     execution.remove(sim[0])
+    # Paper's execution role reads paper's broker key, and its refusal of the broker path is
+    # the narrower pair in place of RefuseTheBrokerKey.
+    key = "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/paper/broker/key"
+    journal = [s["Sid"] for s in execution].index("CreateJournalEntriesHaltsAndTheLossStop")
+    execution.insert(
+        journal + 1,
+        {
+            "Sid": "ReadTheBrokerKey",
+            "Effect": "Allow",
+            "Action": ["ssm:GetParameter"],
+            "Resource": [key],
+        },
+    )
+    (refusal,) = [s for s in execution if s["Sid"] == "RefuseTheBrokerKey"]
+    at = execution.index(refusal)
+    execution[at : at + 1] = [
+        {
+            "Sid": "RefuseTheBrokerKeysOtherReads",
+            "Effect": "Deny",
+            "Action": ["ssm:GetParameters", "ssm:GetParameterHistory"],
+            "Resource": refusal["Resource"],
+        },
+        {
+            "Sid": "RefuseEveryParameterButTheBrokerKey",
+            "Effect": "Deny",
+            "Action": ["ssm:GetParameter"],
+            "NotResource": [key],
+        },
+    ]
     # Paper's monitoring role reads no caps or release blob, since only shadow replays.
     monitoring = expected["monitoring"]["Statement"]
     reads = [s for s in monitoring if s["Sid"] == "ReadTheCapsAndReleases"]

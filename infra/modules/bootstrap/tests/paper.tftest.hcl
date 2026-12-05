@@ -74,6 +74,7 @@ variables {
   apply_changes_vm = false
   simulated_broker = false
   replay_reads     = false
+  broker_key_read  = true
   lake_bucket      = "example-lake"
 
   promote_from         = "shadow"
@@ -383,11 +384,12 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
   # Pinned apart from the whole files, so an edit that drops a refusal from one file and the
   # policy together still fails. On paper the apply role is no VM change credential, so it
   # carries RefuseChangingTheVM like every role but the VM change role and the promotion
-  # check's route role, which may only send its page.
+  # check's route role, which may only send its page. Execution reads paper's broker key, so
+  # its refusal of the key is the narrower pair the next assertion pins.
   assert {
     condition = alltrue([for p in concat(
       [aws_iam_role_policy.apply.policy, aws_iam_role_policy.vm.policy, aws_iam_role_policy.image.policy, aws_iam_role_policy.promotion[0].policy],
-      [for v in values(aws_iam_role_policy.process) : v.policy],
+      [for k, v in aws_iam_role_policy.process : v.policy if k != "execution"],
       ) : length(setsubtract([
         "RefuseTheBrokerKey",
         "RefuseRecursiveParameterReads",
@@ -399,6 +401,33 @@ run "every_role_refuses_the_broker_key_remote_sessions_parameter_writes_and_vm_c
         "RefuseChangingTheVM",
     ], [for s in jsondecode(p).Statement : s.Sid if s.Effect == "Deny"])) == 0])
     error_message = "A paper role lacks one of the refusals every paper role carries."
+  }
+
+  # Execution alone may read paper's key, by GetParameter on its one ARN. It carries every
+  # other refusal, refuses the other two reads of the broker path, and refuses GetParameter on
+  # every parameter but the key, so neither another environment's key nor any other value
+  # under /ithildin is open to it.
+  assert {
+    condition = length(setsubtract([
+      "RefuseTheBrokerKeysOtherReads",
+      "RefuseEveryParameterButTheBrokerKey",
+      "RefuseRecursiveParameterReads",
+      "RefuseParameterWrites",
+      "RefuseRemoteSessionsAndCommands",
+      "RefuseChangingTheEnvironmentTag",
+      "RefuseRemovingTags",
+      "RefuseOtherAccountsRoles",
+      "RefuseChangingTheVM",
+      ], [for s in jsondecode(aws_iam_role_policy.process["execution"].policy).Statement : s.Sid if s.Effect == "Deny"])) == 0 && [
+      for s in jsondecode(aws_iam_role_policy.process["execution"].policy).Statement : s
+      if s.Effect == "Allow" && anytrue([for a in s.Action : startswith(a, "ssm:")])
+      ] == [{
+        Sid      = "ReadTheBrokerKey"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = ["arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/paper/broker/key"]
+    }]
+    error_message = "Paper's execution role reads more than its broker key, or lacks a refusal."
   }
 
   # The VM change role carries every refusal the others carry but the refusal of VM changes,

@@ -88,10 +88,11 @@ __all__ = [
 STOP_REASON = "stopped from the command line, with no reason given"
 # How many views one command's entry is tried on, since another writer can take each number.
 _VIEWS = 8
-# The modes whose runs build no broker yet, so no order rests there: `runtime/execution_worker.py`'s
+# The modes whose runs build no broker, so no order rests there: `runtime/execution_worker.py`'s
 # `_brokers` halts on each, and tests/test_ithildin_switches.py holds the two the same. Shadow
-# builds the simulated broker, and paper waits on #153. The tool reaches no live account.
-_NO_BROKER = frozenset({Mode.PAPER})
+# builds the simulated broker and paper Alpaca's adapter, so none is left. The tool reaches no
+# live account.
+_NO_BROKER: frozenset[Mode] = frozenset()
 # A person's steps at the broker's own console, which shadow's simulated broker has none of.
 _CONSOLE = "cancel each order still open at the broker's own console"
 _RESTING = "cancel what rests at the broker's own console"
@@ -262,7 +263,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     except (Refused, Unreachable) as error:
         if account.mode in _NO_BROKER:
             raise
-        raise type(error)(f"{error}. {_meanwhile(account, strategy)}") from None
+        step = _meanwhile(account, strategy, refused=isinstance(error, Refused))
+        raise type(error)(f"{error}. {step}") from None
     off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
     try:
@@ -748,9 +750,16 @@ def unopened(account: Account, strategy: str | None, error: Unreachable) -> Unre
     return Unreachable(f"{said}. Meanwhile, {step}")
 
 
-def _meanwhile(account: Account, strategy: str | None) -> str:
-    """A person's step while a stop of the switch, or of `strategy`, may not be in force."""
-    if strategy is None:
+def _meanwhile(account: Account, strategy: str | None, *, refused: bool = False) -> str:
+    """A person's step while a stop of the switch, or of `strategy`, may not be in force.
+
+    Where the store `refused` a strategy's switch-off on an account with a
+    broker, a pull under the same login meets the same refusal, so the step is
+    the switch written by hand first, then the broker's console. Shadow's line
+    keeps the pull, as before #153, and the pull's own refusal names the
+    switch written by hand.
+    """
+    if strategy is None or (refused and account.mode is not Mode.SHADOW):
         return f"Meanwhile, {_console(account, stands=False)}"
     stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
     rest = (
@@ -769,10 +778,19 @@ def _console(account: Account, stands: bool = True) -> str:
     to tell the owner where that fails the same way. Where the pull's own write
     was refused or may not have landed, a rerun meets the same store, so its
     step is to write the switch by hand under the owner's role, the one
-    person's credential shadow's bucket admits, and to tell the owner.
+    person's credential the bucket admits, and to tell the owner. On an account
+    with a broker that step comes first and the console after it, since
+    cancelling at the console stops no new order.
     """
     if account.mode is not Mode.SHADOW:
-        return _CONSOLE
+        if stands:
+            return _CONSOLE
+        return (
+            "write the switch blob by hand under the owner's role, the one person's credential "
+            f"{account.environment}'s bucket admits, as docs/what-a-person-runs.md's steps under "
+            f"`ithildin switch pull` for when the tool cannot run say, then {_CONSOLE}, and tell "
+            "the owner"
+        )
     if not stands:
         return (
             "write the switch blob by hand under the owner's role, the one person's credential "

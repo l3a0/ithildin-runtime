@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import configparser
 import json
+import re
 import urllib.parse
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -62,10 +63,12 @@ __all__ = [
     "CredentialFileError",
     "IamAnswers",
     "IamUnanswered",
+    "KeyUnreadable",
     "NoLogin",
     "NoProfile",
     "NoRole",
     "RoleNotOpened",
+    "SecretParameter",
     "SsmAnswers",
     "of_profile",
     "profile_source",
@@ -78,6 +81,8 @@ _ADVISORY = timedelta(minutes=15)
 # The session-ready report's waits for a connection and for an answer, in seconds.
 REPORT_CONNECT = 2
 REPORT_READ = 5
+# The broker key's read: its wait for a connection and for an answer, in seconds.
+SECRET_TIMEOUT = 2
 _METHOD = "ithildin-credential-file"
 
 
@@ -224,6 +229,23 @@ class AwsClients:
         client = self._session.client("ssm", config=Config(retries={"total_max_attempts": 1}))
         return SsmAnswers(client)
 
+    def secret(self, name: str) -> SecretParameter:
+        """One `SecureString` the process reads decrypted, such as paper's broker key.
+
+        Paper's execution reads its key at each build of the broker, the kill
+        switch's passes included. Each read makes at most two tries, each
+        waiting at most `SECRET_TIMEOUT` to connect and as long for each next
+        part of the answer, so a key store that sends nothing gives up in about
+        two `SECRET_TIMEOUT`s, one that answers slowly can hold a build longer,
+        and the next build tries again.
+        """
+        config = Config(
+            retries={"total_max_attempts": 2},
+            connect_timeout=SECRET_TIMEOUT,
+            read_timeout=SECRET_TIMEOUT,
+        )
+        return SecretParameter(self._session.client("ssm", config=config), name)
+
     def iam(self) -> IamAnswers:
         """What IAM answers the key-read drill: roles, their policies and simulated reads."""
         return IamAnswers(self._session.client("iam"))
@@ -344,6 +366,49 @@ class SsmAnswers:
         except BotoCoreError as error:
             return f"no answer ({type(error).__name__})"
         return "allowed"
+
+
+class KeyUnreadable(Exception):
+    """A secret that could not be read, named by its error's code alone.
+
+    SSM's message names the parameter's ARN, and so the account, so `code` holds
+    only the error's code or the type of the error, as a word.
+    """
+
+    def __init__(self, code: str) -> None:
+        self.code = code if _CODE.fullmatch(code) else "Unnamed"
+        super().__init__(f"the secret could not be read: {self.code}")
+
+
+_CODE = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,79}")
+
+
+class SecretParameter:
+    """One `SecureString` in SSM, read decrypted at each call, as a process reads its key.
+
+    A read that fails raises `KeyUnreadable` with the error's code alone. A
+    parameter that holds no text value raises it too, so the value never
+    reaches an error.
+    """
+
+    def __init__(self, client: Any, name: str) -> None:
+        self._client = client
+        self._name = name
+
+    def read(self) -> str:
+        try:
+            answer = self._client.get_parameter(Name=self._name, WithDecryption=True)
+        except ClientError as error:
+            raise KeyUnreadable(str(error.response.get("Error", {}).get("Code", ""))) from None
+        except BotoCoreError as error:
+            raise KeyUnreadable(type(error).__name__) from None
+        try:
+            value = answer["Parameter"]["Value"]
+        except (KeyError, TypeError):
+            raise KeyUnreadable("NoValue") from None
+        if not isinstance(value, str) or not value:
+            raise KeyUnreadable("NoValue")
+        return value
 
 
 class IamAnswers:

@@ -19,7 +19,7 @@ import boto3
 import pytest
 from botocore.config import Config
 
-from ithildinruntime.adapters import FolderStore, HistoryClock, PipeQueue, S3Store
+from ithildinruntime.adapters import FolderStore, HistoryClock, KeyUnreadable, PipeQueue, S3Store
 from ithildinruntime.core import (
     BOOK_OUTPUT,
     CLOSE_STAGE,
@@ -266,9 +266,6 @@ def test_9_a_backtest_over_a_folder_recovers_through_the_loop(case: Case, monkey
     assert isinstance(clock, HistoryClock) and faults.events == faults.reads == faults.orders == {}
 
 
-SHADOW = "#150"
-
-
 def s3_store() -> S3Store:
     """A store in S3 that nothing here calls."""
     client = boto3.client(
@@ -291,9 +288,9 @@ MODES = {
         "no broker is built on shadow for a run handed faults, which only a backtest takes. A "
         "drill on shadow reads them from the run's own blob",
     ),
-    "paper": (
+    "paper with no reader of its key": (
         Mode.PAPER,
-        f"no broker is built on paper until #153 is, once {SHADOW} is closed",
+        "no broker is built on paper: the run has no reader of its broker key",
     ),
     "live": (
         Mode.LIVE,
@@ -393,10 +390,153 @@ def test_9_shadow_trades_through_the_simulated_broker_over_a_store_that_is_not_a
     assert world.blobs()
 
 
-def test_9_the_reason_of_each_mode_names_parts_that_are_parts_of_execution() -> None:
-    """The list is typed once here and once in the worker, so a part dropped from one shows."""
-    assert execution_worker._SHADOW == SHADOW
-    assert execution_worker._PAPER == "#153"
+# Paper's broker, built under the key read at each build of the broker (#153).
+
+KEY = json.dumps({"key_id": "PKTESTKEYID0000000000", "secret_key": "the-test-secret-value"})
+
+
+def test_9_paper_handed_a_fault_builds_no_broker(case: Case) -> None:
+    worker = case.worker(Mode.PAPER, faults=DRILLED, key=lambda: KEY)
+    assert isinstance(worker._brokers, Halt)
+    assert worker._brokers.reason.startswith("no broker is built on paper for a run handed faults")
+
+
+def test_9_paper_builds_alpacas_adapter_at_its_fixed_url_reading_the_key_each_time(
+    case: Case, monkeypatch
+) -> None:
+    built: list[tuple[object, ...]] = []
+    reads: list[int] = []
+
+    def adapter(*args: object) -> object:
+        built.append(args)
+        return object()
+
+    def key() -> str:
+        reads.append(1)
+        return KEY
+
+    monkeypatch.setattr(execution_worker, "AlpacaBroker", adapter)
+    case.opened()
+    worker = case.worker(Mode.PAPER, key=key)
+    assert not isinstance(worker._brokers, Halt)
+    worker._brokers(AT[0])
+    worker._brokers(AT[1])
+    assert len(reads) == 2
+    alias, key_id, secret, url, clock = built[0]
+    assert (alias, key_id, secret) == (ACCOUNT, "PKTESTKEYID0000000000", "the-test-secret-value")
+    assert url == execution_worker.PAPER_URL == "https://paper-api.alpaca.markets"
+    # The adapter stamps each answer with the worker's own clock.
+    assert clock is worker.account._clock
+    assert case.alarms.reasons == []
+
+
+@pytest.mark.parametrize(
+    ("read", "code"),
+    [
+        ("raise", "AccessDeniedException"),
+        ("the-test-secret-value", "NotTheKeysForm"),
+        (json.dumps({"key_id": "PKTEST", "secret": "the-test-secret-value"}), "NotTheKeysForm"),
+        (json.dumps({"key_id": "", "secret_key": "the-test-secret-value"}), "NotTheKeysForm"),
+        (json.dumps({"key_id": "PKTEST", "secret_key": ""}), "NotTheKeysForm"),
+        (json.dumps({"key_id": 7, "secret_key": "the-test-secret-value"}), "NotTheKeysForm"),
+        (json.dumps({"key_id": "PKTEST", "secret_key": ["the-test-secret"]}), "NotTheKeysForm"),
+        (
+            json.dumps({"key_id": "PKTEST", "secret_key": "the-test-secret-value", "x": "1"}),
+            "NotTheKeysForm",
+        ),
+        ('{"key_id": "PKTEST", "secret_key": "the-test-secret-value"', "NotTheKeysForm"),
+        ("other", "RuntimeError"),
+    ],
+)
+def test_9_a_key_that_cannot_be_read_halts_the_decision_and_pages_its_code_alone(
+    case: Case, read: str, code: str
+) -> None:
+    def key() -> str:
+        if read == "raise":
+            raise KeyUnreadable("AccessDeniedException")
+        if read == "other":
+            raise RuntimeError("arn:aws:ssm:us-east-1:123456789012:parameter/the-test-secret-value")
+        return read
+
+    case.opened()
+    worker = case.worker(Mode.PAPER, key=key)
+    with pytest.raises(Halt) as halted:
+        worker._brokers(AT[0])
+    assert halted.value.reason.startswith(f"the broker key cannot be read ({code})")
+    (alarm,) = case.alarms.alarms
+    assert alarm.row == "The broker key cannot be read"
+    assert alarm.reason.endswith(halted.value.reason)
+    for said in (halted.value.reason, alarm.reason, alarm.cause):
+        assert "the-test-secret-value" not in said and "123456789012" not in said
+    # Raised after its handlers, so no error that holds the key is chained.
+    assert halted.value.__cause__ is None and halted.value.__context__ is None
+
+
+def test_9_a_key_that_is_not_json_chains_no_error_that_holds_it() -> None:
+    """The decode error holds the whole value, so the parse raises after its handler."""
+    with pytest.raises(execution_worker._KeyForm) as raised:
+        execution_worker._key_parts('{"key_id": "PKTEST", "secret_key": "the-test-secret-value"')
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+
+
+def test_9_a_fault_building_alpacas_adapter_is_not_paged_as_the_key(
+    case: Case, monkeypatch
+) -> None:
+    """It rises as its own error, which the loop pages and stores as the decision's halt."""
+
+    def adapter(*args: object) -> object:
+        raise ValueError("the SDK refused its settings")
+
+    monkeypatch.setattr(execution_worker, "AlpacaBroker", adapter)
+    case.opened()
+    worker = case.worker(Mode.PAPER, key=lambda: KEY)
+    with pytest.raises(ValueError, match="refused its settings"):
+        worker._brokers(AT[0])
+    assert case.alarms.alarms == []
+
+
+def test_9_a_pulled_switch_on_paper_cancels_nothing_while_the_key_fails_and_runs_once_it_reads(
+    case: Case, monkeypatch
+) -> None:
+    """A pass that cannot read the key builds no broker, halts naming the console, and pages.
+
+    The next pass reads the key again, so a failed read is never cached and a
+    pulled switch is not left inert (#153).
+    """
+    from ithildinruntime.core import kill_switch_key
+    from ithildinruntime.execution.brokers.alpaca import AlpacaBroker
+    from tests.test_alpaca import Reply, Script
+
+    reads: list[int] = []
+
+    def key() -> str:
+        reads.append(1)
+        if len(reads) == 1:
+            raise KeyUnreadable("ThrottlingException")
+        return KEY
+
+    scripts: list[Script] = []
+
+    def adapter(alias, key_id, secret, url, clock):  # type: ignore[no-untyped-def]
+        scripts.append(Script(*[Reply(200, b"[]")] * 6))
+        return AlpacaBroker(alias, key_id, secret, url, clock, transport=scripts[-1])
+
+    monkeypatch.setattr(execution_worker, "AlpacaBroker", adapter)
+    case.opened()
+    worker = case.worker(Mode.PAPER, key=key, decisions=tuple(AT[:2]))
+    worker.switch._clock.wait_until(AT[0], lambda: None)
+    pulled = b'{"pulled": "drill"}'
+    case.store.create(kill_switch_key(ACCOUNT), pulled, sha256_of(pulled))
+    with pytest.raises(Halt) as first:
+        worker.switch(lambda: None)
+    assert first.value.reason.startswith("the broker key cannot be read (ThrottlingException)")
+    assert "the broker's own site" in first.value.reason
+    assert scripts == []
+    (alarm,) = case.alarms.alarms
+    assert alarm.row == "The broker key cannot be read"
+    assert worker.switch(lambda: None) is True
+    assert len(reads) == 2
+    assert [asked["method"] for asked in scripts[0].asked][:1] == ["GET"]
 
 
 def test_9_two_starts_of_one_run_draw_two_writers(case: Case) -> None:
@@ -470,8 +610,8 @@ def test_recover_and_the_read_after_the_close_name_a_drill_blob_in_their_results
     """
     real = execution_worker._brokers
 
-    def drilled(mode, store, storage, account, clock, deployment, run, faults):  # type: ignore[no-untyped-def]
-        built = real(mode, store, storage, account, clock, deployment, run, faults)
+    def drilled(mode, store, storage, account, clock, deployment, run, faults, **kw):  # type: ignore[no-untyped-def]
+        built = real(mode, store, storage, account, clock, deployment, run, faults, **kw)
         return execution_worker._Shadow(
             lambda at, given: built(at), storage, drill_faults_key(deployment, run)
         )
@@ -787,7 +927,9 @@ def test_9_with_no_broker_the_read_after_the_close_halts_and_pages_nothing(case:
     assert worker.close is not None
     result = worker.close(Item(AT[0], CLOSE_STAGE), _Quiet())
     assert result.halt is not None
-    assert result.halt.reason == "no broker is built on paper until #153 is, once #150 is closed"
+    assert (
+        result.halt.reason == "no broker is built on paper: the run has no reader of its broker key"
+    )
     assert not [a for a in case.alarms.alarms if a.cause.startswith("execution.close-read")]
 
 

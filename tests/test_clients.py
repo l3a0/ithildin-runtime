@@ -9,6 +9,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+import botocore.exceptions
 import pytest
 
 from ithildinruntime.adapters import AwsClients, CredentialFileError
@@ -139,3 +140,64 @@ def test_the_session_ready_report_waits_briefly_and_sends_once() -> None:
     # A report that hangs to both limits still leaves the tick far inside an unsettled
     # cancel's two minutes, and inside the minute between reports.
     assert REPORT_CONNECT + REPORT_READ < READY_EVERY < CANCEL_LIMIT / timedelta(seconds=1)
+
+
+class _Parameters:
+    """An SSM client that answers `get_parameter` as it is told, and records each call."""
+
+    def __init__(self, answer: object) -> None:
+        self.answer = answer
+        self.calls: list[dict] = []
+
+    def get_parameter(self, **asked: object) -> object:
+        self.calls.append(asked)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
+
+
+def test_a_secret_is_read_decrypted_at_each_call() -> None:
+    from ithildinruntime.adapters import SecretParameter
+
+    client = _Parameters({"Parameter": {"Value": "the-test-secret-value"}})
+    reader = SecretParameter(client, "/ithildin/paper/broker/key")
+    assert reader.read() == "the-test-secret-value" and reader.read() == "the-test-secret-value"
+    assert client.calls == [{"Name": "/ithildin/paper/broker/key", "WithDecryption": True}] * 2
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        (
+            botocore.exceptions.ClientError(
+                {"Error": {"Code": "AccessDeniedException", "Message": "the-test-secret-value"}},
+                "GetParameter",
+            ),
+            "AccessDeniedException",
+        ),
+        (
+            botocore.exceptions.ClientError(
+                {"Error": {"Code": "the-test-secret-value with spaces"}}, "GetParameter"
+            ),
+            "Unnamed",
+        ),
+        (botocore.exceptions.ClientError({}, "GetParameter"), "Unnamed"),
+        (
+            botocore.exceptions.EndpointConnectionError(endpoint_url="https://x"),
+            "EndpointConnectionError",
+        ),
+        ({}, "NoValue"),
+        ({"Parameter": None}, "NoValue"),
+        ({"Parameter": {"Value": ""}}, "NoValue"),
+        ({"Parameter": {"Value": 7}}, "NoValue"),
+    ],
+)
+def test_a_secret_that_cannot_be_read_names_its_code_alone(answer: object, code: str) -> None:
+    from ithildinruntime.adapters import KeyUnreadable, SecretParameter
+
+    with pytest.raises(KeyUnreadable) as refused:
+        SecretParameter(_Parameters(answer), "/ithildin/paper/broker/key").read()
+    assert refused.value.code == code and str(refused.value).endswith(code)
+    assert "the-test-secret-value" not in str(refused.value)
+    assert refused.value.__cause__ is None
+    assert refused.value.__context__ is None or refused.value.__suppress_context__

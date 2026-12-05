@@ -5,7 +5,7 @@
 # take, a budget alarm with the account's alarm topic, and the promotion job's role and
 # check.
 # The owner applies this from the laptop, through OrganizationAccountAccessRole, as shadow's.
-# Paper differs from shadow in what its inputs below turn off.
+# Paper differs from shadow in what its inputs below turn off, and in the one read they turn on.
 #
 # 1. No deploy role. Paper's pin is written only by the promotion job, whose role and check
 #    the module makes here, because promote_from names shadow.
@@ -20,6 +20,8 @@
 #    broker's paper account rather than the simulated broker shadow builds.
 # 4. Monitoring reads no caps or release blob, since only shadow compares its decisions with
 #    a replay.
+# 5. Execution reads paper's broker key, /ithildin/paper/broker/key, by GetParameter on that
+#    one ARN, and every other role refuses every read of the broker path, as shadow's do.
 
 terraform {
   required_version = "~> 1.13"
@@ -60,6 +62,7 @@ module "bootstrap" {
   apply_changes_vm = false
   simulated_broker = false
   replay_reads     = false
+  broker_key_read  = true
   lake_bucket      = var.lake_bucket
   lake_prefix      = var.lake_prefix
 

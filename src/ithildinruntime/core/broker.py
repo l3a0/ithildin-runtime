@@ -34,7 +34,12 @@ def error_name(error: object) -> str:
 
 
 class BrokerUnavailable(Exception):
-    """A broker's call that failed or did not answer. Raise it `from None`."""
+    """A broker's call that failed or did not answer.
+
+    Where the failure caught can hold a request's headers, which hold the
+    key, or an answer's body, raise it after the handler rather than inside
+    it, so it chains no error. Otherwise raising it `from None` is enough.
+    """
 
     def __init__(self, call: str, error: BaseException | type) -> None:
         self.call = _word(call)

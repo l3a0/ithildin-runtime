@@ -68,6 +68,16 @@
     },
     {
       "Action": [
+        "ssm:GetParameter"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/paper/broker/key"
+      ],
+      "Sid": "ReadTheBrokerKey"
+    },
+    {
+      "Action": [
         "s3:PutObject",
         "s3:GetObject"
       ],
@@ -139,7 +149,6 @@
     },
     {
       "Action": [
-        "ssm:GetParameter",
         "ssm:GetParameters",
         "ssm:GetParameterHistory"
       ],
@@ -147,7 +156,17 @@
       "Resource": [
         "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/*/broker/*"
       ],
-      "Sid": "RefuseTheBrokerKey"
+      "Sid": "RefuseTheBrokerKeysOtherReads"
+    },
+    {
+      "Action": [
+        "ssm:GetParameter"
+      ],
+      "Effect": "Deny",
+      "NotResource": [
+        "arn:aws:ssm:us-east-1:000000000000:parameter/ithildin/paper/broker/key"
+      ],
+      "Sid": "RefuseEveryParameterButTheBrokerKey"
     },
     {
       "Action": [

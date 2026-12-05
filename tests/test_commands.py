@@ -585,6 +585,9 @@ class StandInClients:
         self.asked.append(name)
         return f"https://sqs.example/{name}"
 
+    def secret(self, name: str):
+        return self._real.secret(name)
+
 
 class FixedTimer:
     def __init__(self, at) -> None:
@@ -662,6 +665,52 @@ def test_each_command_wires_its_environments_adapters(
         assert parts.lake.live._root == "lake-live/"
     else:
         assert parts.lake is None
+
+
+@pytest.mark.parametrize("component", WORKERS)
+def test_paper_hands_execution_alone_a_reader_of_its_broker_key(
+    tmp_path: Path, boot: Path, component: str
+) -> None:
+    """#153: paper's execution reads `/ithildin/paper/broker/key` at each build of its broker."""
+    import dataclasses
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters import SecretParameter
+    from ithildinruntime.runtime.deployment import ENVIRONMENTS
+
+    settings = _settings_of(tmp_path, boot)
+    settings = dataclasses.replace(settings, environment=ENVIRONMENTS["paper"])
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    parts = entry.parts_for(
+        settings, component, threading.Event(), clients=StandInClients(), timer=timer
+    )
+    if component != "execution":
+        assert parts.key is None
+        return
+    reader = parts.key.__self__  # type: ignore[union-attr]
+    assert isinstance(reader, SecretParameter) and parts.key.__name__ == "read"  # type: ignore[union-attr]
+    assert reader._name == "/ithildin/paper/broker/key"
+    assert reader._client.meta.service_model.service_name == "ssm"
+    # At most two tries, each waiting `SECRET_TIMEOUT` to connect and as long for each next
+    # part of the answer, so a key store that does not answer holds a build for seconds.
+    from ithildinruntime.adapters.clients import SECRET_TIMEOUT
+
+    config = reader._client.meta.config
+    assert config.retries["total_max_attempts"] == 2
+    assert config.connect_timeout == config.read_timeout == SECRET_TIMEOUT == 2
+
+
+def test_shadow_hands_execution_no_reader_of_a_broker_key(tmp_path: Path, boot: Path) -> None:
+    import threading
+    from datetime import UTC, datetime
+
+    settings = _settings_of(tmp_path, boot)
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    parts = entry.parts_for(
+        settings, "execution", threading.Event(), clients=StandInClients(), timer=timer
+    )
+    assert parts.key is None
 
 
 @pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])
@@ -1185,15 +1234,22 @@ def test_execution_built_over_two_storages_is_refused_before_its_loop_runs(
 
 @pytest.mark.parametrize("measured", [True, False])
 def test_serve_hands_execution_whether_it_measures_its_clock(measured: bool, monkeypatch) -> None:
-    """A backtest's parts say false, and every other mode's true, as `measures` decides."""
+    """A backtest's parts say false, and every other mode's true, as `measures` decides.
+
+    The parts' reader of the broker key reaches execution too (#153), since
+    paper builds no broker without it.
+    """
+    import dataclasses
     import threading
 
     handed: dict[str, object] = {}
     parts = entry.Parts(types.SimpleNamespace(), object(), None, None, Path("m"), measured)  # type: ignore[arg-type]
+    parts = dataclasses.replace(parts, key=lambda: "the key")
     monkeypatch.setattr(entry, "parts_for", lambda *a, **k: parts)
     monkeypatch.setattr(entry, "run_execution", lambda worker, **given: handed.update(given) or 0)
     assert entry.serve(object(), "execution", threading.Event()) == 0  # type: ignore[arg-type]
     assert handed["measured"] is measured
+    assert handed["key"] is parts.key
 
 
 @pytest.mark.parametrize("measured", [True, False])
@@ -1230,8 +1286,11 @@ def test_the_send_stages_wait_asks_the_servers_only_where_the_clock_is_measured(
         table=None,
         stress_moves=None,
     )
-    entry.run_execution(worker, clock=object(), measured=measured, servers=servers)  # type: ignore[arg-type]
+    key = lambda: "the key"  # noqa: E731
+    entry.run_execution(worker, clock=object(), measured=measured, servers=servers, key=key)  # type: ignore[arg-type]
     assert built["measured"] is measured
+    # The reader of the broker key reaches the worker that builds paper's broker (#153).
+    assert built["key"] is key
     built["wait"]()  # type: ignore[operator]
     assert asked == ([entry.SERVERS_WAIT] if measured else [])
 

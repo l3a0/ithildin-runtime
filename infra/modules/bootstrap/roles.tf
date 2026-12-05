@@ -28,11 +28,12 @@
 # 6. Where another environment promotes into this one, the promotion job's role and the
 #    route of the promotion check, which promotion.tf holds.
 #
-# Three inputs set how an environment differs. apply_changes_vm makes the apply role the VM
+# Four inputs set how an environment differs. apply_changes_vm makes the apply role the VM
 # change credential, as on shadow, rather than a role of its own, simulated_broker grants
 # execution the simulated broker's log, as shadow builds it, and replay_reads grants
 # monitoring the caps and release blobs the replay of each decision copies, as shadow
-# compares. Paper sets none.
+# compares. Paper sets none of those three. broker_key_read grants execution alone the read
+# of the environment's broker key, which paper sets and shadow does not.
 
 locals {
   # The repository's subject template includes repo, context and job_workflow_ref, as
@@ -118,9 +119,15 @@ locals {
   # The processes that call AWS. runtime/deployment.py's WORKERS, and the supervisor.
   components = ["supervisor", "data", "alpha", "cost", "risk", "portfolio", "execution", "monitoring"]
 
+  # The one parameter execution reads where broker_key_read is set, a SecureString under
+  # the account's AWS managed aws/ssm key, whose key policy lets any principal of the
+  # account decrypt through SSM, so no kms: grant goes with it.
+  broker_key = "arn:aws:ssm:us-east-1:${local.account_id}:parameter/ithildin/${local.environment}/broker/key"
+
   # Every role here carries these, by 07-deployment.md's "What guards the key inside each
-  # environment's account" and environment rule 5. No environment here holds a broker key
-  # yet, and the refusal stands for the day a key path is written by mistake.
+  # environment's account" and environment rule 5. Where broker_key_read is set, execution's
+  # role carries key_reader_refusals in place of RefuseTheBrokerKey, and every other role
+  # carries all of them.
   refusals = [
     {
       Sid      = "RefuseTheBrokerKey"
@@ -198,6 +205,23 @@ locals {
       Effect      = "Deny"
       Action      = ["sts:AssumeRole"]
       NotResource = ["arn:aws:iam::${local.account_id}:role/*"]
+    },
+  ]
+
+  # Execution's refusals in place of RefuseTheBrokerKey, where broker_key_read is set. It
+  # reads the key by GetParameter alone, and no other parameter.
+  key_reader_refusals = [
+    {
+      Sid      = "RefuseTheBrokerKeysOtherReads"
+      Effect   = "Deny"
+      Action   = ["ssm:GetParameters", "ssm:GetParameterHistory"]
+      Resource = ["arn:aws:ssm:us-east-1:${local.account_id}:parameter/ithildin/*/broker/*"]
+    },
+    {
+      Sid         = "RefuseEveryParameterButTheBrokerKey"
+      Effect      = "Deny"
+      Action      = ["ssm:GetParameter"]
+      NotResource = [local.broker_key]
     },
   ]
 
@@ -430,6 +454,15 @@ locals {
         Effect   = "Allow"
         Action   = ["s3:PutObject", "s3:GetObject"]
         Resource = ["${local.bucket}/sim/${local.account}/*"]
+      },
+      ] : [], var.broker_key_read ? [
+      {
+        # The broker key, read decrypted into execution's memory at each build of the
+        # broker. key_reader_refusals narrows RefuseTheBrokerKey to every other read.
+        Sid      = "ReadTheBrokerKey"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = [local.broker_key]
       },
       ] : [], [
       {
@@ -1377,9 +1410,19 @@ resource "aws_iam_role_policy" "process" {
   role = aws_iam_role.process[each.key].name
 
   policy = jsonencode({
-    Version   = "2012-10-17"
-    Statement = concat(local.grants[each.key], [local.refuse_passing, local.refuse_vm_changes], local.refusals)
+    Version = "2012-10-17"
+    Statement = concat(
+      local.grants[each.key],
+      [local.refuse_passing, local.refuse_vm_changes],
+      [for r in local.key_reader_refusals : r if local.reads_the_key[each.key]],
+      [for r in local.refusals : r if !(local.reads_the_key[each.key] && r.Sid == "RefuseTheBrokerKey")],
+    )
   })
+}
+
+locals {
+  # Only execution reads the broker key, and only where broker_key_read is set.
+  reads_the_key = { for c in local.components : c => var.broker_key_read && c == "execution" }
 }
 
 # -- each role holds its one inline policy, and the VM change credential one managed one --

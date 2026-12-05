@@ -157,7 +157,7 @@ from .alarms import PLAN_UNRUN, SETTING
 from .alpha_worker import alpha_handlers
 from .cost_worker import cost_handlers
 from .data_worker import DataBuckets, data_buckets, data_handler
-from .deployment import deployment_table, release_load
+from .deployment import deployment_table, key_name, release_load
 from .execution_worker import ExecutionWorker
 from .forwarder import FileDayCount, Forwarder, ForwarderState, Journalctl
 from .loop import Handler, Kept, ReceiveLoop, Table, routes
@@ -476,7 +476,12 @@ def closed_day(plan: Plan) -> bool:
 
 
 def run_execution(
-    worker: Worker, *, clock: Clock, measured: bool, servers: TimeServers | None
+    worker: Worker,
+    *,
+    clock: Clock,
+    measured: bool,
+    servers: TimeServers | None,
+    key: Callable[[], str] | None = None,
 ) -> int:
     """Execution's worker, which settles its account once the loop has ended.
 
@@ -513,6 +518,7 @@ def run_execution(
                 wait=wait,
                 decisions=tuple(decision.at for decision in plan.decisions),
                 closed=closed[plan.run],
+                key=key,
             )
         )
         return made[0].handlers
@@ -753,6 +759,8 @@ class Parts:
     measured: bool
     # The reader of the VM's own load, for monitoring alone.
     host: Host | None = None
+    # The reader of the broker key, for execution on paper alone.
+    key: Callable[[], str] | None = None
 
 
 # The workers whose clock is the machine's, judged against the time servers.
@@ -832,7 +840,11 @@ def parts_for(
             prefix=settings.lake_prefix,
         )
     host = ProcHost() if component == "monitoring" else None
-    return Parts(worker, clock, servers, lake, settings.mirror, measures(place.mode), host)
+    key = None
+    if component == "execution" and place.mode is Mode.PAPER and clients is not None:
+        # Read at each build of the broker, so a rotated key needs no restart.
+        key = clients.secret(key_name(place.name)).read
+    return Parts(worker, clock, servers, lake, settings.mirror, measures(place.mode), host, key)
 
 
 def supervisor_for(
@@ -940,7 +952,11 @@ def serve(
         if parts.clock is None:
             raise RuntimeError("execution's parts hold no clock")
         return run_execution(
-            worker, clock=parts.clock, measured=parts.measured, servers=parts.servers
+            worker,
+            clock=parts.clock,
+            measured=parts.measured,
+            servers=parts.servers,
+            key=parts.key,
         )
     cores = {"alpha": run_alpha, "cost": run_cost, "risk": run_risk, "portfolio": run_portfolio}
     return cores[component](worker)

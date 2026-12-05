@@ -17,6 +17,7 @@ __all__ = [
     "CLOSE_READ",
     "HELD",
     "IN_DOUBT",
+    "KEY_UNREADABLE",
     "LEASE_ABSENT",
     "LEASE_HELD_LONG",
     "LEASE_RELEASE",
@@ -79,6 +80,10 @@ MOVED_BY_ANOTHER = Kind(
     "A number of an order's `verdict` or `sending` that another writer took",
     EXPLAIN,
     Clears.BY_MODE,
+)
+# Raised where paper's broker is built for a decision, from the key's read, before any call.
+KEY_UNREADABLE = Kind(
+    "execution.key-unreadable", _ORDER, "The broker key cannot be read", STATUS, Clears.BY_MODE
 )
 OTHER_PLAN = Kind(
     "execution.other-plan",

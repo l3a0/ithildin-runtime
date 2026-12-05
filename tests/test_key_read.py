@@ -2113,3 +2113,20 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "get_parameter_history": "ParameterNotFound",
     }
     assert "run the three commands of step 4 of [Attach each account" in page
+
+
+def test_the_owner_writes_papers_key_only_after_a_drill_run_that_passes() -> None:
+    # Step 5 of `#### Give paper its broker key and open its account` is the step the owner
+    # follows to write the key, so it carries the same gate as the drill's own section.
+    page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
+    start = page.index("#### Give paper its broker key and open its account")
+    runbook = page[start : page.index("\n#### ", start + 1)]
+    step = runbook[runbook.index("5. **Run paper's three drill commands right before") :]
+    step = step[: step.index("\n6. ")]
+    assert (
+        "see the run meet all three conditions of "
+        "[What the drill after an attach shows](#what-the-drill-after-an-attach-shows)" in step
+    )
+    assert "step 4 of [Attach each account's service control policy]" in step
+    assert "with no hold standing" in step
+    assert "This run comes right before every write of the key, a rotation included." in step

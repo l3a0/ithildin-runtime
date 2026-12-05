@@ -5,8 +5,14 @@ account's first entry says its cash and that it is flat, and nothing but this
 function writes it. A backtest's starting code calls it with the simulated
 broker's class, which `runtime/opening.py` hands it as a `Simulator`, so this
 module imports no broker. On shadow a person opens the account with
-`ithildin account open`, which calls it the same way. Paper takes its opening from
-its broker's cash (#153).
+`ithildin account open`, which calls it the same way.
+
+Paper's broker is Alpaca, which the laptop that runs `ithildin` cannot reach,
+since only paper's execution role reads the key. So `open_journal` writes the
+journal's half alone, with the cash the owner reads from Alpaca's dashboard,
+and the broker's half is execution's first recover, which reads Alpaca's cash,
+positions and open orders and holds the account on any difference from a flat
+account with that cash. A typo in the cash therefore halts the first recover.
 
 The cash goes to both halves in one call, and the call is safe to repeat. Cash
 is compared by value in both halves, so `100000` and `100000.00` are one opening.
@@ -38,7 +44,7 @@ from typing import Protocol
 from ithildinruntime.core import BlobStore, Halt
 from ithildinruntime.journal import Journal, NumberTaken, OpeningEntry
 
-__all__ = ["Simulator", "open_account"]
+__all__ = ["Simulator", "open_account", "open_journal"]
 
 
 class Simulator(Protocol):
@@ -84,11 +90,37 @@ def open_account(
         _same(journal, account, cash)
         return not simulator.open(store, account, cash)
     simulator.open(store, account, cash)
+    _write(journal, account, cash, at)
+    return False
+
+
+def open_journal(store: BlobStore, account: str, cash: Decimal, at: datetime, writer: str) -> bool:
+    """Write account `account`'s opening with `cash` in the journal alone, at `at`.
+
+    It is for an account whose broker the caller cannot reach, whose half is
+    read by execution's first recover. It is safe to repeat: a journal whose
+    entry 1 opens the account flat with this cash is already open, and the
+    result is true, so nothing was written. Any other entry 1 is refused.
+    """
+    journal = Journal(store, account, writer)
+    if journal.head() is not None:
+        _same(journal, account, cash)
+        return True
+    return _write(journal, account, cash, at)
+
+
+def _write(journal: Journal, account: str, cash: Decimal, at: datetime) -> bool:
+    """Append the `opening` entry, and say whether another call had already appended one.
+
+    A call that loses the race keeps the other's entry only where it opens the
+    account flat with the same cash, and halts otherwise.
+    """
     try:
         journal.record(journal.view(), OpeningEntry(account, cash), at)
     except NumberTaken:
         # Another call opened it between the view and the append.
         _same(journal, account, cash)
+        return True
     return False
 
 

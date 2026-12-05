@@ -28,7 +28,7 @@ from ithildinruntime.execution.brokers.log import SimCall
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.execution.opening import open_account
 from ithildinruntime.journal import HoldEntry, Journal, OpeningEntry, record_of
-from ithildinruntime.runtime.opening import open_simulated
+from ithildinruntime.runtime.opening import open_paper, open_simulated
 from tests.support.journals import add
 from tests.support.order_world import Alarms, Clock, Wired
 
@@ -289,3 +289,60 @@ def test_a_half_past_its_opening_beside_an_empty_half_opens_nothing(mode, moved,
     )
     assert refused.value.reason.endswith("a backtest starts again from an empty folder")
     assert set(store.list("", None)) == before
+
+
+@pytest.mark.parametrize("mode", [Mode.SHADOW, Mode.BACKTEST, Mode.LIVE, "nonsense"])
+def test_only_paper_opens_from_a_typed_cash(mode, tmp_path) -> None:
+    store = FolderStore(tmp_path / "store")
+    with pytest.raises(Halt, match="from a typed cash only on paper"):
+        open_paper(mode, store, ACCOUNT, CASH, AT)
+    assert store.list("", None) == []
+
+
+def test_paper_writes_the_journals_opening_alone_and_is_safe_to_repeat() -> None:
+    store = Wired()
+    assert open_paper(Mode.PAPER, store, ACCOUNT, CASH, AT) is False
+    assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], False)
+    before = dict(store.blobs)
+    assert open_paper("paper", store, ACCOUNT, CASH, AT) is True
+    assert store.blobs == before
+    with pytest.raises(Halt, match=f"not {CASH + 1}"):
+        open_paper(Mode.PAPER, store, ACCOUNT, CASH + 1, AT)
+    assert store.blobs == before
+
+
+def test_a_journal_opening_raced_by_another_with_the_same_cash_is_done(monkeypatch) -> None:
+    """Another call appends entry 1 between this call's view and its append."""
+    from ithildinruntime.execution import opening
+
+    store = Wired()
+    real = opening.Journal.record
+
+    def raced(self, view, entry, at):  # type: ignore[no-untyped-def]
+        other = opening.Journal(store, ACCOUNT, "c" * 32)
+        real(other, other.view(), OpeningEntry(ACCOUNT, CASH), at)
+        return real(self, view, entry, at)
+
+    monkeypatch.setattr(opening.Journal, "record", raced)
+    assert opening.open_journal(store, ACCOUNT, CASH, AT, "b" * 32) is True
+    monkeypatch.undo()
+    assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], False)
+
+
+def test_a_journal_opening_raced_by_another_with_other_cash_is_refused(monkeypatch) -> None:
+    """The other call's entry 1 holds other cash, so this one halts rather than reading it open."""
+    from ithildinruntime.execution import opening
+
+    store = Wired()
+    real = opening.Journal.record
+
+    def raced(self, view, entry, at):  # type: ignore[no-untyped-def]
+        other = opening.Journal(store, ACCOUNT, "c" * 32)
+        real(other, other.view(), OpeningEntry(ACCOUNT, CASH + 1), at)
+        return real(self, view, entry, at)
+
+    monkeypatch.setattr(opening.Journal, "record", raced)
+    with pytest.raises(Halt, match=f"not {CASH}"):
+        opening.open_journal(store, ACCOUNT, CASH, AT, "b" * 32)
+    monkeypatch.undo()
+    assert opened(store) == ([OpeningEntry(ACCOUNT, CASH + 1)], False)

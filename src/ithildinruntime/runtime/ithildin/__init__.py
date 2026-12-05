@@ -19,7 +19,7 @@
 docs/what-a-person-runs.md's `### The commands` says what each command is for
 and who may run it. This package holds the tool, its two reading commands in
 `reads.py`, its two clears in `clears.py`, its four switch commands in
-`switches.py`, the opening of a shadow account in `accounts.py` and a drill's
+`switches.py`, the opening of a shadow or paper account in `accounts.py` and a drill's
 record in `drills.py`, and the
 commands #354 to #356 add join it here. The two stops in
 `switches.py` write their blob before anything else but the opening of the
