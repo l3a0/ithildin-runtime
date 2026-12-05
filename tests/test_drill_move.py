@@ -684,6 +684,8 @@ def test_no_module_of_the_data_package_names_the_mode_or_reads_the_environment()
         "x = os.environ.get('A') or os.getenv('B') or core.Mode\n"
         "def f(mode):\n"
         "    return mode == 'shadow' or g(key='runs/shadow/x')\n"
+        "from os import *\n"
+        "y = os.environb or ACCOUNTS or g(mode=1)\n"
     )
     assert sorted(_mode_reads(planted)) == sorted(
         [
@@ -695,12 +697,19 @@ def test_no_module_of_the_data_package_names_the_mode_or_reads_the_environment()
             "mode on line 5",
             "'shadow' on line 5",
             "'runs/shadow/x' on line 5",
+            "* on line 6",
+            "environb on line 7",
+            "ACCOUNTS on line 7",
+            "mode on line 7",
         ]
     )
     package = Path(__file__).resolve().parent.parent / "src" / "ithildinruntime" / "data"
     modules = sorted(package.rglob("*.py"))
     assert modules
-    found = {m.relative_to(package).as_posix(): _mode_reads(m.read_text()) for m in modules}
+    found = {
+        m.relative_to(package).as_posix(): _mode_reads(m.read_text(encoding="utf-8"))
+        for m in modules
+    }
     assert {name: reads for name, reads in found.items() if reads} == {}
 
 
