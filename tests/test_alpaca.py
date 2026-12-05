@@ -688,11 +688,12 @@ def test_an_answer_past_the_read_limit_fails_the_read_whatever_the_transport(
     assert len(script.asked) == 1
 
 
-def test_a_submit_answered_past_the_read_limit_is_in_doubt(monkeypatch) -> None:
+@pytest.mark.parametrize("call", ["submit", "cancel"])
+def test_a_submit_or_a_cancel_answered_past_the_read_limit_is_in_doubt(monkeypatch, call) -> None:
     monkeypatch.setattr(alpaca, "READ_LIMIT", 10)
     made, _ = broker(Reply(200, body(an_order(client=intent().client_order_id))))
     with pytest.raises(BrokerUnavailable, match="AnswerTooLong"):
-        made.submit(intent())
+        made.submit(intent()) if call == "submit" else made.cancel(uuid(7))
 
 
 @pytest.mark.parametrize("call", ["open_orders", "account", "positions", "clock"])
@@ -1120,6 +1121,40 @@ def test_the_transport_takes_nothing_from_the_environment_and_times_out(monkeypa
     assert adapter.kwargs["timeout"] == (alpaca.CONNECT_TIMEOUT, alpaca.READ_TIMEOUT)
     # Streamed, so an answer past the read limit is never read whole into memory.
     assert adapter.kwargs["stream"] is True
+
+
+def test_the_transport_stops_reading_an_answer_at_the_read_limit(monkeypatch) -> None:
+    """Paper's own bound on memory, which the client's refusal after it would otherwise hide."""
+
+    class Counted:
+        """A stream of 64 MiB of bytes that counts what is read of it."""
+
+        def __init__(self) -> None:
+            self.read_bytes = 0
+
+        def read(self, size: int = -1, **_: object) -> bytes:
+            size = 1 << 20 if size is None or size < 0 else size
+            left = (64 << 20) - self.read_bytes
+            chunk = b"x" * min(size, left)
+            self.read_bytes += len(chunk)
+            return chunk
+
+        def close(self) -> None:
+            pass
+
+    stream = Counted()
+
+    def streamed(request: requests.PreparedRequest) -> requests.Response:
+        made = requests.Response()
+        made.status_code, made.raw, made.request = 200, stream, request
+        made.url = request.url or ""
+        return made
+
+    made, _, _ = real(streamed)
+    monkeypatch.setattr(alpaca, "READ_LIMIT", 1 << 20)
+    with pytest.raises(BrokerUnavailable, match="AnswerTooLong"):
+        made.positions()
+    assert stream.read_bytes <= (1 << 20) + 65_536
 
 
 def test_the_transport_follows_no_redirect() -> None:
