@@ -1131,6 +1131,7 @@ def test_the_transport_stops_reading_an_answer_at_the_read_limit(monkeypatch) ->
 
         def __init__(self) -> None:
             self.read_bytes = 0
+            self.closed = False
 
         def read(self, size: int = -1, **_: object) -> bytes:
             size = 1 << 20 if size is None or size < 0 else size
@@ -1140,7 +1141,7 @@ def test_the_transport_stops_reading_an_answer_at_the_read_limit(monkeypatch) ->
             return chunk
 
         def close(self) -> None:
-            pass
+            self.closed = True
 
     stream = Counted()
 
@@ -1155,6 +1156,7 @@ def test_the_transport_stops_reading_an_answer_at_the_read_limit(monkeypatch) ->
     with pytest.raises(BrokerUnavailable, match="AnswerTooLong"):
         made.positions()
     assert stream.read_bytes <= (1 << 20) + 65_536
+    assert stream.closed
 
 
 def test_the_transport_follows_no_redirect() -> None:
