@@ -317,10 +317,10 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
                         Reason.READ_FAILED, f"run {ran} has a status the step cannot read"
                     )
                 if not listed:
+                    ended = run.get("conclusion")
+                    ended = f", concluded {ended}," if ended else " with no conclusion"
                     raise Refused(
-                        Reason.READ_FAILED,
-                        f"run {ran} has finished, concluded {run.get('conclusion')}, "
-                        "and lists no jobs",
+                        Reason.READ_FAILED, f"run {ran} has finished{ended} and lists no jobs"
                     )
                 if VM_INPUTS_JOB in names:
                     raise Refused(

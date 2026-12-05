@@ -1987,11 +1987,21 @@ def test_a_run_with_no_vm_job_and_a_status_the_step_cannot_read_refuses(
     _read_failed(world, capsys, "run 2 has a status the step cannot read")
 
 
-def test_a_finished_run_that_lists_no_jobs_refuses(world: World, capsys) -> None:
+@pytest.mark.parametrize(
+    ("conclusion", "said"),
+    [
+        ("startup_failure", "run 2 has finished, concluded startup_failure, and lists no jobs"),
+        ("cancelled", "run 2 has finished, concluded cancelled, and lists no jobs"),
+        (None, "run 2 has finished with no conclusion and lists no jobs"),
+    ],
+)
+def test_a_finished_run_that_lists_no_jobs_refuses(
+    world: World, capsys, conclusion: str | None, said: str
+) -> None:
     # A run cancelled before its jobs start lists none, and so would an answer that lost them.
-    failed_to_start = {**_infra_run(2, COMMIT), "conclusion": "startup_failure"}
-    _built(world, (failed_to_start, []), (_infra_run(1, COMMIT), PASSED))
-    _read_failed(world, capsys, "run 2 has finished, concluded startup_failure, and lists no jobs")
+    stopped = {**_infra_run(2, COMMIT), "conclusion": conclusion}
+    _built(world, (stopped, []), (_infra_run(1, COMMIT), PASSED))
+    _read_failed(world, capsys, said)
 
 
 def test_an_apply_step_still_queued_is_passed_over(world: World, repo: Repo, capsys) -> None:
