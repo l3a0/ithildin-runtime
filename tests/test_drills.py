@@ -297,12 +297,18 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
 def test_each_field_the_runbook_reads_from_a_drill_record_is_one_the_record_holds() -> None:
     # Paper's gate counts a carried record on the fields the runbook prints with jq. A renamed
     # field prints null, so the record reads as failing and the drill runs again for nothing.
-    filters = re.findall(r"\| jq -r '([^']+)'", RUNBOOK.read_text())
-    record = [f for f in filters if ".held" in f]
-    assert len(record) == 1, record
-    fields = re.findall(r"\.([a-z_]+)", record[0])
-    assert fields == ["session", "digest", "held", "push"]
-    assert set(fields) <= set(DrillRecord.__dataclass_fields__)
+    # The first condition reads a record as passing where it prints true for both held and push,
+    # so a read that drops either would mislead whoever runs it.
+    filters = re.findall(r"\| jq -r (?:'([^']+)'|(\.[^\s`']+))", RUNBOOK.read_text())
+    reads = [
+        re.findall(r"\.([a-z_]+)", quoted or bare)
+        for quoted, bare in filters
+        if re.search(r"\.held\b", quoted or bare)
+    ]
+    assert reads
+    assert any({"held", "push"} <= set(fields) for fields in reads)
+    for fields in reads:
+        assert set(fields) <= set(DrillRecord.__dataclass_fields__), fields
 
 
 @pytest.mark.parametrize("drill", sorted(DRILLS))
