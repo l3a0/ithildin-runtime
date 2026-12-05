@@ -1807,7 +1807,15 @@ def test_7_a_sending_another_writer_stored_is_left_as_in_doubt() -> None:
     world.store.before = before
     reason = halted(world, "took the number")
     assert f"The journal shows {ID} Sending" in reason
-    assert world.alarms.sent and world.state() is OrderState.SENDING
+    assert world.state() is OrderState.SENDING
+    # The page itself, since paper's gate counts this test as the row's record of it.
+    (alarm,) = world.alarms.alarms
+    assert alarm.cause == f"execution.moved-by-another:{ID}:{ACCOUNT}"
+    assert alarm.row == "A number of an order's `verdict` or `sending` that another writer took"
+    assert alarm.reason == (
+        f"account {ACCOUNT}: another writer took the number of {ID}'s sending. "
+        f"The journal shows {ID} Sending, which this call did not do"
+    )
 
 
 # 8. The cutoff
