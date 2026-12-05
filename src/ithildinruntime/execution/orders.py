@@ -20,7 +20,9 @@ it as a target of zero (hard limit 3).
 
 `order_type` reads the type a strategy's orders take from its `[execution]`
 section, whose one key is `order`: `market_on_close` for the closing auction or
-`market` for a market order for the day.
+`market` for a market order for the day. A `market` order needs a decision
+before the close, because the risk gate halts on a market order whose
+instrument the snapshot holds no quote of.
 """
 
 from __future__ import annotations

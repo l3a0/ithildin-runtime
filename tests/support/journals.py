@@ -457,7 +457,11 @@ STRATEGIES = (CHAN, OTHER)
 LIMITS = {name: dict.fromkeys(NAMES, gates.LOOSE) for name in ("max_order_qty", "max_position")}
 CAPS = gates.caps(**LIMITS)
 VALUATION = gates.valuation(50_000, replayed_through=1)
-SNAPSHOT = gates.snapshot(MARKS)
+# A quote of each instrument at the decision, whose midpoint is its mark, good for longer than
+# the walk, since the gate halts on a market order for the day whose instrument has none.
+SNAPSHOT = gates.quoted(
+    {name: (mark - gates.CENT, mark + gates.CENT) for name, mark in MARKS.items()}, max_age=3600
+)
 SNAPSHOT_BYTES = encode(SNAPSHOT)
 _ENDS = {"abandoned", "refused", "rejected", "whole", "repeat", "expired", "cancelled"}
 _STEP = Decimal("1E-9")
