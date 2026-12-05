@@ -1777,14 +1777,22 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     ):
         assert said in clear_cmd, said
     assert "The command checks that every release still running reads" in clear_cmd
-    for route in (
-        "A set kill switch is cleared only after the check of [#479]",
-        "The next slot promotes, unless that check finds the switch not free to clear, when each "
-        "slot refuses with this page until the clear it waits on",
-        "Make the check of [#479](https://github.com/l3a0/ithildin-runtime/issues/479) that "
-        "[`ithildin switch clear`]",
-    ):
-        assert route in page, route
+    promotes = page[page.index("| paper is clear |") :]
+    promotes = promotes[: promotes.index("\n")]
+    assert (
+        "A set kill switch is cleared only after the check of [#479](https://github.com/l3a0/"
+        "ithildin-runtime/issues/479) that [`ithildin switch clear`](#ithildin-switch-clear---"
+        "account-a---reason-why) asks for. The next slot promotes, unless that check finds the "
+        "switch not free to clear, when each slot refuses with this page until the clear it waits "
+        "on |" in promotes
+    )
+    late = page[page.index("5. **Clear the switch at close−11") :]
+    late = late[: late.index("\n6. ")]
+    assert (
+        "5. **Clear the switch at close−11, a minute after the fault's end.** Make the check of "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) that [`ithildin switch "
+        "clear`](#ithildin-switch-clear---account-a---reason-why) asks for first. " in late
+    )
     assert (
         "by the owner, or on shadow and paper by the operator, after the check of [#479]"
         "(https://github.com/l3a0/ithildin-runtime/issues/479) that [`ithildin switch clear`]"

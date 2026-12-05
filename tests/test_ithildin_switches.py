@@ -359,6 +359,10 @@ def test_a_switch_clear_journals_the_clear_of_the_pull_then_deletes_it() -> None
     assert (code, err) == (ithildin.DONE, "")
     assert persons(store)[-1] == SwitchClearEntry(pull.etag, pull.stored_at, "drill over", BY)
     assert SWITCH not in store.blobs and f"deleted the kill switch at {SWITCH}" in out
+    # The guard steps of what-a-person-runs.md compare this time with the one `status` prints,
+    # which ends it with Z where this line ends it with +00:00.
+    assert f"journals the clear of the pull stored at {pull.stored_at.isoformat()}, by " in out
+    assert pull.stored_at.isoformat().endswith("+00:00")
     assert "shadow builds no broker yet" in out
     code, out, _ = run(store, "switch", "clear", "--account", NAME, "--reason", "again")
     assert code == ithildin.DONE
