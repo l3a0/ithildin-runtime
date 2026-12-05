@@ -174,7 +174,7 @@ class Broker(Protocol):
     from the converted value. A read that fails raises `BrokerUnavailable`, and
     an empty answer that is `whole` is returned only where the broker said
     none. A read that is not `whole` may leave out rows the broker listed, so
-    its rows are part of the account and never all of it. A `Halt` an
+    its rows are never read as all of the account. A `Halt` an
     adapter raises reaches a person, so its reason holds no word of the broker's.
     """
 

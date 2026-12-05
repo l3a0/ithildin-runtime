@@ -17,8 +17,9 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    position, replaces an order or writes the account's configuration, and
    `_Client` refuses any other before it sends anything.
 4. **Each answer to a submit or a cancel maps to one `Outcome`.** A business
-   refusal, a 403 or 422, is `rejected`, except one that names the client
-   order id, which is how a refusal of a repeated id reads, and is `unknown`.
+   refusal, a 403 or 422, is `rejected`, except a submit's refusal that names
+   the client order id, or whose body cannot be read, which is how a refusal
+   of a repeated id reads, and is `unknown`.
    A 400, a 401, a 429, a 5xx, a redirect and any other answer are `unknown`,
    except a cancel answered 404, which is `not_found`.
    Only a connect that timed out, a refused connection and a name that does
@@ -556,15 +557,16 @@ class AlpacaBroker:
         size = 0
         while True:
             page = self._page(name, "/orders", params)
-            pages.append(page)
-            size += len(page.body)
-            if size > READ_LIMIT:
-                return tuple(pages[:-1] or pages), False
+            # Every page is read before any is returned, the one past the read limit included.
             try:
                 rows = _list(_json(page.body))
                 ids = [_text(_object(row), "id") for row in rows]
             except Unreadable:
                 raise BrokerUnavailable(name, Unreadable) from None
+            pages.append(page)
+            size += len(page.body)
+            if size > READ_LIMIT:
+                return tuple(pages[:-1] or pages), False
             if len(set(ids)) != len(ids) or not seen.isdisjoint(ids):
                 return tuple(pages), False
             seen.update(ids)
@@ -587,15 +589,16 @@ class AlpacaBroker:
         size = 0
         while True:
             page = self._page(name, path, params)
-            pages.append(page)
-            size += len(page.body)
-            if size > READ_LIMIT:
-                return tuple(pages[:-1] or pages), False
+            # Every page is read before any is returned, the one past the read limit included.
             try:
                 rows = _list(_json(page.body))
                 ids = [_text(_object(row), "id") for row in rows]
             except Unreadable:
                 raise BrokerUnavailable(name, Unreadable) from None
+            pages.append(page)
+            size += len(page.body)
+            if size > READ_LIMIT:
+                return tuple(pages[:-1] or pages), False
             if len(set(ids)) != len(ids) or not seen.isdisjoint(ids):
                 return tuple(pages), False
             seen.update(ids)
@@ -687,7 +690,7 @@ def _order_rows(name: str, pages: Sequence[ReceivedPage]) -> list[BrokerOrder]:
 def _json(body: bytes) -> object:
     try:
         return json.loads(body, parse_float=Decimal, parse_int=Decimal)
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, UnicodeDecodeError, RecursionError):
         pass
     # Raised after the handler, so the decode error, which holds the body, is not chained.
     raise Unreadable()

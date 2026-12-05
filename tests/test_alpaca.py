@@ -129,11 +129,12 @@ PATHS = (
 def listed(url: str, status: int, content: bytes) -> None:
     """Fail on a field outside `FIELDS` in a body a test answers `url` with.
 
-    A refusal holds an error's fields. A body that is not JSON holds no field.
+    A refusal holds an error's fields. A body that is not JSON, or nests too
+    deep to decode, holds no field.
     """
     try:
         value = json.loads(content)
-    except ValueError:
+    except (ValueError, RecursionError):
         return
     path = urlsplit(url).path
     kind = "error" if status >= 300 else next((k for p, k in PATHS if path.startswith(p)), None)
@@ -518,6 +519,10 @@ def test_a_cancel_answered_204_is_pending_with_the_id_it_asked_for() -> None:
     [
         (Reply(422, body(an_error(42210000, "order is not cancelable"))), Outcome.REJECTED),
         (Reply(403, body(an_error(40310000, "forbidden"))), Outcome.REJECTED),
+        # Only a submit reads a refusal naming the client order id, or one it cannot read,
+        # as a repeated id.
+        (Reply(422, body(an_error(40010001, "client_order_id must be unique"))), Outcome.REJECTED),
+        (Reply(422, b"<html>not json</html>"), Outcome.REJECTED),
         (Reply(400, body(an_error(40010000, "bad request"))), Outcome.UNKNOWN),
         (Reply(401, body(an_error(40110000, "request is not authorized"))), Outcome.UNKNOWN),
         (Reply(404, body(an_error(40410000, "order not found"))), Outcome.NOT_FOUND),
@@ -658,6 +663,23 @@ def test_a_list_past_the_read_limit_is_not_whole(monkeypatch) -> None:
     made, script = broker(Reply(200, body(page)), Reply(200, body(page)))
     monkeypatch.setattr("ithildinruntime.core.records.READ_LIMIT", 10)
     assert made.open_orders().whole is False and len(script.asked) == 1
+
+
+@pytest.mark.parametrize("call", ["open_orders", "orders", "fills", "activities"])
+def test_a_first_page_past_the_read_limit_that_cannot_be_read_fails_the_read(
+    monkeypatch, call
+) -> None:
+    monkeypatch.setattr(alpaca, "READ_LIMIT", 10)
+    made, _ = broker(Reply(200, b"x" * 11))
+    with pytest.raises(BrokerUnavailable, match="Unreadable"):
+        getattr(made, call)(*([] if call == "open_orders" else [AT]))
+
+
+@pytest.mark.parametrize("call", ["open_orders", "account", "positions", "clock"])
+def test_an_answer_nested_too_deep_to_decode_is_unreadable(call) -> None:
+    made, _ = broker(Reply(200, b"[" * 100_000 + b"]" * 100_000))
+    with pytest.raises(BrokerUnavailable, match="Unreadable"):
+        getattr(made, call)()
 
 
 @pytest.mark.parametrize("call", ["fills", "activities"])
