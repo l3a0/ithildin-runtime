@@ -1552,9 +1552,9 @@ The records of drills 7, 8, 9 and 10 also carry the push of every row that runs 
 
 Before running drills 7, 8, 9 and 10 at all, take these three steps.
 
-1. Once any refresh or replacement under way has ended, check conditions 2 and 3 against today's date, and note the instance id condition 2 prints.
-2. Just before each drill's first step that writes to shadow or changes its session, read condition 2 again, and go ahead only where it prints the same id, in service, on one line.
-3. Where a check fails, run the drill on a later date, since a record from today's session would fail condition 3. Any of these four drills already run on the earlier VM runs again on that date too.
+1. On each date one of them runs, once any refresh or replacement under way has ended, read condition 2, check condition 3 with that date as the session date, and note the instance id condition 2 prints.
+2. Just before the drill's first step that writes to shadow or changes its session, read condition 2 again, and go ahead only where it prints the id step 1 noted that date, in service, on one line.
+3. Where a check fails, the drill runs on a later date. Each of these drills already run on a VM no longer in service runs again too, each in the session its own section asks for.
 
 [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has two more rows whose steps name shadow, and this page gives no steps for them yet.
 

@@ -305,7 +305,7 @@ def test_the_runbook_checks_the_records_of_every_drill_the_table_of_paths_names(
     numbers = re.search(r"The records of drills ([\d, and]+) also carry", section)
     assert numbers
     numbered = re.findall(r"\d+", numbers.group(1))
-    assert set(numbered) <= listed.keys(), numbered
+    assert not set(numbered) - listed.keys(), sorted(set(numbered) - listed.keys())
     named = {listed[n] for n in numbered}
     assert named == linked
     before = re.search(r"Before running drills ([\d, and]+) at all", section)
