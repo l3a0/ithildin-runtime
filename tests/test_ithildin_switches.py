@@ -1824,8 +1824,15 @@ def test_a_switch_off_on_paper_whose_write_is_unsure_names_the_console(broker) -
         argv = ["strategy", "off", "--account", PAPER.name, "--strategy", CHAN]
         assert _main_on(PAPER, argv, made, out, err) == want
         said = err.getvalue()
-        stop = f"ithildin switch pull --account {PAPER.name}`, or cancel what rests at the broker's"
-        assert stop in said and NO_SITE[1:] not in said
+        assert NO_SITE[1:] not in said
+        if want == ithildin.REFUSED:
+            # A pull under the same login meets the same refusal, so the hand step comes first.
+            by_hand = said.index("write the switch blob by hand under the owner's role")
+            assert said.index("the broker's own console") > by_hand
+            assert "ithildin switch pull --account" not in said.split("Meanwhile, ")[-1][:80]
+        else:
+            stop = f"ithildin switch pull --account {PAPER.name}`, or cancel what rests at the"
+            assert stop in said
 
 
 def test_a_switch_off_on_an_account_with_a_broker_whose_write_is_unsure_names_a_fallback(

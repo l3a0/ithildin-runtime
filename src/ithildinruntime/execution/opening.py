@@ -90,11 +90,7 @@ def open_account(
         _same(journal, account, cash)
         return not simulator.open(store, account, cash)
     simulator.open(store, account, cash)
-    try:
-        journal.record(journal.view(), OpeningEntry(account, cash), at)
-    except NumberTaken:
-        # Another call opened it between the view and the append.
-        _same(journal, account, cash)
+    _write(journal, account, cash, at)
     return False
 
 
@@ -110,6 +106,15 @@ def open_journal(store: BlobStore, account: str, cash: Decimal, at: datetime, wr
     if journal.head() is not None:
         _same(journal, account, cash)
         return True
+    return _write(journal, account, cash, at)
+
+
+def _write(journal: Journal, account: str, cash: Decimal, at: datetime) -> bool:
+    """Append the `opening` entry, and say whether another call had already appended one.
+
+    A call that loses the race keeps the other's entry only where it opens the
+    account flat with the same cash, and halts otherwise.
+    """
     try:
         journal.record(journal.view(), OpeningEntry(account, cash), at)
     except NumberTaken:

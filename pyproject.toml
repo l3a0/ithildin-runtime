@@ -9,9 +9,12 @@ dependencies = [
     # replaces its request method so no request is ever sent twice. It is
     # pinned to one release, since a new one can change how it retries. It
     # brings in pydantic with pydantic-core, annotated-types and
-    # typing-inspection, msgpack and sseclient-py, which were new, and
-    # requests, which the adapter sends each request through.
+    # typing-inspection, msgpack and sseclient-py, which were new.
     "alpaca-py==0.45.0",
+    # The HTTP client the adapter sends each request through, imported only
+    # in `execution.brokers`. alpaca-py brings it in too, and the pin to the
+    # release uv.lock already held keeps the adapter's import declared.
+    "requests==2.34.2",
     # The S3 store's client, imported only in `adapters`, which builds the
     # client once the runtime's entry points exist. botocore 1.35.69 is
     # the first release whose PutObject takes If-Match, which a lease rewrite

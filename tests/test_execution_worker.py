@@ -425,6 +425,8 @@ def test_9_paper_builds_alpacas_adapter_at_its_fixed_url_reading_the_key_each_ti
     alias, key_id, secret, url, clock = built[0]
     assert (alias, key_id, secret) == (ACCOUNT, "PKTESTKEYID0000000000", "the-test-secret-value")
     assert url == execution_worker.PAPER_URL == "https://paper-api.alpaca.markets"
+    # The adapter stamps each answer with the worker's own clock.
+    assert clock is worker.account._clock
     assert case.alarms.reasons == []
 
 
@@ -435,6 +437,9 @@ def test_9_paper_builds_alpacas_adapter_at_its_fixed_url_reading_the_key_each_ti
         ("the-test-secret-value", "NotTheKeysForm"),
         (json.dumps({"key_id": "PKTEST", "secret": "the-test-secret-value"}), "NotTheKeysForm"),
         (json.dumps({"key_id": "", "secret_key": "the-test-secret-value"}), "NotTheKeysForm"),
+        (json.dumps({"key_id": "PKTEST", "secret_key": ""}), "NotTheKeysForm"),
+        (json.dumps({"key_id": 7, "secret_key": "the-test-secret-value"}), "NotTheKeysForm"),
+        (json.dumps({"key_id": "PKTEST", "secret_key": ["the-test-secret"]}), "NotTheKeysForm"),
         (
             json.dumps({"key_id": "PKTEST", "secret_key": "the-test-secret-value", "x": "1"}),
             "NotTheKeysForm",
@@ -462,6 +467,22 @@ def test_9_a_key_that_cannot_be_read_halts_the_decision_and_pages_its_code_alone
     assert alarm.reason.endswith(halted.value.reason)
     for said in (halted.value.reason, alarm.reason, alarm.cause):
         assert "the-test-secret-value" not in said and "123456789012" not in said
+
+
+def test_9_a_fault_building_alpacas_adapter_is_not_paged_as_the_key(
+    case: Case, monkeypatch
+) -> None:
+    """It rises as its own error, which the loop pages and stores as the decision's halt."""
+
+    def adapter(*args: object) -> object:
+        raise ValueError("the SDK refused its settings")
+
+    monkeypatch.setattr(execution_worker, "AlpacaBroker", adapter)
+    case.opened()
+    worker = case.worker(Mode.PAPER, key=lambda: KEY)
+    with pytest.raises(ValueError, match="refused its settings"):
+        worker._brokers(AT[0])
+    assert case.alarms.alarms == []
 
 
 def test_9_two_starts_of_one_run_draw_two_writers(case: Case) -> None:

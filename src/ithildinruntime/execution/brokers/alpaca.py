@@ -31,6 +31,13 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    request combine, and the activities by `page_token`, 100 a page. Alpaca's
    `after` excludes its own time and the port's `since` includes it, so each
    list asks from a second before `since` and drops what comes before it.
+   These rules come from Alpaca's documentation and no answer of Alpaca's has
+   yet shown them: that it honours `limit` and `page_size`, that
+   `after_order_id` leaves its own row out and goes on in `direction=asc`
+   order, that `page_token` works with `direction=asc`, and that the
+   activities' `after` reads to the second. #513 measures them. A page that
+   repeats an id an earlier page held reads as a list not whole, so a cursor
+   that does not move on leaves the list in doubt.
 6. **Every page's body is kept whole**, beside the platform's values. A record
    of Alpaca's own keeps its type only in that page, since `BrokerRecord` holds
    the platform's `RecordKind`.
@@ -471,19 +478,26 @@ class AlpacaBroker:
         return self._clock.now()
 
     def _send(self, name: str, call: Callable[[], Reply]) -> Reply | None:
-        """One request of a call that moves the account, or `None` where nothing left."""
+        """One request of a call that moves the account, or `None` where nothing left.
+
+        The error is raised after its handler, so it carries no context: the
+        failed request's headers, which hold the key, stay out of its chain.
+        """
         try:
             return call()
         except Exception as error:
-            if _never_left(error):
-                return None
-            raise BrokerUnavailable(name, error) from None
+            failed = error
+        if _never_left(failed):
+            return None
+        raise BrokerUnavailable(name, failed)
 
     def _read(self, name: str, call: Callable[[], Reply]) -> Reply:
+        """One request of a read, raised as `_send` raises, with no context."""
         try:
             return call()
         except Exception as error:
-            raise BrokerUnavailable(name, error) from None
+            failed = error
+        raise BrokerUnavailable(name, failed)
 
     def _page(self, name: str, path: str, params: dict[str, str] | None) -> ReceivedPage:
         """One page of a read, which raises unless Alpaca answered 200."""
@@ -495,10 +509,16 @@ class AlpacaBroker:
     def _order_pages(
         self, name: str, first: dict[str, str]
     ) -> tuple[tuple[ReceivedPage, ...], bool]:
-        """Every page of the order list, oldest first: by `after`, then by `after_order_id`."""
+        """Every page of the order list, oldest first: by `after`, then by `after_order_id`.
+
+        A page that repeats an id an earlier page held ends the read as not
+        whole, without that page, so a cursor that does not move on reads as
+        a list in doubt rather than one that names an order twice.
+        """
         base = {"direction": "asc", "limit": str(ORDER_PAGE), "nested": "false"}
         params = {**base, **first}
         pages: list[ReceivedPage] = []
+        seen: set[str] = set()
         size = 0
         while True:
             page = self._page(name, "/orders", params)
@@ -508,9 +528,13 @@ class AlpacaBroker:
                 return tuple(pages[:-1] or pages), False
             try:
                 rows = _list(_json(page.body))
-                last = _text(_object(rows[-1]), "id") if rows else None
+                ids = [_text(_object(row), "id") for row in rows]
             except Unreadable:
                 raise BrokerUnavailable(name, Unreadable) from None
+            if not seen.isdisjoint(ids):
+                return tuple(pages[:-1]), False
+            seen.update(ids)
+            last = ids[-1] if ids else None
             if len(rows) < ORDER_PAGE or last is None:
                 return tuple(pages), True
             # Alpaca refuses `after_order_id` beside `after`.
@@ -519,9 +543,13 @@ class AlpacaBroker:
     def _record_pages(
         self, name: str, path: str, first: dict[str, str]
     ) -> tuple[tuple[ReceivedPage, ...], bool]:
-        """Every page of an activities read, oldest first, each from the last one's id."""
+        """Every page of an activities read, oldest first, each from the last one's id.
+
+        A page that repeats an id ends the read as not whole, as the order list does.
+        """
         params = {**first, "direction": "asc", "page_size": str(RECORD_PAGE)}
         pages: list[ReceivedPage] = []
+        seen: set[str] = set()
         size = 0
         while True:
             page = self._page(name, path, params)
@@ -531,9 +559,13 @@ class AlpacaBroker:
                 return tuple(pages[:-1] or pages), False
             try:
                 rows = _list(_json(page.body))
-                last = _text(_object(rows[-1]), "id") if rows else None
+                ids = [_text(_object(row), "id") for row in rows]
             except Unreadable:
                 raise BrokerUnavailable(name, Unreadable) from None
+            if not seen.isdisjoint(ids):
+                return tuple(pages[:-1]), False
+            seen.update(ids)
+            last = ids[-1] if ids else None
             if len(rows) < RECORD_PAGE or last is None:
                 return tuple(pages), True
             params = {**params, "page_token": last}

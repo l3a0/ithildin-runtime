@@ -785,6 +785,7 @@ dependencies = [
     { name = "botocore" },
     { name = "marketlake" },
     { name = "pyarrow" },
+    { name = "requests" },
     { name = "rfc8785" },
 ]
 
@@ -816,6 +817,7 @@ requires-dist = [
     { name = "botocore", extras = ["crt"], marker = "extra == 'save-answer'", specifier = ">=1.35.69" },
     { name = "marketlake", git = "https://github.com/l3a0/marketlake?rev=2d41793ab92028cf3b746a681394bb3df6db4ee0" },
     { name = "pyarrow", specifier = "==25.0.1" },
+    { name = "requests", specifier = "==2.34.2" },
     { name = "rfc8785", specifier = "==0.1.4" },
 ]
 provides-extras = ["save-answer", "ithildin"]

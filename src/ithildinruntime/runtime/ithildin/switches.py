@@ -256,7 +256,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     except (Refused, Unreachable) as error:
         if account.mode in _NO_BROKER:
             raise
-        raise type(error)(f"{error}. {_meanwhile(account, strategy)}") from None
+        step = _meanwhile(account, strategy, refused=isinstance(error, Refused))
+        raise type(error)(f"{error}. {step}") from None
     off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
     try:
@@ -740,9 +741,14 @@ def unopened(account: Account, strategy: str | None, error: Unreachable) -> Unre
     return Unreachable(f"{said}. Meanwhile, {step}")
 
 
-def _meanwhile(account: Account, strategy: str | None) -> str:
-    """A person's step while a stop of the switch, or of `strategy`, may not be in force."""
-    if strategy is None:
+def _meanwhile(account: Account, strategy: str | None, *, refused: bool = False) -> str:
+    """A person's step while a stop of the switch, or of `strategy`, may not be in force.
+
+    Where the store `refused` a strategy's switch-off on an account with a
+    broker, a pull under the same login meets the same refusal, so the step is
+    the switch written by hand first, then the broker's console.
+    """
+    if strategy is None or (refused and account.mode is not Mode.SHADOW):
         return f"Meanwhile, {_console(account, stands=False)}"
     stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
     rest = (

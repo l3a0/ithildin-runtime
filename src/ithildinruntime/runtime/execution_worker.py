@@ -26,7 +26,9 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
 4. Paper trades through Alpaca's adapter, `execution.brokers.alpaca`, at
    `PAPER_URL`, which is fixed here so a key pasted from a live account reaches
    no live account. It reads the broker key at each build of the broker, so a
-   key rotated between sessions needs no restart, at one read a decision. A
+   key rotated between sessions needs no restart. A build, and so a read,
+   comes at recover and at send of each decision, at the read after the
+   close, and at each pass of a pulled kill switch. A
    key that cannot be read, or that is not the JSON object of `key_id` and
    `secret_key`, halts the decision it is read for under `KEY_UNREADABLE`,
    naming the error's code alone and no part of the value. A run handed no
@@ -552,13 +554,15 @@ class _Paper:
     def __call__(self, at: datetime) -> Broker:
         try:
             key_id, secret = _key_parts(self._key())
-            return AlpacaBroker(self._account, key_id, secret, PAPER_URL, self._clock)
         except KeyUnreadable as error:
             code = error.code
         except _KeyForm:
             code = "NotTheKeysForm"
         except Exception as error:
             code = error_name(error)
+        else:
+            # A fault building the adapter is no fault of the key, so it is not paged as one.
+            return AlpacaBroker(self._account, key_id, secret, PAPER_URL, self._clock)
         reason = (
             f"the broker key cannot be read ({code}), so no broker is built for the decision "
             f"at {at.isoformat()}"

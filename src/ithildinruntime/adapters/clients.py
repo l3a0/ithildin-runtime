@@ -81,6 +81,8 @@ _ADVISORY = timedelta(minutes=15)
 # The session-ready report's waits for a connection and for an answer, in seconds.
 REPORT_CONNECT = 2
 REPORT_READ = 5
+# The broker key's read: its wait for a connection and for an answer, in seconds.
+SECRET_TIMEOUT = 2
 _METHOD = "ithildin-credential-file"
 
 
@@ -228,9 +230,19 @@ class AwsClients:
         return SsmAnswers(client)
 
     def secret(self, name: str) -> SecretParameter:
-        """One `SecureString` the process reads decrypted, such as paper's broker key."""
-        client = self._session.client("ssm", config=Config(retries={"total_max_attempts": 2}))
-        return SecretParameter(client, name)
+        """One `SecureString` the process reads decrypted, such as paper's broker key.
+
+        Paper's execution reads its key at each build of the broker, the kill
+        switch's passes included, so a key store that does not answer holds a
+        build at most two tries of `SECRET_TIMEOUT` to connect and as long to
+        read, and the next build tries again.
+        """
+        config = Config(
+            retries={"total_max_attempts": 2},
+            connect_timeout=SECRET_TIMEOUT,
+            read_timeout=SECRET_TIMEOUT,
+        )
+        return SecretParameter(self._session.client("ssm", config=config), name)
 
     def iam(self) -> IamAnswers:
         """What IAM answers the key-read drill: roles, their policies and simulated reads."""

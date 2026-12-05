@@ -1,9 +1,10 @@
 """Alpaca's adapter, at its transport seam, on bodies drawn from Alpaca's documentation.
 
 Every body here has the shape Alpaca's API reference gives and values made up
-for the test. `FIELDS` lists the fields each kind of body may hold, and a test
-fails on any body holding another, so a recording pasted in later cannot carry
-an account's figure in a field nobody listed. #513's recordings from the paper
+for the test. `FIELDS` lists the fields each kind of body may hold, and every
+answer a test hands the adapter, through `Script` or `response`, is checked
+against it, so a recording pasted in later cannot carry an account's figure in
+a field nobody listed. #513's recordings from the paper
 account replace these bodies. No test here reaches the network: the cases hand
 the adapter a scripted transport, and the counts of requests run the real
 transport over a `requests` adapter that answers in memory.
@@ -12,9 +13,11 @@ transport over a `requests` adapter that answers in memory.
 from __future__ import annotations
 
 import json
+import socket
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from urllib.parse import urlsplit
 
 import pytest
 import requests
@@ -112,6 +115,32 @@ FIELDS = {
     "error": {"code", "message"},
 }
 MADE: list[tuple[str, dict[str, object]]] = []
+# The kind of body each path answers with, the longest path first.
+PATHS = (
+    ("/v2/account/activities/FILL", "fill"),
+    ("/v2/account/activities", "record"),
+    ("/v2/account", "account"),
+    ("/v2/orders", "order"),
+    ("/v2/positions", "position"),
+    ("/v2/clock", "clock"),
+)
+
+
+def listed(url: str, status: int, content: bytes) -> None:
+    """Fail on a field outside `FIELDS` in a body a test answers `url` with.
+
+    A refusal holds an error's fields. A body that is not JSON holds no field.
+    """
+    try:
+        value = json.loads(content)
+    except ValueError:
+        return
+    path = urlsplit(url).path
+    kind = "error" if status >= 300 else next((k for p, k in PATHS if path.startswith(p)), None)
+    assert kind is not None, f"no kind of body is listed for {path}"
+    for row in value if isinstance(value, list) else [value]:
+        if isinstance(row, dict):
+            assert set(row) <= FIELDS[kind], (kind, set(row) - FIELDS[kind])
 
 
 def _made(kind: str, body: dict[str, object]) -> dict[str, object]:
@@ -234,7 +263,9 @@ class Script:
         answer = self.answers.pop(0)
         if isinstance(answer, BaseException):
             raise answer
-        return answer(asked) if callable(answer) else answer
+        reply = answer(asked) if callable(answer) else answer
+        listed(url, reply.status, reply.body)
+        return reply
 
 
 def broker(*answers: Answer, clock: Clock | None = None) -> tuple[AlpacaBroker, Script]:
@@ -269,6 +300,17 @@ def reset() -> requests.exceptions.ConnectionError:
         return requests.exceptions.ConnectionError(error)
 
 
+def unresolved() -> requests.exceptions.ConnectionError:
+    """A name that does not resolve, chained as urllib3 chains one under requests."""
+    try:
+        try:
+            raise socket.gaierror(8, "nodename nor servname provided")
+        except socket.gaierror as cause:
+            raise OSError("name resolution failed") from cause
+    except OSError as error:
+        return requests.exceptions.ConnectionError(error)
+
+
 # The bodies
 
 
@@ -277,6 +319,21 @@ def test_every_body_holds_only_the_fields_listed_for_its_kind() -> None:
     assert MADE
     for kind, made in MADE:
         assert set(made) <= FIELDS[kind], (kind, set(made) - FIELDS[kind])
+
+
+@pytest.mark.parametrize(
+    ("path", "status", "row"),
+    [
+        ("/v2/account", 200, {"cash": "1", "account_number": "PA3XXXXXXX"}),
+        ("/v2/orders/abc", 200, {"id": "abc", "commission": "0"}),
+        ("/v2/positions", 200, [{"symbol": "GLD", "market_value": "1"}]),
+        ("/v2/orders", 403, {"code": 1, "message": "no", "account_id": "a"}),
+    ],
+)
+def test_an_answer_holding_a_field_outside_the_list_fails_its_test(path, status, row) -> None:
+    made, _ = broker(Reply(status, body(row)))
+    with pytest.raises(AssertionError):
+        made._client._request("GET" if status == 200 else "POST", path.removeprefix("/v2"))
 
 
 def test_a_reply_holds_a_status_and_a_body_and_never_a_header() -> None:
@@ -291,7 +348,7 @@ def test_a_submit_sends_one_order_with_its_side_qty_and_pair() -> None:
     made, script = broker(Reply(200, answer))
     ack = made.submit(intent(4))
     (asked,) = script.asked
-    assert (asked["method"], asked["url"]) == ("POST", f"{BASE}/v2/orders")
+    assert (asked["method"], asked["url"], asked["params"]) == ("POST", f"{BASE}/v2/orders", None)
     assert asked["body"] == {
         "symbol": GLD,
         "qty": "4",
@@ -377,8 +434,8 @@ def test_each_answer_to_a_submit_is_one_outcome_after_one_request(reply, outcome
 
 @pytest.mark.parametrize(
     "error",
-    [requests.exceptions.ConnectTimeout(), refused_connect()],
-    ids=["connect-timeout", "refused"],
+    [requests.exceptions.ConnectTimeout(), refused_connect(), unresolved()],
+    ids=["connect-timeout", "refused", "unresolved"],
 )
 def test_only_a_failure_at_the_connect_step_is_not_sent(error) -> None:
     made, script = broker(error)
@@ -396,6 +453,8 @@ def test_any_other_failure_of_a_submit_raises_and_holds_no_word_of_its(error) ->
     with pytest.raises(BrokerUnavailable) as raised:
         made.submit(intent())
     assert raised.value.call == "send_order" and raised.value.error == type(error).__name__
+    # Raised after its handler, so the failed request, whose headers hold the key, is not chained.
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
     assert len(script.asked) == 1
 
 
@@ -421,6 +480,8 @@ def test_a_cancel_answered_204_is_pending_with_the_id_it_asked_for() -> None:
     ("reply", "outcome"),
     [
         (Reply(422, body(an_error(42210000, "order is not cancelable"))), Outcome.REJECTED),
+        (Reply(403, body(an_error(40310000, "forbidden"))), Outcome.REJECTED),
+        (Reply(400, body(an_error(40010000, "bad request"))), Outcome.REJECTED),
         (Reply(404, body(an_error(40410000, "order not found"))), Outcome.NOT_FOUND),
         (Reply(429, b""), Outcome.UNKNOWN),
         (Reply(500, b""), Outcome.UNKNOWN),
@@ -431,6 +492,14 @@ def test_a_cancel_answered_204_is_pending_with_the_id_it_asked_for() -> None:
 def test_each_answer_to_a_cancel_is_one_outcome_after_one_request(reply, outcome) -> None:
     made, script = broker(reply)
     assert made.cancel(uuid(7)).outcome is outcome and len(script.asked) == 1
+
+
+def test_a_cancel_answered_200_with_a_copy_is_accepted_with_that_copy() -> None:
+    copy = body(an_order(7, status="pending_cancel"))
+    made, _ = broker(Reply(200, copy))
+    ack = made.cancel(uuid(7))
+    assert (ack.outcome, ack.broker_order_id, ack.raw) == (Outcome.ACCEPTED, uuid(7), copy)
+    assert ack.order is not None and ack.order.state is BrokerState.PENDING_CANCEL
 
 
 def test_a_cancel_reset_raises_and_one_refused_is_not_sent() -> None:
@@ -452,6 +521,8 @@ def test_a_lookup_answers_the_copy_no_such_order_or_raises() -> None:
         Reply(200, body(an_order(status="filled", filled="4"))),
         Reply(404, body(an_error(40410000, "order not found"))),
         Reply(500, b""),
+        Reply(403, body(an_error(40310000, "forbidden"))),
+        Reply(422, body(an_error(42210000, "unprocessable"))),
     )
     found = made.lookup(uuid(1))
     assert found.outcome is Outcome.ACCEPTED and found.order is not None
@@ -459,7 +530,10 @@ def test_a_lookup_answers_the_copy_no_such_order_or_raises() -> None:
     assert made.lookup(uuid(2)).outcome is Outcome.NOT_FOUND
     with pytest.raises(BrokerUnavailable, match="ServerFailed"):
         made.lookup(uuid(3))
-    assert [a["method"] for a in script.asked] == ["GET"] * 3
+    # A refusal is never read as no such order.
+    assert made.lookup(uuid(4)).outcome is Outcome.REJECTED
+    assert made.lookup(uuid(5)).outcome is Outcome.REJECTED
+    assert [a["method"] for a in script.asked] == ["GET"] * 5
 
 
 @pytest.mark.parametrize(
@@ -527,6 +601,36 @@ def test_a_list_past_the_read_limit_is_not_whole(monkeypatch) -> None:
     assert made.open_orders().whole is False and len(script.asked) == 1
 
 
+@pytest.mark.parametrize("call", ["fills", "activities"])
+def test_records_past_the_read_limit_are_not_whole(monkeypatch, call) -> None:
+    pages = [a_fill(n) for n in range(RECORD_PAGE)], [a_record(n, "DIV", "1") for n in range(5)]
+    made, script = broker(Reply(200, body(pages[call == "activities"])), Reply(200, b"[]"))
+    monkeypatch.setattr(alpaca, "READ_LIMIT", 10)
+    assert getattr(made, call)(AT).whole is False and len(script.asked) == 1
+
+
+@pytest.mark.parametrize("limit", [-1, 0, 1])
+def test_a_list_reads_whole_up_to_the_read_limit_and_no_further(monkeypatch, limit) -> None:
+    page = body([an_order(n) for n in range(3)])
+    monkeypatch.setattr(alpaca, "READ_LIMIT", len(page) + limit)
+    made, _ = broker(Reply(200, page))
+    assert made.open_orders().whole is (limit >= 0)
+
+
+@pytest.mark.parametrize("call", ["open_orders", "fills"])
+def test_a_page_that_repeats_an_id_ends_the_list_not_whole(call) -> None:
+    if call == "open_orders":
+        first = [an_order(n, f"o-{n}") for n in range(ORDER_PAGE)]
+        second = [an_order(ORDER_PAGE - 1, f"o-{ORDER_PAGE - 1}"), an_order(ORDER_PAGE + 1)]
+    else:
+        first = [a_fill(n) for n in range(RECORD_PAGE)]
+        second = [a_fill(RECORD_PAGE - 1), a_fill(RECORD_PAGE + 1)]
+    made, script = broker(Reply(200, body(first)), Reply(200, body(second)))
+    found = getattr(made, call)(*([] if call == "open_orders" else [AT - timedelta(days=1)]))
+    assert found.whole is False and len(script.asked) == 2
+    assert [page.body for page in found.received] == [body(first)]
+
+
 def test_a_list_that_fails_on_any_page_raises() -> None:
     page = [an_order(n) for n in range(ORDER_PAGE)]
     made, _ = broker(Reply(200, body(page)), Reply(429, b""))
@@ -553,6 +657,9 @@ def test_positions_cash_and_the_clock() -> None:
         | {"asset_class": "us_equity", "qty": "4", "side": "long"},
         {"asset_id": uuid(6), "symbol": "USO", "exchange": "ARCA", "asset_class": "us_equity"}
         | {"qty": "-3", "side": "short"},
+        # A short whose quantity Alpaca does not sign reads short all the same.
+        {"asset_id": uuid(7), "symbol": "SLV", "exchange": "ARCA", "asset_class": "us_equity"}
+        | {"qty": "3", "side": "short"},
     ]
     account = _made("account", {"id": uuid(8), "status": "ACTIVE", "currency": "USD"})
     clock = _made("clock", {"timestamp": "2026-12-03T15:40:00.123456789-05:00", "is_open": True})
@@ -561,7 +668,7 @@ def test_positions_cash_and_the_clock() -> None:
         Reply(200, body(account | {"cash": "100000.25"})),
         Reply(200, body(clock)),
     )
-    assert made.positions().positions == {"GLD": 4, "USO": -3}
+    assert made.positions().positions == {"GLD": 4, "USO": -3, "SLV": -3}
     assert made.account().cash == D("100000.25")
     assert made.clock() == datetime(2026, 12, 3, 20, 40, 0, 123456, tzinfo=UTC)
     assert [a["url"] for a in script.asked] == [
@@ -588,6 +695,24 @@ def test_a_position_the_adapter_cannot_read_fails_the_read(rows) -> None:
     made, _ = broker(Reply(200, body(rows)))
     with pytest.raises(BrokerUnavailable, match="Unreadable"):
         made.positions()
+
+
+@pytest.mark.parametrize("cash", ["NaN", "Infinity", "-Infinity", None, "ten"])
+def test_cash_the_adapter_cannot_read_fails_the_read(cash) -> None:
+    account = _made("account", {"id": uuid(8), "status": "ACTIVE", "currency": "USD"})
+    made, _ = broker(Reply(200, body(account | {"cash": cash})))
+    with pytest.raises(BrokerUnavailable, match="Unreadable"):
+        made.account()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_a_key_alpaca_refuses_fails_the_read_it_meets(status) -> None:
+    """A key refused at recover's first read surfaces as that read's halt (#153)."""
+    made, _ = broker(Reply(status, body(an_error(40110000, "request is not authorized"))))
+    with pytest.raises(BrokerUnavailable) as raised:
+        made.account()
+    assert raised.value.call == "account"
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
 
 
 def test_fills_page_by_token_and_keep_each_fill_since() -> None:
@@ -628,6 +753,13 @@ def test_records_map_alpacas_types_and_keep_the_page_whole() -> None:
     ]
     assert found.records[0].at == datetime(2026, 12, 3, tzinfo=UTC)
     assert found.received[0].body == body(rows) and b"JNLC" in found.received[0].body
+
+
+def test_a_record_dated_with_a_time_keeps_that_time() -> None:
+    row = a_record(1, "DIV", "1.25") | {"date": "2026-12-03T10:00:00.5-05:00"}
+    made, _ = broker(Reply(200, body([row])))
+    (record,) = made.activities(AT).records
+    assert record.at == datetime(2026, 12, 3, 15, 0, 0, 500000, tzinfo=UTC)
 
 
 # What the adapter never sends
@@ -671,6 +803,7 @@ class Answering(HTTPAdapter):
 
 def response(status: int, content: bytes = b"", location: str | None = None):
     def make(request: requests.PreparedRequest) -> requests.Response:
+        listed(request.url or "", status, content)
         made = requests.Response()
         made.status_code, made._content, made.request = status, content, request
         made._content_consumed = True
@@ -707,7 +840,9 @@ def real(answer) -> tuple[AlpacaBroker, Answering, RequestsTransport]:
     ],
     ids=["429", "504", "timeout", "reset"],
 )
-@pytest.mark.parametrize("call", ["submit", "cancel", "lookup", "positions"])
+@pytest.mark.parametrize(
+    "call", ["submit", "cancel", "lookup", "positions", "orders", "account", "fills"]
+)
 def test_each_call_makes_one_request_on_a_429_a_504_a_timeout_and_a_reset(answer, call) -> None:
     made, adapter, _ = real(answer)
     run = {
@@ -715,12 +850,29 @@ def test_each_call_makes_one_request_on_a_429_a_504_a_timeout_and_a_reset(answer
         "cancel": lambda: made.cancel(uuid(1)),
         "lookup": lambda: made.lookup(uuid(1)),
         "positions": made.positions,
+        "orders": lambda: made.orders(AT),
+        "account": made.account,
+        "fills": lambda: made.fills(AT),
     }[call]
     try:
         run()
     except BrokerUnavailable:
         pass
     assert len(adapter.sent) == 1
+
+
+def test_the_transport_retries_nothing_at_the_connection_layer() -> None:
+    """urllib3 resends a GET or a DELETE that fails to connect unless its retries are 0.
+
+    The other tests mount their own adapter over the transport's, so this one
+    reads the transport's own before anything replaces it.
+    """
+    transport = RequestsTransport()
+    for scheme in ("https://", "http://"):
+        retries = transport._session.get_adapter(f"{scheme}paper-api.example.test").max_retries
+        held = (retries.total, retries.connect, retries.read, retries.redirect)
+        assert held == (0, None, False, None)
+        assert retries.status is None and not retries.status_forcelist
 
 
 def test_the_transport_takes_nothing_from_the_environment_and_times_out(monkeypatch) -> None:

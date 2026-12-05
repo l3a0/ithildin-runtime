@@ -327,3 +327,22 @@ def test_a_journal_opening_raced_by_another_with_the_same_cash_is_done(monkeypat
     assert opening.open_journal(store, ACCOUNT, CASH, AT, "b" * 32) is True
     monkeypatch.undo()
     assert opened(store) == ([OpeningEntry(ACCOUNT, CASH)], False)
+
+
+def test_a_journal_opening_raced_by_another_with_other_cash_is_refused(monkeypatch) -> None:
+    """The other call's entry 1 holds other cash, so this one halts rather than reading it open."""
+    from ithildinruntime.execution import opening
+
+    store = Wired()
+    real = opening.Journal.record
+
+    def raced(self, view, entry, at):  # type: ignore[no-untyped-def]
+        other = opening.Journal(store, ACCOUNT, "c" * 32)
+        real(other, other.view(), OpeningEntry(ACCOUNT, CASH + 1), at)
+        return real(self, view, entry, at)
+
+    monkeypatch.setattr(opening.Journal, "record", raced)
+    with pytest.raises(Halt, match=f"not {CASH}"):
+        opening.open_journal(store, ACCOUNT, CASH, AT, "b" * 32)
+    monkeypatch.undo()
+    assert opened(store) == ([OpeningEntry(ACCOUNT, CASH + 1)], False)
