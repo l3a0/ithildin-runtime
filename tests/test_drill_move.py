@@ -675,8 +675,9 @@ def test_no_module_of_the_data_package_names_the_mode_or_reads_the_environment()
     The drill is built in `runtime`, so `data` holds no branch on the mode.
     Every package may import `core`, where `Mode` lives, so the import rule
     does not hold this. The check reads names and text alone, so a module that
-    reaches the environment through `getattr` or `importlib` passes it. A
-    planted module shows the check fails each form it reads.
+    reaches the environment through `getattr` with a string name passes it. A
+    planted module shows the check fails each form it reads, every mode's value
+    included.
     """
     planted = (
         "from ithildinruntime.core import Mode\n"
@@ -686,6 +687,7 @@ def test_no_module_of_the_data_package_names_the_mode_or_reads_the_environment()
         "    return mode == 'shadow' or g(key='runs/shadow/x')\n"
         "from os import *\n"
         "y = os.environb or ACCOUNTS or g(mode=1)\n"
+        "z = ('backtest', 'paper', 'live', 'runs/paper/y')\n"
     )
     assert sorted(_mode_reads(planted)) == sorted(
         [
@@ -701,6 +703,10 @@ def test_no_module_of_the_data_package_names_the_mode_or_reads_the_environment()
             "environb on line 7",
             "ACCOUNTS on line 7",
             "mode on line 7",
+            "'backtest' on line 8",
+            "'paper' on line 8",
+            "'live' on line 8",
+            "'runs/paper/y' on line 8",
         ]
     )
     package = Path(__file__).resolve().parent.parent / "src" / "ithildinruntime" / "data"
