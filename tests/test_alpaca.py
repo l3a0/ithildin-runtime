@@ -334,6 +334,10 @@ def test_an_answer_holding_a_field_outside_the_list_fails_its_test(path, status,
     made, _ = broker(Reply(status, body(row)))
     with pytest.raises(AssertionError):
         made._client._request("GET" if status == 200 else "POST", path.removeprefix("/v2"))
+    # The stand-in server behind the real transport checks the same list.
+    served, _, _ = real(response(status, body(row)))
+    with pytest.raises(AssertionError):
+        served._client._request("GET" if status == 200 else "POST", path.removeprefix("/v2"))
 
 
 def test_a_reply_holds_a_status_and_a_body_and_never_a_header() -> None:
@@ -463,12 +467,15 @@ def test_any_other_failure_of_a_submit_raises_and_holds_no_word_of_its(error) ->
     [requests.exceptions.ReadTimeout(), reset(), refused_connect()],
     ids=["read-timeout", "reset", "refused"],
 )
-@pytest.mark.parametrize("call", ["account", "positions", "lookup"])
+@pytest.mark.parametrize(
+    "call", ["account", "positions", "lookup", "clock", "open_orders", "orders", "fills"]
+)
 def test_a_read_that_fails_raises_and_chains_nothing(error, call) -> None:
     """A read raises after its handler, as a submit does, so no failed request is chained."""
     made, script = broker(error)
+    args = {"lookup": ["mine"], "orders": [AT], "fills": [AT]}.get(call, [])
     with pytest.raises(BrokerUnavailable) as raised:
-        getattr(made, call)(*(["mine"] if call == "lookup" else []))
+        getattr(made, call)(*args)
     assert raised.value.error == type(error).__name__
     assert raised.value.__cause__ is None and raised.value.__context__ is None
     assert len(script.asked) == 1
@@ -585,6 +592,19 @@ def test_each_status_maps_to_one_state(status, state) -> None:
     assert made.lookup(uuid(1)).order.state is state  # type: ignore[union-attr]
 
 
+@pytest.mark.parametrize(("side", "sign"), [("buy", 1), ("sell", -1), ("sell_short", -1)])
+def test_an_orders_side_sets_the_sign_of_its_qty_and_filled(side, sign) -> None:
+    made, _ = broker(Reply(200, body(an_order(side=side, qty="3", filled="2"))))
+    copy = made.lookup(uuid(1)).order
+    assert copy is not None and (copy.qty, copy.filled) == (3 * sign, 2 * sign)
+
+
+def test_an_order_whose_side_the_adapter_cannot_read_is_an_unknown_copy() -> None:
+    made, _ = broker(Reply(200, body(an_order(side="buy_to_cover"))))
+    found = made.lookup(uuid(1))
+    assert (found.outcome, found.order) == (Outcome.UNKNOWN, None)
+
+
 def test_an_order_of_another_pair_has_no_type_or_time_in_force() -> None:
     made, _ = broker(Reply(200, body(an_order(kind="limit", until="gtc", side="sell"))))
     copy = made.lookup(uuid(1)).order
@@ -639,12 +659,15 @@ def test_records_past_the_read_limit_are_not_whole(monkeypatch, call) -> None:
     assert getattr(made, call)(AT).whole is False and len(script.asked) == 1
 
 
+@pytest.mark.parametrize("call", ["open_orders", "fills"])
 @pytest.mark.parametrize("limit", [-1, 0, 1])
-def test_a_list_reads_whole_up_to_the_read_limit_and_no_further(monkeypatch, limit) -> None:
-    page = body([an_order(n) for n in range(3)])
+def test_a_list_reads_whole_up_to_the_read_limit_and_no_further(monkeypatch, limit, call) -> None:
+    make = an_order if call == "open_orders" else a_fill
+    rows = [make(n) for n in range(3)]
+    page = body(rows)
     monkeypatch.setattr(alpaca, "READ_LIMIT", len(page) + limit)
     made, _ = broker(Reply(200, page))
-    assert made.open_orders().whole is (limit >= 0)
+    assert getattr(made, call)(*([] if call == "open_orders" else [AT])).whole is (limit >= 0)
 
 
 @pytest.mark.parametrize("call", ["open_orders", "fills"])
@@ -780,6 +803,29 @@ def test_fills_page_by_token_and_keep_each_fill_since() -> None:
     )
     assert (last.basis, last.client_order_id, last.broker_order_id) == (None, None, uuid(1))
     assert last.at_text == "2026-12-03T21:00:00.123456789Z"
+
+
+@pytest.mark.parametrize(("side", "sign"), [("buy", 1), ("sell", -1), ("sell_short", -1)])
+def test_a_fills_side_sets_the_sign_of_its_qty(side, sign) -> None:
+    made, _ = broker(Reply(200, body([a_fill(1, side=side, qty="3")])))
+    (fill,) = made.fills(AT).fills
+    assert fill.qty == 3 * sign
+
+
+@pytest.mark.parametrize(
+    ("call", "row"),
+    [
+        ("fills", a_fill(1) | {"activity_type": "DIV"}),
+        ("fills", a_fill(1, side="buy_to_cover")),
+        ("activities", a_record(1, "FILL", "1")),
+    ],
+    ids=["fills-a-dividend", "fills-an-unknown-side", "activities-a-fill"],
+)
+def test_a_row_of_another_kind_fails_the_read(call, row) -> None:
+    """A fill read refuses any other activity, and a record read refuses a fill."""
+    made, _ = broker(Reply(200, body([row])))
+    with pytest.raises(BrokerUnavailable, match="Unreadable"):
+        getattr(made, call)(AT)
 
 
 def test_records_map_alpacas_types_and_keep_the_page_whole() -> None:
@@ -942,6 +988,20 @@ def test_the_transport_keeps_the_bytes_and_refuses_an_answer_past_the_limit(monk
     monkeypatch.setattr(alpaca, "READ_LIMIT", 8)
     with pytest.raises(BrokerUnavailable, match="AnswerTooLong"):
         made.positions()
+
+
+@pytest.mark.parametrize("past", [0, 1])
+def test_the_transport_keeps_an_answer_of_the_limit_and_refuses_one_byte_more(
+    monkeypatch, past
+) -> None:
+    sent = b'[ {"symbol": "GLD", "qty": "4", "side": "long"} ]'
+    made, _, _ = real(response(200, sent))
+    monkeypatch.setattr(alpaca, "READ_LIMIT", len(sent) - past)
+    if past:
+        with pytest.raises(BrokerUnavailable, match="AnswerTooLong"):
+            made.positions()
+    else:
+        assert made.positions().received[0].body == sent
 
 
 # Through the order path, gate and journal included
