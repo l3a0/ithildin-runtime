@@ -1432,7 +1432,7 @@ Some steps run on shadow's VM itself: the reads after a memory or CPU page, clea
 
 1. Install AWS's [Session Manager plugin for the AWS CLI](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-install-plugin.html) on the laptop, once.
 2. Sign in with `aws login --profile ithildin-owner`, as [Reach the test account](#reach-the-test-account) says.
-3. Find the VM the group holds in service, and expect one instance id. None means the group holds no VM in service, such as during a refresh or while `vm_capacity` is 0.
+3. Find the VM the group holds in service, and expect one instance id. Two mean a refresh is under way, since a refresh launches its new VM beside the old one, so read again once one is left. None means the group holds no VM in service, such as while `vm_capacity` is 0.
 
    ```bash
    aws autoscaling describe-auto-scaling-groups --profile ithildin-shadow --region us-east-1 --auto-scaling-group-names ithildin-shadow-vm --query 'AutoScalingGroups[0].Instances[?LifecycleState==`InService`].InstanceId' --output text
@@ -1543,6 +1543,18 @@ Run them in this order, and record each run, a failed one included, apart from t
 8. [Drill a supervisor restarted mid-run](#drill-a-supervisor-restarted-mid-run).
 9. [Drill the late cancel under a pulled switch](#drill-the-late-cancel-under-a-pulled-switch), in a session of its own, since it cancels that session's orders and holds every strategy at the next session's start until the holds are cleared.
 10. [Drill the move flag on shadow](#drill-the-move-flag-on-shadow).
+
+The records of drills 7, 8, 9 and 10 also carry the push of every row that runs in test alone and whose page takes the same path, so those rows need no shadow drill of their own, as [Which shadow record carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path) says. A record carries them only while shadow's VM in service is the one the drill ran on, because part of each path ships with the host's files, which reach a VM only at its first boot. Before counting such a record, check that each condition below holds. Where one does not, the drill runs again, in a session that condition 3 passes. A refresh or a replacement under way is the one exception, and condition 2 says to wait for it to end and read again.
+
+1. The record is a passing one on the digest under test, its push arrived, and it names the session it ran in. List the drill's records with `aws s3 ls --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/drills/<drill>/`, and print one's session date, digest, outcome and push with `aws s3 cp --profile ithildin-shadow --region us-east-1 s3://ithildin-runtime-shadow/drills/<drill>/<UTC time>.json - | jq -r '.session, .digest, .held, .push'`. A passing record prints `true` for both `held` and `push`. The time in the record's key is when the record was written, which can be after the drill ran, so it does not show which VM ran the drill.
+2. Shadow's group holds one VM, and it is in service. `aws autoscaling describe-auto-scaling-groups --profile ithildin-shadow --region us-east-1 --auto-scaling-group-names ithildin-shadow-vm --query 'AutoScalingGroups[0].Instances[].[InstanceId,LifecycleState]' --output text` prints one line, ending `InService`. Two lines, or a line in another state, mean a refresh or a replacement is under way, since a refresh launches its new VM beside the old one, so read again once it ends. No line means the group holds no VM, such as while `vm_capacity` is 0, so the VM that ran the drill is gone, and the drill runs again in a session that condition 3 passes.
+3. That VM launched before the start of the record's session date, 00:00 in New York, which is 05:00 UTC while standard time runs and 04:00 UTC while daylight time runs. Read its launch time, in UTC, with `aws ec2 describe-instances --profile ithildin-shadow --region us-east-1 --instance-ids <id> --query 'Reservations[].Instances[].LaunchTime' --output text`. A VM launched on that date fails the check even where it launched before the drill, because the record cannot show which VM ran the drill.
+
+Before running drills 7, 8, 9 and 10 at all, take these three steps.
+
+1. On each date one of them runs, once any refresh or replacement under way has ended, read condition 2, check condition 3 with that date as the session date, and note the instance id condition 2 prints.
+2. Just before the drill's first step that writes to shadow or changes its session, read condition 2 again, and go ahead only where it prints the id step 1 noted that date, in service, on one line.
+3. Where a check fails, the drill runs on a later date. Each of these drills already run on a VM no longer in service runs again too, each in the session its item in the list above and its own section ask for.
 
 [Drills with no alarm](halts-and-drills.md#drills-with-no-alarm) has two more rows whose steps name shadow, and this page gives no steps for them yet.
 
