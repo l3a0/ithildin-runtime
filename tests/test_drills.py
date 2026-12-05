@@ -294,15 +294,19 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
 def test_the_runbook_checks_the_records_of_every_drill_the_table_of_paths_names() -> None:
     # The runbook checks the VM behind each record that carries another row's push, naming the
     # drills by their number in its list. A drill the table gains or loses would leave that
-    # sentence stale, so the drills it numbers must be the drills the table's cells link.
+    # sentence stale, so the drills it numbers must be the drills the table's cells link. The
+    # steps to take before those drills run name them again, so they must name the same ones.
     linked = set()
     for _path, _pages, drill in _paths():
         linked |= set(re.findall(r"what-a-person-runs\.md#(drill-[a-z0-9-]+)", drill))
     section = RUNBOOK.read_text().split("### Drill shadow before paper's gate", 1)[1]
+    section = section.split("\n### ", 1)[0]
     listed = dict(re.findall(r"^(\d+)\. \[Drill [^\]]+\]\(#(drill-[a-z0-9-]+)\)", section, re.M))
     numbers = re.search(r"The records of drills ([\d, and]+) also carry", section)
     assert numbers
-    named = {listed[n] for n in re.findall(r"\d+", numbers.group(1))}
+    numbered = re.findall(r"\d+", numbers.group(1))
+    assert set(numbered) <= listed.keys(), numbered
+    named = {listed[n] for n in numbered}
     assert named == linked
     before = re.search(r"Before running drills ([\d, and]+) at all", section)
     assert before and before.group(1) == numbers.group(1)
