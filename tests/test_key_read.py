@@ -1708,20 +1708,31 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "and",
         "does not hold that pull's stored time for this account yet, record that time "
         "as a cause for the owner. Where the output names no stored time of its own, "
-        "such as when a later pull replaced its version first, record what `ithildin "
-        "status --account <a>` shows as a cause for the owner, and pull again under "
-        "these rules.",
+        "record what `ithildin status --account <a>` shows as a cause for the owner. "
+        "Then pull again under these rules where the output says a later pull replaced "
+        "its version or that the switch was deleted before its stored time was read, "
+        "and stop otherwise, as where it could not read its version back. After a pull "
+        "that named its own time, run `ithildin status --account <a>` once more. Where "
+        "it shows `kill switch: not pulled`, a clear deleted the step's pull, so record"
+        " that as a cause for the owner and pull again under these rules.",
         "3. The switch is free to clear where `status` shows a stored time recorded on",
         "for this account since the last clear recorded there for it, and every pull "
         "and cause recorded there for it since that clear is recorded as ended, with "
         "none still waiting on the owner. Every clear of an account where",
         "holds a pull, a cause or a step's hold since its last recorded clear follows "
-        "this rule, whoever makes it.",
+        "this rule, whoever makes it. A clear counts on",
+        "from the record of why it is made, and only where the third item below takes "
+        'it as made, so every "since the last clear" in these steps counts from that '
+        "record.",
         "1. First record why the clear is made. A step records that its need has ended."
         " A clear for any other cause records that its cause has ended, beside the "
-        "stored time its own pull's output named. A clear with no pull of its own, such"
-        " as one answering a page, records nothing more.",
-        "2. Then run `ithildin status --account <a>`. Record any stored time it shows that",
+        "stored time its own pull's output named, where it named one. A clear with no "
+        "pull of its own, such as one answering a page, records nothing more.",
+        "2. Then run `ithildin status --account <a>`. Where it shows `kill switch: not "
+        "pulled`, clear nothing. Where a pull or cause recorded since the last clear "
+        "has not ended, a clear deleted its pull, so pull again at once, and record "
+        "that as a cause for the owner with the stored time the new pull's output "
+        "names. Otherwise, record any stored time it shows that",
         "does not hold yet as a cause for the owner. Clear only where the switch is "
         "free to clear. Otherwise clear nothing, and record on",
         "what the switch still waits on. Whoever records the last end runs this rule "
@@ -1735,9 +1746,15 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "with that time. Where they differ, the clear deleted another cause's pull, so "
         "pull again at once. Then record the clear, and the deleted pull's stored time "
         "as a cause for the owner, with the stored time the new pull's output names "
-        "beside it, so the owner's record that the cause ended ends both. Any other "
-        "output, such as one saying the switch now holds a later version, is gone "
-        "already or needs nothing done, made no clear. Record that, and run the second "
+        "beside it, so the owner's record that the cause ended ends both. An output "
+        "that says the switch now holds a later version, is gone already or needs "
+        "nothing done made no clear. Record that, and run the second item again. Any "
+        "other output, such as one whose delete got no answer, or a run cut off, may "
+        "have deleted the switch, so run `ithildin status --account <a>`. Where it "
+        "shows `kill switch: not pulled`, take the clear as made, with the stored time "
+        "the output names after `journals the clear of the pull stored at`, and compare"
+        " as above. Where the output names no such time, it deleted nothing. Where "
+        "`status` shows a pull standing, or the output named no time, run the second "
         "item again.",
         "- A record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) "
         "counts only where the owner's login posted it.",
@@ -1792,12 +1809,13 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # A clear anywhere waits on a guard step's pull that has not ended.
     clear_cmd = section("###### `ithildin switch clear --account <a> --reason <why>`")
     assert (
-        "Before any clear, read [#479](https://github.com/l3a0/ithildin-runtime/issues/479). "
-        "Where the owner's login recorded there a pull, a cause or a step's hold for this account "
-        "since the last clear the owner's login recorded there for it, clear only as the third "
-        "rule of [Every kill "
-        "switch pull in these steps](#every-kill-switch-pull-in-these-steps) says, which every "
-        "such clear follows. The command checks" in clear_cmd
+        "Before any clear, read "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479). Where the owner's"
+        " login recorded there a pull, a cause or a step's hold for this account since "
+        "the last clear the owner's login recorded there for it, counted as the third "
+        "rule of [Every kill switch pull in these "
+        "steps](#every-kill-switch-pull-in-these-steps) counts it, clear only as that "
+        "rule says, which every such clear follows. The command checks" in clear_cmd
     )
     assert "The command checks that every release still running reads" in clear_cmd
     promotes = page[page.index("| paper is clear |") :]
@@ -1812,11 +1830,13 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     late = page[page.index("1. **Find a resting order.**") :]
     late = late[: late.index("\n2. ")]
     assert (
-        "1. **Find a resting order.** Start no drill while [#479](https://github.com/l3a0/"
-        "ithildin-runtime/issues/479) holds a pull, a cause or a step's hold for `shadow1`, "
-        "recorded by the owner's login since the last clear it recorded there, that is not "
-        "recorded as ended, because the pull in step 3 would replace that cause's pull. After the "
-        "decision," in late
+        "1. **Find a resting order.** Start no drill while "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) holds a pull, a "
+        "cause or a step's hold for `shadow1`, recorded by the owner's login since the "
+        "last clear it recorded there, counted as the third rule of [Every kill switch "
+        "pull in these steps](#every-kill-switch-pull-in-these-steps) counts it, that "
+        "is not recorded as ended, because the pull in step 3 would replace that "
+        "cause's pull. After the decision," in late
     )
     # The drill's clear at close−11 checks #479 again, since a detach may pull shadow's switch
     # after step 1 read it.
@@ -1830,8 +1850,21 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "Clear it then only once execution has journaled `switch_done` naming the pull that "
         "stands, and only as the third rule of [Every kill switch pull in these steps]"
         "(#every-kill-switch-pull-in-these-steps) says.",
-        "so nothing is left half sent. Keep the stored time each pull's output names, which the "
-        "clear in step 3 records.",
+        "so nothing is left half sent. Keep the stored time each pull's output names "
+        "after `this run's version was stored`, which the clear in step 3 records where"
+        " the check it makes asks for one. Where the output also names a pull already "
+        "set whose stored time "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) does not hold for "
+        "that account, record that time there as a cause for the owner, so the clear in"
+        " step 3 waits for it.",
+        "Do not pull again: the drill expects the cancel unconfirmed. Keep the stored "
+        "time the pull's output names after `this run's version was stored`, for step "
+        "5. Where the pull's output names a pull already set whose stored time "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) does not hold for "
+        "`shadow1`, record that time there as a cause for the owner. Where it prints no"
+        " `this run's version was stored` line, as a release built before that line "
+        "does not, record what `ithildin status --account shadow1` shows as a cause for"
+        " the owner.",
         "Once it has read its version's stored time back, it prints it as `this run's version was "
         "stored <time>`, in the form `ithildin status` prints, and a pull that replaced a version "
         "names that version's stored time the same way, after `beside a pull already set`.",
