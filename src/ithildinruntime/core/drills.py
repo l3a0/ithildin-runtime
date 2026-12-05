@@ -18,18 +18,37 @@ format is written here once and kept.
    the tool records, by a short name, with its row's exact words and gate, and
    `tests/test_drills.py` fails a row the doc does not hold with that gate. A
    part that writes the steps of another row adds it here.
+
+`read_move_drill` reads the blob a person writes to plant one move flag in
+shadow's data, which shadow's data worker reads. It lives here, beside the
+drills a person records, because shadow's data worker may not import the
+broker's code, as `tests/test_order_sweep.py` checks. The broker's own faults
+blob is read by `execution.brokers.faults.read_drill`. Both readers take a time
+through `utc_z_time`.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+import re
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
+from decimal import Decimal
 from types import MappingProxyType
 
-from .records import _Record
+from .records import InstrumentId, _Record
 
-__all__ = ["DRILLS", "DRILL_RECORD_FORMAT", "Drill", "DrillRecord"]
+__all__ = [
+    "DRILLS",
+    "DRILL_RECORD_FORMAT",
+    "MOVE_DRILL_FORMAT",
+    "Drill",
+    "DrillRecord",
+    "MoveDrill",
+    "read_move_drill",
+    "utc_z_time",
+]
 
 DRILL_RECORD_FORMAT = 1
 
@@ -82,6 +101,12 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         "absent-partition": Drill("An absent partition", "paper", push=False),
         "push-topic": Drill("The push topic", "paper", push=True),
         "stored-halt": Drill("A stage stored a halt that names no earlier one", "paper", push=True),
+        "move-flag": Drill(
+            "A close, or a quote's midpoint, past the written multiple of the lookback's "
+            "standard deviation, which alerts and halts nothing",
+            "paper",
+            push=True,
+        ),
         "switch-cancel-late": Drill(
             "A cancel the kill switch's pass waits on, left pending past its deadline",
             "paper",
@@ -89,3 +114,80 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
         ),
     }
 )
+
+
+_UTC_FORMS = ("%Y-%m-%dT%H:%M:%SZ", "%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def utc_z_time(value: object) -> datetime | None:
+    """`value` read as a UTC time written with a `Z`, with up to six fractional digits or none.
+
+    It is `None` where `value` is no such time, so each caller says why in its own words.
+    """
+    if isinstance(value, str):
+        for form in _UTC_FORMS:
+            try:
+                return datetime.strptime(value, form).replace(tzinfo=UTC)
+            except ValueError:
+                continue
+    return None
+
+
+@dataclass(frozen=True)
+class MoveDrill:
+    """The one move flag a drill plants in shadow's data: at which decision, on what, how far.
+
+    `multiple` stands in for the written spike multiple when the midpoint of
+    `instrument`'s quote at `decision_at` is judged, and for nothing else.
+    """
+
+    decision_at: datetime
+    instrument: InstrumentId
+    multiple: Decimal
+
+
+# The one format of a move drill blob `read_move_drill` reads, which moves apart from the
+# faults blob's `DRILL_FORMAT`, so a change to one blob never refuses the other.
+MOVE_DRILL_FORMAT = 1
+_MOVE_MEMBERS = {"format", "decision_at", "instrument", "multiple"}
+# A multiple is digits, with a fraction or none, so a float's rounding never reaches the rule.
+_MULTIPLE = re.compile(r"[0-9]+(\.[0-9]+)?")
+
+
+def read_move_drill(data: bytes, instruments: Collection[str]) -> MoveDrill:
+    """The move flag a run's move drill blob plants, or `ValueError` saying why it plants none.
+
+    The blob is a JSON object of four members: `format`, which is 1,
+    `decision_at`, a UTC time written with a `Z` as `read_drill` takes one,
+    `instrument`, one of `instruments`, which are those the run reads, and
+    `multiple`, a decimal above 0 written as a string of digits, such as
+    `"0.5"`. Nothing else is read, and any other member is refused.
+    """
+    try:
+        body = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        raise ValueError(f"it is not JSON: {error}") from None
+    except RecursionError:
+        raise ValueError("it is not JSON this reader can take, since it nests too deeply") from None
+    if not isinstance(body, dict) or set(body) != _MOVE_MEMBERS:
+        raise ValueError(
+            'it is not an object of exactly "format", "decision_at", "instrument" and "multiple"'
+        )
+    if body["format"] != MOVE_DRILL_FORMAT or type(body["format"]) is not int:
+        raise ValueError(f"its format is {body['format']!r}, not {MOVE_DRILL_FORMAT}")
+    decision_at = utc_z_time(body["decision_at"])
+    if decision_at is None:
+        raise ValueError(
+            f"its decision_at is {body['decision_at']!r}, not a UTC time such as "
+            "2026-12-04T20:40:00Z"
+        )
+    instrument = body["instrument"]
+    if not isinstance(instrument, str) or instrument not in instruments:
+        read = ", ".join(sorted(instruments))
+        raise ValueError(f"its instrument is {instrument!r}, not one the run reads, {read}")
+    multiple = body["multiple"]
+    if not isinstance(multiple, str) or not _MULTIPLE.fullmatch(multiple):
+        raise ValueError(f'its multiple is {multiple!r}, not a string of digits such as "0.5"')
+    if Decimal(multiple) <= 0:
+        raise ValueError(f"its multiple is {multiple}, not above 0")
+    return MoveDrill(decision_at, InstrumentId(instrument), Decimal(multiple))

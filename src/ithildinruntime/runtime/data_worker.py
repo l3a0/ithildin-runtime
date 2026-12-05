@@ -7,9 +7,17 @@ stage's result.
 
 The entry point builds the two read-only buckets and hands them to `data`, which
 imports no adapter, so every mode runs one `LakeSource` and differs only in
-the buckets, the clock and whether that clock is measured. One bucket holds
-marketlake's lake and the other, beside it, the capture segments of days not yet
-sealed. Both come from one configured name, with `-live` after it for the second.
+the buckets, the clock, whether that clock is measured and, on shadow alone,
+the run's move drill blob. One bucket holds marketlake's lake and the other,
+beside it, the capture segments of days not yet sealed. Both come from one
+configured name, with `-live` after it for the second.
+
+Shadow wraps its `LakeSource` in `ShadowMoveDrill`, which reads the run's
+`runs/shadow/<run>/drills/move.json` at each decision, as execution's
+`_Shadow` reads the run's faults blob. The blob plants one move flag on one
+instrument's quote midpoint at one decision, so a drill pages a flagged move
+from a running shadow with no price planted. A backtest, paper and live never
+build the wrapper, and the `data` package holds no branch on the mode.
 
 1. A backtest reads a folder that holds marketlake's lake and the folder beside
    it, with no credential. A folder that is not there lists no segment.
@@ -22,18 +30,41 @@ sealed. Both come from one configured name, with `-live` after it for the second
 
 from __future__ import annotations
 
+import dataclasses
+from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from ithildinruntime.adapters import FolderBucket, S3Bucket
-from ithildinruntime.core import Bucket, Clock, Halt, Mode, StageKind, Storage, Timer
+from ithildinruntime.core import (
+    DAILY,
+    BlobRef,
+    Bucket,
+    Clock,
+    Halt,
+    InstrumentId,
+    Mode,
+    MoveDrill,
+    SessionTable,
+    Snapshot,
+    StageKind,
+    Storage,
+    Timer,
+    drill_move_key,
+    load_sessions,
+    read_move_drill,
+    sha256_of,
+)
 from ithildinruntime.data import STAGE, DataStage, LakeSource, Mirror, data_settings
 from ithildinruntime.data.reference import QuoteKinds
+from ithildinruntime.data.source import Reading
+from ithildinruntime.data.spikes import MOVE, quote_flags
 from ithildinruntime.data.splits import SplitRecord
 
 from .loop import Stage, Table
 
-__all__ = ["DATA_ROW", "DataBuckets", "data_buckets", "data_handler"]
+__all__ = ["DATA_ROW", "DataBuckets", "ShadowMoveDrill", "data_buckets", "data_handler"]
 
 DATA_ROW = Stage(STAGE, StageKind.CAPTURING)
 
@@ -82,6 +113,7 @@ def data_buckets(
 
 def data_handler(
     *,
+    mode: Mode,
     bucket: Bucket,
     live: Bucket,
     mirror: str | Path,
@@ -111,8 +143,10 @@ def data_handler(
     `quote_kinds` is the tracked quote-kind table unless a test hands it a
     made-up row, since the tracked one holds none yet. `splits` is the tracked
     record of splits unless a test hands it one that covers its made-up dates.
+    On shadow alone, `ShadowMoveDrill` wraps the source, reading the run's move
+    drill blob from `storage`.
     """
-    source: LakeSource | Halt
+    source: LakeSource | ShadowMoveDrill | Halt
     try:
         settings = data_settings(table.strategies)
     except Halt as halt:
@@ -128,6 +162,8 @@ def data_handler(
             quote_kinds=quote_kinds,
             splits=splits,
         )
+        if Mode(mode) is Mode.SHADOW:
+            source = ShadowMoveDrill(source, storage, drill_move_key(deployment, run))
     return DataStage(
         source,
         storage,
@@ -137,3 +173,102 @@ def data_handler(
         release=release,
         config_hashes=table.hashes_for(STAGE),
     )
+
+
+class ShadowMoveDrill:
+    """Shadow's read of each decision, with the move flag the run's move drill blob plants then.
+
+    The blob is read at each decision, so one the owner writes while the
+    worker runs reaches the next decision. An absent blob plants nothing, and
+    so does one that names another decision. At the decision it names, the
+    midpoint of its instrument's quote is judged by the move rule, through
+    `quote_flags`, at the blob's multiple against the same bars, and a flag it
+    finds joins that decision's snapshot with a note naming the blob and the
+    drill. Every price, bar, quote and other flag stays as read, and where the
+    written multiple already flagged that midpoint, the snapshot keeps its one
+    flag. The snapshot's header names the blob at the decision it names.
+
+    A blob that `read_move_drill` refuses halts the decision with a reason
+    naming the key and why. The reason joins the reading's `input_halts`, so
+    data stores the snapshot it read, unplanted, and then halts, and a
+    redelivery that finds the first capture stored halts on it too. A store that does
+    not answer the read halts as `Storage.find_blob` does, before the lake is
+    read, so the decision stores nothing and its halt names no capture of it.
+    """
+
+    def __init__(
+        self,
+        source: LakeSource,
+        storage: Storage,
+        key: str,
+        *,
+        sessions: SessionTable | None = None,
+    ) -> None:
+        self._source = source
+        self._storage = storage
+        self._key = key
+        self._sessions = sessions or load_sessions()
+
+    @property
+    def instruments(self) -> tuple[InstrumentId, ...]:
+        return self._source.instruments
+
+    @property
+    def measured(self) -> bool:
+        return self._source.measured
+
+    def read(self, decision_at: datetime, report: Callable[[], None] = lambda: None) -> Reading:
+        # The blob is read first, so a store that does not answer it costs no read of the lake.
+        data = self._storage.find_blob(self._key)
+        reading = self._source.read(decision_at, report)
+        if data is None:
+            return reading
+        ref = BlobRef(self._key, sha256_of(data))
+        try:
+            drill = read_move_drill(data, self._source.instruments)
+        except ValueError as error:
+            reason = (
+                f"{self._key} holds no move drill shadow's data can take, since {error}. A blob "
+                "under runs/ cannot be rewritten, so each later decision of this run halts on it, "
+                "and the next run reads a blob of its own"
+            )
+            return dataclasses.replace(
+                reading,
+                inputs=(*reading.inputs, ref),
+                input_halts=(*reading.input_halts, reason),
+            )
+        if drill.decision_at != decision_at:
+            return reading
+        snapshot = _planted(reading.snapshot, drill, self._key, self._sessions)
+        return dataclasses.replace(reading, snapshot=snapshot, inputs=(*reading.inputs, ref))
+
+
+def _planted(snapshot: Snapshot, drill: MoveDrill, key: str, sessions: SessionTable) -> Snapshot:
+    """`snapshot` with the move flag `drill` plants, or as it was where the rule finds none.
+
+    A snapshot holds a quote only where its decision read its session's quotes,
+    so the session is the one the decision is inside, as data reads it.
+    """
+    quote = snapshot.quotes.get(drill.instrument)
+    if quote is None:
+        return snapshot
+    session = sessions.opened_by(snapshot.decision_at).day
+    held = snapshot.flags.get(drill.instrument, ())
+    if any(f.rule == MOVE and f.field == "midpoint" and f.session == session for f in held):
+        return snapshot
+    bars = snapshot.bars.get(drill.instrument, {}).get(DAILY, ())
+    found = [f for f in quote_flags(quote, session, bars, drill.multiple) if f.rule == MOVE]
+    if not found:
+        return snapshot
+    (flag,) = found
+    # The rule's own text calls the multiple it judged at the written one, which here it is not.
+    said = flag.note.replace(
+        f"past the written {drill.multiple}", f"past the drill's {drill.multiple}", 1
+    )
+    note = (
+        f"a drill planted this flag through {key}, judging the midpoint at the multiple "
+        f"{drill.multiple} the blob names rather than the written one. {said}"
+    )
+    flags = dict(snapshot.flags)
+    flags[drill.instrument] = (*held, dataclasses.replace(flag, note=note))
+    return dataclasses.replace(snapshot, flags=flags)

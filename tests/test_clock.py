@@ -383,6 +383,7 @@ def test_8_the_entry_point_hands_measured_to_the_read_and_to_a_redelivery(
             return NOTHING
 
     handler = data_handler(
+        mode=Mode.BACKTEST,
         bucket=FolderBucket(lake),
         live=FolderBucket(lake.with_name("no-live")),
         mirror=tmp_path / "mirror",
@@ -459,6 +460,7 @@ def test_9_a_backtest_halts_on_a_recorded_fault_through_the_loop(
     store = loop_storage(folder.store(), alarms)
     ok, bad, lacking = close(before(LAST, 2)), close(before(LAST)), close(LAST)
     handler = data_handler(
+        mode=Mode.BACKTEST,
         bucket=FolderBucket(lake),
         live=FolderBucket(lake.with_name("no-live")),
         mirror=tmp_path / "mirror",

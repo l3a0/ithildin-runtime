@@ -111,7 +111,7 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     (_PATH, "inside"): frozenset({"Shared", "Unstored", "cleared", "called", "record_of"}),
     (_ACCOUNT, "inside"): frozenset({"Shared", "Unstored"}),
     # The one file that builds a broker, by the mode.
-    # It also reads shadow's drill blob into the faults the simulated broker takes (#326).
+    # It also reads shadow's faults blob into the faults the simulated broker takes (#326).
     ("src/ithildinruntime/runtime/execution_worker.py", "import"): frozenset(
         {"Faults", "SimulatedAccount", "StoredPrices", "SimulatedBroker", "read_drill"}
     ),
