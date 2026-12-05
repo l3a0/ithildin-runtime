@@ -266,8 +266,8 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
     # A row outside the table that sends its shadow record to the table names the drill there
     # too. A misspelt drill, or another path's drill, sends whoever checks paper's gate to a
     # record that never showed this page's route. A row names its path only in plain words, so
-    # each row's drills are pinned in doc order against a typed list, and as a set against the
-    # drills the table gives. The map test pins which path carries which drill, so a change to
+    # each row's drills are pinned in doc order against a typed list, and each must be a drill
+    # the table gives. The map test pins which path carries which drill, so a change to
     # the table means reading this list again.
     rows = [
         (line[2:].split(" | ")[0], re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line))
@@ -292,6 +292,17 @@ def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> N
         assert drills == pinned, start
     given = {name for _path, _pages, drill in _paths() for name in re.findall(r"`([^`]+)`", drill)}
     assert {name for _first, drills in rows for name in drills} <= given
+
+
+def test_each_field_the_runbook_reads_from_a_drill_record_is_one_the_record_holds() -> None:
+    # Paper's gate counts a carried record on the fields the runbook prints with jq. A renamed
+    # field prints null, so the record reads as failing and the drill runs again for nothing.
+    filters = re.findall(r"\| jq -r '([^']+)'", RUNBOOK.read_text())
+    record = [f for f in filters if ".held" in f]
+    assert len(record) == 1, record
+    fields = re.findall(r"\.([a-z_]+)", record[0])
+    assert fields == ["session", "digest", "held", "push"]
+    assert set(fields) <= set(DrillRecord.__dataclass_fields__)
 
 
 @pytest.mark.parametrize("drill", sorted(DRILLS))
