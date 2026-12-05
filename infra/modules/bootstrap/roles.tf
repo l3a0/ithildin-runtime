@@ -106,9 +106,9 @@ locals {
   # exports, writes anything or names a key, is the only limit on a share with a named
   # account and on the rest, as the preconditions are on the parent. The account's block on
   # public sharing of images, which docs/what-a-person-runs.md's setup checks, also stops a
-  # public share. Paper's VM change role holds these grants too. The module's distribution
-  # takes no input that could add a share, a copy, a write or a key, so the test's refusal
-  # holds for paper's bake, which #486 builds by calling the module.
+  # public share. Paper's VM change role holds these grants too, and the test refuses such a
+  # distribution with paper's inputs as well as shadow's, for paper's bake, which #486 builds
+  # by calling the module.
   imagebuilder = "arn:aws:imagebuilder:us-east-1:${local.account_id}"
   vm_image     = "ithildin-${local.environment}-vm"
 
