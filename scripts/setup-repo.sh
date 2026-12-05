@@ -4,16 +4,16 @@
 # l3a0/repo-template at commit 4bb3f7f301300ed3f86a4992e6792fba3f7d3ed7,
 # the merge of l3a0/repo-template#26. Three changes are local: this
 # paragraph, the closing note naming repo-template's README.md, since this
-# repo's README has no seeding section, the `test`, `shadow` and `paper`
-# environments, which .github/workflows/infra.yml applies each environment's
-# infrastructure in, and the `paper-promotion` environment, which
+# repo's README has no seeding section, the `test`, `shadow`, `paper` and
+# `paper-vm` environments, which .github/workflows/infra.yml applies each
+# environment's infrastructure in, and the `paper-promotion` environment, which
 # .github/workflows/promote.yml promotes to paper from.
 # .github/labels.json comes unchanged from the same commit. "This template"
 # below means l3a0/repo-template.
 #
 # Apply this template's GitHub-side policy to a repository.
 #
-# Nine things live on GitHub rather than in tracked files, so a fresh clone of
+# Ten things live on GitHub rather than in tracked files, so a fresh clone of
 # the template carries none of them.
 #
 # 1. The branch ruleset that makes `main` require a pull request, read from
@@ -29,6 +29,10 @@
 # 8. The paper environment, limited to `main` the same way, with no reviewer.
 # 9. The paper-promotion environment, limited to `main` the same way, with no
 #    reviewer.
+# 10. The paper-vm environment, limited to `main` the same way, with the
+#     repository's owner as its one required reviewer, self-review allowed and
+#     no administrator bypass, which the owner turns off by hand. A run stops
+#     here until the owner has, so it comes last.
 #
 # Reading the first two from the repo's own files keeps those files the source
 # of truth.
@@ -60,6 +64,11 @@
 # where it matters rather than on all of them.
 
 set -euo pipefail
+
+# A 404 is told apart by its body, `"status":"404"`, which `gh` prints compact
+# only while colour is off. With either of these set, it prints the body
+# indented and coloured, so every 404 would read as a failed read.
+unset CLICOLOR_FORCE GH_FORCE_TTY
 
 repo="${1:-}"
 if [[ -z "$repo" ]]; then
@@ -95,13 +104,15 @@ echo "== $repo =="
 
 # --- Ruleset -----------------------------------------------------------------
 # Read the rulesets before anything else, because this is the first call that
-# proves the repo resolves and that the token carries admin scope. `gh api`
+# proves the repo resolves and that `gh` is logged in and reaches it. On a
+# public repository a login without admin reads it too, so admin is first
+# tested by the ruleset write. `gh api`
 # writes an error body to stdout, so a discarded exit status puts a 404
 # document into the id and the script reports "updating ruleset (id {...})"
 # before dying on the next call, half applied.
 if ! rulesets_json="$(gh api "repos/$repo/rulesets" 2>/dev/null)"; then
   echo "cannot read rulesets for $repo." >&2
-  echo "Check the name is right and that your token has admin access." >&2
+  echo "Check the name is right and that gh is logged in (gh auth status)." >&2
   exit 1
 fi
 
@@ -229,19 +240,32 @@ fi
 # say whether it keeps reviewers or a wait timer it is not sent, so an
 # environment an owner already limited, to protected branches or to its own
 # policies, keeps what it has. A policy already there for another branch is
-# left alone too, because removing one is the owner's call.
+# left alone too, because removing one is the owner's call. Only a 404 reads as
+# an environment, or a list of policies, that does not exist. Any other failed
+# read stops the script before it writes, because a write after a read that
+# failed would rewrite an environment that already exists, and may drop its
+# reviewer. The line that says `main` is allowed prints after the write that
+# allows it, so a stop in that write never follows the line.
 limit_environment_to_main() {
   local env_name="$1" env_policy branch_policies
   if ! env_policy="$(gh api "repos/$repo/environments/$env_name" \
     --jq '.deployment_branch_policy | if . == null then "none" elif .custom_branch_policies then "custom" else "protected" end' 2>/dev/null)"; then
-    env_policy="absent"
+    if [[ "$env_policy" == *'"status":"404"'* ]]; then
+      env_policy="absent"
+    else
+      echo "environment: $env_name cannot be read, so the script stops here (gh answered: ${env_policy:-nothing})" >&2
+      exit 1
+    fi
   fi
   case "$env_policy" in
     absent | none)
       echo "environment: $env_name, limiting to custom branch policies"
-      run gh api --method PUT "repos/$repo/environments/$env_name" \
+      if ! run gh api --method PUT "repos/$repo/environments/$env_name" \
         -F 'deployment_branch_policy[protected_branches]=false' \
-        -F 'deployment_branch_policy[custom_branch_policies]=true' >/dev/null
+        -F 'deployment_branch_policy[custom_branch_policies]=true' >/dev/null; then
+        echo "environment: $env_name, the write that limits it to custom branch policies failed, so the script stops here" >&2
+        exit 1
+      fi
       ;;
     protected)
       echo "environment: $env_name already deploys from protected branches only, left as it is"
@@ -255,14 +279,22 @@ limit_environment_to_main() {
   if [[ "$env_policy" != "protected" ]]; then
     if ! branch_policies="$(gh api "repos/$repo/environments/$env_name/deployment-branch-policies" \
       --jq '.branch_policies[] | select(.type == "branch") | .name' 2>/dev/null)"; then
-      branch_policies=""
+      if [[ "$branch_policies" == *'"status":"404"'* ]]; then
+        branch_policies=""
+      else
+        echo "environment: $env_name, its branch policies cannot be read, so the script stops here (gh answered: ${branch_policies:-nothing})" >&2
+        exit 1
+      fi
     fi
     if grep -qx main <<<"$branch_policies"; then
       echo "environment: $env_name already allows main"
     else
+      if ! run gh api --method POST "repos/$repo/environments/$env_name/deployment-branch-policies" \
+        -f name=main -f type=branch >/dev/null; then
+        echo "environment: $env_name, the write that allows main failed, so the script stops here" >&2
+        exit 1
+      fi
       echo "environment: $env_name, allowing main"
-      run gh api --method POST "repos/$repo/environments/$env_name/deployment-branch-policies" \
-        -f name=main -f type=branch >/dev/null
     fi
   fi
 }
@@ -306,6 +338,143 @@ limit_environment_to_main paper
 # the owner's to set, as docs/what-a-person-runs.md says, and no other job
 # reads the key.
 limit_environment_to_main paper-promotion
+
+# --- The paper-vm environment -----------------------------------------------
+# infra.yml will change paper's VM in this environment, once #486 adds that
+# job, and the VM change role's trust names it, so only a job on `main` in it
+# reaches the role. Reach to paper's VM is reach to paper's broker key, so each
+# run waits for the owner's approval. The owner is its one reviewer, and
+# "Prevent self-review" stays off: the run a merge starts is triggered by
+# whoever merged it, which is always the owner, so with self-review prevented
+# no run could ever be approved. Administrators may not bypass the reviewer.
+#
+# The reviewer is set before `main` may deploy here, so a stop after the script
+# writes the reviewer leaves an environment no branch deploys from, never one
+# that deploys with no reviewer. The environment is read once, for its
+# reviewers, its bypass setting, its branch rule and its wait timer, and is
+# written only where the reviewers differ or it has no branch rule. A PUT
+# rewrites the environment, so the write sends back the branch rule and the
+# wait timer that read found, and with no rule it sends custom branch policies
+# with no branch listed. The reviewers are read back after the write, and a
+# mismatch stops the script. GitHub's API cannot turn administrator bypass off,
+# so where it reads back on, the script stops and says which box the owner
+# unticks. `can_admins_bypass` is in no schema GitHub publishes, though a read
+# returns it, so a read without it stops the script the same way.
+#
+# Only a 404 reads as an environment that does not exist. `gh` prints that
+# error's body to stdout, so its status decides. Any other failed read stops
+# the script before it writes, because a PUT built from a read that failed
+# would send defaults in place of what the environment holds.
+#
+# The reviewer is checked again once `main` may deploy, and set again where it
+# is gone, because the write that allows `main`, or a change someone makes by
+# hand between the two checks, could drop it. Once a run has allowed `main`, a
+# stop on a later run leaves `main` allowed, with the reviewer as the run found
+# it or set it.
+#
+# The first check runs with `before-main` and says so in its last line, so the
+# success line prints only once, from the check after `main` may deploy.
+#
+# read_environment prints three fields separated by tabs: the reviewers as
+# "<type>:<id>,... <prevent_self_review> bypass:<bool>", or "none bypass:<bool>"
+# with no reviewer rule; the branch rule as JSON; and the wait timer. An
+# environment that does not exist prints "absent", "null" and 0, and a read
+# that fails otherwise prints "unreadable", then what `gh` answered on one line,
+# or "nothing" where it printed nothing, because `read` with a tab in IFS merges
+# two tabs in a row and would shift the wait timer into the answer's place.
+read_environment() {
+  local found
+  # shellcheck disable=SC2016 # the $e is jq's, not the shell's
+  if found="$(gh api "repos/$repo/environments/$1" --jq \
+    '. as $e
+     | [$e.protection_rules[]? | select(.type == "required_reviewers")]
+     | (if length == 0 then "none"
+        else .[0] | "\([.reviewers[] | "\(.type):\(.reviewer.id)"] | sort | join(",")) \(.prevent_self_review)"
+        end)
+       + " bypass:\($e.can_admins_bypass)"
+       + "\t" + ($e.deployment_branch_policy | tojson)
+       + "\t" + ([$e.protection_rules[]? | select(.type == "wait_timer") | .wait_timer][0] // 0 | tostring)' \
+    2>/dev/null)"; then
+    echo "$found"
+  elif [[ "$found" == *'"status":"404"'* ]]; then
+    printf 'absent\tnull\t0\n'
+  else
+    found="${found//[$'\t\n']/ }"
+    printf 'unreadable\t%s\t0\n' "${found:-nothing}"
+  fi
+}
+
+require_owner_review() {
+  local env_name="$1" stage="${2:-}" owner owner_id owner_type want current branch_rule wait_timer body
+  if ! owner="$(gh api "repos/$repo" --jq '"\(.owner.id) \(.owner.type)"' 2>/dev/null)"; then
+    echo "environment: $env_name, cannot read the owner of $repo, so the script stops here (gh answered: ${owner:-nothing})" >&2
+    exit 1
+  fi
+  read -r owner_id owner_type <<<"$owner"
+  if [[ "$owner_type" != "User" ]]; then
+    echo "environment: $env_name, $repo is owned by a $owner_type rather than a user, so no reviewer was set" >&2
+    exit 1
+  fi
+  want="User:$owner_id false"
+  IFS=$'\t' read -r current branch_rule wait_timer <<<"$(read_environment "$env_name")"
+  if [[ "$current" == "unreadable" ]]; then
+    echo "environment: $env_name cannot be read, so the script stops here (gh answered: $branch_rule)" >&2
+    exit 1
+  fi
+  if [[ "$branch_rule" == "null" ]]; then
+    branch_rule=""
+  fi
+  if [[ "${current% bypass:*}" == "$want" && -n "$branch_rule" ]]; then
+    echo "environment: $env_name already requires the owner's review, with self-review allowed"
+  else
+    echo "environment: $env_name, requiring the owner's review, with self-review allowed (was: ${current% bypass:*})"
+    if [[ -z "$branch_rule" ]]; then
+      branch_rule='{"protected_branches":false,"custom_branch_policies":true}'
+    fi
+    body="{\"wait_timer\": $wait_timer, \"prevent_self_review\": false, \"reviewers\": [{\"type\": \"User\", \"id\": $owner_id}], \"deployment_branch_policy\": $branch_rule}"
+    if ! run gh api --method PUT "repos/$repo/environments/$env_name" --input - >/dev/null <<<"$body"; then
+      echo "environment: $env_name, the write that sets the owner's review failed, so the script stops here" >&2
+      exit 1
+    fi
+    if [[ -n "$dry_run" ]]; then
+      echo "[dry-run] with the body $body" >&2
+      echo "[dry-run] would read $env_name's reviewers back and expect $want, with no administrator bypass" >&2
+      if [[ "$stage" == "before-main" && "$current" != *" bypass:false" ]]; then
+        echo "[dry-run] $env_name is new or allows administrators to bypass its reviewer, so a real run stops after this write, before main may deploy" >&2
+      fi
+      return 0
+    fi
+    IFS=$'\t' read -r current branch_rule _ <<<"$(read_environment "$env_name")"
+    if [[ "$current" == "unreadable" ]]; then
+      echo "environment: $env_name cannot be read back, so the script stops here (gh answered: $branch_rule)" >&2
+      exit 1
+    fi
+    if [[ "${current% bypass:*}" != "$want" ]]; then
+      echo "environment: $env_name reads back as '${current% bypass:*}', not the owner alone with self-review allowed" >&2
+      exit 1
+    fi
+  fi
+  if [[ "$current" != *" bypass:false" ]]; then
+    if [[ -n "$dry_run" ]]; then
+      echo "[dry-run] $env_name allows administrators to bypass its reviewer, which the owner unticks by hand" >&2
+      if [[ "$stage" == "before-main" ]]; then
+        echo "[dry-run] so a real run stops here, before main may deploy, and makes none of the writes listed after this line" >&2
+      fi
+      return 0
+    fi
+    echo "environment: $env_name allows administrators to bypass its reviewer. Untick \"Allow administrators to bypass configured protection rules\" on its page under the repository's Settings, Environments, save, and run this script again" >&2
+    exit 1
+  fi
+  if [[ "$stage" == "before-main" ]]; then
+    echo "environment: $env_name holds the owner as its one reviewer with no administrator bypass, before main may deploy"
+  else
+    echo "environment: $env_name reads back the owner as its one reviewer, with self-review allowed and no administrator bypass"
+  fi
+}
+
+require_owner_review paper-vm before-main
+limit_environment_to_main paper-vm
+require_owner_review paper-vm
 
 # --- Reserved human steps ----------------------------------------------------
 # A pointer rather than a copy. This script is kept and re-run by every repo

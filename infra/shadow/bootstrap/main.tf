@@ -76,7 +76,7 @@ import {
 # by hand, adopts it.
 import {
   for_each = var.adopt_imagebuilder_role ? toset(["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/imagebuilder.amazonaws.com/AWSServiceRoleForImageBuilder"]) : toset([])
-  to       = module.bootstrap.aws_iam_service_linked_role.imagebuilder[0]
+  to       = module.bootstrap.aws_iam_service_linked_role.imagebuilder
   id       = each.value
 }
 

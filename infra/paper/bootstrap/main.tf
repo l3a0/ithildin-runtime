@@ -1,16 +1,21 @@
 # What paper's account needs before anything can apply or run there, from
 # infra/modules/bootstrap: the OpenTofu state bucket, GitHub's OIDC provider, every role paper
-# runs, Auto Scaling's service-linked role, the two permissions boundaries the session-ready
-# check's roles must take, a budget alarm with the account's alarm topic, and the promotion
-# job's role and check.
+# runs, the VM change role, the image build's role, Auto Scaling's and EC2 Image Builder's
+# service-linked roles, the two permissions boundaries the session-ready check's roles must
+# take, a budget alarm with the account's alarm topic, and the promotion job's role and
+# check.
 # The owner applies this from the laptop, through OrganizationAccountAccessRole, as shadow's.
 # Paper differs from shadow in what its inputs below turn off.
 #
 # 1. No deploy role. Paper's pin is written only by the promotion job, whose role and check
 #    the module makes here, because promote_from names shadow.
 # 2. The apply role is no VM change credential. It passes no VM role, holds no managed policy
-#    of VM grants, and carries the refusal of VM changes every other role carries. #397's VM
-#    change role changes paper's VM.
+#    of VM grants, and carries the refusal of VM changes that every other role here carries
+#    but the VM change role and the promotion check's route role, which may only send its
+#    page. The VM change role, ithildin-paper-vm-change, changes paper's VM, from a job in the paper-vm
+#    GitHub environment behind the owner's approval. Paper's account bakes its own VM image
+#    from the same inputs as shadow's, so no principal of shadow's account can change what
+#    paper's VM boots.
 # 3. Execution holds no grant on the simulated broker's log, since paper trades through a
 #    broker's paper account rather than the simulated broker shadow builds.
 # 4. Monitoring reads no caps or release blob, since only shadow compares its decisions with
@@ -64,7 +69,7 @@ module "bootstrap" {
   push_destination_arn = var.push_destination_arn
 }
 
-# OpenTofu refuses an import block inside a module, so the two adoptions sit here.
+# OpenTofu refuses an import block inside a module, so the three adoptions sit here.
 
 # The owner creates the state bucket with one `aws s3api create-bucket`, and this adopts it,
 # because the backend that holds this configuration's state must exist before the first
@@ -83,6 +88,14 @@ import {
   id       = each.value
 }
 
+# An account that already holds EC2 Image Builder's service-linked role, from an image built
+# by hand, adopts it. A new account does not, so the owner checks before the apply that adds it.
+import {
+  for_each = var.adopt_imagebuilder_role ? toset(["arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/aws-service-role/imagebuilder.amazonaws.com/AWSServiceRoleForImageBuilder"]) : toset([])
+  to       = module.bootstrap.aws_iam_service_linked_role.imagebuilder
+  id       = each.value
+}
+
 output "alarm_topic_arn" {
   description = "The paper account's one alarm topic, which the budget alarm publishes to and the owner subscribes an address to by hand."
   value       = module.bootstrap.alarm_topic_arn
@@ -91,6 +104,11 @@ output "alarm_topic_arn" {
 output "apply_role_arn" {
   description = "The apply role's ARN, for the paper environment's apply role secret."
   value       = module.bootstrap.apply_role_arn
+}
+
+output "vm_change_role_arn" {
+  description = "The VM change role's ARN, for the paper-vm environment's VM change role secret."
+  value       = module.bootstrap.vm_change_role_arn
 }
 
 output "data_role_arn" {
