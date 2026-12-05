@@ -1683,12 +1683,11 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "`ithildin status` shows when the standing pull was stored, and not why, so the steps "
         "tell pulls apart by that stored time.",
         "Every pull these steps call for, a pull again included, keeps three rules.",
-        "1. Before pulling, run `ithildin status --account <a>`. Where it shows a pull standing, "
-        "record on [#479]",
-        "its stored time, the cause it was pulled for and what ends that cause, unless a step "
-        "already recorded that time there. That covers another step's pull as well as a pull "
-        "made for any other cause. Where nothing shows what ends a cause, record it for the "
-        "owner, who records on [#479]",
+        "1. Before pulling, run `ithildin status --account <a>`. Where it shows a pull standing "
+        "whose stored time is not yet recorded on [#479]",
+        "record that time there, the cause it was pulled for and what ends that cause. That "
+        "covers another step's pull as well as a pull made for any other cause. Where nothing "
+        "shows the cause or what ends it, record it for the owner, who records on [#479]",
         "when it ended. Record too that the switch holds for this step until the step's clear, "
         "so a clear made for any other cause waits, as [`ithildin switch clear`]",
         "Where `status` cannot read the switch, pull anyway, and record on [#479]",
@@ -1696,17 +1695,23 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "2. Pull with a `--reason` that names the step and [#479]",
         "Where the pull's output says it landed beside a pull already set, and the first rule "
         "recorded none, record that on [#479]",
-        "Then run `ithildin status --account <a>` again, and record on [#479]",
-        "the stored time it shows, beside the step. Where it shows no stored time, record "
-        '"not read" there, and leave the step\'s clear to the owner.',
-        "3. Before the clear the step calls for, run `ithildin status --account <a>`. Clear only "
-        "where it shows the stored time recorded for the step's latest pull, and every pull and "
-        "cause recorded on [#479]",
-        "for this account since its last clear is recorded there as ended, the step's own need "
-        "included. Otherwise clear nothing, and record on [#479]",
-        "that the step's own need has ended and what the switch still waits on. After a clear, "
-        "check that its output names the stored time `status` showed. Where it names another, "
-        "pull again at once under these rules, and record on [#479]",
+        "as another cause's pull, for the owner. Then run `ithildin status --account <a>` again. "
+        "Where it shows a stored time, record it on [#479]",
+        "beside the step. Where it shows `kill switch: not pulled`, pull again under these rules. "
+        'Where it cannot read the switch, record "not read" there, and leave the step\'s clear to '
+        "the owner.",
+        "3. When the step's need ends, record that on [#479]",
+        "first, then run `ithildin status --account <a>`. Clear only where it shows a stored time "
+        "recorded on [#479]",
+        "for this account since its last clear, and every pull and cause recorded there since "
+        "that clear is recorded as ended. Otherwise clear nothing, and record on [#479]",
+        "what the switch still waits on. Whoever ends a cause recorded there records on [#479]",
+        "that it ended, and whoever records the last one runs this rule and clears, or leaves the "
+        "clear to the owner. After a clear, check that its output names the second `status` "
+        "showed, which the clear ends with `+00:00` where `status` ends it with `Z`. Where it "
+        "names another, the clear deleted another cause's pull, so pull again at once under these "
+        "rules, and record that pull's stored time on [#479]",
+        "as a cause for the owner, who records when it ended.",
     ):
         assert said in pulls, said
     rule = "under [the rule for every pull in these steps](#every-kill-switch-pull-in-these-steps)"
@@ -1733,14 +1738,19 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert len(re.findall(r"^   \d\. ", routes, re.M)) == 4
     assert "Closing all four needs" in deployment
     assert (
-        "the approval of a VM change run, admin over the `paper-vm` environment and the bypass "
-        "of `main`'s ruleset, moved to an identity" in deployment
+        "the approval of a VM change run, admin over the `paper-vm` environment and over "
+        "`main`'s ruleset, moved to an identity" in deployment
     )
-    assert "in a change that raises paper's VM group above a capacity of 0, as [#487]" in deployment
-    assert "or that launches an instance from its template, then do the same" in deployment
     assert (
-        "that no session approves a run, and that no session changes the `paper-vm` "
-        "environment's reviewers or the bypass of `main`'s ruleset stand in the way" in deployment
+        "in a change that starts an instance holding the VM's role, such as one that raises "
+        "paper's VM group above a capacity of 0, as [#487]" in deployment
+    )
+    assert "or launches an instance from its template, then do the same" in deployment
+    assert (
+        "beside the rule in [CLAUDE.md](../../CLAUDE.md#committing) that no session uses the "
+        "owner's bypass of `main`'s ruleset. No written rule stops a session on that login from "
+        "changing the `paper-vm` environment, such as ticking its administrator bypass, or from "
+        "changing `main`'s ruleset." in deployment
     )
     # A clear anywhere waits on a guard step's pull that has not ended.
     clear_cmd = section("###### `ithildin switch clear --account <a> --reason <why>`")
@@ -1750,9 +1760,17 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         in clear_cmd
     )
     assert (
-        "recorded and that is not yet recorded as ended. Where one stands, clear nothing, "
-        "because the switch holds that step's stop too" in clear_cmd
+        "made and whose need is not yet recorded there as ended. Where one stands, clear nothing, "
+        "and record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) that the cause "
+        "this clear was for has ended, so that step's clear can go ahead" in clear_cmd
     )
+    assert "The command checks that every release still running reads" in clear_cmd
+    for route in (
+        "A set kill switch is cleared only after the check of [#479]",
+        "Make the check of [#479](https://github.com/l3a0/ithildin-runtime/issues/479) that "
+        "[`ithildin switch clear`]",
+    ):
+        assert route in page, route
     assert (
         "by the owner, or on shadow and paper by the operator, after the check of [#479]"
         "(https://github.com/l3a0/ithildin-runtime/issues/479) that [`ithildin switch clear`]"
@@ -1762,6 +1780,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "entry 9, which puts every step that changes a service control policy" in design
     assert "stands with five conditions on every root sign-in" in design
     assert "and every setup step that signs in to the management account as its root user" in design
+    assert (
+        "`### Operator` in team-charter.md, and the management account's root user's row" in design
+    )
+    assert "gives the operator a credential that cannot read the key" in design
     assert "or as any principal there that may change a policy" in where
     assert "because its cache under `~/.aws/login/cache/` can mint fresh credentials" in where
     assert "signed in to its console in a private window while no agent session runs" in design
@@ -1781,8 +1803,8 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     )
     assert "let `infra.yml`'s `tofu apply (paper VM)` job boot it" in deployment
     assert (
-        "Only the rules that the owner alone merges, that no session approves a run, and that no "
-        "session changes" in deployment
+        "Only the rules that the owner alone merges and that no session approves a run stand in "
+        "the way" in deployment
     )
     assert "approve its run in the `paper-vm` GitHub environment" in deployment
     assert (
