@@ -6,10 +6,13 @@ the version the group named before it started. So the shadow apply job does four
 
 1. `classify` reads the job's saved plan, as `tofu show -json` prints it, and prints what
    the apply will do to the VM, `create`, `refresh` or `none`, and the template's newest
-   version before the apply. `create` is a plan that creates the group or raises its
-   capacity, and `refresh` one that changes the launch template of a group that exists.
-   It refuses a plan that deletes or replaces the group or the template, which the apply
-   role could not carry out.
+   version before the apply. `create` is a plan that creates the group with a VM or raises
+   its capacity, a capacity the plan does not know yet counting as a VM, and `refresh` one
+   that changes the launch template of a group that exists.
+   It refuses a plan that deletes, replaces or forgets the group, the template or a
+   resource of the VM's network. The apply role could not carry out a delete, and a forget
+   leaves the old one running outside the state, beside a new one where the plan also
+   creates it. Its error has one line for each address it refuses.
 2. `wait-create` waits, after such an apply, until the group's VM is in service, which it
    is only once the VM completed its launch hook.
 3. `refresh` starts an instance refresh when the apply made a newer template version than
@@ -49,8 +52,33 @@ import sys
 import time
 from collections.abc import Callable, Sequence
 
-GROUP = "aws_autoscaling_group.vm"
-TEMPLATE = "aws_launch_template.vm"
+# The addresses infra/shadow's call of infra/modules/vm gives the group and the template.
+# tests/test_vm_rollout.py holds them to that call.
+GROUP = "module.vm.aws_autoscaling_group.vm"
+TEMPLATE = "module.vm.aws_launch_template.vm"
+# Every kind infra/modules/vm declares that leaves the state only by a delete: the VM's
+# network, its template and its group. The apply role may delete none of them, so a plan
+# that deletes, replaces or forgets one is refused at any address, before the apply
+# creates anything.
+# A later change that drops or mistypes a moved block then stops here rather than part way
+# through the apply. A revert of the move into
+# infra/modules/vm keeps this, as docs/what-a-person-runs.md's "Roll back a bad apply on
+# shadow" says. tests/test_vm_rollout.py holds the list to the module. The image build's
+# records are left out: they leave the state by a forget, as they are meant to.
+KINDS = (
+    "aws_vpc",
+    "aws_internet_gateway",
+    "aws_subnet",
+    "aws_route_table",
+    "aws_route_table_association",
+    "aws_vpc_endpoint",
+    "aws_security_group",
+    "aws_launch_template",
+    "aws_autoscaling_group",
+)
+# The actions a plan may take on a resource of those kinds. A delete, a replace and a
+# forget are each refused.
+ALLOWED = {"no-op", "read", "create", "update"}
 POLL = 30.0
 # AWS's terminal states of an instance refresh.
 ENDED = {"Successful", "Failed", "Cancelled", "RollbackSuccessful", "RollbackFailed"}
@@ -77,22 +105,58 @@ def aws(args: Sequence[str]) -> dict:
     return json.loads(done.stdout or "{}")
 
 
+def refusal(change: dict) -> str:
+    """The error line for a change shadow's apply job may not make, as GitHub shows it."""
+    actions = change["change"]["actions"]
+    if "forget" in actions:
+        done = "forgets"
+    elif "delete" in actions and "create" in actions:
+        done = "replaces"
+    elif "delete" in actions:
+        done = "deletes"
+    else:
+        done = "plans " + ", ".join(actions) + " on"
+    what = change["address"]
+    if change.get("deposed"):
+        what = f"the old object an unfinished replacement left at {what}"
+    return (
+        f"::error::the plan {done} {what}, which shadow's apply job may not do."
+        ' docs/what-a-person-runs.md\'s "Roll back a bad apply on shadow" says why, and what to do'
+    )
+
+
 def classify(plan: dict) -> tuple[str, int]:
     """What the plan does to the VM, and the template's newest version before it."""
+    # Every refused address gets its own line, so one run names all the owner must clear.
+    refused = [
+        refusal(change)
+        for change in plan.get("resource_changes", [])
+        if (change.get("type") in KINDS or change["address"] in (GROUP, TEMPLATE))
+        and not set(change["change"]["actions"]) <= ALLOWED
+    ]
+    if refused:
+        raise SystemExit("\n".join(refused))
     changes = {
         change["address"]: change["change"]
         for change in plan.get("resource_changes", [])
         if change["address"] in (GROUP, TEMPLATE)
     }
-    for address, change in changes.items():
-        if "delete" in change["actions"]:
-            raise SystemExit(f"the plan deletes or replaces {address}, which no apply may do")
     before = (changes.get(TEMPLATE, {}).get("before") or {}).get("latest_version") or 0
     group = changes.get(GROUP, {})
     if "create" in group.get("actions", []):
-        return "create", int(before)
+        # A group the plan creates at a capacity it states as 0 has no VM to wait for, and
+        # it names the template's newest version from the start, so check passes on it
+        # whatever the template does. A capacity the plan does not know yet is absent from
+        # after, and counts as a VM.
+        stated = (group.get("after") or {}).get("desired_capacity")
+        return ("none" if stated == 0 else "create"), int(before)
     capacity = [(group.get(k) or {}).get("desired_capacity") or 0 for k in ("before", "after")]
-    if group.get("actions") == ["update"] and capacity[1] > capacity[0]:
+    # As for a create, a capacity the plan does not know yet counts as a VM, so a raise from
+    # 0. Where a VM already runs, the template's change still decides.
+    unknown = (group.get("after_unknown") or {}).get("desired_capacity") is True
+    if group.get("actions") == ["update"] and (
+        (unknown and capacity[0] == 0) or capacity[1] > capacity[0]
+    ):
         return "create", int(before)
     if changes.get(TEMPLATE, {}).get("actions") == ["update"]:
         return "refresh", int(before)

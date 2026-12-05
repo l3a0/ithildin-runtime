@@ -1,0 +1,259 @@
+{
+  "Statement": [
+    {
+      "Action": [
+        "iam:PassRole"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": "ec2.amazonaws.com"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:iam::000000000000:role/ithildin-paper-vm",
+        "arn:aws:iam::000000000000:role/ithildin-paper-image"
+      ],
+      "Sid": "PassTheVMsAndTheImageBuildsRolesToEC2"
+    },
+    {
+      "Action": [
+        "imagebuilder:CreateComponent",
+        "imagebuilder:CreateImageRecipe",
+        "imagebuilder:CreateDistributionConfiguration",
+        "imagebuilder:CreateInfrastructureConfiguration",
+        "imagebuilder:UpdateInfrastructureConfiguration",
+        "imagebuilder:UpdateDistributionConfiguration",
+        "imagebuilder:CreateImage",
+        "imagebuilder:GetComponent",
+        "imagebuilder:GetImageRecipe",
+        "imagebuilder:GetDistributionConfiguration",
+        "imagebuilder:GetInfrastructureConfiguration",
+        "imagebuilder:GetImage",
+        "imagebuilder:TagResource",
+        "imagebuilder:UntagResource",
+        "imagebuilder:ListTagsForResource"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:imagebuilder:us-east-1:000000000000:*/ithildin-paper-vm*"
+      ],
+      "Sid": "BuildTheVMsImage"
+    },
+    {
+      "Action": [
+        "imagebuilder:GetWorkflow",
+        "iam:GetInstanceProfile"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:imagebuilder:us-east-1:aws:workflow/*",
+        "arn:aws:iam::000000000000:instance-profile/ithildin-paper-image"
+      ],
+      "Sid": "ReadImageBuildersWorkflowAndTheBuildsProfile"
+    },
+    {
+      "Action": [
+        "ec2:DescribeVpcs",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeNetworkAcls",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSecurityGroupRules",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribePrefixLists",
+        "ec2:DescribeLaunchTemplates",
+        "ec2:DescribeLaunchTemplateVersions",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstanceTypes",
+        "ec2:DescribeInstanceTypeOfferings",
+        "ec2:DescribeTags",
+        "autoscaling:DescribeAutoScalingGroups",
+        "autoscaling:DescribeLifecycleHooks",
+        "autoscaling:DescribeInstanceRefreshes",
+        "autoscaling:DescribeScalingActivities",
+        "autoscaling:DescribeTags",
+        "cloudwatch:DescribeAlarms"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "ReadTheVMsNetworkTemplateImagesAndGroup"
+    },
+    {
+      "Action": [
+        "ec2:CreateVpc"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/ithildin:environment": "paper"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:000000000000:vpc/*"
+      ],
+      "Sid": "CreateTheVMsVPCWithPapersTag"
+    },
+    {
+      "Action": [
+        "ec2:CreateInternetGateway",
+        "ec2:CreateSubnet",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateVpcEndpoint",
+        "ec2:CreateLaunchTemplate"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:RequestTag/ithildin:environment": "paper"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:000000000000:internet-gateway/*",
+        "arn:aws:ec2:us-east-1:000000000000:subnet/*",
+        "arn:aws:ec2:us-east-1:000000000000:route-table/*",
+        "arn:aws:ec2:us-east-1:000000000000:security-group/*",
+        "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/*",
+        "arn:aws:ec2:us-east-1:000000000000:launch-template/*"
+      ],
+      "Sid": "CreateTheVMsNetworkAndTemplateWithPapersTag"
+    },
+    {
+      "Action": [
+        "ec2:AttachInternetGateway",
+        "ec2:CreateSubnet",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateVpcEndpoint",
+        "ec2:ModifyVpcAttribute",
+        "ec2:ModifySubnetAttribute",
+        "ec2:CreateRoute",
+        "ec2:ReplaceRoute",
+        "ec2:AssociateRouteTable",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:ModifyVpcEndpoint",
+        "ec2:CreateLaunchTemplateVersion",
+        "ec2:RunInstances"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ithildin:environment": "paper"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:000000000000:vpc/*",
+        "arn:aws:ec2:us-east-1:000000000000:internet-gateway/*",
+        "arn:aws:ec2:us-east-1:000000000000:subnet/*",
+        "arn:aws:ec2:us-east-1:000000000000:route-table/*",
+        "arn:aws:ec2:us-east-1:000000000000:security-group/*",
+        "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/*",
+        "arn:aws:ec2:us-east-1:000000000000:launch-template/*"
+      ],
+      "Sid": "ChangeTheVMsNetworkAndTemplateWhereTagged"
+    },
+    {
+      "Action": [
+        "ec2:CreateTags"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "ec2:CreateAction": [
+            "CreateVpc",
+            "CreateInternetGateway",
+            "CreateSubnet",
+            "CreateRouteTable",
+            "CreateSecurityGroup",
+            "CreateVpcEndpoint",
+            "CreateLaunchTemplate",
+            "RunInstances"
+          ]
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:000000000000:vpc/*",
+        "arn:aws:ec2:us-east-1:000000000000:internet-gateway/*",
+        "arn:aws:ec2:us-east-1:000000000000:subnet/*",
+        "arn:aws:ec2:us-east-1:000000000000:route-table/*",
+        "arn:aws:ec2:us-east-1:000000000000:security-group/*",
+        "arn:aws:ec2:us-east-1:000000000000:vpc-endpoint/*",
+        "arn:aws:ec2:us-east-1:000000000000:launch-template/*",
+        "arn:aws:ec2:us-east-1:000000000000:instance/*",
+        "arn:aws:ec2:us-east-1:000000000000:volume/*",
+        "arn:aws:ec2:us-east-1:000000000000:network-interface/*"
+      ],
+      "Sid": "TagOnlyWhileCreating"
+    },
+    {
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Condition": {
+        "ArnLike": {
+          "ec2:LaunchTemplate": "arn:aws:ec2:us-east-1:000000000000:launch-template/*"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1:000000000000:instance/*",
+        "arn:aws:ec2:us-east-1:000000000000:volume/*",
+        "arn:aws:ec2:us-east-1:000000000000:network-interface/*"
+      ],
+      "Sid": "LaunchFromALaunchTemplate"
+    },
+    {
+      "Action": [
+        "ec2:RunInstances"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/ithildin:environment": "paper",
+          "ec2:Owner": "000000000000"
+        }
+      },
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:ec2:us-east-1::image/*"
+      ],
+      "Sid": "LaunchTheImagesThisAccountBakesForTheVM"
+    },
+    {
+      "Action": [
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:UpdateAutoScalingGroup",
+        "autoscaling:PutLifecycleHook",
+        "autoscaling:CreateOrUpdateTags",
+        "autoscaling:StartInstanceRefresh"
+      ],
+      "Effect": "Allow",
+      "Resource": [
+        "arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:*:autoScalingGroupName/ithildin-paper-vm"
+      ],
+      "Sid": "ManageTheVMsGroupAndRefresh"
+    },
+    {
+      "Action": [
+        "autoscaling:CreateAutoScalingGroup"
+      ],
+      "Condition": {
+        "Bool": {
+          "autoscaling:LaunchTemplateVersionSpecified": "false"
+        }
+      },
+      "Effect": "Deny",
+      "Resource": [
+        "*"
+      ],
+      "Sid": "RefuseAGroupOnTheLatestOrDefaultTemplate"
+    }
+  ],
+  "Version": "2012-10-17"
+}
