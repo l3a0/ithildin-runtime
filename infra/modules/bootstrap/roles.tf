@@ -1,5 +1,5 @@
 # Every role an environment runs, the two permissions boundaries the session-ready check's
-# roles take, and, where the apply role changes the VM, its managed policy of VM grants. Each
+# roles take, and the managed policy of VM grants its VM change credential holds. Each
 # process role's grant comes from 07-deployment.md's "Rule 5: the runtime's credential does
 # only what the rules need", narrowed to the calls its code makes at the commit that last
 # changed it. A row of that table no code calls yet is left out, so a component that starts a
@@ -15,19 +15,24 @@
 #    session-ready check's two roles, each created only with its boundary attached.
 # 2. The deploy role, for the deploy job #322 adds beside #319's publish job, in the
 #    environment's GitHub environment. Only an environment with a deploy_workflow has one.
-# 3. The VM's role, which the environment's VM holds through its instance profile.
-#    Where apply_changes_vm is set, the image build's role too, which EC2 Image Builder's
-#    build instance holds through its own instance profile while it bakes the VM's image.
-# 4. One role per process that calls AWS, each trusting only the VM's role by its exact
+# 3. The VM change role, where apply_changes_vm is false, as on paper, for the job of
+#    .github/workflows/infra.yml that changes the VM in the <environment>-vm GitHub
+#    environment, behind the owner's approval. Where apply_changes_vm is set, as on shadow,
+#    the apply role changes the VM and there is no VM change role.
+# 4. The VM's role, which the environment's VM holds through its instance profile, and the
+#    image build's role, which EC2 Image Builder's build instance holds through its own
+#    instance profile while it bakes the VM's image. Each account bakes the image it launches.
+# 5. One role per process that calls AWS, each trusting only the VM's role by its exact
 #    ARN: the supervisor and the seven workers. The forwarder calls no AWS service, so it
 #    has none.
-# 5. Where another environment promotes into this one, the promotion job's role and the
+# 6. Where another environment promotes into this one, the promotion job's role and the
 #    route of the promotion check, which promotion.tf holds.
 #
 # Three inputs set how an environment differs. apply_changes_vm makes the apply role the VM
-# change credential, as on shadow, simulated_broker grants execution the simulated
-# broker's log, as shadow builds it, and replay_reads grants monitoring the caps and
-# release blobs the replay of each decision copies, as shadow compares. Paper sets none.
+# change credential, as on shadow, rather than a role of its own, simulated_broker grants
+# execution the simulated broker's log, as shadow builds it, and replay_reads grants
+# monitoring the caps and release blobs the replay of each decision copies, as shadow
+# compares. Paper sets none.
 
 locals {
   # The repository's subject template includes repo, context and job_workflow_ref, as
@@ -37,6 +42,10 @@ locals {
 
   apply_subject  = "${local.github_subject_prefix}:environment:${local.environment}:job_workflow_ref:${local.workflows}/infra.yml@refs/heads/main"
   deploy_subject = "${local.github_subject_prefix}:environment:${local.environment}:job_workflow_ref:${local.workflows}/${coalesce(var.deploy_workflow, "none")}@refs/heads/main"
+
+  # The VM change role's GitHub environment is the environment's name and -vm, whose one
+  # required reviewer is the owner, as scripts/setup-repo.sh sets it.
+  vm_change_subject = "${local.github_subject_prefix}:environment:${local.environment}-vm:job_workflow_ref:${local.workflows}/infra.yml@refs/heads/main"
 
   # The one account alias runtime/deployment.py's deployment for the environment names.
   account = var.account
@@ -55,15 +64,16 @@ locals {
     route    = "${local.role_arn}/${local.queue_prefix}-session-ready-${local.deployment}-route"
   }
   vm_role = "${local.role_arn}/ithildin-${local.environment}-vm"
-  # The role EC2 Image Builder's build instance holds, where apply_changes_vm is set.
+  # The role EC2 Image Builder's build instance holds.
   image_role = "${local.role_arn}/ithildin-${local.environment}-image"
   # The Auto Scaling group #323 creates, whose launch hook the VM completes.
   vm_group     = "ithildin-${local.environment}-vm"
   vm_group_arn = "arn:aws:autoscaling:us-east-1:${local.account_id}:autoScalingGroup:*:autoScalingGroupName/${local.vm_group}"
 
-  # infra/<environment> tags every EC2 resource it creates for the VM with this tag, at
-  # creation. The VM change credential may tag a resource only while creating it, so it can
-  # change no resource that its environment's configuration did not create.
+  # The configuration that changes the VM, infra/<environment> on shadow, tags every EC2
+  # resource it creates for the VM with this tag, at creation. The VM change credential may
+  # tag a resource only while creating it, so it can change no resource that its
+  # environment's configuration did not create.
   vm_tag_key   = "ithildin:environment"
   vm_tag_value = local.environment
 
@@ -96,7 +106,9 @@ locals {
   # exports, writes anything or names a key, is the only limit on a share with a named
   # account and on the rest, as the preconditions are on the parent. The account's block on
   # public sharing of images, which docs/what-a-person-runs.md's setup checks, also stops a
-  # public share.
+  # public share. Paper's VM change role holds these grants too, and the test refuses such a
+  # distribution with paper's inputs as well as shadow's, for paper's bake, which #486 builds
+  # by calling the module.
   imagebuilder = "arn:aws:imagebuilder:us-east-1:${local.account_id}"
   vm_image     = "ithildin-${local.environment}-vm"
 
@@ -142,7 +154,9 @@ locals {
       # The owner's role alone opens a session on the environment's VM. A command, an
       # association and an Instance Connect key are refused too. A change to the VM's user
       # data, its launch template or its group also runs code on it, which refuse_vm_changes
-      # below refuses to every role here but a VM-changing apply role.
+      # below refuses to every role here but the one that changes the VM: the apply role
+      # where apply_changes_vm is set, and the VM change role where it is not. The promotion
+      # check's route role carries none of these, because it may only send its page.
       Sid    = "RefuseRemoteSessionsAndCommands"
       Effect = "Deny"
       Action = [
@@ -187,7 +201,7 @@ locals {
     },
   ]
 
-  # Every role but the apply role passes no role at all.
+  # Every role but the apply role and the VM change role passes no role at all.
   refuse_passing = {
     Sid      = "RefusePassingRoles"
     Effect   = "Deny"
@@ -195,14 +209,16 @@ locals {
     Resource = ["*"]
   }
 
-  # Every role here but a VM-changing apply role is refused each change that runs code on the
-  # VM, or that opens its metadata service to its containers: a launch template or a version
-  # of one, an instance's user data or metadata options, a new root volume, a group, its
-  # refresh, a VM launched outside the group, and a machine image made, copied, restored,
-  # enabled or undeprecated in the account, by EC2 or by EC2 Image Builder, since the apply picks the VM's image from
-  # this account's images by its tags. Where apply_changes_vm is set, as on shadow,
-  # the apply role is the VM change credential. Elsewhere it carries this refusal too, and
-  # #397's VM change role changes the VM, and it alone is spared this refusal.
+  # Every role here but the VM change credential is refused each change that runs code on
+  # the VM, or that opens its metadata service to its containers: a launch template or a
+  # version of one, an instance's user data or metadata options, a new root volume, a group,
+  # its refresh, a VM launched outside the group, and a machine image made, copied,
+  # restored, enabled or undeprecated in the account, by EC2 or by EC2 Image Builder, since
+  # the apply picks the VM's image from this account's images by its tags. Where
+  # apply_changes_vm is set, as on shadow, the apply role is the VM change credential.
+  # Elsewhere the apply role carries this refusal too, and two roles are spared it: the VM
+  # change role, and the promotion check's route role, which carries none of these because
+  # it may only send its page.
   refuse_vm_changes = {
     Sid    = "RefuseChangingTheVM"
     Effect = "Deny"
@@ -723,15 +739,229 @@ resource "aws_iam_role_policy" "apply" {
   })
 }
 
-# The apply role's grants on the VM's network, image, launch template, group and refresh, made
-# only where apply_changes_vm is set. IAM caps the inline policies of one role at 10,240
+# The grants on the VM's network, image, launch template, group and refresh, which the VM
+# change credential holds: the apply role's managed policy where apply_changes_vm is set, and
+# the VM change role's elsewhere. IAM caps the inline policies of one role at 10,240
 # characters, white space aside, and the apply role's grants passed that once #323 added the
-# VM group. So these sit in a managed policy of the apply role's alone, which IAM caps at
-# 6,144. The refusals every role here carries stay in the inline policy above, and a Deny
-# there refuses across both. tests/policies/shadow/apply-vm.json pins this policy as
-# apply.json pins the inline one. The description names no image, because a change to a
-# managed policy's description replaces the policy, which IAM refuses while a role holds it,
-# so tests/shadow.tftest.hcl pins it to the text shadow has applied.
+# VM group. So these sit in a managed policy of the one role alone, which IAM caps at 6,144.
+# The refusals every role here carries stay in the role's inline policy, and a Deny there
+# refuses across both. tests/policies/shadow/apply-vm.json and
+# tests/policies/paper/vm-change-vm.json pin each environment's. Shadow's is the larger and
+# sits near the 6,144-character cap, so a grant that no longer fits goes in a second managed
+# policy, attached through the same lookup in aws_iam_role_policy_attachments_exclusive.each.
+locals {
+  vm_grants = [
+    {
+      # The VM's role to its launch template, and the image build's role to Image
+      # Builder's infrastructure, which hands it to the build instance.
+      Sid       = "PassTheVMsAndTheImageBuildsRolesToEC2"
+      Effect    = "Allow"
+      Action    = ["iam:PassRole"]
+      Resource  = [local.vm_role, local.image_role]
+      Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }
+    },
+    {
+      # Image Builder's records of the VM's image, of every kind, under the VM's name
+      # alone, made, read and changed but never deleted. A failed build leaves its records
+      # in OpenTofu's state, so a later apply that moves a setting outside the image's key,
+      # such as the machine type or a tag, changes them in place.
+      Sid    = "BuildTheVMsImage"
+      Effect = "Allow"
+      Action = [
+        "imagebuilder:CreateComponent",
+        "imagebuilder:CreateImageRecipe",
+        "imagebuilder:CreateDistributionConfiguration",
+        "imagebuilder:CreateInfrastructureConfiguration",
+        "imagebuilder:UpdateInfrastructureConfiguration",
+        "imagebuilder:UpdateDistributionConfiguration",
+        "imagebuilder:CreateImage",
+        "imagebuilder:GetComponent",
+        "imagebuilder:GetImageRecipe",
+        "imagebuilder:GetDistributionConfiguration",
+        "imagebuilder:GetInfrastructureConfiguration",
+        "imagebuilder:GetImage",
+        "imagebuilder:TagResource",
+        "imagebuilder:UntagResource",
+        "imagebuilder:ListTagsForResource",
+      ]
+      Resource = ["${local.imagebuilder}:*/${local.vm_image}*"]
+    },
+    {
+      # The build's default workflow is AWS's, and Image Builder checks the build
+      # instance's profile.
+      Sid    = "ReadImageBuildersWorkflowAndTheBuildsProfile"
+      Effect = "Allow"
+      Action = ["imagebuilder:GetWorkflow", "iam:GetInstanceProfile"]
+      Resource = [
+        "arn:aws:imagebuilder:us-east-1:aws:workflow/*",
+        "arn:aws:iam::${local.account_id}:instance-profile/ithildin-${local.environment}-image",
+      ]
+    },
+    {
+      # Reads EC2 and Auto Scaling give no narrower resource for, and the alarms' state.
+      Sid    = "ReadTheVMsNetworkTemplateImagesAndGroup"
+      Effect = "Allow"
+      Action = [
+        "ec2:DescribeVpcs",
+        "ec2:DescribeVpcAttribute",
+        "ec2:DescribeSubnets",
+        "ec2:DescribeInternetGateways",
+        "ec2:DescribeRouteTables",
+        "ec2:DescribeNetworkAcls",
+        "ec2:DescribeNetworkInterfaces",
+        "ec2:DescribeSecurityGroups",
+        "ec2:DescribeSecurityGroupRules",
+        "ec2:DescribeVpcEndpoints",
+        "ec2:DescribePrefixLists",
+        "ec2:DescribeLaunchTemplates",
+        "ec2:DescribeLaunchTemplateVersions",
+        "ec2:DescribeImages",
+        "ec2:DescribeInstanceTypes",
+        "ec2:DescribeInstanceTypeOfferings",
+        "ec2:DescribeTags",
+        "autoscaling:DescribeAutoScalingGroups",
+        "autoscaling:DescribeLifecycleHooks",
+        "autoscaling:DescribeInstanceRefreshes",
+        "autoscaling:DescribeScalingActivities",
+        "autoscaling:DescribeTags",
+        "cloudwatch:DescribeAlarms",
+      ]
+      Resource = ["*"]
+    },
+    {
+      # Each resource a create makes must carry the environment's tag from the start. The VPC has a
+      # statement of its own, so a create inside a VPC that carries no tag, which names
+      # that VPC too, finds no grant here.
+      Sid       = "CreateTheVMsVPCWith${local.titled}sTag"
+      Effect    = "Allow"
+      Action    = ["ec2:CreateVpc"]
+      Resource  = ["${local.ec2}:vpc/*"]
+      Condition = { StringEquals = { "aws:RequestTag/${local.vm_tag_key}" = local.vm_tag_value } }
+    },
+    {
+      Sid    = "CreateTheVMsNetworkAndTemplateWith${local.titled}sTag"
+      Effect = "Allow"
+      Action = [
+        "ec2:CreateInternetGateway",
+        "ec2:CreateSubnet",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateVpcEndpoint",
+        "ec2:CreateLaunchTemplate",
+      ]
+      Resource = [
+        "${local.ec2}:internet-gateway/*",
+        "${local.ec2}:subnet/*",
+        "${local.ec2}:route-table/*",
+        "${local.ec2}:security-group/*",
+        "${local.ec2}:vpc-endpoint/*",
+        local.vm_template,
+      ]
+      Condition = { StringEquals = { "aws:RequestTag/${local.vm_tag_key}" = local.vm_tag_value } }
+    },
+    {
+      # Each change to a resource already made, and each create inside one, names
+      # resources that carry the environment's tag. A launch from the template names the template,
+      # the subnet and the security group here.
+      Sid    = "ChangeTheVMsNetworkAndTemplateWhereTagged"
+      Effect = "Allow"
+      Action = [
+        "ec2:AttachInternetGateway",
+        "ec2:CreateSubnet",
+        "ec2:CreateRouteTable",
+        "ec2:CreateSecurityGroup",
+        "ec2:CreateVpcEndpoint",
+        "ec2:ModifyVpcAttribute",
+        "ec2:ModifySubnetAttribute",
+        "ec2:CreateRoute",
+        "ec2:ReplaceRoute",
+        "ec2:AssociateRouteTable",
+        "ec2:AuthorizeSecurityGroupEgress",
+        "ec2:RevokeSecurityGroupEgress",
+        "ec2:ModifyVpcEndpoint",
+        "ec2:CreateLaunchTemplateVersion",
+        "ec2:RunInstances",
+      ]
+      Resource  = local.vm_tagged
+      Condition = { StringEquals = { "aws:ResourceTag/${local.vm_tag_key}" = local.vm_tag_value } }
+    },
+    {
+      # The tag goes on only in the call that creates the resource, so no other resource
+      # in the account can be tagged into the statements above.
+      Sid       = "TagOnlyWhileCreating"
+      Effect    = "Allow"
+      Action    = ["ec2:CreateTags"]
+      Resource  = concat(local.vm_tagged, local.vm_launched)
+      Condition = { StringEquals = { "ec2:CreateAction" = local.vm_ec2_create } }
+    },
+    {
+      # Auto Scaling checks that whoever creates the group, changes it or starts its
+      # refresh may launch from its template. The instance, its volume and its network
+      # interface come from a launch template in this account.
+      Sid       = "LaunchFromALaunchTemplate"
+      Effect    = "Allow"
+      Action    = ["ec2:RunInstances"]
+      Resource  = local.vm_launched
+      Condition = { ArnLike = { "ec2:LaunchTemplate" = "${local.ec2}:launch-template/*" } }
+    },
+    {
+      Sid       = "LaunchOnlyImagesAWSOrCanonicalPublish"
+      Effect    = "Allow"
+      Action    = ["ec2:RunInstances"]
+      Resource  = ["arn:aws:ec2:us-east-1::image/*"]
+      Condition = { StringEquals = { "ec2:Owner" = local.image_owners } }
+    },
+    {
+      # The VM's image this account's build made, which carries the environment's tag from
+      # Image Builder's distribution. No role here may make an image or add that tag later.
+      Sid      = "LaunchTheImagesThisAccountBakesForTheVM"
+      Effect   = "Allow"
+      Action   = ["ec2:RunInstances"]
+      Resource = ["arn:aws:ec2:us-east-1::image/*"]
+      Condition = { StringEquals = {
+        "ec2:Owner"                           = local.account_id
+        "aws:ResourceTag/${local.vm_tag_key}" = local.vm_tag_value
+      } }
+    },
+    {
+      # The group, its launch hook and its tags, by its name. A group created with a hook
+      # puts the hook in a second call and sets the group's size in a third, an update.
+      Sid    = "ManageTheVMsGroupAndRefresh"
+      Effect = "Allow"
+      Action = [
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:UpdateAutoScalingGroup",
+        "autoscaling:PutLifecycleHook",
+        "autoscaling:CreateOrUpdateTags",
+        "autoscaling:StartInstanceRefresh",
+      ]
+      Resource = [local.vm_group_arn]
+    },
+    {
+      # The group names a numbered version of its launch template, never $Latest or
+      # $Default, because AWS rolls a refresh back only to a numbered version. The refusal
+      # covers the create alone. The provider's create ends with an update that names no
+      # template, and AWS does not document what this key holds then, so refusing updates
+      # could leave the group half made. No apply updates the group's template, which the
+      # group ignores, and infra/ci/vm_rollout.py's check fails any group off a numbered one.
+      Sid       = "RefuseAGroupOnTheLatestOrDefaultTemplate"
+      Effect    = "Deny"
+      Action    = ["autoscaling:CreateAutoScalingGroup"]
+      Resource  = ["*"]
+      Condition = { Bool = { "autoscaling:LaunchTemplateVersionSpecified" = "false" } }
+    },
+  ]
+
+  # Shadow keeps the grant to launch Canonical's images only until a VM has run on its baked
+  # image, as #457 says. The VM change role never holds it, because a template made under it
+  # names a baked image from its first version.
+  vm_change_grants = [for s in local.vm_grants : s if s.Sid != "LaunchOnlyImagesAWSOrCanonicalPublish"]
+}
+
+# The apply role's managed policy of VM grants, where apply_changes_vm is set. The
+# description names no image, because a change to a managed policy's description replaces
+# the policy, which IAM refuses while a role holds it, so tests/shadow.tftest.hcl pins it to
+# the text shadow has applied.
 resource "aws_iam_policy" "apply_vm" {
   count = var.apply_changes_vm ? 1 : 0
 
@@ -739,208 +969,94 @@ resource "aws_iam_policy" "apply_vm" {
   description = "The ${local.environment} apply role's grants on the VM's network, launch template, group and refresh."
 
   policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.vm_grants
+  })
+}
+
+# -- the VM change role ---------------------------------------------------------------
+
+# Where the apply role is no VM change credential, as on paper, this role changes the VM. Reach
+# to the VM is reach to the environment's broker key, so it trusts only infra.yml on main in
+# the <environment>-vm GitHub environment, whose one required reviewer is the owner, as
+# 07-deployment.md's "Which credentials each runtime account holds" says. It plans and applies
+# infra/<environment>/vm alone, whose state sits under its own key.
+resource "aws_iam_role" "vm_change" {
+  count = var.apply_changes_vm ? 0 : 1
+
+  name = "ithildin-${local.environment}-vm-change"
+
+  assume_role_policy = jsonencode({
     Version = "2012-10-17"
-    Statement = [
+    Statement = [{
+      Effect    = "Allow"
+      Principal = { Federated = local.github_oidc_provider_arn }
+      Action    = "sts:AssumeRoleWithWebIdentity"
+      Condition = {
+        StringEquals = {
+          "token.actions.githubusercontent.com:aud" = "sts.amazonaws.com"
+          "token.actions.githubusercontent.com:sub" = local.vm_change_subject
+        }
+      }
+    }]
+  })
+
+  depends_on = [aws_iam_openid_connect_provider.github]
+}
+
+# Its own state and lock, which the managed policy below leaves out, since that policy sits
+# near IAM's 6,144 characters, and every refusal the other roles carry but the refusal of VM
+# changes. It passes the VM's role and the image build's role and no other, and the managed
+# policy passes those two to EC2 alone.
+resource "aws_iam_role_policy" "vm_change" {
+  count = var.apply_changes_vm ? 0 : 1
+
+  name = "change-${local.environment}s-vm"
+  role = aws_iam_role.vm_change[0].name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = concat([
       {
-        # The VM's role to its launch template, and the image build's role to Image
-        # Builder's infrastructure, which hands it to the build instance.
-        Sid       = "PassTheVMsAndTheImageBuildsRolesToEC2"
-        Effect    = "Allow"
-        Action    = ["iam:PassRole"]
-        Resource  = [local.vm_role, local.image_role]
-        Condition = { StringEquals = { "iam:PassedToService" = "ec2.amazonaws.com" } }
-      },
-      {
-        # Image Builder's records of the VM's image, of every kind, under the VM's name
-        # alone, made, read and changed but never deleted. A failed build leaves its records
-        # in OpenTofu's state, so a later apply that moves a setting outside the image's key,
-        # such as the machine type or a tag, changes them in place.
-        Sid    = "BuildTheVMsImage"
-        Effect = "Allow"
-        Action = [
-          "imagebuilder:CreateComponent",
-          "imagebuilder:CreateImageRecipe",
-          "imagebuilder:CreateDistributionConfiguration",
-          "imagebuilder:CreateInfrastructureConfiguration",
-          "imagebuilder:UpdateInfrastructureConfiguration",
-          "imagebuilder:UpdateDistributionConfiguration",
-          "imagebuilder:CreateImage",
-          "imagebuilder:GetComponent",
-          "imagebuilder:GetImageRecipe",
-          "imagebuilder:GetDistributionConfiguration",
-          "imagebuilder:GetInfrastructureConfiguration",
-          "imagebuilder:GetImage",
-          "imagebuilder:TagResource",
-          "imagebuilder:UntagResource",
-          "imagebuilder:ListTagsForResource",
-        ]
-        Resource = ["${local.imagebuilder}:*/${local.vm_image}*"]
-      },
-      {
-        # The build's default workflow is AWS's, and Image Builder checks the build
-        # instance's profile.
-        Sid    = "ReadImageBuildersWorkflowAndTheBuildsProfile"
-        Effect = "Allow"
-        Action = ["imagebuilder:GetWorkflow", "iam:GetInstanceProfile"]
-        Resource = [
-          "arn:aws:imagebuilder:us-east-1:aws:workflow/*",
-          "arn:aws:iam::${local.account_id}:instance-profile/ithildin-${local.environment}-image",
-        ]
-      },
-      {
-        # Reads EC2 and Auto Scaling give no narrower resource for, and the alarms' state.
-        Sid    = "ReadTheVMsNetworkTemplateImagesAndGroup"
-        Effect = "Allow"
-        Action = [
-          "ec2:DescribeVpcs",
-          "ec2:DescribeVpcAttribute",
-          "ec2:DescribeSubnets",
-          "ec2:DescribeInternetGateways",
-          "ec2:DescribeRouteTables",
-          "ec2:DescribeNetworkAcls",
-          "ec2:DescribeNetworkInterfaces",
-          "ec2:DescribeSecurityGroups",
-          "ec2:DescribeSecurityGroupRules",
-          "ec2:DescribeVpcEndpoints",
-          "ec2:DescribePrefixLists",
-          "ec2:DescribeLaunchTemplates",
-          "ec2:DescribeLaunchTemplateVersions",
-          "ec2:DescribeImages",
-          "ec2:DescribeInstanceTypes",
-          "ec2:DescribeInstanceTypeOfferings",
-          "ec2:DescribeTags",
-          "autoscaling:DescribeAutoScalingGroups",
-          "autoscaling:DescribeLifecycleHooks",
-          "autoscaling:DescribeInstanceRefreshes",
-          "autoscaling:DescribeScalingActivities",
-          "autoscaling:DescribeTags",
-          "cloudwatch:DescribeAlarms",
-        ]
-        Resource = ["*"]
-      },
-      {
-        # Each resource a create makes must carry the environment's tag from the start. The VPC has a
-        # statement of its own, so a create inside a VPC that carries no tag, which names
-        # that VPC too, finds no grant here.
-        Sid       = "CreateTheVMsVPCWith${local.titled}sTag"
-        Effect    = "Allow"
-        Action    = ["ec2:CreateVpc"]
-        Resource  = ["${local.ec2}:vpc/*"]
-        Condition = { StringEquals = { "aws:RequestTag/${local.vm_tag_key}" = local.vm_tag_value } }
-      },
-      {
-        Sid    = "CreateTheVMsNetworkAndTemplateWith${local.titled}sTag"
-        Effect = "Allow"
-        Action = [
-          "ec2:CreateInternetGateway",
-          "ec2:CreateSubnet",
-          "ec2:CreateRouteTable",
-          "ec2:CreateSecurityGroup",
-          "ec2:CreateVpcEndpoint",
-          "ec2:CreateLaunchTemplate",
-        ]
-        Resource = [
-          "${local.ec2}:internet-gateway/*",
-          "${local.ec2}:subnet/*",
-          "${local.ec2}:route-table/*",
-          "${local.ec2}:security-group/*",
-          "${local.ec2}:vpc-endpoint/*",
-          local.vm_template,
-        ]
-        Condition = { StringEquals = { "aws:RequestTag/${local.vm_tag_key}" = local.vm_tag_value } }
-      },
-      {
-        # Each change to a resource already made, and each create inside one, names
-        # resources that carry the environment's tag. A launch from the template names the template,
-        # the subnet and the security group here.
-        Sid    = "ChangeTheVMsNetworkAndTemplateWhereTagged"
-        Effect = "Allow"
-        Action = [
-          "ec2:AttachInternetGateway",
-          "ec2:CreateSubnet",
-          "ec2:CreateRouteTable",
-          "ec2:CreateSecurityGroup",
-          "ec2:CreateVpcEndpoint",
-          "ec2:ModifyVpcAttribute",
-          "ec2:ModifySubnetAttribute",
-          "ec2:CreateRoute",
-          "ec2:ReplaceRoute",
-          "ec2:AssociateRouteTable",
-          "ec2:AuthorizeSecurityGroupEgress",
-          "ec2:RevokeSecurityGroupEgress",
-          "ec2:ModifyVpcEndpoint",
-          "ec2:CreateLaunchTemplateVersion",
-          "ec2:RunInstances",
-        ]
-        Resource  = local.vm_tagged
-        Condition = { StringEquals = { "aws:ResourceTag/${local.vm_tag_key}" = local.vm_tag_value } }
-      },
-      {
-        # The tag goes on only in the call that creates the resource, so no other resource
-        # in the account can be tagged into the statements above.
-        Sid       = "TagOnlyWhileCreating"
-        Effect    = "Allow"
-        Action    = ["ec2:CreateTags"]
-        Resource  = concat(local.vm_tagged, local.vm_launched)
-        Condition = { StringEquals = { "ec2:CreateAction" = local.vm_ec2_create } }
-      },
-      {
-        # Auto Scaling checks that whoever creates the group, changes it or starts its
-        # refresh may launch from its template. The instance, its volume and its network
-        # interface come from a launch template in this account.
-        Sid       = "LaunchFromALaunchTemplate"
-        Effect    = "Allow"
-        Action    = ["ec2:RunInstances"]
-        Resource  = local.vm_launched
-        Condition = { ArnLike = { "ec2:LaunchTemplate" = "${local.ec2}:launch-template/*" } }
-      },
-      {
-        Sid       = "LaunchOnlyImagesAWSOrCanonicalPublish"
-        Effect    = "Allow"
-        Action    = ["ec2:RunInstances"]
-        Resource  = ["arn:aws:ec2:us-east-1::image/*"]
-        Condition = { StringEquals = { "ec2:Owner" = local.image_owners } }
-      },
-      {
-        # The VM's image this account's build made, which carries the environment's tag from
-        # Image Builder's distribution. No role here may make an image or add that tag later.
-        Sid      = "LaunchTheImagesThisAccountBakesForTheVM"
+        Sid      = "ListTheStateBucket"
         Effect   = "Allow"
-        Action   = ["ec2:RunInstances"]
-        Resource = ["arn:aws:ec2:us-east-1::image/*"]
-        Condition = { StringEquals = {
-          "ec2:Owner"                           = local.account_id
-          "aws:ResourceTag/${local.vm_tag_key}" = local.vm_tag_value
-        } }
+        Action   = ["s3:ListBucket"]
+        Resource = ["arn:aws:s3:::${var.state_bucket}"]
       },
       {
-        # The group, its launch hook and its tags, by its name. A group created with a hook
-        # puts the hook in a second call and sets the group's size in a third, an update.
-        Sid    = "ManageTheVMsGroupAndRefresh"
+        Sid    = "ReadAndWriteInfra${local.titled}VMsStateAndLock"
         Effect = "Allow"
-        Action = [
-          "autoscaling:CreateAutoScalingGroup",
-          "autoscaling:UpdateAutoScalingGroup",
-          "autoscaling:PutLifecycleHook",
-          "autoscaling:CreateOrUpdateTags",
-          "autoscaling:StartInstanceRefresh",
+        Action = ["s3:GetObject", "s3:PutObject"]
+        Resource = [
+          "arn:aws:s3:::${var.state_bucket}/${local.environment}-vm/terraform.tfstate",
+          "arn:aws:s3:::${var.state_bucket}/${local.environment}-vm/terraform.tfstate.tflock",
         ]
-        Resource = [local.vm_group_arn]
       },
       {
-        # The group names a numbered version of its launch template, never $Latest or
-        # $Default, because AWS rolls a refresh back only to a numbered version. The refusal
-        # covers the create alone. The provider's create ends with an update that names no
-        # template, and AWS does not document what this key holds then, so refusing updates
-        # could leave the group half made. No apply updates the group's template, which the
-        # group ignores, and infra/ci/vm_rollout.py's check fails any group off a numbered one.
-        Sid       = "RefuseAGroupOnTheLatestOrDefaultTemplate"
-        Effect    = "Deny"
-        Action    = ["autoscaling:CreateAutoScalingGroup"]
-        Resource  = ["*"]
-        Condition = { Bool = { "autoscaling:LaunchTemplateVersionSpecified" = "false" } }
+        Sid      = "ReleaseTheLock"
+        Effect   = "Allow"
+        Action   = ["s3:DeleteObject"]
+        Resource = ["arn:aws:s3:::${var.state_bucket}/${local.environment}-vm/terraform.tfstate.tflock"]
       },
-    ]
+      {
+        Sid         = "RefusePassingAnyOtherRole"
+        Effect      = "Deny"
+        Action      = ["iam:PassRole"]
+        NotResource = [local.vm_role, local.image_role]
+      },
+    ], local.refusals)
+  })
+}
+
+resource "aws_iam_policy" "vm_change" {
+  count = var.apply_changes_vm ? 0 : 1
+
+  name        = "ithildin-${local.environment}-vm-change-vm"
+  description = "The ${local.environment} VM change role's grants on the VM's network, image, launch template, group and refresh."
+
+  policy = jsonencode({
+    Version   = "2012-10-17"
+    Statement = local.vm_change_grants
   })
 }
 
@@ -1096,11 +1212,11 @@ resource "aws_iam_role_policy" "vm" {
 # -- the image build's role ---------------------------------------------------------
 
 # EC2 Image Builder bakes the VM's image, from infra/modules/vm/vm_image.tf, on a build
-# instance that holds this role, only where apply_changes_vm is set. The build reaches the
-# internet for its packages and needs no AWS resource of the environment's.
+# instance that holds this role, in every environment, because each account bakes the image
+# it launches rather than copy another account's, as 07-deployment.md's "Where the VM's
+# image comes from" says. The build reaches the internet for its packages and needs no AWS
+# resource of the environment's.
 resource "aws_iam_role" "image" {
-  count = var.apply_changes_vm ? 1 : 0
-
   name = "ithildin-${local.environment}-image"
 
   assume_role_policy = jsonencode({
@@ -1115,10 +1231,8 @@ resource "aws_iam_role" "image" {
 }
 
 resource "aws_iam_instance_profile" "image" {
-  count = var.apply_changes_vm ? 1 : 0
-
   name = "ithildin-${local.environment}-image"
-  role = aws_iam_role.image[0].name
+  role = aws_iam_role.image.name
 }
 
 # Image Builder runs the build's steps through the Systems Manager agent, so the build
@@ -1126,10 +1240,8 @@ resource "aws_iam_instance_profile" "image" {
 # EC2InstanceProfileForImageBuilder grants, narrowed to the VM's image: its component, the
 # key Image Builder encrypts a component with, its agent's download and its log group.
 resource "aws_iam_role_policy" "image" {
-  count = var.apply_changes_vm ? 1 : 0
-
   name = "build-${local.environment}s-image"
-  role = aws_iam_role.image[0].name
+  role = aws_iam_role.image.name
 
   policy = jsonencode({
     Version = "2012-10-17"
@@ -1190,13 +1302,36 @@ resource "aws_iam_role_policy" "image" {
 }
 
 # Image Builder launches the build instance and makes the image under its service-linked
-# role, which AWS makes on first use only for a caller that may create it. The apply role
-# may not, so it is made here. An account that already holds it adopts it, with shadow's
-# root's adopt_imagebuilder_role, as docs/what-a-person-runs.md's step 3 of "Set it up" says.
+# role, which AWS makes on first use only for a caller that may create it. Neither the apply
+# role nor the VM change role may, so it is made here. An account that already holds it
+# adopts it, with the root's adopt_imagebuilder_role, as docs/what-a-person-runs.md's step 3
+# of "Set it up" says.
 resource "aws_iam_service_linked_role" "imagebuilder" {
-  count = var.apply_changes_vm ? 1 : 0
-
   aws_service_name = "imagebuilder.amazonaws.com"
+}
+
+# The image build's role and Image Builder's service-linked role were made only where
+# apply_changes_vm was set, as one of a count, until every environment baked its own image.
+# These carry shadow's into the addresses they hold now, so shadow's next apply moves them and
+# changes nothing.
+moved {
+  from = aws_iam_role.image[0]
+  to   = aws_iam_role.image
+}
+
+moved {
+  from = aws_iam_instance_profile.image[0]
+  to   = aws_iam_instance_profile.image
+}
+
+moved {
+  from = aws_iam_role_policy.image[0]
+  to   = aws_iam_role_policy.image
+}
+
+moved {
+  from = aws_iam_service_linked_role.imagebuilder[0]
+  to   = aws_iam_service_linked_role.imagebuilder
 }
 
 # -- Auto Scaling's service-linked role ---------------------------------------------
@@ -1247,7 +1382,7 @@ resource "aws_iam_role_policy" "process" {
   })
 }
 
-# -- each role holds its one inline policy, and the apply role at most one managed one --
+# -- each role holds its one inline policy, and the VM change credential one managed one --
 
 # A policy added outside OpenTofu, inline or attached, is removed at the owner's next apply.
 # tests/test_shadow_bootstrap.py refuses any other policy resource in this configuration.
@@ -1256,8 +1391,9 @@ locals {
     {
       apply = { role = aws_iam_role.apply.name, policy = aws_iam_role_policy.apply.name }
       vm    = { role = aws_iam_role.vm.name, policy = aws_iam_role_policy.vm.name }
+      image = { role = aws_iam_role.image.name, policy = aws_iam_role_policy.image.name }
     },
-    { for r in aws_iam_role.image : "image" => { role = r.name, policy = aws_iam_role_policy.image[0].name } },
+    { for r in aws_iam_role.vm_change : "vm-change" => { role = r.name, policy = aws_iam_role_policy.vm_change[0].name } },
     { for d in aws_iam_role.deploy : "deploy" => { role = d.name, policy = aws_iam_role_policy.deploy[0].name } },
     { for r in aws_iam_role.promotion : "promotion" => { role = r.name, policy = aws_iam_role_policy.promotion[0].name } },
     { for r in aws_iam_role.promotion_route : "promotion-route" => { role = r.name, policy = aws_iam_role_policy.promotion_route[0].name } },
@@ -1276,5 +1412,5 @@ resource "aws_iam_role_policy_attachments_exclusive" "each" {
   for_each = local.inline_policies
 
   role_name   = each.value.role
-  policy_arns = each.key == "apply" ? aws_iam_policy.apply_vm[*].arn : []
+  policy_arns = lookup({ "apply" = aws_iam_policy.apply_vm[*].arn, "vm-change" = aws_iam_policy.vm_change[*].arn }, each.key, [])
 }

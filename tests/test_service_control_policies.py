@@ -197,6 +197,9 @@ ACTS_AS_EXECUTION = ["execution", "vm", "apply", "deploy", "vm-change", "promoti
 # A managed policy of the environment's, such as shadow's apply role's VM grants, rewritten
 # by a new default version.
 POLICY_WRITES = ["iam:CreatePolicyVersion", "iam:SetDefaultPolicyVersion", "iam:DeletePolicy"]
+# Each pinned file that is a managed policy rather than a role, and the role it is attached
+# to: shadow's apply role's VM grants, and paper's VM change role's.
+MANAGED_POLICY_ROLE = {"apply-vm": "apply", "vm-change-vm": "vm-change"}
 
 # Routes to the VM, or to the key, that the bootstrap module's own refusals do not list,
 # so the cases name them here rather than through _module_list.
@@ -293,7 +296,7 @@ def cases(environment: str) -> dict[str, tuple[list[tuple[str, str]], set[str]]]
     roles = [ours(environment, name) for name in ACTS_AS_EXECUTION] + [OWNER]
     managed = [
         f"arn:aws:iam::{ACCOUNT}:policy/ithildin-{environment}-{name}"
-        for name in ("apply-vm", "session-ready-schedule-boundary")
+        for name in (*MANAGED_POLICY_ROLE, "session-ready-schedule-boundary")
     ]
     profile = f"arn:aws:iam::{ACCOUNT}:instance-profile/ithildin-{environment}-vm"
     provider = f"arn:aws:iam::{ACCOUNT}:oidc-provider/token.actions.githubusercontent.com"
@@ -359,7 +362,7 @@ def principals(environment: str) -> set[str]:
     made = {
         ours(environment, pinned.stem)
         for pinned in (PINNED / environment).glob("*.json")
-        if pinned.stem != "apply-vm"  # a managed policy of the apply role, not a role
+        if pinned.stem not in MANAGED_POLICY_ROLE
     }
     # Every role the policy names, whether or not this environment makes it yet.
     named = {ours(environment, name) for name in (*ACTS_AS_EXECUTION, "image")}
@@ -933,7 +936,7 @@ def test_no_pinned_role_is_refused_what_its_own_policy_grants(environment: str) 
     policy = json.loads(_text(environment))
     refused = []
     for pinned in sorted((PINNED / environment).glob("*.json")):
-        who = ours(environment, "apply" if pinned.stem == "apply-vm" else pinned.stem)
+        who = ours(environment, MANAGED_POLICY_ROLE.get(pinned.stem, pinned.stem))
         for statement in _listed_statements(json.loads(pinned.read_text())):
             if statement.get("Effect") != "Allow" or "Action" not in statement:
                 continue

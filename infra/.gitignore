@@ -1,3 +1,7 @@
 .terraform/
 *.tfplan
 *.tfbackend
+# A local copy of an environment's state, such as the errored.tfstate a failed apply
+# writes, names the account in every ARN.
+*.tfstate
+*.tfstate.backup

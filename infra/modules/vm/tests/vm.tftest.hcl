@@ -759,6 +759,31 @@ run "another_environment_builds_its_image_under_its_own_names_and_profile" {
     ])
     error_message = "Paper's image is not named for paper or does not carry paper's tag."
   }
+
+  # The same refusal as shadow's run, with paper's inputs, so no branch on the environment can
+  # share, copy, export, write or name a key for paper's image alone. The region check is the
+  # one shadow's run makes in its own assert, which refuses a copy to another region.
+  assert {
+    condition = alltrue([
+      for d in aws_imagebuilder_distribution_configuration.vm[0].distribution : (
+        d.region == "us-east-1"
+        && length(d.launch_template_configuration) == 0
+        && length(d.container_distribution_configuration) == 0
+        && length(d.fast_launch_configuration) == 0
+        && length(d.s3_export_configuration) == 0
+        && length(d.ssm_parameter_configuration) == 0
+        && length(coalesce(d.license_configuration_arns, [])) == 0
+        && alltrue([
+          for a in d.ami_distribution_configuration : (
+            length(a.launch_permission) == 0
+            && length(coalesce(a.target_account_ids, [])) == 0
+            && a.kms_key_id == null
+          )
+        ])
+      )
+    ])
+    error_message = "Paper's distribution shares, copies, exports, writes or encrypts under a named key, beyond the image in paper's account and region."
+  }
 }
 
 run "a_name_prefix_of_another_environment_is_refused" {
