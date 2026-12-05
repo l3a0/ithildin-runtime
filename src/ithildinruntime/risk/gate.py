@@ -441,9 +441,11 @@ def _quoted_if_market(intent: OrderIntent, snapshot: Snapshot) -> None:
     first, on the instrument's missing mark. It is a halt, not a refusal,
     because the input the order needs is absent (hard limit 3), and a plain
     `Halt`, never a `QuoteFault`, because no quote is at fault. A market-on-close
-    order trades at the close, so it needs no quote.
+    order trades at the close, so it needs no quote, and every other type does.
+    The type is compared by equality, as `_check_intent` compares it, so a type
+    given as a plain string meets the same halt.
     """
-    if intent.type is OrderType.MARKET and intent.instrument not in snapshot.quotes:
+    if intent.type != OrderType.MARKET_ON_CLOSE and intent.instrument not in snapshot.quotes:
         raise Halt(
             f"the order {intent.client_order_id} is a market order for the day, and the "
             f"snapshot of the decision at {snapshot.decision_at.isoformat()} holds no quote of "

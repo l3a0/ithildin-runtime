@@ -72,8 +72,9 @@ def order(
     """An order, market-on-close by default: the type `chan_bollinger` sends.
 
     `snapshot` holds bars alone, and the gate halts on a market order for the
-    day with no quote of its instrument, so a test of a market order for the
-    day passes `market` and builds a quoted snapshot, unless it expects that halt.
+    day with no quote of its instrument, so a test that checks a market order for
+    the day passes `market` and quotes its instrument, unless it expects that halt
+    or an earlier one.
     """
     return OrderIntent(name, strategy, instrument, d(qty), kind, tif)
 

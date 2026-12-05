@@ -743,6 +743,11 @@ HALTS: dict[str, tuple[Callable[[World], World], str]] = {
         "the order new-1 is a market order for the day, and the snapshot of the decision at "
         "2026-11-03T20:40:00.*holds no quote of GLD to judge it at",
     ),
+    "a-market-order-typed-as-a-plain-string": (
+        lambda w: w.at(intent=replace(market(1), type="market", time_in_force="day")),
+        "the order new-1 is a market order for the day, and the snapshot of the decision at "
+        "2026-11-03T20:40:00.*holds no quote of GLD to judge it at",
+    ),
     "a-held-legs-mark-no-later-than-v": (
         lambda w: w.at(book=book({CHAN: {USO: 10}}), snapshot=_late_leg(w.snapshot)),
         "USO has no mark: its newest bar is for 2026-11-02",
@@ -1031,6 +1036,7 @@ ORDERS_ALONE = {
     "a-market-order-with-no-quote",
     "a-market-order-quoted-on-the-other-leg",
     "a-market-sale-that-only-reduces-with-no-quote",
+    "a-market-order-typed-as-a-plain-string",
     "no-order",
     *(name for name in HALTS if name.startswith("an-order-with-an-id-of-")),
 }
