@@ -9,6 +9,7 @@ check that says held whatever it finds fails here.
 
 from __future__ import annotations
 
+import inspect
 import io
 import urllib.request
 from datetime import date
@@ -564,9 +565,18 @@ def test_the_clock_check_fails_each_server_that_gave_no_answer_and_says_why() ->
     def broken(server, *, now):
         raise RuntimeError("a bug")
 
-    assert [line.found for line in drill.clock(SERVERS, broken)] == [
-        "the ask raised RuntimeError"
-    ] * 2
+    lines = drill.clock(SERVERS, broken)
+    assert [line.held for line in lines] == [False, False]
+    assert [line.found for line in lines] == ["the ask raised RuntimeError"] * 2
+
+    def silent(server, *, now):
+        raise time_servers.AskFailed()
+
+    assert drill.clock(SERVERS, silent)[0].found == "the ask gave no reason"
+
+
+def test_the_clock_check_asks_as_the_sampler_asks() -> None:
+    assert inspect.signature(drill.clock).parameters["asked"].default is time_servers.exchange
 
 
 def test_the_clock_check_asks_the_servers_the_sampler_asks_in_each_environment() -> None:
@@ -588,3 +598,24 @@ def test_the_clock_check_reads_the_environment_and_no_credential(monkeypatch, tm
     )
     lines = drill._run("clock", "execution", tmp_path, None)
     assert [line.tried for line in lines] == ["192.0.2.1", "192.0.2.2"]
+
+
+def test_the_runbooks_clock_command_reaches_the_check_and_its_exit_follows_the_lines(
+    monkeypatch,
+) -> None:
+    # The command steps 1 and 3 of `#### Drill the clock's halts on shadow` run in each container.
+    monkeypatch.setattr(drill, "_environment", lambda: "shadow")
+    answers = {"169.254.169.123": True, "time.aws.com.": True}
+    monkeypatch.setattr(
+        drill, "clock", lambda servers: [drill.Line(s.name, answers[s.name], "") for s in servers]
+    )
+    for container in ("ithildin-data-1", "ithildin-execution-2", "ithildin-monitoring-1"):
+        out = io.StringIO()
+        assert drill.main(["clock", "--container", container], out=out) == drill.HELD
+        assert out.getvalue().splitlines() == [
+            "held: 169.254.169.123: ",
+            "held: time.aws.com.: ",
+        ]
+    answers["time.aws.com."] = False
+    argv = ["clock", "--container", "ithildin-data-1"]
+    assert drill.main(argv, out=io.StringIO()) == drill.FAILED

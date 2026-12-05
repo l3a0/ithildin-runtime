@@ -1,6 +1,7 @@
 """The drills a person runs from inside a running container, through the owner's session.
 
-docs/halts-and-drills.md's `## Drills with no alarm` gives the rows, and
+docs/halts-and-drills.md's `## Drills with no alarm` gives the rows of the first
+four, its `### Alarms on operations` the clock's row, and
 docs/what-a-person-runs.md's `### Drill shadow before paper's gate` the steps.
 Each check only asks or reads, and changes nothing. A person runs it in a
 container the host already runs, as that container's own user, with its own
@@ -45,15 +46,17 @@ settings and credential:
    environment names once, through `adapters.time_servers.exchange`, as the
    container's own sampler asks, and holds only where each one answered. It
    judges no bound, because the halt rule does that at each decision, so its
-   line gives the offset and its error for a person to read. Execution's stored
-   halts never show a reading of its own, so this is the record that its
-   container reaches both servers.
+   line gives the offset and its error for a person to read. Execution records
+   a reading only when it halts on the clock, so a healthy reading of its own
+   is recorded nowhere, and this is the record that its container reaches both
+   servers.
 
 It prints one line a check, starting `held` or `FAILED`, and ends with 0 only
 where every check held, 1 where one failed, and 2 where it could not run, such
-as a check this container does not take or settings it cannot read. A check
-reads only the container's own settings and credential, so a container with no
-credential file, as on an environment that runs on one machine, is unrun.
+as a check this container does not take or settings it cannot read. `key`,
+`switch` and `partition` read only the container's own settings and credential,
+so in a container with no credential file, as on an environment that runs on
+one machine, they are unrun.
 """
 
 from __future__ import annotations
