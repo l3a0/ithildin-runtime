@@ -1,6 +1,7 @@
 """The drills a person runs from inside a running container, through the owner's session.
 
-docs/halts-and-drills.md's `## Drills with no alarm` gives the rows, and
+docs/halts-and-drills.md's `## Drills with no alarm` gives the rows of the first
+four, its `### Alarms on operations` the clock's row, and
 docs/what-a-person-runs.md's `### Drill shadow before paper's gate` the steps.
 Each check only asks or reads, and changes nothing. A person runs it in a
 container the host already runs, as that container's own user, with its own
@@ -40,12 +41,22 @@ settings and credential:
    such blob". The listing
    of the live prefix must hold segments, and a segment read again at the
    version its first read named must return the same bytes.
+5. **`clock`**, the time servers' reach, in each container that measures the
+   clock: data's, execution's and monitoring's. It asks each time server the
+   environment names once, through `adapters.time_servers.exchange`, as the
+   container's own sampler asks, and holds only where each one answered. It
+   judges no bound, because the halt rule does that at each decision, so its
+   line gives the offset and its error for a person to read. Execution records
+   a reading only when it halts on the clock, so a healthy reading of its own
+   is recorded nowhere, and this is the record that its container reaches both
+   servers.
 
 It prints one line a check, starting `held` or `FAILED`, and ends with 0 only
 where every check held, 1 where one failed, and 2 where it could not run, such
-as a check this container does not take or settings it cannot read. A check
-reads only the container's own settings and credential, so a container with no
-credential file, as on an environment that runs on one machine, is unrun.
+as a check this container does not take or settings it cannot read. `key`,
+`switch` and `partition` read only the container's own settings and credential,
+so in a container with no credential file, as on an environment that runs on
+one machine, they are unrun.
 """
 
 from __future__ import annotations
@@ -60,11 +71,12 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from ithildinruntime.adapters import AwsClients, S3Store
+from ithildinruntime.adapters.time_servers import TIME_SERVERS, AskFailed, TimeServer, exchange
 from ithildinruntime.core import BlobMissing, StoreError, kill_switch_key
 from ithildinruntime.data.sealed import partition_key
 
@@ -76,13 +88,15 @@ from .units import container_mounts, container_names, execution_files
 __all__ = ["CHECKS", "Line", "main"]
 
 HELD, FAILED, UNRUN = 0, 1, 2
-CHECKS = ("fence", "key", "switch", "partition")
+CHECKS = ("fence", "key", "switch", "partition", "clock")
 # Who may run each check, by the container's component. None means every container.
 _WHERE: Mapping[str, tuple[str, ...] | None] = {
     "fence": None,
     "key": tuple(worker for worker in WORKERS if worker != "execution"),
     "switch": ("execution", "supervisor"),
     "partition": ("data",),
+    # The components whose entry starts a sampler, `runtime.entry`'s `_TIMED`.
+    "clock": ("data", "execution", "monitoring"),
 }
 _METADATA = "http://169.254.169.254"
 _INSTANCE = re.compile(r"i-[0-9a-f]{8,17}")
@@ -371,6 +385,38 @@ def partition(lake: Any, live: Any) -> list[Line]:
     return [*lines, Line(tried, same, found)]
 
 
+Asked = Callable[..., Any]
+
+
+def clock(servers: Sequence[TimeServer], asked: Asked = exchange) -> list[Line]:
+    """One ask of each time server, which holds where it answered and fails naming why not.
+
+    `asked` is `exchange`, called as the sampler calls it, with the wall clock as `now`.
+    """
+    lines = []
+    for server in servers:
+        tried = f"ask time server {server.name} the time, over UDP port {server.port}"
+        try:
+            answer = asked(server, now=lambda: datetime.now(UTC))
+        except AskFailed as error:
+            lines.append(Line(tried, False, str(error) or "the ask gave no reason"))
+        except Exception as error:
+            lines.append(Line(tried, False, f"the ask raised {type(error).__name__}"))
+        else:
+            found = (
+                f"it answered: the clock is {answer.offset_us / 10**6:+.6f} seconds off it, "
+                f"give or take {answer.error_us / 10**6:.6f}"
+            )
+            lines.append(Line(tried, True, found))
+    return lines
+
+
+def time_servers(environment: str) -> tuple[TimeServer, ...]:
+    """The servers a container of `environment` asks, as `runtime.entry` chooses them."""
+    machine = ENVIRONMENTS[environment].machine
+    return machine.time_servers if machine is not None else TIME_SERVERS
+
+
 def main(argv: Sequence[str] | None = None, *, out: Any = None) -> int:
     """Run one check in this container and return its exit code, having printed each line."""
     out = out or sys.stdout
@@ -403,6 +449,8 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None) -> int:
 def _run(check: str, component: str, root: Path, instance: str | None) -> Iterable[Line]:
     if check == "fence":
         return [*metadata(ask), *mounts(root, component, _environment())]
+    if check == "clock":
+        return clock(time_servers(_environment()))
     # Monitoring's file holds a worker's keys and four of its own, which only its reader knows.
     settings = read_monitoring_settings().worker if component == "monitoring" else read_settings()
     place = settings.environment

@@ -112,6 +112,17 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             "paper",
             push=True,
         ),
+        "clock": Drill(
+            "The machine's clock is past its bound of a time server, a server's last answer is "
+            "too old, a server has given no answer, or no time server was asked",
+            "paper",
+            push=True,
+        ),
+        "clock-near": Drill(
+            "The machine's clock nears its bound of a time server, which halts nothing",
+            "paper",
+            push=True,
+        ),
     }
 )
 

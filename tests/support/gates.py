@@ -66,10 +66,24 @@ def order(
     instrument: InstrumentId = GLD,
     strategy: str = CHAN,
     name: str = "new-1",
-    kind: OrderType = OrderType.MARKET,
-    tif: TimeInForce = TimeInForce.DAY,
+    kind: OrderType = OrderType.MARKET_ON_CLOSE,
+    tif: TimeInForce = TimeInForce.CLS,
 ) -> OrderIntent:
+    """An order, market-on-close by default: the type `chan_bollinger` sends.
+
+    `snapshot` holds bars alone, and the gate halts on a market order for the
+    day with no quote of its instrument, so a test that checks a market order for
+    the day passes `market` and quotes its instrument, unless it expects that halt
+    or an earlier one.
+    """
     return OrderIntent(name, strategy, instrument, d(qty), kind, tif)
+
+
+def market(
+    qty: object, instrument: InstrumentId = GLD, strategy: str = CHAN, name: str = "new-1"
+) -> OrderIntent:
+    """A market order for the day."""
+    return order(qty, instrument, strategy, name, OrderType.MARKET, TimeInForce.DAY)
 
 
 def moc(qty: object, instrument: InstrumentId = GLD) -> OrderIntent:

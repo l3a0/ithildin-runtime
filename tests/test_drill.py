@@ -9,6 +9,7 @@ check that says held whatever it finds fails here.
 
 from __future__ import annotations
 
+import inspect
 import io
 import urllib.request
 from datetime import date
@@ -17,10 +18,10 @@ from pathlib import Path
 import pytest
 from botocore.exceptions import ClientError, EndpointConnectionError
 
-from ithildinruntime.adapters import SsmAnswers
+from ithildinruntime.adapters import SsmAnswers, time_servers
 from ithildinruntime.core import BlobMissing, BucketObject, StoreUnavailable
 from ithildinruntime.data.sealed import partition_key
-from ithildinruntime.runtime import drill
+from ithildinruntime.runtime import drill, entry
 from ithildinruntime.runtime.deployment import ENVIRONMENTS, WORKERS
 from ithildinruntime.runtime.units import INSTANCES, container_mounts, container_names
 
@@ -527,3 +528,99 @@ def test_the_partition_check_asks_the_lake_bucket_under_its_prefix(
     [(lake, live)] = asked
     assert (lake._bucket, lake._root) == ("lake-bucket", "lake/prefix/")
     assert live._root != lake._root
+
+
+SERVERS = (time_servers.TimeServer("192.0.2.1", 16), time_servers.TimeServer("192.0.2.2", 64))
+
+
+def _answered(offset_us: int, error_us: int):
+    def asked(server, *, now):
+        assert now().tzinfo is not None
+        return time_servers.Exchange(0, 0, offset_us, error_us, b"")
+
+    return asked
+
+
+def test_the_clock_check_holds_where_each_server_answered_and_gives_its_offset() -> None:
+    lines = drill.clock(SERVERS, _answered(-1_024_000, 1_500))
+    assert [str(line) for line in lines] == [
+        "held: ask time server 192.0.2.1 the time, over UDP port 123: it answered: the clock is "
+        "-1.024000 seconds off it, give or take 0.001500",
+        "held: ask time server 192.0.2.2 the time, over UDP port 123: it answered: the clock is "
+        "-1.024000 seconds off it, give or take 0.001500",
+    ]
+    fast = drill.clock(SERVERS[:1], _answered(3_000_000, 20))
+    assert [str(line) for line in fast] == [
+        "held: ask time server 192.0.2.1 the time, over UDP port 123: it answered: the clock is "
+        "+3.000000 seconds off it, give or take 0.000020",
+    ]
+
+
+def test_the_clock_check_fails_each_server_that_gave_no_answer_and_says_why() -> None:
+    # A clock past its bound still holds here: the check shows reach, and the halt rule judges.
+    def asked(server, *, now):
+        if server.name == "192.0.2.2":
+            raise time_servers.AskFailed("no reply came in time")
+        return time_servers.Exchange(0, 0, 5_000_000, 100, b"")
+
+    lines = drill.clock(SERVERS, asked)
+    assert [line.held for line in lines] == [True, False]
+    assert lines[1].found == "no reply came in time"
+
+    def broken(server, *, now):
+        raise RuntimeError("a bug")
+
+    lines = drill.clock(SERVERS, broken)
+    assert [line.held for line in lines] == [False, False]
+    assert [line.found for line in lines] == ["the ask raised RuntimeError"] * 2
+
+    def silent(server, *, now):
+        raise time_servers.AskFailed()
+
+    assert drill.clock(SERVERS, silent)[0].found == "the ask gave no reason"
+
+
+def test_the_clock_check_asks_as_the_sampler_asks() -> None:
+    assert inspect.signature(drill.clock).parameters["asked"].default is time_servers.exchange
+
+
+def test_the_clock_check_asks_the_servers_the_sampler_asks_in_each_environment() -> None:
+    for name, place in ENVIRONMENTS.items():
+        want = place.machine.time_servers if place.machine else time_servers.TIME_SERVERS
+        assert drill.time_servers(name) == want, name
+    assert drill.time_servers("shadow") == time_servers.TIME_SERVERS
+
+
+def test_the_clock_check_runs_in_each_container_that_measures_the_clock() -> None:
+    assert drill._WHERE["clock"] == entry._TIMED
+
+
+def test_the_clock_check_reads_the_environment_and_no_credential(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(drill, "_environment", lambda: "ci")
+    monkeypatch.setattr(drill, "read_settings", lambda: pytest.fail("no settings are read"))
+    monkeypatch.setattr(
+        drill, "clock", lambda servers: [drill.Line(s.name, True, "") for s in servers]
+    )
+    lines = drill._run("clock", "execution", tmp_path, None)
+    assert [line.tried for line in lines] == ["192.0.2.1", "192.0.2.2"]
+
+
+def test_the_runbooks_clock_command_reaches_the_check_and_its_exit_follows_the_lines(
+    monkeypatch,
+) -> None:
+    # The command steps 1 and 3 of `#### Drill the clock's halts on shadow` run in each container.
+    monkeypatch.setattr(drill, "_environment", lambda: "shadow")
+    answers = {"169.254.169.123": True, "time.aws.com.": True}
+    monkeypatch.setattr(
+        drill, "clock", lambda servers: [drill.Line(s.name, answers[s.name], "") for s in servers]
+    )
+    for container in ("ithildin-data-1", "ithildin-execution-2", "ithildin-monitoring-1"):
+        out = io.StringIO()
+        assert drill.main(["clock", "--container", container], out=out) == drill.HELD
+        assert out.getvalue().splitlines() == [
+            "held: 169.254.169.123: ",
+            "held: time.aws.com.: ",
+        ]
+    answers["time.aws.com."] = False
+    argv = ["clock", "--container", "ithildin-data-1"]
+    assert drill.main(argv, out=io.StringIO()) == drill.FAILED
