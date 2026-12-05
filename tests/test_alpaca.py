@@ -694,6 +694,23 @@ def test_an_answer_nested_too_deep_to_decode_is_unreadable(call) -> None:
         getattr(made, call)()
 
 
+@pytest.mark.parametrize("qty", ["1e999999999", "1e-999999999", "1" * 29, "1e29", "1e-29"])
+def test_a_number_no_account_holds_is_unreadable(qty) -> None:
+    """It would overflow, or round without a word, in the platform's arithmetic."""
+    answer = body(an_order(client=intent().client_order_id, qty=qty))
+    made, _ = broker(Reply(200, answer), Reply(200, answer), Reply(200, body([an_order(qty=qty)])))
+    submitted = made.submit(intent())
+    assert (submitted.outcome, submitted.raw) == (Outcome.UNKNOWN, answer)
+    assert made.lookup(uuid(1)).outcome is Outcome.UNKNOWN
+    with pytest.raises(BrokerUnavailable, match="Unreadable"):
+        made.orders(AT - timedelta(days=1))
+
+
+def test_a_number_of_28_digits_reads() -> None:
+    made, _ = broker(Reply(200, body(an_order(qty="1" * 28))))
+    assert made.lookup(uuid(1)).order.qty == int("1" * 28)  # type: ignore[union-attr]
+
+
 @pytest.mark.parametrize("field", ["id", "symbol", "status", "side"])
 def test_an_order_with_an_empty_field_is_an_unknown_copy_or_fails_the_list(field) -> None:
     made, _ = broker(Reply(200, body(an_order() | {field: ""})))
@@ -703,20 +720,27 @@ def test_an_order_with_an_empty_field_is_an_unknown_copy_or_fails_the_list(field
         made.orders(AT - timedelta(days=1))
 
 
-@pytest.mark.parametrize("call", ["open_orders", "fills"])
-def test_a_list_drops_the_page_that_passes_the_read_limit(monkeypatch, call) -> None:
-    """What a list keeps stays within the limit, so the page that passes it is dropped."""
+@pytest.mark.parametrize("second", ["readable", "repeats an id", "not json"])
+@pytest.mark.parametrize("call", ["open_orders", "fills", "activities"])
+def test_a_list_drops_the_page_that_passes_the_read_limit_unread(monkeypatch, call, second) -> None:
+    """What a list keeps stays within the limit, and the rows before it still count."""
     if call == "open_orders":
         first = [an_order(n, f"o-{n}") for n in range(ORDER_PAGE)]
-        second = [an_order(ORDER_PAGE + 1, "late")]
-    else:
+        rows = {"readable": [an_order(ORDER_PAGE + 1, "late")], "repeats an id": first[-1:]}
+    elif call == "fills":
         first = [a_fill(n) for n in range(RECORD_PAGE)]
-        second = [a_fill(RECORD_PAGE + 1)]
+        rows = {"readable": [a_fill(RECORD_PAGE + 1)], "repeats an id": first[-1:]}
+    else:
+        first = [a_record(n, "DIV", "1") for n in range(RECORD_PAGE)]
+        rows = {"readable": [a_record(RECORD_PAGE + 1, "DIV", "1")], "repeats an id": first[-1:]}
+    later = b"<html>" * 50 if second == "not json" else body(rows[second])
     monkeypatch.setattr(alpaca, "READ_LIMIT", len(body(first)) + 1)
-    made, script = broker(Reply(200, body(first)), Reply(200, body(second)))
+    made, script = broker(Reply(200, body(first)), Reply(200, later))
     found = getattr(made, call)(*([] if call == "open_orders" else [AT - timedelta(days=1)]))
     assert found.whole is False and len(script.asked) == 2
     assert [page.body for page in found.received] == [body(first)]
+    held = {"open_orders": "orders", "fills": "fills", "activities": "records"}[call]
+    assert len(getattr(found, held)) == len(first)
 
 
 @pytest.mark.parametrize("call", ["fills", "activities"])

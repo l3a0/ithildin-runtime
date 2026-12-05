@@ -41,13 +41,14 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    activities' `after` reads to the second. #513 measures them. A page that
    repeats an id, its own or an earlier page's, ends the list as not whole
    and is kept as it came, so a cursor that does not move on leaves the list
-   in doubt. The open orders keep every row they can read and end as not
-   whole on a row with an id that they cannot otherwise read, so the kill
-   switch still cancels the rest. A row whose id cannot be read fails the
-   read.
-6. **Every page's body is kept whole**, beside the platform's values. A record
-   of Alpaca's own keeps its type only in that page, since `BrokerRecord` holds
-   the platform's `RecordKind`.
+   in doubt. A page after the first that takes a list past the read limit
+   is dropped unread, and the list is not whole. The open orders keep every
+   row they can read and end as not whole on a row with an id that they
+   cannot otherwise read, so the kill switch still cancels the rest. A row
+   whose id cannot be read fails the read.
+6. **Every page a read keeps holds its body whole**, beside the platform's
+   values. A record of Alpaca's own keeps its type only in that page, since
+   `BrokerRecord` holds the platform's `RecordKind`.
 
 The values Alpaca's answers hold are read by name, and a field the platform
 does not read is left in the bytes alone. tests/test_alpaca.py runs every case
@@ -171,6 +172,10 @@ _KINDS = {
 # among them: a submit or a cancel answered so is `unknown`, and a lookup
 # answered so raises.
 _REFUSALS = frozenset({403, 422})
+
+# The most significant digits, and the largest power of ten either way, a number
+# Alpaca writes may hold. Python's decimal context keeps 28 digits.
+_DIGITS = 28
 
 _TIME = re.compile(
     r"(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})"
@@ -426,13 +431,13 @@ class AlpacaBroker:
         A row with an id that the adapter cannot otherwise read, such as an
         order placed in dollars, ends the list as not whole rather than failing
         it, so the kill switch still cancels every other order Alpaca lists by
-        its id. A page or a row whose id cannot be read fails the whole read,
-        since `_order_pages` reads every id.
+        its id. A page kept, or a row of it, whose id cannot be read fails the
+        whole read, since `_pages` reads every id of every page it keeps.
         """
         pages, whole = self._order_pages("open_orders", {"status": "open"})
         rows: list[BrokerOrder] = []
         for page in pages:
-            # `_order_pages` has already read each page as a list of objects.
+            # `_pages` has already read each page it kept as a list of objects.
             for row in _list(_json(page.body)):
                 try:
                     rows.append(_order(row))
@@ -543,72 +548,70 @@ class AlpacaBroker:
     def _order_pages(
         self, name: str, first: dict[str, str]
     ) -> tuple[tuple[ReceivedPage, ...], bool]:
-        """Every page of the order list, oldest first: by `after`, then by `after_order_id`.
-
-        A page that repeats an id, its own or an earlier page's, ends the read
-        as not whole, with that page kept as it came, so a cursor that does
-        not move on reads as a list in doubt, and every row it listed still
-        reaches the kill switch's cancels by the broker's id. A page that takes
-        the read past `READ_LIMIT` is dropped and the read is not whole, so what
-        it keeps stays within the limit. A first page past the limit is kept
-        alone, since a read holds at least one page.
-        """
+        """Every page of the order list, oldest first: by `after`, then by `after_order_id`."""
         base = {"direction": "asc", "limit": str(ORDER_PAGE), "nested": "false"}
-        params = {**base, **first}
-        pages: list[ReceivedPage] = []
-        seen: set[str] = set()
-        size = 0
-        while True:
-            page = self._page(name, "/orders", params)
-            # Every page is read before any is returned, the one past the read limit included.
-            try:
-                rows = _list(_json(page.body))
-                ids = [_text(_object(row), "id") for row in rows]
-            except Unreadable:
-                raise BrokerUnavailable(name, Unreadable) from None
-            pages.append(page)
-            size += len(page.body)
-            if size > READ_LIMIT:
-                return tuple(pages[:-1] or pages), False
-            if len(set(ids)) != len(ids) or not seen.isdisjoint(ids):
-                return tuple(pages), False
-            seen.update(ids)
-            last = ids[-1] if ids else None
-            if len(rows) < ORDER_PAGE or last is None:
-                return tuple(pages), True
+
+        def after(last: str) -> dict[str, str]:
             # Alpaca refuses `after_order_id` beside `after`.
-            params = {**base, "status": first["status"], "after_order_id": last}
+            return {**base, "status": first["status"], "after_order_id": last}
+
+        return self._pages(name, "/orders", {**base, **first}, ORDER_PAGE, after)
 
     def _record_pages(
         self, name: str, path: str, first: dict[str, str]
     ) -> tuple[tuple[ReceivedPage, ...], bool]:
-        """Every page of an activities read, oldest first, each from the last one's id.
-
-        A page that repeats an id ends the read as not whole, kept, as the order list does.
-        """
+        """Every page of an activities read, oldest first, each from the last one's id."""
         params = {**first, "direction": "asc", "page_size": str(RECORD_PAGE)}
+        return self._pages(
+            name, path, params, RECORD_PAGE, lambda last: {**params, "page_token": last}
+        )
+
+    def _pages(
+        self,
+        name: str,
+        path: str,
+        params: dict[str, str],
+        size_of_page: int,
+        after: Callable[[str], dict[str, str]],
+    ) -> tuple[tuple[ReceivedPage, ...], bool]:
+        """Every page of one list, each asked for after the last one's last id.
+
+        1. Each page kept is read first, and one that cannot be read, or
+           holds a row whose id cannot be read, fails the read.
+        2. A page after the first that takes the read past `READ_LIMIT` is
+           dropped unread and the read is not whole, so what it keeps stays
+           within the limit and every row of the pages before it still
+           reaches the kill switch's cancels. A first page past the limit is
+           kept alone, since a read holds at least one page.
+        3. A page that repeats an id, its own or an earlier page's, ends the
+           read as not whole, with that page kept as it came, so a cursor that
+           does not move on reads as a list in doubt, and every row it listed
+           still reaches the kill switch's cancels by the broker's id.
+        4. A page shorter than `size_of_page` ends the read as whole.
+        """
         pages: list[ReceivedPage] = []
         seen: set[str] = set()
         size = 0
         while True:
             page = self._page(name, path, params)
-            # Every page is read before any is returned, the one past the read limit included.
+            size += len(page.body)
+            if pages and size > READ_LIMIT:
+                return tuple(pages), False
             try:
                 rows = _list(_json(page.body))
                 ids = [_text(_object(row), "id") for row in rows]
             except Unreadable:
                 raise BrokerUnavailable(name, Unreadable) from None
             pages.append(page)
-            size += len(page.body)
             if size > READ_LIMIT:
-                return tuple(pages[:-1] or pages), False
+                return tuple(pages), False
             if len(set(ids)) != len(ids) or not seen.isdisjoint(ids):
                 return tuple(pages), False
             seen.update(ids)
             last = ids[-1] if ids else None
-            if len(rows) < RECORD_PAGE or last is None:
+            if len(rows) < size_of_page or last is None:
                 return tuple(pages), True
-            params = {**params, "page_token": last}
+            params = after(last)
 
 
 def _never_left(error: BaseException) -> bool:
@@ -723,7 +726,10 @@ def _decimal(row: Mapping[str, object], field: str) -> Decimal:
         value = Decimal(_text(row, field))
     except InvalidOperation:
         raise Unreadable() from None
-    if not value.is_finite():
+    # A value no account holds, which would overflow or round in the platform's arithmetic.
+    if not value.is_finite() or len(value.as_tuple().digits) > _DIGITS:
+        raise Unreadable()
+    if not -_DIGITS <= value.adjusted() <= _DIGITS:
         raise Unreadable()
     return value
 
