@@ -1,6 +1,6 @@
 # The promotion job's role and the promotion check, where promote_from is set, as on paper.
 # docs/architecture/07-deployment.md's environment rules 1, 2, 5 and 6 say what the job does,
-# and scripts/promote_paper.py's docstring lists its eleven steps, which the comments below
+# and scripts/promote_paper.py's docstring lists its twelve steps, which the comments below
 # name. The owner applies this with the rest of the environment's bootstrap, so the role and
 # the check exist before the merge that turns the job's schedule on.
 #
@@ -142,7 +142,7 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Steps 2, 4, 7 and 9: the source's deploy record, which names the commit the
+        # Steps 2, 4, 8 and 10: the source's deploy record, which names the commit the
         # attestation is checked against, and its block records.
         Sid    = "ReadTheSourcesDeployAndBlockRecords"
         Effect = "Allow"
@@ -153,7 +153,7 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Steps 2, 7, 9 and 10: whether the release was promoted already, its block
+        # Steps 2, 8, 10 and 11: whether the release was promoted already, its block
         # records, and the promotion record a re-run reads back.
         Sid    = "ReadThePinAndThePromotionAndBlockRecords"
         Effect = "Allow"
@@ -165,7 +165,7 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Step 8: whether the environment is clear. The journal's clears, the caps and the
+        # Step 9: whether the environment is clear. The journal's clears, the caps and the
         # release blobs the release test reads where a clear names a halt, the loss stop,
         # the kill switch and the account's lease. The halts and the overrides are only
         # listed, so no read of either is granted.
@@ -182,7 +182,7 @@ resource "aws_iam_role_policy" "promotion" {
         ]
       },
       {
-        # Steps 10 and 11: create the promotion record, then write the pin.
+        # Steps 11 and 12: create the promotion record, then write the pin.
         Sid    = "CreateAPromotionRecordAndPutThePin"
         Effect = "Allow"
         Action = ["s3:PutObject"]

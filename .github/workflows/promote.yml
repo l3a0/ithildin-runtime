@@ -41,7 +41,7 @@ jobs:
     concurrency:
       group: promote-paper
       cancel-in-progress: false
-    # Every scope but the token reads: the commit, infra.yml's run for its push, the image's
+    # Every scope but the token reads: the commit, infra.yml's runs and their jobs, the image's
     # manifest and its attestation.
     permissions:
       contents: read
@@ -53,6 +53,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The whole history, so the step that compares paper's VM's host files with the
+          # digest's finds both commits and their ancestry, as `paper VM inputs` does.
+          fetch-depth: 0
 
       - name: Refuse an empty secret
         env:
