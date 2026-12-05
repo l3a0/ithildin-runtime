@@ -1462,6 +1462,17 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "or [Detach a policy that refuses too much](" in gate
     assert "says step 3 printed `same` and step 5 listed the expected names;" in gate
     assert "1. the latest line that the owner's login posted on [#479]" in gate
+    assert "A line starting `unrun` that step 3 of [Drill reading the broker key]" in gate
+    design = (Path(__file__).parents[1] / "docs" / "design.md").read_text()
+    assert "| The management account's root user | Its password and MFA device" in design
+    assert "and by the service control policy it names as built" in design
+    deployment = (
+        Path(__file__).parents[1] / "docs" / "architecture" / "07-deployment.md"
+    ).read_text()
+    assert (
+        "Every principal but the owner's role is refused sending a remote command or opening a "
+        "remote session, in every account" in deployment
+    )
     assert "the key still waits for a run that meets all three" in gate
     setup = section("#### Set paper up, before the merge that adds its apply job")
     assert "It waits for a run of paper's three drill commands, made just before the write" in setup
@@ -1473,11 +1484,35 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     )
     assert "stop unless it prints `same`.** On paper, before stopping, record the line" in put
     assert "naming the policy and the environment of the account it reached" in put
+    # Each listing's expected names, and no account id in anything recorded on the public issue.
+    assert (
+        "The first listing below should print one name, the `<e>` environment's account as step "
+        "1's list names it, and the second should print `FullAWSAccess` and "
+        "`ithildin-<e>-broker-key`." in put
+    )
+    start = page.index("### Guard each runtime account from the management account")
+    guard = page[start : page.index("\n### ", start + 4)]
+    assert "No account's id enters a file or an issue." in guard
+    assert guard.count("no account id") >= 6
+    assert "for the owner, naming the policy and no account id." in put
+    assert "naming the environment and the policy `ithildin-<e>-broker-key`, and no account id" in (
+        section("#### Detach a policy that refuses too much")
+    )
+    # The wrong-account detach checks the id it was given, as the detach section does.
+    assert (
+        'aws organizations describe-account --account-id "$wrong" --query Account.Name' in put
+        and "and stop if it names the `<e>` environment's account" in put
+        and 'detach-policy --policy-id "$policy" --target-id "$wrong"' in put
+    )
     # Only the first listing can show a wrong account. A third policy on the right account
     # stops the steps and detaches nothing.
     assert (
         "A policy name in the second listing other than those two means another policy is "
         "attached to this account. Then stop, detach nothing, and record it on [#479]" in put
+    )
+    assert (
+        "naming the policy and no account id. On paper, before stopping, record the line this "
+        "step's last sentence asks for." in put
     )
     assert (
         "An account name in the first listing other than the `<e>` environment's, alone or "
@@ -1533,9 +1568,19 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "hand. " + running
     )
     assert page.count(held) == 2
+    # The root sign-in stays out of any browser an agent can drive.
     assert (
-        "Where the hold has not ended when the owner leaves the keyboard, the owner first pulls "
-        "paper's kill switch" in section("#### Change an account's service")
+        "So sign in as root only in a browser, or a browser profile, with no such extension, and "
+        "sign out of the console once the steps end." in section("#### Where these steps run")
+    )
+    assert (
+        "Where the hold has not ended when the owner leaves the keyboard, and paper has a broker, "
+        "the owner first pulls paper's kill switch" in section("#### Change an account's service")
+    )
+    assert (
+        "so that no stop waits on an owner who is away, and clears it once the hold ends, as step "
+        "1 of [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much) says "
+        "for clearing." in section("#### Change an account's service")
     )
     assert held in section("#### Change an account's service") and held in section("#### Detach a")
     # Step 3 says what the probe does, which the code above decides.
