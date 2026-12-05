@@ -379,6 +379,13 @@ def test_a_submit_sends_one_order_with_its_side_qty_and_pair() -> None:
     assert ack.received_at == AT
 
 
+@pytest.mark.parametrize("status", [200, 201])
+def test_a_submit_answered_200_or_201_is_accepted_with_its_copy(status) -> None:
+    made, _ = broker(Reply(status, body(an_order(client=intent().client_order_id))))
+    ack = made.submit(intent())
+    assert ack.outcome is Outcome.ACCEPTED and ack.order is not None
+
+
 def test_a_submit_keeps_the_answers_bytes_as_they_came() -> None:
     sent = body(an_order(client=intent().client_order_id)) + b"   "
     made, _ = broker(Reply(200, sent))
@@ -417,6 +424,11 @@ def test_a_pair_the_gate_approves_no_order_of_is_not_sent() -> None:
         (Reply(401, body(an_error(40110000, "request is not authorized"))), Outcome.UNKNOWN),
         (
             Reply(422, body(an_error(40010001, "client_order_id must be unique"))),
+            Outcome.UNKNOWN,
+        ),
+        # Alpaca's wording is unmeasured until #513, so the id is matched in any case.
+        (
+            Reply(422, body(an_error(40010001, "Client_Order_Id must be unique"))),
             Outcome.UNKNOWN,
         ),
         (Reply(422, b"<html>no json</html>"), Outcome.UNKNOWN),
@@ -682,6 +694,31 @@ def test_an_answer_nested_too_deep_to_decode_is_unreadable(call) -> None:
         getattr(made, call)()
 
 
+@pytest.mark.parametrize("field", ["id", "symbol", "status", "side"])
+def test_an_order_with_an_empty_field_is_an_unknown_copy_or_fails_the_list(field) -> None:
+    made, _ = broker(Reply(200, body(an_order() | {field: ""})))
+    assert made.lookup(uuid(1)).outcome is Outcome.UNKNOWN
+    made, _ = broker(Reply(200, body([an_order() | {field: ""}])))
+    with pytest.raises(BrokerUnavailable, match="Unreadable"):
+        made.orders(AT - timedelta(days=1))
+
+
+@pytest.mark.parametrize("call", ["open_orders", "fills"])
+def test_a_list_drops_the_page_that_passes_the_read_limit(monkeypatch, call) -> None:
+    """What a list keeps stays within the limit, so the page that passes it is dropped."""
+    if call == "open_orders":
+        first = [an_order(n, f"o-{n}") for n in range(ORDER_PAGE)]
+        second = [an_order(ORDER_PAGE + 1, "late")]
+    else:
+        first = [a_fill(n) for n in range(RECORD_PAGE)]
+        second = [a_fill(RECORD_PAGE + 1)]
+    monkeypatch.setattr(alpaca, "READ_LIMIT", len(body(first)) + 1)
+    made, script = broker(Reply(200, body(first)), Reply(200, body(second)))
+    found = getattr(made, call)(*([] if call == "open_orders" else [AT - timedelta(days=1)]))
+    assert found.whole is False and len(script.asked) == 2
+    assert [page.body for page in found.received] == [body(first)]
+
+
 @pytest.mark.parametrize("call", ["fills", "activities"])
 def test_records_past_the_read_limit_are_not_whole(monkeypatch, call) -> None:
     pages = [a_fill(n) for n in range(RECORD_PAGE)], [a_record(n, "DIV", "1") for n in range(5)]
@@ -885,6 +922,7 @@ def test_a_row_of_another_kind_fails_the_read(call, row) -> None:
 def test_records_map_alpacas_types_and_keep_the_page_whole() -> None:
     rows = [a_record(1, "DIV", "1.25"), a_record(2, "FEE", "-0.01"), a_record(3, "JNLC", "5")]
     rows += [a_record(4, "INT", "0.5"), a_record(5, "CSD", "100"), a_record(6, "CSW", "-1")]
+    rows += [a_record(7, "CFEE", "-0.02")]
     made, script = broker(Reply(200, body(rows)))
     found = made.activities(AT)
     assert script.asked[0]["params"]["category"] == "non_trade_activity"
@@ -895,6 +933,7 @@ def test_records_map_alpacas_types_and_keep_the_page_whole() -> None:
         RecordKind.INTEREST,
         RecordKind.DEPOSIT,
         RecordKind.WITHDRAWAL,
+        RecordKind.FEE,
     ]
     assert found.records[0].at == datetime(2026, 12, 3, tzinfo=UTC)
     assert found.received[0].body == body(rows) and b"JNLC" in found.received[0].body
@@ -1027,6 +1066,8 @@ def test_the_transport_takes_nothing_from_the_environment_and_times_out(monkeypa
     assert transport._session.trust_env is False
     assert adapter.kwargs["proxies"] in ({}, None) or not any(adapter.kwargs["proxies"].values())
     assert adapter.kwargs["timeout"] == (alpaca.CONNECT_TIMEOUT, alpaca.READ_TIMEOUT)
+    # Streamed, so an answer past the read limit is never read whole into memory.
+    assert adapter.kwargs["stream"] is True
 
 
 def test_the_transport_follows_no_redirect() -> None:

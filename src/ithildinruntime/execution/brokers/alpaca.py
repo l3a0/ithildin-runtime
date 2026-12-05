@@ -548,7 +548,10 @@ class AlpacaBroker:
         A page that repeats an id, its own or an earlier page's, ends the read
         as not whole, with that page kept as it came, so a cursor that does
         not move on reads as a list in doubt, and every row it listed still
-        reaches the kill switch's cancels by the broker's id.
+        reaches the kill switch's cancels by the broker's id. A page that takes
+        the read past `READ_LIMIT` is dropped and the read is not whole, so what
+        it keeps stays within the limit. A first page past the limit is kept
+        alone, since a read holds at least one page.
         """
         base = {"direction": "asc", "limit": str(ORDER_PAGE), "nested": "false"}
         params = {**base, **first}
