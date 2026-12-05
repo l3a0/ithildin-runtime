@@ -1625,7 +1625,10 @@ def test_the_scan_reads_a_page_at_a_time_and_stops_at_the_passed_job(world: Worl
 @pytest.mark.parametrize(
     ("answer", "said"),
     [
-        (subprocess.CompletedProcess([], 1, "", "gh: 502 MARKER"), "did not answer a read"),
+        (
+            subprocess.CompletedProcess([], 1, "", "gh: 502 MARKER"),
+            "did not answer a read of infra.yml's runs",
+        ),
         (_done(out="not json"), "not JSON"),
     ],
 )
@@ -1738,10 +1741,15 @@ def test_an_attempt_with_a_status_the_step_cannot_read_refuses(
     _read_failed(world, capsys, "has a status the step cannot read")
 
 
-def test_a_run_still_running_that_lists_no_job_yet_waits(world: World, repo: Repo, capsys) -> None:
+@pytest.mark.parametrize("status", [*SCRIPT.IN_FLIGHT, "waiting"])
+def test_a_run_still_running_that_lists_no_job_yet_waits(
+    world: World, repo: Repo, capsys, status: str
+) -> None:
     d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
     _digest_of(world, repo, d)
-    _built(world, (_infra_run(2, d, status="queued"), []), (_infra_run(1, repo.first), PASSED))
+    _built(
+        world, (_infra_run(2, d, status=status), [GATE_PASSED]), (_infra_run(1, repo.first), PASSED)
+    )
     _waits(
         world,
         capsys,
@@ -1981,8 +1989,9 @@ def test_a_run_with_no_vm_job_and_a_status_the_step_cannot_read_refuses(
 
 def test_a_finished_run_that_lists_no_jobs_refuses(world: World, capsys) -> None:
     # A run cancelled before its jobs start lists none, and so would an answer that lost them.
-    _built(world, (_infra_run(2, COMMIT), []), (_infra_run(1, COMMIT), PASSED))
-    _read_failed(world, capsys, "run 2 has finished and lists no jobs")
+    failed_to_start = {**_infra_run(2, COMMIT), "conclusion": "startup_failure"}
+    _built(world, (failed_to_start, []), (_infra_run(1, COMMIT), PASSED))
+    _read_failed(world, capsys, "run 2 has finished, concluded startup_failure, and lists no jobs")
 
 
 def test_an_apply_step_still_queued_is_passed_over(world: World, repo: Repo, capsys) -> None:
@@ -2022,3 +2031,23 @@ def test_a_wait_behind_approval_names_the_waiting_job_past_a_newer_failed_one(
         "run 4's tofu apply (paper VM) job, attempt 1 has not finished, "
         "behind run 2's tofu apply (paper VM) job, attempt 1, which waits",
     )
+
+
+def test_the_refusal_names_a_newer_failed_job_over_an_older_one_that_waits(
+    world: World, repo: Repo, capsys
+) -> None:
+    d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
+    _digest_of(world, repo, d)
+    _built(
+        world,
+        (_infra_run(3, d), [GATE_PASSED, _refused_as_not_head()]),
+        (_infra_run(2, d), [GATE_PASSED, _vm("waiting")]),
+        (_infra_run(1, repo.first), PASSED),
+    )
+    out = _refused(
+        world,
+        capsys,
+        "the newest paper VM job since is run 3's tofu apply (paper VM) job, attempt 1, "
+        "which concluded failure before Apply",
+    )
+    assert "run 2's" not in out
