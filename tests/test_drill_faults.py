@@ -99,6 +99,10 @@ REFUSED = {
     "not JSON": (b"{", "it is not JSON"),
     "not UTF-8": (b"\xff", "it is not JSON"),
     "a list": (b"[]", 'it is not an object of exactly "format" and "cancels"'),
+    "a list of the member names": (
+        json.dumps(["cancels", "format"]).encode(),
+        'it is not an object of exactly "format" and "cancels"',
+    ),
     "another member": (blob(by="owner"), 'it is not an object of exactly "format" and "cancels"'),
     "no format": (json.dumps({"cancels": {}}).encode(), "exactly"),
     "format 2": (blob(format=2), "its format is 2, not 1"),

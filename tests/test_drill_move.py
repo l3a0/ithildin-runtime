@@ -244,6 +244,10 @@ REFUSED = {
     "a trailing dot": (blob(multiple="1."), "not a string of digits"),
     "two dots": (blob(multiple="1.2.3"), "not a string of digits"),
     "nested too deeply": (b"[" * 100000, "nests too deeply"),
+    "a list of the member names": (
+        json.dumps(["decision_at", "format", "instrument", "multiple"]).encode(),
+        MEMBERS,
+    ),
 }
 
 
@@ -645,29 +649,58 @@ def test_the_data_worker_hands_its_mode_to_the_handler_it_builds(
 
 
 def _mode_reads(source: str) -> list[str]:
-    """Each place a module's source names the mode or reads the environment."""
+    """Each place a module's source names the mode, reads the environment, or
+    spells a mode's value or a run's key."""
+    names = {"Mode", "mode", "ACCOUNTS", "environ", "environb", "getenv", "*"}
+    values = {m.value for m in Mode}
     found = []
     for node in ast.walk(ast.parse(source)):
         name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
         if isinstance(node, ast.alias):
             name = node.name
-        if name in {"Mode", "environ", "getenv"}:
+        if isinstance(node, ast.arg | ast.keyword):
+            name = node.arg
+        if name in names:
             found.append(f"{name} on line {node.lineno}")
+        text = node.value if isinstance(node, ast.Constant) else None
+        if isinstance(text, str) and (text in values or text.startswith("runs/")):
+            found.append(f"{text!r} on line {node.lineno}")
     return found
 
 
 def test_no_module_of_the_data_package_names_the_mode_or_reads_the_environment() -> None:
-    """The drill is built in `runtime`, so `data` runs the same in every mode.
+    """No module under `data` names the mode, reads the environment, or spells a
+    mode's value.
 
+    The drill is built in `runtime`, so `data` holds no branch on the mode.
     Every package may import `core`, where `Mode` lives, so the import rule
-    does not hold this. A planted module shows the check fails one that does.
+    does not hold this. The check reads names and text alone, so a module that
+    reaches the environment through `getattr` or `importlib` passes it. A
+    planted module shows the check fails each form it reads.
     """
-    planted = "from ithildinruntime.core import Mode\nimport os\nx = os.environ.get('A')\n"
-    assert _mode_reads(planted) == ["Mode on line 1", "environ on line 3"]
+    planted = (
+        "from ithildinruntime.core import Mode\n"
+        "import os\n"
+        "x = os.environ.get('A') or os.getenv('B') or core.Mode\n"
+        "def f(mode):\n"
+        "    return mode == 'shadow' or g(key='runs/shadow/x')\n"
+    )
+    assert sorted(_mode_reads(planted)) == sorted(
+        [
+            "Mode on line 1",
+            "mode on line 4",
+            "environ on line 3",
+            "getenv on line 3",
+            "Mode on line 3",
+            "mode on line 5",
+            "'shadow' on line 5",
+            "'runs/shadow/x' on line 5",
+        ]
+    )
     package = Path(__file__).resolve().parent.parent / "src" / "ithildinruntime" / "data"
     modules = sorted(package.rglob("*.py"))
     assert modules
-    found = {m.name: _mode_reads(m.read_text(encoding="utf-8")) for m in modules}
+    found = {m.relative_to(package).as_posix(): _mode_reads(m.read_text()) for m in modules}
     assert {name: reads for name, reads in found.items() if reads} == {}
 
 
