@@ -51,7 +51,7 @@ from tests.support.gates import (
     constraints,
     fitting,
     inputs,
-    order,
+    market,
     price,
     snapshot,
     valuation,
@@ -142,7 +142,7 @@ def _world(seed: int) -> World:
             # Another strategy, often on the other side of the same instrument.
             positions[OTHER][i] = _shares(draw, 10) if draw.random() < 0.5 else -mine / 2
     opens = [
-        order(q, draw.choice(instruments), draw.choice((CHAN, CHAN, OTHER)), name=f"old-{n}")
+        market(q, draw.choice(instruments), draw.choice((CHAN, CHAN, OTHER)), name=f"old-{n}")
         for n in range(draw.randint(0, 3))
         if (q := _shares(draw, 6)) != 0
     ]
@@ -159,7 +159,10 @@ def _world(seed: int) -> World:
         "past": -held * 2,
         "any": _shares(draw, 8),
     }[draw.choice(("out", "part", "part", "past", "any"))]
-    at_close = draw.random() < 0.5
+    # A market order for the day only where its instrument has a quote, since the gate halts on
+    # one with none and every world here is one the gate answers. The draw is made either way, so
+    # the rest of each world is what it was.
+    at_close = draw.random() < 0.5 or i not in marked.quotes
     intent = OrderIntent(
         "new-1",
         draw.choice((CHAN,) * 19 + ("",)),

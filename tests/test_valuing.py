@@ -44,6 +44,7 @@ from tests.support.gates import (
     USO,
     book,
     d,
+    market,
     order,
     snapshot,
     utc,
@@ -288,7 +289,7 @@ def test_a_partly_filled_order_counts_at_its_remainder(flip: int) -> None:
 )
 def test_another_order_under_the_same_id_halts(changes: dict) -> None:
     """Counting it as the same order would drop its exposure."""
-    working = order(-5, name="one")
+    working = market(-5, name="one")
     other = replace(working, **changes)
     for holding, asked in (
         (book({CHAN: {GLD: 9}}, opens=[working]), other),
