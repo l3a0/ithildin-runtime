@@ -1218,3 +1218,78 @@ def test_the_apply_check_names_each_job_it_requires(world: World) -> None:
         {"name": "something else", "status": "completed", "conclusion": "failure"},
     ]
     assert world.promote() == 0 and _pin(world) == DIGEST
+
+
+# -- paper's VM job ------------------------------------------------------------------------
+
+ROUTES_PASSED = {"name": "tofu apply (paper)", "status": "completed", "conclusion": "success"}
+GATE_PASSED = {"name": "paper VM inputs", "status": "completed", "conclusion": "success"}
+
+
+def _vm(status: str, conclusion: str | None = None) -> dict:
+    return {"name": "tofu apply (paper VM)", "status": status, "conclusion": conclusion}
+
+
+def test_the_vm_job_names_are_infra_yml_s() -> None:
+    infra = yaml.safe_load((ROOT / ".github" / "workflows" / "infra.yml").read_text())
+    names = {job["name"] for job in infra["jobs"].values()}
+    assert {SCRIPT.VM_JOB, SCRIPT.VM_INPUTS_JOB, *SCRIPT.APPLY_JOBS} <= names
+    assert infra["jobs"]["apply-paper-vm"]["name"] == SCRIPT.VM_JOB
+    assert infra["jobs"]["paper-vm-inputs"]["name"] == SCRIPT.VM_INPUTS_JOB
+
+
+def test_a_push_whose_vm_apply_passed_promotes(world: World) -> None:
+    world.files = [{"filename": "host/paper/machine.toml"}]
+    world.jobs = [ROUTES_PASSED, GATE_PASSED, _vm("completed", "success")]
+    assert world.promote() == 0 and _pin(world) == DIGEST and world.reports == [None]
+
+
+def test_a_push_that_never_ran_the_vm_job_passes(world: World, capsys) -> None:
+    world.files = [{"filename": "infra/paper/routes.json"}]
+    world.jobs = [ROUTES_PASSED, GATE_PASSED, _vm("completed", "skipped")]
+    assert world.promote() == 0 and _pin(world) == DIGEST
+    assert "changed nothing tofu apply (paper VM) applies" in capsys.readouterr().out
+
+
+def test_a_push_from_before_the_vm_job_passes(world: World) -> None:
+    world.files = [{"filename": "infra/paper/routes.json"}]
+    world.jobs = [ROUTES_PASSED]
+    assert world.promote() == 0 and _pin(world) == DIGEST
+
+
+@pytest.mark.parametrize(
+    "vm",
+    [_vm("completed", "failure"), _vm("completed", "cancelled"), _vm("waiting")],
+    ids=["failed", "cancelled", "waits-for-the-owner"],
+)
+def test_a_vm_apply_that_failed_or_waits_for_the_owner_refuses_and_pages(
+    world: World, vm: dict, capsys
+) -> None:
+    world.files = [{"filename": "host/paper/machine.toml"}]
+    world.jobs = [ROUTES_PASSED, GATE_PASSED, vm]
+    assert world.promote() == 1
+    assert world.reports == [Reason.CHECK_FAILED] and _pin(world) is None
+    out = capsys.readouterr().out
+    assert "step 6 of 11 refused" in out and "tofu apply (paper VM)" in out
+
+
+def test_a_skip_because_the_gate_failed_refuses(world: World) -> None:
+    world.files = [{"filename": "host/paper/machine.toml"}]
+    gate = {**GATE_PASSED, "conclusion": "failure"}
+    world.jobs = [ROUTES_PASSED, gate, _vm("completed", "skipped")]
+    assert world.promote() == 1 and world.reports == [Reason.CHECK_FAILED]
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "pending"])
+def test_a_vm_apply_still_running_waits(world: World, status: str) -> None:
+    world.files = [{"filename": "host/paper/machine.toml"}]
+    world.jobs = [ROUTES_PASSED, GATE_PASSED, _vm(status)]
+    assert world.promote() == 0
+    assert world.reports == [None] and _pin(world) is None
+
+
+def test_a_vm_job_not_listed_yet_waits(world: World) -> None:
+    world.files = [{"filename": "host/paper/machine.toml"}]
+    world.jobs = [ROUTES_PASSED, {**GATE_PASSED, "status": "in_progress", "conclusion": None}]
+    assert world.promote() == 0
+    assert world.reports == [None] and _pin(world) is None

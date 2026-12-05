@@ -1,6 +1,6 @@
 #!/bin/bash
-# Shadow's VM's start-up data, which infra/shadow/vm.tf writes. cloud-init runs it once, at
-# the VM's first boot, as root. It stops at its first failure, and its failure traps, or
+# An environment's VM's start-up data, which infra/modules/vm writes. cloud-init runs it
+# once, at the VM's first boot, as root. It stops at its first failure, and its failure traps, or
 # step 2's own stop, then complete the launch hook with ABANDON, so the group ends the VM within minutes rather than
 # at the hook's heartbeat, an hour later. docs/architecture/07-deployment.md says what the
 # group does next, and the cases that still wait for the heartbeat.
@@ -41,7 +41,7 @@ snap wait system seed.loaded
 snap refresh --hold
 say "automatic upgrades are off and every snap is held"
 
-# 2. Docker and gh come baked into the image, which infra/shadow/vm_image.tf builds, so this
+# 2. Docker and gh come baked into the image, which infra/modules/vm/vm_image.tf builds, so this
 #    script reaches neither Ubuntu's archive nor GitHub's releases. An image without either
 #    stops here, before step 3 fetches the host's files, and abandons the hook as a trap
 #    does, since an exit runs no ERR trap.
@@ -52,8 +52,8 @@ if ! command -v docker > /dev/null || ! command -v gh > /dev/null; then
 fi
 say "the image holds $(docker --version) and $(gh --version | sed -n 1p)"
 
-# 3. The host's files, from GitHub at the commit that last changed host/, each checked
-#    against its SHA-256 before anything is installed.
+# 3. The host's files, from GitHub at the commit that last changed the files this VM
+#    fetches, each checked against its SHA-256 before anything is installed.
 fetched=$(mktemp -d)
 while read -r sha path; do
   mkdir -p "$fetched/$(dirname "$path")"

@@ -38,6 +38,7 @@ from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin.clears import Tools
 from ithildinruntime.runtime.ithildin.drills import drill_record
 from tests.support.journals import BY, Memory
+from tests.test_alarms import every_kind
 
 DOCS = Path(__file__).resolve().parents[1] / "docs"
 DOC = DOCS / "halts-and-drills.md"
@@ -157,6 +158,175 @@ def _tables() -> dict[tuple[str, str], str]:
             assert (cells[0], cells[-1]) not in found, line
             found[(cells[0], cells[-1])] = heading
     return found
+
+
+PATHS = (
+    "**Table:** Each path a page takes to the phone, and the shadow drill whose record carries it"
+)
+
+
+def _paths() -> list[list[str]]:
+    """Each row of the table of paths a page takes, as its cells."""
+    table = DOC.read_text().split(PATHS, 1)[1].split("\n\n", 2)[1]
+    return [
+        [cell.strip() for cell in line.strip().strip("|").split(" | ")]
+        for line in table.splitlines()[2:]
+    ]
+
+
+def test_the_table_of_paths_gives_each_path_its_drill_and_its_rows() -> None:
+    # Each path with the drills its record cell names and the rows its pages cell names in
+    # backticks. A row or a drill moved to another path hands a page to a record that never
+    # showed its route, so the map is pinned path by path rather than its names as a set. A page
+    # the cell names only in plain words, such as the daily report's, is not pinned here.
+    assert [
+        (path, re.findall(r"`([^`]+)`", drill), re.findall(r"`([A-Z][^`]*)`", pages))
+        for path, pages, drill in _paths()
+    ] == [
+        (
+            "Monitoring's claim under the run, `runs/<deployment>/<run>/monitoring/pages/`",
+            ["stored-halt"],
+            ["A stage stored a halt that names no earlier one"],
+        ),
+        (
+            "Monitoring's claim under `flags/<deployment>/`",
+            ["move-flag"],
+            [
+                "A close, or a quote's midpoint, past the written multiple",
+                "A close below its bar's low",
+            ],
+        ),
+        (
+            "Monitoring's claim under `load/`",
+            [],
+            [
+                "Load reaches the level where the rewrite's planning starts",
+                "Load nears the 1x limit",
+            ],
+        ),
+        (
+            "Monitoring's push with no claim",
+            ["stored-halt"],
+            [
+                "A handler failed with an error it did not handle",
+                "A worker's plan it cannot run",
+                "A claim on a page that monitoring cannot read",
+                "Pages a day reach 75% of the push server's daily limit",
+            ],
+        ),
+        ("The forwarder on the host", ["switch-cancel-late"], []),
+        (
+            "The host's `OnFailure` handler",
+            ["supervisor-restarted"],
+            ["A unit or the Docker daemon failed, restarts or reached its limit"],
+        ),
+        ("healthchecks.io's ntfy integration", [], ["Dead-man"]),
+        (
+            "The EventBridge route from a CloudWatch alarm, which "
+            "[How each check reaches the owner]"
+            "(architecture/07-deployment.md#environment-rule-9-how-each-check-reaches-the-owner) "
+            "describes",
+            [],
+            [
+                "A session-ready check's report is late",
+                "The session-ready check's schedule stopped writing",
+            ],
+        ),
+    ]
+
+
+def test_each_drill_the_table_of_paths_names_records_a_push_the_tool_records() -> None:
+    # Paper's gate reads a carried row's record under the drill this table names, so a name
+    # the tool never records, or a drill whose record shows no push, would show no path.
+    named = []
+    for _path, _pages, drill in _paths():
+        for name in re.findall(r"`([^`]+)`", drill):
+            named.append(name)
+            assert name in DRILLS, name
+            assert DRILLS[name].push, name
+    assert named
+
+
+def test_each_row_the_table_of_paths_names_is_a_row_the_doc_holds() -> None:
+    # A row is named by its whole first cell, or by the row its alarm's kind names.
+    first = {row for row, _gate in _rows()}
+    kinds = {kind.row for kind in every_kind() if any(cell.startswith(kind.row) for cell in first)}
+    named = 0
+    for _path, pages, _drill in _paths():
+        for name in re.findall(r"`([A-Z][^`]*)`", pages):
+            named += 1
+            assert name in first or name in kinds, name
+    assert named
+
+
+def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> None:
+    # A row outside the table that sends its shadow record to the table names the drill there
+    # too. A misspelt drill, or another path's drill, sends whoever checks paper's gate to a
+    # record that never showed this page's route. A row names its path only in plain words, so
+    # each row's drills are pinned in doc order against a typed list, and each must be a drill
+    # the table gives. The map test pins which path carries which drill, so a change to
+    # the table means reading this list again.
+    rows = [
+        (line[2:].split(" | ")[0], re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line))
+        for line in DOC.read_text().splitlines()
+        if line.startswith("| ") and "#which-shadow-record-carries-each-pages-path" in line
+    ]
+    expected = [
+        ("A send that answers anything but `Acknowledged`", ["switch-cancel-late", "stored-halt"]),
+        ("A limit cut a target to less than its strategy holds", ["stored-halt"]),
+        ("A cancel left `CancelSent` past its deadline", ["switch-cancel-late", "stored-halt"]),
+        ("Load nears the 1x limit", []),
+        ("The comparison with the replay passes half the time", ["stored-halt"]),
+        ("A replay's folder nears its limit", ["stored-halt"]),
+        ("The comparison with the replay halts", ["stored-halt"]),
+        ("The forwarder's unit fails", ["supervisor-restarted"]),
+        ("A decision is not compared with the replay", ["stored-halt"]),
+        ("A decision differs from its replay", ["stored-halt"]),
+    ]
+    assert len(rows) == len(expected)
+    for (first, drills), (start, pinned) in zip(rows, expected, strict=True):
+        assert first.startswith(start), first[:60]
+        assert drills == pinned, start
+    given = {name for _path, _pages, drill in _paths() for name in re.findall(r"`([^`]+)`", drill)}
+    assert {name for _first, drills in rows for name in drills} <= given
+
+
+def test_the_runbook_checks_the_records_of_every_drill_the_table_of_paths_names() -> None:
+    # The runbook checks the VM behind each record that carries another row's push, naming the
+    # drills by their number in its list. A drill the table gains or loses would leave that
+    # sentence stale, so the drills it numbers must be the drills the table's cells link. The
+    # steps to take before those drills run name them again, so they must name the same ones.
+    linked = set()
+    for _path, _pages, drill in _paths():
+        linked |= set(re.findall(r"what-a-person-runs\.md#(drill-[a-z0-9-]+)", drill))
+    section = RUNBOOK.read_text().split("### Drill shadow before paper's gate", 1)[1]
+    section = section.split("\n### ", 1)[0]
+    listed = dict(re.findall(r"^(\d+)\. \[Drill [^\]]+\]\(#(drill-[a-z0-9-]+)\)", section, re.M))
+    numbers = re.search(r"The records of drills ([\d, and]+) also carry", section)
+    assert numbers
+    numbered = re.findall(r"\d+", numbers.group(1))
+    assert not set(numbered) - listed.keys(), sorted(set(numbered) - listed.keys())
+    named = {listed[n] for n in numbered}
+    assert named == linked
+    before = re.search(r"Before running drills ([\d, and]+) at all", section)
+    assert before and before.group(1) == numbers.group(1)
+
+
+def test_each_field_the_runbook_reads_from_a_drill_record_is_one_the_record_holds() -> None:
+    # Paper's gate counts a carried record on the fields the runbook prints with jq. A renamed
+    # field prints null, so the record reads as failing and the drill runs again for nothing.
+    # The first condition reads a record as passing where it prints true for both held and push,
+    # so the runbook must hold a read that prints both.
+    filters = re.findall(r"\| jq -r (?:'([^']+)'|(\.[^\s`']+))", RUNBOOK.read_text())
+    reads = [
+        re.findall(r"\.([A-Za-z_][A-Za-z0-9_]*)", quoted or bare)
+        for quoted, bare in filters
+        if re.search(r"\.held\b", quoted or bare)
+    ]
+    assert reads
+    assert any({"held", "push"} <= set(fields) for fields in reads)
+    for fields in reads:
+        assert set(fields) <= set(DrillRecord.__dataclass_fields__), fields
 
 
 @pytest.mark.parametrize("drill", sorted(DRILLS))

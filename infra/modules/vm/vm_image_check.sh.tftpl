@@ -1,6 +1,6 @@
 #!/bin/bash
-# The check of shadow's VM image, which infra/shadow/vm_image.tf hands EC2 Image Builder as
-# its component's validate step. It runs on the build instance after the build step, and a
+# The check of an environment's VM image, which infra/modules/vm/vm_image.tf hands EC2 Image
+# Builder as its component's validate step. It runs on the build instance after the build step, and a
 # failure here stops Image Builder before it makes the image.
 set -euo pipefail
 

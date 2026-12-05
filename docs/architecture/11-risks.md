@@ -80,6 +80,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 ## Prices in halts-and-drills.md
 
 - [How a sort runs](../halts-and-drills.md#how-a-sort-runs)
+- [Which shadow record carries each page's path](../halts-and-drills.md#which-shadow-record-carries-each-pages-path)
 
 ## Prices in design.md
 
