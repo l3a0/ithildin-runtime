@@ -73,7 +73,7 @@ def order(
 
     `snapshot` holds bars alone, and the gate halts on a market order for the
     day with no quote of its instrument, so a test of a market order for the
-    day passes `market` or builds a quoted snapshot.
+    day passes `market` and builds a quoted snapshot, unless it expects that halt.
     """
     return OrderIntent(name, strategy, instrument, d(qty), kind, tif)
 
