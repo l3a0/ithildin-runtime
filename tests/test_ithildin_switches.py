@@ -1495,6 +1495,7 @@ def test_a_stop_says_it_is_in_force_only_where_a_read_shows_a_version(kind) -> N
     code, _, err = run(store, *argv)
     assert code == ithildin.REFUSED and key not in store.blobs
     assert "refused this login's create" in err and f"so {off}" in err
+    assert "a rerun under it gets the same answer" in err
 
 
 class Landed(Journaling):
