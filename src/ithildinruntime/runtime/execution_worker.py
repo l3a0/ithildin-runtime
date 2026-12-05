@@ -9,7 +9,7 @@ a backtest's or shadow's account lives in `runtime/opening.py`, so the
 2. Shadow trades through the same simulated broker, over the store the entry
    point hands it, which is `S3Store`. It takes its faults at each build of the
    broker, for each decision and each kill switch pass, from the run's own
-   drill blob, which `_drilled` reads and only the owner writes. An absent
+   faults blob, which `_drilled` reads and only the owner writes. An absent
    blob names no fault. A blob that cannot be read or names a fault wrongly
    halts the decision it is read for, and the kill switch's pass runs with no
    fault instead on any error, so a drill never stops a cancel. Each decision a blob shaped
@@ -269,7 +269,7 @@ class ExecutionWorker:
                 reported=self._brokers if isinstance(self._brokers, Halt) else None,
             )
         # The kill switch's pass, which the loop's kept handler runs. On shadow it builds its
-        # broker with no fault on any error reading the drill blob, so a drill stops no cancel.
+        # broker with no fault on any error reading the faults blob, so a drill stops no cancel.
         switch_brokers = self._brokers
         if isinstance(switch_brokers, _Shadow):
             switch_brokers = switch_brokers.lenient()
@@ -449,7 +449,7 @@ def _brokers(
     """One decision's broker as the mode builds it, or why this run has none.
 
     `faults` is what a backtest's simulated broker fails by. Shadow takes its own from
-    its run's drill blob at each build, through `_Shadow`, and halts where it is handed
+    its run's faults blob at each build, through `_Shadow`, and halts where it is handed
     any here.
     """
     try:
@@ -502,7 +502,7 @@ def _simulated(
 
 
 class _Shadow:
-    """Shadow's broker for each decision, with the faults its run's drill blob names then.
+    """Shadow's broker for each decision, with the faults its run's faults blob names then.
 
     The blob is read at each build, so one the owner writes while the worker
     runs reaches the next decision and the next pass of the kill switch. An
@@ -550,7 +550,7 @@ class _Shadow:
 
 
 def _drilled(storage: Storage, key: str) -> tuple[BlobRef | None, Faults]:
-    """The drill blob at `key` and the faults it names, or no blob and no fault where none is.
+    """The faults blob at `key` and the faults it names, or no blob and no fault where none is.
 
     A store that does not answer halts, as `Storage.find_blob` does, and so
     does a blob `read_drill` refuses, naming the key and why.

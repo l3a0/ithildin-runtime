@@ -407,6 +407,7 @@ def run_data(
     def handlers(plan: Plan) -> Mapping[str, Handler]:
         return {
             DATA_STAGE: data_handler(
+                mode=worker.mode,
                 bucket=lake.lake,
                 live=lake.live,
                 mirror=mirror,

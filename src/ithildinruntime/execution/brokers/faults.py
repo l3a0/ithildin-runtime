@@ -8,7 +8,7 @@ one that has to hold across two processes is handed to both.
 A count is of the calls made on one `SimulatedAccount` in one process, from 1.
 A cancel fault with an end, `CancelUntil`, is judged by time instead, so it
 holds across a restart and ends with no one deleting it. Shadow reads its
-lost cancel confirmations from a run's drill blob, which `read_drill` reads.
+lost cancel confirmations from a run's faults blob, which `read_drill` reads.
 """
 
 from __future__ import annotations
@@ -16,12 +16,12 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from enum import StrEnum
 from types import MappingProxyType
 
-from ithildinruntime.core import Halt, InstrumentId
+from ithildinruntime.core import Halt, InstrumentId, utc_z_time
 from ithildinruntime.core.keys import read_order_id
 from ithildinruntime.core.runs import cancel_cutoff
 
@@ -229,14 +229,13 @@ class Faults:
             _count(count, "an account event is at")
 
 
-# The one format of a drill blob `read_drill` reads.
+# The one format of a faults blob, which `read_drill` reads.
 DRILL_FORMAT = 1
 _UTC_SECOND = "%Y-%m-%dT%H:%M:%SZ"
-_UTC_MICROSECOND = "%Y-%m-%dT%H:%M:%S.%fZ"
 
 
 def read_drill(data: bytes) -> Faults:
-    """The faults a run's drill blob names, or `ValueError` saying why it names none.
+    """The faults a run's faults blob names, or `ValueError` saying why it names none.
 
     The blob is a JSON object of two members, `format`, which is 1, and
     `cancels`, which maps one client order id or more, each one the platform
@@ -304,15 +303,12 @@ def read_drill(data: bytes) -> Faults:
 
 def _utc_second(value: object, order: str) -> datetime:
     """`value` read as a UTC time written with a `Z`, with up to six fractional digits or none."""
-    if isinstance(value, str):
-        for form in (_UTC_SECOND, _UTC_MICROSECOND):
-            try:
-                return datetime.strptime(value, form).replace(tzinfo=UTC)
-            except ValueError:
-                continue
-    raise ValueError(
-        f"the fault of {order} ends at {value!r}, not a UTC time such as 2026-12-04T20:48:00Z"
-    )
+    at = utc_z_time(value)
+    if at is None:
+        raise ValueError(
+            f"the fault of {order} ends at {value!r}, not a UTC time such as 2026-12-04T20:48:00Z"
+        )
+    return at
 
 
 def _count(value: object, what: str) -> None:

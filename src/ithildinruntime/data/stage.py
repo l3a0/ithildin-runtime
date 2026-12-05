@@ -1,8 +1,8 @@
 """Data's stage: wait for the decision time, read the snapshot, store it, then judge it.
 
-`data` is a capturing stage with no inputs, so the receive loop hands it every
-decision the moment the plan exists, side by side. Its handler does five
-things, in order.
+`data` is a capturing stage that reads no other stage's result, so the receive
+loop hands it every decision the moment the plan exists, side by side. Its
+handler does five things, in order.
 
 1. **It waits for the decision time** through `Clock.wait_until`, handing the
    loop's `report` along, so a wall clock keeps the heartbeat beating while
@@ -17,14 +17,19 @@ things, in order.
    a first capture already stored. Settings that could not be built from the
    strategies' files halt here too, at each decision, so the reason is stored
    as the decision's result rather than lost with a worker that fails to start.
+   A worker may wrap the read, as shadow's does with its move drill blob. The
+   reading then names each blob besides the lake that shaped it, which the
+   snapshot's header names in its inputs, and why any of them halts the
+   decision, which holds whichever capture counts, because a redelivery reads
+   the same blobs. Step 5 says which of them the result names.
 3. **It stores the snapshot** through `core.Storage`'s rule for a capturing
    stage. The first capture wins, and a later read that differs, even only in
    its read time, is stored under its own attempt number, which alarms. The
-   alarm's reason names what differs: the header's format, release or
-   strategies' configuration hashes, and any bar, status, flag, ledger,
-   quote, segment, partition, row, fault, provisional mark or read of the
-   record of splits, and whether the
-   clock was past a bound, or says that a capture holds other than one
+   alarm's reason names what differs: the header's format, release,
+   strategies' configuration hashes or blobs read besides the lake, and any
+   bar, status, flag, ledger, quote, segment, partition, row, fault,
+   provisional mark or read of the record of splits, and whether the clock
+   was past a bound, or says that a capture holds other than one
    snapshot, that the first capture is no snapshot the codec reads, or that only
    the read time or the clock's reading differs, as on a redelivery after a crash.
    Where only the segments and their rows differ, the later capture names one
@@ -52,6 +57,8 @@ things, in order.
    trades on the price as it arrived.
 5. **It returns the result**, which the loop stores last. The result lists
    the snapshot that counts first, and the attempt that differed after it.
+   Its header names the blobs that shaped the snapshot that counts, and the
+   later read's blobs wherever any of them halts the decision.
 """
 
 from __future__ import annotations
@@ -83,9 +90,9 @@ from ithildinruntime.core import (
     sha256_of,
 )
 
-from .source import LakeSource, judge
+from .source import Reading, judge
 
-__all__ = ["COMPARED", "SNAPSHOT", "STAGE", "DataStage", "differences"]
+__all__ = ["COMPARED", "SNAPSHOT", "STAGE", "DataStage", "Source", "differences"]
 
 STAGE = DATA_STAGE
 SNAPSHOT = SNAPSHOT_OUTPUT
@@ -115,16 +122,30 @@ class _Item(Protocol):
     decision_at: datetime
 
 
+class Source(Protocol):
+    """The read the stage calls: `LakeSource`, or a caller's wrapper of it."""
+
+    @property
+    def instruments(self) -> tuple[InstrumentId, ...]: ...
+
+    @property
+    def measured(self) -> bool: ...
+
+    def read(self, decision_at: datetime, report: Progress) -> Reading: ...
+
+
 class DataStage:
     """The handler the receive loop calls for data's stage, for any number of decisions at once.
 
     `source` is the read, or the `Halt` that refused its settings, which every
-    decision then raises.
+    decision then raises. Its reading's `inputs` are the blobs besides the lake
+    that shaped it, which the snapshot's header names, and the result's where
+    that snapshot counts, as step 5 of the module's docstring says.
     """
 
     def __init__(
         self,
-        source: LakeSource | Halt,
+        source: Source | Halt,
         storage: Storage,
         clock: Clock,
         *,
@@ -159,7 +180,7 @@ class DataStage:
             stage=STAGE,
             kind=str(StageKind.CAPTURING),
             decision_at=at,
-            inputs={},
+            inputs={ref.key: ref.sha256 for ref in reading.inputs},
             release=self._release,
             config_hashes=self._config_hashes,
         )
@@ -190,10 +211,35 @@ class DataStage:
                 self._config_hashes,
                 source.measured,
             )
+        reasons = (*reasons, *reading.input_halts)
         halt = None
         if reasons:
             halt = self._storage.halt_record(Halt("; ".join(reasons)), cause=stored.counts)
+        if stored.ref != stored.counts:
+            inputs = _counted_inputs(stored.counts, first, reading)
+            header = dataclasses.replace(header, inputs=inputs)
         return DecisionResult(header=header, outputs=outputs, halt=halt)
+
+
+def _counted_inputs(counts: BlobRef, first: Sequence[bytes], reading: Reading) -> dict[str, str]:
+    """The inputs a result names where an earlier capture counts.
+
+    Every later stage reads the capture that counts, so the result names the
+    blobs that shaped it, read from its own header once its SHA-256 matches
+    the stored one, and not those of a later read it never saw. A blob that
+    halts the decision shaped the result through that halt, so the result
+    names the later read's blobs too wherever any of them halts it.
+    """
+    inputs: dict[str, str] = {}
+    try:
+        if first and sha256_of(first[0]) == counts.sha256:
+            inputs.update(decode_output(first[0], Snapshot).header.inputs)
+    except Exception:
+        # A capture that cannot be read halts in `_counted`, which says why.
+        inputs = {}
+    if reading.input_halts:
+        inputs.update({ref.key: ref.sha256 for ref in reading.inputs})
+    return inputs
 
 
 def _counted(
@@ -264,6 +310,8 @@ def differences(first: bytes, later: bytes, *, measured: bool) -> str:
         header.append("the release")
     if dict(one.header.config_hashes) != dict(two.header.config_hashes):
         header.append("the strategies' configuration hashes")
+    if dict(one.header.inputs) != dict(two.header.inputs):
+        header.append("the blobs besides the lake it read")
     snapshot = []
     if _without_read_time(a.bars) != _without_read_time(b.bars):
         snapshot.append("bars")

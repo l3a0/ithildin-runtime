@@ -417,6 +417,7 @@ def test_3_no_strategy_halts() -> None:
 def handles(lake: Path, where: Path, *strategies, store: Path | None = None):
     """The entry point's handler for these strategies, over a store in a folder."""
     return data_handler(
+        mode=Mode.BACKTEST,
         bucket=FolderBucket(lake),
         live=FolderBucket(lake.with_name("no-live")),
         mirror=where / "mirror",
@@ -643,6 +644,7 @@ def test_7_a_refused_section_halts_each_decision_through_the_loop(
     store = loop_storage(folder.store(), alarms)
     clock = Waited()
     handler = data_handler(
+        mode=Mode.BACKTEST,
         bucket=FolderBucket(lake),
         live=FolderBucket(lake.with_name("no-live")),
         mirror=tmp_path / "mirror",

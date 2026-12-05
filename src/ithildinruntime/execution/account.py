@@ -4,7 +4,7 @@ The worker builds one `Account` and keeps it across decisions, because a cold
 view of a long journal is slow and because the account keeps each answer the
 journal has not taken. `path` gives the `OrderPath` for one decision's broker.
 `broker_at` builds that broker from a run's builder, and where the builder is
-`Drilled`, names the drill blob that shaped it in the decision's headers.
+`Drilled`, names the faults blob that shaped it in the decision's headers.
 
 A stage reads the journal through `view`, and reads the day's loss of a
 decision that has halted through `loss`, with no broker. It reads the clock's
@@ -72,23 +72,23 @@ __all__ = ["Account", "Drilled", "StageRecord", "broker_at"]
 
 @runtime_checkable
 class Drilled(Protocol):
-    """A run's builder of brokers that says which drill blob shaped each broker it builds.
+    """A run's builder of brokers that says which faults blob shaped each broker it builds.
 
-    Shadow's is one: it reads the run's drill blob at each build, and a
+    Shadow's is one: it reads the run's faults blob at each build, and a
     blob that names faults shapes how its simulated broker answers.
     """
 
     def __call__(self, at: datetime) -> Broker: ...
 
     def drilled(self, at: datetime) -> tuple[Broker, BlobRef | None]:
-        """The broker for the decision at `at`, and the drill blob read for it, or `None`."""
+        """The broker for the decision at `at`, and the faults blob read for it, or `None`."""
         ...
 
 
 def broker_at(
     brokers: Callable[[datetime], Broker], at: datetime, names: Callable[[BlobRef], None]
 ) -> Broker:
-    """The broker `brokers` builds for the decision at `at`, naming any drill blob it read.
+    """The broker `brokers` builds for the decision at `at`, naming any faults blob it read.
 
     `names` is the decision's, so the blob's key and SHA-256 go in every header
     the decision writes from then on, as each input's do.

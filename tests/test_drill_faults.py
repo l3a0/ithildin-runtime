@@ -1,4 +1,4 @@
-"""#326: the cancel faults a drill hands shadow's running worker, through the run's drill blob.
+"""#326: the cancel faults a drill hands shadow's running worker, through the run's faults blob.
 
 Shadow's builder reads `runs/<deployment>/<run>/drills/faults.json` at each
 build of the broker. These tests run the same builder over a backtest's
@@ -65,7 +65,7 @@ def stamp(at: datetime) -> str:
 
 
 def blob(cancels: dict[str, object] | None = None, **top: object) -> bytes:
-    """A drill blob losing what confirms FIRST's cancel until END, with any member changed."""
+    """A faults blob losing what confirms FIRST's cancel until END, with any member changed."""
     made: dict[str, object] = {
         "format": 1,
         "cancels": cancels
@@ -99,6 +99,10 @@ REFUSED = {
     "not JSON": (b"{", "it is not JSON"),
     "not UTF-8": (b"\xff", "it is not JSON"),
     "a list": (b"[]", 'it is not an object of exactly "format" and "cancels"'),
+    "a list of the member names": (
+        json.dumps(["cancels", "format"]).encode(),
+        'it is not an object of exactly "format" and "cancels"',
+    ),
     "another member": (blob(by="owner"), 'it is not an object of exactly "format" and "cancels"'),
     "no format": (json.dumps({"cancels": {}}).encode(), "exactly"),
     "format 2": (blob(format=2), "its format is 2, not 1"),
@@ -360,7 +364,7 @@ def test_no_mode_but_shadow_reads_the_drill_key(monkeypatch, mode: Mode) -> None
     """Paper and live build no simulator, and a backtest takes its faults by hand."""
 
     def read(*args: object) -> object:
-        raise AssertionError("the drill blob was read")
+        raise AssertionError("the faults blob was read")
 
     monkeypatch.setattr(execution_worker, "_drilled", read)
     made = SendWorld(CLOSES)
@@ -470,7 +474,7 @@ def test_the_drill_pages_a_cancel_left_unconfirmed_late_and_settles_it_at_the_fa
         assert name == FIRST
         assert f"past its deadline of {sent + CANCEL_LIMIT:%Y-%m-%d %H:%M:%S} UTC" in reason
         assert late.value.fault is not None
-    # Every read of the open orders the pass stored names the drill blob that shaped its broker.
+    # Every read of the open orders the pass stored names the faults blob that shaped its broker.
     reads = [
         e.ref.key
         for e in entries(made)

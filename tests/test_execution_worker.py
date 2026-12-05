@@ -444,7 +444,7 @@ def test_the_worker_hands_its_account_the_mode_that_sets_a_pages_step_at_the_bro
 def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_halts(
     case: Case,
 ) -> None:
-    """#326: a drill blob shadow cannot take halts each decision and never stops a cancel."""
+    """#326: a faults blob shadow cannot take halts each decision and never stops a cancel."""
     case.opened()
     worker = case.worker(Mode.SHADOW)
     assert worker.close is not None
@@ -464,9 +464,9 @@ def test_the_shadow_worker_hands_only_its_kill_switch_a_builder_no_drill_blob_ha
 def test_recover_and_the_read_after_the_close_name_a_drill_blob_in_their_results(
     case: Case, monkeypatch
 ) -> None:
-    """#326: each decision a drill blob shaped names it, through `broker_at`, in its headers.
+    """#326: each decision a faults blob shaped names it, through `broker_at`, in its headers.
 
-    The backtest's builder stands in for shadow's, behind the drill blob's reader.
+    The backtest's builder stands in for shadow's, behind the faults blob's reader.
     """
     real = execution_worker._brokers
 
