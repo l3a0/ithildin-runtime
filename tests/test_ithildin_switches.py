@@ -406,9 +406,13 @@ def test_a_switch_clear_journals_the_clear_of_the_pull_then_deletes_it() -> None
     assert SWITCH not in store.blobs and f"deleted the kill switch at {SWITCH}" in out
     assert "journals the clear of the pull stored at 2026-10-01T19:40:00+00:00, by " in out
     assert "shadow builds no broker yet" in out
-    code, out, _ = run(store, "switch", "clear", "--account", NAME, "--reason", "again")
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "again")
     assert code == ithildin.DONE
+    assert f"nothing to do: the kill switch of {NAME} is not pulled" in out
     assert f"is not pulled, and entry 3 cleared the last, by {WHO}" in out
+    # The guard steps take a clear as made from this phrase, so a clear with nothing to do
+    # never prints it.
+    assert "deleted the kill switch at" not in out + err
     assert len(persons(store)) == 2
 
 
@@ -435,8 +439,11 @@ class NoDelete(Memory):
 def test_a_switch_clear_that_died_before_its_delete_only_deletes_on_the_rerun() -> None:
     store = NoDelete(ready().blobs)
     pulled(store)
-    code, _, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.UNREACHABLE and "may not have been deleted" in err
+    # The guard steps read the stored time of a clear whose delete got no answer from this
+    # line, so it prints before the delete is tried.
+    assert "journals the clear of the pull stored at 2026-10-01T19:40:00+00:00" in out
     store.answer = None
     code, out, _ = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.DONE and "already journals the clear" in out
@@ -1641,9 +1648,11 @@ def test_a_release_whose_lookup_cannot_settle_its_delete_never_says_it_is_done(k
     store = Settling(ready().blobs)
     pulled(store) if kind == "switch" else off(store)
     store.then = "raced"
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code == ithildin.REFUSED and store.blobs[key] == b'{"later":true}'
     assert "now holds a later version" in err
+    # A delete the lookup finds lost to a later stop deleted nothing, so it never says it did.
+    assert "deleted the kill switch at" not in out + err
 
 
 def test_a_clear_that_loses_to_a_later_pull_says_to_read_why_it_was_made() -> None:
@@ -1652,7 +1661,8 @@ def test_a_clear_that_loses_to_a_later_pull_says_to_read_why_it_was_made() -> No
     store.answer, store.later = None, b'{"later":true}'
     code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.REFUSED and "Read why that pull was made" in err
-    # The guard steps count a clear as made only where its output says it deleted the switch.
+    # Only an output saying `deleted the kill switch at` reports a delete, and a refused clear
+    # never prints it.
     assert "deleted the kill switch at" not in out + err
 
 
