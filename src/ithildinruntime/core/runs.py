@@ -34,7 +34,7 @@ of that and the cancel cutoff of the order's own decision's session. The
 supervisor's halt on an unsettled cancel and the kill switch's page on a cancel
 left pending both read these, so the two fire at one deadline. They live here
 and not in a caps blob, so a caps blob that is missing or unreadable cannot
-move them. #153 measures the 2 minutes against Alpaca's own time to confirm a
+move them. #513 measures the 2 minutes against Alpaca's own time to confirm a
 cancel.
 
 `MATCH_EVERY` is how often the supervisor records a run of the outcome match

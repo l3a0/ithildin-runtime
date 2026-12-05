@@ -585,6 +585,9 @@ class StandInClients:
         self.asked.append(name)
         return f"https://sqs.example/{name}"
 
+    def secret(self, name: str):
+        return self._real.secret(name)
+
 
 class FixedTimer:
     def __init__(self, at) -> None:
@@ -662,6 +665,47 @@ def test_each_command_wires_its_environments_adapters(
         assert parts.lake.live._root == "lake-live/"
     else:
         assert parts.lake is None
+
+
+@pytest.mark.parametrize("component", WORKERS)
+def test_paper_hands_execution_alone_a_reader_of_its_broker_key(
+    tmp_path: Path, boot: Path, component: str
+) -> None:
+    """#153: paper's execution reads `/ithildin/paper/broker/key` at each build of its broker."""
+    import dataclasses
+    import threading
+    from datetime import UTC, datetime
+
+    from ithildinruntime.adapters import SecretParameter
+    from ithildinruntime.runtime.deployment import ENVIRONMENTS
+
+    settings = _settings_of(tmp_path, boot)
+    settings = dataclasses.replace(settings, environment=ENVIRONMENTS["paper"])
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    parts = entry.parts_for(
+        settings, component, threading.Event(), clients=StandInClients(), timer=timer
+    )
+    if component != "execution":
+        assert parts.key is None
+        return
+    reader = parts.key.__self__  # type: ignore[union-attr]
+    assert isinstance(reader, SecretParameter) and parts.key.__name__ == "read"  # type: ignore[union-attr]
+    assert reader._name == "/ithildin/paper/broker/key"
+    assert reader._client.meta.service_model.service_name == "ssm"
+    # The parameter's read sends at most two requests, so a slow SSM does not hold the decision.
+    assert reader._client.meta.config.retries["total_max_attempts"] == 2
+
+
+def test_shadow_hands_execution_no_reader_of_a_broker_key(tmp_path: Path, boot: Path) -> None:
+    import threading
+    from datetime import UTC, datetime
+
+    settings = _settings_of(tmp_path, boot)
+    timer = FixedTimer(datetime(2026, 12, 1, 15, 0, tzinfo=UTC))
+    parts = entry.parts_for(
+        settings, "execution", threading.Event(), clients=StandInClients(), timer=timer
+    )
+    assert parts.key is None
 
 
 @pytest.mark.parametrize("mode", [Mode.PAPER, Mode.SHADOW])

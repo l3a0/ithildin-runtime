@@ -139,6 +139,8 @@ The journal is one of the three things the premise says cannot be recovered, so 
 
 Execution reads the key from the store into its own memory, never into its environment, which other processes and child processes can see, and never into a file. It is a broker key with no withdrawal or transfer permission, which is hard limit 5.
 
+A read that fails halts that decision under the row The broker key cannot be read, with the error's code alone, such as `AccessDeniedException`, and never the store's text, which names the account's ARN, or any part of the value. Paper's VM lets port 443 out to any address, so Alpaca needs no firewall or allow-list change. The price is that every container on paper's VM can reach Alpaca, so the key's isolation rests on IAM alone.
+
 [The drill on the broker key](../halts-and-drills.md#drills-with-no-alarm) on [#11](https://github.com/l3a0/ithildin-runtime/issues/11) tries each route to the key.
 
 #### Where the key is stored, and why marketlake cannot reach it
@@ -151,7 +153,7 @@ No marketlake role can reach it, because a role acts in another account only whe
 
 Inside each environment's account four controls hold.
 
-1. **Only the execution user reads the key.** A grant of `ssm:GetParameter` on the key's parameter goes to the execution user's credential alone. The drills read the key as `/ithildin/<environment>/broker/key`. [#153](https://github.com/l3a0/ithildin-runtime/issues/153) fixes paper's names under the broker path, and the drills follow it.
+1. **Only the execution user reads the key.** A grant of `ssm:GetParameter` on the key's parameter goes to the execution user's credential alone. The key is one `SecureString`, `/ithildin/<environment>/broker/key`, holding the key id and the secret as JSON, `{"key_id": ..., "secret_key": ...}`, so the grant and the drills name one parameter. Execution reads it at each decision's build of the broker, so a key rotated between sessions needs no restart, at the price of one `GetParameter` a decision. The bootstrap module's `broker_key_read` input, set on paper and off on shadow, grants it, and gives execution's role alone a narrower refusal in place of the one below: it refuses `ssm:GetParameters` and `ssm:GetParameterHistory` on the broker path, and `ssm:GetParameter` on every parameter but the key.
 
    - Every other role in the account, the other workers', the owner's, the operator's and the deploy roles, refuses `ssm:GetParameter`, `ssm:GetParameters` and `ssm:GetParameterHistory` on the broker path, `/ithildin/<environment>/broker/`.
    - Those roles also refuse `ssm:GetParametersByPath` on every path, because a recursive read of a parent path returns every parameter below it.

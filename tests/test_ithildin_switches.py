@@ -318,10 +318,13 @@ def test_the_modes_with_no_broker_are_the_ones_execution_builds_none_for() -> No
     built = {
         mode
         for mode in (Mode.SHADOW, Mode.PAPER)
-        if not isinstance(_brokers(mode, None, None, "a", None, "d", "2026-11-03", Faults()), Halt)
+        if not isinstance(
+            _brokers(mode, None, None, "a", None, "d", "2026-11-03", Faults(), key=lambda: "k"),
+            Halt,
+        )
     }
     assert REAL_NO_BROKER == {Mode.SHADOW, Mode.PAPER} - built
-    assert built == {Mode.SHADOW}
+    assert built == {Mode.SHADOW, Mode.PAPER}
 
 
 def test_a_pull_on_shadow_waits_for_executions_entry(monkeypatch) -> None:
@@ -2006,10 +2009,33 @@ def test_a_stop_on_an_account_with_a_broker_names_the_brokers_console(
 
 @pytest.mark.parametrize("name", ["pull", "off"])
 def test_a_stop_on_an_account_with_no_broker_names_no_console(name: str, monkeypatch) -> None:
-    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
+    monkeypatch.setattr(switches, "_NO_BROKER", frozenset({Mode.PAPER}))
     assert unopened_stop(name, "paper1") == (
         f"ithildin: not reached: {UNOPENED}. Nothing was written, so {WHAT[name]}\n"
     )
+
+
+@pytest.mark.parametrize(
+    ("name", "step"), [("pull", switches._CONSOLE), ("off", switches._RESTING)]
+)
+def test_a_stop_on_paper_whose_session_does_not_open_names_alpacas_console(
+    name: str, step: str, monkeypatch
+) -> None:
+    """Paper builds Alpaca's adapter (#153), so its unopened stop keeps the console step."""
+    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
+    assert unopened_stop(name, "paper1") == (
+        f"ithildin: not reached: {UNOPENED}. Nothing was written, so {WHAT[name]}. "
+        f"Meanwhile, {step}\n"
+    )
+
+
+def test_a_refused_pull_on_paper_names_the_hand_written_switch_before_the_console() -> None:
+    """Cancelling at the console stops no new order, so the switch written by hand comes first."""
+    line = switches._console(PAPER, stands=False)
+    assert line.startswith("write the switch blob by hand under the owner's role")
+    assert line.index("docs/what-a-person-runs.md") < line.index(switches._CONSOLE)
+    assert line.endswith(f"then {switches._CONSOLE}, and tell the owner")
+    assert switches._console(PAPER, stands=True) == switches._CONSOLE
 
 
 @pytest.mark.parametrize(

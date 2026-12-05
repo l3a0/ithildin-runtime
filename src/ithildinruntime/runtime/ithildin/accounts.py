@@ -1,16 +1,22 @@
-"""`ithildin account open`: a shadow account's opening, in its journal and its simulated broker.
+"""`ithildin account open`: an account's opening, before its first session.
 
 An empty journal must never read as an account that holds nothing, so a person
-opens shadow's account once, before its first session, as
-docs/what-a-person-runs.md's `### Set up the shadow environment` says.
+opens each account once, before its first session, as
+docs/what-a-person-runs.md's `### Set up the shadow environment` and
+`### Set up the paper environment` say.
+
+Shadow opens in its journal and its simulated broker. Paper opens in its
+journal alone, with the cash the owner reads from Alpaca's dashboard, since
+the laptop cannot read Alpaca's key. Execution's first recover is paper's
+broker half: it reads Alpaca's cash, positions and open orders, and holds the
+account on any difference from a flat account with that cash.
 
 1. It calls `runtime.opening.open_simulated`, the one function a backtest
    opens its account through too, at the command's own UTC time. So
    recover never asks for fills before the opening, and the supervisor's hold
    walks back no further than its session.
-2. It refuses an account whose mode builds no simulated broker. Paper takes its
-   opening from its broker's cash (#153), and the account table names no live
-   account.
+2. Paper calls `runtime.opening.open_paper` instead, which writes the
+   journal's `opening` alone, and the account table names no live account.
 3. It runs no release check. Every release reads `opening`, and
    `release_check.check` refuses each kind `core.READERS` does not name, which
    lists only the kinds a person alone writes.
@@ -31,7 +37,7 @@ from collections.abc import Callable
 from decimal import Decimal
 
 from ithildinruntime.core import Account, Halt, Mode
-from ithildinruntime.runtime.opening import open_simulated
+from ithildinruntime.runtime.opening import open_paper, open_simulated
 
 from .clears import Tools
 from .release_check import Refused
@@ -41,12 +47,26 @@ __all__ = ["account_open"]
 
 def account_open(made: Tools, place: Account, cash: Decimal, say: Callable[[str], None]) -> None:
     """Open `place` with `cash`, or say it is already open with that cash."""
-    if place.mode is not Mode.SHADOW:
-        raise Refused(
-            f"{place.name} is a {place.mode} account, whose broker is no simulated one, so this "
-            "command does not open it. Paper takes its opening from its broker's cash (#153)"
-        )
     name = place.name
+    if place.mode is Mode.PAPER:
+        try:
+            already = open_paper(place.mode, made.store, name, cash, made.now())
+        except Halt as halt:
+            raise Refused(halt.reason) from None
+        if already:
+            say(
+                f"{name} is already open with {cash} of cash in its journal's entry 1, so "
+                "nothing was written"
+            )
+        else:
+            say(
+                f"{name} is open with {cash} of cash in its journal's entry 1. Execution's next "
+                "recover reads Alpaca's account and holds it if Alpaca shows other cash, a "
+                "position or an open order"
+            )
+        return
+    if place.mode is not Mode.SHADOW:
+        raise Refused(f"{place.name} is a {place.mode} account, which this command does not open")
     try:
         already = open_simulated(place.mode, made.store, name, cash, made.now())
     except Halt as halt:

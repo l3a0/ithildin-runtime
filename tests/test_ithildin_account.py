@@ -1,4 +1,4 @@
-"""`ithildin account open`, which opens shadow's account in its journal and its simulated broker.
+"""`ithildin account open`: shadow's account in both halves, and paper's journal alone.
 
 #207's test 1.3 names these cases. Each runs against a store in memory, as
 tests/test_ithildin.py's do, and reads back what the journal and the simulated
@@ -17,9 +17,7 @@ from ithildinruntime.core import Mode, account, sim_account_key
 from ithildinruntime.execution.brokers.simulated import SimulatedBroker
 from ithildinruntime.journal import HoldEntry, Journal, OpeningEntry, record_of
 from ithildinruntime.runtime import ithildin
-from ithildinruntime.runtime.ithildin.accounts import account_open
 from ithildinruntime.runtime.ithildin.clears import Tools
-from ithildinruntime.runtime.ithildin.release_check import Refused
 from tests.support.journals import BY, Memory
 
 NAME = "shadow1"
@@ -138,16 +136,45 @@ def test_a_brokers_half_with_other_cash_is_refused_and_the_journal_stays_empty()
     assert store.blobs == before
 
 
-def test_an_account_whose_broker_is_not_simulated_is_refused() -> None:
-    # The table's own row, so a paper1 row that read as shadow, and would let a simulated
-    # opening into paper's bucket, fails here. `paper` mode is what refuses it.
+PAPER = "paper1"
+
+
+def test_paper_opens_its_journal_alone_since_its_first_recover_reads_alpaca() -> None:
+    # The table's own row, so a paper1 row that read as shadow, and would write a simulated
+    # broker's half into paper's bucket, fails here.
     store = Memory()
-    paper = account("paper1")
-    assert paper.mode is Mode.PAPER
-    made = Tools(store, lambda: BY, None, lambda: NOW)  # type: ignore[arg-type]
-    with pytest.raises(Refused, match="paper1 is a paper account"):
-        account_open(made, paper, CASH, print)
-    assert store.blobs == {}
+    assert account(PAPER).mode is Mode.PAPER
+    code, out, err = run(store, "account", "open", "--account", PAPER, "--cash", "100000")
+    assert (code, err) == (ithildin.DONE, "")
+    assert out.startswith("paper1 is open with 100000 of cash in its journal's entry 1. ")
+    assert "recover reads Alpaca's account and holds it" in out
+    assert [record_of(e) for e in Journal(store, PAPER).read()] == [OpeningEntry(PAPER, CASH)]
+    assert Journal(store, PAPER).view().opened_at == NOW
+    # No simulated broker's half is written on paper.
+    assert not [k for k in store.blobs if k.startswith(sim_account_key(PAPER, 1).rsplit("/", 1)[0])]
+
+
+def test_paper_opened_again_with_the_same_cash_writes_nothing() -> None:
+    store = Memory()
+    run(store, "account", "open", "--account", PAPER, "--cash", "100000")
+    before = dict(store.blobs)
+    code, out, err = run(store, "account", "open", "--account", PAPER, "--cash", "100000.00")
+    assert (code, err) == (ithildin.DONE, "")
+    assert (
+        out == "paper1 is already open with 100000.00 of cash in its journal's entry 1, so nothing "
+        "was written\n"
+    )
+    assert store.blobs == before
+
+
+def test_paper_opened_again_with_other_cash_is_refused_and_writes_nothing() -> None:
+    store = Memory()
+    run(store, "account", "open", "--account", PAPER, "--cash", "100000")
+    before = dict(store.blobs)
+    code, out, err = run(store, "account", "open", "--account", PAPER, "--cash", "100001")
+    assert (code, out) == (ithildin.REFUSED, "")
+    assert "opens it with 100000 of cash, not 100001" in err
+    assert store.blobs == before
 
 
 def test_an_account_the_table_does_not_name_is_refused() -> None:

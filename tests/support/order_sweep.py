@@ -93,6 +93,9 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("tests/support/relay_broker.py", "call"): frozenset({"submit", "cancel"}),
     ("tests/test_broker_cases.py", "call"): frozenset({"cancel", "find_order"}),
     ("tests/test_simulated_log.py", "call"): frozenset({"cancel", "find_order"}),
+    # Alpaca's adapter, called at its transport seam on a scripted transport that reaches no
+    # broker, and handed to the path for the cases sent through the gate (#153).
+    ("tests/test_alpaca.py", "call"): frozenset({"made.submit", "made.cancel", "made.find_order"}),
     # The fake broker's fifth refusal, met by a cancel called by hand with no entry stored, and
     # the path's own cancel, which a test wraps to raise once the broker's call has gone out.
     ("tests/test_cancel.py", "call"): frozenset({"broker.cancel", "OrderPath.cancel"}),
@@ -112,8 +115,16 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     (_ACCOUNT, "inside"): frozenset({"Shared", "Unstored"}),
     # The one file that builds a broker, by the mode.
     # It also reads shadow's faults blob into the faults the simulated broker takes (#326).
+    # Paper builds Alpaca's adapter there (#153).
     ("src/ithildinruntime/runtime/execution_worker.py", "import"): frozenset(
-        {"Faults", "SimulatedAccount", "StoredPrices", "SimulatedBroker", "read_drill"}
+        {
+            "AlpacaBroker",
+            "Faults",
+            "SimulatedAccount",
+            "StoredPrices",
+            "SimulatedBroker",
+            "read_drill",
+        }
     ),
     # The opening of a backtest's or shadow's account, which hands the simulated broker's class to
     # `open_account`, whose static methods write its first call and check which calls its log

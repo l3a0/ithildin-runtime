@@ -108,8 +108,10 @@ __all__ = [
     "Deployment",
     "Environment",
     "OnOneMachine",
+    "broker_path",
     "deployment_table",
     "environment",
+    "key_name",
     "ready_schedule",
     "release_load",
     "stage_table",
@@ -292,6 +294,20 @@ def environment(name: str) -> Environment:
     except KeyError:
         known = ", ".join(sorted(ENVIRONMENTS))
         raise KeyError(f"the release knows no environment {name!r}, only {known}") from None
+
+
+def broker_path(environment: str) -> str:
+    """The path every value of an environment's broker sits under in SSM's parameters."""
+    return f"/ithildin/{environment}/broker"
+
+
+def key_name(environment: str) -> str:
+    """The one `SecureString` that holds an environment's broker key, its id and its secret.
+
+    Execution reads it on paper, and both drills on the key read it by this name,
+    so a renamed key cannot leave a drill checking another parameter.
+    """
+    return f"{broker_path(environment)}/key"
 
 
 def timer_calendar(start: ExchangeTime = SESSION_TIMER) -> str:

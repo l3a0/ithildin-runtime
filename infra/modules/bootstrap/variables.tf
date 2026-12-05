@@ -65,6 +65,12 @@ variable "simulated_broker" {
   nullable    = false
 }
 
+variable "broker_key_read" {
+  description = "Whether execution's role reads the environment's broker key, the SecureString /ithildin/<environment>/broker/key, as paper's does. Where true, execution's role alone carries a narrower refusal that leaves that one GetParameter open. Where false, as on shadow, every role refuses every read of the broker path."
+  type        = bool
+  nullable    = false
+}
+
 variable "replay_reads" {
   description = "Whether monitoring's role reads the account's caps.json and releases/*, which the replay of each decision copies into its own folder, as on shadow, the one environment whose monitoring compares with a replay. Where false, monitoring's role reads nothing under accounts/."
   type        = bool

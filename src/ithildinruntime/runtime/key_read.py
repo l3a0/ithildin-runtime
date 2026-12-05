@@ -78,7 +78,7 @@ from ithildinruntime.adapters import (
     of_profile,
 )
 
-from .deployment import ENVIRONMENTS
+from .deployment import ENVIRONMENTS, broker_path, key_name
 from .drill import FAILED, HELD, UNRUN, Line, key_reads, read
 
 __all__ = [
@@ -126,14 +126,6 @@ def _policy(actions: Sequence[str]) -> str:
 
 INSIDE_POLICY = _policy((*_IAM_READS, *KEY_READS, PATH_READ))
 OUTSIDE_POLICY = _policy(KEY_READS)
-
-
-def broker_path(environment: str) -> str:
-    return f"/ithildin/{environment}/broker"
-
-
-def key_name(environment: str) -> str:
-    return f"{broker_path(environment)}/key"
 
 
 def parents(environment: str) -> tuple[str, ...]:

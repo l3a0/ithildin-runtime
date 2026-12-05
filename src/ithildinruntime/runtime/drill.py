@@ -69,7 +69,7 @@ from ithildinruntime.core import BlobMissing, StoreError, kill_switch_key
 from ithildinruntime.data.sealed import partition_key
 
 from .data_worker import data_buckets
-from .deployment import ENVIRONMENTS, WORKERS
+from .deployment import ENVIRONMENTS, WORKERS, broker_path, key_name
 from .settings import SETTINGS_VARIABLE, SettingError, read_monitoring_settings, read_settings
 from .units import container_mounts, container_names, execution_files
 
@@ -276,8 +276,8 @@ def key_reads(ssm: Any, environment: str) -> list[Line]:
     too. These reads try only `/` and the broker path, and `runtime.key_read`'s
     simulation asks about every parent path for each role.
     """
-    path = f"/ithildin/{environment}/broker/"
-    key = f"{path}key"
+    path = f"{broker_path(environment)}/"
+    key = key_name(environment)
     return [
         read(ssm, f"read {key}", "get_parameter", Name=key, WithDecryption=False),
         read(

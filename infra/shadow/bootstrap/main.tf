@@ -49,6 +49,7 @@ module "bootstrap" {
   apply_changes_vm = true
   simulated_broker = true
   replay_reads     = true
+  broker_key_read  = false
   lake_bucket      = var.lake_bucket
   lake_prefix      = var.lake_prefix
 }
