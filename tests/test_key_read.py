@@ -1479,7 +1479,8 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "no key is written while a change's or a detach's hold stands" in setup
     put = section("#### Put an account's file in place")
     assert (
-        "On paper, once step 5 names paper's account alone, or once step 3 stops the steps, "
+        "On paper, once step 5 names paper's account alone, or once step 3 or step 5 stops the "
+        "steps, "
         "record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) a dated line" in put
     )
     assert "stop unless it prints `same`.** On paper, before stopping, record the line" in put
@@ -1516,10 +1517,33 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     )
     # The wrong account is handled before the extra policy stops the steps, the broker
     # clause covers the pull alone, and a stop on the id check is recorded.
-    assert "Go through the cases below in order, the first listing's before the second's." in put
     assert (
-        "Where that account has a broker, pull its kill switch by [`ithildin switch pull`]"
-        "(#ithildin-switch-pull---account-a).\n      2. Set `wrong=<that account's id>`" in put
+        "Go through the cases below in order, the first listing's before the second's, and act on "
+        "the first that fits before going on." in put
+    )
+    # An attach that did not land stops the steps rather than passing unseen.
+    assert (
+        "   2. A first listing that does not name the `<e>` environment's account, or a second "
+        "that lacks `ithildin-<e>-broker-key`, means the attach did not land. Stop, and record it "
+        "on [#479]" in put
+    )
+    assert (
+        "Go on to step 5 after any answer, because its listings show whether the policy is "
+        "attached." in put
+    )
+    # A pull says why, a switch a detach or a change pulled is left to that procedure, and a
+    # stop says the switch stays pulled.
+    assert '`--reason "ithildin-<e>-broker-key reached this account, see #479"`' in put
+    assert (
+        "Where its switch already stands pulled for a detach or a change, leave it, pull nothing "
+        "and skip the fourth item, so that procedure clears it as it says." in put
+    )
+    assert (
+        "and that the account's switch stays pulled, where the first item pulled it, until the "
+        "policy is detached from that account and the fourth item clears it" in put
+    )
+    assert (
+        "so that procedure clears it as it says.\n      2. Set `wrong=<that account's id>`" in put
     )
     assert (
         "Where it stops, leave any switch the step pulled as it is, and record on [#479]"
@@ -1527,7 +1551,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "reached that environment's account and stays attached there" in put
     )
     assert put.index("   1. An account name in the first listing") < put.index(
-        "   2. A policy name in the second listing"
+        "   3. A policy name in the second listing"
     )
     assert (
         "An account name in the first listing other than the `<e>` environment's, alone or "
@@ -1587,20 +1611,33 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # browser keeps.
     where = section("#### Where these steps run")
     assert (
-        "That means no agent may drive the browser or the screen it is open in, or read what the "
-        "browser keeps of it" in where
+        "So before signing in as root, stop every agent session on the owner's login and quit "
+        "every app an agent runs in, and start none again until the owner has signed out of the "
+        "console and closed the window, or on paper until the hold the steps name ends." in where
     )
     assert (
-        "So sign in as root only in a private window of a browser with no AI agent's extension, "
-        "with no app running that lets an agent control the screen" in where
+        "Sign in in a private window, which writes no cookies to disk, so closing it leaves "
+        "nothing of the session on the laptop." in where
     )
-    assert "and sign out and close the window once the steps end." in where
+    assert "falls to the owner, who is at the keyboard." in where
+    # A CLI login as the management account's root user is open only while no agent runs.
+    assert (
+        "is opened only while no agent session runs, and closed by `aws logout --profile <that "
+        "profile>` before any agent session starts again" in where
+    )
+    assert "in an `aws login` session on the laptop only while no agent session runs" in design
+    assert "can still reach the key by four routes" in deployment
+    assert "approve its run in the `paper-vm` GitHub environment" in deployment
+    assert "or for the owner's root sign-in to the management account" in charter
     assert "as long as the root sign-in stays out of every agent's reach" in where
     assert (
-        "No agent session reaches it while the sign-in stays out of every agent's reach and ends "
-        "with the steps" in design
+        "No agent session reaches it, because none runs while the sign-in is open, and closing "
+        "the window leaves nothing of the session on the laptop" in design
     )
-    assert "and every other principal is refused remote sessions and remote commands" in page
+    assert (
+        "and every other principal is refused remote sessions and remote commands, as [What "
+        "guards the key inside each environment's account]" in page
+    )
     assert (
         "Where the hold has not ended when the owner leaves the keyboard, and paper has a broker, "
         "the owner first pulls paper's kill switch" in section("#### Change an account's service")
