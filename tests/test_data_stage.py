@@ -625,6 +625,7 @@ def test_18_the_reread_alarm_names_what_changed_in_the_snapshot(names: tuple[str
         ("format", "the format"),
         ("release and flags", "the release, flags"),
         ("release and ledgers", "the release, ledgers"),
+        ("inputs", "the blobs besides the lake it read"),
     ],
 )
 def test_18_the_reread_alarm_names_a_change_in_the_header(change: str, said: str) -> None:
@@ -642,6 +643,8 @@ def test_18_the_reread_alarm_names_a_change_in_the_header(change: str, said: str
         later = dataclasses.replace(first, config_hashes={"chan": "d" * 64})
     elif change == "format":
         later = dataclasses.replace(first, format=3)
+    elif change == "inputs":
+        later = dataclasses.replace(first, inputs={"runs/x/drills/move.json": "f" * 64})
     else:
         later = dataclasses.replace(first, release="r2")
     if change == "release and flags":
@@ -925,6 +928,7 @@ def test_a_change_to_one_strategys_file_leaves_every_other_strategys_hash_in_dat
     for name, table in tables.items():
         _, storage, _ = stage(lake, tmp_path / name)
         handler = data_handler(
+            mode=Mode.BACKTEST,
             bucket=FolderBucket(lake),
             live=FolderBucket(tmp_path / "no-live"),
             mirror=tmp_path / name / "mirror",
@@ -958,6 +962,7 @@ def test_the_entry_points_handler_reads_through_the_bucket_it_is_given(
 ) -> None:
     made, storage, _ = stage(lake, tmp_path)
     handler = data_handler(
+        mode=Mode.BACKTEST,
         bucket=FolderBucket(lake),
         live=FolderBucket(tmp_path / "no-live"),
         mirror=tmp_path / "other-mirror",
