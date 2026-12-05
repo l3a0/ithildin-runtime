@@ -262,22 +262,34 @@ def test_each_row_the_table_of_paths_names_is_a_row_the_doc_holds() -> None:
     assert named
 
 
-def test_each_row_that_points_at_the_table_of_paths_names_a_drill_the_table_gives() -> None:
+def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> None:
     # A row outside the table that sends its shadow record to the table names the drill there
-    # too, so a drill the table no longer gives a path would leave that row pointing at nothing.
-    given = {name for _path, _pages, drill in _paths() for name in re.findall(r"`([^`]+)`", drill)}
+    # too. A misspelt drill, or another path's drill, sends whoever checks paper's gate to a
+    # record that never showed this page's route, so each row's drills are pinned in doc order,
+    # by the start of its first cell, against the drills of the path its page takes.
     rows = [
-        line
+        (line[2:].split(" | ")[0], re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line))
         for line in DOC.read_text().splitlines()
         if line.startswith("| ") and "#which-shadow-record-carries-each-pages-path" in line
     ]
-    named = 0
-    for line in rows:
-        for name in re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line):
-            if name in DRILLS:
-                named += 1
-                assert name in given, (name, line[:60])
-    assert len(rows) >= 10 and named >= 10
+    expected = [
+        ("A send that answers anything but `Acknowledged`", ["switch-cancel-late", "stored-halt"]),
+        ("A limit cut a target to less than its strategy holds", ["stored-halt"]),
+        ("A cancel left `CancelSent` past its deadline", ["switch-cancel-late", "stored-halt"]),
+        ("Load nears the 1x limit", []),
+        ("The comparison with the replay passes half the time", ["stored-halt"]),
+        ("A replay's folder nears its limit", ["stored-halt"]),
+        ("The comparison with the replay halts", ["stored-halt"]),
+        ("The forwarder's unit fails", ["supervisor-restarted"]),
+        ("A decision is not compared with the replay", ["stored-halt"]),
+        ("A decision differs from its replay", ["stored-halt"]),
+    ]
+    assert len(rows) == len(expected)
+    for (first, drills), (start, pinned) in zip(rows, expected, strict=True):
+        assert first.startswith(start), first[:60]
+        assert drills == pinned, start
+    given = {name for _path, _pages, drill in _paths() for name in re.findall(r"`([^`]+)`", drill)}
+    assert {name for _first, drills in rows for name in drills} <= given
 
 
 @pytest.mark.parametrize("drill", sorted(DRILLS))
