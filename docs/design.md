@@ -1599,8 +1599,8 @@ The price is five things.
 3. The stamp's length limit and specific lot identification need confirming
    on Alpaca's live account, which is the owner's at the live gate, as [#153](https://github.com/l3a0/ithildin-runtime/issues/153)
    lists. Alpaca's order reference does not say whether it refuses a repeated
-   client order id, and [#153](https://github.com/l3a0/ithildin-runtime/issues/153) leaves a repeated id on the paper account to
-   the owner to test.
+   client order id, and [#513](https://github.com/l3a0/ithildin-runtime/issues/513) measures what Alpaca answers to a repeated id
+   on the paper account.
    Nothing in the design rests on the refusal of a repeated id. It is a second line of
    defence to test, because the platform never resends an order and settles
    doubt by lookup.
@@ -1762,7 +1762,9 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
    renews the plan's lease only for a handler that is still reporting. A
    hung handler reaches no check before a broker call, which is the only
    renewal of the account's lease, so its lease expires into a takeover. Every broker and S3 call
-   therefore carries a timeout shorter than that limit.
+   therefore carries a timeout shorter than that limit. Alpaca's transport
+   bounds its connect and each wait for the next bytes of an answer, and not
+   yet the whole request, which [#527](https://github.com/l3a0/ithildin-runtime/issues/527) adds before paper's first order.
 7. **Stopping drains the pool.** When the host stops the container, the loop
    stops receiving and lets each handler finish within the unit's stop
    timeout, beating while every busy handler reports, or whatever they do while the process holds a halt or a capture S3 has not stored. A loop that ends on a failure drains the same way.

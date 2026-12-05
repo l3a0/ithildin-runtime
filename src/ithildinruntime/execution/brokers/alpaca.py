@@ -19,7 +19,8 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
 4. **Each answer to a submit or a cancel maps to one `Outcome`.** A business
    refusal, a 403 or 422, is `rejected`, except one that names the client
    order id, which is how a refusal of a repeated id reads, and is `unknown`.
-   A 400, a 401, a 429, a 5xx, a redirect and any other answer are `unknown`.
+   A 400, a 401, a 429, a 5xx, a redirect and any other answer are `unknown`,
+   except a cancel answered 404, which is `not_found`.
    Only a connect that timed out, a refused connection and a name that does
    not resolve are `not_sent`, since nothing of the request left. A reset, a
    read timeout and every other failure of the transport raise
@@ -40,7 +41,9 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    repeats an id, its own or an earlier page's, ends the list as not whole
    and is kept as it came, so a cursor that does not move on leaves the list
    in doubt. The open orders keep every row they can read and end as not
-   whole on one they cannot, so the kill switch still cancels the rest.
+   whole on a row with an id that they cannot otherwise read, so the kill
+   switch still cancels the rest. A row whose id cannot be read fails the
+   read.
 6. **Every page's body is kept whole**, beside the platform's values. A record
    of Alpaca's own keeps its type only in that page, since `BrokerRecord` holds
    the platform's `RecordKind`.
@@ -163,7 +166,9 @@ _KINDS = {
     "CSW": RecordKind.WITHDRAWAL,
 }
 
-# A business refusal of a submit or a cancel.
+# A business refusal of a submit, a cancel or a lookup. A 400 and a 401 are not
+# among them: a submit or a cancel answered so is `unknown`, and a lookup
+# answered so raises.
 _REFUSALS = frozenset({403, 422})
 
 _TIME = re.compile(
@@ -372,7 +377,12 @@ class AlpacaBroker:
     # The reads
 
     def lookup(self, broker_order_id: str) -> Ack:
-        """The order by the broker's id, `accepted` with its copy, or `not_found`."""
+        """The order by the broker's id.
+
+        `accepted` with its copy, `not_found` on a 404, `rejected` on a 403 or
+        422, and `unknown` on a copy the adapter cannot read. Any other answer,
+        a 400 and a 401 included, raises `BrokerUnavailable`.
+        """
         path = f"/orders/{quote(broker_order_id, safe='')}"
         reply = self._read("lookup", lambda: self._client.get(path))
         now = self._now()
@@ -412,19 +422,17 @@ class AlpacaBroker:
     def open_orders(self) -> OrdersRead:
         """Every open order, keeping each row that reads.
 
-        A row the adapter cannot read, such as an order placed in dollars,
-        ends the list as not whole rather than failing it, so the kill switch
-        still cancels every other order Alpaca lists by its id.
+        A row with an id that the adapter cannot otherwise read, such as an
+        order placed in dollars, ends the list as not whole rather than failing
+        it, so the kill switch still cancels every other order Alpaca lists by
+        its id. A page or a row whose id cannot be read fails the whole read,
+        since `_order_pages` reads every id.
         """
         pages, whole = self._order_pages("open_orders", {"status": "open"})
         rows: list[BrokerOrder] = []
         for page in pages:
-            try:
-                listed = _list(_json(page.body))
-            except Unreadable:
-                whole = False
-                continue
-            for row in listed:
+            # `_order_pages` has already read each page as a list of objects.
+            for row in _list(_json(page.body)):
                 try:
                     rows.append(_order(row))
                 except Unreadable:

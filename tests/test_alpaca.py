@@ -562,6 +562,8 @@ def test_a_lookup_answers_the_copy_no_such_order_or_raises() -> None:
         Reply(500, b""),
         Reply(403, body(an_error(40310000, "forbidden"))),
         Reply(422, body(an_error(42210000, "unprocessable"))),
+        Reply(400, body(an_error(40010000, "bad request"))),
+        Reply(401, body(an_error(40110000, "unauthorized"))),
     )
     found = made.lookup(uuid(1))
     assert found.outcome is Outcome.ACCEPTED and found.order is not None
@@ -572,7 +574,12 @@ def test_a_lookup_answers_the_copy_no_such_order_or_raises() -> None:
     # A refusal is never read as no such order.
     assert made.lookup(uuid(4)).outcome is Outcome.REJECTED
     assert made.lookup(uuid(5)).outcome is Outcome.REJECTED
-    assert [a["method"] for a in script.asked] == ["GET"] * 5
+    # A 400 and a 401 are not refusals of the order, so a lookup raises on them.
+    with pytest.raises(BrokerUnavailable, match="Refused"):
+        made.lookup(uuid(6))
+    with pytest.raises(BrokerUnavailable, match="Unauthorized"):
+        made.lookup(uuid(7))
+    assert [a["method"] for a in script.asked] == ["GET"] * 7
 
 
 @pytest.mark.parametrize(
@@ -706,6 +713,13 @@ def test_the_open_orders_keep_each_row_they_can_read_and_end_not_whole() -> None
     found = made.open_orders()
     assert found.whole is False
     assert [o.client_order_id for o in found.orders] == ["o-1", "o-3"]
+
+
+@pytest.mark.parametrize("row", [{"qty": "1"}, "an order"])
+def test_the_open_orders_fail_on_a_row_whose_id_they_cannot_read(row) -> None:
+    made, _ = broker(Reply(200, body([an_order(1, "o-1"), row, an_order(3, "o-3")])))
+    with pytest.raises(BrokerUnavailable, match="Unreadable"):
+        made.open_orders()
 
 
 def test_the_orders_since_fail_on_a_row_they_cannot_read() -> None:
