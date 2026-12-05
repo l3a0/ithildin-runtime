@@ -200,14 +200,16 @@ class Healthchecks:
 class VmBuild(NamedTuple):
     """The newest paper VM attempt that passed, and what the scan met on its way to it.
 
-    `in_flight` and `met` name an attempt newer than the one that passed: the newest still
-    running, and the newest that waits for the owner's approval or failed before `Apply`.
+    `in_flight`, `waiting` and `met` name an attempt newer than the one that passed: the
+    newest still running, the newest that waits for the owner's approval, and the newest that
+    waits for approval or failed before `Apply`.
     """
 
     commit: str
     run: int
     in_flight: str | None = None
     met: str | None = None
+    waiting: str | None = None
 
 
 def _apply_started(job: Mapping) -> bool:
@@ -265,7 +267,7 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
     otherwise lists only the latest attempt, and a re-run refused as not `main`'s head would
     hide an earlier attempt that failed during its rollout.
     """
-    in_flight = met = None
+    in_flight = met = waiting = None
     page = 1
     while True:
         found = read(
@@ -275,7 +277,7 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
         runs = found.get("workflow_runs") if isinstance(found, Mapping) else None
         if not isinstance(runs, list):
             raise Refused(
-                Reason.READ_FAILED, f"GitHub's list of {APPLY_WORKFLOW}'s runs holds none"
+                Reason.READ_FAILED, f"GitHub's answer holds no list of {APPLY_WORKFLOW}'s runs"
             )
         if not runs:
             raise Refused(Reason.CHECK_FAILED, f"no {VM_JOB} job on main has passed")
@@ -301,12 +303,21 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
             attempts.sort(key=lambda j: j["run_attempt"], reverse=True)
             if not attempts:
                 # GitHub lists a job only once the jobs it needs have finished, so a run still
-                # running may yet run the VM job. A finished run lists every job, a skipped one
-                # included, so one that lists the gate and no VM job is a list the step cannot
-                # read.
-                if run.get("status") != "completed":
-                    in_flight = in_flight or f"run {ran}'s {VM_JOB} job, not listed yet"
+                # running may yet run the VM job. A finished run that started its jobs lists
+                # each, a skipped one included, so one that lists the gate and no VM job is a
+                # list the step cannot read. One cancelled before any job started lists none,
+                # which an answer that lost its jobs would look like too, so it stops the step.
+                if run.get("status") in (*IN_FLIGHT, "waiting"):
+                    in_flight = (
+                        in_flight or f"run {ran}'s {VM_JOB} job, which GitHub does not list yet,"
+                    )
                     continue
+                if run.get("status") != "completed":
+                    raise Refused(
+                        Reason.READ_FAILED, f"run {ran} has a status the step cannot read"
+                    )
+                if not listed:
+                    raise Refused(Reason.READ_FAILED, f"run {ran} has finished and lists no jobs")
                 if VM_INPUTS_JOB in names:
                     raise Refused(
                         Reason.READ_FAILED,
@@ -322,14 +333,15 @@ def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
                 if status in IN_FLIGHT:
                     in_flight = in_flight or where
                 elif status == "waiting":
-                    met = met or f"{where}, which waits for the owner's approval"
+                    waiting = waiting or f"{where}, which waits for the owner's approval"
+                    met = met or waiting
                 elif status != "completed":
                     raise Refused(Reason.READ_FAILED, f"{where} has a status the step cannot read")
                 elif conclusion == "success":
                     commit = run.get("head_sha")
                     if not isinstance(commit, str) or not COMMIT_ID.fullmatch(commit):
                         raise Refused(Reason.READ_FAILED, f"GitHub gave run {ran} no commit")
-                    return VmBuild(commit, ran, in_flight, met)
+                    return VmBuild(commit, ran, in_flight, met, waiting)
                 elif conclusion == "skipped":
                     continue
                 elif _apply_started(job):
@@ -447,9 +459,8 @@ class Promote:
     def _api(self, path: str) -> Mapping:
         done = self.run(["gh", "api", path])
         if done.returncode != 0:
-            raise Refused(
-                Reason.READ_FAILED, f"GitHub's API did not answer a read of {APPLY_WORKFLOW}'s runs"
-            )
+            what = "a run's jobs" if "/jobs?" in path else f"{APPLY_WORKFLOW}'s runs"
+            raise Refused(Reason.READ_FAILED, f"GitHub's API did not answer a read of {what}")
         try:
             return json.loads(done.stdout)
         except ValueError:
@@ -462,8 +473,10 @@ class Promote:
         vm, digest = built.commit, self.commit
         if not COMMIT_ID.fullmatch(digest):
             raise Refused(Reason.READ_FAILED, "the digest's commit is not a commit id git reads")
-        # A run on a tag named `main` names `main` as its branch, so V counts only where it is
-        # on `main`'s history, which no one but the owner's merges writes.
+        # A run on a tag named `main` names `main` as its branch. infra.yml runs the VM job only
+        # on `refs/heads/main`, and `paper-vm` admits only `main`, but a tag can carry a
+        # workflow edited to drop both. So V counts only where it is on `main`'s history,
+        # which no one but the owner's merges writes.
         on_main = self.git(["merge-base", "--is-ancestor", vm, self.head])
         if on_main.returncode == 1:
             raise Refused(
@@ -499,7 +512,7 @@ class Promote:
             raise NotYet(
                 f"paper's VM runs the host files of {vm}, older than the digest's, "
                 f"and {built.in_flight} has not finished"
-                + (f", behind {built.met}" if built.met else "")
+                + (f", behind {built.waiting}" if built.waiting else "")
             )
         raise Refused(
             Reason.CHECK_FAILED,

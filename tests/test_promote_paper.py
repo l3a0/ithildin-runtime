@@ -230,6 +230,7 @@ class World:
         # A run's `total_count` where GitHub's count differs from the jobs it lists.
         self.job_counts: dict[int, int] = {}
         self.git = _same_commit
+        self.head = "HEAD"
         write_session(self.shadow)
         write_deploy(self.shadow)
 
@@ -284,7 +285,7 @@ class World:
         return SCRIPT.Promote(
             REPO, "9-1", self.shadow, self.paper, self.checks, self.put_pin, self.reports.append,
             run=self.run, read_apply=self.read_apply, now=lambda: NOW,
-            git=lambda args: self.git(args),
+            git=lambda args: self.git(args), head=self.head,
         )  # fmt: skip
 
     def promote(self) -> int:
@@ -1153,7 +1154,7 @@ def test_a_kept_promotion_record_that_cannot_be_read_back_refuses(tmp_path: Path
 
 @pytest.mark.parametrize("kept", [{"digest": OLDER}, None], ids=["another-digest", "not-json"])
 def test_a_kept_promotion_record_naming_another_or_no_digest_refuses(tmp_path: Path, kept) -> None:
-    # A record written between step 2 and step 10, which only a hand write can be.
+    # A record written between step 2 and step 11, which only a hand write can be.
     paper = FolderStore(tmp_path)
     data = b"not json" if kept is None else json.dumps(kept).encode()
     _put(paper, promotion_record_key(DIGEST), data)
@@ -1464,7 +1465,7 @@ def test_a_vm_job_not_listed_yet_waits(world: World, repo: Repo, capsys) -> None
         (_infra_run(2, d, status="in_progress"), [running]),
         (_infra_run(1, repo.first), PASSED),
     )
-    _waits(world, capsys, "not listed yet")
+    _waits(world, capsys, "run 2's tofu apply (paper VM) job, which GitHub does not list yet,")
 
 
 def test_a_vm_job_that_waits_for_the_owner_refuses_and_names_it(
@@ -1565,14 +1566,10 @@ def test_no_vm_job_that_ever_passed_refuses(world: World, capsys) -> None:
     _refused(world, capsys, "no tofu apply (paper VM) job on main has passed")
 
 
-@pytest.mark.parametrize(
-    "jobs", [[], [{**GATE_PASSED, "name": "tofu fmt"}]], ids=["no-jobs", "no-vm-job"]
-)
-def test_a_run_from_before_the_vm_job_stops_the_scan_and_refuses(
-    world: World, capsys, jobs: list[dict]
-) -> None:
+def test_a_run_from_before_the_vm_job_stops_the_scan_and_refuses(world: World, capsys) -> None:
     # The run below it passed, yet the scan stops at the run that predates the job.
-    _built(world, (_infra_run(2, COMMIT), jobs), (_infra_run(1, COMMIT), PASSED))
+    tofu_fmt = {**GATE_PASSED, "name": "tofu fmt"}
+    _built(world, (_infra_run(2, COMMIT), [tofu_fmt]), (_infra_run(1, COMMIT), PASSED))
     _refused(world, capsys, "since run 2, which predates it")
 
 
@@ -1745,7 +1742,11 @@ def test_a_run_still_running_that_lists_no_job_yet_waits(world: World, repo: Rep
     d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
     _digest_of(world, repo, d)
     _built(world, (_infra_run(2, d, status="queued"), []), (_infra_run(1, repo.first), PASSED))
-    _waits(world, capsys, "run 2's tofu apply (paper VM) job, not listed yet")
+    _waits(
+        world,
+        capsys,
+        "run 2's tofu apply (paper VM) job, which GitHub does not list yet, has not finished",
+    )
 
 
 def test_a_finished_run_listing_the_gate_and_no_vm_job_refuses(world: World, capsys) -> None:
@@ -1756,7 +1757,7 @@ def test_a_finished_run_listing_the_gate_and_no_vm_job_refuses(world: World, cap
 @pytest.mark.parametrize("answer", [{}, {"workflow_runs": None}, []])
 def test_a_runs_answer_with_no_list_refuses(world: World, capsys, answer) -> None:
     world.api = lambda path: answer
-    _read_failed(world, capsys, "holds none")
+    _read_failed(world, capsys, "holds no list of infra.yml's runs")
 
 
 def test_a_merge_base_that_fails_refuses_as_a_read(world: World, repo: Repo, capsys) -> None:
@@ -1823,4 +1824,201 @@ def test_the_newest_waiting_and_running_jobs_are_the_ones_named(
         capsys,
         "run 5's tofu apply (paper VM) job, attempt 1 has not finished, "
         "behind run 3's tofu apply (paper VM) job, attempt 1, which waits",
+    )
+
+
+# -- round 2's cases -------------------------------------------------------------------------
+
+HOST_FILE = {
+    "host/ithildin_host.py": "host/ithildin_host.py",
+    "host/ithildin_provision.py": "host/ithildin_provision.py",
+    "host/paper/": "host/paper/ithildin-session.service",
+    ".ubuntu-version": ".ubuntu-version",
+}
+
+
+def test_every_host_path_has_a_file_the_next_test_changes() -> None:
+    assert set(HOST_FILE) == set(SCRIPT.HOST_PATHS)
+
+
+@pytest.mark.parametrize("path", SCRIPT.HOST_PATHS)
+def test_a_change_to_any_one_host_path_unapplied_refuses(
+    world: World, repo: Repo, capsys, path: str
+) -> None:
+    d = repo.commit({HOST_FILE[path]: "changed\n"})
+    _digest_of(world, repo, d)
+    _built(
+        world,
+        (_infra_run(2, d), [GATE_PASSED, _vm("waiting")]),
+        (_infra_run(1, repo.first), PASSED),
+    )
+    _refused(world, capsys, f"host files of {repo.first}, older than the digest's")
+
+
+def test_a_git_failure_on_the_main_history_check_refuses_as_a_read(
+    world: World, repo: Repo, capsys
+) -> None:
+    d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
+    _digest_of(world, repo, d)
+    _built(world, (_infra_run(1, repo.first), PASSED))
+    called: list[list[str]] = []
+
+    def git(args: list[str]) -> subprocess.CompletedProcess:
+        called.append(args)
+        if args[:2] == ["merge-base", "--is-ancestor"] and args[3] == "HEAD":
+            return _done(128)
+        return repo.git(args)
+
+    world.git = git
+    _read_failed(world, capsys, f"git could not say whether {repo.first} is on main's history")
+    assert [a[0] for a in called] == ["merge-base"]
+
+
+def test_a_jobs_list_that_repeats_past_its_count_refuses_within_a_few_reads(
+    world: World, capsys
+) -> None:
+    # GitHub answering every page with the same jobs would never reach a count above them.
+    answer = {"total_count": 5, "jobs": [GATE_PASSED, _vm("completed", "success")]}
+    reads: list[str] = []
+    runs = {"workflow_runs": [_infra_run(1, COMMIT)]}
+
+    def api(path: str) -> dict:
+        reads.append(path)
+        assert len(reads) < 10, "the step reads a run's jobs without end"
+        return answer if "/jobs?" in path else runs
+
+    world.api = api
+    _read_failed(world, capsys, "jobs holds 6, not its count 5")
+    assert len(reads) == 4
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"jobs": None, "total_count": 2},
+        {"jobs": [GATE_PASSED], "total_count": None},
+        {"jobs": [GATE_PASSED], "total_count": "1"},
+        {"jobs": [GATE_PASSED], "total_count": True},
+        [],
+    ],
+    ids=["empty", "no-list", "no-count", "count-text", "count-bool", "not-a-mapping"],
+)
+def test_a_jobs_answer_with_no_list_or_count_refuses(world: World, capsys, answer) -> None:
+    runs = {"workflow_runs": [_infra_run(1, COMMIT)]}
+    world.api = lambda path: answer if "/jobs?" in path else runs
+    _read_failed(world, capsys, "GitHub's list of run 1's jobs cannot be read")
+
+
+def test_a_failed_read_of_a_run_s_jobs_names_the_jobs(world: World, capsys) -> None:
+    runs = json.dumps({"workflow_runs": [_infra_run(1, COMMIT)]})
+    real = world.run
+
+    def run(command: list[str]) -> subprocess.CompletedProcess:
+        if command[:2] == ["gh", "api"] and len(command) == 3:
+            return _done(1) if "/jobs?" in command[2] else _done(out=runs)
+        return real(command)
+
+    world.run = run
+    _read_failed(world, capsys, "GitHub's API did not answer a read of a run's jobs")
+
+
+def test_the_refusal_names_the_newest_attempt_that_failed_before_apply(
+    world: World, repo: Repo, capsys
+) -> None:
+    d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
+    _digest_of(world, repo, d)
+    _built(
+        world,
+        (_infra_run(3, d), [GATE_PASSED, _refused_as_not_head()]),
+        (_infra_run(2, d), [GATE_PASSED, _refused_as_not_head()]),
+        (_infra_run(1, repo.first), PASSED),
+    )
+    out = _refused(
+        world,
+        capsys,
+        "the newest paper VM job since is run 3's tofu apply (paper VM) job, attempt 1, "
+        "which concluded failure before Apply",
+    )
+    assert "run 2's" not in out
+
+
+def test_a_job_running_after_one_that_failed_before_apply_waits_behind_nothing(
+    world: World, repo: Repo, capsys
+) -> None:
+    d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
+    _digest_of(world, repo, d)
+    _built(
+        world,
+        (_infra_run(3, d), [GATE_PASSED, _vm("in_progress")]),
+        (_infra_run(2, d), [GATE_PASSED, _refused_as_not_head()]),
+        (_infra_run(1, repo.first), PASSED),
+    )
+    _waits(world, capsys, "run 3's tofu apply (paper VM) job, attempt 1 has not finished.")
+
+
+def test_the_newest_run_with_no_vm_job_listed_yet_is_the_one_named(
+    world: World, repo: Repo, capsys
+) -> None:
+    d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
+    _digest_of(world, repo, d)
+    _built(
+        world,
+        (_infra_run(3, d, status="in_progress"), [GATE_PASSED]),
+        (_infra_run(2, d, status="queued"), []),
+        (_infra_run(1, repo.first), PASSED),
+    )
+    _waits(world, capsys, "run 3's tofu apply (paper VM) job, which GitHub does not list yet,")
+
+
+@pytest.mark.parametrize("status", ["unknown", None, "action_required"])
+def test_a_run_with_no_vm_job_and_a_status_the_step_cannot_read_refuses(
+    world: World, capsys, status
+) -> None:
+    _built(world, (_infra_run(2, COMMIT, status=status), []), (_infra_run(1, COMMIT), PASSED))
+    _read_failed(world, capsys, "run 2 has a status the step cannot read")
+
+
+def test_a_finished_run_that_lists_no_jobs_refuses(world: World, capsys) -> None:
+    # A run cancelled before its jobs start lists none, and so would an answer that lost them.
+    _built(world, (_infra_run(2, COMMIT), []), (_infra_run(1, COMMIT), PASSED))
+    _read_failed(world, capsys, "run 2 has finished and lists no jobs")
+
+
+def test_an_apply_step_still_queued_is_passed_over(world: World, repo: Repo, capsys) -> None:
+    d = repo.commit({"src/app.py": "app, changed\n"})
+    _digest_of(world, repo, d)
+    queued = _with_steps([{"name": "Apply", "status": "queued", "conclusion": None}])
+    _built(world, (_infra_run(2, d), [GATE_PASSED, queued]), (_infra_run(1, repo.first), PASSED))
+    _passes(world, capsys)
+
+
+def test_main_s_history_is_read_from_the_head_the_run_checked_out(
+    world: World, repo: Repo, capsys
+) -> None:
+    # The checkout's HEAD holds V, but the head the run names does not, and that one decides.
+    d = repo.commit({"src/app.py": "app, changed\n"})
+    _digest_of(world, repo, d)
+    _built(world, (_infra_run(1, d), PASSED))
+    world.head = repo.first
+    _refused(world, capsys, f"ran on {d}, not on main's history")
+
+
+def test_a_wait_behind_approval_names_the_waiting_job_past_a_newer_failed_one(
+    world: World, repo: Repo, capsys
+) -> None:
+    d = repo.commit({"host/paper/ithildin-session.service": "session, changed\n"})
+    _digest_of(world, repo, d)
+    _built(
+        world,
+        (_infra_run(4, d), [GATE_PASSED, _vm("queued")]),
+        (_infra_run(3, d), [GATE_PASSED, _refused_as_not_head()]),
+        (_infra_run(2, d), [GATE_PASSED, _vm("waiting")]),
+        (_infra_run(1, repo.first), PASSED),
+    )
+    _waits(
+        world,
+        capsys,
+        "run 4's tofu apply (paper VM) job, attempt 1 has not finished, "
+        "behind run 2's tofu apply (paper VM) job, attempt 1, which waits",
     )
