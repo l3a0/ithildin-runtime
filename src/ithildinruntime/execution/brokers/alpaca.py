@@ -41,8 +41,9 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    activities' `after` reads to the second. #513 measures them. A page that
    repeats an id, its own or an earlier page's, ends the list as not whole
    and is kept as it came, so a cursor that does not move on leaves the list
-   in doubt. A page after the first that takes a list past the read limit
-   is dropped unread, and the list is not whole. The open orders keep every
+   in doubt. A page after the first that takes a list past the read limit,
+   on its own or with the pages before it, is dropped unread, and the list
+   is not whole. A first page past the limit fails the read. The open orders keep every
    row they can read and end as not whole on a row with an id that they
    cannot otherwise read, so the kill switch still cancels the rest. A row
    whose id cannot be read fails the read.
@@ -64,7 +65,7 @@ import socket
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Protocol
 from urllib.parse import quote
 
@@ -81,6 +82,7 @@ from ithildinruntime.core import (
     BrokerUnavailable,
     CashRead,
     Clock,
+    CodecError,
     Fill,
     FillsRead,
     FoundOrder,
@@ -95,6 +97,7 @@ from ithildinruntime.core import (
     RecordsRead,
     TimeInForce,
     exceeds_places,
+    from_received,
     places,
 )
 
@@ -172,10 +175,6 @@ _KINDS = {
 # among them: a submit or a cancel answered so is `unknown`, and a lookup
 # answered so raises.
 _REFUSALS = frozenset({403, 422})
-
-# The most significant digits, and the largest power of ten either way, a number
-# Alpaca writes may hold. Python's decimal context keeps 28 digits.
-_DIGITS = 28
 
 _TIME = re.compile(
     r"(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})"
@@ -302,7 +301,11 @@ class _Client(TradingClient):
         url = f"{self._base_url}/{self._api_version}{path}"
         params = data if method in ("GET", "DELETE") else None
         body = data if method not in ("GET", "DELETE") else None
-        return self._transport.send(method, url, self._get_default_headers(), params, body)
+        reply = self._transport.send(method, url, self._get_default_headers(), params, body)
+        # Every transport's answer meets the limit `RequestsTransport` holds it to as it reads.
+        if len(reply.body) > READ_LIMIT:
+            raise AnswerTooLong()
+        return reply
 
 
 class AlpacaBroker:
@@ -454,7 +457,7 @@ class AlpacaBroker:
                 shares = _decimal(row, "qty")
                 side = _text(row, "side")
                 if side == "short" and shares > 0:
-                    shares = -shares
+                    shares = shares.copy_negate()
                 if (side == "long" and shares < 0) or side not in ("long", "short"):
                     raise Unreadable()
                 if instrument in held:
@@ -578,11 +581,12 @@ class AlpacaBroker:
 
         1. Each page kept is read first, and one that cannot be read, or
            holds a row whose id cannot be read, fails the read.
-        2. A page after the first that takes the read past `READ_LIMIT` is
-           dropped unread and the read is not whole, so what it keeps stays
-           within the limit and every row of the pages before it still
-           reaches the kill switch's cancels. A first page past the limit is
-           kept alone, since a read holds at least one page.
+        2. A page after the first that takes the read past `READ_LIMIT`, on
+           its own or with the pages before it, is dropped unread and the
+           read is not whole, so what it keeps stays within the limit and
+           every row of the pages before it still reaches the kill switch's
+           cancels. A first page past the limit fails the read, since
+           `_Client._request` refuses any answer past it.
         3. A page that repeats an id, its own or an earlier page's, ends the
            read as not whole, with that page kept as it came, so a cursor that
            does not move on reads as a list in doubt, and every row it listed
@@ -593,9 +597,14 @@ class AlpacaBroker:
         seen: set[str] = set()
         size = 0
         while True:
-            page = self._page(name, path, params)
+            try:
+                page = self._page(name, path, params)
+            except BrokerUnavailable as failed:
+                if pages and failed.error == AnswerTooLong.__name__:
+                    return tuple(pages), False
+                raise
             size += len(page.body)
-            if pages and size > READ_LIMIT:
+            if size > READ_LIMIT:
                 return tuple(pages), False
             try:
                 rows = _list(_json(page.body))
@@ -603,8 +612,6 @@ class AlpacaBroker:
             except Unreadable:
                 raise BrokerUnavailable(name, Unreadable) from None
             pages.append(page)
-            if size > READ_LIMIT:
-                return tuple(pages), False
             if len(set(ids)) != len(ids) or not seen.isdisjoint(ids):
                 return tuple(pages), False
             seen.update(ids)
@@ -722,16 +729,16 @@ def _text(row: Mapping[str, object], field: str) -> str:
 
 
 def _decimal(row: Mapping[str, object], field: str) -> Decimal:
+    """A number as Alpaca wrote it, read as the platform reads every value received from outside."""
     try:
-        value = Decimal(_text(row, field))
-    except InvalidOperation:
+        return from_received(_text(row, field))
+    except CodecError:
         raise Unreadable() from None
-    # A value no account holds, which would overflow or round in the platform's arithmetic.
-    if not value.is_finite() or len(value.as_tuple().digits) > _DIGITS:
-        raise Unreadable()
-    if not -_DIGITS <= value.adjusted() <= _DIGITS:
-        raise Unreadable()
-    return value
+
+
+def _signed(sign: int, value: Decimal) -> Decimal:
+    """`value` with the side's sign, never rounded, as arithmetic in the decimal context could."""
+    return value if sign > 0 else value.copy_negate()
 
 
 def _time(text: str) -> datetime:
@@ -768,8 +775,8 @@ def _order(value: object) -> BrokerOrder:
         broker_order_id=_text(row, "id"),
         client_order_id=client if isinstance(client, str) and client else None,
         instrument=InstrumentId(_text(row, "symbol")),
-        qty=sign * _decimal(row, "qty"),
-        filled=sign * _decimal(row, "filled_qty"),
+        qty=_signed(sign, _decimal(row, "qty")),
+        filled=_signed(sign, _decimal(row, "filled_qty")),
         type=kind[0] if kind else None,
         time_in_force=kind[1] if kind else None,
         state=_STATES.get(_text(row, "status"), BrokerState.UNKNOWN),
@@ -793,7 +800,7 @@ def _fill(row: Mapping[str, object], came: datetime) -> Fill:
         broker_order_id=_text(row, "order_id"),
         client_order_id=None,
         instrument=InstrumentId(_text(row, "symbol")),
-        qty=_sign(row) * shares,
+        qty=_signed(_sign(row), shares),
         price=price,
         at_text=at_text,
         at=_time(at_text),

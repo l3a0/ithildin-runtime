@@ -669,22 +669,30 @@ def test_the_order_list_pages_by_after_and_then_by_the_last_orders_id() -> None:
     assert found.received[1].body == body(second)
 
 
-def test_a_list_past_the_read_limit_is_not_whole(monkeypatch) -> None:
-    monkeypatch.setattr(alpaca, "READ_LIMIT", 10)
-    page = [an_order(n) for n in range(ORDER_PAGE)]
-    made, script = broker(Reply(200, body(page)), Reply(200, body(page)))
-    monkeypatch.setattr("ithildinruntime.core.records.READ_LIMIT", 10)
-    assert made.open_orders().whole is False and len(script.asked) == 1
-
-
-@pytest.mark.parametrize("call", ["open_orders", "orders", "fills", "activities"])
-def test_a_first_page_past_the_read_limit_that_cannot_be_read_fails_the_read(
-    monkeypatch, call
+@pytest.mark.parametrize("readable", [True, False])
+@pytest.mark.parametrize("call", ["open_orders", "orders", "fills", "activities", "positions"])
+def test_an_answer_past_the_read_limit_fails_the_read_whatever_the_transport(
+    monkeypatch, call, readable
 ) -> None:
+    """The client refuses it as `RequestsTransport` does, so no test reads what paper never can."""
+    rows = {
+        "fills": [a_fill(1)],
+        "activities": [a_record(1, "DIV", "1")],
+        "positions": [{"symbol": "GLD", "qty": "4", "side": "long"}],
+    }.get(call, [an_order(1)])
+    answer = body(rows) if readable else b"x" * 11
     monkeypatch.setattr(alpaca, "READ_LIMIT", 10)
-    made, _ = broker(Reply(200, b"x" * 11))
-    with pytest.raises(BrokerUnavailable, match="Unreadable"):
-        getattr(made, call)(*([] if call == "open_orders" else [AT]))
+    made, script = broker(Reply(200, answer), Reply(200, answer))
+    with pytest.raises(BrokerUnavailable, match="AnswerTooLong"):
+        getattr(made, call)(*([] if call in ("open_orders", "positions") else [AT]))
+    assert len(script.asked) == 1
+
+
+def test_a_submit_answered_past_the_read_limit_is_in_doubt(monkeypatch) -> None:
+    monkeypatch.setattr(alpaca, "READ_LIMIT", 10)
+    made, _ = broker(Reply(200, body(an_order(client=intent().client_order_id))))
+    with pytest.raises(BrokerUnavailable, match="AnswerTooLong"):
+        made.submit(intent())
 
 
 @pytest.mark.parametrize("call", ["open_orders", "account", "positions", "clock"])
@@ -694,9 +702,12 @@ def test_an_answer_nested_too_deep_to_decode_is_unreadable(call) -> None:
         getattr(made, call)()
 
 
-@pytest.mark.parametrize("qty", ["1e999999999", "1e-999999999", "1" * 29, "1e29", "1e-29"])
+@pytest.mark.parametrize(
+    "qty",
+    ["1e999999999", "1e-999999999", "1" * 39, "1e31", "1e-31", "1_000", "+5", " 5", "\u0663"],
+)
 def test_a_number_no_account_holds_is_unreadable(qty) -> None:
-    """It would overflow, or round without a word, in the platform's arithmetic."""
+    """The adapter reads a number as `core.from_received` does, so it refuses what that refuses."""
     answer = body(an_order(client=intent().client_order_id, qty=qty))
     made, _ = broker(Reply(200, answer), Reply(200, answer), Reply(200, body([an_order(qty=qty)])))
     submitted = made.submit(intent())
@@ -706,9 +717,20 @@ def test_a_number_no_account_holds_is_unreadable(qty) -> None:
         made.orders(AT - timedelta(days=1))
 
 
-def test_a_number_of_28_digits_reads() -> None:
-    made, _ = broker(Reply(200, body(an_order(qty="1" * 28))))
-    assert made.lookup(uuid(1)).order.qty == int("1" * 28)  # type: ignore[union-attr]
+@pytest.mark.parametrize("qty", ["1" * 31 + "." + "1" * 7, "1e30", "1e-30"])
+def test_a_number_at_the_platform_s_bounds_reads_unrounded_on_either_side(qty) -> None:
+    """Python's decimal context holds 28 digits, so a sign worked out by arithmetic would round."""
+    position = {"symbol": "GLD", "qty": qty, "side": "short"}
+    made, _ = broker(
+        Reply(200, body(an_order(qty=qty, side="sell", filled=qty))),
+        Reply(200, body([a_fill(RECORD_PAGE + 1, "sell", qty)])),
+        Reply(200, body([position])),
+    )
+    order = made.lookup(uuid(1)).order
+    negated = Decimal("-" + qty)
+    assert (order.qty, order.filled) == (negated, negated)  # type: ignore[union-attr]
+    assert made.fills(AT - timedelta(days=1)).fills[0].qty == negated
+    assert made.positions().positions == {"GLD": negated}
 
 
 @pytest.mark.parametrize("field", ["id", "symbol", "status", "side"])
@@ -720,7 +742,7 @@ def test_an_order_with_an_empty_field_is_an_unknown_copy_or_fails_the_list(field
         made.orders(AT - timedelta(days=1))
 
 
-@pytest.mark.parametrize("second", ["readable", "repeats an id", "not json"])
+@pytest.mark.parametrize("second", ["readable", "repeats an id", "not json", "too long alone"])
 @pytest.mark.parametrize("call", ["open_orders", "fills", "activities"])
 def test_a_list_drops_the_page_that_passes_the_read_limit_unread(monkeypatch, call, second) -> None:
     """What a list keeps stays within the limit, and the rows before it still count."""
@@ -733,7 +755,12 @@ def test_a_list_drops_the_page_that_passes_the_read_limit_unread(monkeypatch, ca
     else:
         first = [a_record(n, "DIV", "1") for n in range(RECORD_PAGE)]
         rows = {"readable": [a_record(RECORD_PAGE + 1, "DIV", "1")], "repeats an id": first[-1:]}
-    later = b"<html>" * 50 if second == "not json" else body(rows[second])
+    if second == "not json":
+        later = b"<html>" * 50
+    elif second == "too long alone":
+        later = b"x" * (len(body(first)) + 2)
+    else:
+        later = body(rows[second])
     monkeypatch.setattr(alpaca, "READ_LIMIT", len(body(first)) + 1)
     made, script = broker(Reply(200, body(first)), Reply(200, later))
     found = getattr(made, call)(*([] if call == "open_orders" else [AT - timedelta(days=1)]))
@@ -743,23 +770,24 @@ def test_a_list_drops_the_page_that_passes_the_read_limit_unread(monkeypatch, ca
     assert len(getattr(found, held)) == len(first)
 
 
-@pytest.mark.parametrize("call", ["fills", "activities"])
-def test_records_past_the_read_limit_are_not_whole(monkeypatch, call) -> None:
-    pages = [a_fill(n) for n in range(RECORD_PAGE)], [a_record(n, "DIV", "1") for n in range(5)]
-    made, script = broker(Reply(200, body(pages[call == "activities"])), Reply(200, b"[]"))
-    monkeypatch.setattr(alpaca, "READ_LIMIT", 10)
-    assert getattr(made, call)(AT).whole is False and len(script.asked) == 1
-
-
-@pytest.mark.parametrize("call", ["open_orders", "fills"])
+@pytest.mark.parametrize("call", ["open_orders", "fills", "activities"])
 @pytest.mark.parametrize("limit", [-1, 0, 1])
 def test_a_list_reads_whole_up_to_the_read_limit_and_no_further(monkeypatch, limit, call) -> None:
-    make = an_order if call == "open_orders" else a_fill
-    rows = [make(n) for n in range(3)]
-    page = body(rows)
-    monkeypatch.setattr(alpaca, "READ_LIMIT", len(page) + limit)
-    made, _ = broker(Reply(200, page))
-    assert getattr(made, call)(*([] if call == "open_orders" else [AT])).whole is (limit >= 0)
+    """Two pages whose sizes add up to the limit read whole, and one byte less drops the second."""
+    if call == "open_orders":
+        first = [an_order(n, f"o-{n}") for n in range(ORDER_PAGE)]
+        second = [an_order(ORDER_PAGE + 1, "late")]
+    elif call == "fills":
+        first = [a_fill(n) for n in range(RECORD_PAGE)]
+        second = [a_fill(RECORD_PAGE + 1)]
+    else:
+        first = [a_record(n, "DIV", "1") for n in range(RECORD_PAGE)]
+        second = [a_record(RECORD_PAGE + 1, "DIV", "1")]
+    monkeypatch.setattr(alpaca, "READ_LIMIT", len(body(first)) + len(body(second)) + limit)
+    made, _ = broker(Reply(200, body(first)), Reply(200, body(second)))
+    found = getattr(made, call)(*([] if call == "open_orders" else [AT - timedelta(days=1)]))
+    assert found.whole is (limit >= 0)
+    assert len(found.received) == (1 if limit < 0 else 2)
 
 
 @pytest.mark.parametrize("call", ["open_orders", "fills"])
@@ -1107,6 +1135,16 @@ def test_the_transport_keeps_the_bytes_and_refuses_an_answer_past_the_limit(monk
     monkeypatch.setattr(alpaca, "READ_LIMIT", 8)
     with pytest.raises(BrokerUnavailable, match="AnswerTooLong"):
         made.positions()
+
+
+def test_paper_s_transport_drops_a_later_page_too_long_on_its_own(monkeypatch) -> None:
+    """The kill switch keeps the first page's rows through the transport paper runs."""
+    first = body([an_order(n, f"o-{n}") for n in range(ORDER_PAGE)])
+    pages = iter([response(200, first), response(200, b"x" * (len(first) + 1))])
+    made, adapter, _ = real(lambda request: next(pages)(request))
+    monkeypatch.setattr(alpaca, "READ_LIMIT", len(first))
+    found = made.open_orders()
+    assert (found.whole, len(found.orders), len(adapter.sent)) == (False, ORDER_PAGE, 2)
 
 
 @pytest.mark.parametrize("past", [0, 1])
