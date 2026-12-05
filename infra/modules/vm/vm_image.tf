@@ -4,8 +4,9 @@
 # "Where the VM's image comes from" says why it is built this way.
 #
 # 1. The inputs are Canonical's image, the archive's snapshot, gh's release and its SHA-256,
-#    and the build and check scripts. Their hash is the image's key, which names no
-#    environment, so shadow and paper bake one set of inputs under one key.
+#    the build and check scripts, and the template of the document that runs them. Their
+#    hash is the image's key, which names no environment, so shadow and paper bake one set
+#    of inputs under one key.
 # 2. The plan looks for an available image this account owns that carries the key as a tag.
 #    Where one exists, the launch template names it and nothing is built.
 # 3. Where none exists, the apply makes Image Builder's component, recipe, distribution and

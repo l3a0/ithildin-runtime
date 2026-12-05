@@ -697,8 +697,9 @@ run "another_environment_names_and_tags_everything_by_its_own_prefix_and_name" {
     error_message = "The group, the network, the image lookup or the start-up data does not name the environment."
   }
 
-  # The key is the parent and the two scripts alone, so paper's image carries the key of the
-  # inputs shadow ran, though the component's document names each environment's VM.
+  # The key takes the parent, the two scripts and the document's template before its
+  # environment's name is filled in, so paper's image carries the key of the inputs shadow
+  # ran, though the rendered document names each environment's VM.
   assert {
     condition     = output.vm.image_key == "ba0b3eef8660769e" && strcontains(local.image_document, "name: ithildin-paper-vm\n")
     error_message = "Paper's image key differs from shadow's for the same build, so paper's image would not carry the key of the inputs shadow ran."

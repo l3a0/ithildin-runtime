@@ -503,7 +503,7 @@ def test_the_images_key_covers_every_input_of_the_build() -> None:
         ' file("${path.module}/vm_image.yml.tftpl"), local.image_build, local.image_check,'
         " ])), 0, 16)" in flat
     )
-    assert "environment" not in flat.split("image_key = ", 1)[1].split(")", 1)[0]
+    assert "environment" not in flat.split("image_key = ", 1)[1].split("image_name = ", 1)[0]
     for name in ("apt_snapshot", "gh_version", "gh_sha256"):
         assert f"{name} = local.{name}" in flat
     assert "build = local.image_build check = local.image_check" in flat
