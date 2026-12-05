@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -111,6 +112,44 @@ def test_a_pull_writes_the_switch_journals_it_with_the_default_reason_and_says_n
     assert f"entry 2 journals the pull, by {WHO}" in out
     assert "shadow builds no broker yet, so no order rests there" in out
     assert "beside a pull already set" not in out
+    assert "this run's version was stored 2026-10-01T19:40:00Z" in out
+
+
+class Seconds(Memory):
+    """A store that gives each version it writes a second of its own, as S3's stored times do."""
+
+    def __init__(self, blobs) -> None:
+        super().__init__(blobs)
+        self.at: dict[str, datetime] = {}
+
+    def _stamp(self, tag: str) -> str:
+        self.at[tag] = AT + timedelta(seconds=len(self.at))
+        return tag
+
+    def create(self, key, data, sha256):
+        tag = super().create(key, data, sha256)
+        return self._stamp(tag) if key == SWITCH else tag
+
+    def replace_if_match(self, key, data, sha256, etag):
+        tag = super().replace_if_match(key, data, sha256, etag)
+        return self._stamp(tag) if key == SWITCH else tag
+
+    def head(self, key):
+        stored = super().head(key)
+        return replace(stored, stored_at=self.at.get(stored.etag, stored.stored_at))
+
+
+def test_a_pull_names_its_own_stored_time_and_the_one_it_replaced_as_status_prints_them() -> None:
+    # The guard steps of what-a-person-runs.md record a step's pull by the time its own output
+    # names, so another cause's pull that lands before a later `status` is never taken for it.
+    store = Seconds(ready().blobs)
+    _, first, _ = run(store, "switch", "pull", "--account", NAME, "--reason", "another cause")
+    assert "this run's version was stored 2026-10-01T19:40:00Z" in first
+    _, out, _ = run(store, "switch", "pull", "--account", NAME, "--reason", "a guard step")
+    assert "holds a new version, beside a pull already set, stored 2026-10-01T19:40:00Z" in out
+    assert "this run's version was stored 2026-10-01T19:40:01Z" in out
+    _, shown, _ = run(store, "status")
+    assert f"{NAME} kill switch: pulled, stored 2026-10-01T19:40:01Z," in shown
 
 
 def test_a_second_pull_writes_a_new_version_and_journals_a_pull_of_its_own() -> None:

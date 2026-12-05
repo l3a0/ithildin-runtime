@@ -1517,7 +1517,9 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "its key. For each such account:" in put
     assert (
         "      4. Where the first item pulled a switch, clear it once the measured minutes have "
-        "passed and execution has journaled `switch_done` naming the pull." in put
+        "passed and execution has journaled `switch_done` naming the pull, and only as the third "
+        "rule of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) "
+        "says." in put
     )
     assert "naming the environment and the policy `ithildin-<e>-broker-key`, and no account id" in (
         section("#### Detach a policy that refuses too much")
@@ -1680,10 +1682,11 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     for said in (
         "deletes it whatever pulls stand, so a clear made for these steps could release a stop "
         "someone pulled for another cause.",
-        "`ithildin status` shows when the standing pull was stored, and not why, so the steps "
-        "tell pulls apart by that stored time.",
-        "Every pull these steps call for, a pull again included, keeps three rules, "
-        "under three terms.",
+        "`ithildin status` shows when the standing pull was stored, and not why, so the"
+        " steps tell pulls apart by that stored time. Each `ithildin switch pull` "
+        "prints that time for its own version, and for a pull it replaced, in the form "
+        "`status` prints. Every pull these steps call for, a pull again included, keeps"
+        " three rules, under three terms.",
         "- An environment's kill switch means one pull for each account `ithildin "
         "status` lists for it, today `paper1` or `shadow1`.",
         "counts only where the owner's login posted it. That shuts out outsiders only, "
@@ -1700,13 +1703,14 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "clear`](#ithildin-switch-clear---account-a---reason-why) says. Where `status` "
         "cannot read the switch, record that as a cause for the owner, and pull anyway.",
         "2. Pull with a `--reason` that names the step and",
-        ". Where the pull's output says it landed beside a pull already set, and the "
-        "first rule's `status` showed no pull standing or could not read the switch, "
-        "record that as a cause for the owner. Then run `ithildin status --account <a>`"
-        " again. Where it shows a stored time, record it on",
-        "beside the step. Where it shows `kill switch: not pulled`, pull again under "
-        "these rules. Where it cannot read the switch, record that as a cause for the "
-        "owner.",
+        ", and record there beside the step the stored time the pull's output names for"
+        " its own version. Where the output says it landed beside a pull already set, "
+        "and",
+        "does not hold that pull's stored time for this account yet, record that time "
+        "as a cause for the owner. Where the output names no stored time of its own, "
+        "such as when a later pull replaced its version first, record what `ithildin "
+        "status --account <a>` shows as a cause for the owner, and pull again under "
+        "these rules.",
         "3. The switch is free to clear where `status` shows a stored time recorded on",
         "for this account since the last clear recorded there for it, and every pull "
         "and cause recorded there for it since that clear is recorded as ended, with "
@@ -1714,22 +1718,29 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "holds a pull, a cause or a step's hold since its last recorded clear follows "
         "this rule, whoever makes it.",
         "1. First record why the clear is made. A step records that its need has ended."
-        " A clear for any other cause records that its cause has ended, beside its own "
-        "pull's stored time where a `status` run right after that pull showed it. Any "
-        "stored time `status` shows that",
-        "does not hold yet is recorded as a cause for the owner. A clear with no cause "
-        "of its own, such as one answering a page, records nothing more.",
-        "2. Then run `ithildin status --account <a>`, and clear only where the switch "
-        "is free to clear. Otherwise clear nothing, and record on",
+        " A clear for any other cause records that its cause has ended, beside the "
+        "stored time its own pull's output named. A clear with no pull of its own, such"
+        " as one answering a page, records nothing more.",
+        "2. Then run `ithildin status --account <a>`. Record any stored time it shows that",
+        "does not hold yet as a cause for the owner. Clear only where the switch is "
+        "free to clear. Otherwise clear nothing, and record on",
         "what the switch still waits on. Whoever records the last end runs this rule "
         "and clears, or leaves the clear to the owner.",
-        "3. After a clear, compare the stored time its output names with the second the"
-        " `status` in the item above showed, which the clear ends with `+00:00` where "
-        "`status` ends it with `Z`. Where they match, record the clear on",
+        "3. Then read the clear's output. Only an output that says `deleted the kill "
+        "switch at` made a clear, and that clear counts on",
+        "from the first item's record, so a record posted while it ran counts as after "
+        "it. Compare the stored time the output names with the second the `status` in "
+        "the item above showed, which the clear ends with `+00:00` where `status` ends "
+        "it with `Z`. Where they match, record the clear on",
         "with that time. Where they differ, the clear deleted another cause's pull, so "
         "pull again at once. Then record the clear, and the deleted pull's stored time "
-        "as a cause for the owner with the new pull's stored time beside it, so the "
-        "owner's record that the cause ended ends both.",
+        "as a cause for the owner, with the stored time the new pull's output names "
+        "beside it, so the owner's record that the cause ended ends both. Any other "
+        "output, such as one saying the switch now holds a later version, is gone "
+        "already or needs nothing done, made no clear. Record that, and run the second "
+        "item again.",
+        "- A record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) "
+        "counts only where the owner's login posted it.",
     ):
         assert said in pulls, said
     rule = "under [the rule for every pull in these steps](#every-kill-switch-pull-in-these-steps)"
@@ -1783,7 +1794,8 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert (
         "Before any clear, read [#479](https://github.com/l3a0/ithildin-runtime/issues/479). "
         "Where the owner's login recorded there a pull, a cause or a step's hold for this account "
-        "since the last clear recorded there for it, clear only as the third rule of [Every kill "
+        "since the last clear the owner's login recorded there for it, clear only as the third "
+        "rule of [Every kill "
         "switch pull in these steps](#every-kill-switch-pull-in-these-steps) says, which every "
         "such clear follows. The command checks" in clear_cmd
     )
@@ -1801,11 +1813,30 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     late = late[: late.index("\n2. ")]
     assert (
         "1. **Find a resting order.** Start no drill while [#479](https://github.com/l3a0/"
-        "ithildin-runtime/issues/479) holds a pull, a cause or a step's hold for `shadow1` since "
-        "its last recorded clear that is not recorded as ended, because the pull in step 3 would "
-        "replace it and the clear in step 5 would delete it. After the decision," in late
+        "ithildin-runtime/issues/479) holds a pull, a cause or a step's hold for `shadow1`, "
+        "recorded by the owner's login since the last clear it recorded there, that is not "
+        "recorded as ended, because the pull in step 3 would replace that cause's pull. After the "
+        "decision," in late
     )
-    assert "asks for first." not in page[page.index("5. **Clear the switch at close−11") :][:400]
+    # The drill's clear at close−11 checks #479 again, since a detach may pull shadow's switch
+    # after step 1 read it.
+    assert (
+        "5. **Clear the switch at close−11, a minute after the fault's end.** Make the check of "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) that [`ithildin switch "
+        "clear`](#ithildin-switch-clear---account-a---reason-why) asks for first, with the stored "
+        "time the drill's latest pull named. The pass looks" in page
+    )
+    for said in (
+        "Clear it then only once execution has journaled `switch_done` naming the pull that "
+        "stands, and only as the third rule of [Every kill switch pull in these steps]"
+        "(#every-kill-switch-pull-in-these-steps) says.",
+        "so nothing is left half sent. Keep the stored time each pull's output names, which the "
+        "clear in step 3 records.",
+        "Once it has read its version's stored time back, it prints it as `this run's version was "
+        "stored <time>`, in the form `ithildin status` prints, and a pull that replaced a version "
+        "names that version's stored time the same way, after `beside a pull already set`.",
+    ):
+        assert said in page, said
     assert (
         "by the owner, or on shadow and paper by the operator, after the check of [#479]"
         "(https://github.com/l3a0/ithildin-runtime/issues/479) that [`ithildin switch clear`]"
