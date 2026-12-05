@@ -2123,6 +2123,10 @@ def test_the_owner_writes_papers_key_only_after_a_drill_run_that_passes() -> Non
     runbook = page[start : page.index("\n#### ", start + 1)]
     step = runbook[runbook.index("5. **Run paper's three drill commands right before") :]
     step = step[: step.index("\n6. ")]
-    assert "[What the drill after an attach shows](#what-the-drill-after-an-attach-shows)" in step
+    assert (
+        "see the run meet all three conditions of "
+        "[What the drill after an attach shows](#what-the-drill-after-an-attach-shows)" in step
+    )
+    assert "step 4 of [Attach each account's service control policy]" in step
     assert "with no hold standing" in step
     assert "This run comes right before every write of the key, a rotation included." in step
