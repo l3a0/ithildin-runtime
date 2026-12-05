@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,7 @@ from ithildinruntime.adapters import (
     SsmAnswers,
     clients,
 )
+from ithildinruntime.core.keys import drill_faults_key
 from ithildinruntime.runtime import drill, key_read
 from ithildinruntime.runtime.drill import Line
 
@@ -63,8 +65,10 @@ class Simulator:
         documents=None,
         widely=frozenset(),
         widely_lacking=(),
+        no_execution=False,
     ) -> None:
         self._roles = roles
+        self.no_execution = no_execution
         self.allowed = allowed
         self.left_out = left_out
         self.unanswered = unanswered
@@ -95,7 +99,16 @@ class Simulator:
         return tuple(self.widely_lacking)
 
     def roles(self):
-        return list(self._roles)
+        # Every shadow account holds execution's role, which its bootstrap makes.
+        listed = list(self._roles)
+        return (
+            listed
+            if self.no_execution or EXECUTION in dict(listed).values()
+            else [
+                *listed,
+                ("ithildin-shadow-execution", EXECUTION),
+            ]
+        )
 
     def decisions(self, role, actions, resources):
         self.asked.append((role, tuple(actions), tuple(resources)))
@@ -452,7 +465,7 @@ def test_a_value_lacked_on_every_resource_fails_though_each_resource_is_denied()
 def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
     # docs/what-a-person-runs.md's `#### Drill reading the broker key` quotes exactly the
     # codes the check returns, gives each its own meaning in the key above the steps, and
-    # each of its two steps expects the code of a run that held.
+    # each of its three steps expects the code of a run that held.
     page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
     start = page.index("#### Drill reading the broker key")
     section = page[start : page.index("\n#### ", start + 1)]
@@ -464,7 +477,7 @@ def test_the_exit_codes_are_the_ones_the_runbook_quotes() -> None:
     assert "A line starting `service-linked`" in section
     assert "It does not fail the step" in section
     expected = re.findall(r"`(?:held|service-linked)`, and `exit (\d+)`", section)
-    assert expected == [str(key_read.HELD)] * 2
+    assert expected == [str(key_read.HELD)] * 3
     assert (key_read.HELD, key_read.FAILED, key_read.UNRUN) == (0, 1, 2)
 
 
@@ -970,6 +983,39 @@ def test_inside_with_no_role_but_executions_is_unrun() -> None:
     assert code == key_read.UNRUN
 
 
+def test_inside_in_an_account_with_no_execution_role_is_unrun_and_simulates_nothing() -> None:
+    # A profile that reaches another environment's account would otherwise print `held`
+    # for every role there, and the reads of this key's name, which it does not hold.
+    iam = Simulator([role("a"), role("b")], no_execution=True)
+    ssm = Ssm("AccessDeniedException")
+    opened, _ = opener(Opened(ACCOUNT, iam, ssm))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.UNRUN
+    assert said == "unrun: the account holds no role ithildin-shadow-execution\n"
+    assert ssm.calls == [] and iam.asked == [] and iam.widened == []
+
+
+def test_inside_whose_execution_role_sits_at_another_path_is_unrun() -> None:
+    # Execution is matched by its full ARN at the root path, not by its name alone.
+    iam = Simulator([role("a"), role("ithildin-shadow-execution", "/x/")], no_execution=True)
+    ssm = Ssm("AccessDeniedException")
+    opened, _ = opener(Opened(ACCOUNT, iam, ssm))
+    code, said = run(["inside", "--environment", "shadow", "--profile", "p"], opened)
+    assert code == key_read.UNRUN and iam.asked == [] and ssm.calls == []
+
+
+def test_inside_for_paper_in_shadows_account_is_unrun_and_simulates_nothing() -> None:
+    # Another environment's account holds its own execution role, so a role ending in
+    # `-execution` is not enough: the name must be this environment's.
+    iam = Simulator([role("a"), ("ithildin-shadow-execution", EXECUTION)], no_execution=True)
+    ssm = Ssm("AccessDeniedException")
+    opened, _ = opener(Opened(ACCOUNT, iam, ssm))
+    code, said = run(["inside", "--environment", "paper", "--profile", "p"], opened)
+    assert code == key_read.UNRUN
+    assert said == "unrun: the account holds no role ithildin-paper-execution\n"
+    assert ssm.calls == [] and iam.asked == [] and iam.widened == []
+
+
 def test_inside_whose_listing_fails_is_unrun() -> None:
     class Unlisted(Simulator):
         def roles(self):
@@ -1073,6 +1119,94 @@ def test_outside_needs_a_twelve_digit_account(given) -> None:
     assert run(argv, opened)[0] == key_read.UNRUN and asked == []
 
 
+class OwnAccount(Ssm):
+    """SSM as marketlake's account answers it: its own reads of the probe by `probe`, by call,
+    where `None` is no error, and every read of another account's key access denied."""
+
+    def __init__(self, probe: dict[str, str | None]) -> None:
+        super().__init__("AccessDeniedException")
+        self.probe = probe
+
+    def __getattr__(self, name: str):
+        def call(**given):
+            self.calls.append((name, given))
+            names = [given.get("Name"), *given.get("Names", [])]
+            code = self.probe[name] if key_read.PROBE in names else self.code
+            if code is None:
+                return {}
+            raise ClientError({"Error": {"Code": code, "Message": ACCOUNT}}, name)
+
+        return call
+
+
+LET_THROUGH = {
+    "get_parameter": "ParameterNotFound",
+    "get_parameters": None,
+    "get_parameter_history": "ParameterNotFound",
+}
+PROBED = ["outside", "--environment", "paper", "--key-account", ACCOUNT, "--profile", "m"]
+
+
+def test_the_probe_of_the_callers_own_account_runs_first_then_the_reads() -> None:
+    ssm = OwnAccount(LET_THROUGH)
+    opened, asked = opener(Opened(OTHER, None, ssm))
+    code, said = run([*PROBED, "--probe-own-account"], opened)
+    assert code == key_read.HELD and said.splitlines() == [
+        line for line in said.splitlines() if line.startswith("held")
+    ]
+    assert len(said.splitlines()) == 3
+    probed = [(call, given) for call, given in ssm.calls[:3]]
+    assert [call for call, _ in probed] == [call for call, *_ in key_read._LET_THROUGH]
+    assert all(given["WithDecryption"] is False for _, given in ssm.calls)
+    assert all(key_read.PROBE in [g.get("Name"), *g.get("Names", [])] for _, g in probed)
+    assert [call for call, _ in ssm.calls[3:]] == [call for call, *_ in key_read._LET_THROUGH]
+    # The probe reads in the region the reads use, which is the environment's.
+    assert asked == [
+        ("m", key_read.ENVIRONMENTS["paper"].region, key_read.OUTSIDE_POLICY, key_read.SESSION)
+    ]
+
+
+@pytest.mark.parametrize("call", sorted(LET_THROUGH))
+@pytest.mark.parametrize(
+    "answer", ["AccessDeniedException", "ExpiredTokenException", "ParameterNotFound", None]
+)
+def test_a_probe_read_the_callers_account_does_not_let_through_is_unrun_and_reads_nothing_more(
+    call, answer
+) -> None:
+    # `None` is an answer with no error, which for GetParameter and its history means the
+    # key exists. Each case leaves the other two calls let through.
+    if LET_THROUGH[call] == answer:
+        pytest.skip("that answer lets the call through")
+    ssm = OwnAccount({**LET_THROUGH, call: answer})
+    opened, _ = opener(Opened(OTHER, None, ssm))
+    code, said = run([*PROBED, "--probe-own-account"], opened)
+    assert code == key_read.UNRUN and said.count("\n") == 1 and ACCOUNT not in said
+    if answer is None:
+        # A key that exists is not a refusal, so the line says what was found.
+        assert said == (
+            f"unrun: {call} found {key_read.PROBE} in the caller's own account, so someone "
+            "made a key under the probe's name there, and that goes on #324\n"
+        )
+    else:
+        # The line names the answer's code, which decides where the person sends it.
+        assert said.startswith(f"unrun: the caller's own account answered {answer} to {call} of ")
+    assert all(key_read.PROBE in [g.get("Name"), *g.get("Names", [])] for _, g in ssm.calls)
+
+
+def test_the_probe_is_a_key_marketlakes_role_may_read_and_no_environment_holds() -> None:
+    # marketlake's drill role may read only `/ithildin/*/broker/key`, so a probe outside
+    # that pattern would be refused by the role itself and read as the role having changed.
+    assert fnmatchcase(key_read.PROBE, "/ithildin/*/broker/key")
+    assert key_read.PROBE.split("/")[2] not in key_read.ENVIRONMENTS
+
+
+def test_outside_without_the_probe_reads_only_the_key() -> None:
+    ssm = OwnAccount(LET_THROUGH)
+    opened, _ = opener(Opened(OTHER, None, ssm))
+    assert run(PROBED, opened)[0] == key_read.HELD
+    assert all(key_read.PROBE not in str(given) for _, given in ssm.calls)
+
+
 # -- the profile a laptop opens --------------------------------------------------------
 
 
@@ -1143,3 +1277,839 @@ def test_narrowing_assumes_the_profiles_role_from_its_source_with_the_policy(
             "region_name": "us-east-1",
         },
     ]
+
+
+def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
+    # docs/what-a-person-runs.md's `#### Change an account's service control policy` sorts
+    # a drill run into four outcomes by the words its lines print, the first that fits
+    # applying. So each phrase it matches on must be one the drill prints, and must sit in
+    # its own outcome, in that order, or a read let through drops out of the outcome that
+    # puts the earlier file back.
+    page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
+    start = page.index("#### Change an account's service control policy")
+    section = page[start : page.index("\n#### ", start + 1)]
+    heads = [
+        "**A read was let through.**",
+        "**A line no run can settle.**",
+        "**It checked nothing.**",
+        "**It passes.**",
+    ]
+    places = [section.index(f"   - {head}") for head in heads]
+    assert places == sorted(places)
+    ends = [*places[1:], section.index("\n\n", places[-1])]
+    outcome = {head: section[a:b] for head, a, b in zip(heads, places, ends, strict=True)}
+
+    assert "the first that fits applies, in the order they are listed" in section
+    # The pass counts from the same run the first outcome restarts the judging at.
+    assert (
+        "Judge together every run since step 3, or, where the first outcome below says to judge "
+        "from a later run, every run since that one." in section
+    )
+    assert "and no run judged together printed a line of the first two outcomes." in section
+    assert (
+        "Where the run after a fix prints the same line again, that line counts as a line no run "
+        "can settle." in outcome[heads[2]]
+    )
+
+    class Unreachable:
+        def __getattr__(self, name: str):
+            def call(**given):
+                raise EndpointConnectionError(endpoint_url="https://ssm")
+
+            return call
+
+    def read(ssm) -> str:
+        return str(drill.read(SsmAnswers(ssm), "read the key", "get_parameter", Name="k"))
+
+    def simulated(iam) -> str:
+        return str(key_read.simulated(iam, "ithildin-paper-data", "r", ACCOUNT, "paper"))
+
+    class Star(Simulator):
+        def decisions(self, role, actions, resources):
+            found = [(a, r, "implicitDeny", ()) for a in actions for r in resources]
+            return found + [(a, "*", "allowed", ()) for a in actions if a == "ssm:GetParameter"]
+
+    class Silent(Simulator):
+        def custom_decisions(self, policies, actions, resources):
+            return []
+
+    vpce = ("aws:SourceVpce",)
+    granting = Simulator([], lacking=vpce, widely={("ssm:GetParameter", KEY_ARN)})
+    grants = str(key_read.simulated(granting, "ithildin-shadow-data", "r", ACCOUNT, "shadow"))
+    printed = [
+        ("its widest policies", grants, heads[1]),
+        ("it was allowed", read(Ssm(None)), heads[0]),
+        ("answered ParameterNotFound", read(Ssm("ParameterNotFound")), heads[0]),
+        ("by IAM's simulator: allowed ssm:GetParameter on", simulated(Star([])), heads[0]),
+        (
+            "its widest policies",
+            simulated(Simulator([], lacking=vpce, widely_lacking=vpce)),
+            heads[1],
+        ),
+        (
+            "no decision on",
+            simulated(Simulator([], left_out={"ssm:GetParameterHistory"})),
+            heads[1],
+        ),
+        ("left out a decision", simulated(Silent([], lacking=vpce)), heads[1]),
+        ("answered no answer", read(Unreachable()), heads[2]),
+        ("answered ThrottlingException", read(Ssm("ThrottlingException")), heads[2]),
+        ("the simulator gave no answer", simulated(Simulator([], unanswered={"r"})), heads[2]),
+        (
+            "could not be read or simulated",
+            simulated(Simulator([], lacking=vpce, documents=[{}])),
+            heads[2],
+        ),
+    ]
+    # A line that answered another code goes to the owner, and only a throttle or no
+    # answer at all is run again, so the owner's outcome names those two as exceptions.
+    printed.append(("answered", read(Ssm("ExpiredTokenException")), heads[1]))
+    exception = "reads `answered` with any code but `ThrottlingException` or `no answer`"
+    assert exception in outcome[heads[1]]
+    let_through = [phrase for phrase, _, head in printed if head == heads[0]]
+    for phrase, line, head in printed:
+        assert line.startswith("FAILED: ") and phrase in line, (phrase, line)
+        assert f"`{phrase}`" in outcome[head], phrase
+        if head != heads[0]:
+            assert not any(each in line for each in let_through), line
+        for earlier in heads[: heads.index(head)]:
+            assert f"`{phrase}`" not in outcome[earlier], (phrase, earlier)
+    # A run that could not start prints `unrun`, and only `exit 0` passes.
+    assert (
+        "starts `unrun`" in outcome[heads[2]]
+        and 'print(f"unrun: ' in Path(key_read.__file__).read_text()
+    )
+    # A probe refusal that comes back after its fix reaches #324 from a change too.
+    assert (
+        "or a repeated `unrun` line that step 3 of [Drill reading the broker key]"
+        "(#drill-reading-the-broker-key) sends there, on [#324]" in outcome[heads[1]]
+    )
+    held = f"`exit {key_read.HELD}`"
+    assert held in outcome[heads[2]] and held in outcome[heads[3]]
+    # The earlier file goes back at once only after an unbroken attachment that passed.
+    assert (
+        "Where the policy stayed attached since the last drill recorded there for this account "
+        "before step 3, and that drill passed, the content replaced was content that passed, so "
+        "the read comes from the new file, and step 1 below runs at once." in outcome[heads[0]]
+    )
+    # The `paper=` line prints no `exit` line by design, so the rule counts commands only.
+    assert "one of the three commands printing no `exit` line" in outcome[heads[2]]
+
+
+def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_nothing() -> None:
+    # `#### Drill reading the broker key` counts a FAILED line that got no answer as a
+    # step that checked nothing, and records the drill held only where every step held.
+    # Paper's attach runs the read from marketlake's account, because once shadow's
+    # policy is attached it is the one read that still shows paper's own refusal, and
+    # it checks first that marketlake's account lets the read through.
+    page = (Path(__file__).parents[1] / "docs" / "what-a-person-runs.md").read_text()
+
+    def section(heading: str) -> str:
+        start = page.index(heading)
+        return page[start : page.index("\n#### ", start + 1)]
+
+    drill_section = section("#### Drill reading the broker key")
+    nothing = drill_section[drill_section.index("- Any other output checked nothing") :]
+    nothing = nothing[: nothing.index("\n")]
+    for phrase in (
+        "answered no answer",
+        "answered ThrottlingException",
+        "the simulator gave no answer",
+        "could not be read or simulated",
+    ):
+        assert f"`{phrase}`" in nothing, phrase
+    assert "The drill is recorded as held only where every step held." in drill_section
+    assert "unless every such line got no answer" in drill_section
+    attach = section("#### Attach each account's service control policy")
+    four = attach[attach.index("4. **Wait the minutes") : attach.index("5. **Put shadow's file")]
+    commands = [line for line in four.splitlines() if "key_read" in line]
+    assert len(commands) == 3
+    # Change step 4 judges paper by these same three commands, so each is pinned whole.
+    run_ = "uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read"
+    paper = '--environment paper --key-account "${paper:?}"'
+    for command, expected in zip(
+        commands,
+        (
+            f"{run_} inside --environment paper --profile ithildin-paper; ",
+            f"{run_} outside {paper} --profile ithildin-shadow; ",
+            f"{run_} outside {paper} --profile marketlake-key-read-drill --probe-own-account; ",
+        ),
+        strict=True,
+    ):
+        assert command.strip() == f'{expected}echo "exit $?"', command
+    # Every read from marketlake's account, here and in the drill's step 3, probes first.
+    from_marketlake = [
+        line for line in page.splitlines() if "key_read outside" in line and "marketlake" in line
+    ]
+    assert len(from_marketlake) == 3
+    assert all("--probe-own-account" in line for line in from_marketlake)
+    assert "/ithildin/probe/broker/key --profile" not in page
+    step3 = drill_section[drill_section.index("3. **marketlake's account.**") :]
+    assert "Only `AccessDeniedException` there means the role changed" in step3
+    assert "drill_role_is_exactly_the_reviewed_role" in step3
+    five = attach[attach.index("5. **Put shadow's file") :]
+    assert (
+        "where the run after a fix prints the same line again, stop, and record it on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner, and on "
+        "[#324](https://github.com/l3a0/ithildin-runtime/issues/324) too where step 3 of" in five
+    )
+    # The key waits on a fresh passing run just before each write, and on no hold standing.
+    gate = section("#### What the drill after an attach shows")
+    assert (
+        "writes paper's key, and every later write of it, a rotation included, only right "
+        "after a run of paper's three drill commands that meets all three conditions below, "
+        "and only while no hold from [Change" in gate
+    )
+    assert "or [Detach a policy that refuses too much](" in gate
+    assert "says step 3 printed `same` and step 5 listed the expected names;" in gate
+    assert "1. the latest line that the owner's login posted on [#479]" in gate
+    assert "A line starting `unrun` that step 3 of [Drill reading the broker key]" in gate
+    design = (Path(__file__).parents[1] / "docs" / "design.md").read_text()
+    assert "| The management account's root user | Its password and an MFA device" in design
+    assert "and by the service control policy it names as built" in design
+    deployment = (
+        Path(__file__).parents[1] / "docs" / "architecture" / "07-deployment.md"
+    ).read_text()
+    assert (
+        "Every principal but the owner's role is refused sending a remote command or opening a "
+        "remote session, in every account" in deployment
+    )
+    assert "the key still waits for a run that meets all three" in gate
+    setup = section("#### Set paper up, before the merge that adds its apply job")
+    assert "It waits for a run of paper's three drill commands, made just before the write" in setup
+    assert "no key is written while a change's or a detach's hold stands" in setup
+    put = section("#### Put an account's file in place")
+    assert (
+        "On paper, once step 5 names paper's account alone, or once step 3 or step 5 stops the "
+        "steps, "
+        "record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) a dated line" in put
+    )
+    assert "stop unless it prints `same`.** On paper, before stopping, record the line" in put
+    assert "naming the policy and the environment of the account it reached" in put
+    # Each listing's expected names, and no account id in anything recorded on the public issue.
+    assert (
+        "The first listing below should print one name, the `<e>` environment's account as step "
+        "1's list names it, and the second should print `FullAWSAccess` and "
+        "`ithildin-<e>-broker-key`." in put
+    )
+    start = page.index("### Guard each runtime account from the management account")
+    guard = page[start : page.index("\n### ", start + 4)]
+    assert "No account's id enters a file or an issue." in guard
+    assert "for the owner, naming the policy and no account id." in put
+    for said in (
+        "naming the policy and the environment of the account it reached, and no account id.",
+        "listed the expected names, naming no account id.",
+        "Record every run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), "
+        "naming no account id.",
+        "minutes each took on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), "
+        "naming no account id.",
+    ):
+        assert said in guard, said
+    # Every case of step 5 that stops records paper's put-in-place line first.
+    five_cases = put[put.index("   1. An account name in the first listing") :]
+    five_cases = five_cases[: five_cases.index("\n   4. On paper, once step 5")]
+    for case in five_cases.split("\n   "):
+        if "Stop" in case or "stop" in case:
+            assert (
+                "On paper, before stopping, record the line this step's last case asks for." in case
+            ), case[:80]
+    assert "record the line that step 5's last case asks for." in put
+    assert "check it as step 1 does, and run steps 4 and 5 again." in put
+    assert "its key. For each such account:" in put
+    assert (
+        "      4. Where the first item pulled a switch, clear it once the measured minutes have "
+        "passed and execution has journaled `switch_done` naming the pull, and only as the third "
+        "rule of [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) "
+        "says." in put
+    )
+    assert "naming the environment and the policy `ithildin-<e>-broker-key`, and no account id" in (
+        section("#### Detach a policy that refuses too much")
+    )
+    # The wrong-account detach checks the id it was given, as the detach section does.
+    assert (
+        'aws organizations describe-account --account-id "$wrong" --query Account.Name' in put
+        and "Stop unless it prints the name the first listing showed" in put
+        and "and stop if it names the `<e>` environment's account" in put
+        and 'detach-policy --policy-id "$policy" --target-id "$wrong"' in put
+    )
+    # Only the first listing can show a wrong account. A third policy on the right account
+    # stops the steps and detaches nothing.
+    assert (
+        "A policy name in the second listing other than those two means another policy is "
+        "attached to this account. Then stop, detach nothing, and record it on [#479]" in put
+    )
+    assert (
+        "naming the policy and no account id. On paper, before stopping, record the line this "
+        "step's last case asks for." in put
+    )
+    # The wrong account is handled before the extra policy stops the steps, the broker
+    # clause covers the pull alone, and a stop on the id check is recorded.
+    assert (
+        "Go through the cases below in order, the first listing's before the second's, and act on "
+        "the first that fits before going on." in put
+    )
+    # An attach that did not land stops the steps rather than passing unseen.
+    assert (
+        "   2. A first listing that does not name the `<e>` environment's account, or a second "
+        "that lacks `ithildin-<e>-broker-key`, means the attach did not land. Stop, and record it "
+        "on [#479]" in put
+    )
+    assert (
+        "Go on to step 5 after any answer, because its listings show whether the policy is "
+        "attached." in put
+    )
+    # A pull says why, and a stop says the switch stays pulled.
+    assert (
+        "`--reason \"step 5.1 of Put an account's file in place: ithildin-<e>-broker-key reached "
+        'this account, see #479"`' in put
+    )
+    assert (
+        "and that the account's switch stays pulled, where the first item pulled it, until the "
+        "policy is detached from that account and the fourth item clears it" in put
+    )
+    assert (
+        "(#every-kill-switch-pull-in-these-steps).\n      2. Set `wrong=<that account's id>`" in put
+    )
+    assert (
+        "Where it stops, leave any switch the step pulled as it is, and record on [#479]"
+        "(https://github.com/l3a0/ithildin-runtime/issues/479) for the owner that the policy "
+        "reached that environment's account and stays attached there" in put
+    )
+    assert put.index("   1. An account name in the first listing") < put.index(
+        "   3. A policy name in the second listing"
+    )
+    assert (
+        "An account name in the first listing other than the `<e>` environment's, alone or "
+        "beside it, means the policy reached the wrong account" in put
+    )
+    detach = section("#### Detach a policy that refuses too much")
+    assert "naming the environment and the policy `ithildin-<e>-broker-key`" in detach
+    assert "and none starts `FAILED` or `unrun`" in gate
+    assert "no new key is written until then" in section("#### Change an account's service")
+    # The gate counts only the three commands' lines, and step 1 quotes the stop's line.
+    assert (
+        "every line the drill's three commands print starts `held` or `service-linked`, "
+        "which leaves out `exit` lines and anything uv prints" in gate
+    )
+    one = drill_section[drill_section.index("1. **Every role in shadow's account but") :]
+    assert "`unrun: the account holds no role ithildin-<environment>-execution`" in one
+    two = attach[attach.index("2. **On paper, run the drill's first step") :]
+    assert "`unrun: the account holds no role ithildin-paper-execution` means" in two
+    assert "fix the profile or apply the bootstrap, and run it again" in two
+    two = two[: two.index("\n3. ")]
+    assert "Where it prints anything else, do not attach, and go by the line." in two
+    assert (
+        "is recorded on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner."
+        in two
+    )
+    assert "2. Any other line starting `unrun`, or a `FAILED` line that got no answer" in two
+    assert "aws sts get-caller-identity --profile ithildin-paper --query Account" in two
+    assert "leaves out only execution's, by its full ARN" in one
+    assert (
+        ", for the owner to have it removed in marketlake's account, and every run stops on the "
+        "same line until then" in step3
+    )
+    assert "only after the latest paper run meets all three conditions" in five
+    assert "and whether step 3 printed `same` and step 5 listed the expected names" in put
+    charter = (Path(__file__).parents[1] / "docs" / "team-charter.md").read_text()
+    assert (
+        "No agent does any of this while agent sessions on the owner's login are stopped" in charter
+    )
+    # The charter and both of the runbook's hold statements hand the owner what an agent
+    # holding the operator's role would do, and say what keeps running.
+    running = (
+        "The alarms, the dead-man check, the deploys a merge starts and the nightly promotion to "
+        "paper keep running."
+    )
+    assert running in charter
+    assert (
+        "what an agent holding this role would do, pulling or clearing a kill switch and "
+        "switching a strategy off among it, then falls to the owner by hand." in charter
+    )
+    held = (
+        "anything an agent holding the operator's role would do, pulling or clearing any "
+        "account's kill switch and switching a strategy off among it, falls to the owner by "
+        "hand. " + running
+    )
+    assert page.count(held) == 2
+    # The root sign-in stays out of every agent's reach: the browser, the screen and what the
+    # browser keeps.
+    where = section("#### Where these steps run")
+    for said in (
+        "Five things keep it there, for these steps and for every other sign-in to the "
+        "management account as its root user, such as the one that creates an account in each "
+        "environment's setup.",
+        "such as a security key that needs a touch, or a phone that is not mirrored to or "
+        "controlled from the laptop, and no password manager",
+        "Let any `ithildin switch pull` or `ithildin strategy off` an agent started return first, "
+        "and read its last line, because only that line says whether to cancel at the broker's "
+        "own console.",
+        "A first attach names no hold. Where such a hold outlasts the owner's time at the "
+        "keyboard, step 3 of [Change an account's service control policy]",
+        "1. The root user's MFA device is one no agent on the laptop can use",
+        "and no password manager on the laptop fills the root password together with its code.",
+        "2. Before signing in, stop every agent session on the laptop, whatever it is signed in "
+        "as, and every process one started, and quit every app an agent runs in.",
+        "3. Sign in in a private window of a browser that no agent's extension runs in.",
+        "4. Before leaving the keyboard, and once the steps end, sign out of the console and "
+        "quit that browser, because its private windows share one session until the last one "
+        "closes. Start no agent session before then, and on paper not before the hold that a "
+        "change or a detach names has ended either.",
+        "While agents are stopped, anything an agent holding the operator's role would do falls "
+        "to the owner by hand. " + running,
+    ):
+        assert said in where, said
+    assert "who is at the keyboard" not in where
+    # Every setup step that signs in to the management account points to the same rule.
+    signs_in = "signed in as [Where these steps run](#where-these-steps-run) says"
+    assert page.count(signs_in) == 2
+    assert "signed in to the management account's console as [Where these steps run]" in page
+    assert (
+        "1. Signed in to the management account as its root user, as [Where these steps run]"
+        "(#where-these-steps-run) says, create the AWS organization" in page
+    )
+    assert (
+        "The owner sets its console password and MFA device in the IAM console, signed in as "
+        "the management account's root user as [Where these steps run]" in page
+    )
+    for said in (
+        "holds no agent session back once the owner has signed out and quit the browser",
+        "a detach there holds no session back once the owner has signed out and quit the browser",
+    ):
+        assert said in guard, said
+    # Every pull in the guard steps is told apart by its stored time, since `ithildin status`
+    # shows no reason, and a clear waits on every other cause that stood before the pull.
+    pulls = section("#### Every kill switch pull in these steps")
+    for said in (
+        "deletes it whatever pulls stand, so a clear made for these steps could release a stop "
+        "someone pulled for another cause.",
+        "`ithildin status` shows when the standing pull was stored, and not why, so the"
+        " steps tell pulls apart by that stored time. Each `ithildin switch pull` "
+        "prints that time for its own version, and for a pull it replaced, in the form "
+        "`status` prints. Every pull these steps call for, a pull again included, keeps"
+        " three rules, under three terms.\n\n- An environment's kill switch means one "
+        "pull for each account `ithildin status` lists for it, today `paper1` or "
+        "`shadow1`.\n- A record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) counts only where "
+        "the owner's login posted it. That shuts out outsiders only, because sessions "
+        "post under that login too.\n- Anything these rules cannot tie to a step's own "
+        "pull, such as a stored time nobody recorded or a switch `status` cannot read, "
+        "is recorded on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) as "
+        "a cause for the owner, who records there when it ended. A record of what "
+        "`status` shows copies only its `kill switch` line.\n\n1. Before pulling, run "
+        "`ithildin status --account <a>`. Where it shows a pull standing whose stored "
+        "time is not yet recorded on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for this account, "
+        "record that time there with the cause it was pulled for and what ends that "
+        "cause, or as a cause for the owner where nothing shows those. Record too that "
+        "the switch holds for this step until the step's clear, so any other clear "
+        "waits, as [`ithildin switch "
+        "clear`](#ithildin-switch-clear---account-a---reason-why) says. Where `status` "
+        "cannot read the switch, record that as a cause for the owner, and pull anyway."
+        " Where [#479](https://github.com/l3a0/ithildin-runtime/issues/479) cannot be "
+        "written, pull anyway, run the second rule's `status` and follow its case at "
+        "once, and post every record the step makes once "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) answers, this "
+        "rule's first. The step's clear waits until they are posted. Where a case sends"
+        " the step to the owner meanwhile, tell the owner at once by a message the "
+        "owner reads, and post the record once "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) answers.\n2. Pull "
+        "with a `--reason` that names the step and "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479). Do at once what "
+        "the output says to do meanwhile at the broker's own console or by writing the "
+        "switch by hand. Then run `ithildin status --account <a>`, and follow the case "
+        "that fits what it shows, whatever the output said, so a run cut off, a fault "
+        "and a release that prints no stored time are each covered. The pull's own "
+        "time, below, is the time its output names after `this run's version was "
+        "stored`. Where the output also names a time after `beside a pull already set` "
+        "that [#479](https://github.com/l3a0/ithildin-runtime/issues/479) does not hold"
+        " for this account yet, record that time as a cause for the owner.\n   1. Where "
+        "`status` shows a pull standing at the pull's own time, that is the step's "
+        "pull. Record that time there beside the step.\n   2. Where `status` shows a "
+        "pull standing at any other time, which is every standing pull where the output"
+        " names no time of its own, record the time `status` shows as a cause for the "
+        "owner. A pull stands, so the step goes on.\n   3. Where `status` shows `kill "
+        "switch: not pulled`, the step's pull did not land, or a clear deleted it. "
+        "Where the output named the pull's own time, record that as a cause for the "
+        "owner. Then pull again under these rules once the store and the AWS login "
+        "answer. Where a pull again gives the same output, or an output says a rerun "
+        "gets the same answer, the step goes no further until the owner takes it over."
+        "\n   4. Where `status` cannot read the switch, record that as a cause for the "
+        "owner, run `status` again once the store answers, and follow the case that "
+        "fits. The step goes no further until `status` shows a pull standing.\n\n   Only "
+        "then make a pull again that the output advises, such as one past the cancel "
+        "cutoff, and make it once, under this rule. Where that pull's output advises "
+        "the same again, record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) beside the step "
+        "what it says, for the owner, and pull no more.\n3. The switch is free to clear "
+        "where `status` shows a stored time recorded on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for this account "
+        "since the last clear recorded there for it, and every pull and cause recorded "
+        "there for it since that clear is recorded as ended, with none still waiting on"
+        " the owner. Every clear on shadow and paper, and every clear of an account "
+        "where [#479](https://github.com/l3a0/ithildin-runtime/issues/479) holds a "
+        "pull, a cause or a step's hold since its last recorded clear, follows this "
+        "rule, whoever makes it. So a stored time `status` shows that "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) does not hold, "
+        "such as a step's pull whose records wait for "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) to answer, goes to"
+        " the owner as a cause, and nobody else clears it. A clear counts on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) from the record of"
+        " why it is made, and only where the third item below takes it as made, so "
+        'every "since the last clear" in these steps counts from that record.\n   1. '
+        "First record why the clear is made. A step records that its need has ended. A "
+        "clear for any other cause records that its cause has ended, beside the stored "
+        "time its own pull's output named, where it named one. A clear with no pull of "
+        "its own, such as one answering a page, records nothing more.\n   2. Then run "
+        "`ithildin status --account <a>`. Where it shows `kill switch: not pulled`, "
+        "clear nothing, and where a pull or cause recorded since the last clear has not"
+        " ended, a clear deleted its pull, so pull again at once, and record that as a "
+        "cause for the owner with the new pull's time, as the second rule records it. "
+        "Where it shows a pull standing, record any stored time it shows that "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) does not hold yet "
+        "as a cause for the owner, and clear only where the switch is free to clear. "
+        "Otherwise clear nothing, and record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) what the switch "
+        "still waits on. Where `status` cannot read the switch, clear nothing. Whoever "
+        "records the last end runs this rule and clears, or leaves the clear to the "
+        "owner.\n   3. Then read the clear's output, read "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) again as "
+        "[`ithildin switch clear`](#ithildin-switch-clear---account-a---reason-why) "
+        "says, and run `ithildin status --account <a>`. The clear's time, below, is the"
+        " time the output names after `journals the clear of the pull stored at`, and "
+        "it ends with `+00:00` where `status` ends the same second with `Z`. Each case "
+        "below that fits applies, in order.\n      1. The clear is made where the output"
+        " says `deleted the kill switch at`, or where it names the clear's time and "
+        "`status` shows `kill switch: not pulled`. Record a made clear on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) with the clear's "
+        "time. It counts from the first item's record, so a record posted while it ran "
+        "counts as after it.\n      2. Where the output names a clear's time and it "
+        "differs from the time the second item's `status` showed, the clear read "
+        "another cause's pull and may have deleted it, so record the clear's time as a "
+        "cause for the owner. Where `status` now shows `kill switch: not pulled`, or "
+        "cannot read the switch, pull again at once under the second rule, and record "
+        "the new pull's time beside that cause, so the owner's record that the cause "
+        "ended ends both.\n      3. Where `status` cannot read the switch, record that "
+        "as a cause for the owner, and clear nothing more.\n      4. An output that "
+        "refuses and names a role to run under made no clear, and a rerun under the "
+        "same login gets the same answer, so clear nothing more, and record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner what"
+        " it names. Otherwise, where the clear is not made, or `status` shows a pull "
+        "standing, run the second item again, after waiting for whatever the output "
+        "says to wait for. Where that clear gives the same output again, clear nothing "
+        "more, and record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner what"
+        " it says.\n",
+        "- A record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) "
+        "counts only where the owner's login posted it.",
+    ):
+        assert said in pulls, said
+    # The pin above runs to the section's end, so nothing can follow its last case.
+    assert pulls.endswith("for the owner what it says.\n")
+    rule = "under [the rule for every pull in these steps](#every-kill-switch-pull-in-these-steps)"
+    pulling = [
+        line
+        for line in guard.splitlines()
+        if "pull its kill switch" in line
+        or "pulls paper's kill switch" in line
+        or "paper's switch first" in line
+    ]
+    assert len(pulling) == 5
+    for line in pulling:
+        assert rule in line, line[:80]
+    # A CLI login as the management account's root user is open only while no agent runs.
+    assert (
+        "is opened only while no agent session runs, and closed by `aws logout --profile <that "
+        "profile>` before any agent session starts again" in where
+    )
+    assert "in an `aws login` session on the laptop only while no agent session runs" in design
+    assert "can still reach the key by four routes" in deployment
+    # The routes the list numbers match both sentences that count them.
+    routes = deployment[deployment.index("can still reach the key by four routes") :]
+    routes = routes[: routes.index("A third price")]
+    assert len(re.findall(r"^   \d\. ", routes, re.M)) == 4
+    assert "Closing all four needs" in deployment
+    assert (
+        "the approval of a VM change run, admin over the `paper-vm` environment and over "
+        "`main`'s ruleset, moved to an identity" in deployment
+    )
+    assert (
+        "in a change that starts an instance holding the VM's role, such as one that raises "
+        "paper's VM group above a capacity of 0, as [#487]" in deployment
+    )
+    assert "or launches an instance from its template, then do the same" in deployment
+    for said in (
+        "Only rules agents follow stand in the way, and nothing enforces them on that login "
+        "until the move off it that [#32](https://github.com/l3a0/ithildin-runtime/issues/32) "
+        "defers.",
+        "      - The owner alone merges, as [CLAUDE.md](../../CLAUDE.md#hard-limits)'s hard limits",
+        "      - No session approves a run, as [Which credentials each runtime account holds]"
+        "(#which-credentials-each-runtime-account-holds) says.",
+        "      - No login an agent session holds changes the `paper-vm` environment, such as by "
+        "ticking its administrator bypass, or bypasses or changes `main`'s ruleset, as [A release "
+        "is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-"
+        "heals-by-hiding-a-fault)",
+    ):
+        assert said in deployment, said
+    assert "No written rule stops a session" not in deployment
+    # A clear anywhere waits on a guard step's pull that has not ended.
+    clear_cmd = section("###### `ithildin switch clear --account <a> --reason <why>`")
+    assert (
+        "Before any clear, read "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479). On shadow and "
+        "paper, and where the owner's login recorded there a pull, a cause or a step's "
+        "hold for this account since the last clear the owner's login recorded there "
+        "for it, counted as the third rule of [Every kill switch pull in these "
+        "steps](#every-kill-switch-pull-in-these-steps) counts it, clear only as that "
+        "rule says, which every such clear follows. After any clear, read "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) again. Where the "
+        "owner's login recorded there a pull, a cause or a step's hold for this account"
+        " after the first read, other than the records the step that made this clear "
+        "posted, the clear may have deleted that step's pull, so pull again at once "
+        "under the second rule of [Every kill switch pull in these "
+        "steps](#every-kill-switch-pull-in-these-steps). Record there the stored time "
+        "the clear named as a cause for the owner, with the new pull's time beside that"
+        " cause, so the owner's record that the cause ended ends both. The command "
+        "checks" in clear_cmd
+    )
+    assert "The command checks that every release still running reads" in clear_cmd
+    promotes = page[page.index("| paper is clear |") :]
+    promotes = promotes[: promotes.index("\n")]
+    assert (
+        "A set kill switch is cleared only with the checks of "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479), before and after "
+        "the clear, that [`ithildin switch "
+        "clear`](#ithildin-switch-clear---account-a---reason-why) asks for. The next "
+        "slot promotes, unless the check before the clear holds it back, when each slot"
+        " refuses with this page until the clear it waits on |" in promotes
+    )
+    late = page[page.index("1. **Find a resting order.**") :]
+    late = late[: late.index("\n2. ")]
+    assert (
+        "1. **Find a resting order.** Start no drill while "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) holds a pull, a "
+        "cause or a step's hold for `shadow1`, recorded by the owner's login since the "
+        "last clear it recorded there, counted as the third rule of [Every kill switch "
+        "pull in these steps](#every-kill-switch-pull-in-these-steps) counts it, that "
+        "is not recorded as ended, because the pull in step 3 would replace that "
+        "cause's pull. After the decision," in late
+    )
+    # The drill's clear at close−11 checks #479 again, since a detach may pull shadow's switch
+    # after step 1 read it.
+    assert (
+        "5. **Clear the switch at close−11, a minute after the fault's end.** Make the "
+        "checks of [#479](https://github.com/l3a0/ithildin-runtime/issues/479), before "
+        "and after the clear, that [`ithildin switch "
+        "clear`](#ithildin-switch-clear---account-a---reason-why) asks for. The pass "
+        "looks" in page
+    )
+    for said in (
+        "Clear it then only once execution has journaled `switch_done` naming the pull that "
+        "stands, and only as the third rule of [Every kill switch pull in these steps]"
+        "(#every-kill-switch-pull-in-these-steps) says.",
+        "so nothing is left half sent. On shadow and paper, each pull follows [Every "
+        "kill switch pull in these steps](#every-kill-switch-pull-in-these-steps), with"
+        " a `--reason` that names the rollback, apart from the order of its first rule:"
+        " each pull starts at once, the second rule's `status` and its case follow at "
+        "once, and every record the rule asks for is posted once "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) answers, the first"
+        " rule's first. A [#479](https://github.com/l3a0/ithildin-runtime/issues/479) "
+        "that does not answer holds back neither a pull nor a pull again. So "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) holds the "
+        "rollback's hold and each pull's time, and the clear in step 3 follows that "
+        "page's third rule. Where a pull there goes no further, step 2, or on shadow "
+        "route 1's merge, waits until the cancel cutoff has passed. On live, the owner "
+        "keeps for step 3 the time after `this run's version was stored`, and any time "
+        "after `beside a pull already set`, which names a pull already standing for "
+        "another cause, and records nothing on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479).",
+        "On shadow, route 1 of [Roll shadow back](#roll-shadow-back) may merge a revert instead.",
+        "Do not pull again: the drill expects the cancel unconfirmed. Then follow the "
+        "second rule of [Every kill switch pull in these "
+        "steps](#every-kill-switch-pull-in-these-steps) with `ithildin status --account"
+        " shadow1`, apart from the pull again the output advises."
+        "\n\n   Where the write fails",
+        "3. **Write the blob, then pull at once, by close−15.** First record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) that `shadow1`'s "
+        "switch holds for the drill until step 5's clear, as the first rule of [Every "
+        "kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says."
+        " The drill starts only once that record is posted. Where it posts after "
+        "close−15, write nothing, record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) that the drill's "
+        "hold ended, and stop.",
+        "Where the write fails, the `&&` skips the pull. The write is create-only, so "
+        "`PreconditionFailed` means the run holds a blob already, and a write that got "
+        "no answer may have landed. So, only then, read the key.",
+        'cmp "$f" "$f.got" && echo "the blob step 2 checked"\n   ```\n\n   Where it prints',
+        "Where it prints `the blob step 2 checked`, pull as the first command does and "
+        "go on. Where `cmp` says the files differ, the run holds another blob, so pull,"
+        ' keep the hold, run step 2\'s check on `"$f.got"` to read the fault it holds, '
+        "record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the "
+        "owner that the run holds a blob other than step 2's, and stop. Where "
+        "`get-object` says `NoSuchKey`, no blob landed, so record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) that the drill's "
+        "hold ended, record nothing else, and stop. Where it prints any other error, "
+        "read again once the store answers, and where it still cannot read the key, "
+        "pull, keep the hold, record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner that"
+        " the blob may have landed, and stop.",
+        "Handle its output as step 3 says. Wait a minute after it returns, so the pass "
+        "has looked the order up under the second pull, then clear, with the same "
+        "checks of [#479](https://github.com/l3a0/ithildin-runtime/issues/479) before "
+        "and after it.",
+        "Pull the switch again at once with `uv run --locked --extra ithildin ithildin "
+        'switch pull --account shadow1 --reason "late-cancel drill, step 5, see #479"`,'
+        " so the pass looks the order up again, and run nothing else until the pull "
+        "returns. Then record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) again that "
+        "`shadow1`'s switch holds for the drill until its last clear. This departs from"
+        " the first rule's order, as rollback step 1 does, because the first clear has "
+        "already deleted the switch.",
+        "Leave each switch set until `ithildin status` shows the digest the rollback "
+        "put in place, an earlier digest or a revert's, as the digest the next "
+        "session's first run used. Where it shows any other digest, as after a later "
+        "merge deploys to shadow, leave the switch set, and record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner "
+        "which digest ran and whether its commit holds the revert.",
+        "On live, where step 1 kept a time after `beside a pull already set`, the owner"
+        " clears only once that pull's cause, read from its `switch_pull` entry, has "
+        "ended. The owner then compares the time the clear names after `journals the "
+        "clear of the pull stored at` with the time step 1 kept, reading a time that "
+        "ends `+00:00` as the same second as one that ends `Z`. Where they differ, the "
+        "clear read another pull. Where `ithildin status` then shows `kill switch: not "
+        "pulled`, or cannot read the switch, the clear may have deleted that pull, so "
+        "the owner pulls again at once, keeps the new pull's time in place of step 1's,"
+        " and clears that pull only once the other pull's cause has ended.",
+        "During a session, take route 2, after [Roll a release back during a "
+        "session](#roll-a-release-back-during-a-session)'s first step and its wait for "
+        "the cancel cutoff, and take that page's third step after it. A switch kept set"
+        " on paper holds back the promotion that route 1 relies on, so route 1 runs "
+        "only outside a session, with no switch pulled for it.",
+        "first step before either, with its wait for the cancel cutoff before route 2's"
+        " pin write or route 1's merge, and its third step after, because",
+        'ithildin switch pull --account shadow1 --reason "late-cancel drill, step '
+        '3, see #479"\n   ```',
+        "Once it has read its version's stored time back, it prints it as `this run's version was "
+        "stored <time>`, in the form `ithildin status` prints, and a pull that replaced a version "
+        "names that version's stored time the same way, after `beside a pull already set`.",
+    ):
+        assert said in page, said
+    bound = (
+        "Where that pull's line names the broker's console instead, cancel there, "
+        "and clear once the console lists no open order. Where that pull's line "
+        "says neither, as past the cancel cutoff on shadow, leave the switch "
+        "pulled, and record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner "
+        "what it says."
+    )
+    assert page.count(bound) == 2, page.count(bound)
+    assert (
+        "by the owner, or on shadow and paper by the operator, after the checks of [#479]"
+        "(https://github.com/l3a0/ithildin-runtime/issues/479), before and after the clear, that "
+        "[`ithildin switch clear`]" in page
+    )
+    assert (
+        "it stays set until the next session runs the digest the rollback put in "
+        "place, an earlier digest or, on shadow, a revert's. On paper, a rollback "
+        "during a session is a pin written by hand" in deployment
+    )
+    # Drill step 3 reads back the same key, by the same profile, region and bucket, that it wrote.
+    drill3 = page[page.index("3. **Write the blob, then pull at once, by close−15.**") :]
+    drill3 = drill3[: drill3.index("\n4. **Expect the pages in this order.**")]
+    drill_put = [line for line in drill3.splitlines() if "aws s3api put-object" in line]
+    drill_get = [line for line in drill3.splitlines() if "aws s3api get-object" in line]
+    assert len(drill_put) == 1 and len(drill_get) == 1, (drill_put, drill_get)
+    drill_where = (
+        "--profile ithildin-shadow --region us-east-1 --bucket ithildin-runtime-shadow "
+        "--key runs/shadow/<YYYY-MM-DD>/drills/faults.json"
+    )
+    assert f"aws s3api put-object {drill_where} " in drill_put[0], drill_put
+    assert f"aws s3api get-object {drill_where} " in drill_get[0], drill_get
+    drill_key = drill_faults_key("shadow", "2026-12-04").replace("2026-12-04", "<YYYY-MM-DD>")
+    assert drill_key == "runs/shadow/<YYYY-MM-DD>/drills/faults.json", drill_key
+    # The decision entries restate the body they govern.
+    assert "entry 9, which puts every step that changes a service control policy" in design
+    assert "stands with five conditions on every root sign-in" in design
+    assert "and every setup step that signs in to the management account as its root user" in design
+    assert (
+        "`### Operator` in team-charter.md, and the management account's root user's row" in design
+    )
+    assert "gives the operator a credential that cannot read the key" in design
+    assert "or as any principal there that may change a policy" in where
+    assert "because its cache under `~/.aws/login/cache/` can mint fresh credentials" in where
+    assert "signed in to its console in a private window while no agent session runs" in design
+    assert (
+        "Rewrite the trust policy of execution's role or of the VM's role, then assume "
+        "execution's role, through the VM's role where needed." in deployment
+    )
+    assert (
+        "Run code on the VM, by a session, a command, an association, a maintenance window task "
+        "or an instance-connect key, where root reads" in deployment
+    )
+    assert (
+        "Change what the VM boots, by its user data, its root volume, or a new launch template "
+        "version and a refresh, or launch an instance under the VM's instance profile from an "
+        "image of its choosing, or give a running instance that profile or the VM's role, then do "
+        "the same from it." in deployment
+    )
+    assert "let `infra.yml`'s `tofu apply (paper VM)` job boot it" in deployment
+    assert "approve its run in the `paper-vm` GitHub environment" in deployment
+    assert (
+        "or while every agent on the laptop is stopped for the owner's root sign-in to the "
+        "management account" in charter
+    )
+    assert "[Where these steps run](what-a-person-runs.md#where-these-steps-run)" in charter
+    assert "as long as the root user stays out of every agent's reach" in where
+    assert (
+        "No agent session reaches it, because none runs while the sign-in is open, and signing "
+        "out and quitting the browser leave nothing of the session on the laptop" in design
+    )
+    assert (
+        "and in its console for every setup step in the management account, such as creating "
+        "each runtime account |" in design
+    )
+    assert (
+        "Its password and an MFA device no agent on the laptop can use, which the owner holds."
+        in design
+    )
+    assert (
+        "and every other principal is refused remote sessions and remote commands, as [What "
+        "guards the key inside each environment's account]" in page
+    )
+    assert (
+        "Where the hold has not ended when the owner leaves the keyboard, and paper has a broker, "
+        "the owner first pulls paper's kill switch" in section("#### Change an account's service")
+    )
+    assert (
+        "so that no stop waits on an owner who is away, and clears it once the hold ends, as step "
+        "1 of [Detach a policy that refuses too much](#detach-a-policy-that-refuses-too-much) says "
+        "for clearing." in section("#### Change an account's service")
+    )
+    assert held in section("#### Change an account's service") and held in section("#### Detach a")
+    # Step 3 says what the probe does, which the code above decides.
+    probe = step3[: step3.index("\n\n")]
+    for said in (
+        f"`{key_read.PROBE}`",
+        f"ends `exit {key_read.UNRUN}`",
+        "reads nothing more",
+        "in marketlake's own account and in the environment's region",
+        "GetParameter and GetParameterHistory answer `ParameterNotFound`, "
+        "and GetParameters answers with no error",
+        "Only `AccessDeniedException` there means the role changed, and that goes on "
+        "[#324](https://github.com/l3a0/ithildin-runtime/issues/324), as does a line starting "
+        "`unrun: RoleNotOpened` that names `AccessDenied`",
+        "A line that says a call found `/ithildin/probe/broker/key` means someone made that "
+        "key in marketlake's account. The drill role cannot remove it, so it goes on "
+        "[#324](https://github.com/l3a0/ithildin-runtime/issues/324) too",
+        "An expired sign-in stops before the probe, on a line starting `unrun` that names "
+        "`ExpiredToken`, `TokenRetrievalError` or `NoLogin`, and is fixed by "
+        "`aws login --profile ithildin-owner` and run again",
+    ):
+        assert said in probe, said
+    lets = {call: answer or "no error" for call, answer, _ in key_read._LET_THROUGH}
+    assert lets == {
+        "get_parameter": "ParameterNotFound",
+        "get_parameters": "allowed",
+        "get_parameter_history": "ParameterNotFound",
+    }
+    assert "run the three commands of step 4 of [Attach each account" in page

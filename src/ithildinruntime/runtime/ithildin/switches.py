@@ -71,6 +71,7 @@ from ithildinruntime.journal import (
 )
 
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
+from .reads import _at
 from .release_check import Refused, Unreachable, check
 
 __all__ = [
@@ -130,7 +131,12 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
         raise type(error)(f"{error}. {_meanwhile(account, None)}") from None
     pulled = f"the kill switch of {account.name} is pulled: {key} holds a new version"
-    say(f"{pulled}, beside a pull already set" if replaced else pulled)
+    if replaced is None:
+        say(pulled)
+    else:
+        # The guard steps of what-a-person-runs.md tell pulls apart by these times, which name
+        # the second in the form `ithildin status` prints.
+        say(f"{pulled}, beside a pull already set, stored {_at(replaced.stored_at)}")
     try:
         stored = tools.store.head(key)
     except BlobMissing:
@@ -155,6 +161,7 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
         )
         return
     pull = (stored.etag, stored.stored_at)
+    say(f"this run's version was stored {_at(stored.stored_at)}")
     failed: Refused | Unreachable | None = None
     try:
         by = _caller(tools)
@@ -394,8 +401,10 @@ class _Stop:
     status: str
 
 
-def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) -> tuple[str, bool]:
-    """Write a new version of a stop's blob, and give its tag and whether it replaced one.
+def _stop(
+    store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop
+) -> tuple[str, StoredBlob | None]:
+    """Write a new version of a stop's blob, and give its tag and the version it replaced, if any.
 
     It creates first, so an absent blob is written by one call that asks
     nothing first. Only where one already stands does it read that version's
@@ -406,7 +415,7 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
     for _ in range(_VIEWS):
         body = data()
         try:
-            return store.create(key, body, sha256_of(body)), False
+            return store.create(key, body, sha256_of(body)), None
         except KeyExists:
             pass
         except Conflict:
@@ -414,7 +423,7 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
             continue
         except StoreError as error:
             if (mine := _own(store, key, body)) is not None:
-                return mine, False
+                return mine, None
             raise _unsure(store, key, said, error, "create") from None
         try:
             was = store.head(key)
@@ -423,14 +432,14 @@ def _stop(store: BlobStore, key: str, data: Callable[[], bytes], said: _Stop) ->
         except StoreError as error:
             raise _unsure(store, key, said, error, "read of the tag") from None
         try:
-            return store.replace_if_match(key, body, sha256_of(body), was.etag), True
+            return store.replace_if_match(key, body, sha256_of(body), was.etag), was
         except (StaleTag, BlobMissing, Conflict):
             # Another stop or a release landed after the read, or raced this write. Write a
             # version of this run's own over whatever stands.
             continue
         except StoreError as error:
             if (mine := _own(store, key, body)) is not None:
-                return mine, True
+                return mine, was
             raise _unsure(store, key, said, error, "rewrite") from None
     raise _unsure(store, key, said, None)
 

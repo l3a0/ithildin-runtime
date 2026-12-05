@@ -1,0 +1,180 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "RefuseTheBrokerKey",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:GetParameter",
+        "ssm:GetParameters",
+        "ssm:GetParameterHistory"
+      ],
+      "Resource": "arn:aws:ssm:*:*:parameter/ithildin/*/broker/*",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/ithildin-test-execution"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseRecursiveParameterReads",
+      "Effect": "Deny",
+      "Action": "ssm:GetParametersByPath",
+      "Resource": "*"
+    },
+    {
+      "Sid": "RefuseParameterWrites",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:PutParameter",
+        "ssm:DeleteParameter",
+        "ssm:DeleteParameters",
+        "ssm:LabelParameterVersion",
+        "ssm:UnlabelParameterVersion",
+        "ssm:AddTagsToResource",
+        "ssm:RemoveTagsFromResource",
+        "ssm:PutResourcePolicy",
+        "ssm:DeleteResourcePolicy"
+      ],
+      "Resource": "arn:aws:ssm:*:*:parameter/ithildin/*",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseChangingWhoActsAsExecution",
+      "Effect": "Deny",
+      "Action": [
+        "iam:Add*",
+        "iam:Attach*",
+        "iam:Create*",
+        "iam:Delete*",
+        "iam:Detach*",
+        "iam:Put*",
+        "iam:Remove*",
+        "iam:Set*",
+        "iam:Tag*",
+        "iam:Untag*",
+        "iam:Update*"
+      ],
+      "Resource": [
+        "arn:aws:iam::*:role/ithildin-test-execution",
+        "arn:aws:iam::*:role/ithildin-test-vm",
+        "arn:aws:iam::*:instance-profile/ithildin-test-vm",
+        "arn:aws:iam::*:role/ithildin-test-apply",
+        "arn:aws:iam::*:role/ithildin-test-deploy",
+        "arn:aws:iam::*:role/ithildin-test-vm-change",
+        "arn:aws:iam::*:role/ithildin-test-promotion",
+        "arn:aws:iam::*:oidc-provider/token.actions.githubusercontent.com",
+        "arn:aws:iam::*:role/OrganizationAccountAccessRole",
+        "arn:aws:iam::*:policy/ithildin-test-*"
+      ],
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefusePassingTheVMsRole",
+      "Effect": "Deny",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::*:role/ithildin-test-vm",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseRemoteSessionsAndCommands",
+      "Effect": "Deny",
+      "Action": [
+        "ssm:StartSession",
+        "ssm:ResumeSession",
+        "ssm:SendCommand",
+        "ssm:CreateAssociation",
+        "ssm:CreateAssociationBatch",
+        "ssm:UpdateAssociation",
+        "ssm:StartAssociationsOnce",
+        "ssm:CreateMaintenanceWindow",
+        "ssm:UpdateMaintenanceWindow",
+        "ssm:RegisterTargetWithMaintenanceWindow",
+        "ssm:UpdateMaintenanceWindowTarget",
+        "ssm:RegisterTaskWithMaintenanceWindow",
+        "ssm:UpdateMaintenanceWindowTask",
+        "ssm:CreateDocument",
+        "ssm:UpdateDocument",
+        "ssm:UpdateDocumentDefaultVersion",
+        "drs:*",
+        "mgn:*",
+        "ec2-instance-connect:SendSSHPublicKey",
+        "ec2-instance-connect:SendSerialConsoleSSHPublicKey",
+        "ec2-instance-connect:OpenTunnel"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseChangingTheVM",
+      "Effect": "Deny",
+      "Action": [
+        "ec2:CreateLaunchTemplate",
+        "ec2:CreateLaunchTemplateVersion",
+        "ec2:ModifyLaunchTemplate",
+        "ec2:ModifyInstanceAttribute",
+        "ec2:ModifyInstanceMetadataOptions",
+        "ec2:CreateReplaceRootVolumeTask",
+        "ec2:RunInstances",
+        "ec2:CreateFleet",
+        "ec2:ModifyFleet",
+        "ec2:RequestSpotFleet",
+        "ec2:ModifySpotFleetRequest",
+        "ec2:CreateTags",
+        "ec2:DeleteTags",
+        "ec2:RequestSpotInstances",
+        "ec2:AttachVolume",
+        "ec2:DetachVolume",
+        "autoscaling:CreateAutoScalingGroup",
+        "autoscaling:UpdateAutoScalingGroup",
+        "autoscaling:CreateLaunchConfiguration",
+        "autoscaling:StartInstanceRefresh",
+        "autoscaling:RollbackInstanceRefresh",
+        "ec2:CreateImage",
+        "ec2:RegisterImage",
+        "ec2:CopyImage",
+        "ec2:ImportImage",
+        "ec2:CreateRestoreImageTask",
+        "ec2:RestoreImageFromRecycleBin",
+        "ec2:EnableImage",
+        "ec2:DisableImageDeprecation",
+        "imagebuilder:Create*",
+        "imagebuilder:Update*",
+        "imagebuilder:Import*",
+        "imagebuilder:StartImagePipelineExecution",
+        "imagebuilder:DistributeImage",
+        "imagebuilder:RetryImage",
+        "imagebuilder:StartResourceStateUpdate",
+        "imagebuilder:SendWorkflowStepAction"
+      ],
+      "Resource": "*",
+      "Condition": {
+        "ArnNotLike": {
+          "aws:PrincipalArn": "arn:aws:iam::*:role/OrganizationAccountAccessRole"
+        }
+      }
+    },
+    {
+      "Sid": "RefuseLeavingTheOrganization",
+      "Effect": "Deny",
+      "Action": "organizations:LeaveOrganization",
+      "Resource": "*"
+    }
+  ]
+}

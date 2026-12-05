@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import io
 import json
-from datetime import timedelta
+from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pytest
 
@@ -111,6 +112,44 @@ def test_a_pull_writes_the_switch_journals_it_with_the_default_reason_and_says_n
     assert f"entry 2 journals the pull, by {WHO}" in out
     assert "shadow builds no broker yet, so no order rests there" in out
     assert "beside a pull already set" not in out
+    assert "this run's version was stored 2026-10-01T19:40:00Z" in out
+
+
+class Seconds(Memory):
+    """A store that gives each version it writes a second of its own, as S3's stored times do."""
+
+    def __init__(self, blobs) -> None:
+        super().__init__(blobs)
+        self.at: dict[str, datetime] = {}
+
+    def _stamp(self, tag: str) -> str:
+        self.at[tag] = AT + timedelta(seconds=len(self.at) + 1)
+        return tag
+
+    def create(self, key, data, sha256):
+        tag = super().create(key, data, sha256)
+        return self._stamp(tag) if key == SWITCH else tag
+
+    def replace_if_match(self, key, data, sha256, etag):
+        tag = super().replace_if_match(key, data, sha256, etag)
+        return self._stamp(tag) if key == SWITCH else tag
+
+    def head(self, key):
+        stored = super().head(key)
+        return replace(stored, stored_at=self.at.get(stored.etag, stored.stored_at))
+
+
+def test_a_pull_names_its_own_stored_time_and_the_one_it_replaced_as_status_prints_them() -> None:
+    # The guard steps of what-a-person-runs.md record a step's pull by the time its own output
+    # names, so another cause's pull that lands before a later `status` is never taken for it.
+    store = Seconds(ready().blobs)
+    _, first, _ = run(store, "switch", "pull", "--account", NAME, "--reason", "another cause")
+    assert "this run's version was stored 2026-10-01T19:40:01Z" in first
+    _, out, _ = run(store, "switch", "pull", "--account", NAME, "--reason", "a guard step")
+    assert "holds a new version, beside a pull already set, stored 2026-10-01T19:40:01Z" in out
+    assert "this run's version was stored 2026-10-01T19:40:02Z" in out
+    _, shown, _ = run(store, "status")
+    assert f"{NAME} kill switch: pulled, stored 2026-10-01T19:40:02Z," in shown
 
 
 def test_a_second_pull_writes_a_new_version_and_journals_a_pull_of_its_own() -> None:
@@ -199,6 +238,8 @@ def test_a_pull_a_later_pull_replaced_before_its_read_journals_nothing() -> None
     code, out, _ = run(store, "switch", "pull", "--account", NAME)
     assert code == ithildin.DONE and persons(store) == []
     assert "a later pull replaced this run's version" in out
+    # The guard steps take a missing line for a pull with no stored time of its own.
+    assert "this run's version was stored" not in out
 
 
 @pytest.fixture
@@ -358,14 +399,23 @@ def pulled(store: Memory) -> StoredBlob:
 def test_a_switch_clear_journals_the_clear_of_the_pull_then_deletes_it() -> None:
     store = ready()
     pull = pulled(store)
+    # The guard steps of what-a-person-runs.md compare the second `status` prints, ending in Z,
+    # with the one the clear's line prints, ending in +00:00.
+    _, shown, _ = run(store, "status")
+    assert f"{NAME} kill switch: pulled, stored 2026-10-01T19:40:00Z," in shown
     code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "drill over")
     assert (code, err) == (ithildin.DONE, "")
     assert persons(store)[-1] == SwitchClearEntry(pull.etag, pull.stored_at, "drill over", BY)
     assert SWITCH not in store.blobs and f"deleted the kill switch at {SWITCH}" in out
+    assert "journals the clear of the pull stored at 2026-10-01T19:40:00+00:00, by " in out
     assert "shadow builds no broker yet" in out
-    code, out, _ = run(store, "switch", "clear", "--account", NAME, "--reason", "again")
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "again")
     assert code == ithildin.DONE
+    assert f"nothing to do: the kill switch of {NAME} is not pulled" in out
     assert f"is not pulled, and entry 3 cleared the last, by {WHO}" in out
+    # The guard steps take a clear as made from this phrase, so a clear with nothing to do
+    # never prints it.
+    assert "deleted the kill switch at" not in out + err
     assert len(persons(store)) == 2
 
 
@@ -392,8 +442,11 @@ class NoDelete(Memory):
 def test_a_switch_clear_that_died_before_its_delete_only_deletes_on_the_rerun() -> None:
     store = NoDelete(ready().blobs)
     pulled(store)
-    code, _, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.UNREACHABLE and "may not have been deleted" in err
+    # The guard steps read the stored time of a clear whose delete got no answer from this
+    # line, so it prints before the delete is tried.
+    assert "journals the clear of the pull stored at 2026-10-01T19:40:00+00:00" in out
     store.answer = None
     code, out, _ = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.DONE and "already journals the clear" in out
@@ -424,9 +477,12 @@ def test_a_switch_clear_the_release_check_refuses_writes_nothing() -> None:
     store = ready()
     pulled(store)
     hub = Hub(holds={COMMIT: False})
-    code, _, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r", hub=hub)
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r", hub=hub)
     assert code == ithildin.REFUSED and "does not read switch_clear" in err
     assert SWITCH in store.blobs and [type(p) for p in persons(store)] == [SwitchPullEntry]
+    # The guard steps take a clear that names no stored time of the pull it read as not made.
+    assert "journals the clear of the pull stored at" not in out + err
+    assert "deleted the kill switch at" not in out + err
 
 
 def test_a_switch_written_by_hand_is_cleared_by_its_version() -> None:
@@ -938,7 +994,11 @@ class Vanishing(Memory):
 @pytest.mark.parametrize(
     ("argv", "key", "said"),
     [
-        (("switch", "pull", "--account", NAME), SWITCH, "so the switch is clear"),
+        (
+            ("switch", "pull", "--account", NAME),
+            SWITCH,
+            "was deleted before this run read its stored time, so the switch is clear",
+        ),
         (
             ("strategy", "off", "--account", NAME, "--strategy", CHAN),
             OFF,
@@ -1316,6 +1376,10 @@ def test_a_release_whose_delete_gets_no_answer_reads_the_key_before_anything_mor
         got, out, err = run(store, *argv)
         assert got == code and said in out + err
         assert (key in store.blobs) == (mode == "later")
+        if kind == "switch" and mode == "landed":
+            # The guard steps take a clear as made from this phrase.
+            gone = "which a read after a delete with no answer shows is gone"
+            assert f"deleted the kill switch at {SWITCH}, {gone}" in out
         released = SwitchClearEntry if kind == "switch" else StrategyOnEntry
         assert sum(isinstance(p, released) for p in persons(store)) == 1
 
@@ -1434,6 +1498,7 @@ def test_a_stop_says_it_is_in_force_only_where_a_read_shows_a_version(kind) -> N
     code, _, err = run(store, *argv)
     assert code == ithildin.REFUSED and key not in store.blobs
     assert "refused this login's create" in err and f"so {off}" in err
+    assert "a rerun under it gets the same answer" in err
 
 
 class Landed(Journaling):
@@ -1598,17 +1663,40 @@ def test_a_release_whose_lookup_cannot_settle_its_delete_never_says_it_is_done(k
     store = Settling(ready().blobs)
     pulled(store) if kind == "switch" else off(store)
     store.then = "raced"
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code == ithildin.REFUSED and store.blobs[key] == b'{"later":true}'
     assert "now holds a later version" in err
+    # A lookup that finds a later stop never says it deleted the switch, though the delete with
+    # no answer may have landed first, so the guard steps compare the time the clear read.
+    assert "deleted " not in out + err
 
 
 def test_a_clear_that_loses_to_a_later_pull_says_to_read_why_it_was_made() -> None:
     store = NoDelete(ready().blobs)
     pulled(store)
     store.answer, store.later = None, b'{"later":true}'
-    code, _, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.REFUSED and "Read why that pull was made" in err
+    # Only an output saying `deleted the kill switch at` reports a delete, and a refused clear
+    # never prints it.
+    assert "deleted the kill switch at" not in out + err
+
+
+def test_a_clear_whose_switch_is_gone_already_never_says_it_deleted_it() -> None:
+    store = NoDelete(ready().blobs)
+    pulled(store)
+
+    class Gone(NoDelete):
+        def delete_if_match(self, key, etag):
+            del self.blobs[key]
+            self._keys.remove(key)
+            return super().delete_if_match(key, etag)
+
+    gone = Gone(store.blobs)
+    gone.answer = None
+    code, out, err = run(gone, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert code == ithildin.DONE and "the kill switch at" in out and "is gone already" in out
+    assert "deleted the kill switch at" not in out + err
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))
