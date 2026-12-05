@@ -15,7 +15,7 @@ variable "name_prefix" {
   nullable    = false
 
   # The environment's bootstrap grants every name from ithildin-<environment>, so a prefix
-  # of another environment plans names its apply role is refused.
+  # of another environment plans names its VM change credential is refused.
   validation {
     condition     = var.name_prefix == "ithildin-${var.environment}"
     error_message = "name_prefix is ithildin-<environment>, the prefix the environment's bootstrap grants."
@@ -23,7 +23,7 @@ variable "name_prefix" {
 }
 
 variable "capacity" {
-  description = "How many VMs the group keeps. 1 runs the environment. 0 takes the VM down without removing the group, which is the rollback an apply role can carry out, since it deletes nothing."
+  description = "How many VMs the group keeps. 1 runs the environment. 0 takes the VM down without removing the group, which is the rollback the VM change credential can carry out, since it deletes nothing."
   type        = number
   nullable    = false
 

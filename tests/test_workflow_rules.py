@@ -58,6 +58,11 @@ MAIN_CONDITIONS = {
     "github.event_name == 'push' && github.ref == 'refs/heads/main'",
     "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
     " && github.ref == 'refs/heads/main'",
+    # Paper's VM job, which runs only where the unprivileged job before it says the push
+    # changes a file paper's VM reads, so it asks the owner's approval only then.
+    "(github.event_name == 'push' || github.event_name == 'workflow_dispatch')"
+    " && github.ref == 'refs/heads/main'"
+    " && needs.paper-vm-inputs.outputs.changed == 'true'",
 }
 # The workflows whose job holding a token runs on a schedule alone, and the one condition
 # that keeps it to main. GitHub runs a schedule on the default branch's head, and the
@@ -80,6 +85,9 @@ WRITERS: dict[tuple[str, str], tuple[frozenset[str], str | None]] = {
     ("infra.yml", "apply"): (frozenset({"id-token"}), "test"),
     ("infra.yml", "apply-shadow"): (frozenset({"id-token"}), "shadow"),
     ("infra.yml", "apply-paper"): (frozenset({"id-token"}), "paper"),
+    # Paper's VM change role trusts infra.yml on main in the paper-vm environment, whose one
+    # required reviewer is the owner.
+    ("infra.yml", "apply-paper-vm"): (frozenset({"id-token"}), "paper-vm"),
     # The promotion role trusts promote.yml on main in the paper-promotion environment.
     ("promote.yml", "promote"): (frozenset({"id-token"}), "paper-promotion"),
     # Pages trusts the token, through the github-pages environment, which admits main

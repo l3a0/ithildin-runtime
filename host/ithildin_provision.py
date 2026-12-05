@@ -13,7 +13,7 @@ runtime/units.py's `PROVISION_SCRIPT` names, with the host's files beside it. Of
 `machine.toml` holds the environment's values from the release's table, which
 runtime/units.py writes and a test holds. The VM's start-up data writes
 `/etc/ithildin/provision.toml`, which holds the two values no tracked file holds,
-marketlake's bucket and its prefix, and no secret. The start-up data infra/shadow/vm.tf
+marketlake's bucket and its prefix, and no secret. The start-up data infra/modules/vm
 writes fetches every host file from GitHub at one commit, checks each against its
 SHA-256, and installs them with item 6.
 
@@ -77,7 +77,8 @@ server's, so no AWS answer's message is printed, only its code. Each failure end
 and one line saying why, and the unit's `OnFailure` handler pages it with that line,
 except the settings step's own, which comes before the push topic's address exists, and
 `install`'s and `abandon`'s, which no unit runs. So
-the session-ready check, which infra/shadow holds beside the VM group, catches a VM that
+the session-ready check, which infra/shadow holds beside shadow's VM group and #487 adds
+beside paper's, catches a VM that
 never gets that far before a session, and the dead-man check catches one that reboots into
 that failure during one.
 """

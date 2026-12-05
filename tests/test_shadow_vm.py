@@ -494,12 +494,16 @@ def test_the_components_steps_are_the_build_then_the_check_byte_for_byte() -> No
 
 def test_the_images_key_covers_every_input_of_the_build() -> None:
     """A move of the snapshot, gh, a script or Canonical's image makes a new key, so a new
-    image, and a change to host/ alone moves none of them."""
+    image, and a change to host/ alone moves none of them. The key leaves out the component's
+    document as rendered, which opens with the environment's name, and takes its template
+    instead, so paper's key is shadow's and a change to the document's steps makes a new key."""
     flat = re.sub(r"\s+", " ", IMAGE)
     assert (
-        "image_key = substr(sha256(jsonencode([local.parent_image, local.image_document])), 0, 16)"
-        in flat
+        "image_key = substr(sha256(jsonencode([ local.parent_image,"
+        ' file("${path.module}/vm_image.yml.tftpl"), local.image_build, local.image_check,'
+        " ])), 0, 16)" in flat
     )
+    assert "environment" not in flat.split("image_key = ", 1)[1].split("image_name = ", 1)[0]
     for name in ("apt_snapshot", "gh_version", "gh_sha256"):
         assert f"{name} = local.{name}" in flat
     assert "build = local.image_build check = local.image_check" in flat

@@ -19,7 +19,12 @@ this order.
 6. **The commit's apply to paper passed**, where the commit changes a file that starts
    infra.yml's push run, read once with scripts/deploy_shadow.py's `starts_the_apply` and
    scripts/wait_for_checks.py's rules. An apply still running waits for a later slot. Paper's
-   session-start check refuses a release whose routes need a rule paper lacks.
+   session-start check refuses a release whose routes need a rule paper lacks. Where the push
+   ran `tofu apply (paper VM)`, that job passed too, so paper runs a release on the host
+   files that push applied. A push that never ran it, because it changed nothing paper's VM
+   reads or came before the job existed, passes, even where an earlier push's paper VM job
+   is unapplied, which #518 closes. One that failed, or waits for the owner's
+   approval in `paper-vm`, refuses and pages, because only the owner clears it.
 7. **Neither shadow's bucket nor paper's blocks the digest**, and a block read that fails
    refuses.
 8. **Paper is clear**: no open halt, loss stop, kill switch, override or lease held by a
@@ -67,6 +72,10 @@ from ithildinruntime.runtime.promotion import Check, NotYet, Reason, Refused
 
 # The jobs of the push's apply run that must pass before paper takes its digest, each by its name.
 APPLY_JOBS = ("tofu apply (paper)",)
+# Paper's VM job, which must pass where the push ran it, and the unprivileged job that says
+# whether it runs. infra.yml names both, and tests/test_promote_paper.py holds them equal.
+VM_JOB = "tofu apply (paper VM)"
+VM_INPUTS_JOB = "paper VM inputs"
 # The promotion check's namespace, which infra/modules/bootstrap's alarms read and the
 # promotion role alone may write.
 NAMESPACE = "Ithildin/Promotion"
@@ -156,6 +165,40 @@ class Healthchecks:
             if flip["up"] == 0 and at >= since:
                 downs.append(at)
         return downs
+
+
+def vm_applied(jobs: Sequence[Mapping]) -> None:
+    """Pass where the push's paper VM job passed or never ran, wait while it runs, else refuse.
+
+    A job the owner has not approved waits in `paper-vm` as `waiting`, and only the owner
+    clears it, so it refuses and pages rather than waiting for a later slot. A run made before
+    the job existed lists neither it nor the job that gates it, and passes.
+    """
+    named = {job.get("name"): job for job in jobs}
+    vm, gate = named.get(VM_JOB), named.get(VM_INPUTS_JOB)
+    if vm is None:
+        if gate is None:
+            print(f"pass: the push's {APPLY_WORKFLOW} run predates its {VM_JOB} job")
+            return
+        raise NotYet(f"{APPLY_WORKFLOW}'s {VM_JOB} job for the push is not listed yet")
+    if vm.get("status") == "waiting":
+        raise Refused(
+            Reason.CHECK_FAILED,
+            f"{APPLY_WORKFLOW}'s {VM_JOB} job for the push waits for the owner's approval",
+        )
+    if vm.get("status") != "completed":
+        raise NotYet(f"{APPLY_WORKFLOW}'s {VM_JOB} job for the push has not finished")
+    if vm.get("conclusion") == "success":
+        return
+    # A skip passes only where the gate ran and said the push changes nothing paper's VM
+    # reads. A gate that failed skips the job too, with the change unapplied.
+    if vm.get("conclusion") == "skipped" and (gate or {}).get("conclusion") == "success":
+        print(f"pass: the push changed nothing {VM_JOB} applies")
+        return
+    raise Refused(
+        Reason.CHECK_FAILED,
+        f"{APPLY_WORKFLOW}'s {VM_JOB} job for the push concluded {vm.get('conclusion')}",
+    )
 
 
 class Promote:
@@ -254,6 +297,7 @@ class Promote:
             raise NotYet(f"{APPLY_WORKFLOW}'s {named} job for the push has not finished")
         if state == "fail":
             raise Refused(Reason.CHECK_FAILED, f"{APPLY_WORKFLOW}'s {named} job did not pass")
+        vm_applied(jobs or [])
 
     def not_blocked(self) -> None:
         promotion.not_blocked(self.shadow, self.digest, SHADOW.bucket)
