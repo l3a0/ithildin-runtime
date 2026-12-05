@@ -30,9 +30,9 @@ A service control policy's refusal depends only on the request, never on what th
 principal's own policies grant. So a principal here is its ARN. The roles each
 environment's bootstrap module makes are read from `infra/modules/bootstrap/tests/policies/`,
 and every environment adds the owner's role, the root user, a stand-in role holding
-`AdministratorAccess` that no module makes, the roles #485 and #398 add, and roles planted
-to look like execution: one of execution's name at another path, and each other
-environment's execution role.
+`AdministratorAccess` that no module makes, the roles PR #492 built for #485, the roles #398
+adds, and roles planted to look like execution: one of execution's name at another path,
+and each other environment's execution role.
 """
 
 from __future__ import annotations
@@ -61,7 +61,7 @@ MOST = 4600
 ENVIRONMENTS = ("test", "shadow", "paper")
 # The role that changes each environment's VM, beside the owner's. Shadow's apply role is
 # its VM change credential, as infra/shadow/bootstrap/main.tf's apply_changes_vm says, and
-# paper's is the VM change role #485 builds. Test has no VM.
+# paper's is the VM change role PR #492 built for #485. Test has no VM.
 VM_CHANGE = {"test": None, "shadow": "apply", "paper": "vm-change"}
 
 OWNER = f"arn:aws:iam::{ACCOUNT}:role/OrganizationAccountAccessRole"

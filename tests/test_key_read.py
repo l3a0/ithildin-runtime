@@ -1556,7 +1556,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "attached." in put
     )
     # A pull says why, and a stop says the switch stays pulled.
-    assert '`--reason "ithildin-<e>-broker-key reached this account, see #479"`' in put
+    assert (
+        "`--reason \"step 5.1 of Put an account's file in place: ithildin-<e>-broker-key reached "
+        'this account, see #479"`' in put
+    )
     assert (
         "and that the account's switch stays pulled, where the first item pulled it, until the "
         "policy is detached from that account and the fourth item clears it" in put
@@ -1680,17 +1683,30 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "`ithildin status` shows when the standing pull was stored, and not why, so the steps "
         "tell pulls apart by that stored time.",
         "Every pull these steps call for, a pull again included, keeps three rules.",
-        "1. Before pulling, run `ithildin status --account <a>`. Where it shows a pull whose "
-        "stored time no step recorded on [#479]",
-        "record that time there as another cause's, and that the switch holds for this step too "
-        "until the step's clear, so whoever clears it for that cause leaves it pulled until then.",
-        "Where `status` cannot read the switch, pull anyway.",
+        "1. Before pulling, run `ithildin status --account <a>`. Where it shows a pull standing, "
+        "record on [#479]",
+        "its stored time, the cause it was pulled for and what ends that cause, unless a step "
+        "already recorded that time there. That covers another step's pull as well as a pull "
+        "made for any other cause. Where nothing shows what ends a cause, record it for the "
+        "owner, who records on [#479]",
+        "when it ended. Record too that the switch holds for this step until the step's clear, "
+        "so a clear made for any other cause waits, as [`ithildin switch clear`]",
+        "Where `status` cannot read the switch, pull anyway, and record on [#479]",
+        "that the switch was not read, for the owner to settle before any clear.",
         "2. Pull with a `--reason` that names the step and [#479]",
+        "Where the pull's output says it landed beside a pull already set, and the first rule "
+        "recorded none, record that on [#479]",
         "Then run `ithildin status --account <a>` again, and record on [#479]",
-        "the stored time it shows, beside the step.",
+        "the stored time it shows, beside the step. Where it shows no stored time, record "
+        '"not read" there, and leave the step\'s clear to the owner.',
         "3. Before the clear the step calls for, run `ithildin status --account <a>`. Clear only "
-        "where it shows the stored time recorded for the step's latest pull, and every other "
-        "cause recorded under the first rule has ended. Otherwise clear nothing,",
+        "where it shows the stored time recorded for the step's latest pull, and every pull and "
+        "cause recorded on [#479]",
+        "for this account since its last clear is recorded there as ended, the step's own need "
+        "included. Otherwise clear nothing, and record on [#479]",
+        "that the step's own need has ended and what the switch still waits on. After a clear, "
+        "check that its output names the stored time `status` showed. Where it names another, "
+        "pull again at once under these rules, and record on [#479]",
     ):
         assert said in pulls, said
     rule = "under [the rule for every pull in these steps](#every-kill-switch-pull-in-these-steps)"
@@ -1716,7 +1732,36 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     routes = routes[: routes.index("A third price")]
     assert len(re.findall(r"^   \d\. ", routes, re.M)) == 4
     assert "Closing all four needs" in deployment
-    assert "and the approval of a VM change run" in deployment
+    assert (
+        "the approval of a VM change run, admin over the `paper-vm` environment and the bypass "
+        "of `main`'s ruleset, moved to an identity" in deployment
+    )
+    assert "in a change that raises paper's VM group above a capacity of 0, as [#487]" in deployment
+    assert "or that launches an instance from its template, then do the same" in deployment
+    assert (
+        "that no session approves a run, and that no session changes the `paper-vm` "
+        "environment's reviewers or the bypass of `main`'s ruleset stand in the way" in deployment
+    )
+    # A clear anywhere waits on a guard step's pull that has not ended.
+    clear_cmd = section("###### `ithildin switch clear --account <a> --reason <why>`")
+    assert (
+        "Before any clear, read [#479](https://github.com/l3a0/ithildin-runtime/issues/479) for "
+        "a pull that a step of [Guard each runtime account from the management account]"
+        in clear_cmd
+    )
+    assert (
+        "recorded and that is not yet recorded as ended. Where one stands, clear nothing, "
+        "because the switch holds that step's stop too" in clear_cmd
+    )
+    assert (
+        "by the owner, or on shadow and paper by the operator, after the check of [#479]"
+        "(https://github.com/l3a0/ithildin-runtime/issues/479) that [`ithildin switch clear`]"
+        in page
+    )
+    # The decision entries restate the body they govern.
+    assert "entry 9, which puts every step that changes a service control policy" in design
+    assert "stands with five conditions on every root sign-in" in design
+    assert "and every setup step that signs in to the management account as its root user" in design
     assert "or as any principal there that may change a policy" in where
     assert "because its cache under `~/.aws/login/cache/` can mint fresh credentials" in where
     assert "signed in to its console in a private window while no agent session runs" in design
@@ -1735,7 +1780,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "the same from it." in deployment
     )
     assert "let `infra.yml`'s `tofu apply (paper VM)` job boot it" in deployment
-    assert "Only the rules that the owner alone merges and that no session approves" in deployment
+    assert (
+        "Only the rules that the owner alone merges, that no session approves a run, and that no "
+        "session changes" in deployment
+    )
     assert "approve its run in the `paper-vm` GitHub environment" in deployment
     assert (
         "or while every agent on the laptop is stopped for the owner's root sign-in to the "
