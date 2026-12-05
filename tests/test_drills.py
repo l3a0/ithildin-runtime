@@ -265,8 +265,10 @@ def test_each_row_the_table_of_paths_names_is_a_row_the_doc_holds() -> None:
 def test_each_row_that_points_at_the_table_of_paths_names_its_paths_drill() -> None:
     # A row outside the table that sends its shadow record to the table names the drill there
     # too. A misspelt drill, or another path's drill, sends whoever checks paper's gate to a
-    # record that never showed this page's route, so each row's drills are pinned in doc order,
-    # by the start of its first cell, against the drills of the path its page takes.
+    # record that never showed this page's route. A row names its path only in plain words, so
+    # each row's drills are pinned in doc order against a typed list, and as a set against the
+    # drills the table gives. The map test pins which path carries which drill, so a change to
+    # the table means reading this list again.
     rows = [
         (line[2:].split(" | ")[0], re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line))
         for line in DOC.read_text().splitlines()
