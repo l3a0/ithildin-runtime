@@ -1299,6 +1299,12 @@ def test_the_change_drill_outcomes_quote_what_the_drill_prints() -> None:
     outcome = {head: section[a:b] for head, a, b in zip(heads, places, ends, strict=True)}
 
     assert "the first that fits applies, in the order they are listed" in section
+    # The pass counts from the same run the first outcome restarts the judging at.
+    assert (
+        "Judge together every run since step 3, or, where the first outcome below says to judge "
+        "from a later run, every run since that one." in section
+    )
+    assert "and no run judged together printed a line of the first two outcomes." in section
     assert (
         "Where the run after a fix prints the same line again, that line counts as a line no run "
         "can settle." in outcome[heads[2]]
@@ -1455,6 +1461,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     )
     assert "or [Detach a policy that refuses too much](" in gate
     assert "says step 3 printed `same` and step 5 listed the expected names;" in gate
+    assert "1. the latest line that the owner's login posted on [#479]" in gate
     assert "the key still waits for a run that meets all three" in gate
     setup = section("#### Set paper up, before the merge that adds its apply job")
     assert "It waits for a run of paper's three drill commands, made just before the write" in setup
@@ -1466,6 +1473,16 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     )
     assert "stop unless it prints `same`.** On paper, before stopping, record the line" in put
     assert "naming the policy and the environment of the account it reached" in put
+    # Only the first listing can show a wrong account. A third policy on the right account
+    # stops the steps and detaches nothing.
+    assert (
+        "A policy name in the second listing other than those two means another policy is "
+        "attached to this account. Then stop, detach nothing, and record it on [#479]" in put
+    )
+    assert (
+        "An account name in the first listing other than the `<e>` environment's, alone or "
+        "beside it, means the policy reached the wrong account" in put
+    )
     detach = section("#### Detach a policy that refuses too much")
     assert "naming the environment and the policy `ithildin-<e>-broker-key`" in detach
     assert "and none starts `FAILED` or `unrun`" in gate
@@ -1499,16 +1516,27 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert (
         "No agent does any of this while agent sessions on the owner's login are stopped" in charter
     )
-    assert "The alarms, the dead-man check and the deploys a merge starts keep running." in charter
-    assert "and switching a strategy off then fall to the owner by hand." in charter
-    # Both of the runbook's hold statements hand the operator's stops to the owner, and say
-    # what keeps running, as the charter does.
+    # The charter and both of the runbook's hold statements hand the owner what an agent
+    # holding the operator's role would do, and say what keeps running.
+    running = (
+        "The alarms, the dead-man check, the deploys a merge starts and the nightly promotion to "
+        "paper keep running."
+    )
+    assert running in charter
+    assert (
+        "what an agent holding this role would do, pulling or clearing a kill switch and "
+        "switching a strategy off among it, then falls to the owner by hand." in charter
+    )
     held = (
-        "switching a strategy off, and anything else an agent holding the operator's role would "
-        "do fall to the owner by hand. The alarms, the dead-man check and the deploys a merge "
-        "starts keep running."
+        "anything an agent holding the operator's role would do, pulling or clearing any "
+        "account's kill switch and switching a strategy off among it, falls to the owner by "
+        "hand. " + running
     )
     assert page.count(held) == 2
+    assert (
+        "Where the hold has not ended when the owner leaves the keyboard, the owner first pulls "
+        "paper's kill switch" in section("#### Change an account's service")
+    )
     assert held in section("#### Change an account's service") and held in section("#### Detach a")
     # Step 3 says what the probe does, which the code above decides.
     probe = step3[: step3.index("\n\n")]
