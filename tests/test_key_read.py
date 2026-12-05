@@ -1464,7 +1464,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "1. the latest line that the owner's login posted on [#479]" in gate
     assert "A line starting `unrun` that step 3 of [Drill reading the broker key]" in gate
     design = (Path(__file__).parents[1] / "docs" / "design.md").read_text()
-    assert "| The management account's root user | Its password and MFA device" in design
+    assert "| The management account's root user | Its password and an MFA device" in design
     assert "and by the service control policy it names as built" in design
     deployment = (
         Path(__file__).parents[1] / "docs" / "architecture" / "07-deployment.md"
@@ -1498,16 +1498,16 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     for said in (
         "naming the policy and the environment of the account it reached, and no account id.",
         "listed the expected names, naming no account id.",
-        "Record every run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no "
-        "account id.",
-        "minutes each took on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no "
-        "account id.",
+        "Record every run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), "
+        "naming no account id.",
+        "minutes each took on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), "
+        "naming no account id.",
     ):
         assert said in guard, said
     # Every case of step 5 that stops records paper's put-in-place line first.
     five_cases = put[put.index("   1. An account name in the first listing") :]
     five_cases = five_cases[: five_cases.index("\n   4. On paper, once step 5")]
-    for case in five_cases.split("\n   ")[1:]:
+    for case in five_cases.split("\n   "):
         if "Stop" in case or "stop" in case:
             assert (
                 "On paper, before stopping, record the line this step's last case asks for." in case
@@ -1555,20 +1555,18 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "Go on to step 5 after any answer, because its listings show whether the policy is "
         "attached." in put
     )
-    # A pull says why, a switch a detach or a change pulled is left to that procedure, and a
-    # stop says the switch stays pulled.
+    # A pull says why, a switch someone else pulled is left to them, and a stop says the
+    # switch stays pulled.
     assert '`--reason "ithildin-<e>-broker-key reached this account, see #479"`' in put
     assert (
-        "Where its switch already stands pulled for a detach or a change, leave it, pull nothing "
-        "and skip the fourth item, so that procedure clears it as it says." in put
+        "Where a pull already stands, run the fourth item only where that pull carries this "
+        "item's reason." in put
     )
     assert (
         "and that the account's switch stays pulled, where the first item pulled it, until the "
         "policy is detached from that account and the fourth item clears it" in put
     )
-    assert (
-        "so that procedure clears it as it says.\n      2. Set `wrong=<that account's id>`" in put
-    )
+    assert "carries this item's reason.\n      2. Set `wrong=<that account's id>`" in put
     assert (
         "Where it stops, leave any switch the step pulled as it is, and record on [#479]"
         "(https://github.com/l3a0/ithildin-runtime/issues/479) for the owner that the policy "
@@ -1634,16 +1632,50 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # The root sign-in stays out of every agent's reach: the browser, the screen and what the
     # browser keeps.
     where = section("#### Where these steps run")
-    assert (
-        "So before signing in as root, stop every agent session on the owner's login and quit "
-        "every app an agent runs in, and start none again until the owner has signed out of the "
-        "console and closed the window, or on paper until the hold the steps name ends." in where
-    )
-    assert (
-        "Sign in in a private window, which writes no cookies to disk, so closing it leaves "
-        "nothing of the session on the laptop." in where
-    )
-    assert "falls to the owner, who is at the keyboard." in where
+    for said in (
+        "Five things keep it there, for these steps and for every other sign-in to the "
+        "management account, such as the one that creates an account in each environment's "
+        "setup.",
+        "1. The root user's MFA device is one no agent on the laptop can use",
+        "and no password manager on the laptop fills the root password together with its code.",
+        "2. Before signing in, stop every agent session on the laptop, whatever it is signed in "
+        "as, and every process one started, and quit every app an agent runs in.",
+        "3. Sign in in a private window of a browser that no agent's extension runs in.",
+        "4. Before leaving the keyboard, and once the steps end, sign out of the console and "
+        "quit that browser, because its private windows share one session until the last one "
+        "closes. Start no agent session before then, and on paper not before the hold that a "
+        "change or a detach names has ended either.",
+        "While agents are stopped, anything an agent holding the operator's role would do falls "
+        "to the owner by hand. " + running,
+    ):
+        assert said in where, said
+    assert "who is at the keyboard" not in where
+    # Every setup step that signs in to the management account points to the same rule.
+    signs_in = "signed in as [Where these steps run](#where-these-steps-run) says"
+    assert page.count(signs_in) == 2
+    assert "signed in to the management account's console as [Where these steps run]" in page
+    # Every pull in the guard steps reads the switch first, leaves another's pull alone, says
+    # why, and clears nothing newer than its own.
+    pulls = section("#### Every kill switch pull in these steps")
+    for said in (
+        "Before pulling, read the switch with `ithildin status --account <a>`. Where a pull "
+        "already stands, pull nothing.",
+        "Otherwise leave it to whoever pulled it, and record on [#479]",
+        "2. Otherwise pull with a `--reason` that names the step and [#479]",
+        "Where it shows a pull newer than the step's own, clear nothing",
+    ):
+        assert said in pulls, said
+    rule = "under [the rule for every pull in these steps](#every-kill-switch-pull-in-these-steps)"
+    pulling = [
+        line
+        for line in guard.splitlines()
+        if "pull its kill switch" in line
+        or "pulls paper's kill switch" in line
+        or "paper's switch first" in line
+    ]
+    assert len(pulling) == 5
+    for line in pulling:
+        assert rule in line, line[:80]
     # A CLI login as the management account's root user is open only while no agent runs.
     assert (
         "is opened only while no agent session runs, and closed by `aws logout --profile <that "
@@ -1651,12 +1683,29 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     )
     assert "in an `aws login` session on the laptop only while no agent session runs" in design
     assert "can still reach the key by four routes" in deployment
+    # The routes the list numbers match both sentences that count them.
+    routes = deployment[deployment.index("can still reach the key by four routes") :]
+    routes = routes[: routes.index("A third price")]
+    assert len(re.findall(r"^   \d\. ", routes, re.M)) == 4
+    assert "Closing all four needs" in deployment
+    assert "and the approval of a VM change run" in deployment
+    assert "or as any principal there that may change a policy" in where
+    assert "because its cache under `~/.aws/login/cache/` can mint fresh credentials" in where
+    assert "signed in to its console in a private window while no agent session runs" in design
+    assert "Rewrite the trust policy of execution's role or of the VM's role" in deployment
+    assert "Change what the VM boots, by its user data, its root volume" in deployment
+    assert "Only the rules that the owner alone merges and that no session approves" in deployment
     assert "approve its run in the `paper-vm` GitHub environment" in deployment
     assert "or for the owner's root sign-in to the management account" in charter
-    assert "as long as the root sign-in stays out of every agent's reach" in where
+    assert "as long as the root user stays out of every agent's reach" in where
     assert (
-        "No agent session reaches it, because none runs while the sign-in is open, and closing "
-        "the window leaves nothing of the session on the laptop" in design
+        "No agent session reaches it, because none runs while the sign-in is open, and signing "
+        "out and quitting the browser leave nothing of the session on the laptop" in design
+    )
+    assert "and in its console to create each runtime account |" in design
+    assert (
+        "Its password and an MFA device no agent on the laptop can use, which the owner holds."
+        in design
     )
     assert (
         "and every other principal is refused remote sessions and remote commands, as [What "
