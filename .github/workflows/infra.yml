@@ -8,8 +8,11 @@
 # environment, with the apply role infra/test/bootstrap creates, infra/shadow in the
 # `shadow` GitHub environment, with the apply role infra/shadow/bootstrap creates, and
 # infra/paper in the `paper` GitHub environment, with the apply role infra/paper/bootstrap
-# creates. Each bootstrap, and shadow's and paper's buckets, is the owner's to apply, from
-# the laptop, as docs/what-a-person-runs.md says.
+# creates. Paper's VM, infra/paper/vm, applies in the `paper-vm` GitHub environment, with
+# the VM change role infra/paper/bootstrap creates, once the owner approves the run, and
+# only where the push changes a file paper's VM reads or the run is a manual dispatch.
+# Each bootstrap, and shadow's and paper's buckets, is the owner's to apply, from the
+# laptop, as docs/what-a-person-runs.md says.
 #
 # No job here is named `test`, because the ruleset on main requires a check by that
 # name and ci.yml provides it.
@@ -29,8 +32,8 @@ on:
     paths:
       - "infra/**"
       - "!infra/**/*.md"
-      # The host's files and the VM's Ubuntu release reach the VM only through its
-      # launch template, which infra/shadow writes.
+      # The host's files and the VM's Ubuntu release reach a VM only through its
+      # launch template, which infra/shadow and infra/paper/vm write.
       - "host/**"
       - ".ubuntu-version"
       - ".github/workflows/infra.yml"
@@ -81,7 +84,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        config: [test/bootstrap, test, shadow/bootstrap, shadow/bucket, shadow, paper/bootstrap, paper/bucket, paper, modules/bootstrap, modules/bucket, modules/routes, modules/session_ready, modules/vm]
+        config: [test/bootstrap, test, shadow/bootstrap, shadow/bucket, shadow, paper/bootstrap, paper/bucket, paper, paper/vm, modules/bootstrap, modules/bucket, modules/routes, modules/session_ready, modules/vm]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -312,7 +315,7 @@ jobs:
           # A command substitution keeps pipefail, so a failed show or a refused plan fails
           # the step rather than reading as no change.
           line="$(tofu -chdir=infra/shadow show -json "$RUNNER_TEMP/shadow.tfplan" \
-            | python3 infra/ci/vm_rollout.py classify)"
+            | python3 infra/ci/vm_rollout.py classify --environment shadow)"
           read -r rollout before <<< "$line"
           echo "rollout=$rollout" >> "$GITHUB_OUTPUT"
           echo "before=$before" >> "$GITHUB_OUTPUT"
@@ -362,13 +365,16 @@ jobs:
             python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit" \
               --leg "$LEG" || code=$?
             if [ "$code" = 0 ]; then
-              python3 infra/ci/vm_rollout.py check --group "$group" --template "$template"
+              python3 infra/ci/vm_rollout.py check --group "$group" --template "$template" \
+                --environment shadow
             fi
           elif [ "$ROLLOUT" = refresh ]; then
             python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
-              --version "$version" --limit "$limit" --before "$BEFORE" --leg "$LEG" || code=$?
+              --version "$version" --limit "$limit" --before "$BEFORE" --leg "$LEG" \
+              --environment shadow || code=$?
           else
-            python3 infra/ci/vm_rollout.py check --group "$group" --template "$template"
+            python3 infra/ci/vm_rollout.py check --group "$group" --template "$template" \
+              --environment shadow
           fi
           if [ "$code" != 0 ] && [ "$code" != 75 ]; then
             exit "$code"
@@ -396,15 +402,16 @@ jobs:
           if [ "$ROLLOUT" = create ]; then
             python3 infra/ci/vm_rollout.py wait-create --group "$GROUP" --limit "$LIMIT" \
               --waited "$WAITED"
-            python3 infra/ci/vm_rollout.py check --group "$GROUP" --template "$TEMPLATE"
+            python3 infra/ci/vm_rollout.py check --group "$GROUP" --template "$TEMPLATE" \
+              --environment shadow
           else
             python3 infra/ci/vm_rollout.py wait-refresh --group "$GROUP" --refresh-id "$REFRESH" \
               --version "$VERSION" --limit "$LIMIT" --waited "$WAITED"
           fi
 
   # Paper's routes. It runs after the owner's merge with no second approval, as shadow's
-  # does, and holds nothing of shadow's VM: paper's VM and its session-ready check arrive
-  # with #397, and with them the host commit, the rollout steps and their secrets.
+  # does. Its apply role is refused every change to paper's VM, which `tofu apply (paper VM)`
+  # below makes behind the owner's approval. Paper's session-ready check arrives with #487.
   apply-paper:
     name: tofu apply (paper)
     if: >-
@@ -484,3 +491,255 @@ jobs:
         run: |
           tofu -chdir=infra/paper apply -input=false -lock-timeout=5m \
             "$RUNNER_TEMP/paper.tfplan" > /dev/null
+
+  # Whether the push changes a file paper's VM reads. Paper's VM job waits for the owner's
+  # approval each time it runs, so it runs only when this job says so, or on a manual
+  # dispatch from main. This job holds no token, and infra/ci/paper_vm_inputs.py lists the
+  # files.
+  paper-vm-inputs:
+    name: paper VM inputs
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.read.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history, so the job finds the push's earlier head.
+          fetch-depth: 0
+
+      - name: Read whether the push changes a file paper's VM reads
+        id: read
+        env:
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          if [ "$EVENT" = workflow_dispatch ]; then
+            changed=true
+          elif ! git cat-file -e "$BEFORE^{commit}" 2> /dev/null; then
+            # Without the earlier head no diff can say, so the job runs and asks the owner.
+            echo "::warning::the push's earlier head is not in this history, so paper's VM job runs"
+            changed=true
+          else
+            changed="$(git diff --name-only "$BEFORE" "$AFTER" | python3 infra/ci/paper_vm_inputs.py)"
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          echo "Paper's VM job runs: $changed" >> "$GITHUB_STEP_SUMMARY"
+
+  # Paper's VM and its image, in infra/paper/vm, with paper's VM change role, behind the
+  # owner's approval in `paper-vm`, because paper's VM can reach paper's broker key. It runs
+  # only where `paper VM inputs` says the push changes a file paper's VM reads, or on a manual
+  # dispatch from main, so a merge that changes none asks the owner for nothing. From the
+  # initialise step on, its steps are shadow's with paper's role, folder and secrets, which
+  # tests/test_vm_rollout.py holds, so each rollout step shadow's tests run holds here too.
+  apply-paper-vm:
+    name: tofu apply (paper VM)
+    if: >-
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+      && github.ref == 'refs/heads/main'
+      && needs.paper-vm-inputs.outputs.changed == 'true'
+    needs: [fmt, validate, paper-vm-inputs]
+    runs-on: ubuntu-26.04
+    # Shadow's, for shadow's reasons: an image build, and a rollout wait past the hook's hour.
+    timeout-minutes: 155
+    # The VM change role trusts only this file on main in the `paper-vm` environment. This is
+    # the only job here that runs in `paper-vm`, and a job added there later reaches the role
+    # too.
+    environment: paper-vm
+    # Applies take turns, apart from paper's routes, whose state key is another, and none is
+    # cancelled halfway, since a cancelled apply leaves its lock behind.
+    # docs/what-a-person-runs.md says how to clear one.
+    concurrency:
+      group: infra-paper-vm
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history, so the job finds the commit that last changed paper's host
+          # files.
+          fetch-depth: 0
+
+      # The owner can approve a waiting run after a later merge, and this run's checkout is its
+      # own push, so its apply would roll paper's VM back to older host files. So it applies
+      # only main's head, which it reads from GitHub before it assumes the role.
+      - name: Refuse a commit that is not main's head
+        env:
+          COMMIT: ${{ github.sha }}
+        run: |
+          head="$(git ls-remote --exit-code origin refs/heads/main | cut -f1)"
+          if [ "$head" != "$COMMIT" ]; then
+            echo "::error::this run's commit is not main's head, so it applies nothing to paper's VM. A later run carries main's head, and docs/what-a-person-runs.md's \"Apply paper's VM from main's head\" says when to start one."
+            exit 1
+          fi
+
+      - name: Refuse an empty secret
+        env:
+          AWS_PAPER_VM_CHANGE_ROLE_ARN: ${{ secrets.AWS_PAPER_VM_CHANGE_ROLE_ARN }}
+          TF_STATE_BUCKET_PAPER: ${{ secrets.TF_STATE_BUCKET_PAPER }}
+          PAPER_LAKE_BUCKET: ${{ secrets.PAPER_LAKE_BUCKET }}
+        run: |
+          missing=0
+          for name in AWS_PAPER_VM_CHANGE_ROLE_ARN TF_STATE_BUCKET_PAPER PAPER_LAKE_BUCKET; do
+            if [ -z "${!name}" ]; then
+              echo "::error::$name is empty. docs/what-a-person-runs.md says where to set it."
+              missing=1
+            fi
+          done
+          exit "$missing"
+
+      - uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_PAPER_VM_CHANGE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: ${{ env.TOFU_VERSION }}
+          tofu_wrapper: false
+
+      - name: Initialise
+        env:
+          TF_STATE_BUCKET_PAPER: ${{ secrets.TF_STATE_BUCKET_PAPER }}
+        run: |
+          printf 'bucket = "%s"\n' "$TF_STATE_BUCKET_PAPER" > "$RUNNER_TEMP/paper-vm.tfbackend"
+          tofu -chdir=infra/paper/vm init -input=false -lockfile=readonly \
+            -backend-config="$RUNNER_TEMP/paper-vm.tfbackend"
+
+      # The VM fetches the host's files from GitHub at this commit, and checks each against
+      # the SHA-256 the apply reads from this checkout, which holds the same files. Only the
+      # files paper's VM fetches move the commit, so a change to another environment's host
+      # files makes no new launch template version and leaves paper's VM running.
+      - name: Find the commit that last changed paper's host files
+        run: |
+          commit="$(git log -1 --format=%H -- host/ithildin_host.py host/ithildin_provision.py host/paper/)"
+          if [ -z "$commit" ]; then
+            echo "::error::no commit changed paper's host files in this checkout's history"
+            exit 1
+          fi
+          echo "TF_VAR_host_commit=$commit" >> "$GITHUB_ENV"
+
+      - name: Plan
+        env:
+          TF_VAR_lake_bucket: ${{ secrets.PAPER_LAKE_BUCKET }}
+        run: |
+          tofu -chdir=infra/paper/vm plan -input=false -lock-timeout=5m \
+            -out="$RUNNER_TEMP/paper-vm.tfplan" > /dev/null
+
+      - name: Summarise the plan
+        run: |
+          tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
+            | python3 infra/ci/plan_summary.py "Plan this run applies to infra/paper/vm" >> "$GITHUB_STEP_SUMMARY"
+
+      # Read from the saved plan before the apply, so a refresh starts only for the template
+      # version this apply makes, never for the newest version a rolled-back refresh left.
+      - name: Read what the plan does to the VM
+        id: vm
+        run: |
+          # A command substitution keeps pipefail, so a failed show or a refused plan fails
+          # the step rather than reading as no change.
+          line="$(tofu -chdir=infra/paper/vm show -json "$RUNNER_TEMP/paper-vm.tfplan" \
+            | python3 infra/ci/vm_rollout.py classify --environment paper)"
+          read -r rollout before <<< "$line"
+          echo "rollout=$rollout" >> "$GITHUB_OUTPUT"
+          echo "before=$before" >> "$GITHUB_OUTPUT"
+          echo "The VM's rollout: $rollout" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Apply
+        run: |
+          tofu -chdir=infra/paper/vm apply -input=false -lock-timeout=5m \
+            "$RUNNER_TEMP/paper-vm.tfplan" > /dev/null
+
+      # The wait outlasts the launch hook's heartbeat by 15 minutes, and fails the job, which
+      # GitHub emails the owner, unless the VM is in service or the refresh succeeded. Every
+      # apply ends by checking that the group runs the template's newest version and, while
+      # its capacity is above 0, that a VM is in service. The VM change role's sessions last
+      # an hour at most, shorter than the wait, so the wait runs in two legs, each on
+      # credentials renewed just before it. The first leg stops after LEG seconds and hands
+      # the rest of the wait to `Finish rolling the VM out`.
+      - name: Renew the credentials for the rollout
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_PAPER_VM_CHANGE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Roll the VM out
+        id: roll
+        env:
+          ROLLOUT: ${{ steps.vm.outputs.rollout }}
+          BEFORE: ${{ steps.vm.outputs.before }}
+          LEG: 2900
+        run: |
+          tofu -chdir=infra/paper/vm output -json vm > "$RUNNER_TEMP/vm.json"
+          read -r group template version limit < <(python3 -c '
+          import json, sys
+          vm = json.load(open(sys.argv[1]))
+          print(vm["group"], vm["launch_template"], vm["latest_version"], vm["hook_timeout"] + 900)
+          ' "$RUNNER_TEMP/vm.json")
+          {
+            echo "group=$group"
+            echo "template=$template"
+            echo "version=$version"
+            echo "limit=$limit"
+          } >> "$GITHUB_OUTPUT"
+          # 75 is a leg that ended with time left, which wrote `again` for the next step.
+          code=0
+          if [ "$ROLLOUT" = create ]; then
+            python3 infra/ci/vm_rollout.py wait-create --group "$group" --limit "$limit" \
+              --leg "$LEG" || code=$?
+            if [ "$code" = 0 ]; then
+              python3 infra/ci/vm_rollout.py check --group "$group" --template "$template" \
+                --environment paper
+            fi
+          elif [ "$ROLLOUT" = refresh ]; then
+            python3 infra/ci/vm_rollout.py refresh --group "$group" --template "$template" \
+              --version "$version" --limit "$limit" --before "$BEFORE" --leg "$LEG" \
+              --environment paper || code=$?
+          else
+            python3 infra/ci/vm_rollout.py check --group "$group" --template "$template" \
+              --environment paper
+          fi
+          if [ "$code" != 0 ] && [ "$code" != 75 ]; then
+            exit "$code"
+          fi
+
+      - name: Renew the credentials for the rest of the rollout
+        if: steps.roll.outputs.again == 'true'
+        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        with:
+          role-to-assume: ${{ secrets.AWS_PAPER_VM_CHANGE_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Finish rolling the VM out
+        if: steps.roll.outputs.again == 'true'
+        env:
+          ROLLOUT: ${{ steps.vm.outputs.rollout }}
+          GROUP: ${{ steps.roll.outputs.group }}
+          TEMPLATE: ${{ steps.roll.outputs.template }}
+          VERSION: ${{ steps.roll.outputs.version }}
+          LIMIT: ${{ steps.roll.outputs.limit }}
+          WAITED: ${{ steps.roll.outputs.waited }}
+          REFRESH: ${{ steps.roll.outputs.refresh }}
+        run: |
+          if [ "$ROLLOUT" = create ]; then
+            python3 infra/ci/vm_rollout.py wait-create --group "$GROUP" --limit "$LIMIT" \
+              --waited "$WAITED"
+            python3 infra/ci/vm_rollout.py check --group "$GROUP" --template "$TEMPLATE" \
+              --environment paper
+          else
+            python3 infra/ci/vm_rollout.py wait-refresh --group "$GROUP" --refresh-id "$REFRESH" \
+              --version "$VERSION" --limit "$LIMIT" --waited "$WAITED"
+          fi

@@ -1,5 +1,6 @@
 # An environment's VM: an Auto Scaling group of one, its launch template, its launch hook and
-# its network. infra/shadow/vm.tf calls this module for shadow.
+# its network. infra/shadow/vm.tf calls this module for shadow, and infra/paper/vm/vm.tf for
+# paper.
 # docs/architecture/07-deployment.md's "Where it runs" and Rule 11's item 6 say why each
 # piece is here. #323 holds the plan it was built from, and #484 the move into a module.
 #
@@ -20,14 +21,13 @@
 #    within minutes, and the hook's heartbeat abandons any other VM that never completes it.
 #
 # Every EC2 resource here carries the tag `ithildin:environment` from the call that creates
-# it, because the apply role may change only resources that carry it, as
-# infra/modules/bootstrap/roles.tf says.
+# it, because the VM change credential, shadow's apply role or paper's VM change role, may
+# change only resources that carry it, as infra/modules/bootstrap/roles.tf says.
 #
 # The start-up data and the image's document are rendered from this module's templates. A
-# change to either text makes a new launch template version, or a new image key, which rolls
-# the VM, so tests/vm.tftest.hcl holds both to the text the configuration rendered at
-# cd9bebc. Some of their comments still name shadow's files, and #486 rewrites them in the
-# change that rolls the VM anyway.
+# change to the start-up data makes a new launch template version, and a change to either
+# image script a new image key, and each rolls the VM. So tests/vm.tftest.hcl holds both
+# texts to a rendered copy, which a change that means to roll the VM renders again.
 
 terraform {
   required_version = "~> 1.13"
@@ -321,6 +321,7 @@ output "vm" {
   description = "What the apply job's refresh step reads: the group, the launch template and its newest version."
   value = {
     group           = aws_autoscaling_group.vm.name
+    capacity        = aws_autoscaling_group.vm.desired_capacity
     launch_template = aws_launch_template.vm.id
     latest_version  = aws_launch_template.vm.latest_version
     hook_timeout    = local.hook_timeout

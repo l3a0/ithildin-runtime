@@ -375,9 +375,14 @@ def test_the_plan_is_read_at_the_addresses_shadows_call_of_the_module_gives() ->
     purpose.
     """
     shadow = (ROOT / "infra" / "shadow" / "vm.tf").read_text()
+    paper = (ROOT / "infra" / "paper" / "vm" / "vm.tf").read_text()
     module_dir = ROOT / "infra" / "modules" / "vm"
     module = (module_dir / "vm.tf").read_text()
     calls = re.findall(r'^module "(\w+)" \{\n  source = "\.\./modules/vm"$', shadow, re.MULTILINE)
+    assert calls == ["vm"]
+    calls = re.findall(
+        r'^module "(\w+)" \{\n  source = "\.\./\.\./modules/vm"$', paper, re.MULTILINE
+    )
     assert calls == ["vm"]
     assert rollout.GROUP == "module.vm.aws_autoscaling_group.vm"
     assert rollout.TEMPLATE == "module.vm.aws_launch_template.vm"
@@ -462,8 +467,31 @@ def test_the_host_commit_names_exactly_the_files_shadows_vm_fetches() -> None:
     command = f"git log -1 --format=%H -- {fetched}"
     assert command in step(HOST_STEP)["run"]
     runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
-    copies = re.findall(r"git log -1 --format=%H -- [^)`]*", runbook)
+    copies = re.findall(r"git log -1 --format=%H -- [^)`]*host/shadow/[^)`]*", runbook)
     assert copies and all(copy == command for copy in copies)
+
+
+def test_the_host_commit_names_exactly_the_files_papers_vm_fetches() -> None:
+    """Paper's twin of shadow's: the pathspec and the runbook's copies follow paper's vm.tf."""
+    vm = (ROOT / "infra" / "paper" / "vm" / "vm.tf").read_text()
+    found = re.search(
+        r"host_files\s*=\s*concat\(\[([^\]]*)\],\s*"
+        r'\[for f in sort\(fileset\("\$\{local\.host_root\}/(\w+)"',
+        vm,
+    )
+    assert found, "infra/paper/vm/vm.tf's host_files changed form, so this test must read it again"
+    assert found[2] == "paper"
+    files = [f"host/{name}" for name in re.findall(r'"([^"]+)"', found[1])]
+    command = f"git log -1 --format=%H -- {' '.join([*files, 'host/paper/'])}"
+    assert command in paper_step("Find the commit that last changed paper's host files")["run"]
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    copies = re.findall(r"git log -1 --format=%H -- [^)`]*host/paper/[^)`]*", runbook)
+    assert copies and all(copy == command for copy in copies)
+    # Every copy in the runbook names one environment's files or the other's.
+    every = re.findall(r"git log -1 --format=%H -- [^)`]*", runbook)
+    assert len(every) == len(copies) + len(
+        re.findall(r"git log -1 --format=%H -- [^)`]*host/shadow/[^)`]*", runbook)
+    )
 
 
 def _git(folder: Path, *argv: str) -> str:
@@ -633,10 +661,10 @@ def test_the_plan_step_reads_the_saved_plan() -> None:
 def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
     seen = []
     monkeypatch.setattr(rollout, "wait_create", lambda *a, **k: seen.append(("wait", a, k)) or 0)
-    monkeypatch.setattr(rollout, "check", lambda *a: seen.append(("check", a)) or 0)
+    monkeypatch.setattr(rollout, "check", lambda *a, **k: seen.append(("check", a, k)) or 0)
     monkeypatch.setattr(rollout, "refresh", lambda *a, **k: seen.append(("refresh", a, k)) or 0)
     rollout.main(["wait-create", "--group", "g", "--limit", "9", "--leg", "4"])
-    rollout.main(["check", "--group", "g", "--template", "lt"])
+    rollout.main(["check", "--group", "g", "--template", "lt", "--environment", "paper"])
     rollout.main(
         [
             "refresh",
@@ -652,6 +680,8 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
             "6",
             "--leg",
             "4",
+            "--environment",
+            "shadow",
         ]
     )
     monkeypatch.setattr(rollout, "wait_refresh", lambda *a, **k: seen.append(("resume", a, k)) or 0)
@@ -672,8 +702,8 @@ def test_the_cli_sends_each_command_to_its_own_function(monkeypatch) -> None:
     )
     assert seen == [
         ("wait", ("g", 9.0), {"leg": 4.0, "waited": 0.0}),
-        ("check", ("g", "lt")),
-        ("refresh", ("g", "lt", "7", 9.0), {"before": 6, "leg": 4.0}),
+        ("check", ("g", "lt"), {"environment": "paper"}),
+        ("refresh", ("g", "lt", "7", 9.0), {"before": 6, "leg": 4.0, "environment": "shadow"}),
         ("resume", ("g", "r-1", "7", 9.0), {"waited": 5.0}),
     ]
 
@@ -1291,3 +1321,169 @@ def test_the_finishing_step_waits_for_a_first_vm_and_checks(tmp_path: Path) -> N
         "describe-launch-templates",
         "describe-auto-scaling-groups",
     ]
+
+
+# -- paper's VM job ------------------------------------------------------------------------
+
+PAPER_JOB = WORKFLOW["jobs"]["apply-paper-vm"]
+# What tells paper's VM job's steps from shadow's apply job's, from the initialise step on.
+TWIN = (
+    ("infra/shadow", "infra/paper/vm"),
+    ("AWS_SHADOW_APPLY_ROLE_ARN", "AWS_PAPER_VM_CHANGE_ROLE_ARN"),
+    ("--environment shadow", "--environment paper"),
+    ("shadow.tf", "paper-vm.tf"),
+    ("TF_STATE_BUCKET_SHADOW", "TF_STATE_BUCKET_PAPER"),
+    ("SHADOW_LAKE_BUCKET", "PAPER_LAKE_BUCKET"),
+    ("host/shadow/", "host/paper/"),
+    ("shadow's host files", "paper's host files"),
+)
+
+
+def paper_step(name: str) -> dict:
+    found = [s for s in PAPER_JOB["steps"] if s.get("name") == name]
+    assert len(found) == 1, name
+    return found[0]
+
+
+def test_papers_vm_job_runs_shadows_rollout_steps_with_papers_names() -> None:
+    """From the initialise step on, every step is shadow's with paper's role, folder and
+    secrets, so each test above that runs a shadow step under bash holds paper's too.
+
+    Shadow's route guard has no twin, since infra/paper/vm holds no route, and shadow's plan
+    alone passes the push topic's destination.
+    """
+    names = [s.get("name") for s in JOB["steps"]]
+    shadows = [
+        s
+        for s in JOB["steps"][names.index("Initialise") :]
+        if s.get("name")
+        != "Refuse a plan that removes or disables a queue, rule, target or queue policy"
+    ]
+
+    def as_paper(value: object) -> object:
+        text = json.dumps(value)
+        for a, b in TWIN:
+            text = text.replace(a, b)
+        return json.loads(text)
+
+    expected = [as_paper(s) for s in shadows]
+    plan_step = next(s for s in expected if s.get("name") == "Plan")
+    del plan_step["env"]["TF_VAR_push_destination_arn"]
+    papers = [s.get("name") for s in PAPER_JOB["steps"]]
+    assert PAPER_JOB["steps"][papers.index("Initialise") :] == expected
+    assert not any("shadow" in json.dumps(s).lower() for s in PAPER_JOB["steps"])
+
+
+def test_papers_vm_job_waits_for_the_owner_and_asks_only_when_the_push_reaches_the_vm() -> None:
+    assert PAPER_JOB["name"] == "tofu apply (paper VM)"
+    assert PAPER_JOB["environment"] == "paper-vm"
+    assert PAPER_JOB["concurrency"] == {"group": "infra-paper-vm", "cancel-in-progress": False}
+    groups = {job.get("concurrency", {}).get("group") for job in WORKFLOW["jobs"].values()} - {None}
+    assert len(groups) == len([j for j in WORKFLOW["jobs"].values() if "concurrency" in j])
+    assert "paper-vm-inputs" in PAPER_JOB["needs"]
+    assert PAPER_JOB["if"].endswith("&& needs.paper-vm-inputs.outputs.changed == 'true'")
+    assert PAPER_JOB["timeout-minutes"] == JOB["timeout-minutes"]
+    assert PAPER_JOB["steps"][0]["with"]["fetch-depth"] == 0
+    refuse = paper_step("Refuse an empty secret")["run"]
+    for name in ("AWS_PAPER_VM_CHANGE_ROLE_ARN", "TF_STATE_BUCKET_PAPER", "PAPER_LAKE_BUCKET"):
+        assert name in refuse
+
+
+HEAD_STEP = "Refuse a commit that is not main's head"
+
+
+def test_the_head_of_main_is_read_before_the_job_assumes_the_role() -> None:
+    names = [s.get("name") or s.get("uses", "") for s in PAPER_JOB["steps"]]
+    head = names.index(HEAD_STEP)
+    first_role = next(i for i, n in enumerate(names) if "configure-aws-credentials" in n)
+    assert 0 < head < first_role
+    assert "if" not in paper_step(HEAD_STEP)
+
+
+def run_head_step(tmp_path: Path, answer: str, code: int = 0) -> subprocess.CompletedProcess:
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    (bin_ / "git").write_text(f"#!/bin/bash\nprintf '{answer}'\nexit {code}\n")
+    (bin_ / "git").chmod(0o755)
+    return subprocess.run(
+        ["bash", "-e", "-o", "pipefail", "-c", paper_step(HEAD_STEP)["run"]],
+        env={"PATH": f"{bin_}:/usr/bin:/bin", "COMMIT": "a" * 40},
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+
+
+def test_a_run_of_mains_head_goes_on(tmp_path: Path) -> None:
+    assert run_head_step(tmp_path, "a" * 40 + "\\trefs/heads/main\\n").returncode == 0
+
+
+def test_an_approval_of_an_older_run_applies_nothing(tmp_path: Path) -> None:
+    done = run_head_step(tmp_path, "b" * 40 + "\\trefs/heads/main\\n")
+    assert done.returncode == 1
+    assert "not main's head, so it applies nothing" in done.stdout
+    assert "Apply paper's VM from main's head" in done.stdout
+
+
+def test_a_head_that_cannot_be_read_applies_nothing(tmp_path: Path) -> None:
+    assert run_head_step(tmp_path, "", code=2).returncode != 0
+
+
+def test_a_refusal_names_papers_job_and_papers_rollback() -> None:
+    with pytest.raises(SystemExit) as error:
+        rollout.classify(plan(group=["delete"]), "paper")
+    said = str(error.value)
+    assert "which paper's VM job may not do" in said
+    assert '"Roll back a bad apply on paper"' in said and "shadow" not in said
+
+
+def test_each_runbook_heading_the_rollout_names_exists() -> None:
+    runbook = (ROOT / "docs" / "what-a-person-runs.md").read_text()
+    headings = set(re.findall(r"^#{2,5} (.+)$", runbook, re.MULTILINE))
+    for job in rollout.JOBS.values():
+        assert job.rollback in headings and job.clear in headings, job
+
+
+def test_a_failed_rollout_on_paper_names_papers_steps(capsys) -> None:
+    assert rollout.check("g", "lt-1", described("5", "6", capacity=0), environment="paper") == 1
+    assert "'Clear a failed VM rollout on paper'" in capsys.readouterr().err
+
+
+def test_a_template_change_on_a_group_of_no_vm_refreshes_it() -> None:
+    """Paper's group holds no VM until its start, while a change to host/paper/ makes a new
+    template version. Its plan reads as a refresh, as on a group with a VM."""
+    group = {
+        "address": rollout.GROUP,
+        "change": {
+            "actions": ["no-op"],
+            "before": {"desired_capacity": 0},
+            "after": {"desired_capacity": 0},
+        },
+    }
+    template = {
+        "address": rollout.TEMPLATE,
+        "change": {"actions": ["update"], "before": {"latest_version": 3}},
+    }
+    assert rollout.classify({"resource_changes": [group, template]}, "paper") == ("refresh", 3)
+
+
+def test_a_refresh_of_a_group_of_no_vm_passes_only_once_the_group_names_the_new_version() -> None:
+    """No run has measured a refresh of a group with no VM, so these are stand-in answers.
+
+    Where AWS ends the refresh `Successful` and the group then names the new version, the
+    next apply's check passes. Where the group still names the old one, every later apply
+    fails until it does, so a refresh that does not move an empty group fails closed.
+    """
+    clock = Clock()
+    aws = Aws(
+        {
+            "start-instance-refresh": [{"InstanceRefreshId": "r-1"}],
+            "describe-instance-refreshes": [{"InstanceRefreshes": [{"Status": "Successful"}]}],
+        }
+    )
+    assert rollout.refresh("g", "lt-1", "4", 4500, aws, clock, clock.sleep, before=3) == 0
+    assert [c[1] for c in aws.calls] == ["start-instance-refresh", "describe-instance-refreshes"]
+    moved = described("4", "4", capacity=0, healthy=0)
+    assert rollout.check("g", "lt-1", moved, environment="paper") == 0
+    left = described("3", "4", capacity=0, healthy=0)
+    assert rollout.check("g", "lt-1", left, environment="paper") == 1

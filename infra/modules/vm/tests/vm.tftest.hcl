@@ -232,7 +232,7 @@ run "every_ec2_resource_and_the_group_carry_the_environment_tag" {
       aws_vpc_endpoint.s3.tags, aws_security_group.vm.tags, aws_launch_template.vm.tags,
       aws_imagebuilder_infrastructure_configuration.vm[0].tags,
     ] : tags["ithildin:environment"] == "shadow"])
-    error_message = "An EC2 resource lacks the tag the apply role's grants require."
+    error_message = "An EC2 resource lacks the tag the VM change credential's grants require."
   }
 
   assert {
@@ -600,12 +600,12 @@ run "the_subnet_and_the_s3_endpoint_use_the_vms_route_table" {
 
 # -- the text that rolls shadow's VM -----------------------------------------------------
 
-# The start-up data and the image's document are what a launch template version and an
-# image key are made from, so a byte of either that moves rolls shadow's VM. These hold both
-# to the text infra/shadow's inline configuration rendered at cd9bebc, before the move into
-# this module, from the same stand-in host files, commit and lake. A change meant to roll
-# the VM writes the new text here, in the change that names the roll.
-run "the_start_up_data_and_the_images_document_are_the_text_shadow_rendered_before_the_move" {
+# The start-up data and the image's scripts are what a launch template version and an image
+# key are made from, so a byte of either that moves rolls shadow's VM. These hold both to the
+# text the module rendered at #486, the last change meant to roll it, from the same stand-in
+# host files, commit and lake. A change meant to roll the VM writes the new text here, in the
+# change that names the roll.
+run "the_start_up_data_and_the_images_document_are_the_text_last_rendered_to_roll_the_vm" {
   command = plan
 
   variables {
@@ -613,18 +613,18 @@ run "the_start_up_data_and_the_images_document_are_the_text_shadow_rendered_befo
   }
 
   assert {
-    condition     = local.start_up == file("${path.module}/tests/rendered/start_up.cd9bebc.txt")
-    error_message = "The start-up data differs from the text shadow's configuration rendered at cd9bebc, so shadow's VM would roll."
+    condition     = local.start_up == file("${path.module}/tests/rendered/start_up.txt")
+    error_message = "The start-up data differs from the text rendered for #486, so shadow's VM would roll."
   }
 
   assert {
-    condition     = local.image_document == file("${path.module}/tests/rendered/image_document.cd9bebc.txt")
-    error_message = "The image's document differs from the text shadow's configuration rendered at cd9bebc, so shadow would bake a new image."
+    condition     = local.image_document == file("${path.module}/tests/rendered/image_document.txt")
+    error_message = "The image's document differs from the text rendered for #486, so shadow would bake a new image."
   }
 
   assert {
-    condition     = output.vm.image_key == "edd987af74a11ecf" && base64decode(aws_launch_template.vm.user_data) == local.start_up
-    error_message = "The image key is not shadow's at cd9bebc, edd987af74a11ecf, or the template does not carry the start-up data."
+    condition     = output.vm.image_key == "f09fbdc7b74841e8" && base64decode(aws_launch_template.vm.user_data) == local.start_up
+    error_message = "The image key is not the one rendered for #486, f09fbdc7b74841e8, or the template does not carry the start-up data."
   }
 }
 
@@ -695,6 +695,13 @@ run "another_environment_names_and_tags_everything_by_its_own_prefix_and_name" {
       && strcontains(local.start_up, "--group ithildin-paper-vm --hook ithildin-paper-launch")
     )
     error_message = "The group, the network, the image lookup or the start-up data does not name the environment."
+  }
+
+  # The key is the parent and the two scripts alone, so paper's image carries the key of the
+  # inputs shadow ran, though the component's document names each environment's VM.
+  assert {
+    condition     = output.vm.image_key == "f09fbdc7b74841e8" && strcontains(local.image_document, "name: ithildin-paper-vm\n")
+    error_message = "Paper's image key differs from shadow's for the same build, so paper's image would not carry the key of the inputs shadow ran."
   }
 }
 
