@@ -1495,6 +1495,30 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     guard = page[start : page.index("\n### ", start + 4)]
     assert "No account's id enters a file or an issue." in guard
     assert "for the owner, naming the policy and no account id." in put
+    for said in (
+        "naming the policy and the environment of the account it reached, and no account id.",
+        "listed the expected names, naming no account id.",
+        "Record every run on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no "
+        "account id.",
+        "minutes each took on [#479](https://github.com/l3a0/ithildin-runtime/issues/479), naming no "
+        "account id.",
+    ):
+        assert said in guard, said
+    # Every case of step 5 that stops records paper's put-in-place line first.
+    five_cases = put[put.index("   1. An account name in the first listing") :]
+    five_cases = five_cases[: five_cases.index("\n   4. On paper, once step 5")]
+    for case in five_cases.split("\n   ")[1:]:
+        if "Stop" in case or "stop" in case:
+            assert (
+                "On paper, before stopping, record the line this step's last case asks for." in case
+            ), case[:80]
+    assert "record the line that step 5's last case asks for." in put
+    assert "check it as step 1 does, and run steps 4 and 5 again." in put
+    assert "its key. For each such account:" in put
+    assert (
+        "      4. Where the first item pulled a switch, clear it once the measured minutes have "
+        "passed and execution has journaled `switch_done` naming the pull." in put
+    )
     assert "naming the environment and the policy `ithildin-<e>-broker-key`, and no account id" in (
         section("#### Detach a policy that refuses too much")
     )
