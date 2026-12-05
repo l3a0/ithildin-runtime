@@ -579,7 +579,8 @@ def _key_parts(value: str) -> tuple[str, str]:
     try:
         held = json.loads(value)
     except ValueError:
-        raise _KeyForm() from None
+        held = None
+    # Raised after the handler, so the decode error, which holds the key, is not chained.
     if not isinstance(held, dict) or set(held) != {"key_id", "secret_key"}:
         raise _KeyForm()
     key_id, secret = held["key_id"], held["secret_key"]

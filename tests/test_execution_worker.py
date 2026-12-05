@@ -390,7 +390,7 @@ def test_9_shadow_trades_through_the_simulated_broker_over_a_store_that_is_not_a
     assert world.blobs()
 
 
-# Paper's broker, built under the key read at each decision (#153).
+# Paper's broker, built under the key read at each build of the broker (#153).
 
 KEY = json.dumps({"key_id": "PKTESTKEYID0000000000", "secret_key": "the-test-secret-value"})
 
@@ -444,6 +444,7 @@ def test_9_paper_builds_alpacas_adapter_at_its_fixed_url_reading_the_key_each_ti
             json.dumps({"key_id": "PKTEST", "secret_key": "the-test-secret-value", "x": "1"}),
             "NotTheKeysForm",
         ),
+        ('{"key_id": "PKTEST", "secret_key": "the-test-secret-value"', "NotTheKeysForm"),
         ("other", "RuntimeError"),
     ],
 )
@@ -467,6 +468,15 @@ def test_9_a_key_that_cannot_be_read_halts_the_decision_and_pages_its_code_alone
     assert alarm.reason.endswith(halted.value.reason)
     for said in (halted.value.reason, alarm.reason, alarm.cause):
         assert "the-test-secret-value" not in said and "123456789012" not in said
+    # Raised after its handlers, so no error that holds the key is chained.
+    assert halted.value.__cause__ is None and halted.value.__context__ is None
+
+
+def test_9_a_key_that_is_not_json_chains_no_error_that_holds_it() -> None:
+    """The decode error holds the whole value, so the parse raises after its handler."""
+    with pytest.raises(execution_worker._KeyForm) as raised:
+        execution_worker._key_parts('{"key_id": "PKTEST", "secret_key": "the-test-secret-value"')
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
 
 
 def test_9_a_fault_building_alpacas_adapter_is_not_paged_as_the_key(

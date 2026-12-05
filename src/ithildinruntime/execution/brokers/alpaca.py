@@ -17,14 +17,15 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    position, replaces an order or writes the account's configuration, and
    `_Client` refuses any other before it sends anything.
 4. **Each answer to a submit or a cancel maps to one `Outcome`.** A business
-   refusal, a 400, 403 or 422, is `rejected`, except one that names the
-   client order id, which is how a refusal of a repeated id reads, and is
-   `unknown`. A 429, a 5xx, a redirect and any other answer are `unknown`.
-   Only a connection refused or timed out at its connect step is `not_sent`,
-   since nothing of the request left. A reset, a read timeout and every other
-   failure of the transport raise `BrokerUnavailable`, which the order path
-   reads as an order in doubt. A cancel answered 204 with no body is pending,
-   `accepted` with the id the cancel asked for and no copy.
+   refusal, a 403 or 422, is `rejected`, except one that names the client
+   order id, which is how a refusal of a repeated id reads, and is `unknown`.
+   A 400, a 401, a 429, a 5xx, a redirect and any other answer are `unknown`.
+   Only a connect that timed out, a refused connection and a name that does
+   not resolve are `not_sent`, since nothing of the request left. A reset, a
+   read timeout and every other failure of the transport raise
+   `BrokerUnavailable`, which the order path reads as an order in doubt. A
+   cancel answered 204 with no body is pending, `accepted` with the id the
+   cancel asked for and no copy.
 5. **A read that fails raises `BrokerUnavailable`**, naming the call and the
    type of the error, never a word of Alpaca's. Lists page: the orders by
    `after` and then `after_order_id`, 500 a page, which Alpaca does not let a
@@ -36,8 +37,10 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    `after_order_id` leaves its own row out and goes on in `direction=asc`
    order, that `page_token` works with `direction=asc`, and that the
    activities' `after` reads to the second. #513 measures them. A page that
-   repeats an id an earlier page held reads as a list not whole, so a cursor
-   that does not move on leaves the list in doubt.
+   repeats an id, its own or an earlier page's, ends the list as not whole
+   and is kept as it came, so a cursor that does not move on leaves the list
+   in doubt. The open orders keep every row they can read and end as not
+   whole on one they cannot, so the kill switch still cancels the rest.
 6. **Every page's body is kept whole**, beside the platform's values. A record
    of Alpaca's own keeps its type only in that page, since `BrokerRecord` holds
    the platform's `RecordKind`.
@@ -161,7 +164,7 @@ _KINDS = {
 }
 
 # A business refusal of a submit or a cancel.
-_REFUSALS = frozenset({400, 403, 422})
+_REFUSALS = frozenset({403, 422})
 
 _TIME = re.compile(
     r"(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?(Z|[+-]\d{2}:\d{2})"
@@ -407,8 +410,26 @@ class AlpacaBroker:
         return OrdersRead(tuple(rows), pages, whole)
 
     def open_orders(self) -> OrdersRead:
+        """Every open order, keeping each row that reads.
+
+        A row the adapter cannot read, such as an order placed in dollars,
+        ends the list as not whole rather than failing it, so the kill switch
+        still cancels every other order Alpaca lists by its id.
+        """
         pages, whole = self._order_pages("open_orders", {"status": "open"})
-        return OrdersRead(tuple(_order_rows("open_orders", pages)), pages, whole)
+        rows: list[BrokerOrder] = []
+        for page in pages:
+            try:
+                listed = _list(_json(page.body))
+            except Unreadable:
+                whole = False
+                continue
+            for row in listed:
+                try:
+                    rows.append(_order(row))
+                except Unreadable:
+                    whole = False
+        return OrdersRead(tuple(rows), pages, whole)
 
     def positions(self) -> PositionsRead:
         page = self._page("positions", "/positions", None)

@@ -692,8 +692,8 @@ def test_paper_hands_execution_alone_a_reader_of_its_broker_key(
     assert isinstance(reader, SecretParameter) and parts.key.__name__ == "read"  # type: ignore[union-attr]
     assert reader._name == "/ithildin/paper/broker/key"
     assert reader._client.meta.service_model.service_name == "ssm"
-    # At most two tries, each waiting `SECRET_TIMEOUT` to connect and as long to read, so a
-    # key store that does not answer holds a decision or a kill switch's pass for seconds.
+    # At most two tries, each waiting `SECRET_TIMEOUT` to connect and as long for each next
+    # part of the answer, so a key store that does not answer holds a build for seconds.
     from ithildinruntime.adapters.clients import SECRET_TIMEOUT
 
     config = reader._client.meta.config

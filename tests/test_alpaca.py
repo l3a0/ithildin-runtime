@@ -412,7 +412,8 @@ def test_a_pair_the_gate_approves_no_order_of_is_not_sent() -> None:
     [
         (Reply(403, body(an_error(40310000, "insufficient buying power"))), Outcome.REJECTED),
         (Reply(422, body(an_error(42210000, "qty must be > 0"))), Outcome.REJECTED),
-        (Reply(400, body(an_error(40010000, "made up"))), Outcome.REJECTED),
+        (Reply(400, body(an_error(40010000, "made up"))), Outcome.UNKNOWN),
+        (Reply(401, body(an_error(40110000, "request is not authorized"))), Outcome.UNKNOWN),
         (
             Reply(422, body(an_error(40010001, "client_order_id must be unique"))),
             Outcome.UNKNOWN,
@@ -517,7 +518,8 @@ def test_a_cancel_answered_204_is_pending_with_the_id_it_asked_for() -> None:
     [
         (Reply(422, body(an_error(42210000, "order is not cancelable"))), Outcome.REJECTED),
         (Reply(403, body(an_error(40310000, "forbidden"))), Outcome.REJECTED),
-        (Reply(400, body(an_error(40010000, "bad request"))), Outcome.REJECTED),
+        (Reply(400, body(an_error(40010000, "bad request"))), Outcome.UNKNOWN),
+        (Reply(401, body(an_error(40110000, "request is not authorized"))), Outcome.UNKNOWN),
         (Reply(404, body(an_error(40410000, "order not found"))), Outcome.NOT_FOUND),
         (Reply(429, b""), Outcome.UNKNOWN),
         (Reply(500, b""), Outcome.UNKNOWN),
@@ -695,6 +697,22 @@ def test_a_page_that_repeats_an_id_of_its_own_ends_the_list_not_whole(call) -> N
     found = getattr(made, call)(*([] if call == "open_orders" else [AT - timedelta(days=1)]))
     assert found.whole is False and len(script.asked) == 1
     assert [page.body for page in found.received] == [body(page)]
+
+
+def test_the_open_orders_keep_each_row_they_can_read_and_end_not_whole() -> None:
+    """An order placed in dollars has no qty, and the kill switch still cancels the rest."""
+    dollars = an_order(2, "in-dollars") | {"qty": None, "notional": "100"}
+    made, _ = broker(Reply(200, body([an_order(1, "o-1"), dollars, an_order(3, "o-3")])))
+    found = made.open_orders()
+    assert found.whole is False
+    assert [o.client_order_id for o in found.orders] == ["o-1", "o-3"]
+
+
+def test_the_orders_since_fail_on_a_row_they_cannot_read() -> None:
+    dollars = an_order(2, "in-dollars") | {"qty": None, "notional": "100"}
+    made, _ = broker(Reply(200, body([an_order(1, "o-1"), dollars])))
+    with pytest.raises(BrokerUnavailable, match="Unreadable"):
+        made.orders(AT - timedelta(days=1))
 
 
 def test_a_list_that_fails_on_any_page_raises() -> None:
