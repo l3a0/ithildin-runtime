@@ -242,9 +242,6 @@ def test_each_drill_the_table_of_paths_names_records_a_push_the_tool_records() -
     for _path, _pages, drill in _paths():
         for name in re.findall(r"`([^`]+)`", drill):
             named.append(name)
-            built = "https://github.com/l3a0/ithildin-runtime/issues/489" in drill
-            if name == "move-flag" and built:
-                continue
             assert name in DRILLS, name
             assert DRILLS[name].push, name
     assert named
@@ -298,10 +295,10 @@ def test_each_field_the_runbook_reads_from_a_drill_record_is_one_the_record_hold
     # Paper's gate counts a carried record on the fields the runbook prints with jq. A renamed
     # field prints null, so the record reads as failing and the drill runs again for nothing.
     # The first condition reads a record as passing where it prints true for both held and push,
-    # so a read that drops either would mislead whoever runs it.
+    # so the runbook must hold a read that prints both.
     filters = re.findall(r"\| jq -r (?:'([^']+)'|(\.[^\s`']+))", RUNBOOK.read_text())
     reads = [
-        re.findall(r"\.([a-z_]+)", quoted or bare)
+        re.findall(r"\.([A-Za-z_][A-Za-z0-9_]*)", quoted or bare)
         for quoted, bare in filters
         if re.search(r"\.held\b", quoted or bare)
     ]
