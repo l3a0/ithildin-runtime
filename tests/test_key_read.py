@@ -1555,18 +1555,15 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "Go on to step 5 after any answer, because its listings show whether the policy is "
         "attached." in put
     )
-    # A pull says why, a switch someone else pulled is left to them, and a stop says the
-    # switch stays pulled.
+    # A pull says why, and a stop says the switch stays pulled.
     assert '`--reason "ithildin-<e>-broker-key reached this account, see #479"`' in put
-    assert (
-        "Where a pull already stands, run the fourth item only where that pull carries this "
-        "item's reason." in put
-    )
     assert (
         "and that the account's switch stays pulled, where the first item pulled it, until the "
         "policy is detached from that account and the fourth item clears it" in put
     )
-    assert "carries this item's reason.\n      2. Set `wrong=<that account's id>`" in put
+    assert (
+        "(#every-kill-switch-pull-in-these-steps).\n      2. Set `wrong=<that account's id>`" in put
+    )
     assert (
         "Where it stops, leave any switch the step pulled as it is, and record on [#479]"
         "(https://github.com/l3a0/ithildin-runtime/issues/479) for the owner that the policy "
@@ -1634,8 +1631,15 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     where = section("#### Where these steps run")
     for said in (
         "Five things keep it there, for these steps and for every other sign-in to the "
-        "management account, such as the one that creates an account in each environment's "
-        "setup.",
+        "management account as its root user, such as the one that creates an account in each "
+        "environment's setup.",
+        "such as a security key that needs a touch, or a phone that is not mirrored to or "
+        "controlled from the laptop, and no password manager",
+        "Let any `ithildin switch pull` or `ithildin strategy off` an agent started return first, "
+        "and read its last line, because only that line says whether to cancel at the broker's "
+        "own console.",
+        "A first attach names no hold. Where such a hold outlasts the owner's time at the "
+        "keyboard, step 3 of [Change an account's service control policy]",
         "1. The root user's MFA device is one no agent on the laptop can use",
         "and no password manager on the laptop fills the root password together with its code.",
         "2. Before signing in, stop every agent session on the laptop, whatever it is signed in "
@@ -1654,15 +1658,39 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     signs_in = "signed in as [Where these steps run](#where-these-steps-run) says"
     assert page.count(signs_in) == 2
     assert "signed in to the management account's console as [Where these steps run]" in page
-    # Every pull in the guard steps reads the switch first, leaves another's pull alone, says
-    # why, and clears nothing newer than its own.
+    assert (
+        "1. Signed in to the management account as its root user, as [Where these steps run]"
+        "(#where-these-steps-run) says, create the AWS organization" in page
+    )
+    assert (
+        "The owner sets its console password and MFA device in the IAM console, signed in as "
+        "the management account's root user as [Where these steps run]" in page
+    )
+    for said in (
+        "holds no agent session back once the owner has signed out and quit the browser",
+        "a detach there holds no session back once the owner has signed out and quit the browser",
+    ):
+        assert said in guard, said
+    # Every pull in the guard steps is told apart by its stored time, since `ithildin status`
+    # shows no reason, and a clear waits on every other cause that stood before the pull.
     pulls = section("#### Every kill switch pull in these steps")
     for said in (
-        "Before pulling, read the switch with `ithildin status --account <a>`. Where a pull "
-        "already stands, pull nothing.",
-        "Otherwise leave it to whoever pulled it, and record on [#479]",
-        "2. Otherwise pull with a `--reason` that names the step and [#479]",
-        "Where it shows a pull newer than the step's own, clear nothing",
+        "deletes it whatever pulls stand, so a clear made for these steps could release a stop "
+        "someone pulled for another cause.",
+        "`ithildin status` shows when the standing pull was stored, and not why, so the steps "
+        "tell pulls apart by that stored time.",
+        "Every pull these steps call for, a pull again included, keeps three rules.",
+        "1. Before pulling, run `ithildin status --account <a>`. Where it shows a pull whose "
+        "stored time no step recorded on [#479]",
+        "record that time there as another cause's, and that the switch holds for this step too "
+        "until the step's clear, so whoever clears it for that cause leaves it pulled until then.",
+        "Where `status` cannot read the switch, pull anyway.",
+        "2. Pull with a `--reason` that names the step and [#479]",
+        "Then run `ithildin status --account <a>` again, and record on [#479]",
+        "the stored time it shows, beside the step.",
+        "3. Before the clear the step calls for, run `ithildin status --account <a>`. Clear only "
+        "where it shows the stored time recorded for the step's latest pull, and every other "
+        "cause recorded under the first rule has ended. Otherwise clear nothing,",
     ):
         assert said in pulls, said
     rule = "under [the rule for every pull in these steps](#every-kill-switch-pull-in-these-steps)"
@@ -1692,17 +1720,37 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "or as any principal there that may change a policy" in where
     assert "because its cache under `~/.aws/login/cache/` can mint fresh credentials" in where
     assert "signed in to its console in a private window while no agent session runs" in design
-    assert "Rewrite the trust policy of execution's role or of the VM's role" in deployment
-    assert "Change what the VM boots, by its user data, its root volume" in deployment
+    assert (
+        "Rewrite the trust policy of execution's role or of the VM's role, then assume "
+        "execution's role, through the VM's role where needed." in deployment
+    )
+    assert (
+        "Run code on the VM, by a session, a command, an association, a maintenance window task "
+        "or an instance-connect key, where root reads" in deployment
+    )
+    assert (
+        "Change what the VM boots, by its user data, its root volume, or a new launch template "
+        "version and a refresh, or launch an instance under the VM's instance profile from an "
+        "image of its choosing, or give a running instance that profile or the VM's role, then do "
+        "the same from it." in deployment
+    )
+    assert "let `infra.yml`'s `tofu apply (paper VM)` job boot it" in deployment
     assert "Only the rules that the owner alone merges and that no session approves" in deployment
     assert "approve its run in the `paper-vm` GitHub environment" in deployment
-    assert "or for the owner's root sign-in to the management account" in charter
+    assert (
+        "or while every agent on the laptop is stopped for the owner's root sign-in to the "
+        "management account" in charter
+    )
+    assert "[Where these steps run](what-a-person-runs.md#where-these-steps-run)" in charter
     assert "as long as the root user stays out of every agent's reach" in where
     assert (
         "No agent session reaches it, because none runs while the sign-in is open, and signing "
         "out and quitting the browser leave nothing of the session on the laptop" in design
     )
-    assert "and in its console to create each runtime account |" in design
+    assert (
+        "and in its console for every setup step in the management account, such as creating "
+        "each runtime account |" in design
+    )
     assert (
         "Its password and an MFA device no agent on the laptop can use, which the owner holds."
         in design
