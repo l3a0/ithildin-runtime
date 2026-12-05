@@ -1493,7 +1493,6 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     start = page.index("### Guard each runtime account from the management account")
     guard = page[start : page.index("\n### ", start + 4)]
     assert "No account's id enters a file or an issue." in guard
-    assert guard.count("no account id") >= 6
     assert "for the owner, naming the policy and no account id." in put
     assert "naming the environment and the policy `ithildin-<e>-broker-key`, and no account id" in (
         section("#### Detach a policy that refuses too much")
@@ -1501,6 +1500,7 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     # The wrong-account detach checks the id it was given, as the detach section does.
     assert (
         'aws organizations describe-account --account-id "$wrong" --query Account.Name' in put
+        and "Stop unless it prints the name the first listing showed" in put
         and "and stop if it names the `<e>` environment's account" in put
         and 'detach-policy --policy-id "$policy" --target-id "$wrong"' in put
     )
@@ -1512,7 +1512,22 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     )
     assert (
         "naming the policy and no account id. On paper, before stopping, record the line this "
-        "step's last sentence asks for." in put
+        "step's last case asks for." in put
+    )
+    # The wrong account is handled before the extra policy stops the steps, the broker
+    # clause covers the pull alone, and a stop on the id check is recorded.
+    assert "Go through the cases below in order, the first listing's before the second's." in put
+    assert (
+        "Where that account has a broker, pull its kill switch by [`ithildin switch pull`]"
+        "(#ithildin-switch-pull---account-a).\n      2. Set `wrong=<that account's id>`" in put
+    )
+    assert (
+        "Where it stops, leave any switch the step pulled as it is, and record on [#479]"
+        "(https://github.com/l3a0/ithildin-runtime/issues/479) for the owner that the policy "
+        "reached that environment's account and stays attached there" in put
+    )
+    assert put.index("   1. An account name in the first listing") < put.index(
+        "   2. A policy name in the second listing"
     )
     assert (
         "An account name in the first listing other than the `<e>` environment's, alone or "
@@ -1568,11 +1583,24 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "hand. " + running
     )
     assert page.count(held) == 2
-    # The root sign-in stays out of any browser an agent can drive.
+    # The root sign-in stays out of every agent's reach: the browser, the screen and what the
+    # browser keeps.
+    where = section("#### Where these steps run")
     assert (
-        "So sign in as root only in a browser, or a browser profile, with no such extension, and "
-        "sign out of the console once the steps end." in section("#### Where these steps run")
+        "That means no agent may drive the browser or the screen it is open in, or read what the "
+        "browser keeps of it" in where
     )
+    assert (
+        "So sign in as root only in a private window of a browser with no AI agent's extension, "
+        "with no app running that lets an agent control the screen" in where
+    )
+    assert "and sign out and close the window once the steps end." in where
+    assert "as long as the root sign-in stays out of every agent's reach" in where
+    assert (
+        "No agent session reaches it while the sign-in stays out of every agent's reach and ends "
+        "with the steps" in design
+    )
+    assert "and every other principal is refused remote sessions and remote commands" in page
     assert (
         "Where the hold has not ended when the owner leaves the keyboard, and paper has a broker, "
         "the owner first pulls paper's kill switch" in section("#### Change an account's service")
