@@ -549,6 +549,11 @@ def test_the_clock_check_holds_where_each_server_answered_and_gives_its_offset()
         "held: ask time server 192.0.2.2 the time, over UDP port 123: it answered: the clock is "
         "-1.024000 seconds off it, give or take 0.001500",
     ]
+    fast = drill.clock(SERVERS[:1], _answered(3_000_000, 20))
+    assert [str(line) for line in fast] == [
+        "held: ask time server 192.0.2.1 the time, over UDP port 123: it answered: the clock is "
+        "+3.000000 seconds off it, give or take 0.000020",
+    ]
 
 
 def test_the_clock_check_fails_each_server_that_gave_no_answer_and_says_why() -> None:

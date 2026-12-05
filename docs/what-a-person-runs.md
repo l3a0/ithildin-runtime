@@ -1895,10 +1895,10 @@ Run it in a session on the VM, opened as [Open a session on shadow's VM](#open-a
 | B | close−35 | Every container's asks to the public server, `time.aws.com.` | Nothing, alone |
 | A | close−30 | Every container's asks to the server on the host's own link, `169.254.169.123`, too | The session's decision, in data |
 | Revert | Once data's halt is stored | Nothing. It deletes both blocks | Nothing |
-| C | Once the readings are clean after the revert, no later than close−10 | The host's clock, stepped 5 seconds fast with chrony stopped | Nothing, because data's halt already stopped the session's one decision |
+| C | Once the readings are clean after the revert, no later than close−10 | The host's clock, stepped 3 seconds fast with chrony stopped | Nothing, because data's halt already stopped the session's one decision |
 | The clock unit | After 17:30 New York time | The host's own asks to the link's server, at a start of `ithildin-clock.service` | Nothing, because the session's units have stopped |
 
-Each block is a rule in Docker's `DOCKER-USER` chain, which the traffic of every container passes and the host's own does not, so chrony keeps the clock while the containers lose their servers. No rule names an address of the public server, because AWS moves them. Each block is deleted by its own full rule, never by flushing the chain or by position, because the firewall step's drop that keeps every container from the instance metadata service sits in the same chain, and a flush would hand the VM role's credential to every container. Each block also gets a timer of its own from `systemd-run`, started before the block, which deletes it 25 minutes on, in case the session drops before the revert. Each step that starts a timer, here and in cases C and the clock unit, expects `systemd-run` to print `Running timer as unit: drill-clock-<case>.timer`, where `<case>` is `b`, `a`, `c` or `host`. Where it refuses because the unit is already loaded, a run earlier on the same boot left it, and the line changed nothing: clear it with `sudo systemctl stop drill-clock-<case>.timer` and `sudo systemctl reset-failed drill-clock-<case>.service drill-clock-<case>.timer`, and run the line again. A revert deletes each block before it stops the block's timer, so a dropped session never leaves a block with no timer, and a timer that fires on a block already gone fails and changes nothing. A reboot clears both blocks. Every listing of the chain below expects the metadata drop, `-A DOCKER-USER -d 169.254.169.254/32 -j DROP`. Where a listing no longer shows it, put it back at once with the firewall step's own rule, `sudo iptables -w 30 -I DOCKER-USER 1 -d 169.254.169.254/32 -j DROP`, and record the drill as failed.
+Each block is a rule in Docker's `DOCKER-USER` chain, which the traffic of every container passes and the host's own does not, so chrony keeps the clock while the containers lose their servers. No rule names an address of the public server, because AWS moves them. Each block is deleted by its own full rule, never by flushing the chain or by position, because the firewall step's drop that keeps every container from the instance metadata service sits in the same chain, and a flush would hand the VM role's credential to every container. Each block also gets a timer of its own from `systemd-run`, started before the block, which deletes it 25 minutes on, in case the session drops before the revert. Each step that starts a timer, here and in cases C and the clock unit, expects `systemd-run` to print `Running timer as unit: drill-clock-<case>.timer`, where `<case>` is `b`, `a`, `c` or `host`. Where it refuses because the unit is already loaded, a run earlier on the same boot left it, and the line changed nothing. A timer still waiting from that run leaves its block in place, so list the chain and delete that case's block by its full rule for as long as the listing shows it. Then clear the units with `sudo systemctl stop drill-clock-<case>.timer` and `sudo systemctl reset-failed drill-clock-<case>.service drill-clock-<case>.timer`, and run the line again. Each line checks the chain before it inserts, so a line run twice adds one block. A revert deletes each block before it stops the block's timer, so a dropped session never leaves a block with no timer, and a timer that fires on a block already gone fails and changes nothing. A reboot clears both blocks. Every listing of the chain below expects the metadata drop, `-A DOCKER-USER -d 169.254.169.254/32 -j DROP`. Where a listing no longer shows it, put it back at once with the firewall step's own rule, `sudo iptables -w 30 -I DOCKER-USER 1 -d 169.254.169.254/32 -j DROP`, and record the drill as failed.
 
 1. **Check each container reaches both servers**, at the session's start or any time before close−35. Execution records a reading only when it halts on the clock, so a healthy reading of its own is recorded nowhere, and this is the record that its container reaches both servers.
 
@@ -1906,11 +1906,11 @@ Each block is a rule in Docker's `DOCKER-USER` chain, which the traffic of every
    for c in $(sudo docker ps --format '{{.Names}}' | grep -e '^ithildin-data-' -e '^ithildin-execution-' -e '^ithildin-monitoring-'); do echo "== $c"; sudo docker exec "$c" python -m ithildinruntime.runtime.drill clock --container "$c"; echo "exit $?"; done
    ```
 
-   Expect 6 blocks, two for each of data, execution and monitoring, each ending with `exit 0` and holding two lines starting `held`, one for each server. Each line gives the clock's offset from that server and its error, and expect each offset within 0.25 seconds, the near bound, while chrony keeps the clock. A line starting `FAILED` names why that server gave no answer, and the drill stops there, recorded as failed.
+   Expect 6 blocks, two for each of data, execution and monitoring, each ending with `exit 0` and holding two lines starting `held`, one for each server. Each line gives the clock's offset from that server and its error, and expect each offset, plus its error, within 0.25 seconds, the near bound, while chrony keeps the clock. A line starting `FAILED` names why that server gave no answer, and the drill stops there, recorded as failed.
 2. **Case B, at close−35.** Cut every container off from the public server, by dropping its asks to every address but the link's server, once the timer that deletes the block has started. Then list the chain, and expect the block's line, `-A DOCKER-USER ! -d 169.254.169.123/32 -p udp -m udp --dport 123 -j DROP`, and the metadata drop, `-A DOCKER-USER -d 169.254.169.254/32 -j DROP`.
 
    ```bash
-   sudo systemd-run --on-active=25min --unit drill-clock-b /usr/sbin/iptables -w 30 -D DOCKER-USER -p udp --dport 123 ! -d 169.254.169.123 -j DROP && sudo iptables -w 30 -I DOCKER-USER -p udp --dport 123 ! -d 169.254.169.123 -j DROP
+   sudo systemd-run --on-active=25min --unit drill-clock-b /usr/sbin/iptables -w 30 -D DOCKER-USER -p udp --dport 123 ! -d 169.254.169.123 -j DROP && { sudo iptables -w 30 -C DOCKER-USER -p udp --dport 123 ! -d 169.254.169.123 -j DROP 2>/dev/null || sudo iptables -w 30 -I DOCKER-USER -p udp --dport 123 ! -d 169.254.169.123 -j DROP; }
    sudo iptables -S DOCKER-USER
    ```
 
@@ -1918,7 +1918,7 @@ Each block is a rule in Docker's `DOCKER-USER` chain, which the traffic of every
 3. **Case A, at close−30.** Start its timer, then cut the link's server too. Then list the chain, and expect the new line, `-A DOCKER-USER -d 169.254.169.123/32 -p udp -m udp --dport 123 -j DROP`, above case B's.
 
    ```bash
-   sudo systemd-run --on-active=25min --unit drill-clock-a /usr/sbin/iptables -w 30 -D DOCKER-USER -p udp --dport 123 -d 169.254.169.123 -j DROP && sudo iptables -w 30 -I DOCKER-USER -p udp --dport 123 -d 169.254.169.123 -j DROP
+   sudo systemd-run --on-active=25min --unit drill-clock-a /usr/sbin/iptables -w 30 -D DOCKER-USER -p udp --dport 123 -d 169.254.169.123 -j DROP && { sudo iptables -w 30 -C DOCKER-USER -p udp --dport 123 -d 169.254.169.123 -j DROP 2>/dev/null || sudo iptables -w 30 -I DOCKER-USER -p udp --dport 123 -d 169.254.169.123 -j DROP; }
    sudo iptables -S DOCKER-USER
    ```
 
@@ -1930,7 +1930,7 @@ Each block is a rule in Docker's `DOCKER-USER` chain, which the traffic of every
    ```
 
    Other pages a halted decision brings, which step 3 of [Drill a stored halt](#drill-a-stored-halt) lists, may come too and need no action. A halt on the clock stops its own decision alone and needs no clear, as [What to do about a halt on the clock](#what-to-do-about-a-halt-on-the-clock) says. A replay of the decision judges the reading the snapshot holds, so it halts the same way and the comparison with the replay finds no difference.
-5. **Revert, once data's halt is stored.** Delete each block by its full rule, then stop both timers, and list the chain. Where a delete says the rule does not exist, its timer already deleted it. Expect no line naming `--dport 123`, and the metadata drop still there.
+5. **Revert, once data's halt is stored.** Delete each block by its full rule, then stop both timers, and list the chain. Where a delete says the rule does not exist, its timer already deleted it, and the stop then says that timer is not loaded. Expect no line naming `--dport 123`, and the metadata drop still there. Where a line naming `--dport 123` remains, delete it again by its full rule until none does.
 
    ```bash
    sudo iptables -w 30 -D DOCKER-USER -p udp --dport 123 -d 169.254.169.123 -j DROP
@@ -1939,30 +1939,30 @@ Each block is a rule in Docker's `DOCKER-USER` chain, which the traffic of every
    sudo iptables -S DOCKER-USER
    ```
 
-   Then read monitoring's `CLOCK` lines, one every 10 seconds from each monitoring container, from the time of the deletes. Expect a line where both servers' `failed` reads `None` within 128 seconds of the deletes, two of the public server's 64-second intervals. A failed ask is asked again after 2 seconds and then each time twice as long, so the link's server answers within about 17 seconds.
+   Then read monitoring's `CLOCK` lines, one every 10 seconds from each of the two monitoring containers, from the time of the deletes, one container at a time, because both write the same lines and share each page. Expect from each a line where both servers' `failed` reads `None` within 128 seconds of the deletes, and no failed line after it, two of the public server's 64-second intervals. A failed ask is asked again after 2 seconds and then each time twice as long, so the link's server answers within about 17 seconds.
 
    ```bash
-   sudo journalctl --since "<UTC time of the deletes>" --output short-iso | grep ' CLOCK {' | sed 's/^.* CLOCK //' | python3 -c 'import json, sys; [print(r["read_at"], [[a["server"], a["age_us"], a["offset_us"], a["failed"]] for a in r.get("answers") or []]) for r in map(json.loads, sys.stdin)]'
+   for i in 1 2; do echo "== monitoring $i"; sudo journalctl -u "ithildin-monitoring@$i" --since "<UTC time of the deletes>" --output short-iso | grep ' CLOCK {' | sed 's/^.* CLOCK //' | python3 -c 'import json, sys; [print(r["read_at"], [[a["server"], a["age_us"], a["offset_us"], a["failed"]] for a in r.get("answers") or []]) for r in map(json.loads, sys.stdin)]'; done
    ```
 
-6. **Case C, once step 5's readings are clean, and no later than close−10.** Data's halt has already stopped the session's one decision, so a step of the clock halts nothing. Monitoring's watch still reads the clock, because its loop runs until the run's stop is stored after the close, and the stop ends it. Start a timer that starts chrony again 10 minutes on, in case the session drops, so the clock is back before execution's read after the close, five minutes past it. Then stop chrony and step the clock 5 seconds fast.
+6. **Case C, once step 5's readings are clean, and no later than close−10.** Data's halt has already stopped the session's one decision, so a step of the clock halts nothing. Monitoring's watch still reads the clock, because its loop runs until the run's stop is stored after the close, and the stop ends it. Start a timer that starts chrony again 10 minutes on, in case the session drops, so the clock is back before execution's read after the close, five minutes past it. Then stop chrony and step the clock 3 seconds fast. Three seconds is past the bound of 1 second, and short of the 5 seconds a handler must wait past the account's lease before it takes the lease over, so even a second host beside this one could not take the lease early.
 
    ```bash
-   sudo systemd-run --on-active=10min --unit drill-clock-c /usr/bin/systemctl start chrony.service && sudo systemctl stop chrony.service && sudo date -s '+5 seconds'
+   sudo systemd-run --on-active=10min --unit drill-clock-c /usr/bin/systemctl start chrony.service && sudo systemctl stop chrony.service && sudo date -s '+3 seconds'
    ```
 
-   Expect, within about 10 seconds, a page for each server titled `ithildin shadow: monitoring.clock:169.254.169.123:offset` and `ithildin shadow: monitoring.clock:time.aws.com.:offset`, each naming the clock about 5 seconds `fast against` that server. Then start chrony again. Its `makestep 1 3` steps a clock more than a second off in its first three updates after a start, so it steps the clock back. Expect `chronyc -n tracking` to show a reference of `169.254.169.123` within about a minute, and step 5's read of `CLOCK` lines, from the time of the start, to show both servers' `offset_us` back within 250000 within 128 seconds. Stop the timer once chrony runs, so it does not fire later.
+   Expect, within about 10 seconds, a page for each server titled `ithildin shadow: monitoring.clock:169.254.169.123:offset` and `ithildin shadow: monitoring.clock:time.aws.com.:offset`, each naming the clock about 3 seconds `fast against` that server. Then start chrony again. Its `makestep 1 3` steps a clock more than a second off in its first three updates after a start, so it steps the clock back. `chronyc waitsync` waits up to a minute for chrony to choose its source. Expect `chronyc -n tracking` to show a reference of `169.254.169.123` within about a minute, and step 5's read of `CLOCK` lines, from the time of the start, to show both servers' `offset_us` back within 250000 within 128 seconds. Stop the timer once chrony runs, so it does not fire later.
 
    ```bash
    sudo systemctl start chrony.service
    sudo systemctl stop drill-clock-c.timer
-   chronyc -n tracking
+   chronyc waitsync 12 0 0 5; chronyc -n tracking
    ```
 
 7. **The clock unit's drill, after 17:30 New York time**, once the stop timer has stopped the session's units. It shows that a VM whose chrony cannot reach the link's server pages and stays out of service. Start a timer that deletes the block 25 minutes on, in case the session drops, then drop the host's own asks to the link's server, and list the chain. Expect the block's line, `-A OUTPUT -d 169.254.169.123/32 -p udp -m udp --dport 123 -j DROP`, and the firewall step's rule that keeps the instance metadata service to root, a line holding `-d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT`. Where that rule is missing, put it back at once with `sudo iptables -w 30 -I OUTPUT 1 -d 169.254.169.254/32 -m owner ! --uid-owner 0 -j REJECT`, and record the drill as failed. Then restart chrony, and stop the clock unit, which stops the hook with it. Then start the hook, which runs the clock step again before it.
 
    ```bash
-   sudo systemd-run --on-active=25min --unit drill-clock-host /usr/sbin/iptables -w 30 -D OUTPUT -d 169.254.169.123 -p udp --dport 123 -j DROP && sudo iptables -w 30 -I OUTPUT -d 169.254.169.123 -p udp --dport 123 -j DROP
+   sudo systemd-run --on-active=25min --unit drill-clock-host /usr/sbin/iptables -w 30 -D OUTPUT -d 169.254.169.123 -p udp --dport 123 -j DROP && { sudo iptables -w 30 -C OUTPUT -d 169.254.169.123 -p udp --dport 123 -j DROP 2>/dev/null || sudo iptables -w 30 -I OUTPUT -d 169.254.169.123 -p udp --dport 123 -j DROP; }
    sudo iptables -S OUTPUT
    sudo systemctl restart chrony.service
    sudo systemctl stop ithildin-clock.service
@@ -1981,24 +1981,26 @@ Each block is a rule in Docker's `DOCKER-USER` chain, which the traffic of every
    systemctl is-active ithildin-clock.service ithildin-hook.service
    ```
 
-8. **Report the clock on shadow.** The rate of a false halt, which costs a decision its exits too, is not known until shadow has measured how often each server fails. So read each server's asks, its failed asks, its oldest answer and its largest offset, in microseconds, for each day the VM in service holds `CLOCK` lines of, and post the table on [#166](https://github.com/l3a0/ithildin-runtime/issues/166) with the drill's day marked. The counts start again with each container, so a day's count is the largest any one monitoring container reached.
+8. **Report the clock on shadow.** The rate of a false halt, which costs a decision its exits too, is not known until shadow has measured how often each server fails. So read each server's asks, its failed asks, its oldest answer and its largest offset, in microseconds, for each day the VM in service holds `CLOCK` lines of, where `none` means the server never answered that day, and post the table on [#166](https://github.com/l3a0/ithildin-runtime/issues/166) with the drill's day marked. The counts start again with each container, so a day's count is the largest any one monitoring container reached.
 
    ```bash
    sudo journalctl --output short-iso | grep ' CLOCK {' | sed 's/^.* CLOCK //' | python3 -c 'import json, sys
    rows = {}
+   most = lambda x, y: y if x is None else x if y is None else max(x, y)
    for r in map(json.loads, sys.stdin):
        for a in r.get("answers") or []:
            key = (r["read_at"][:10], a["server"])
-           got = [a.get("asks") or 0, a.get("failures") or 0, a.get("age_us") or 0, abs(a.get("offset_us") or 0)]
-           rows[key] = [max(x, y) for x, y in zip(rows.get(key, got), got)]
+           offset = a.get("offset_us")
+           got = [a.get("asks") or 0, a.get("failures") or 0, a.get("age_us"), None if offset is None else abs(offset)]
+           rows[key] = [most(x, y) for x, y in zip(rows.get(key, got), got)]
    for key in sorted(rows):
-       print(*key, *rows[key], sep="\t")'
+       print(*key, *("none" if v is None else v for v in rows[key]), sep="\t")'
    ```
 
 Record two drills from the `main` checkout on the laptop, as [Record a drill](#record-a-drill) says, once the session's units have stopped, both with that session's date.
 
 1. `--drill clock --session <YYYY-MM-DD> --outcome held --push arrived` where every expectation of steps 1 to 7 held: each container reached both servers, each fault page came, data's halt named both servers with the reading in its snapshot, the readings came back clean after the revert and after case C, and the clock unit paged and came back. Record `--outcome failed` otherwise, with `--push missing` where a fault page never came, and say which expectation did not hold.
-2. `--drill clock-near --session <YYYY-MM-DD> --outcome held --push arrived` where both near pages of steps 2 and 3 came before their fault pages. No decision runs between a near page and its fault page, so the drill cannot show that nothing halts on one, and `tests/test_monitoring.py`'s `test_each_fault_and_warning_of_a_reading` holds that instead. Record `--outcome failed` otherwise, in the same way.
+2. `--drill clock-near --session <YYYY-MM-DD> --outcome held --push arrived` where both near pages of steps 2 and 3 came before their fault pages. No decision runs between a near page and its fault page, so the drill cannot show that nothing halts on one. `tests/test_clock.py`'s `test_5_each_bound_for_each_server` holds that instead, since a reading short of the bound faults nothing. Record `--outcome failed` otherwise, in the same way.
 
 A note cannot name the public server by its host name, because the command refuses a note holding what has the form of an address. Call it the public server, and the other the link's server.
 
