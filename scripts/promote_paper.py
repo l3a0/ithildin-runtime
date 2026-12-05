@@ -4,7 +4,8 @@ promote.yml's `promote` job runs this on a schedule, in the `paper-promotion` Gi
 environment, with the promotion role in paper's account, which reads shadow's records across
 accounts. docs/architecture/07-deployment.md's environment rule 1 lists the steps, and
 `ithildinruntime.runtime.promotion` holds each that reads or writes a bucket, except step 8's
-read of paper's controls, which `runtime.ithildin.clearance.hold` makes. It takes these in
+read of paper's controls, which `runtime.ithildin.clearance.hold` makes, and step 7's reads of
+GitHub and `git`. It takes these in
 this order.
 
 1. **Shadow's newest finished session names a digest.** One digest a run.
@@ -19,20 +20,25 @@ this order.
 6. **The commit's apply to paper passed**, where the commit changes a file that starts
    infra.yml's push run, read once with scripts/deploy_shadow.py's `starts_the_apply` and
    scripts/wait_for_checks.py's rules. An apply still running waits for a later slot. Paper's
-   session-start check refuses a release whose routes need a rule paper lacks. Where the push
-   ran `tofu apply (paper VM)`, that job passed too, so paper runs a release on the host
-   files that push applied. A push that never ran it, because it changed nothing paper's VM
-   reads or came before the job existed, passes, even where an earlier push's paper VM job
-   is unapplied, which #518 closes. One that failed, or waits for the owner's
-   approval in `paper-vm`, refuses and pages, because only the owner clears it.
-7. **Neither shadow's bucket nor paper's blocks the digest**, and a block read that fails
+   session-start check refuses a release whose routes need a rule paper lacks.
+7. **Paper's VM runs the host files the digest's commit holds**, on every digest, whether or
+   not its commit started an infra.yml run. It finds the commit V of the newest
+   `tofu apply (paper VM)` attempt that passed, in infra.yml's push and dispatch runs on
+   `main`, newest first, a page at a time, and compares `HOST_PATHS` at V with the digest's
+   commit D through `git`, so the job checks out the whole history. A match passes. Where D
+   is an ancestor of V, paper's VM is ahead and the run waits, since shadow's next digest
+   promotes. Where it is behind, the run waits while a paper VM attempt newer than V is in
+   flight, and otherwise refuses and pages, naming V and the newest attempt that waits for
+   the owner's approval or failed before its `Apply` step. An attempt newer than V that
+   failed after its `Apply` step started refuses, since the host files are then unknown.
+8. **Neither shadow's bucket nor paper's blocks the digest**, and a block read that fails
    refuses.
-8. **Paper is clear**: no open halt, loss stop, kill switch, override or lease held by a
+9. **Paper is clear**: no open halt, loss stop, kill switch, override or lease held by a
    lost VM.
-9. **Neither bucket blocks it still**, because a rollback can land while the run reads.
-10. **The promotion record exists**, created only where none exists, holding the counts. A
+10. **Neither bucket blocks it still**, because a rollback can land while the run reads.
+11. **The promotion record exists**, created only where none exists, holding the counts. A
     re-run finds its own and goes on where it names the same digest.
-11. **Paper's pin names the digest.**
+12. **Paper's pin names the digest.**
 
 Runs take turns in promote.yml's `promote-paper` concurrency group, which cancels none
 halfway. Each run reports to the promotion check: a 1 to `Ran`, and for a refusal a 1 to
@@ -45,21 +51,23 @@ AWS CLI, boto3, gh or healthchecks.io printed, which can name an account.
 Before the first step, a run whose own commit is not `main`'s head promotes nothing and
 reports nothing, so a re-run of an older night's run never judges with older code.
 
-Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, with the run's id and
-attempt in `RUN`, the run's commit in `COMMIT` and healthchecks.io's read-only key in
-`HEALTHCHECKS_READ_KEY`.
+Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, from a checkout of
+`main` with its whole history, with the run's id and attempt in `RUN`, the run's commit in
+`COMMIT` and healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from typing import NamedTuple
 
 import wait_for_checks
 from deploy_shadow import APPLY_WORKFLOW, SIGNER, starts_the_apply
@@ -72,10 +80,32 @@ from ithildinruntime.runtime.promotion import Check, NotYet, Reason, Refused
 
 # The jobs of the push's apply run that must pass before paper takes its digest, each by its name.
 APPLY_JOBS = ("tofu apply (paper)",)
-# Paper's VM job, which must pass where the push ran it, and the unprivileged job that says
-# whether it runs. infra.yml names both, and tests/test_promote_paper.py holds them equal.
+# Paper's VM job, whose newest passed attempt names the commit paper's VM was built from, and
+# the unprivileged job that says whether it runs, which a run from before the job lacks too.
+# infra.yml names both, and tests/test_promote_paper.py holds them equal.
 VM_JOB = "tofu apply (paper VM)"
 VM_INPUTS_JOB = "paper VM inputs"
+# The paper VM job's step that changes paper's VM. An attempt that failed before it changed
+# nothing, and one that failed after it started leaves the VM's host files unknown.
+APPLY_STEP = "Apply"
+# What a release meets on paper's VM: the host files the VM fetches at the commit its job
+# finds, and the Ubuntu release the VM's image and every release's base image follow. The
+# rest of what infra/ci/paper_vm_inputs.py reads changes how the VM is built, not what a
+# release meets. tests/test_promote_paper.py holds the host files to the job's pathspec, and
+# every path to one that sends a change to the job.
+HOST_PATHS = (
+    "host/ithildin_host.py",
+    "host/ithildin_provision.py",
+    "host/paper/",
+    ".ubuntu-version",
+)
+# The events of the runs on main that can run the paper VM job.
+VM_EVENTS = ("push", "workflow_dispatch")
+# A job's statuses before it finishes, other than `waiting`, which is the owner's approval.
+IN_FLIGHT = ("queued", "in_progress", "pending", "requested")
+# The runs read a page at a time, since the scan stops at the newest passed attempt.
+RUNS_PER_PAGE = 20
+COMMIT_ID = re.compile(r"[0-9a-f]{40}")
 # The promotion check's namespace, which infra/modules/bootstrap's alarms read and the
 # promotion role alone may write.
 NAMESPACE = "Ithildin/Promotion"
@@ -167,38 +197,117 @@ class Healthchecks:
         return downs
 
 
-def vm_applied(jobs: Sequence[Mapping]) -> None:
-    """Pass where the push's paper VM job passed or never ran, wait while it runs, else refuse.
+class VmBuild(NamedTuple):
+    """The newest paper VM attempt that passed, and what the scan met on its way to it.
 
-    A job the owner has not approved waits in `paper-vm` as `waiting`, and only the owner
-    clears it, so it refuses and pages rather than waiting for a later slot. A run made before
-    the job existed lists neither it nor the job that gates it, and passes.
+    `in_flight` and `met` name an attempt newer than the one that passed: the newest still
+    running, and the newest that waits for the owner's approval or failed before `Apply`.
     """
-    named = {job.get("name"): job for job in jobs}
-    vm, gate = named.get(VM_JOB), named.get(VM_INPUTS_JOB)
-    if vm is None:
-        if gate is None:
-            print(f"pass: the push's {APPLY_WORKFLOW} run predates its {VM_JOB} job")
-            return
-        raise NotYet(f"{APPLY_WORKFLOW}'s {VM_JOB} job for the push is not listed yet")
-    if vm.get("status") == "waiting":
-        raise Refused(
-            Reason.CHECK_FAILED,
-            f"{APPLY_WORKFLOW}'s {VM_JOB} job for the push waits for the owner's approval",
+
+    commit: str
+    run: int
+    in_flight: str | None = None
+    met: str | None = None
+
+
+def _apply_started(job: Mapping) -> bool:
+    """Whether a finished attempt's `Apply` step started, and so may have changed the VM.
+
+    GitHub lists no step for a job that never reached a runner, such as one the owner
+    rejected, and lists a step it never reached as `skipped`. A list it cannot read counts as
+    started, so the step refuses rather than read the VM as unchanged.
+    """
+    steps = job.get("steps")
+    if not steps:
+        return False
+    named = [s for s in steps if isinstance(s, Mapping) and s.get("name") == APPLY_STEP]
+    if len(named) != 1:
+        return True
+    (step,) = named
+    if step.get("status") in ("queued", "pending"):
+        return False
+    return not (step.get("status") == "completed" and step.get("conclusion") == "skipped")
+
+
+def vm_build(read: Callable[[str], Mapping], repo: str) -> VmBuild:
+    """Find the commit paper's VM was built from, newest run first, one page at a time.
+
+    A paper VM attempt passes only after its rollout finds the group on the template's
+    newest version, and only on `main`'s head, so the newest that passed names the commit
+    paper's VM was built from. Each run's jobs are read with `filter=all`, since GitHub
+    otherwise lists only the latest attempt, and a re-run refused as not `main`'s head would
+    hide an earlier attempt that failed during its rollout.
+    """
+    in_flight = met = None
+    page = 1
+    while True:
+        found = read(
+            f"repos/{repo}/actions/workflows/{APPLY_WORKFLOW}/runs"
+            f"?branch=main&per_page={RUNS_PER_PAGE}&page={page}"
         )
-    if vm.get("status") != "completed":
-        raise NotYet(f"{APPLY_WORKFLOW}'s {VM_JOB} job for the push has not finished")
-    if vm.get("conclusion") == "success":
-        return
-    # A skip passes only where the gate ran and said the push changes nothing paper's VM
-    # reads. A gate that failed skips the job too, with the change unapplied.
-    if vm.get("conclusion") == "skipped" and (gate or {}).get("conclusion") == "success":
-        print(f"pass: the push changed nothing {VM_JOB} applies")
-        return
-    raise Refused(
-        Reason.CHECK_FAILED,
-        f"{APPLY_WORKFLOW}'s {VM_JOB} job for the push concluded {vm.get('conclusion')}",
-    )
+        runs = found.get("workflow_runs") if isinstance(found, Mapping) else None
+        if not isinstance(runs, list):
+            raise Refused(
+                Reason.READ_FAILED, f"GitHub's list of {APPLY_WORKFLOW}'s runs holds none"
+            )
+        if not runs:
+            raise Refused(Reason.CHECK_FAILED, f"no {VM_JOB} job on main has passed")
+        for run in runs:
+            # GitHub ignores a filter it does not know, so the run itself is checked.
+            if not isinstance(run, Mapping) or (
+                run.get("event") not in VM_EVENTS
+                or run.get("head_branch") != "main"
+                or run.get("path") != f".github/workflows/{APPLY_WORKFLOW}"
+            ):
+                continue
+            ran = run.get("id")
+            jobs = read(f"repos/{repo}/actions/runs/{ran}/jobs?filter=all&per_page=100")
+            listed = jobs.get("jobs") if isinstance(jobs, Mapping) else None
+            if not isinstance(listed, list) or jobs.get("total_count") != len(listed):
+                raise Refused(
+                    Reason.READ_FAILED, f"GitHub's list of run {ran}'s jobs is not one whole page"
+                )
+            names = {job.get("name") for job in listed if isinstance(job, Mapping)}
+            attempts = sorted(
+                (j for j in listed if isinstance(j, Mapping) and j.get("name") == VM_JOB),
+                key=lambda j: j.get("run_attempt") or 0,
+                reverse=True,
+            )
+            if not attempts:
+                # GitHub lists a job only once the jobs it needs have finished, so a run that
+                # lists the gate, or has not finished, may still run the VM job.
+                if VM_INPUTS_JOB in names or run.get("status") != "completed":
+                    in_flight = in_flight or f"run {ran}'s {VM_JOB} job, not listed yet"
+                    continue
+                raise Refused(
+                    Reason.CHECK_FAILED,
+                    f"no {VM_JOB} job on main has passed since run {ran}, which predates it",
+                )
+            for job in attempts:
+                where = f"run {ran}'s {VM_JOB} job, attempt {job.get('run_attempt')}"
+                status, conclusion = job.get("status"), job.get("conclusion")
+                if status in IN_FLIGHT:
+                    in_flight = in_flight or where
+                elif status == "waiting":
+                    met = met or f"{where}, which waits for the owner's approval"
+                elif status != "completed":
+                    raise Refused(Reason.READ_FAILED, f"{where} has a status the step cannot read")
+                elif conclusion == "success":
+                    commit = run.get("head_sha")
+                    if not isinstance(commit, str) or not COMMIT_ID.fullmatch(commit):
+                        raise Refused(Reason.READ_FAILED, f"GitHub gave run {ran} no commit")
+                    return VmBuild(commit, ran, in_flight, met)
+                elif conclusion == "skipped":
+                    continue
+                elif _apply_started(job):
+                    raise Refused(
+                        Reason.CHECK_FAILED,
+                        f"{where} concluded {conclusion} after its {APPLY_STEP} step started, "
+                        "so the host files paper's VM runs are unknown",
+                    )
+                else:
+                    met = met or f"{where}, which concluded {conclusion} before {APPLY_STEP}"
+        page += 1
 
 
 class Promote:
@@ -216,10 +325,12 @@ class Promote:
         run: Run = _run,
         read_apply: Callable[[str, str], list[Mapping] | None] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        git: Run = lambda args: _run(["git", *args]),
     ) -> None:
         self.repo, self.run_id = repo, run_id
         self.shadow, self.paper, self.checks = shadow, paper, checks
         self.put_pin, self.report, self.run, self.now = put_pin, report, run, now
+        self.git = git
         self.read_apply = read_apply or (
             lambda repo, commit: wait_for_checks.ci_jobs(repo, commit, APPLY_WORKFLOW)
         )
@@ -297,7 +408,54 @@ class Promote:
             raise NotYet(f"{APPLY_WORKFLOW}'s {named} job for the push has not finished")
         if state == "fail":
             raise Refused(Reason.CHECK_FAILED, f"{APPLY_WORKFLOW}'s {named} job did not pass")
-        vm_applied(jobs or [])
+
+    def _api(self, path: str) -> Mapping:
+        done = self.run(["gh", "api", path])
+        if done.returncode != 0:
+            raise Refused(
+                Reason.READ_FAILED, f"GitHub's API did not answer a read of {APPLY_WORKFLOW}'s runs"
+            )
+        try:
+            return json.loads(done.stdout)
+        except ValueError:
+            raise Refused(
+                Reason.READ_FAILED, "GitHub's API answered with what is not JSON"
+            ) from None
+
+    def host_files(self) -> None:
+        built = vm_build(self._api, self.repo)
+        vm, digest = built.commit, self.commit
+        if not COMMIT_ID.fullmatch(digest):
+            raise Refused(Reason.READ_FAILED, "the digest's commit is not a commit id git reads")
+        # Only the step's own lines are printed, never git's, as the docstring says.
+        diff = self.git(["diff", "--name-only", vm, digest, "--", *HOST_PATHS])
+        if diff.returncode != 0:
+            raise Refused(
+                Reason.READ_FAILED, f"git could not compare {vm} with the digest's commit"
+            )
+        if not diff.stdout.strip():
+            print(f"pass: paper's VM, built from {vm}, runs the digest's commit's host files")
+            return
+        ahead = self.git(["merge-base", "--is-ancestor", digest, vm])
+        if ahead.returncode == 0:
+            raise NotYet(
+                f"paper's VM runs the host files of {vm}, a later commit than the digest's, "
+                "so shadow's next digest promotes"
+            )
+        if ahead.returncode != 1:
+            raise Refused(
+                Reason.READ_FAILED, f"git could not say whether {vm} follows the digest's commit"
+            )
+        if built.in_flight is not None:
+            raise NotYet(
+                f"paper's VM runs the host files of {vm}, older than the digest's, "
+                f"and {built.in_flight} has not finished"
+            )
+        raise Refused(
+            Reason.CHECK_FAILED,
+            f"paper's VM runs the host files of {vm}, older than the digest's commit's"
+            + (f", and the newest paper VM job since is {built.met}" if built.met else ""),
+        )
 
     def not_blocked(self) -> None:
         promotion.not_blocked(self.shadow, self.digest, SHADOW.bucket)
@@ -332,6 +490,7 @@ class Promote:
             ("shadow holds a deploy record for the digest", self.deploy_record),
             ("the digest is attested by sign.yml on main for its commit", self.attested),
             ("the commit's apply to paper, where it has one, passed", self.apply),
+            ("paper's VM runs the host files the digest's commit holds", self.host_files),
             ("neither shadow's bucket nor paper's blocks the digest", self.not_blocked),
             ("paper is clear", self.clear),
             ("neither bucket blocks the digest still", self.not_blocked),
