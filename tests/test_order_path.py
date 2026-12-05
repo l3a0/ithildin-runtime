@@ -1874,14 +1874,16 @@ def test_8_the_cutoff(later: str, by: timedelta, read: str, quoted: bool) -> Non
         assert world.send() is OrderState.ACKNOWLEDGED
 
 
-@pytest.mark.parametrize("quoted", [False, True])
 @pytest.mark.parametrize("by", [-MICRO, timedelta(0), MICRO])
 @pytest.mark.parametrize("read", READS)
-def test_8_an_order_for_the_day_goes_out_until_its_sessions_close(
-    by: timedelta, read: str, quoted: bool
-) -> None:
+def test_8_an_order_for_the_day_goes_out_until_its_sessions_close(by: timedelta, read: str) -> None:
+    """Its quote is good for an hour, so the close is what ends it, not the quote's age.
+
+    A market order for the day needs a quote, because the gate halts on one whose
+    instrument the snapshot holds none of.
+    """
     made = order(1, 2, kind=OrderType.MARKET, tif=TimeInForce.DAY)
-    world = World(orders=(made,), snapshot=marked_at(quoted), caps=gates.caps(moc_cutoff=390))
+    world = World(orders=(made,), snapshot=marked_at(True), caps=gates.caps(moc_cutoff=390))
     moved(world, read, gates.CLOSE + by)
     if by > timedelta(0):
         halted(world, "its session's close")
@@ -1893,7 +1895,7 @@ def test_8_an_order_for_the_day_goes_out_until_its_sessions_close(
 
 def test_8_an_order_for_the_day_is_not_tried_past_its_sessions_close() -> None:
     made = order(1, 2, kind=OrderType.MARKET, tif=TimeInForce.DAY)
-    world = World(orders=(made,), retry=RETRY)
+    world = World(orders=(made,), snapshot=marked_at(True), retry=RETRY)
     world.clock.at, world.clock.moves = gates.CLOSE - timedelta(seconds=30), True
     world.store.refuse(("create", journal_entry_key(ACCOUNT, 6)))
     halted(world, "the sending of")

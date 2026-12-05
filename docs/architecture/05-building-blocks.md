@@ -277,8 +277,10 @@ never shares the paper account's lease.
    the decision that sent it. `core.quote_faults` judges that quote at the
    decision's time, so a backtest's fills do not move with its clock. Before the
    close the gate has already judged it at its own time. At the close itself a
-   decision reads no quote and the gate marks at the day's bar, so the broker's
-   rejection is what stops the order. Its `at` and `received_at` are the
+   decision reads no quote, and the gate halts on a market order for the day
+   whose instrument has none, so the order never reaches the broker. A
+   backtest's clock reads the decision's own time, so a market order decided at
+   the close halts that decision. Its `at` and `received_at` are the
    clock's, its `basis` is `quote`, and the log names the decision's stored
    snapshot, which holds the quote's stamps and the row as received. A snapshot
    with no quote of the instrument, and a quote with a fault, are each a
@@ -1727,6 +1729,8 @@ A refusal names the first of these that applies, so the same order always names 
 `OrderPath` replays the book from the journal just before each check. So the gate counts every order already approved or sending, including those of an earlier attempt, each at its worst case for each limit. The order being checked is not yet in that book, and one whose id already is halts, because checking it would resend it.
 
 Each instrument has one price, its **mark**, through `core.mark`. It is the midpoint of the instrument's quote where the snapshot holds one, and its newest daily bar's close where it holds none. The alpha model's signal reads it too, as [Which price a decision reads](01-introduction-and-goals.md#which-price-a-decision-reads) says. The day's loss is measured from V, the account's valuation at the prior session's closes, so a mark halts unless its price is of a session later than V's and no later than the decision's, and unless a quote's older stamp is later than V's close. A quote captured today can carry a stamp at or before it, under a maximum age longer than the night, and a book marked there would read no loss. The mark holds this and not the judge of a quote. A stamp later that evening passes, and how old one may be is its strategy's written maximum. A quote beside a bar of the decision's session halts, because nothing says which of the two is the mark. The gate judges the quote as of its own `now`, as [When the age is measured](03-context-and-scope.md#when-the-age-is-measured) says. `core.mark` halts on any daily bar of the instrument that ends or was knowable after the decision. It also calls `Snapshot.require_fresh()`, so once any instrument is priced, one that is not fresh halts.
+
+A market order for the day needs a quote of its instrument, and the gate halts on one whose snapshot holds none. Without a quote its mark is the day's bar, a close the order never trades at, so it would go out at a price nothing checked. Data reads quotes only before the close, so this is a decision at the close. Inside a session the order's instrument has no mark first, and the gate halts on that. The halt names the order, the instrument and the decision, and says the strategy decides earlier or sends `market_on_close`. A market-on-close order trades at the close, so it needs no quote.
 
 ##### What each limit compares
 

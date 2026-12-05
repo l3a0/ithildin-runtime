@@ -57,6 +57,7 @@ from tests.support.gates import (
     caps,
     d,
     inputs,
+    market,
     moc,
     order,
     quoted,
@@ -248,9 +249,11 @@ def test_1_the_cutoff_follows_an_early_close() -> None:
 
 
 def test_1_a_day_order_passes_after_the_cutoff() -> None:
-    world = World(intent=moc(1), now=CLOSE - timedelta(minutes=5)).capped(moc_cutoff=12)
+    late = CLOSE - timedelta(minutes=5)
+    marks = quoted({GLD: (1, "1.01"), USO: (1, "1.01")}, at=late)
+    world = World(intent=moc(1), snapshot=marks, now=late).capped(moc_cutoff=12)
     assert refusal(world) == (Limit.MOC_CUTOFF, d(5), d(12))
-    assert world.at(intent=order(1)).check().approved
+    assert world.at(intent=market(1)).check().approved
 
 
 def test_1_a_cutoff_is_one_instant_and_one_that_is_no_time_halts() -> None:
@@ -648,11 +651,11 @@ HALTS: dict[str, tuple[Callable[[World], World], str]] = {
         "the order new-1 is 1.0, not a finite decimal",
     ),
     "a-market-order-at-the-close": (
-        lambda w: w.at(intent=order(1, tif=TimeInForce.CLS)),
+        lambda w: w.at(intent=order(1, kind=OrderType.MARKET, tif=TimeInForce.CLS)),
         "a pair the gate does not know",
     ),
     "a-market-on-close-order-for-the-day": (
-        lambda w: w.at(intent=order(1, kind=OrderType.MARKET_ON_CLOSE)),
+        lambda w: w.at(intent=order(1, kind=OrderType.MARKET_ON_CLOSE, tif=TimeInForce.DAY)),
         "a pair the gate does not know",
     ),
     "a-misspelled-type": (
@@ -708,6 +711,15 @@ HALTS: dict[str, tuple[Callable[[World], World], str]] = {
     "a-mark-no-later-than-v": (
         lambda w: w.at(snapshot=snapshot({GLD: 1, USO: 1}, day=PRIOR)),
         "GLD has no mark: its newest bar is for 2026-11-02",
+    ),
+    "a-market-orders-mark-no-later-than-v": (
+        lambda w: w.at(intent=market(1), snapshot=snapshot({GLD: 1, USO: 1}, day=PRIOR)),
+        "GLD has no mark: its newest bar is for 2026-11-02",
+    ),
+    "a-market-order-with-no-quote": (
+        lambda w: w.at(intent=market(1)),
+        "the order new-1 is a market order for the day, and the snapshot of the decision at "
+        "2026-11-03T20:40:00.*holds no quote of GLD to judge it at",
     ),
     "a-held-legs-mark-no-later-than-v": (
         lambda w: w.at(book=book({CHAN: {USO: 10}}), snapshot=_late_leg(w.snapshot)),
@@ -993,6 +1005,8 @@ ORDERS_ALONE = {
     "an-id-already-open",
     "its-own-id-already-open",
     "a-mark-no-later-than-v",
+    "a-market-orders-mark-no-later-than-v",
+    "a-market-order-with-no-quote",
     "no-order",
     *(name for name in HALTS if name.startswith("an-order-with-an-id-of-")),
 }
@@ -1174,6 +1188,26 @@ def test_6_a_decision_at_the_close_reads_todays_bar_and_never_the_priors() -> No
     world = world.held_to(loss_stop=d(50))
     assert (world.loss().loss, world.loss().past) == (100, True)
     assert world.check().limit is Limit.LOSS_STOP
+
+
+def test_6_a_market_order_at_the_close_halts_where_one_on_the_close_passes() -> None:
+    """Data reads no quote at the close, so the order's only price is the day's bar.
+
+    A market order for the day never trades at that close, so the gate halts on it
+    and names what the owner changes. A market-on-close order trades at it.
+    """
+    marks = snapshot({GLD: 90, USO: 1}, at=CLOSE)
+    world = World(intent=market(1), snapshot=marks, now=CLOSE)
+    with pytest.raises(Halt) as caught:
+        world.check()
+    assert str(caught.value) == (
+        f"the order new-1 is a market order for the day, and the snapshot of the decision at "
+        f"{CLOSE.isoformat()} holds no quote of GLD to judge it at. Data reads quotes only "
+        "before the close, so the strategy decides earlier or sends `market_on_close`"
+    )
+    assert world.at(intent=moc(1)).check().approved
+    # The day's loss needs no order, so it still reads.
+    assert world.loss().loss == 0
 
 
 def test_6_a_product_past_twenty_eight_digits_is_exact() -> None:

@@ -229,6 +229,7 @@ def _read(
     _check_book(book, valuation, prior)
     _check_intent(intent, book, limits)
     marks = _marks(book, snapshot, valuation, now, intent.instrument)
+    _quoted_if_market(intent, snapshot)
     loss, reading = _figure(book, valuation, marks, limits.loss_stop)
     return _Read(
         limits=limits,
@@ -427,6 +428,26 @@ def _check_intent(intent: OrderIntent, book: Book, limits: Constraints) -> None:
     for orders in book.open_orders_by_strategy.values():
         if intent.client_order_id in {order.client_order_id for order in orders}:
             raise Halt(f"the order {intent.client_order_id} is already open, and this resends it")
+
+
+def _quoted_if_market(intent: OrderIntent, snapshot: Snapshot) -> None:
+    """Halt on a market order for the day whose instrument the snapshot holds no quote of.
+
+    Such an order would be judged at the day's bar, a close it never trades at,
+    so it would go out at a price nothing checked. Data reads quotes only before
+    the close, so this is a decision at the close. Inside a session `_marks`
+    halts first, on the instrument's missing mark. It is a halt, not a refusal,
+    because the input the order needs is absent (hard limit 3), and a plain
+    `Halt`, never a `QuoteFault`, because no quote is at fault. A market-on-close
+    order trades at the close, so it needs no quote.
+    """
+    if intent.type is OrderType.MARKET and intent.instrument not in snapshot.quotes:
+        raise Halt(
+            f"the order {intent.client_order_id} is a market order for the day, and the "
+            f"snapshot of the decision at {snapshot.decision_at.isoformat()} holds no quote of "
+            f"{intent.instrument} to judge it at. Data reads quotes only before the close, so "
+            "the strategy decides earlier or sends `market_on_close`"
+        )
 
 
 def _day_loss(book: Book, valuation: Valuation, marks: Mapping[InstrumentId, Decimal]) -> Decimal:

@@ -38,7 +38,14 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.execution.brokers.faults import Faults, FillPart, Late, OrderFault
 from ithildinruntime.execution.brokers.simulated import REASON_LIMIT, refusal
-from ithildinruntime.journal import AckEntry, FillEntry, Journal, RejectedEntry, record_of
+from ithildinruntime.journal import (
+    AckEntry,
+    FillEntry,
+    Journal,
+    RejectedEntry,
+    SendingEntry,
+    record_of,
+)
 from tests.support.order_world import order
 from tests.support.quotes import quote
 from tests.support.relay_broker import RelayBroker
@@ -180,14 +187,22 @@ def test_1_a_quote_the_snapshot_lacks_is_a_rejection_naming_it() -> None:
     assert made.blobs().keys() == {"sim/sim-1/000000000001.json"}
 
 
-def test_1_at_the_close_the_gate_marks_at_the_bar_and_the_broker_rejects_the_order() -> None:
-    """A decision at the close reads no quote, so the gate marks at the day's bar."""
+def test_1_at_the_close_the_gate_halts_on_a_market_order_with_no_quote() -> None:
+    """A decision at the close reads no quote, so the order's only price is the day's bar.
+
+    The order never trades at that close, so the gate halts before anything is
+    journaled as sent and before the broker is called. The simulator's own
+    rejection of an order whose quote the snapshot lacks stays behind it, which
+    `test_1_a_quote_the_snapshot_lacks_is_a_rejection_naming_it` holds.
+    """
     made = world()
     close = close_of(FULL)
     (intent,) = made.decide(close, (market(1, 4, at=close),))
     assert made.snapshot(close).quotes == {}
-    assert made.send(intent) is OrderState.REJECTED
-    assert rejected(made) == f"the decision's snapshot holds no quote of {GLD}"
+    with pytest.raises(Halt, match=f"holds no quote of {GLD} to judge it at"):
+        made.send(intent)
+    assert not [e for e in entries(made) if isinstance(e, SendingEntry)]
+    assert made.blobs().keys() == {"sim/sim-1/000000000001.json"}
     assert made.broker().fills(LONG_AGO).fills == ()
 
 
