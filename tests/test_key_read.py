@@ -1766,9 +1766,11 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     assert "or launches an instance from its template, then do the same" in deployment
     for said in (
         "Only rules agents follow stand in the way, and nothing enforces them on that login "
-        "until the move off it that [#32]",
+        "until the move off it that [#32](https://github.com/l3a0/ithildin-runtime/issues/32) "
+        "defers.",
         "      - The owner alone merges, as [CLAUDE.md](../../CLAUDE.md#hard-limits)'s hard limits",
-        "      - No session approves a run, as [Which credentials each runtime account holds]",
+        "      - No session approves a run, as [Which credentials each runtime account holds]"
+        "(#which-credentials-each-runtime-account-holds) says.",
         "      - No login an agent session holds changes the `paper-vm` environment, such as by "
         "ticking its administrator bypass, or bypasses or changes `main`'s ruleset, as [A release "
         "is checked where it runs](../design.md#a-release-is-checked-where-it-runs-and-nothing-"
