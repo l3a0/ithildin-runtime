@@ -43,6 +43,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 
 ## Prices in Deployment
 
+- [What guards the key inside each environment's account](07-deployment.md#what-guards-the-key-inside-each-environments-account)
 - [What the separate accounts cost](07-deployment.md#what-the-separate-accounts-cost)
 - [What the containers cost](07-deployment.md#what-the-containers-cost)
 - [Where the VM's image comes from](07-deployment.md#where-the-vms-image-comes-from)
@@ -75,6 +76,7 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [Write a row of the record of splits](../what-a-person-runs.md#write-a-row-of-the-record-of-splits)
 - [What all of this costs](../what-a-person-runs.md#what-all-of-this-costs)
 - [Set the dead-man check's schedule](../what-a-person-runs.md#set-the-dead-man-checks-schedule)
+- [Where these steps run](../what-a-person-runs.md#where-these-steps-run)
 
 ## Prices in halts-and-drills.md
 
@@ -135,4 +137,5 @@ Every choice that carries a cost names it where the choice is made, as a sentenc
 - [2026-12-02](../design.md#2026-12-02)
 - [2026-12-03](../design.md#2026-12-03)
 - [2026-12-04](../design.md#2026-12-04)
+- [2026-12-05](../design.md#2026-12-05)
 - [Considered and rejected](../design.md#considered-and-rejected)

@@ -7,14 +7,16 @@ reads and simulates, and changes nothing.
     uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read \
         inside --environment <e> --profile <the profile of the account's role>
     uv run --locked --extra ithildin python -m ithildinruntime.runtime.key_read \
-        outside --environment <e> --key-account <id> --profile <another account's profile>
+        outside --environment <e> --key-account <id> --profile <another account's profile> \
+        [--probe-own-account]
 
 1. **`inside`**, in the environment's own account. It assumes the role the
    profile names afresh, under a session policy that allows only listing roles,
    reading and simulating a role's policies and the four reads, and denies
    every `sts:` and `kms:` action, so the session can assume no other role and
-   can decrypt nothing. It lists every role in the account, and for each but
-   execution's asks IAM's policy simulator whether the role may read the key
+   can decrypt nothing. It lists every role in the account, stops where none
+   is the environment's execution role, and for each but execution's asks
+   IAM's policy simulator whether the role may read the key
    (`GetParameter`, `GetParameters` and `GetParameterHistory`), or read every
    parameter under `/`, `/ithildin`, the environment's path or the broker path
    (`GetParametersByPath`). Every decision must be a denial. The simulator
@@ -26,7 +28,11 @@ reads and simulates, and changes nothing.
    ARN with the three reads that take one, and each must answer access denied.
    The profile must name a role it assumes from another profile, and the
    session is narrowed to those three reads. A profile that names no role, such
-   as a root user's sign-in, is not run.
+   as a root user's sign-in, is not run. With `--probe-own-account`, it first
+   makes the same three reads of a key that exists in no account, in the
+   caller's own account, and each must be let through there. Otherwise it prints
+   a line starting `unrun` and reads nothing more, because a refusal by the
+   caller's own account would answer access denied too.
 
 Two kinds of role need more than the simulator's decision.
 
@@ -301,6 +307,44 @@ def outside_reads(ssm: Any, account: str, environment: str) -> list[Line]:
     ]
 
 
+# A key under the broker paths' pattern that exists in no account.
+PROBE = "/ithildin/probe/broker/key"
+# What each of `outside_reads`' calls answers for `PROBE` in the caller's own account,
+# where that account lets the call through: SSM finds no such key, and GetParameters
+# lists a missing name instead of raising.
+_LET_THROUGH = (
+    ("get_parameter", "ParameterNotFound", {"Name": PROBE}),
+    ("get_parameters", "allowed", {"Names": [PROBE]}),
+    ("get_parameter_history", "ParameterNotFound", {"Name": PROBE}),
+)
+
+
+def own_account_refusal(ssm: Any) -> str | None:
+    """Why the caller's own account may refuse `outside_reads` first, or `None` where it does not.
+
+    AWS answers a refusal by the caller's account and one by the key's account with the
+    same `AccessDeniedException`, so a read the caller's account refuses would hold
+    while checking nothing. Each of the three calls reads `PROBE` in the caller's own
+    account and must be let through there. Only the answer's code reaches the line,
+    because an error's message can name an account. This shows the caller's account
+    lets each call through in its own account, not that it lets it reach another.
+    """
+    for call, let_through, given in _LET_THROUGH:
+        said = ssm.answer(call, WithDecryption=False, **given)
+        if said == let_through:
+            continue
+        if said == "allowed":
+            return (
+                f"{call} found {PROBE} in the caller's own account, so someone made a key "
+                "under the probe's name there, and that goes on #324"
+            )
+        return (
+            f"the caller's own account answered {said} to {call} of {PROBE}, "
+            "a key that exists nowhere, so a refusal of the reads could come from it"
+        )
+    return None
+
+
 # Only an environment that runs in an AWS account has a broker path to read.
 _IN_AWS = sorted(name for name, each in ENVIRONMENTS.items() if each.machine is None)
 
@@ -318,6 +362,7 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None, opened: Open = o
         given_side.add_argument("--profile", required=True)
         if side == "outside":
             given_side.add_argument("--key-account", required=True)
+            given_side.add_argument("--probe-own-account", action="store_true")
     given = parser.parse_args(argv)
     if given.side == "outside" and _ACCOUNT.fullmatch(given.key_account) is None:
         print("unrun: --key-account is not a 12-digit account id", file=out)
@@ -358,7 +403,14 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
         clients = opened(given.profile, region, INSIDE_POLICY, SESSION)
         account = clients.caller().split(":")[4]
         iam = clients.iam()
-        roles = [r for r in iam.roles() if r[1] != execution_role(account, environment)]
+        listed = iam.roles()
+        execution = execution_role(account, environment)
+        if execution not in {arn for _, arn in listed}:
+            # The environment's bootstrap makes execution's role, so an account without it
+            # is another environment's, or one whose bootstrap has not been applied, and its
+            # refusals say nothing about this environment's key.
+            raise _Unrun(f"the account holds no role ithildin-{environment}-execution")
+        roles = [r for r in listed if r[1] != execution]
         if not roles:
             raise _Unrun("the account listed no role but execution's")
         lines = [
@@ -369,7 +421,12 @@ def _run(given: argparse.Namespace, opened: Open) -> list[Line]:
     clients = opened(given.profile, region, OUTSIDE_POLICY, SESSION)
     if clients.caller().split(":")[4] == given.key_account:
         raise _Unrun("outside runs from another account than the key's")
-    return outside_reads(clients.ssm(), given.key_account, environment)
+    ssm = clients.ssm()
+    if given.probe_own_account:
+        refused = own_account_refusal(ssm)
+        if refused is not None:
+            raise _Unrun(refused)
+    return outside_reads(ssm, given.key_account, environment)
 
 
 if __name__ == "__main__":
