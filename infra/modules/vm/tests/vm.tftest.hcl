@@ -761,11 +761,13 @@ run "another_environment_builds_its_image_under_its_own_names_and_profile" {
   }
 
   # The same refusal as shadow's run, with paper's inputs, so no branch on the environment can
-  # share, copy, export, write or name a key for paper's image alone.
+  # share, copy, export, write or name a key for paper's image alone. The region check is the
+  # one shadow's run makes in its own assert, which refuses a copy to another region.
   assert {
     condition = alltrue([
       for d in aws_imagebuilder_distribution_configuration.vm[0].distribution : (
-        length(d.launch_template_configuration) == 0
+        d.region == "us-east-1"
+        && length(d.launch_template_configuration) == 0
         && length(d.container_distribution_configuration) == 0
         && length(d.fast_launch_configuration) == 0
         && length(d.s3_export_configuration) == 0
@@ -780,7 +782,7 @@ run "another_environment_builds_its_image_under_its_own_names_and_profile" {
         ])
       )
     ])
-    error_message = "Paper's distribution shares, copies, exports, writes or encrypts under a named key, beyond the image in paper's account."
+    error_message = "Paper's distribution shares, copies, exports, writes or encrypts under a named key, beyond the image in paper's account and region."
   }
 }
 
