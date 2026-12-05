@@ -926,7 +926,8 @@ because both pages take monitoring's claim under the run, and `stored-halt`'s
 shadow record shows that path reaching the phone, as [Which shadow record
 carries each page's path](halts-and-drills.md#which-shadow-record-carries-each-pages-path)
 says. A halted day followed by a dead VM is a step of the dead-man check's own
-drill, in the `Dead-man` rows of [Alarms on operations](halts-and-drills.md#alarms-on-operations).
+drill, which the `Dead-man` rows of [Alarms on operations](halts-and-drills.md#alarms-on-operations)
+list and whose steps are still to be written.
 [#260](https://github.com/l3a0/ithildin-runtime/issues/260) runs monitoring's
 drills on shadow. Alarms
 raised before monitoring runs, such as a lease taken over from another process, a pin

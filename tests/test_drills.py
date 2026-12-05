@@ -175,9 +175,10 @@ def _paths() -> list[list[str]]:
 
 
 def test_the_table_of_paths_gives_each_path_its_drill_and_its_rows() -> None:
-    # Each path with the drills its record cell names and the rows its pages cell names. A row
-    # moved to another path, or a drill moved to another path, hands a page to a record that
-    # never showed its route, so the whole map is pinned rather than its names as a set.
+    # Each path with the drills its record cell names and the rows its pages cell names in
+    # backticks. A row or a drill moved to another path hands a page to a record that never
+    # showed its route, so the map is pinned path by path rather than its names as a set. A page
+    # the cell names only in plain words, such as the daily report's, is not pinned here.
     assert [
         (path, re.findall(r"`([^`]+)`", drill), re.findall(r"`([A-Z][^`]*)`", pages))
         for path, pages, drill in _paths()
@@ -259,6 +260,24 @@ def test_each_row_the_table_of_paths_names_is_a_row_the_doc_holds() -> None:
             named += 1
             assert name in first or name in kinds, name
     assert named
+
+
+def test_each_row_that_points_at_the_table_of_paths_names_a_drill_the_table_gives() -> None:
+    # A row outside the table that sends its shadow record to the table names the drill there
+    # too, so a drill the table no longer gives a path would leave that row pointing at nothing.
+    given = {name for _path, _pages, drill in _paths() for name in re.findall(r"`([^`]+)`", drill)}
+    rows = [
+        line
+        for line in DOC.read_text().splitlines()
+        if line.startswith("| ") and "#which-shadow-record-carries-each-pages-path" in line
+    ]
+    named = 0
+    for line in rows:
+        for name in re.findall(r"`([a-z]+(?:-[a-z]+)+)`", line):
+            if name in DRILLS:
+                named += 1
+                assert name in given, (name, line[:60])
+    assert len(rows) >= 10 and named >= 10
 
 
 @pytest.mark.parametrize("drill", sorted(DRILLS))
