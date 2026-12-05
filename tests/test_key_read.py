@@ -1706,8 +1706,11 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "clear`](#ithildin-switch-clear---account-a---reason-why) says. Where `status` "
         "cannot read the switch, record that as a cause for the owner, and pull anyway."
         " Where [#479](https://github.com/l3a0/ithildin-runtime/issues/479) cannot be "
-        "written, pull anyway, and post these records once it answers, before the "
-        "second rule's `status`.\n2. Pull with a `--reason` that names the step and "
+        "written, pull anyway, run the second rule's `status` and follow its case at "
+        "once, and post every record the step makes once "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) answers, this "
+        "rule's first. The step's clear waits until they are posted.\n2. Pull with a "
+        "`--reason` that names the step and "
         "[#479](https://github.com/l3a0/ithildin-runtime/issues/479). Do at once what "
         "the output says to do meanwhile at the broker's own console or by writing the "
         "switch by hand. Then run `ithildin status --account <a>`, and follow the case "
@@ -1898,10 +1901,11 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "so nothing is left half sent. On shadow and paper, each pull follows [Every "
         "kill switch pull in these steps](#every-kill-switch-pull-in-these-steps), with"
         " a `--reason` that names the rollback, apart from the order of its first rule:"
-        " each pull starts at once, and the first rule's records are posted after it, "
-        "before the second rule's `status`. A "
-        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) that does not "
-        "answer never holds a pull back. So "
+        " each pull starts at once, the second rule's `status` and its case follow at "
+        "once, and every record the rule asks for is posted once "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) answers, the first"
+        " rule's first. A [#479](https://github.com/l3a0/ithildin-runtime/issues/479) "
+        "that does not answer holds back neither a pull nor a pull again. So "
         "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) holds the "
         "rollback's hold and each pull's time, and the clear in step 3 follows that "
         "page's third rule. Where a pull there goes no further, step 2 waits until the "
@@ -1911,31 +1915,52 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
         "Do not pull again: the drill expects the cancel unconfirmed. Then follow the "
         "second rule of [Every kill switch pull in these "
         "steps](#every-kill-switch-pull-in-these-steps) with `ithildin status --account"
-        " shadow1`, apart from the pull again the output advises, and keep the pull's "
-        "own time for step 5.\n4. **Expect the pages in this order.**",
+        " shadow1`, apart from the pull again the output advises."
+        "\n4. **Expect the pages in this order.**",
         "3. **Write the blob, then pull at once, by close−15.** First record on "
         "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) that `shadow1`'s "
         "switch holds for the drill until step 5's clear, as the first rule of [Every "
         "kill switch pull in these steps](#every-kill-switch-pull-in-these-steps) says."
-        " The write",
+        " The drill starts only once that record is posted. Where the write fails, the "
+        "`&&` skips the pull. The write is create-only, so `PreconditionFailed` means "
+        "the run holds a blob already, and a write that got no answer may have landed. "
+        "So read the key with the third command. Where it prints the blob step 2 "
+        "checked, pull as the second command does and go on. Where it prints another "
+        "blob, pull, keep the hold, record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner what"
+        " the blob holds, and stop. Where it finds no blob, record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) that the drill's "
+        "hold ended, record nothing else, and stop.",
+        'cmp "$f" "$f.got" && echo "the blob step 2 checked"',
         "Handle its output as step 3 says. Wait a minute after it returns, so the pass "
         "has looked the order up under the second pull, then clear, with the same "
         "checks of [#479](https://github.com/l3a0/ithildin-runtime/issues/479) before "
         "and after it.",
-        "Where the write fails for that or any other reason, the `&&` skips the pull, "
-        "so record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) that "
-        "the drill's hold ended, record nothing else, and stop.",
-        "Record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) again "
-        "that `shadow1`'s switch holds for the drill until its last clear, then pull "
-        "the switch again at once, so the pass looks the order up again, and run "
-        "nothing else until the pull returns. The first clear's read of "
-        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) after it runs once"
-        " that hold and the second pull's time are recorded.",
+        "Pull the switch again at once with `uv run --locked --extra ithildin ithildin "
+        'switch pull --account shadow1 --reason "late-cancel drill, step 5, see #479"`,'
+        " so the pass looks the order up again, and run nothing else until the pull "
+        "returns. Then record on "
+        "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) again that "
+        "`shadow1`'s switch holds for the drill until its last clear. The first clear's"
+        " read of [#479](https://github.com/l3a0/ithildin-runtime/issues/479) after it "
+        "runs once that hold and the second pull's time are recorded.",
+        "Leave each switch set until `ithildin status` shows the digest the rollback "
+        "put in place, an earlier digest or a revert's, as the digest the next "
+        "session's first run used.",
         "On live, the owner compares the time the clear names after `journals the clear"
-        " of the pull stored at` with the time step 1 kept, and where they differ, the "
-        "clear deleted another pull, so the owner pulls again at once.",
-        "first step before either, with its wait for the cancel cutoff before the "
-        "route's pin write, and its third step after.",
+        " of the pull stored at` with the time step 1 kept, reading a time that ends "
+        "`+00:00` as the same second as one that ends `Z`. Where they differ, the clear"
+        " read another pull. Where `ithildin status` then shows `kill switch: not "
+        "pulled`, the clear may have deleted that pull, so the owner pulls again at "
+        "once, keeps the new pull's time in place of step 1's, and clears that pull "
+        "only once the other pull's cause has ended.",
+        "During a session, take route 2, after [Roll a release back during a "
+        "session](#roll-a-release-back-during-a-session)'s first step and its wait for "
+        "the cancel cutoff, and take that page's third step after it. A switch kept set"
+        " on paper holds back the promotion that route 1 relies on, so route 1 runs "
+        "only outside a session, with no switch pulled for it.",
+        "first step before either, with its wait for the cancel cutoff before route 2's"
+        " pin write or route 1's merge, and its third step after, because",
         'ithildin switch pull --account shadow1 --reason "late-cancel drill, step 3, see #479"',
         "Once it has read its version's stored time back, it prints it as `this run's version was "
         "stored <time>`, in the form `ithildin status` prints, and a pull that replaced a version "
@@ -1943,8 +1968,10 @@ def test_the_drill_and_papers_attach_name_every_step_and_the_reads_that_check_no
     ):
         assert said in page, said
     bound = (
-        "Where that pull's line does not say so either, as past the cancel cutoff "
-        "on shadow, leave the switch pulled, and record on "
+        "Where that pull's line names the broker's console instead, cancel there, "
+        "and clear once the console lists no open order. Where that pull's line "
+        "says neither, as past the cancel cutoff on shadow, leave the switch "
+        "pulled, and record on "
         "[#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner "
         "what it says."
     )
