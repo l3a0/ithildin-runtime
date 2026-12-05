@@ -61,6 +61,7 @@ from tests.support.gates import (
     moc,
     order,
     quoted,
+    read_at,
     snapshot,
     stress_record,
     utc,
@@ -608,6 +609,17 @@ def _quoted(snap: Snapshot) -> Snapshot:
     return replace(snap, quotes={USO: quote(USO, 1, 1, DECISION)})
 
 
+def _uso_quoted(snap: Snapshot) -> Snapshot:
+    """USO marked at its quote alone, and GLD at its bar of the decision's session."""
+    uso = {"1d": snap.bars[USO]["1d"][:1]}
+    return replace(
+        snap,
+        bars={**snap.bars, USO: uso},
+        quotes={USO: quote(USO, 1, "1.01", DECISION, max_age=3600)},
+        **read_at(DECISION),
+    )
+
+
 def _unfrozen(made: Book, corrections: object) -> Book:
     """The book with `corrections` as they are, where building one makes a list a tuple."""
     object.__setattr__(made, "corrections", corrections)
@@ -718,6 +730,11 @@ HALTS: dict[str, tuple[Callable[[World], World], str]] = {
     ),
     "a-market-order-with-no-quote": (
         lambda w: w.at(intent=market(1)),
+        "the order new-1 is a market order for the day, and the snapshot of the decision at "
+        "2026-11-03T20:40:00.*holds no quote of GLD to judge it at",
+    ),
+    "a-market-order-quoted-on-the-other-leg": (
+        lambda w: w.at(intent=market(1), snapshot=_uso_quoted(w.snapshot)),
         "the order new-1 is a market order for the day, and the snapshot of the decision at "
         "2026-11-03T20:40:00.*holds no quote of GLD to judge it at",
     ),
@@ -1007,6 +1024,7 @@ ORDERS_ALONE = {
     "a-mark-no-later-than-v",
     "a-market-orders-mark-no-later-than-v",
     "a-market-order-with-no-quote",
+    "a-market-order-quoted-on-the-other-leg",
     "no-order",
     *(name for name in HALTS if name.startswith("an-order-with-an-id-of-")),
 }
@@ -1205,9 +1223,19 @@ def test_6_a_market_order_at_the_close_halts_where_one_on_the_close_passes() -> 
         f"{CLOSE.isoformat()} holds no quote of GLD to judge it at. Data reads quotes only "
         "before the close, so the strategy decides earlier or sends `market_on_close`"
     )
+    assert type(caught.value) is Halt, "a quote fault would hold the account"
     assert world.at(intent=moc(1)).check().approved
     # The day's loss needs no order, so it still reads.
     assert world.loss().loss == 0
+
+
+def test_6_the_halt_reads_the_orders_own_instrument() -> None:
+    """A quote of the other leg marks it and leaves the order's own instrument unquoted."""
+    world = World(snapshot=_uso_quoted(World().snapshot))
+    assert world.at(intent=market(1, USO)).check().approved
+    assert world.at(intent=moc(1)).check().approved
+    with pytest.raises(Halt, match="holds no quote of GLD to judge it at"):
+        world.at(intent=market(1)).check()
 
 
 def test_6_a_product_past_twenty_eight_digits_is_exact() -> None:

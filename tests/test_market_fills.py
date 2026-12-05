@@ -39,8 +39,10 @@ from ithildinruntime.core import (
 from ithildinruntime.execution.brokers.faults import Faults, FillPart, Late, OrderFault
 from ithildinruntime.execution.brokers.simulated import REASON_LIMIT, refusal
 from ithildinruntime.journal import (
+    AbandonedEntry,
     AckEntry,
     FillEntry,
+    HoldEntry,
     Journal,
     RejectedEntry,
     SendingEntry,
@@ -199,9 +201,13 @@ def test_1_at_the_close_the_gate_halts_on_a_market_order_with_no_quote() -> None
     close = close_of(FULL)
     (intent,) = made.decide(close, (market(1, 4, at=close),))
     assert made.snapshot(close).quotes == {}
-    with pytest.raises(Halt, match=f"holds no quote of {GLD} to judge it at"):
+    with pytest.raises(Halt, match=f"holds no quote of {GLD} to judge it at") as caught:
         made.send(intent)
-    assert not [e for e in entries(made) if isinstance(e, SendingEntry)]
+    # A quote fault would hold the account. This halt abandons the one order and holds nothing.
+    assert type(caught.value) is Halt
+    written = entries(made)
+    assert written[-1] == AbandonedEntry(intent.client_order_id, str(caught.value))
+    assert not [e for e in written if isinstance(e, SendingEntry | HoldEntry)]
     assert made.blobs().keys() == {"sim/sim-1/000000000001.json"}
     assert made.broker().fills(LONG_AGO).fills == ()
 

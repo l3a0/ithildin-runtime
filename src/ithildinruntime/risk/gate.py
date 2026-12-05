@@ -433,10 +433,12 @@ def _check_intent(intent: OrderIntent, book: Book, limits: Constraints) -> None:
 def _quoted_if_market(intent: OrderIntent, snapshot: Snapshot) -> None:
     """Halt on a market order for the day whose instrument the snapshot holds no quote of.
 
-    Such an order would be judged at the day's bar, a close it never trades at,
-    so it would go out at a price nothing checked. Data reads quotes only before
-    the close, so this is a decision at the close. Inside a session `_marks`
-    halts first, on the instrument's missing mark. It is a halt, not a refusal,
+    Such an order would be judged at its instrument's newest bar, a close it
+    never trades at, so it would go out at a price nothing checked. The check
+    reads the order's own instrument alone. From data's own snapshots this is a
+    decision at the close, because before the close data halts on an absent
+    quote. Where the instrument's newest bar is V's session, `_marks` halts
+    first, on the instrument's missing mark. It is a halt, not a refusal,
     because the input the order needs is absent (hard limit 3), and a plain
     `Halt`, never a `QuoteFault`, because no quote is at fault. A market-on-close
     order trades at the close, so it needs no quote.

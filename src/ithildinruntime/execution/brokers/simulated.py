@@ -13,7 +13,8 @@ fill rule by order type and no branch on a mode or a test.
   its decision. `core.quote_faults` judges that quote at the decision time, so
   a backtest's fills do not move with its clock. A snapshot with no quote of
   the instrument and a quote with a fault are each a rejection naming why, and
-  never an exception. Before the close the gate's mark halts on both first.
+  never an exception. The gate halts on both first: before the close its mark
+  does, and at the close its halt on a market order with no quote does.
   Under `reject_later` or `fill_none` it rests instead, and it never fills at a
   close. One on its way is judged as it arrives. It is missed when it arrives
   past its close, under another decision's prices, or with a quote that is
