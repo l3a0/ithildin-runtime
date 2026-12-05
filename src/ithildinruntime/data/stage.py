@@ -1,8 +1,8 @@
 """Data's stage: wait for the decision time, read the snapshot, store it, then judge it.
 
-`data` is a capturing stage with no inputs, so the receive loop hands it every
-decision the moment the plan exists, side by side. Its handler does five
-things, in order.
+`data` is a capturing stage that reads no other stage's result, so the receive
+loop hands it every decision the moment the plan exists, side by side. Its
+handler does five things, in order.
 
 1. **It waits for the decision time** through `Clock.wait_until`, handing the
    loop's `report` along, so a wall clock keeps the heartbeat beating while

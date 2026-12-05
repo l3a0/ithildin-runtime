@@ -8,7 +8,7 @@ one that has to hold across two processes is handed to both.
 A count is of the calls made on one `SimulatedAccount` in one process, from 1.
 A cancel fault with an end, `CancelUntil`, is judged by time instead, so it
 holds across a restart and ends with no one deleting it. Shadow reads its
-lost cancel confirmations from a run's drill blob, which `read_drill` reads.
+lost cancel confirmations from a run's faults blob, which `read_drill` reads.
 """
 
 from __future__ import annotations
@@ -235,7 +235,7 @@ _UTC_SECOND = "%Y-%m-%dT%H:%M:%SZ"
 
 
 def read_drill(data: bytes) -> Faults:
-    """The faults a run's drill blob names, or `ValueError` saying why it names none.
+    """The faults a run's faults blob names, or `ValueError` saying why it names none.
 
     The blob is a JSON object of two members, `format`, which is 1, and
     `cancels`, which maps one client order id or more, each one the platform

@@ -21,9 +21,12 @@ format is written here once and kept.
 
 `read_move_drill` reads the blob a person writes to plant one move flag in
 shadow's data, which shadow's data worker reads. It lives here, beside the
-drills a person records, because data may not import from the broker's code,
-whose own drill blob `execution.brokers.faults.read_drill` reads. Both take a
-time through `utc_z_time`.
+drills a person records, for two reasons. Shadow's data worker may not import
+the broker's code, as `tests/test_order_sweep.py` checks. And `core` is the one
+package that both that worker and the `ithildin` tool, which records the drill,
+may import. The broker's own faults blob is read by
+`execution.brokers.faults.read_drill`. Both readers take a time through
+`utc_z_time`.
 """
 
 from __future__ import annotations

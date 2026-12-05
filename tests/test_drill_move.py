@@ -11,6 +11,7 @@ unchanged, and monitoring's page carrying the note.
 
 from __future__ import annotations
 
+import ast
 import json
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -238,6 +239,11 @@ REFUSED = {
     "an exponent": (blob(multiple="1e2"), "not a string of digits"),
     "a space": (blob(multiple=" 1"), "not a string of digits"),
     "not a number": (blob(multiple="NaN"), "not a string of digits"),
+    "a bare dot": (blob(multiple="."), "not a string of digits"),
+    "a leading dot": (blob(multiple=".5"), "not a string of digits"),
+    "a trailing dot": (blob(multiple="1."), "not a string of digits"),
+    "two dots": (blob(multiple="1.2.3"), "not a string of digits"),
+    "nested too deeply": (b"[" * 100000, "nests too deeply"),
 }
 
 
@@ -636,6 +642,33 @@ def test_the_data_worker_hands_its_mode_to_the_handler_it_builds(
     (handler,) = built
     wanted = ShadowMoveDrill if mode is Mode.SHADOW else LakeSource
     assert type(handler._source) is wanted  # noqa: SLF001
+
+
+def _mode_reads(source: str) -> list[str]:
+    """Each place a module's source names the mode or reads the environment."""
+    found = []
+    for node in ast.walk(ast.parse(source)):
+        name = node.id if isinstance(node, ast.Name) else getattr(node, "attr", None)
+        if isinstance(node, ast.alias):
+            name = node.name
+        if name in {"Mode", "environ", "getenv"}:
+            found.append(f"{name} on line {node.lineno}")
+    return found
+
+
+def test_no_module_of_the_data_package_names_the_mode_or_reads_the_environment() -> None:
+    """The drill is built in `runtime`, so `data` runs the same in every mode.
+
+    Every package may import `core`, where `Mode` lives, so the import rule
+    does not hold this. A planted module shows the check fails one that does.
+    """
+    planted = "from ithildinruntime.core import Mode\nimport os\nx = os.environ.get('A')\n"
+    assert _mode_reads(planted) == ["Mode on line 1", "environ on line 3"]
+    package = Path(__file__).resolve().parent.parent / "src" / "ithildinruntime" / "data"
+    modules = sorted(package.rglob("*.py"))
+    assert modules
+    found = {m.name: _mode_reads(m.read_text(encoding="utf-8")) for m in modules}
+    assert {name: reads for name, reads in found.items() if reads} == {}
 
 
 # Monitoring's page

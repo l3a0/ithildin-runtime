@@ -193,7 +193,7 @@ class ShadowMoveDrill:
     data stores the snapshot it read, unplanted, and then halts, and a
     redelivery that finds the first capture stored halts on it too. A store that does
     not answer the read halts as `Storage.find_blob` does, before the lake is
-    read, so the decision stores nothing and its halt names no capture.
+    read, so the decision stores nothing and its halt names no capture of it.
     """
 
     def __init__(
