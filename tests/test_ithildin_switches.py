@@ -474,9 +474,12 @@ def test_a_switch_clear_the_release_check_refuses_writes_nothing() -> None:
     store = ready()
     pulled(store)
     hub = Hub(holds={COMMIT: False})
-    code, _, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r", hub=hub)
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r", hub=hub)
     assert code == ithildin.REFUSED and "does not read switch_clear" in err
     assert SWITCH in store.blobs and [type(p) for p in persons(store)] == [SwitchPullEntry]
+    # The guard steps take a clear that names no stored time of the pull it read as not made.
+    assert "journals the clear of the pull stored at" not in out + err
+    assert "deleted the kill switch at" not in out + err
 
 
 def test_a_switch_written_by_hand_is_cleared_by_its_version() -> None:
@@ -988,7 +991,11 @@ class Vanishing(Memory):
 @pytest.mark.parametrize(
     ("argv", "key", "said"),
     [
-        (("switch", "pull", "--account", NAME), SWITCH, "so the switch is clear"),
+        (
+            ("switch", "pull", "--account", NAME),
+            SWITCH,
+            "was deleted before this run read its stored time, so the switch is clear",
+        ),
         (
             ("strategy", "off", "--account", NAME, "--strategy", CHAN),
             OFF,
@@ -1366,6 +1373,10 @@ def test_a_release_whose_delete_gets_no_answer_reads_the_key_before_anything_mor
         got, out, err = run(store, *argv)
         assert got == code and said in out + err
         assert (key in store.blobs) == (mode == "later")
+        if kind == "switch" and mode == "landed":
+            # The guard steps take a clear as made from this phrase.
+            gone = "which a read after a delete with no answer shows is gone"
+            assert f"deleted the kill switch at {SWITCH}, {gone}" in out
         released = SwitchClearEntry if kind == "switch" else StrategyOnEntry
         assert sum(isinstance(p, released) for p in persons(store)) == 1
 
@@ -1651,8 +1662,9 @@ def test_a_release_whose_lookup_cannot_settle_its_delete_never_says_it_is_done(k
     code, out, err = run(store, *argv)
     assert code == ithildin.REFUSED and store.blobs[key] == b'{"later":true}'
     assert "now holds a later version" in err
-    # A delete the lookup finds lost to a later stop deleted nothing, so it never says it did.
-    assert "deleted the kill switch at" not in out + err
+    # A lookup that finds a later stop never says it deleted the switch, though the delete with
+    # no answer may have landed first, so the guard steps compare the time the clear read.
+    assert "deleted " not in out + err
 
 
 def test_a_clear_that_loses_to_a_later_pull_says_to_read_why_it_was_made() -> None:
