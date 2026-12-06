@@ -1561,7 +1561,7 @@ def test_a_run_inside_paper_s_session_hours_reaches_nothing(monkeypatch, capsys)
     monkeypatch.setenv("EVENT", "schedule")
     assert SCRIPT.main([REPO], now=lambda: monday_noon) == 0
     out = capsys.readouterr().out
-    assert "::notice::GitHub delayed this slot into paper's session hours" in out
+    assert "::notice::this scheduled run started inside paper's session hours" in out
 
 
 class _Monday(datetime):

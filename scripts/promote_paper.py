@@ -52,14 +52,14 @@ Before the first step, two checks end a run that promotes nothing and reports no
 
 1. A run that starts inside paper's session hours, from the host's session timer to its stop
    timer on a weekday in New York, promotes nothing. A dispatch there fails, so the owner sees
-   why. A slot GitHub delayed there ends with a notice and passes, since the night's other
-   slots run as usual.
+   why. A scheduled run there, which GitHub delayed or a person re-ran, ends with a notice and
+   passes, since the night's other slots run as usual.
 2. A run whose own commit is not `main`'s head refuses, so a re-run of an older night's run
    never judges with older code.
 
-Steps 11 and 12 read the clock again before they write, and a run that reaches either inside
-session hours waits, writes nothing more, and pages nothing. So no promotion writes paper's
-record or pin inside session hours, however long its reads took.
+Steps 11 and 12 read the clock again just before they write, and a run that reaches either
+inside session hours waits, writes nothing more, and pages nothing. So no promotion starts a
+write of paper's record or pin inside session hours, however long its reads took.
 
 Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, from a checkout of
 `main` with its whole history, with the run's id and attempt in `RUN`, the run's commit in
@@ -715,8 +715,9 @@ def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC
         hours = f"{SESSION_TIMER.local:%H:%M} to {SESSION_STOP.local:%H:%M} New York time"
         if os.environ.get("EVENT") == "schedule":
             print(
-                f"::notice::GitHub delayed this slot into paper's session hours, {hours} on a "
-                "weekday, so it promotes nothing. The next night's slots run as usual."
+                f"::notice::this scheduled run started inside paper's session hours, {hours} on "
+                "a weekday, because GitHub delayed its slot or a person re-ran it, so it "
+                "promotes nothing. The next night's slots run as usual."
             )
             return 0
         print(
