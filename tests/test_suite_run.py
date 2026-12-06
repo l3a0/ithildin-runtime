@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import re
 from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -521,6 +522,22 @@ def test_a_cancel_that_raises_after_a_step_raised_still_fails_the_run() -> None:
     assert not made.view().suite_ends
 
 
+def test_a_step_that_raises_once_the_order_ended_sends_no_cancel() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    out = io.StringIO()
+    run = suite(made, out=out)
+
+    def timed(*args: object) -> bool:
+        raise RuntimeError("the step broke")
+
+    run._timed = timed  # type: ignore[method-assign]
+    assert run.order("buy") == 1
+    assert made.view().orders[ID].state is OrderState.CANCELLED
+    assert f"cancel: {ID} is Cancelled, so no cancel goes out" in out.getvalue()
+
+
 def test_a_sell_whose_step_raises_sends_no_cancel(monkeypatch) -> None:
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
     assert bought(made) == 1
@@ -916,10 +933,17 @@ def _suite_entry(made: SendWorld, **changes: object) -> SuiteEntry:
 
 
 @pytest.mark.parametrize(
-    "change",
-    ["again", "no decision", "at the decision", "next session", "a strategy's", "wrong place"],
+    ("change", "said"),
+    [
+        ("again", "is a second suite run"),
+        ("no decision", "which is no decision before it"),
+        ("at the decision", "not after the decision at"),
+        ("next session", "not after the decision at"),
+        ("a strategy's", "which is not what the order or its id says"),
+        ("wrong place", "which is not what the order or its id says"),
+    ],
 )
-def test_the_fold_halts_on_a_suite_run_that_does_not_hold(change: str) -> None:
+def test_the_fold_halts_on_a_suite_run_that_does_not_hold(change: str, said: str) -> None:
     made = world()
     decided(made)
     ((seq, decision),) = made.view().decisions.items()
@@ -939,7 +963,7 @@ def test_the_fold_halts_on_a_suite_run_that_does_not_hold(change: str) -> None:
             entry, orders=(replace(order, client_order_id=order_id(SUITE, at, 2)),)
         ),
     }[change]
-    with pytest.raises(Halt):
+    with pytest.raises(Halt, match=re.escape(said)):
         made._record(bad)
 
 
