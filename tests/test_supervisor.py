@@ -2408,6 +2408,9 @@ def test_a_run_with_no_halt_stored_at_all_stays_up_until_one_lands(world: World)
     assert "Keep the kill switch's entry run-halt-unstored pulled" in landed
     clear = f"`ithildin switch clear --account {ACCOUNT} --name run-halt-unstored --reason <why>`"
     assert clear in landed
+    # On paper the clear waits on the named-pulls drill, as the runbook's clear section says.
+    gate = "which on paper waits until the owner has read a passing record of the `named-pulls`"
+    assert gate in landed
     first = next(a for a in world.alarms() if "the supervisor halts" in a)
     assert "Once the halt is stored, the next session's start holds every strategy" in first
 

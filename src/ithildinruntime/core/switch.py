@@ -18,7 +18,8 @@ trading by standing. `read_body` gives the one rule that reads a body, in three
 cases:
 
 1. A body that decodes as `SwitchBody`, with at least one entry, every name in
-   the form `is_switch_name` takes, and within the caps, reads as its entries.
+   the form `is_switch_name` takes, every pull's random value 1 to 64 lower
+   case hex digits, and within the caps, reads as its entries.
 2. A JSON object holding `entries` or `format` that is not case 1 reads as
    unreadable, so the switch stays pulled and only a clear of every entry
    deletes it.
@@ -82,7 +83,7 @@ SWITCH_PULLS = 8
 _NONCE = re.compile(r"[0-9a-f]{1,64}")
 # The most characters of an old body's reason a body of entries keeps, as a journal entry keeps.
 _REASON_KEPT = 1_000
-# How many hex digits of its bytes' SHA-256 an old body with no random value of its own takes.
+# How many hex digits of its bytes' SHA-256 an old body with no lower case hex value takes.
 _HELD = 32
 
 
@@ -92,8 +93,9 @@ class SwitchPull(_Record):
 
     `at` is the clock of the laptop that ran the tool, never the store's, and
     `None` for the pull a body from before named entries stands for. `nonce` is
-    lower case hex. A body from before named entries that holds none, such as
-    one written by hand, takes the first 32 hex digits of its bytes' SHA-256,
+    lower case hex. A body from before named entries that holds no lower case
+    hex value of its own, such as one written by hand, takes the first 32 hex
+    digits of its bytes' SHA-256,
     so two such bodies with different bytes are told apart. It is empty only
     where the clear of every entry names a pull whose random value nothing
     records.
@@ -178,8 +180,11 @@ def pull_step(account: str, name: str) -> str:
 
 
 def clear_step(account: str, name: str) -> str:
-    """The command that clears the entry `name` once its cause has ended."""
-    return f"`ithildin switch clear --account {account} --name {name} --reason <why>`"
+    """The command that clears the entry `name` once its cause has ended, with paper's gate."""
+    return (
+        f"`ithildin switch clear --account {account} --name {name} --reason <why>`, which on "
+        "paper waits until the owner has read a passing record of the `named-pulls` drill"
+    )
 
 
 def pull_part(tag: str, stored_at: datetime) -> str:
@@ -197,8 +202,8 @@ def read_body(data: bytes, account: str) -> Mapping[str, SwitchEntry]:
         reason = plain.get("reason") if isinstance(plain, dict) else None
         nonce = plain.get("nonce") if isinstance(plain, dict) else None
         kept = reason[:_REASON_KEPT] if isinstance(reason, str) else ""
-        # A body with no random value of its own, such as one written by hand, takes one from
-        # its bytes, so a clear can tell a second such body from the one it first read.
+        # A body with no lower case hex value of its own, such as one written by hand, takes one
+        # from its bytes, so a clear can tell a second such body from the one it first read.
         old = SwitchPull(kept, None, nonce if is_nonce(nonce) else sha256_of(data)[:_HELD])
         return {UNNAMED: SwitchEntry((old,))}
     try:
