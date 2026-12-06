@@ -301,8 +301,8 @@ finished. Each quality has a home in these two docs.
     check before it runs, promotion from shadow to paper with live moved by
     the owner alone, rollback by pinning an earlier digest, and VM images
     rolled out by instance refresh outside sessions, on shadow right after the
-    merge's apply until the window is built, and on paper right after an apply
-    the owner approves only between paper's sessions, as architecture/07-deployment.md's `### Four environments`
+    merge's apply until the window is built, and on paper, until then, right after
+    an apply the owner approves only between paper's sessions, as architecture/07-deployment.md's `### Four environments`
     and [An environment scales out to a cluster of three VMs](architecture/07-deployment.md#rule-11-an-environment-scales-out-to-a-cluster-of-three-vms) say.
 
 [CLAUDE.md](../CLAUDE.md)'s `## Design for 10x, across the whole

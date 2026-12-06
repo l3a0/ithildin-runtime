@@ -2058,7 +2058,7 @@ The row sends three pushes, and each must arrive on the phone on shadow's own to
    ```
 
 3. **Through the dead-man check's integration.** On healthchecks.io, open the check `ithildin-shadow-shadow`, read that its only integrations are email and shadow's ntfy, and send that ntfy integration's test notification.
-4. **On no other topic.** Check that no other topic the phone holds, marketlake's and the other environment's among them, received any of the three.
+4. **On no other topic.** Check that no other topic the phone holds, marketlake's and the other environments' among them, received any of the three.
 
 Record with `--drill push-topic --push arrived` only where all three arrived on shadow's own topic and none on any other, and with `--outcome failed --push missing` otherwise. The run of 2026-12-02, recorded on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, because it left no record in the bucket.
 
