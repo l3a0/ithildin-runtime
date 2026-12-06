@@ -183,7 +183,8 @@ class Suite:
             qty = self._qty(view, side)
             stress = self._stress()
             seq, decision = self._decision(session)
-        except (_Refused, Halt) as refused:
+        except Exception as refused:
+            # Nothing is journaled yet, so the run did not start, whatever stopped it.
             records("refused", _reason(refused))
             return UNRUN
         # A run's start is after its decision's time, whose send result the session stored,
@@ -191,10 +192,10 @@ class Suite:
         started = max(started, decision.decision_at.replace(microsecond=0) + timedelta(seconds=1))
         # The records of a run that starts go under the session's run and the run's own start.
         records = self._records(decision.deployment, decision.run, started)
-        path = self._account.path(self._brokers(decision.decision_at), _quiet)
         try:
+            path = self._account.path(self._brokers(decision.decision_at), _quiet)
             self._all_off(path)
-        except (_Refused, Halt) as refused:
+        except Exception as refused:
             records("refused", _reason(refused))
             return UNRUN
         name = order_id(SUITE, started, 1)
@@ -235,7 +236,11 @@ class Suite:
         if not cancel:
             return FAILED
         try:
-            state = self._view().orders[name].state
+            found = self._view().orders.get(name)
+            if found is None:
+                records("cancel", f"{name} was never journaled, so no cancel goes out")
+                return FAILED
+            state = found.state
             if state not in (OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED):
                 records("cancel", f"{name} is {state}, so no cancel goes out")
                 return FAILED
@@ -257,26 +262,28 @@ class Suite:
         cancel: bool,
     ) -> int:
         name = intent.client_order_id
+
+        def unsent(step: str, reason: str, abandoned: str) -> int:
+            try:
+                path.abandon(name, abandoned)
+            except Halt as halt:
+                records(step, f"{reason}. The order was not abandoned: {halt.reason}")
+                return FAILED
+            records(step, reason)
+            return self._ended(records, run, f"it sent nothing: {reason}", FAILED)
+
+        if records.lost:
+            # A run whose records cannot be stored would measure nothing anyone can read.
+            reason = "a record of the run was not stored"
+            return unsent("stored", reason, reason)
         try:
             self._all_off(path)
         except (_Refused, Halt) as refused:
             reason = _reason(refused)
-            try:
-                path.abandon(name, f"its contract-suite run stopped before it: {reason}")
-            except Halt as halt:
-                records("off", f"{reason}. The order was not abandoned: {halt.reason}")
-                return FAILED
-            records("off", reason)
-            return self._ended(records, run, f"it sent nothing: {reason}", FAILED)
+            return unsent("off", reason, f"its contract-suite run stopped before it: {reason}")
         if self._clock.now() > to_utc(session.day, SEND_BY):
             reason = f"its order would go out past {_minutes(SEND_BY)}"
-            try:
-                path.abandon(name, reason)
-            except Halt as halt:
-                records("late", f"{reason}. The order was not abandoned: {halt.reason}")
-                return FAILED
-            records("late", reason)
-            return self._ended(records, run, f"it sent nothing: {reason}", FAILED)
+            return unsent("late", reason, reason)
         went = self._clock.monotonic()
         try:
             state = path.send(name)
@@ -287,14 +294,19 @@ class Suite:
         records("send", f"{name} is {state}", state=str(state), seconds=seconds)
         if state is not OrderState.ACKNOWLEDGED:
             return self._ended(records, run, f"its order is {state}", FAILED)
-        failed = not self._listed(path, records, name, went)
+        failed = [] if self._listed(path, records, name, went) else ["listed"]
         if cancel:
             cancelled = self._cancelled(path, records, run, name, session)
             if cancelled is None:
                 return FAILED
-            failed = failed or not cancelled
-        failed = not self._timed(path, records, session) or failed
-        return self._ended(records, run, "the run took every step", FAILED if failed else DONE)
+            failed += [] if cancelled else ["settled"]
+        failed += [] if self._timed(path, records, session) else ["lists"]
+        if records.lost:
+            failed.append("a record")
+        said = f", and {', '.join(failed)} failed" if failed else ""
+        return self._ended(
+            records, run, f"the run took every step{said}", FAILED if failed else DONE
+        )
 
     def _listed(self, path: OrderPath, records: _Records, name: str, went: float) -> bool:
         """Read the order list until it holds the order, and look the order up by its id."""
@@ -327,11 +339,18 @@ class Suite:
         except (Halt, BrokerUnavailable) as failed:
             records("lookup", f"the lookup failed: {_reason(failed)}")
             return False
-        ref = records.keep(OrderLookup(name, None, asked, None, ack))
         given = None if ack.order is None else ack.order.client_order_id
         same = given == name
         said = "names the order's own id" if same else "does not name the order's own id"
-        records("lookup", f"the lookup by the broker's id {said}", same=same, stored=ref.key)
+        try:
+            stored: str | None = records.keep(OrderLookup(name, None, asked, None, ack)).key
+        except Exception as error:
+            # The lookup is the run's own measurement, which no journal entry names, so a lost
+            # copy fails the run and stops none of its steps.
+            records.lost = True
+            stored = None
+            said += f", and its answer was not stored: {_reason(error)}"
+        records("lookup", f"the lookup by the broker's id {said}", same=same, stored=stored)
         return same
 
     def _cancelled(
@@ -415,6 +434,7 @@ class Suite:
                 "end",
                 f"{reason}, and {', '.join(left)} is unsettled, so the run has no record of its "
                 "end until the owner releases it",
+                code=FAILED,
             )
             return FAILED
         try:
@@ -427,8 +447,9 @@ class Suite:
         except Halt as halt:
             records("end", f"the run's end was not journaled: {halt.reason}")
             return FAILED
-        records("end", reason)
-        return FAILED if records.lost else code
+        code = FAILED if records.lost else code
+        records("end", reason, code=code)
+        return code
 
     # Paging
 
@@ -472,7 +493,7 @@ class Suite:
                 said += f", and {page} rows a page reads them in one page, which measures nothing"
             records(what, said, same=same, measured=measured, rows=len(all_rows), page=page)
             held = held and same and measured
-        return DONE if held else FAILED
+        return DONE if held and not records.lost else FAILED
 
     # Release
 
@@ -522,7 +543,7 @@ class Suite:
             records("released", f"the release was not journaled: {halt.reason}")
             return FAILED
         records("released", f"run {run} is released: {reason}")
-        return DONE
+        return FAILED if records.lost else DONE
 
     # What a run reads
 
@@ -543,6 +564,10 @@ class Suite:
     def _session(self, now: datetime) -> Session:
         self._paper()
         session = load_sessions().opened_by(now)
+        if now > session.close:
+            raise _Refused(
+                f"no session is open at {now.isoformat()}, so the run starts after the next open"
+            )
         send_by = to_utc(session.day, SEND_BY)
         if now >= send_by:
             raise _Refused(
@@ -607,12 +632,19 @@ class Suite:
 
         Two runs started seconds apart each pass their checks before either is
         journaled, so the checks run again on each view the entry goes on, and
-        the later run is refused rather than sending a second order.
+        the later run is refused rather than sending a second order. Two runs
+        started before the same decision share a start, and so an entry, so one
+        the first view already holds is another process's, and is refused too.
         """
+        tried: list[View] = []
 
         def decide(view: View) -> SuiteEntry | None:
-            if _run_of(view, entry) is not None:
+            found = _run_of(view, entry)
+            if found is not None:
+                if not tried:
+                    raise _Refused(f"another process journaled this run, as run {found}")
                 return None
+            tried.append(view)
             # A run journaled since holds no end or an order working until the close, since
             # every run's order goes out before close−16, so what the run holds is unchanged.
             self._may_start(view)

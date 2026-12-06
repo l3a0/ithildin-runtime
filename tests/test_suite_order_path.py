@@ -40,6 +40,7 @@ from ithildinruntime.core import (
 )
 from tests.support.send_world import SendWorld
 from tests.support.sim_world import DEPLOYMENT, FULL, GLD, after, close_of
+from tests.support.watched_broker import watch_submits
 from tests.test_suite_run import DECIDED, ID, STARTED, _suite_entry, decided, suite, world
 
 # A second run of the same session, started after the first was journaled.
@@ -55,20 +56,13 @@ def _two_runs(made: SendWorld) -> None:
     assert [e.started_at for e in made.view().suites.values()] == [STARTED, LATER]
 
 
-def test_the_first_runs_order_is_found_in_its_own_run_and_not_the_newest() -> None:
+def test_the_first_runs_order_is_found_in_its_own_run_and_not_the_newest(monkeypatch) -> None:
     made = world()
     _two_runs(made)
     made.clock.at = LATER + timedelta(seconds=1)
-    broker = made.broker()
     sent: list[object] = []
-    submit = broker.submit
-
-    def recorded(intent):
-        sent.append(intent)
-        return submit(intent)
-
-    broker.submit = recorded  # type: ignore[method-assign]
-    assert made.path(broker).send(ID) is OrderState.ACKNOWLEDGED
+    watch_submits(monkeypatch, before=sent.append)
+    assert made.path(made.broker()).send(ID) is OrderState.ACKNOWLEDGED
     view = made.view()
     first = next(n for n, e in view.suites.items() if e.started_at == STARTED)
     assert view.orders[ID].decision == first

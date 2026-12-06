@@ -179,7 +179,8 @@ class Gate:
             ("the hard caps are", inputs.caps, HardCaps),
         )
         stop = smaller_stop(constraints.loss_stop, inputs.caps.loss_stop)
-        return _measured(book, snapshot, stop, inputs.valuation, inputs.stop, now)
+        measured = book if inputs.loss_book is None else inputs.loss_book
+        return _measured(measured, snapshot, stop, inputs.valuation, inputs.stop, now)
 
     def loss_against(
         self,
@@ -230,13 +231,22 @@ def _read(
     _check_intent(intent, book, limits)
     marks = _marks(book, snapshot, valuation, now, intent.instrument)
     _quoted_if_market(intent, snapshot)
-    # V is the strategies' alone, so the day's loss is measured on their book, whose
-    # instruments the checked book's marks cover.
+    # V is the strategies' alone, so the day's loss is measured on their book, which must be
+    # read through the same entry as the checked book and hold nothing its marks leave out.
     loss_book = book if inputs.loss_book is None else inputs.loss_book
     if loss_book is not book:
         _types(("the book the loss is measured on is", loss_book, Book))
         _mappings(loss_book, snapshot)
         _check_book(loss_book, valuation, prior)
+        if loss_book.replayed_through != book.replayed_through:
+            raise Halt(
+                "the book the loss is measured on is read through entry "
+                f"{loss_book.replayed_through}, "
+                f"and the checked book through {book.replayed_through}"
+            )
+        unmarked = sorted(set(held(loss_book)) - set(marks))
+        if unmarked:
+            raise Halt(f"the book the loss is measured on holds {unmarked}, which nothing marks")
     loss, reading = _figure(loss_book, valuation, marks, limits.loss_stop)
     return _Read(
         limits=limits,

@@ -2345,9 +2345,9 @@ Each order is held to the hard caps alone, under the stress record of the paper 
 
 #### Run a step
 
-1. **Switch every paper strategy off** before the session's first decision, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "the first paper order"` for each, and check with `uv run --locked --extra ithildin ithildin status --account paper1`. Leave them off until the account holds no suite position.
+1. **Switch every paper strategy off** before the session's first decision, from a checkout at or after [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), because an older `ithildin` halts on a journal that holds a run, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "the first paper order"` for each, and check with `uv run --locked --extra ithildin ithildin status --account paper1`. Leave them off until the account holds no suite position.
 2. **Open a session on paper's VM**, as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with `--profile ithildin-paper` and the group `ithildin-paper-vm` in place of shadow's.
-3. **Start the step detached**, so a Session Manager session that drops after 20 idle minutes does not stop it. On a full day the close is 16:00 New York time, so start `buy` or `sell` before 15:40. On a half day the close is 13:00, so start it before 12:40.
+3. **Start the step detached**, so a Session Manager session that drops after 20 idle minutes does not stop it. Start `buy` or `sell` after the 9:30 open, since a step started before it is refused. On a full day the close is 16:00 New York time, so start it before 15:40. On a half day the close is 13:00, so start it before 12:40.
 
    ```bash
    sudo docker exec -d ithildin-execution-1 python -m ithildinruntime.runtime.suite buy
@@ -2369,9 +2369,16 @@ Each order is held to the hard caps alone, under the stress record of the paper 
    aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/<key> - | jq .
    ```
 
-   The `start` record names the run's journal entry number, which `release` takes. The last record is `end` where the run reached its end. Its `said` names what is left where the run ended with an order unsettled.
+   The `start` record names the run's journal entry number, which `release` takes. The last record is `end` where the run reached its end. Its `code` is the step's exit code, so read it rather than the wording, and its `said` names each step that failed and what is left where the run ended with an order unsettled.
 
-5. **Sell what a fill left.** Where Alpaca filled the bought share before the cancel landed, or refused the cancel, run `sell` in a later session, the same way, before any strategy is switched on. No `ithildin` command shows a run's share. Alpaca's paper dashboard shows the account's GLD, and `sell` itself refuses with code 2, naming no share to sell, where no run holds one.
+   Four records call for more than reading.
+
+   1. **No record of the step by close−5.** The step died before it stored a record, and a detached step's output reaches no log. Start it again in a later session. Where that refuses with code 2, naming a run with no end, release that run first.
+   2. **A `start` record that says the run was not journaled.** Nothing was sent. Release a run only where a later refusal names it.
+   3. **A record that ends "is Sending, so no cancel goes out" or "is InDoubt, so no cancel goes out".** The run could not cancel an order whose answer it never read, so the order may fill at the close. Run `release` once Alpaca answers, and `sell` once a share is held.
+   4. **An order still in doubt, or a cancel still `CancelSent`.** An order of a run left in doubt halts this session's own checks at about close−10, and the next session's decision at its open. Run `release` before close−10, and again before the next open, until it journals the run's end. A cancel left `CancelSent` halts the run at close−11, as [A cancel left `CancelSent` past its deadline](halts-and-drills.md#alarms-on-the-order-path) says. `release` cannot settle it, and nothing settles it until item 2 of [#211](https://github.com/l3a0/ithildin-runtime/issues/211) lands, so paper stays halted until then.
+
+5. **Sell what a fill left.** After every `buy` whose order did not end `Cancelled`, run `sell` in a later session, the same way, before any strategy is switched on. No `ithildin` command shows a run's share. Alpaca's paper dashboard shows the account's GLD, and `sell` itself refuses with code 2, naming no share to sell, where no run holds one.
 6. **Switch the strategies back on** once the account holds no share a run bought. Check that a session after the sale has run its recover with no halt, which `ithildin status --account paper1` shows, since recover halts where the journal's GLD, a run's share included, differs from Alpaca's. Then switch each back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "the first paper order is done"` for each.
 
 #### What each exit code means
@@ -2384,7 +2391,9 @@ A step run without `-d` ends with one of three codes, which its last line explai
 | --- | --- | --- |
 | 0 | Every step held | Read the records |
 | 1 | A step failed once the run had started, such as an order Alpaca never listed, a cancel that Alpaca refused or that did not settle, a record that could not be stored, a step that raised, or a run's end that was not journaled | Read the records. Where the last record is not `end`, or its `said` names an order left unsettled, run `release` at once, before the next session's decision, as [Release a run that ended without its end](#release-a-run-that-ended-without-its-end) says |
-| 2 | The run could not start, and journaled nothing, such as on another account, with a strategy on or past close−16 | Fix what the line names, and start again in a later session where its time has passed |
+| 2 | The run could not start, and journaled nothing, such as on another account, with a strategy on, before the open or past close−16 | Fix what the line names, and start again in a later session where its time has passed |
+
+`pages` ending 1 never calls for a release, since it journals nothing. Its comparison measures something only once paper holds more than one order since its opening.
 
 #### Release a run that ended without its end
 

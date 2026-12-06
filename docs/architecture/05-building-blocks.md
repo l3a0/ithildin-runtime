@@ -846,6 +846,8 @@ classDiagram
         +Valuation or None valuation
         +StopState stop
         +JournalEntry or None close_entry
+        +str or None stress_of
+        +Book or None loss_book
     }
     class StopState {
         <<enumeration>>
@@ -1703,8 +1705,8 @@ flowchart LR
 2. The snapshot.
 3. The strategy's `Constraints`.
 4. `now`, the send stage's reading of the `Clock` port when it hands the order over, the history clock in a backtest, which the gate compares with the cutoff.
-5. The book, which the journal's replay gives. It names each instrument with an order in doubt, and each entry that corrected it.
-6. A `GateInputs`, which holds the hard caps, the session's `Valuation`, the loss stop's state and, for a close, its close entry.
+5. The book, which the journal's replay gives. It names each instrument with an order in doubt, and each entry that corrected it. The order path hands the whole account's book, a contract-suite run's orders included, so every cap counts them.
+6. A `GateInputs`, which holds the hard caps, the session's `Valuation`, the loss stop's state and, for a close, its close entry. It also names the strategy whose stress record holds the caps for a contract-suite run's order, and the strategies' book alone, on which the day's loss is measured, because V values that book alone.
 
 `OrderPath` reads the loss stop's state and hands it to the gate, as [What happens when the stop fires](06-runtime.md#what-happens-when-the-stop-fires) says. For a close it reads the entry from the journal, and any confirmation from the owner's record, never from the order or a caller, under the rule that a broker's own trade closes the whole position ([A fill is measured from the decision](../design.md#a-fill-is-measured-from-the-decision-and-a-position-depends-on-a-market-it-does-not-control)). The gate refuses every order handed a close entry until [#117](https://github.com/l3a0/ithildin-runtime/issues/117) reads one, and that issue places the owner's confirmation, which no field holds yet.
 
@@ -1745,7 +1747,7 @@ Each instrument has a range: what the account would hold if only its open sales 
 | `max_gross` | The account's dollars, long plus short | Each instrument's further end at its mark, summed | Yes |
 | `max_open_orders` | Orders approved that have not ended | Every open order, and the one being checked | No |
 | `max_net` | A leg left alone under the stress move | Every low end summed at its mark, and every high end, signed across instruments, whichever sum is further from zero | Yes |
-| `loss_stop` | The day's loss past which every order is refused | V less the book's cash and each position at its mark | Yes |
+| `loss_stop` | The day's loss past which every order is refused | V less the strategies' cash and each of their positions at its mark, with a contract-suite run's share left out | Yes |
 | `moc_cutoff`, in minutes before the close | A market-on-close order sent too late to cancel its partner | The instant that many minutes before the close, against `now` | No |
 
 `max_net` and the worst loss assume the stress move, as [the hold leaves it](#how-the-caps-are-held-to-the-stress-moves-record). `loss_stop` assumes nothing about a price between two decisions, so a loss can pass it by whatever the price moves in that time. The other five assume no move and bound what is sent or held.

@@ -379,9 +379,11 @@ def test_a_buy_started_before_the_decision_waits_for_it_and_sends_after_it() -> 
     assert made.submits() == [order_id(SUITE, entry.started_at, 1)]
 
 
-def _racing(made: SendWorld, side: str, *, to_end: bool) -> tuple[int, Suite]:
+def _racing(
+    made: SendWorld, side: str, *, to_end: bool, a: Suite | None = None
+) -> tuple[int, Suite]:
     """Run A, inside whose wait for the decision a run B starts 3 s later and is journaled."""
-    a, b = suite(made), suite(made)
+    a, b = a or suite(made), suite(made)
     found = a._decision
 
     def decision(session):
@@ -405,6 +407,18 @@ def test_a_second_buy_journaled_while_the_first_waits_is_refused_and_sends_nothi
     code, _ = _racing(made, "buy", to_end=False)
     assert code == 2
     assert len(made.view().suites) == 1 and made.submits() == []
+
+
+def test_a_second_buy_started_before_the_same_decision_is_refused_rather_than_taking_over() -> None:
+    made = world()
+    decided(made)
+    # Both runs start before the decision, so both take the second after it as their start.
+    made.clock.at = DECIDED - timedelta(minutes=2)
+    out = io.StringIO()
+    a = suite(made, out=out)
+    code, _ = _racing(made, "buy", to_end=True, a=a)
+    assert code == 2 and "another process journaled this run" in out.getvalue()
+    assert len(made.view().suites) == 1
 
 
 def test_a_second_sell_of_the_one_share_held_is_refused_and_leaves_the_account_flat() -> None:
@@ -443,6 +457,20 @@ def test_a_record_that_cannot_be_stored_fails_the_run_and_its_cancel_still_goes_
     assert run.order("buy") == 1
     assert made.view().orders[ID].state is OrderState.CANCELLED
     assert "send: " in out.getvalue() and "its record was not stored" in out.getvalue()
+
+
+def test_a_run_whose_start_record_cannot_be_stored_sends_nothing() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    out = io.StringIO()
+    run = suite(made, out=out)
+    run._storage = _Failing(run._storage, "-start.json")
+    assert run.order("buy") == 1
+    view = made.view()
+    assert made.submits() == [] and view.orders[ID].state is OrderState.ABANDONED
+    assert len(view.suite_ends) == 1
+    assert "stored: a record of the run was not stored" in out.getvalue()
 
 
 def test_a_step_that_raises_after_the_send_cancels_the_buy_and_ends_with_no_end() -> None:
@@ -576,7 +604,8 @@ def test_an_order_list_that_fails_while_the_order_lists_fails_the_run() -> None:
     assert code == 1
     said = {r["step"]: r["said"] for r in found}
     assert said["listed"].startswith("a read of the order list failed")
-    assert said["lists"].startswith("the longest of 5") and said["end"] == "the run took every step"
+    assert said["lists"].startswith("the longest of 5")
+    assert said["end"] == "the run took every step, and listed failed"
 
 
 def test_an_order_the_broker_never_lists_fails_the_run_and_is_still_cancelled() -> None:
@@ -622,6 +651,74 @@ def test_a_cancel_confirmed_after_a_wait_is_looked_up_until_it_settles() -> None
     said = {r["step"]: r["said"] for r in found}
     assert said["cancel"] == f"{ID} is CancelSent"
     assert said["settled"] == f"{ID} is Cancelled, 30 s after its cancel"
+
+
+def test_the_end_record_names_each_step_that_failed_and_the_exit_code() -> None:
+    # A detached run's records are all the owner reads, so its end says what its code says.
+    code, found = _measured(cancels={ID: CancelFault.REFUSE})
+    assert code == 1
+    assert found[-1]["step"] == "end" and found[-1]["code"] == 1
+    assert found[-1]["said"] == "the run took every step, and settled failed"
+    code, found = _measured()
+    assert code == 0 and found[-1]["code"] == 0
+    assert found[-1]["said"] == "the run took every step"
+
+
+def test_a_lookup_whose_answer_cannot_be_stored_fails_the_run_and_stops_no_step() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    run = suite(made)
+    run._storage = _Failing(run._storage, "lookup-1.json")
+    assert run.order("buy") == 1
+    said = {r["step"]: r["said"] for r in records(made)}
+    assert said["lookup"].startswith("the lookup by the broker's id names the order's own id, and")
+    assert said["settled"].startswith(f"{ID} is Cancelled")
+    assert said["end"] == "the run took every step, and a record failed"
+
+
+@pytest.mark.parametrize("where", ["the broker", "the wait"])
+def test_an_error_before_the_run_is_journaled_refuses_it_and_records_why(where: str) -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    out = io.StringIO()
+    run = suite(made, out=out)
+
+    def broken(*args: object) -> object:
+        raise RuntimeError("the key could not be read")
+
+    if where == "the broker":
+        run._brokers = broken
+    else:
+        run._decision = broken  # type: ignore[method-assign]
+    assert run.order("buy") == 2
+    assert "refused: RuntimeError: the key could not be read" in out.getvalue()
+    assert not made.view().suites and made.submits() == []
+
+
+def test_a_run_started_before_the_open_is_refused_naming_no_session() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = TABLE.opened_by(DECIDED).open - timedelta(hours=1)
+    out = io.StringIO()
+    assert suite(made, out=out).order("buy") == 2
+    assert "no session is open at" in out.getvalue()
+
+
+def test_a_step_that_raises_before_the_order_is_journaled_sends_no_cancel() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    out = io.StringIO()
+    run = suite(made, out=out)
+
+    def steps(*args: object, **kwargs: object) -> int:
+        raise RuntimeError("the switch could not be read")
+
+    run._steps = steps  # type: ignore[method-assign]
+    assert run.order("buy") == 1
+    assert f"{ID} was never journaled, so no cancel goes out" in out.getvalue()
 
 
 # The run's checks
@@ -691,6 +788,16 @@ def test_a_release_refuses_and_journals_nothing(mode, run, reason, said) -> None
     out = io.StringIO()
     assert suite(made, mode, out).release(run or suite_run, reason) == 2
     assert said in out.getvalue() and made.kinds() == before
+
+
+def test_a_release_whose_record_cannot_be_stored_fails() -> None:
+    made = world(Faults(orders={ID: OrderFault.LOSE_ANSWER}))
+    assert bought(made) == 1
+    (run,) = made.view().suites
+    released = suite(made)
+    released._storage = _Failing(released._storage, "-released.json")
+    assert released.release(run, "settled") == 1
+    assert run in made.view().suite_ends
 
 
 def test_a_release_takes_a_reason_of_the_longest_length() -> None:

@@ -1581,9 +1581,12 @@ the broker's own order id.
 
 **What reconciling and the gate count.** Monitoring checks each stamped
 order's filled quantity at the broker against the journal's, and the
-broker's position in each instrument against the sum of the strategies'
-books. The risk gate checks every cap against the account, and the daily
-loss stop counts the whole account. The kill switch cancels every resting
+broker's position in each instrument against the whole account's book,
+which adds a contract-suite run's orders, fills and cash to the sum of the
+strategies' books. The risk gate checks every cap against that whole
+account. The daily loss stop measures the strategies' book alone, because
+V values that book alone, so a run's cash never reads as a strategy's loss
+or gain. The kill switch cancels every resting
 order in the account, a platform order by the broker's id its `Ack`
 journaled and any other by the broker's order id the listing gives, each
 through the order path and journaled first.
