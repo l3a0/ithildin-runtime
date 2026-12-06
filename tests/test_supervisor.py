@@ -1159,6 +1159,9 @@ def test_a_hold_check_that_stores_no_halt_says_nothing_is_held(world: World) -> 
     assert "stored no halt of its own, so it holds no strategy" in alarm
     assert "A halt written earlier may still stand" in alarm
     assert "Pull the kill switch" in alarm and "stays held" not in alarm
+    # #533: the pull goes under its own entry, which the owner clears once a hold check finishes.
+    assert f"`ithildin switch pull --account {ACCOUNT} --name hold-unfinished`" in alarm
+    assert "clear that entry once a later start's hold check finishes" in alarm
 
 
 def test_a_first_run_says_so_in_a_line(world: World) -> None:
@@ -2051,7 +2054,11 @@ def test_a_runs_halt_that_cannot_be_stored_says_to_pull_the_kill_switch(world: W
     # Ended with the code the host restarts, so the halt is tried again, unless that ends 5 or 6.
     assert outcome.code == EXIT_FAILED and "could not be stored" in outcome.line
     assert any(held in a for a in world.alarms())
-    assert any("Pull the account's kill switch" in a for a in world.alarms())
+    assert any(
+        "Pull the account's kill switch now with "
+        f"`ithildin switch pull --account {ACCOUNT} --name run-halt-unstored`" in a
+        for a in world.alarms()
+    )
     assert any(
         "The host restarts the supervisor after this exit" in a
         and "or a restart ended with 5 or 6" in a
@@ -2254,6 +2261,7 @@ def test_a_hold_that_stores_some_halts_names_the_strategy_it_left_free(world: Wo
     (alarm,) = [a for a in world.alarms() if "unclean stop" in a]
     assert f"{OTHER} stays held" in alarm
     assert f"No halt of {CHAN} could be stored, so it is not held: pull the kill switch" in alarm
+    assert f"`ithildin switch pull --account {ACCOUNT} --name hold-unfinished`" in alarm
 
 
 def test_a_start_whose_records_cannot_be_read_releases_no_worker(world: World) -> None:
@@ -2389,12 +2397,17 @@ def test_a_run_with_no_halt_stored_at_all_stays_up_until_one_lands(world: World)
     assert (
         "Pull the account's kill switch" in alarm and "tries the halt again on each tick" in alarm
     )
+    assert f"`ithildin switch pull --account {ACCOUNT} --name run-halt-unstored`" in alarm
     assert "the store alarms on each try it fails" in alarm
     assert not any("asked to stop" in a for a in world.alarms())
     (landed,) = [
         a for a in world.alarms() if f"the run's halt of {TODAY.isoformat()} is stored now" in a
     ]
     assert "until each position is confirmed at the broker" in landed
+    # The clear names the same entry, so it ends this cause and no other.
+    assert "Keep the kill switch's entry run-halt-unstored pulled" in landed
+    clear = f"`ithildin switch clear --account {ACCOUNT} --name run-halt-unstored --reason <why>`"
+    assert clear in landed
     first = next(a for a in world.alarms() if "the supervisor halts" in a)
     assert "Once the halt is stored, the next session's start holds every strategy" in first
 
@@ -2437,6 +2450,8 @@ def test_a_stop_asked_before_any_halt_lands_says_nothing_records_it(world: World
     (alarm,) = [a for a in world.alarms() if "asked to stop before the run's halt" in a]
     assert "It ends with a code the host does not restart" in alarm
     assert "nothing records the halt" in alarm and "kill switch" in alarm
+    assert "Keep the kill switch's entry run-halt-unstored pulled" in alarm
+    assert f"`ithildin switch clear --account {ACCOUNT} --name run-halt-unstored" in alarm
     assert "Leave the supervisor's unit stopped for the rest of the session" in alarm
     assert "until each position is confirmed at the broker" in alarm
     assert not world.held() and world.blob(halt) is None
@@ -2528,6 +2543,7 @@ def test_some_strategy_halts_stored_in_place_name_what_is_not_held(world: World)
     (alarm,) = [a for a in world.alarms() if "could not be stored" in a and "In its place" in a]
     assert f"a halt holds {CHAN}" in alarm and f"no halt of {OTHER} could be stored" in alarm
     assert "so it is not held" in alarm and "Pull the account's kill switch" in alarm
+    assert f"--account {ACCOUNT} --name run-halt-unstored`" in alarm
 
 
 def _stand_in_owed(world: World) -> str:

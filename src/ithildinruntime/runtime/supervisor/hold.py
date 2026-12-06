@@ -88,6 +88,7 @@ from ithildinruntime.core import (
     sha256_of,
     strategy_halt_key,
 )
+from ithildinruntime.core.switch import pull_step
 from ithildinruntime.journal import DOUBTFUL, Journal, NumberTaken, PauseEntry, View
 
 from .alarms import HOLD_UNFINISHED, UNCLEAN_HOLD, raised
@@ -106,6 +107,8 @@ __all__ = [
 ]
 
 COMPONENT = "supervisor"
+# The kill switch entry a hold check that could not finish tells a person to pull under.
+HOLD_ENTRY = "hold-unfinished"
 CAUSE = "unclean_stop"
 # How many times a pause is tried again after another writer took its number.
 _TRIES = 3
@@ -214,7 +217,8 @@ def hold_after_unclean_stops(
         if held:
             unheld = (
                 f" No halt of {', '.join(free)} could be stored, so it is not held: pull the kill "
-                "switch of the account."
+                f"switch of the account with {pull_step(account, HOLD_ENTRY)}, and clear that "
+                "entry once a later start's hold check finishes."
                 if free
                 else ""
             )
@@ -231,9 +235,10 @@ def hold_after_unclean_stops(
                 HOLD_UNFINISHED,
                 f"{deployment}: the check for an unclean stop could not finish and stored no "
                 f"halt of its own, so it holds no strategy and {after}: {reason}. A halt "
-                "written earlier may still stand. Pull the kill switch of the account, then "
-                "start the supervisor's unit again once the cause is "
-                "fixed",
+                "written earlier may still stand. Pull the kill switch of the account with "
+                f"{pull_step(account, HOLD_ENTRY)}, then start the supervisor's unit again once "
+                "the cause is fixed, and clear that entry once a later start's hold check "
+                "finishes",
             )
         raise HoldFailed(reason) from error
 

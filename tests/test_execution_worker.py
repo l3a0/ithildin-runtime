@@ -1150,6 +1150,10 @@ def test_10_a_firing_that_may_end_with_the_process_pages_to_hold_the_account(cas
     hold = "pull the account's kill switch at once"
     assert hold in raised.value.reason
     assert all(hold in reason for reason in case.alarms.reasons)
+    # #533: the pull goes under its own entry, so a clear of another cause leaves it standing.
+    pull = f"`ithildin switch pull --account {ACCOUNT} --name loss-stop-unjournaled`"
+    assert pull in raised.value.reason
+    assert all(pull in reason for reason in case.alarms.reasons)
 
 
 def test_10_the_hold_step_follows_what_is_still_owed_after_the_last_settle(case: Case) -> None:

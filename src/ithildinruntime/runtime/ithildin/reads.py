@@ -46,6 +46,7 @@ from ithildinruntime.core import (
     Account,
     BlobMissing,
     BlobStore,
+    BodyUnreadable,
     CodecError,
     DecisionResult,
     Halt,
@@ -71,12 +72,14 @@ from ithildinruntime.core import (
     loss_stop_key,
     off_switch_key,
     open_firings,
+    read_body,
     read_kill_switch,
     read_result_key,
     release_pin_key,
     result_key,
     run_halt_key,
     run_stop_key,
+    sha256_of,
     starts_prefix,
     strategy_halts_prefix,
 )
@@ -85,8 +88,11 @@ from ithildinruntime.journal import (
     Journal,
     StopClearedEntry,
     StrategyOffEntry,
+    SwitchPullEntry,
+    SwitchPullNamedEntry,
     View,
     read_stop,
+    standing_pulls,
 )
 from ithildinruntime.journal.stop import Latched
 
@@ -252,7 +258,7 @@ def status(store: BlobStore, account: Account, now: datetime, say: Say) -> int:
         f"{account.bucket}, read at {_at(now)}"
     )
     view = _journal(read, account)
-    _switch(read, account, now)
+    _switch(read, account, view, now)
     _strategies(read, account, view, now)
     _stop(read, account, view, now)
     _lease(read, account, now)
@@ -320,7 +326,16 @@ def _journal(read: _Reader, account: Account) -> View | None:
     return None
 
 
-def _switch(read: _Reader, account: Account, now: datetime) -> None:
+def _switch(read: _Reader, account: Account, view: View | None, now: datetime) -> None:
+    """The kill switch, and each entry its body holds, by its name and its pulls' reasons.
+
+    What stands is read from the body, never from the journal, because the
+    journal's fold reads a clear as landed once it is journaled, even where
+    its write then failed. The journal only explains a pull, by the stored
+    time its `switch_pull_named` names, and says where it names a pull
+    standing under a name the body lacks, which makes a clear of the last
+    entry refuse.
+    """
     try:
         pulled = read_kill_switch(read.store, account.name)
     except SwitchUnreadable as unread:
@@ -328,8 +343,63 @@ def _switch(read: _Reader, account: Account, now: datetime) -> None:
         return
     if pulled is None:
         read.say("kill switch: not pulled")
-    else:
-        read.say(f"kill switch: pulled, stored {_when(pulled.stored_at, now)}")
+        return
+    read.say(f"kill switch: pulled, stored {_when(pulled.stored_at, now)}")
+    data = read.get(pulled.ref.key, "kill switch's entries, while the switch reads as pulled,")
+    if data is UNREAD:
+        return
+    if data is None or sha256_of(data) != pulled.ref.sha256:
+        read.code = max(read.code, _UNREACHABLE)
+        read.say(
+            "kill switch's entries changed while they were read, so the switch reads as pulled. "
+            "Run the command again"
+        )
+        return
+    try:
+        entries = read_body(data, account.name)
+    except BodyUnreadable as error:
+        read.code = max(read.code, _REFUSED)
+        read.say(
+            f"kill switch: pulled, entries cannot be read ({error}). The switch stays pulled, and "
+            "only the owner's `ithildin switch clear --all` clears it. Tell the owner"
+        )
+        return
+    journaled: dict[tuple[str, str], tuple[int, datetime]] = {}
+    old: dict[tuple[str, datetime], int] = {}
+    for seq, record in view.persons.items() if view is not None else ():
+        if isinstance(record, SwitchPullNamedEntry):
+            journaled[(record.name, record.nonce)] = (seq, record.pulled_at)
+        elif isinstance(record, SwitchPullEntry):
+            old[(record.switch, record.pulled_at)] = seq
+    for name, entry in sorted(entries.items()):
+        said = []
+        for pull in entry.pulls:
+            found = journaled.get((name, pull.nonce)) if pull.nonce else None
+            if found is not None:
+                when = f"stored {_at(found[1])}, entry {found[0]}"
+            elif pull.at is not None:
+                when = f"not journaled, the tool's time {_at(pull.at)}"
+            elif (seq := old.get((pulled.etag, pulled.stored_at))) is not None:
+                when = f"stored {_at(pulled.stored_at)}, entry {seq}"
+            else:
+                when = "from before named entries, not journaled by name"
+            said.append(f"{pull.reason or 'no reason kept'} ({when})")
+        read.say(f"kill switch entry {name}: {'; '.join(said)}")
+    if view is None:
+        return
+    standing = standing_pulls(view.persons.items())
+    lacking = sorted(set(standing) - set(entries))
+    if lacking:
+        read.code = max(read.code, _REFUSED)
+        named = "; ".join(
+            f"{n}, at {', '.join(f'entry {s}' for s in standing[n])}" for n in lacking
+        )
+        read.say(
+            f"kill switch: the journal says pulls stand under names the body lacks: {named}. An "
+            "older checkout or a write by hand dropped them, so a clear of the last entry refuses. "
+            "Tell the owner, who reads why and clears every entry with `ithildin switch clear "
+            "--all`"
+        )
 
 
 def _strategies(read: _Reader, account: Account, view: View | None, now: datetime) -> None:

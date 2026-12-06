@@ -2190,7 +2190,7 @@ The supervisor writes the same record for a worker that failed, naming its resta
 | The rewrite that clears `owed` after a takeover's entry | The one its holder's own last write returned |
 | A release | The one its holder's own last write returned |
 
-No worker deletes through the port. Its `delete_if_match`, which S3 checks with `If-Match`, is for the `ithildin` tool alone, and `tests/test_ithildin.py` fails any other module under `src` that calls it. The tool's `stop clear` deletes a fired loss stop's blob through it, and its `switch clear` and `strategy on` delete a switch and an off switch the same way. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names who may delete each on live. `Journal` writes through `BlobStore` too, for the account the broker adapter names, so the `journal` package has no storage port of its own.
+No worker deletes through the port. Its `delete_if_match`, which S3 checks with `If-Match`, is for the `ithildin` tool alone, and `tests/test_ithildin.py` fails any other module under `src` that calls it. The tool's `stop clear` deletes a fired loss stop's blob through it, its `switch clear` deletes a switch the same way where the entry it clears is the last, and otherwise rewrites the switch without that entry, and its `strategy on` deletes an off switch. [#11](https://github.com/l3a0/ithildin-runtime/issues/11) names who may delete each on live. `Journal` writes through `BlobStore` too, for the account the broker adapter names, so the `journal` package has no storage port of its own.
 
 ## Package layout and the import rule
 

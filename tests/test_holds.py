@@ -571,12 +571,15 @@ def test_a_hold_s3_does_not_store_is_held_by_the_process_and_halts_its_next_deci
     # Only this process holds it, so a crash would lose it: the halt and its page give the step.
     step = "A process that ends before S3 stores it loses the hold, so pull the account's kill"
     assert step in result.halt.reason
+    # #533: the pull goes under its own entry, so a clear of another cause leaves it standing.
+    pull = f"`ithildin switch pull --account {ACCOUNT} --name hold-unstored`"
+    assert pull in result.halt.reason
     assert any(step in a for a in made.alarms.sent if f"the hold {firing_of(key)}" in a)
     # A second fault of the cause in the decision finds the hold held, and says so again.
     pages = len(made.alarms.sent)
     again = made.account.hold(QUOTE_FAULT, at, "a second fault", lambda: None)
     assert f"held at {key}, which this process holds until S3 stores it" in again
-    assert step in again and len(made.alarms.sent) == pages
+    assert step in again and pull in again and len(made.alarms.sent) == pages
     assert listed(made) == []
     assert key in [ref.key for ref in made.account._shared.storage.unstored()]  # type: ignore[union-attr]
     made.store.refuse()

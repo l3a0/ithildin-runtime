@@ -96,6 +96,7 @@ from ithildinruntime.core import (
     drill_faults_key,
     encode,
     error_name,
+    pull_step,
     read_records,
     sha256_of,
 )
@@ -202,6 +203,7 @@ class ExecutionWorker:
         ):
             raise ValueError("a replay's stored broker is built on shadow alone")
         self._owner_step = storage.owner_step
+        self._name = account
         self.storage = storage
         writer = secrets.token_hex(16)
         self.account = Account(
@@ -396,7 +398,7 @@ class ExecutionWorker:
     def _settle(self) -> None:
         # The loop has ended, so there is nothing left to report to, and nothing beats.
         account, plain = self.account, f"The owner's step: {self._owner_step}"
-        held = f"{_HOLD} {plain}"
+        held = f"{_hold(self._name)} {plain}"
         if owed := account.unstored():
             # A firing the journal has not taken may reach the next process as the blob alone,
             # and the host restarts execution on its own.
@@ -432,7 +434,7 @@ class ExecutionWorker:
         lost += [f"the alarm '{one}' was not sent" for one in unsent]
         reason = f"the process ends and {'; '.join(lost) or 'its last settle failed'}{said}"
         if firing:
-            reason = f"{reason}. {_HOLD}"
+            reason = f"{reason}. {_hold(self._name)}"
         if failed and not owed:
             # A settle that failed cannot vouch for its own count of what it owes,
             # so the owner checks the broker's site as where something was lost.
@@ -443,11 +445,18 @@ class ExecutionWorker:
         raise Halt(reason)
 
 
-# What the owner does when a firing of the loss stop may end with the process.
-_HOLD = (
-    "The loss stop fired and the journal has not taken it, so pull the account's kill switch at "
-    "once: the host restarts execution on its own, and only stop.json may hold the firing."
-)
+# The kill switch entry a firing of the loss stop the journal has not taken is pulled under.
+LOSS_ENTRY = "loss-stop-unjournaled"
+
+
+def _hold(account: str) -> str:
+    """What the owner does when a firing of the loss stop may end with the process."""
+    return (
+        "The loss stop fired and the journal has not taken it, so pull the account's kill switch "
+        f"at once with {pull_step(account, LOSS_ENTRY)}, and clear that entry once the journal "
+        "holds the firing: the host restarts execution on its own, and only stop.json may hold "
+        "the firing."
+    )
 
 
 def _fired(owed: tuple[str, ...]) -> bool:
