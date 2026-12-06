@@ -421,7 +421,7 @@ def _nothing(journaled: set[str]) -> str:
     if not journaled:
         return "journals and deletes nothing"
     return (
-        f"deletes nothing and journals nothing more. Its clear of {', '.join(sorted(journaled))} "
+        f"deletes nothing and journals nothing more. A clear of {', '.join(sorted(journaled))} "
         "on an earlier version stays journaled, and the journal reads it as made, though the "
         "switch may still hold that entry"
     )

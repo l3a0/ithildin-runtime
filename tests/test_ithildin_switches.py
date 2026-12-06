@@ -862,6 +862,23 @@ def test_a_clear_that_died_before_its_write_only_writes_on_the_rerun() -> None:
     assert [type(p) for p in persons(store)] == [SwitchPullNamedEntry, SwitchClearNamedEntry]
 
 
+def test_a_clear_on_a_version_another_names_clear_already_journals_journals_its_own() -> None:
+    """An earlier clear of x on this version is no record of a clear of y."""
+    store = NoWrite(ready().blobs)
+    store.answer = None
+    for name in ("x", "y", "z"):
+        pulled(store, name)
+    store.answer = "403 AccessDenied"
+    code, _, _ = clear(store, "x")
+    assert code == ithildin.REFUSED and sorted(body(store)) == ["x", "y", "z"]
+    store.answer = None
+    code, out, _ = clear(store, "y")
+    assert code == ithildin.DONE and "already journals" not in out
+    assert sorted(body(store)) == ["x", "z"]
+    cleared = [p.name for p in persons(store) if isinstance(p, SwitchClearNamedEntry)]
+    assert cleared == ["x", "y"]
+
+
 def test_a_clear_whose_switch_is_deleted_under_its_write_writes_nothing() -> None:
     store = ready()
     pulled(store)
@@ -1013,7 +1030,7 @@ def test_a_clear_refused_on_a_later_read_names_the_clear_it_journaled_before(
         assert sorted(body(store)) == ["x"]
     cleared = [p.name for p in persons(store) if isinstance(p, SwitchClearNamedEntry)]
     assert cleared == ["x"] and "journals and deletes nothing" not in err
-    assert "deletes nothing and journals nothing more. Its clear of x on an earlier version" in err
+    assert "deletes nothing and journals nothing more. A clear of x on an earlier version" in err
     assert "stays journaled, and the journal reads it as made" in err
 
 
@@ -1040,7 +1057,7 @@ def test_a_clear_whose_number_another_writer_took_names_no_clear_on_a_later_refu
     code, _, err = clear(store, "x")
     assert code == ithildin.REFUSED and not store.armed and sorted(body(store)) == ["x"]
     assert not [p for p in persons(store) if isinstance(p, SwitchClearNamedEntry)]
-    assert "this run journals and deletes nothing" in err and "Its clear of" not in err
+    assert "this run journals and deletes nothing" in err and "A clear of" not in err
 
 
 def test_a_clear_of_unnamed_refuses_a_second_body_written_by_hand_after_its_first_read() -> None:

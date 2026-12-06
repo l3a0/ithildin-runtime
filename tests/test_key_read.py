@@ -1909,6 +1909,11 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "2. This entry is the last in the switch, but the journal names a pull standing under a "
         "name the switch lacks,",
         "Only the owner clears `unnamed`, the entry that a switch written by hand,",
+        "The clear deletes nothing and exits with code 1 in two cases.",
+        "A clear that an earlier pass of the same run journaled, or that an earlier run journaled "
+        "on the same version, stays journaled, and the line names it.",
+        "A passing record prints `true` for `held`. Its `push` prints `null`, because the drill "
+        "sends no page.",
         'that pass halts with "the run\'s plan holds no decision" and pages until the switch '
         "clears.",
     ):
@@ -1920,8 +1925,26 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "or a version stored after it, since another cause's pull or clear writes a later version",
         "Such a body reads as one entry named `unnamed`, and it replaces every entry the switch "
         "held.",
-        "Tell the owner that the switch was written by hand, why, and every `VersionId` that "
-        "`put-object` and `head-object` printed.",
+        "Tell the owner that the switch was written by hand, why, each body step 1 printed, and "
+        "every `VersionId` that `put-object` and `head-object` printed.",
+        'f=$(mktemp); uuidgen | tee "$f"',
+        "Take the first of these four answers that fits.\n"
+        "   1. `head-object` finds no switch. Run step 1 once more with a new body, and check "
+        "again. Where it again finds none, go on to step 3, and tell the owner the switch is not "
+        "pulled.\n"
+        "   2. `put-object` printed no `VersionId`. Run step 1 once more with a new body, and "
+        "check again. Where `put-object` again prints none, go on to step 3, and tell the owner "
+        "the hand write may not have landed, with what `head-object` printed.\n"
+        "   3. `head-object` prints the `VersionId` that `put-object` printed. The write landed "
+        "and stands.\n"
+        "   4. `head-object` prints another `VersionId`, or is refused or gets no answer. The "
+        "write landed. Leave the switch as it stands, since writing again could drop a later "
+        "write.",
+        "a cancel at the console stops no new order, so trading goes on until the owner stops it.",
+        "The hand route's own versions are those whose body is one that step 4's note gives. A "
+        "body `uuidgen` writes is 37 bytes, so the owner reads each line of size 37 with "
+        "`get-object` to find them. The line just above the oldest of them is the version the "
+        "hand route dropped,",
     ):
         assert said in pull, said
     # The rollback pulls and clears its own entry.
@@ -2000,21 +2023,33 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
 def test_no_page_runs_a_clear_of_every_entry_and_papers_gate_reads_the_drills_own_record() -> None:
     """#554 carries the clear of every entry, and the `named-pulls` drill sends no page.
 
-    Kills the mutant that puts `--all` back on a page outside the dated decisions, and the
-    mutant that asks the drill's record for a push it never holds.
+    Kills the mutant that puts a clear with `--all` back on any page outside the dated
+    decisions, and the mutant that asks the drill's record for a push it never holds.
     """
-    root = Path(__file__).parents[1] / "docs"
-    for path in sorted(root.rglob("*.md")):
+    root = Path(__file__).parents[1]
+    pages = [*sorted((root / "docs").rglob("*.md")), root / "README.md", root / "CLAUDE.md"]
+    every = re.compile(r"`[^`]*switch clear[^`]*--all[^`]*`")
+    for path in pages:
         text = path.read_text()
         if path.name == "design.md":
-            text = text[: text.index("\n## Decisions")]
-        assert "--all`" not in text and "switch clear --all" not in text, path
-    page = (root / "what-a-person-runs.md").read_text()
-    assert DRILLS["named-pulls"].push is False
+            start = text.index("\n## Decisions")
+            text = text[:start] + text[text.index("\n## ", start + 1) :]
+        assert not every.search(text), path
+    deployment = (root / "docs" / "architecture" / "07-deployment.md").read_text()
     assert (
-        "where `held` prints `true`. Its `push` prints `null`, because the drill sends no page"
-        in (page)
-    )
+        "so a later clear by name refuses to delete over a dropped entry. No command clears the "
+        "switch out of that state yet, which [#554](https://github.com/l3a0/ithildin-runtime/issues"
+        "/554) carries, so the clear's line says to tell the owner."
+    ) in deployment
+    page = (root / "docs" / "what-a-person-runs.md").read_text()
+    assert DRILLS["named-pulls"].push is False
+    for said in (
+        "A passing record prints `true` for `held`. Its `push` prints `null`, because the drill "
+        "sends no page.",
+        "Its record passes on `held` alone, and its `push` prints `null`, because the drill sends "
+        "no page.",
+    ):
+        assert said in page, said
 
 
 def test_the_owner_writes_papers_key_only_after_a_drill_run_that_passes() -> None:
