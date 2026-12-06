@@ -2316,17 +2316,18 @@ An arrow means "may import". The diagram draws four rules.
      The one exception is its report to the session-ready check in CloudWatch, which goes through `adapters`.
    - Only the entry points read the plan's mode, and a module is handed only the decisions.
 3. **Only `runtime` imports `execution.brokers`**, and only the execution worker's entry point builds a broker, which it hands to `OrderPath` alone. `runtime.opening` imports the simulated broker only to write an account's first call and to check which calls its log holds, and builds no broker.
-4. **Only `runtime` imports `adapters`**, which holds the S3 and memory-backed folder stores, the S3 and folder read-only buckets, the SQS and named-pipe queues, the history and wall clocks, the sampler that asks the time servers, the alerts, which write an alarm line to the host's journal or post a page to the push topic, the reader of the VM's own memory and CPU, which monitoring's watch judges, the reader of a `SecureString` parameter, `SecretParameter`, which execution reads the broker key through, and the supervisor's report to the session-ready check in CloudWatch. So each of the outside libraries in the table below is imported in one module.
+4. **Only `runtime` imports `adapters`**, which holds the S3 and memory-backed folder stores, the S3 and folder read-only buckets, the SQS and named-pipe queues, the history and wall clocks, the sampler that asks the time servers, the alerts, which write an alarm line to the host's journal or post a page to the push topic, the reader of the VM's own memory and CPU, which monitoring's watch judges, the reader of a `SecureString` parameter, `SecretParameter`, which execution reads the broker key through, and the supervisor's report to the session-ready check in CloudWatch. So each of the outside libraries in the table below is imported in one module, apart from urllib3, which two hold.
 
-   **Table:** The one module that imports each of six outside libraries
+   **Table:** The modules that import each of seven outside libraries
 
-   | Library | The only module that imports it |
+   | Library | The only modules that import it |
    | --- | --- |
    | boto3 | `adapters` |
    | marketlake's package, of which `data` imports only `lake.loader`, `lake.unsealed`, `lake.paths`, `lake.manifest`, `lake.actions` and `lake.config`, so it cannot read marketlake's bucket around the read-only port | `data` |
    | pyarrow, which marketlake's reader returns its rows in | `data` |
    | Alpaca's SDK | `execution.brokers` |
    | requests, which Alpaca's adapter sends each request through, once | `execution.brokers` |
+   | urllib3, which botocore leaves some of its errors in, and whose connection pools Alpaca's adapter subclasses so each call's deadline can shut the sockets they hold | `adapters` and `execution.brokers` |
    | rfc8785, the one codec's canonical JSON | `core` |
 
    The `ithildin` tool, which lives in `runtime.ithildin`, imports only `core`, `adapters`, `journal` and `runtime.opening`. The supervisor imports the first three and `runtime.loop`, as rule 2 says. `runtime.opening` opens a backtest's or shadow's account in its journal and its simulated broker, so the tool's `account open` and a backtest open an account the same way, and opens paper's in its journal alone, since execution's first recover reads Alpaca's half. It imports `core`, `adapters`, `execution`'s opening and the simulated broker. The import test admits only those two modules of `execution` and its brokers, so the tool reaches no send, no kill switch and no risk gate through it. The import test gives each of the three that narrower arrow of its own and allows nothing more.

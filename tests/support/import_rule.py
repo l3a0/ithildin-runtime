@@ -34,7 +34,8 @@ arrows alone would miss.
 5. A name re-exported from one module and imported through it, such as
    `journal` imported from `execution`. The checker follows the name back to
    the module that defines it.
-6. An outside library imported outside the one box that may import it.
+6. An outside library imported outside the box that owns it, and any box
+   `ALSO` adds for it.
 7. A submodule of marketlake's `lake` package that `data` may not import.
    `data` reads marketlake through the read-only bucket port, so it imports
    only the submodules `LAKE_SUBMODULES` names. `lake.bucket`, which reads
@@ -109,8 +110,8 @@ NARROW: dict[str, dict[str, frozenset[str]]] = {
     },
 }
 
-# Each outside library, by the name Python imports it as, and the one box that
-# may import it. marketlake installs as `marketlake` and imports as `lake`,
+# Each outside library, by the name Python imports it as, and the box that
+# owns it, which `ALSO` may widen. marketlake installs as `marketlake` and imports as `lake`,
 # and alpaca-py imports as `alpaca`.
 LIBRARIES: dict[str, str] = {
     "boto3": "adapters",
@@ -128,6 +129,11 @@ LIBRARIES: dict[str, str] = {
     # The one codec writes every blob, so only `core` writes canonical JSON.
     "rfc8785": "core",
 }
+
+# The boxes beside its owner that may import a library. Alpaca's adapter hands
+# each socket urllib3's pools open or reuse to the call's deadline, so it
+# subclasses those pools under `requests`.
+ALSO: dict[str, frozenset[str]] = {"urllib3": frozenset({"brokers"})}
 
 # The submodules of `lake` that `data` may import, and nothing else of it:
 # the reader and its errors, the reader of a day before its seal, the
@@ -297,8 +303,10 @@ class _Checker:
                     f"{', '.join(f'`{m}`' for m in sorted(LAKE_SUBMODULES))} of marketlake"
                 )
             return None
-        if owner is not None and importer != owner:
-            return f"imports `{library}`, which only `{owner}` may import"
+        also = ALSO.get(library, frozenset())
+        if owner is not None and importer != owner and importer not in also:
+            boxes = " and ".join(f"`{box}`" for box in (owner, *sorted(also)))
+            return f"imports `{library}`, which only {boxes} may import"
         if importer == "core" and owner is None:
             if library not in sys.stdlib_module_names and library not in CORE_LIBRARIES:
                 return (
