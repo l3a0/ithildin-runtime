@@ -128,12 +128,12 @@ def test_4_a_pull_journaled_after_the_old_clear_that_ended_it_stays_ended() -> N
 
 def test_two_old_clears_end_a_pull_stored_between_them_in_either_order() -> None:
     assert fold(old_pull(1), old_clear(1), old_pull(5), old_clear(5)) == {}
-    assert fold(old_pull(1), pull("a", 5), old_clear(5, tag='"a-5"'), old_clear(1)) == {}
+    assert fold(old_pull(1), pull("a", 3), old_clear(5, tag='"a-5"'), old_clear(1)) == {}
 
 
 def test_two_named_clears_of_one_name_end_a_pull_stored_between_them_in_either_order() -> None:
     assert fold(pull("a", 1), clear("a", 1), pull("a", 5), clear("a", 5)) == {}
-    assert fold(pull("a", 1), pull("a", 5), clear("a", 5), clear("a", 1)) == {}
+    assert fold(pull("a", 1), pull("a", 3), clear("a", 5), clear("a", 1)) == {}
 
 
 def test_two_pulls_that_created_the_blob_start_afresh_from_the_later_in_either_order() -> None:
