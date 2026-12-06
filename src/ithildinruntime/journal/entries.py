@@ -692,11 +692,11 @@ class SwitchClearNamedEntry:
     entry or deletes it, and this release reads it first. It moves nothing in
     the book. `nonce` is the newest random value the entry held when the
     command read it, in lower case hex. For a body from before named entries
-    that held none of its own, such as one written by hand, that is the first
-    32 hex digits of the body's SHA-256. It is empty only where the clear of
-    every entry names a pull whose random value nothing records. A retry
-    recognises its entry by
-    `(switch, pulled_at, name)`.
+    that held no lower case hex value of its own, such as one written by
+    hand, that is the first 32 hex digits of the body's SHA-256. It is empty
+    only where the clear of every entry names a pull whose random value
+    nothing records. A retry recognises its entry by `(switch, pulled_at,
+    name)`.
     """
 
     switch: str

@@ -27,7 +27,8 @@ cases:
    wrote by hand, such as the `uuidgen` body of the hand route. It keeps the
    first 1,000 characters of the body's `reason`, and the body's `nonce` where
    that is 1 to 64 lower-case hex digits, or otherwise the first 32 hex digits
-   of the body's SHA-256, so two such bodies with different bytes differ.
+   of the body's SHA-256, so two bodies with no such `nonce` and different
+   bytes differ.
 """
 
 from __future__ import annotations
@@ -219,7 +220,7 @@ def read_body(data: bytes, account: str) -> Mapping[str, SwitchEntry]:
             )
         if not entry.pulls or len(entry.pulls) > SWITCH_PULLS:
             raise BodyUnreadable(f"an entry holds no pull, or more than {SWITCH_PULLS}")
-        if any(p.nonce and not is_nonce(p.nonce) for p in entry.pulls):
+        if not all(is_nonce(p.nonce) for p in entry.pulls):
             raise BodyUnreadable("a pull's random value is not lower case hex")
     return body.entries
 

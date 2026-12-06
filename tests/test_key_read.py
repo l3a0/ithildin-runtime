@@ -1920,7 +1920,8 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "or a version stored after it, since another cause's pull or clear writes a later version",
         "Such a body reads as one entry named `unnamed`, and it replaces every entry the switch "
         "held.",
-        "so tell the owner why the switch was written by hand.",
+        "Tell the owner that the switch was written by hand, why, and the `VersionId` step 2 "
+        "checked.",
     ):
         assert said in pull, said
     # The rollback pulls and clears its own entry.

@@ -330,7 +330,7 @@ def _add(
             raise _Stands(
                 f"{pulled}, but its entry {name} holds {SWITCH_PULLS} pulls, the most an entry "
                 f"keeps, so this pull's reason is not kept and nothing is journaled. Run {status} "
-                "for what stands"
+                "for what stands, clear an entry whose cause has ended, or pull under another name"
             )
         entries[name] = SwitchEntry((*(held.pulls if held else ()), pull))
         body = body_bytes(account.name, entries)
@@ -359,10 +359,12 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
     whose entries cannot be read, and where a pull under its name landed after
     its first read. With `name` as `None`, the clear of every entry journals a
     clear of each name the body or the fold holds, then deletes, and is the
-    owner's way out of each refusal. Where a later read holds pulls under names
-    its first read did not, it leaves those entries standing and clears only
-    the ones it read. It refuses where a name it read gained a pull, or the
-    body turned unreadable, so it never ends a cause nobody read.
+    owner's way out of each refusal. Where a later read holds pulls its first
+    read did not, under a new name or a name it read, it leaves those entries
+    whole and clears only the ones it read unchanged, so it never ends a cause
+    nobody read. It refuses where the body turned unreadable, where none of the
+    entries it read still stands unchanged, or where a new name stands only in
+    the journal.
     """
     by = _caller(tools)
     key = kill_switch_key(account.name)
@@ -370,6 +372,7 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
     journal = tools.journal(account)
     first: str | None = None
     seen: set[tuple[str, str]] | None = None
+    left: Mapping[str, SwitchEntry] = {}
     for _ in range(_VIEWS):
         view = _view(journal)
         try:
@@ -392,29 +395,22 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
             if seen is None:
                 seen = pulls
             elif later := pulls - seen:
-                new = {n for n, _ in later}
-                kept = {n: e for n, e in (found.entries or {}).items() if n in new}
-                ending = {n: ps for n, ps in ending.items() if n not in new}
-                if (
-                    found.entries is None
-                    or new & {n for n, _ in seen}
-                    or not ending
-                    or (set(kept) != new)
-                ):
-                    landed = sorted(n for n in new if n) or ["a body that cannot be read"]
-                    raise Refused(
-                        f"the kill switch of {account.name} changed after this run's first read, "
-                        f"and now holds pulls that read did not: {', '.join(landed)}. So this run "
-                        "deletes nothing more and the switch stays pulled. Read why each was "
-                        f"made, from `ithildin status --account {account.name}`, before you "
-                        "clear every entry again"
-                    )
-                # Only new names landed: the run ends what it read and leaves them standing, so
-                # its journaled clears name exactly the pulls its write removes.
-                remaining = kept
+                # A name whose pulls changed since the first read, a new name or one that gained
+                # a pull, stays whole. The run ends only the names it read unchanged, so each
+                # clear it journals on this version names a pull its write removes, and a name
+                # that gained a pull stands in the journal's fold through that later pull.
+                changed = {n for n, _ in later}
+                kept = {n: e for n, e in (found.entries or {}).items() if n in changed}
+                ending = {n: ps for n, ps in ending.items() if n not in changed}
+                # An unreadable body is a change under the name "", which no body entry holds,
+                # so the second test refuses it with a new name that stands only in the journal.
+                if not ending or set(kept) != changed:
+                    raise Refused(_changed(account, changed))
+                remaining = left = kept
                 say(
-                    f"pulls under {', '.join(sorted(new))} landed after this run's first read, "
-                    "so it leaves them standing and clears only the entries it read"
+                    f"pulls under {', '.join(sorted(changed))} landed after this run's first "
+                    "read, so it leaves those entries standing and clears only the ones it read "
+                    "unchanged"
                 )
         else:
             if found.entries is None:
@@ -435,17 +431,10 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
             if first is None:
                 first = newest
             elif newest != first:
-                # A body written by hand keeps no reason `status` can show, so its writer's note
-                # to the owner is where its cause is read.
-                source = (
-                    "the note its writer sent the owner"
-                    if name == UNNAMED
-                    else f"`ithildin status --account {account.name}`"
-                )
                 raise Refused(
                     f"a pull under {name} landed after this run's first read, so this run removes "
-                    f"nothing more and the switch stays pulled. Read why that pull was made, from "
-                    f"{source}, before you clear {name} again"
+                    "nothing more and the switch stays pulled. Read why that pull was made, from "
+                    f"{_why_from(account, {name})}, before you clear {name} again"
                 )
             ending = {name: entry.pulls}
             remaining = {n: e for n, e in found.entries.items() if n != name}
@@ -455,11 +444,48 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
             continue
         if not remaining:
             say(_cancels(view, account, (stored.etag, stored.stored_at)))
-        if _write(tools.store, key, account, stored, remaining, frozenset(ending), say):
-            return
+        try:
+            if _write(tools.store, key, account, stored, remaining, frozenset(ending), say):
+                return
+        except (Refused, Unreachable) as error:
+            if not left:
+                raise
+            # A rerun of `--all` would end the entries this run left standing, which nobody read.
+            raise type(error)(
+                f"{error}. This run left {', '.join(sorted(left))} standing, which a rerun of "
+                "`--all` would end too, so finish instead with `ithildin switch clear --account "
+                f"{account.name} --name <n> --reason <why>` for each of "
+                f"{', '.join(sorted(ending))}, which finds its clear journaled and only writes"
+            ) from None
     raise Unreachable(
         f"other writers changed the kill switch or took the clear's number {_VIEWS} times in a row"
     )
+
+
+def _changed(account: Account, changed: set[str]) -> str:
+    """The refusal of a clear of every entry whose later read holds pulls it cannot leave whole."""
+    landed = sorted(n for n in changed if n) + (["a body that cannot be read"] * ("" in changed))
+    unread = (
+        ". Until a clear of every entry runs again, the journal reads this run's clears as made"
+        if "" in changed
+        else ""
+    )
+    return (
+        f"the kill switch of {account.name} changed after this run's first read, and now holds "
+        f"pulls that read did not: {', '.join(landed)}. So this run deletes nothing more and the "
+        f"switch stays pulled{unread}. Read why each was made, from "
+        f"{_why_from(account, changed)}, before you clear every entry again"
+    )
+
+
+def _why_from(account: Account, names: set[str]) -> str:
+    """Where a person reads why a pull was made: `status`, and a hand-written body's note."""
+    status = f"`ithildin status --account {account.name}`"
+    if UNNAMED not in names:
+        return status
+    # A body written by hand keeps no reason `status` can show, so its writer's note to the
+    # owner is where its cause is read.
+    return f"{status}, or for a body written by hand, the note its writer sent the owner"
 
 
 def _every(
@@ -584,7 +610,7 @@ def _write(
     except (StaleTag, Conflict):
         return False
     except BlobMissing:
-        say(f"the kill switch at {key} was deleted under this run, so it writes nothing")
+        say(_gone(key, remaining, "was deleted under this run"))
         return True
     except StoreError as error:
         if error.answer.startswith("403"):
@@ -614,6 +640,18 @@ def _wrote(key: str, remaining: Mapping[str, SwitchEntry], say: Say) -> None:
         )
     else:
         say(f"deleted the kill switch at {key}")
+
+
+def _gone(key: str, remaining: Mapping[str, SwitchEntry], how: str) -> str:
+    """The line for a switch another writer deleted, naming any entries the run meant to keep."""
+    if not remaining:
+        return f"the kill switch at {key} {how}, so it writes nothing"
+    return (
+        f"the kill switch at {key} {how}, since another writer deleted it, so this run writes "
+        "nothing and trading is no longer stopped by the switch. The entries this run meant to "
+        f"leave standing are gone too: {', '.join(sorted(remaining))}. Pull again under each "
+        "whose cause still stands, and tell the owner"
+    )
 
 
 def _settle(
@@ -649,11 +687,7 @@ def _settle(
         ) from None
     if found is None:
         if remaining:
-            say(
-                f"the kill switch at {key} is gone, which a read after a rewrite with no answer "
-                "shows, since another writer deleted it, so this run writes nothing and trading "
-                "is no longer stopped by the switch"
-            )
+            say(_gone(key, remaining, "is gone, which a read after a rewrite with no answer shows"))
         else:
             say(
                 f"deleted the kill switch at {key}, which a read after a write with no answer shows"
@@ -662,10 +696,17 @@ def _settle(
     if found.stored.etag == stored.etag:
         return _write(store, key, account, stored, remaining, ended, say, again=True)
     if found.entries is not None and not ended & set(found.entries):
-        say(
-            f"the clear's write to {key} landed, which a read after a write with no answer shows. "
-            f"The switch stays pulled by {', '.join(sorted(found.entries))}"
-        )
+        names = ", ".join(sorted(found.entries))
+        if remaining:
+            say(
+                f"the clear's write to {key} landed, which a read after a write with no answer "
+                f"shows. The switch stays pulled by {names}"
+            )
+        else:
+            say(
+                f"the clear's delete of {key} landed, which a read after a write with no answer "
+                f"shows, and a later write pulled the switch again, so it is pulled by {names}"
+            )
         return True
     return False
 
