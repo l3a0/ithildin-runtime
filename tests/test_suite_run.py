@@ -40,7 +40,8 @@ from ithildinruntime.execution.brokers.faults import (
     OrderFault,
     ReadFault,
 )
-from ithildinruntime.journal import Journal, SuiteEndEntry, record_of
+from ithildinruntime.execution.suite import _Refused
+from ithildinruntime.journal import Journal, SuiteEndEntry, SuiteEntry, VerdictEntry, record_of
 from ithildinruntime.runtime import suite as command
 from ithildinruntime.runtime.suite import CANCEL_AT, SEND_BY, Suite
 from tests.support.send_world import CHAN, SendWorld
@@ -169,8 +170,10 @@ def test_1_every_blob_the_run_writes_is_where_papers_execution_role_may_create_o
 
 def test_2_and_7_a_fill_stays_out_of_every_strategys_book_and_the_next_day_plans() -> None:
     # The broker refuses the cancel, so the order fills at the close, as paper's may on receipt.
+    # The run fails, since its cancel did not hold, and still journals its end.
     made = world(Faults(cancels={ID: CancelFault.REFUSE}))
-    assert bought(made) == 0
+    assert bought(made) == 1
+    assert len(made.view().suite_ends) == 1
     assert made.view().orders[ID].state is OrderState.ACKNOWLEDGED
     # The next session's real recover reads the fill, reconciles and plans, with no halt.
     decided(made, after(FULL))
@@ -337,6 +340,303 @@ def test_6_an_order_with_no_stress_record_behind_it_sends_nothing() -> None:
     assert made.submits() == [] and view.orders[ID].state is not OrderState.ACKNOWLEDGED
 
 
+# A run's start, its race with a second run, and an error after its send
+
+
+def test_a_buy_started_before_the_decision_waits_for_it_and_sends_after_it() -> None:
+    made = world()
+    made.ready(DECIDED)
+    made.clock.at = DECIDED - timedelta(minutes=2)
+    run = suite(made)
+    decisions: list[int] = []
+
+    def sleep(seconds: float) -> None:
+        # The session's own send stage decides at close−20 while the run waits.
+        made.clock.wait(seconds)
+        if not decisions and made.clock.at >= DECIDED:
+            at = made.clock.at
+            result = made.send_stage()
+            assert result.halt is None, result.halt.reason
+            decisions.append(1)
+            made.clock.at = max(at, made.clock.at)
+
+    run._sleep = sleep
+    assert run.order("buy") == 0
+    (entry,) = made.view().suites.values()
+    # The run starts in the second after the decision, whose send result it never reads.
+    assert entry.started_at == DECIDED + timedelta(seconds=1)
+    assert made.submits() == [order_id(SUITE, entry.started_at, 1)]
+
+
+def _racing(made: SendWorld, side: str, *, to_end: bool) -> tuple[int, Suite]:
+    """Run A, inside whose wait for the decision a run B starts 3 s later and is journaled."""
+    a, b = suite(made), suite(made)
+    found = a._decision
+
+    def decision(session):
+        answer = found(session)
+        made.clock.at += timedelta(seconds=3)
+        if not to_end:
+            # B is journaled and has not sent yet when A goes to journal its own run.
+            b._steps = lambda *args, **kwargs: 0  # type: ignore[method-assign]
+        b._wait_until = lambda at: None  # type: ignore[method-assign]
+        b.order(side)
+        return answer
+
+    a._decision = decision  # type: ignore[method-assign]
+    return a.order(side), a
+
+
+def test_a_second_buy_journaled_while_the_first_waits_is_refused_and_sends_nothing() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    code, _ = _racing(made, "buy", to_end=False)
+    assert code == 2
+    assert len(made.view().suites) == 1 and made.submits() == []
+
+
+def test_a_second_sell_of_the_one_share_held_is_refused_and_leaves_the_account_flat() -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    decided(made, after(FULL))
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    code, _ = _racing(made, "sell", to_end=True)
+    assert code == 2 and len(made.view().suites) == 2
+    decided(made, after(FULL, 2))
+    assert made.view().account_book.positions_by_strategy.get(SUITE, {}) == {}
+
+
+class _Failing:
+    """The store, but for each write whose key ends as given, which fails."""
+
+    def __init__(self, inner, ending: str) -> None:
+        self._inner, self._ending = inner, ending
+
+    def __getattr__(self, name):
+        return getattr(self._inner, name)
+
+    def keep(self, key, data):
+        if key.endswith(self._ending):
+            raise Halt(f"a write of {key} failed")
+        return self._inner.keep(key, data)
+
+
+def test_a_record_that_cannot_be_stored_fails_the_run_and_its_cancel_still_goes_out() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    out = io.StringIO()
+    run = suite(made, out=out)
+    run._storage = _Failing(run._storage, "-send.json")
+    assert run.order("buy") == 1
+    assert made.view().orders[ID].state is OrderState.CANCELLED
+    assert "send: " in out.getvalue() and "its record was not stored" in out.getvalue()
+
+
+def test_a_step_that_raises_after_the_send_cancels_the_buy_and_ends_with_no_end() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    out = io.StringIO()
+    run = suite(made, out=out)
+
+    def listed(*args: object) -> bool:
+        raise RuntimeError("the list broke")
+
+    run._listed = listed  # type: ignore[method-assign]
+    assert run.order("buy") == 1
+    view = made.view()
+    assert view.orders[ID].state in (OrderState.CANCEL_SENT, OrderState.CANCELLED)
+    assert not view.suite_ends
+    assert "a step raised RuntimeError: the list broke" in out.getvalue()
+
+
+# Its loss and its limits
+
+
+def test_a_suite_round_trip_leaves_the_day_loss_the_strategies_alone() -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    decided(made, after(FULL))
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    assert suite(made).order("sell") == 0
+    # The sale reduces the account's one share, and the suite's gain on it is no strategy's.
+    (sold,) = [
+        r
+        for r in entries(made)
+        if isinstance(r, VerdictEntry)
+        and r.client_order_id != ID
+        and r.client_order_id.startswith("ith-suite-")
+    ]
+    assert sold.verdict.approved and not sold.verdict.adding
+    assert sold.verdict.loss.loss == 0
+    # Once it is sold at a gain, the next sessions read no loss from it either.
+    readings: list[Decimal] = []
+    real = made.keeper.loss_against
+
+    def spy(book, snapshot, stop, valuation, state, now):
+        reading = real(book, snapshot, stop, valuation, state, now)
+        readings.append(reading.loss)
+        return reading
+
+    made.keeper.loss_against = spy  # type: ignore[method-assign]
+    decided(made, after(FULL, 2))
+    assert made.view().account_book.cash != made.view().book.cash
+    assert readings and set(readings) == {Decimal(0)}
+
+
+# The run's checks
+
+
+def test_a_run_refuses_while_an_earlier_runs_order_still_works() -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    view = made.view()
+    assert view.suite_ends and view.orders[ID].state is OrderState.ACKNOWLEDGED
+    with pytest.raises(_Refused, match=f"an earlier run's order {ID} has not ended"):
+        suite(made)._may_start(view)
+
+
+def test_a_buy_refuses_while_an_earlier_run_holds_a_share() -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    decided(made, after(FULL))
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    out = io.StringIO()
+    assert suite(made, out=out).order("buy") == 2
+    assert "an earlier run holds 1 GLD, which `sell` sells" in out.getvalue()
+
+
+def test_a_run_waits_for_its_own_sessions_decision_and_not_yesterdays() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=30)
+    out = io.StringIO()
+    assert suite(made, out=out).order("buy") == 2
+    assert f"holds no decision of {after(FULL).isoformat()}" in out.getvalue()
+    assert not made.view().suites
+
+
+def test_a_run_past_its_send_time_once_journaled_abandons_its_order() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+
+    def before(number: int, op: str, key_: str) -> None:
+        if "suite" in made.kinds()[-1:]:
+            made.clock.at = max(made.clock.at, to_utc(FULL, SEND_BY) + timedelta(seconds=1))
+
+    made.store.before = before
+    out = io.StringIO()
+    assert suite(made, out=out).order("buy") == 1
+    made.store.before = None
+    view = made.view()
+    assert view.orders[ID].state is OrderState.ABANDONED and made.submits() == []
+    assert "its order would go out past close−16" in out.getvalue() and view.suite_ends
+
+
+@pytest.mark.parametrize(
+    ("mode", "run", "reason", "said"),
+    [
+        (Mode.SHADOW, 0, "done", "the paper account's, not shadow's"),
+        (Mode.PAPER, 0, "", "a reason of 1 to"),
+        (Mode.PAPER, 0, "x" * 10_000, "a reason of 1 to"),
+        (Mode.PAPER, 1, "done", "is no contract-suite run"),
+    ],
+)
+def test_a_release_refuses_and_journals_nothing(mode, run, reason, said) -> None:
+    made = world(Faults(orders={ID: OrderFault.LOSE_ANSWER}))
+    assert bought(made) == 1
+    (suite_run,) = made.view().suites
+    before = made.kinds()
+    out = io.StringIO()
+    assert suite(made, mode, out).release(run or suite_run, reason) == 2
+    assert said in out.getvalue() and made.kinds() == before
+
+
+def test_the_pages_step_compares_each_read_after_the_close() -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    decided(made, after(FULL))
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    assert suite(made).order("sell") == 0
+    out = io.StringIO()
+    # Before the close it reads nothing, and on any account but paper's either.
+    assert suite(made, out=out).pages(1) == 2
+    assert suite(made, Mode.SHADOW, out).pages(1) == 2
+    made.clock.at = close_of(after(FULL)) + timedelta(minutes=1)
+    # The simulated broker lists the two orders and no activity, so the activities measure
+    # nothing and the step fails, while the orders read the same in pages of one row.
+    paged = io.StringIO()
+    assert suite(made, out=paged).pages(1) == 1
+    assert "orders: 2 rows in pages of 1 and 2 read whole, the same\n" in paged.getvalue()
+    assert "activities: 0 rows" in paged.getvalue()
+    # A page as large as every row measures nothing either.
+    whole = io.StringIO()
+    assert suite(made, out=whole).pages(1000) == 1
+    assert "orders: 2 rows in pages of 1000 and 2 read whole, the same, and" in whole.getvalue()
+    said = out.getvalue()
+    assert "after now" in said and "not shadow's" in said
+
+
+# What the journal's fold refuses of a suite run
+
+
+def _suite_entry(made: SendWorld, **changes: object) -> SuiteEntry:
+    ((seq, decision),) = made.view().decisions.items()
+    at = changes.pop("at", decision.decision_at + timedelta(seconds=4))
+    order = OrderIntent(order_id(SUITE, at, 1), SUITE, GLD, Decimal(1), *MOC)
+    fields = {
+        "deployment": DEPLOYMENT,
+        "run": made.run,
+        "started_at": at,
+        "decision": seq,
+        "orders": (order,),
+        "stress": CHAN,
+    }
+    return SuiteEntry(**(fields | changes))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["again", "no decision", "at the decision", "next session", "a strategy's", "wrong place"],
+)
+def test_the_fold_halts_on_a_suite_run_that_does_not_hold(change: str) -> None:
+    made = world()
+    decided(made)
+    ((seq, decision),) = made.view().decisions.items()
+    entry = _suite_entry(made)
+    at = entry.started_at
+    (order,) = entry.orders
+    if change == "again":
+        made._record(entry)
+        entry = replace(entry, stress="other")
+    bad = {
+        "again": entry,
+        "no decision": replace(entry, decision=seq + 1000),
+        "at the decision": _suite_entry(made, at=decision.decision_at),
+        "next session": _suite_entry(made, at=close_of(after(FULL)) - timedelta(minutes=30)),
+        "a strategy's": replace(entry, orders=(replace(order, strategy=CHAN),)),
+        "wrong place": replace(
+            entry, orders=(replace(order, client_order_id=order_id(SUITE, at, 2)),)
+        ),
+    }[change]
+    with pytest.raises(Halt):
+        made._record(bad)
+
+
+def test_the_fold_keeps_a_runs_first_end_and_halts_on_the_end_of_no_run() -> None:
+    made = world()
+    decided(made)
+    run = made._record(_suite_entry(made))
+    first = made._record(SuiteEndEntry(run, False, "first"))
+    made._record(SuiteEndEntry(run, True, "second"))
+    assert made.view().suite_ends == {run: first}
+    with pytest.raises(Halt, match="which is no suite run before it"):
+        made._record(SuiteEndEntry(run + 1000, False, "none"))
+
+
 # The command
 
 
@@ -385,3 +685,14 @@ def test_the_command_runs_the_step_it_names(monkeypatch) -> None:
         ("pages", 3),
         ("release", 7, "done"),
     ]
+
+
+def test_the_command_says_what_raised_and_fails(monkeypatch) -> None:
+    class Raising(_Asked):
+        def order(self, side: str) -> int:
+            raise RuntimeError("the journal broke")
+
+    monkeypatch.setattr(command, "_built", lambda out: (Raising(), None))
+    out = io.StringIO()
+    assert command.main(["buy"], out=out) == 1
+    assert out.getvalue() == "failed: RuntimeError: the journal broke\n"

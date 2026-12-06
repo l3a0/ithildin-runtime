@@ -108,14 +108,23 @@ class _Records:
     out: Any
     count: int = 0
     lookups: int = 0
+    # Whether a record could not be stored, which fails the run, since it measured nothing.
+    lost: bool = False
 
     def __call__(self, step: str, said: str, **found: object) -> None:
+        """Store one step's record and print its line. A record that cannot be stored says
+        so on the line, and never stops the run, whose order may still need its cancel."""
         self.count += 1
         at = self.clock.now()
-        key = suite_record_key(self.deployment, self.run, self.started_at, self.count, step)
-        body = {"step": step, "at": at.isoformat(), "said": said, **found}
-        self.storage.keep(key, json.dumps(body, indent=1, sort_keys=True).encode())
-        print(f"{at.strftime('%H:%M:%SZ')} {step}: {said}", file=self.out)
+        line = f"{at.strftime('%H:%M:%SZ')} {step}: {said}"
+        try:
+            key = suite_record_key(self.deployment, self.run, self.started_at, self.count, step)
+            body = {"step": step, "at": at.isoformat(), "said": said, **found}
+            self.storage.keep(key, json.dumps(body, indent=1, sort_keys=True).encode())
+        except Exception as error:
+            self.lost = True
+            line += f" (its record was not stored: {_reason(error)})"
+        print(line, file=self.out)
 
     def keep(self, found: OrderLookup) -> BlobRef:
         """Store one broker's answer about an order as it came, at the next free number."""
@@ -170,14 +179,16 @@ class Suite:
         try:
             session = self._session(now)
             view = self._account.view(_quiet)
-            self._may_start(view, now, session)
+            self._may_start(view)
             qty = self._qty(view, side)
             stress = self._stress()
             seq, decision = self._decision(session)
         except (_Refused, Halt) as refused:
             records("refused", _reason(refused))
             return UNRUN
-        started = max(started, decision.decision_at)
+        # A run's start is after its decision's time, whose send result the session stored,
+        # so the order's controls never read the session's result as its own.
+        started = max(started, decision.decision_at.replace(microsecond=0) + timedelta(seconds=1))
         # The records of a run that starts go under the session's run and the run's own start.
         records = self._records(decision.deployment, decision.run, started)
         path = self._account.path(self._brokers(decision.decision_at), _quiet)
@@ -192,12 +203,48 @@ class Suite:
         )
         entry = SuiteEntry(decision.deployment, decision.run, started, seq, (intent,), stress)
         try:
-            run = self._started(entry)
+            run = self._started(entry, side)
+        except _Refused as refused:
+            records("refused", _reason(refused))
+            return UNRUN
         except Halt as halt:
             records("start", f"the run was not journaled: {halt.reason}")
             return FAILED
         records("start", f"run {run} plans {name}", run=run, decision=seq, order=name, qty=str(qty))
-        return self._steps(path, records, run, intent, session, cancel=side == "buy")
+        try:
+            return self._steps(path, records, run, intent, session, cancel=side == "buy")
+        except Exception as error:
+            return self._broke(path, records, run, name, error, cancel=side == "buy")
+
+    def _broke(
+        self,
+        path: OrderPath,
+        records: _Records,
+        run: int,
+        name: str,
+        error: Exception,
+        *,
+        cancel: bool,
+    ) -> int:
+        """After a step raised, cancel a `buy`'s order where it may still work, and fail.
+
+        The run journals no end, so no later run starts until the owner
+        releases this one once its order is settled.
+        """
+        records("error", f"a step raised {_reason(error)}")
+        if not cancel:
+            return FAILED
+        try:
+            state = self._view().orders[name].state
+            if state not in (OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED):
+                records("cancel", f"{name} is {state}, so no cancel goes out")
+                return FAILED
+            outcome = path.cancel(name, run, records.keep, SUITE_STAGE, records.started_at)
+        except Exception as again:
+            records("cancel", f"the cancel after the error failed: {_reason(again)}")
+            return FAILED
+        records("cancel", f"{name} is {outcome.state} after the error", state=str(outcome.state))
+        return FAILED
 
     def _steps(
         self,
@@ -235,7 +282,7 @@ class Suite:
             state = path.send(name)
         except Halt as halt:
             records("send", f"the send halted: {halt.reason}", state=self._state(name))
-            return FAILED
+            return self._ended(records, run, f"its send halted: {halt.reason}", FAILED)
         seconds = self._clock.monotonic() - went
         records("send", f"{name} is {state}", state=str(state), seconds=seconds)
         if state is not OrderState.ACKNOWLEDGED:
@@ -320,6 +367,13 @@ class Suite:
         if state is OrderState.CANCEL_SENT:
             records("settled", f"the cancel of {name} did not settle by {until.isoformat()}")
             return False
+        if state in (OrderState.ACKNOWLEDGED, OrderState.PARTLY_FILLED):
+            records(
+                "settled",
+                f"the broker refused the cancel, so {name} works until the close",
+                state=str(state),
+            )
+            return False
         records(
             "settled",
             f"{name} is {state}, {seconds:.0f} s after its cancel",
@@ -374,7 +428,7 @@ class Suite:
             records("end", f"the run's end was not journaled: {halt.reason}")
             return FAILED
         records("end", reason)
-        return code
+        return FAILED if records.lost else code
 
     # Paging
 
@@ -497,7 +551,7 @@ class Suite:
             )
         return session
 
-    def _may_start(self, view: View, now: datetime, session: Session) -> None:
+    def _may_start(self, view: View) -> None:
         """Refuse while an earlier run has no end or an order of a run has not ended."""
         if open_runs := [n for n in view.suites if n not in view.suite_ends]:
             raise _Refused(
@@ -548,13 +602,24 @@ class Suite:
         if on := [s.name for s in self._strategies if path.off(s.name) is None]:
             raise _Refused(f"strategy {', '.join(on)} is on, so the run sends nothing")
 
-    def _started(self, entry: SuiteEntry) -> int:
-        view = recorded(
-            self._account,
-            self._view(),
-            lambda v: None if _run_of(v, entry) else entry,
-            _quiet,
-        )
+    def _started(self, entry: SuiteEntry, side: str) -> int:
+        """Journal the run, once the view it goes on still lets it start.
+
+        Two runs started seconds apart each pass their checks before either is
+        journaled, so the checks run again on each view the entry goes on, and
+        the later run is refused rather than sending a second order.
+        """
+
+        def decide(view: View) -> SuiteEntry | None:
+            if _run_of(view, entry) is not None:
+                return None
+            self._may_start(view)
+            (order,) = entry.orders
+            if self._qty(view, side) != order.qty:
+                raise _Refused("an earlier run changed what the run holds, so it sends nothing")
+            return entry
+
+        view = recorded(self._account, self._view(), decide, _quiet)
         found = _run_of(view, entry)
         if found is None:
             raise Halt("the journal does not hold the run after it was recorded")

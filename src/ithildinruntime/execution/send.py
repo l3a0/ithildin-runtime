@@ -510,7 +510,10 @@ class SendStage:
             self._none_sent(path, names, fault.reason, [fault.reason], report)
         margin = MARGIN * len(orders)
         later = now + margin
-        marked: set[InstrumentId] = {*held(view.book), *(order.instrument for order in orders)}
+        marked: set[InstrumentId] = {
+            *held(view.account_book),
+            *(order.instrument for order in orders),
+        }
         faults = []
         for instrument in sorted(marked):
             if instrument not in snapshot.quotes:

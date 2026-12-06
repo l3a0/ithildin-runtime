@@ -574,8 +574,9 @@ class View:
         The suite's positions and open orders are filed under `core.SUITE`, as
         a strategy's are under its name, so a sum over the account counts them
         and a reader by strategy can tell them apart. Reconciliation with the
-        broker, the gate, the loss stop's reading and the halt on an order in
-        doubt read this one, and halt as `book` halts.
+        broker, the gate's limits and the halt on an order in doubt read this
+        one, and halt as `book` halts. The day's loss is measured on `book`,
+        since V values the strategies' book alone.
         """
         return self._booked(suite=True)
 
@@ -935,7 +936,7 @@ def _suite(step: Step, record: SuiteEntry) -> None:
     if decision is None:
         raise Halt(f"entry {seq} names entry {record.decision}, which is no decision before it")
     sessions = load_sessions()
-    if at < decision.decision_at or (
+    if at <= decision.decision_at or (
         sessions.opened_by(at).day != sessions.opened_by(decision.decision_at).day
     ):
         raise Halt(

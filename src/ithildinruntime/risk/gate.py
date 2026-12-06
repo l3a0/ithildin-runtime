@@ -230,7 +230,14 @@ def _read(
     _check_intent(intent, book, limits)
     marks = _marks(book, snapshot, valuation, now, intent.instrument)
     _quoted_if_market(intent, snapshot)
-    loss, reading = _figure(book, valuation, marks, limits.loss_stop)
+    # V is the strategies' alone, so the day's loss is measured on their book, whose
+    # instruments the checked book's marks cover.
+    loss_book = book if inputs.loss_book is None else inputs.loss_book
+    if loss_book is not book:
+        _types(("the book the loss is measured on is", loss_book, Book))
+        _mappings(loss_book, snapshot)
+        _check_book(loss_book, valuation, prior)
+    loss, reading = _figure(loss_book, valuation, marks, limits.loss_stop)
     return _Read(
         limits=limits,
         stress_move=caps.stress_move,

@@ -1161,6 +1161,7 @@ class OrderPath:
                     stop=state,
                     close_entry=None,
                     stress_of=planned.stress_of,
+                    loss_book=view.book,
                 )
                 now = shared.judged()
                 verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
@@ -2426,6 +2427,7 @@ class OrderPath:
                 stop=state,
                 close_entry=None,
                 stress_of=planned.stress_of,
+                loss_book=view.book,
             )
             # One judged reading is both the time the order's last moment is checked at and the
             # gate's `now`, so a fault that flickers between two reads cannot pass both.
@@ -3114,8 +3116,9 @@ def read_loss(
     deployment, run, decision_at = where
     try:
         view = _viewed(shared, shared.patience.tries(report))
-        # The account's book, as the gate's check of each order reads it, so the two agree.
-        book = view.account_book
+        # The strategies' book, which V values and the gate's check measures the loss on, so
+        # the two agree. A contract suite's cash and holdings stay out of the day's loss.
+        book = view.book
         state, error = shared.latch.state(view, shared.patience.tries(report))
         data = shared.storage.read_blob(caps_key(shared.account))
         report()

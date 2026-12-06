@@ -338,8 +338,13 @@ class SendWorld(RecoverWorld):
             if not isinstance(entry, VerdictEntry):
                 continue
             name = entry.client_order_id
-            order = reader.view().orders[name].intent
-            book: Book = reader.view(through=entry.book).book
+            held = reader.view().orders[name]
+            order = held.intent
+            # The gate checks the whole account's book and measures the day's loss on the
+            # strategies' alone, and a suite run's order is held to the caps under its stress.
+            then = reader.view(through=entry.book)
+            book: Book = then.account_book
+            suite = reader.view().suites.get(held.decision)
             (snapshot,) = self._entries(entry.snapshot, Snapshot)
             (limits,) = [
                 c
@@ -352,7 +357,8 @@ class SendWorld(RecoverWorld):
                 valuation=valuation,
                 stop=StopState(entry.stop),
                 close_entry=entry.close_entry,
-                stress_of=None,
+                stress_of=None if suite is None else suite.stress,
+                loss_book=then.book,
             )
             again = self.gate.check(order, book, snapshot, limits, handed, entry.now)
             assert again == entry.verdict, name

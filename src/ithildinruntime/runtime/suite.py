@@ -59,7 +59,7 @@ from typing import Any
 
 from ithildinruntime.core import Mode, read_records
 from ithildinruntime.execution.account import Account
-from ithildinruntime.execution.suite import CANCEL_AT, SEND_BY, UNRUN, Suite
+from ithildinruntime.execution.suite import CANCEL_AT, FAILED, SEND_BY, UNRUN, Suite
 from ithildinruntime.risk import Gate
 
 __all__ = ["CANCEL_AT", "SEND_BY", "Suite", "main"]
@@ -96,6 +96,10 @@ def main(argv: Sequence[str] | None = None, *, out: Any = None) -> int:
         if given.step == "release":
             return suite.release(given.run, given.reason)
         return suite.order(given.step)
+    except Exception as error:
+        # A detached step's traceback reaches no one, so the line says what stopped it.
+        print(f"failed: {type(error).__name__}: {error}", file=out)
+        return FAILED
     finally:
         if servers is not None:
             servers.stop()
