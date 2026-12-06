@@ -106,6 +106,17 @@ def persons(store, name: str = NAME) -> list:
     return list(Journal(store, name).view().persons.values())
 
 
+def never_in_force(kind: str, account: str, said: str) -> None:
+    """A stop whose write the run could not confirm: no line says, in the tool's words, it stands.
+
+    The words come from `switches.in_force`, which every line that says a stop is in
+    force builds its words from, so a rename of them cannot leave this checking nothing.
+    """
+    # A line may open a sentence with them, so case does not count.
+    for words in switches.in_force(account, None if kind == "pull" else CHAN):
+        assert words.lower() not in said.lower(), words
+
+
 # switch pull
 
 
@@ -2064,24 +2075,25 @@ class AlwaysRaced(Memory):
 @pytest.mark.parametrize("kind", sorted(STOPS))
 def test_a_stop_whose_every_write_loses_says_whether_a_version_stands(kind) -> None:
     argv, key, _ = STOPS[kind]
-    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     off = "the switch is not pulled" if kind == "pull" else f"{CHAN} is not off"
     store = AlwaysRaced(ready().blobs)
     store.key = key
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key not in store.blobs and persons(store) == []
-    assert f"A read shows no version at {key}, so {off}" in err and on not in err
+    assert f"A read shows no version at {key}, so {off}" in err
+    never_in_force(kind, NAME, out + err)
     # Other writers answered every try, so the line does not say to wait for the store.
     assert err.rstrip().endswith("Run the command again")
     assert "so this run's write did not land" in err
     store = AlwaysRaced(ready().blobs)
     put(store, key, b"{}")
     store.key = key
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and persons(store) == []
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
     assert f"A read shows a version standing at {key}, but this run cannot tell" in err
-    assert f"so {maybe}" in err and f"so {on}" not in err
+    assert f"so {maybe}" in err
+    never_in_force(kind, NAME, out + err)
 
 
 def test_no_line_of_the_four_commands_names_the_callers_aws_account() -> None:
@@ -2230,30 +2242,31 @@ class Unsure(Memory):
 @pytest.mark.parametrize("kind", sorted(STOPS))
 def test_a_stop_says_it_is_in_force_only_where_a_read_shows_a_version(kind) -> None:
     argv, key, _ = STOPS[kind]
-    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     off = "the switch is not pulled" if kind == "pull" else f"{CHAN} is not off"
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
     # A release deletes the version this run read while the rewrite gets no answer.
     store = Unsure(ready().blobs)
     run(store, *argv)
     store.key, store.then = key, "deleted"
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key not in store.blobs
     said = f"rewrite of {key} got no answer (503 no answer). A read shows no version at {key}"
     assert f"{said}, so {off}" in err
     assert err.rstrip().endswith("Run the command again once the store answers")
-    assert on not in err
+    never_in_force(kind, NAME, out + err)
     # The first write gets no answer, and the read of the key gets none either.
     store = Unsure(ready().blobs)
     store.key, store.then = key, "unread"
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and f"so {maybe}. Run `ithildin status" in err
+    never_in_force(kind, NAME, out + err)
     # The first write is refused by policy, and nothing stands.
     store = Unsure(ready().blobs)
     store.key, store.answer = key, "403 AccessDenied"
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code == ithildin.REFUSED and key not in store.blobs
     assert "refused this login's create" in err and f"so {off}" in err
+    never_in_force(kind, NAME, out + err)
     assert "a rerun under it gets the same answer" in err
 
 
@@ -2429,14 +2442,14 @@ def test_a_strategy_on_whose_lookup_cannot_settle_its_delete_never_says_it_is_do
 @pytest.mark.parametrize("kind", sorted(STOPS))
 def test_a_stop_whose_first_write_gets_no_answer_says_it_may_still_land(kind) -> None:
     argv, key, _ = STOPS[kind]
-    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
     store = Unsure(ready().blobs)
     store.key = key
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key not in store.blobs and persons(store) == []
     assert f"create of {key} got no answer (503 no answer). A read shows no version at {key}" in err
-    assert f"but the write may still land, so {maybe}" in err and on not in err
+    assert f"but the write may still land, so {maybe}" in err
+    never_in_force(kind, NAME, out + err)
     assert f"Run `ithildin status --account {NAME}` to read whether it stands" in err
 
 
@@ -2730,18 +2743,98 @@ def test_a_stop_whose_unanswered_write_landed_proves_it_by_its_checksum_and_jour
 @pytest.mark.parametrize("kind", sorted(STOPS))
 def test_a_lost_rewrite_that_finds_the_older_version_never_says_the_stop_is_in_force(kind) -> None:
     argv, key, _ = STOPS[kind]
-    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
     store = Unsure(ready().blobs)
     run(store, *argv)
     store.key = key
     store.then = "rewrite"
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert (
         code == ithildin.UNREACHABLE
         and f"may already hold one from before this run, so {maybe}" in err
     )
-    assert f"so {on}" not in err
+    never_in_force(kind, NAME, out + err)
+
+
+class NoConfirm(Memory):
+    """A store where, once armed, the read of the tag gets no answer or the create is refused."""
+
+    key: str | None = None
+    step = "tag"
+    armed = False
+
+    def head(self, at):
+        if self.armed and self.step == "tag" and at == self.key:
+            self.armed = False
+            raise StoreUnavailable(at, "503 SlowDown")
+        return super().head(at)
+
+    def create(self, at, data, sha256):
+        if self.armed and self.step == "create" and at == self.key:
+            self.armed = False
+            raise StoreUnavailable(at, "403 AccessDenied")
+        return super().create(at, data, sha256)
+
+
+# Each way a stop's write goes unconfirmed that the tests above drive on shadow: the store, and
+# whether a run of the stop that lands comes first.
+UNCONFIRMED = {
+    "every write loses": (lambda b: AlwaysRaced(b), {}, False),
+    "every write loses over a version": (lambda b: AlwaysRaced(b), {"over": True}, False),
+    "a release deletes the version read": (lambda b: Unsure(b), {"then": "deleted"}, True),
+    "the write and its read get no answer": (lambda b: Unsure(b), {"then": "unread"}, False),
+    "the create is refused": (lambda b: Unsure(b), {"answer": "403 AccessDenied"}, False),
+    "the create gets no answer": (lambda b: Unsure(b), {}, False),
+    "the rewrite gets no answer": (lambda b: Unsure(b), {"then": "rewrite"}, True),
+    "the tag read gets no answer": (lambda b: NoConfirm(b), {"armed": True}, True),
+    "the create is refused over a version": (
+        lambda b: NoConfirm(b),
+        {"armed": True, "step": "create"},
+        True,
+    ),
+}
+
+
+def run_at(place: Account | None, store, *argv: str):
+    """Run one command on shadow1, or on `place` with a broker whose wait returns at once."""
+    if place is None:
+        return run(store, *argv)
+    out, err = io.StringIO(), io.StringIO()
+    made = Tools(store, lambda: BY, Hub(), lambda: NOW, writer=WRITER, sleep=lambda _: None)
+    code = _main_on(place, list(argv), made, out, err)
+    return code, out.getvalue(), err.getvalue()
+
+
+@pytest.mark.parametrize("fault", sorted(UNCONFIRMED))
+@pytest.mark.parametrize("kind", sorted(STOPS))
+@pytest.mark.parametrize("place", ["shadow", "paper"])
+def test_no_stop_whose_write_is_unconfirmed_says_it_is_in_force(
+    monkeypatch, place, kind, fault
+) -> None:
+    """Each unconfirmed write, on shadow and on paper, whose line adds the broker's console."""
+    account = PAPER if place == "paper" else None
+    name = PAPER.name if account else NAME
+    if account:
+        monkeypatch.setattr(switches, "_NO_BROKER", frozenset())
+    if kind == "pull":
+        argv, key = ("switch", "pull", "--account", name), kill_switch_key(name)
+    else:
+        argv = ("strategy", "off", "--account", name, "--strategy", CHAN)
+        key = off_switch_key(name, CHAN)
+    build, sets, first = UNCONFIRMED[fault]
+    store = build(ready(name).blobs)
+    if first:
+        run_at(account, store, *argv)
+    if sets.get("over"):
+        put(store, key, b"{}")
+    store.key = key
+    for attribute, value in sets.items():
+        if attribute != "over":
+            setattr(store, attribute, value)
+    code, out, err = run_at(account, store, *argv)
+    assert code in (ithildin.UNREACHABLE, ithildin.REFUSED), (code, out, err)
+    assert ("broker's own console" in out + err) is (account is not None)
+    never_in_force(kind, name, out + err)
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))
@@ -2758,7 +2851,6 @@ def test_a_stop_that_cannot_confirm_its_write_never_says_it_is_in_force(kind, st
     # The tag read gets no answer, or the create is refused, after a version from before this
     # run stood. This run wrote nothing, so a release may hold what stands.
     argv, key, _ = STOPS[kind]
-    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
 
     class Unconfirmed(Memory):
@@ -2779,9 +2871,10 @@ def test_a_stop_that_cannot_confirm_its_write_never_says_it_is_in_force(kind, st
     store = Unconfirmed(ready().blobs)
     run(store, *argv)
     store.armed = True
-    code, _, err = run(store, *argv)
+    code, out, err = run(store, *argv)
     assert code in (ithildin.UNREACHABLE, ithildin.REFUSED) and f"so {maybe}" in err
-    assert f"so {on}" not in err and "journals a stop of its own" not in err
+    assert "journals a stop of its own" not in err
+    never_in_force(kind, NAME, out + err)
 
 
 @pytest.mark.parametrize("kind", sorted(STOPS))

@@ -132,6 +132,20 @@ def _by_hand(account: Account) -> str:
     return _BY_HAND.format(key=kill_switch_key(account.name), env=account.environment)
 
 
+def in_force(account: str, strategy: str | None = None) -> tuple[str, str]:
+    """The words with which a line says a stop of `account` is in force.
+
+    The first says this run's own write landed, and the second that a stop
+    stands. A pull, where `strategy` is None, says them of the kill switch, and
+    a switch-off of `strategy`. Every line below that says a stop is in force
+    builds its words here, so a line about a write the run could not confirm
+    can be checked for both.
+    """
+    if strategy is None:
+        return (f"the kill switch of {account} is pulled", "the kill switch is pulled")
+    return (f"{strategy} is switched off on {account}", f"{strategy} is off")
+
+
 def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Say) -> None:
     """Add this run's pull to the kill switch under its name, journal it, and say if it was served.
 
@@ -153,7 +167,8 @@ def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Sa
     if why:
         say(why)
     pull = SwitchPull(reason[:REASON_LIMIT], tools.now(), secrets.token_hex(16))
-    stands = "the kill switch is pulled and stays pulled"
+    landed, standing = in_force(account.name)
+    stands = f"{standing} and stays pulled"
     try:
         written, replaced = _add(tools.store, key, account, name, pull)
     except (Refused, Unreachable) as error:
@@ -166,10 +181,7 @@ def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Sa
             raise _Stands(f"{error}. Meanwhile, {_CONSOLE}") from None
         # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
         raise type(error)(f"{error}. {_meanwhile(account, None)}") from None
-    pulled = (
-        f"the kill switch of {account.name} is pulled: {key} holds a new version with the entry "
-        f"{name}"
-    )
+    pulled = f"{landed}: {key} holds a new version with the entry {name}"
     if replaced is None:
         say(pulled)
     else:
@@ -298,7 +310,7 @@ def _add(
     an unreadable body, or past a cap, writes nothing and refuses, since the
     switch stands either way.
     """
-    pulled = f"{key} stands, so the kill switch is pulled"
+    pulled = f"{key} stands, so {in_force(account.name)[1]}"
     status = f"`ithildin status --account {account.name}`"
     for _ in range(_VIEWS):
         body = body_bytes(account.name, {name: SwitchEntry((pull,))})
@@ -679,7 +691,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     """
     _named(account, strategy, stopping=True)
     key = off_switch_key(account.name, strategy)
-    stays = f"{strategy} is off and stays off"
+    landed, standing = in_force(account.name, strategy)
+    stays = f"{standing} and stays off"
     try:
         written, replaced = _stop(
             tools.store,
@@ -696,7 +709,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
             raise
         step = _meanwhile(account, strategy, refused=isinstance(error, Refused))
         raise type(error)(f"{error}. {step}") from None
-    off = f"{strategy} is switched off on {account.name}: {key} holds a new version"
+    off = f"{landed}: {key} holds a new version"
     say(f"{off}, beside a switch-off already set" if replaced else off)
     try:
         stored = tools.store.head(key)
