@@ -113,7 +113,8 @@ class _Records:
 
     def __call__(self, step: str, said: str, **found: object) -> None:
         """Store one step's record and print its line. A record that cannot be stored says
-        so on the line, and never stops the run, whose order may still need its cancel."""
+        so on the line and never raises, because the order may still need its cancel. The
+        run then sends nothing where its order has not gone out, and fails where it has."""
         self.count += 1
         at = self.clock.now()
         line = f"{at.strftime('%H:%M:%SZ')} {step}: {said}"
@@ -445,9 +446,9 @@ class Suite:
                 _quiet,
             )
         except Halt as halt:
-            records("end", f"the run's end was not journaled: {halt.reason}")
+            records("end", f"the run's end was not journaled: {halt.reason}", code=FAILED)
             return FAILED
-        code = FAILED if records.lost else code
+        # A step's record lost before this one already counts as a failed step.
         records("end", reason, code=code)
         return code
 
@@ -469,7 +470,8 @@ class Suite:
                 raise _Refused("the journal holds no opening, so there is nothing to read")
             small = self._account.path(self._paged(page), _quiet)
             whole = self._account.path(self._brokers(now), _quiet)
-        except (_Refused, Halt, ValueError) as refused:
+        except Exception as refused:
+            # Nothing is journaled or sent, whatever stopped the read.
             records("refused", _reason(refused))
             return UNRUN
         held = True
@@ -520,7 +522,11 @@ class Suite:
             return DONE
         left = [o.client_order_id for o in entry.orders if _unsettled(view, o.client_order_id)]
         if left:
-            path = self._account.path(self._brokers(entry.started_at), _quiet)
+            try:
+                path = self._account.path(self._brokers(entry.started_at), _quiet)
+            except Exception as failed:
+                records("released", f"no broker was built: {_reason(failed)}")
+                return FAILED
             for name in left:
                 try:
                     settled = path.settle(name, records.keep, SUITE_STAGE, entry.started_at)
@@ -633,18 +639,16 @@ class Suite:
         Two runs started seconds apart each pass their checks before either is
         journaled, so the checks run again on each view the entry goes on, and
         the later run is refused rather than sending a second order. Two runs
-        started before the same decision share a start, and so an entry, so one
-        the first view already holds is another process's, and is refused too.
+        started before the same decision share a start, and so an order id. An
+        entry of this run found on any view is another process's, because the
+        journal takes a write it answered late as this writer's own and raises
+        nothing, so it is refused too.
         """
-        tried: list[View] = []
 
         def decide(view: View) -> SuiteEntry | None:
             found = _run_of(view, entry)
             if found is not None:
-                if not tried:
-                    raise _Refused(f"another process journaled this run, as run {found}")
-                return None
-            tried.append(view)
+                raise _Refused(f"another process journaled this run, as run {found}")
             # A run journaled since holds no end or an order working until the close, since
             # every run's order goes out before close−16, so what the run holds is unchanged.
             self._may_start(view)

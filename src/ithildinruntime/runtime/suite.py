@@ -38,7 +38,8 @@ holds it before it is sent, and the account's lease covers each send and
 cancel. A run's orders are held to the hard caps alone, under the stress record
 of the deployment's strategy that trades GLD. The run refuses to start on any
 account but paper's, while any of paper's strategies is on, while an earlier
-run has no record of its end, and once its sending step's time has passed. It
+run has no record of its end, before the open, and once its sending step's
+time has passed. It
 reads each strategy's switch again just before its order. A cancel is never
 refused for its time, since nothing stops a cancel.
 

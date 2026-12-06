@@ -2364,7 +2364,7 @@ A note cannot name the public server by its host name, because the command refus
 
 The first paper order measures what Alpaca does with an order the platform sends, cancels and closes, as [#513](https://github.com/l3a0/ithildin-runtime/issues/513) lists. The command that sends it runs inside execution's container on paper's VM, because only that container's user can read the broker key. It sends each order through `OrderPath`, so the risk gate checks it, the journal holds it before it is sent, and the account's lease covers each send and cancel. Its orders belong to no strategy, so they stay out of every strategy's book, and reconciliation still counts them.
 
-The command runs inside paper's session, on a day every paper strategy is off. It refuses to start on any account but paper's, while any paper strategy is on, while an earlier run has no record of its end, and once close−16 has passed. It reads each strategy's switch again just before its order goes out.
+The command runs inside paper's session, on a day every paper strategy is off. It refuses to start on any account but paper's, while any paper strategy is on, while an earlier run has no record of its end, before the open, and once close−16 has passed. It reads each strategy's switch again just before its order goes out.
 
 #### What the command does
 
@@ -2389,7 +2389,7 @@ Each order is held to the hard caps alone, under the stress record of the paper 
    sudo docker exec -d ithildin-execution-1 python -m ithildinruntime.runtime.suite buy
    ```
 
-   Run `pages` and `release` without `-d`, since each takes seconds and prints its lines. Merge nothing to `main` from the start of `buy` or `sell` until its `end` record, because a merge deploys to paper, and a new container stops a running step before its end.
+   Run `pages` and `release` without `-d`, since each takes seconds and prints its lines. Approve no `tofu apply (paper VM)` job from the start of `buy` or `sell` until its `end` record, since it replaces paper's VM. A step whose container stops ends with no `end` record, so release it.
 
    ```bash
    sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite pages
@@ -2407,12 +2407,11 @@ Each order is held to the hard caps alone, under the stress record of the paper 
 
    The `start` record names the run's journal entry number, which `release` takes. The last record is `end` where the run reached its end. Its `code` is the step's exit code, so read it rather than the wording, and its `said` names each step that failed and what is left where the run ended with an order unsettled.
 
-   Four records call for more than reading.
+   Three cases call for more than reading.
 
-   1. **No record of the step by close−5.** The step died before it stored a record, and a detached step's output reaches no log. Start it again in a later session. Where that refuses with code 2, naming a run with no end, release that run first.
-   2. **A `start` record that says the run was not journaled.** Nothing was sent. Release a run only where a later refusal names it.
-   3. **A record that ends "is Sending, so no cancel goes out" or "is InDoubt, so no cancel goes out".** The run could not cancel an order whose answer it never read, so the order may fill at the close. Run `release` once Alpaca answers, and `sell` once a share is held.
-   4. **An order still in doubt, or a cancel still `CancelSent`.** An order of a run left in doubt halts this session's own checks at about close−10, and the next session's decision at its open. Run `release` before close−10, and again before the next open, until it journals the run's end. A cancel left `CancelSent` halts the run at close−11, as [A cancel left `CancelSent` past its deadline](halts-and-drills.md#alarms-on-the-order-path) says. `release` cannot settle it, and nothing settles it until item 2 of [#211](https://github.com/l3a0/ithildin-runtime/issues/211) lands, so paper stays halted until then.
+   1. **No record of the step by close−5.** The step died before it stored a record, and a detached step's output reaches no log. Run `pages` without `-d`, which builds the same parts and prints why one could not be built, and start the step again in a later session. Where that refuses with code 2, naming a run with no end, release that run first.
+   2. **A `start` record that says the run was not journaled.** Nothing was sent, and there is no run to release.
+   3. **An order the run left unsettled.** Its records say so: the `end` record names an order that "is unsettled", or says the run's end was not journaled, or a `settled` record says a cancel "did not settle by" its deadline, or the last record is not `end`. The supervisor halts paper's whole session at close−10 on an order in doubt, and at close−11 on a cancel left unconfirmed, as [Alarms on the order path](halts-and-drills.md#alarms-on-the-order-path) says. Run `release` as [Release a run that ended without its end](#release-a-run-that-ended-without-its-end) says, and `sell` once a share is held. Where paper's session halted, clear the hold the next session's start places on every strategy, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why), before step 6.
 
 5. **Sell what a fill left.** After every `buy` whose order did not end `Cancelled`, run `sell` in a later session, the same way, before any strategy is switched on. No `ithildin` command shows a run's share. Alpaca's paper dashboard shows the account's GLD, and `sell` itself refuses with code 2, naming no share to sell, where no run holds one.
 6. **Switch the strategies back on** once the account holds no share a run bought. Check that a session after the sale has run its recover with no halt, which `ithildin status --account paper1` shows, since recover halts where the journal's GLD, a run's share included, differs from Alpaca's. Then switch each back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "the first paper order is done"` for each.
@@ -2426,20 +2425,20 @@ A step run without `-d` ends with one of three codes, which its last line explai
 | Code | Meaning | What to do |
 | --- | --- | --- |
 | 0 | Every step held | Read the records |
-| 1 | A step failed once the run had started, such as an order Alpaca never listed, a cancel that Alpaca refused or that did not settle, a record that could not be stored, a step that raised, or a run's end that was not journaled | Read the records. Where the last record is not `end`, or its `said` names an order left unsettled, run `release` at once, before the next session's decision, as [Release a run that ended without its end](#release-a-run-that-ended-without-its-end) says |
+| 1 | A step failed once the run had started, such as an order Alpaca never listed, a cancel that Alpaca refused or that did not settle, a record that could not be stored, a step that raised, or a run's end that was not journaled | Read the records. Where the run left an order unsettled, as step 4's third case lists, run `release` as [Release a run that ended without its end](#release-a-run-that-ended-without-its-end) says |
 | 2 | The run could not start, and journaled nothing, such as on another account, with a strategy on, before the open or past close−16 | Fix what the line names, and start again in a later session where its time has passed |
 
-`pages` ending 1 never calls for a release, since it journals nothing. Its comparison measures something only once paper holds more than one order since its opening.
+`pages` ending 1 never calls for a release, since it journals nothing. Its comparison measures something only once paper holds more than one order since its opening. Run it between about close+5 and close+30. Once a clean session's stop is stored, execution's container is gone most of the time until 17:30, and the command fails with Docker's own error, which is none of these codes.
 
 #### Release a run that ended without its end
 
-A run that died, that raised, or that ended with an order in doubt leaves no record of its end, and the next run refuses to start until it has one. No session's recover settles a run's order, because recover settles only the orders of a decision's plan. An order of a run left in doubt halts the next session's decision until it is settled. So release the run as soon as its records show no journaled end, where the last record is not `end` or its `said` names an order left unsettled, and before the next session's decision, with the entry number from its `start` record and a reason.
+A run that died, that raised, or that ended with an order unsettled leaves no record of its end, and the next run refuses to start until it has one. No session's recover settles a run's order, because recover settles only the orders of a decision's plan. Release the run with the entry number from its `start` record and a reason, after the close and before 17:30, when paper's units stop. An order Alpaca never received is given up only after the close, so a release before then cannot settle it. An order still in doubt at 17:30 halts the next session as soon as it starts.
 
 ```bash
 sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite release <run> "<what the journal showed>"
 ```
 
-Release looks each order still unsettled up at Alpaca first, sends nothing, and journals what it finds. Where one stays unsettled, it journals no end and ends with 1, so run it again once Alpaca answers. Where an order stays in doubt past the next session's start, that session's decision halts on it, as it does on any order in doubt.
+Release looks each order still unsettled up at Alpaca first, sends nothing, and journals what it finds. Where one stays unsettled, it journals no end and ends with 1, so run it again once Alpaca answers. A cancel left unconfirmed is one `release` cannot settle, and nothing settles it until item 2 of [#211](https://github.com/l3a0/ithildin-runtime/issues/211) lands, so paper stays halted until then.
 
 #### Rolling paper back after a run
 
