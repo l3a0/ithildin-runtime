@@ -24,7 +24,9 @@ cases:
    deletes it.
 3. Any other body reads as one entry named `unnamed`: the body today's tool
    wrote before named entries, `{"account","nonce","reason"}`, and one a person
-   wrote by hand, such as the `uuidgen` body of the hand route.
+   wrote by hand, such as the `uuidgen` body of the hand route. It keeps the
+   first 1,000 characters of the body's `reason`, and the body's `nonce`, or
+   where it has none, the first 32 hex digits of the body's SHA-256.
 """
 
 from __future__ import annotations
@@ -78,6 +80,8 @@ SWITCH_PULLS = 8
 _NONCE = re.compile(r"[0-9a-f]{1,64}")
 # The most characters of an old body's reason a body of entries keeps, as a journal entry keeps.
 _REASON_KEPT = 1_000
+# How many hex digits of its bytes' SHA-256 an old body with no random value of its own takes.
+_HELD = 32
 
 
 @dataclass(frozen=True)
@@ -86,8 +90,10 @@ class SwitchPull(_Record):
 
     `at` is the clock of the laptop that ran the tool, never the store's, and
     `None` for the pull a body from before named entries stands for. `nonce` is
-    lower case hex, or empty where the pull held none, such as a body written
-    by hand.
+    lower case hex. A body from before named entries that holds none, such as
+    one written by hand, takes the first 32 hex digits of its bytes' SHA-256,
+    so two such bodies are told apart. It is empty only where the clear of
+    every entry names a pull that nothing else records.
     """
 
     reason: str
@@ -188,7 +194,9 @@ def read_body(data: bytes, account: str) -> Mapping[str, SwitchEntry]:
         reason = plain.get("reason") if isinstance(plain, dict) else None
         nonce = plain.get("nonce") if isinstance(plain, dict) else None
         kept = reason[:_REASON_KEPT] if isinstance(reason, str) else ""
-        old = SwitchPull(kept, None, nonce if is_nonce(nonce) else "")
+        # A body with no random value of its own, such as one written by hand, takes one from
+        # its bytes, so a clear can tell a second such body from the one it first read.
+        old = SwitchPull(kept, None, nonce if is_nonce(nonce) else sha256_of(data)[:_HELD])
         return {UNNAMED: SwitchEntry((old,))}
     try:
         body = decode(data, SwitchBody)

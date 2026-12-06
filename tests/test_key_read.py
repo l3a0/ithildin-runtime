@@ -1947,6 +1947,17 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
     # Each guard step pulls under a name of its own.
     for name in ("policy-wrong-account", "policy-hold", "policy-put-back", "policy-detach"):
         assert page.count(f"`--name {name}`") == 1, name
+    # Detach step 1 clears only once execution's cancels for the pull that stands are done, and
+    # the drill's step 5 waits a minute after a pull again before its second clear.
+    assert (
+        "Clear it then only once execution has journaled `switch_done` naming the pull that "
+        "stands, under the second rule of [Every kill switch pull in these steps]"
+        "(#every-kill-switch-pull-in-these-steps)." in page
+    )
+    assert (
+        "Wait a minute after it returns, so the pass has looked the order up under the second "
+        "pull, then clear again." in page
+    )
     # The late-cancel drill: each whole command line of step 3, and its clear by name.
     drill3 = page[page.index("3. **Write the blob, then pull at once, by close−15.**") :]
     drill3 = drill3[: drill3.index("\n4. **Expect the pages in this order.**")]

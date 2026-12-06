@@ -139,6 +139,11 @@ def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Sa
     except (Refused, Unreachable) as error:
         if account.mode in _NO_BROKER:
             raise
+        if isinstance(error, _Stands):
+            # The switch stands as it was, so no write by hand is owed, and on shadow no step.
+            if account.mode is Mode.SHADOW:
+                raise
+            raise _Stands(f"{error}. Meanwhile, {_CONSOLE}") from None
         # Exit 4 means a pull stands, so a write that may not have landed keeps its own code.
         raise type(error)(f"{error}. {_meanwhile(account, None)}") from None
     pulled = (
@@ -159,7 +164,7 @@ def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Sa
         )
         if account.mode in _NO_BROKER:
             raise _said(error, said) from None
-        raise Unserved(f"{said}. Meanwhile, {_console(account)}") from None
+        raise Unserved(f"{said}. Meanwhile, {_console(account, name=name)}") from None
     if found is None:
         raise Refused(
             f"{key} was deleted before this run read it back, so the switch is clear and this "
@@ -200,7 +205,11 @@ def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Sa
         say(_journaled(seq, journaled, by, "the pull"))
     except (Refused, Unreachable) as error:
         failed = _unjournaled(error, stands, _PULL_RERUN)
-    _served(tools, account, stored, say, failed)
+    _served(tools, account, stored, say, failed, name)
+
+
+class _Stands(Refused):
+    """A pull that wrote nothing over a switch standing as it was: a cap, or an unreadable body."""
 
 
 def _pull_name(given: str) -> tuple[str, str]:
@@ -302,7 +311,7 @@ def _add(
         if found is None:
             continue
         if found.entries is None:
-            raise Refused(
+            raise _Stands(
                 f"{pulled} and stays pulled, since only a clear of every entry deletes it, but its "
                 f"entries cannot be read ({found.why}), so this run wrote "
                 "nothing and journals nothing. A rerun changes nothing. Tell the owner, who "
@@ -311,14 +320,14 @@ def _add(
         entries = dict(found.entries)
         held = entries.get(name)
         if held is None and len(entries) >= SWITCH_ENTRIES:
-            raise Refused(
+            raise _Stands(
                 f"{pulled}, but it holds {SWITCH_ENTRIES} entries, the most a switch keeps, so "
                 f"this pull's reason under {name} is not kept and nothing is journaled. Run "
                 f"{status} for what stands, clear an entry whose cause has ended, or pull under a "
                 "name that stands"
             )
         if held is not None and len(held.pulls) >= SWITCH_PULLS:
-            raise Refused(
+            raise _Stands(
                 f"{pulled}, but its entry {name} holds {SWITCH_PULLS} pulls, the most an entry "
                 f"keeps, so this pull's reason is not kept and nothing is journaled. Run {status} "
                 "for what stands"
@@ -350,13 +359,15 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
     whose entries cannot be read, and where a pull under its name landed after
     its first read. With `name` as `None`, the clear of every entry journals a
     clear of each name the body or the fold holds, then deletes, and is the
-    owner's way out of each refusal.
+    owner's way out of each refusal. It too refuses where a later read holds a
+    pull its first read did not, so it never ends a cause nobody read.
     """
     by = _caller(tools)
     key = kill_switch_key(account.name)
     check(tools.store, account, ["switch_clear_named"], tools.github, tools.now())
     journal = tools.journal(account)
     first: str | None = None
+    seen: set[tuple[str, str]] | None = None
     for _ in range(_VIEWS):
         view = _view(journal)
         try:
@@ -370,6 +381,21 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
         standing = standing_pulls(view.persons.items())
         if name is None:
             ending = _every(found, standing, view)
+            # What the first read saw: each pull by its name and random value, and an
+            # unreadable body by its tag, since what it holds cannot be read.
+            pulls = {(n, p.nonce) for n, ps in ending.items() for p in ps}
+            if found.entries is None:
+                pulls.add(("", stored.etag))
+            if seen is None:
+                seen = pulls
+            elif later := pulls - seen:
+                landed = sorted({n for n, _ in later if n}) or ["a body that cannot be read"]
+                raise Refused(
+                    f"the kill switch of {account.name} changed after this run's first read, and "
+                    f"now holds pulls that read did not: {', '.join(landed)}. So this run deletes "
+                    "nothing and the switch stays pulled. Read why each was made, from `ithildin "
+                    f"status --account {account.name}`, before you clear every entry again"
+                )
             remaining: dict[str, SwitchEntry] = {}
         else:
             if found.entries is None:
@@ -514,12 +540,14 @@ def _write(
     remaining: Mapping[str, SwitchEntry],
     ended: frozenset[str],
     say: Say,
+    again: bool = False,
 ) -> bool:
     """Rewrite the switch without the cleared entries, or delete it where none remain.
 
     It gives `False` where a later version stands, so the caller reads again
     and journals a try of its own against it. A write with no answer is
-    settled by a read, as `_settle` says.
+    settled by a read, as `_settle` says, and `again` marks the one write
+    that read allows, so a store that keeps giving no answer ends the run.
     """
     try:
         if remaining:
@@ -539,6 +567,13 @@ def _write(
                 f"execution still reads it: the store refused this login's write ({error.answer}). "
                 "Run the same command again under a role the bucket's switch_clearer_arns names, "
                 "today the owner's, and it only writes"
+            ) from None
+        if again:
+            raise Unreachable(
+                f"the clear is journaled, but its write to {key} got no answer twice "
+                f"({error.answer}), and a read between them showed the switch as this run read "
+                f"it. Run `ithildin status --account {account.name}` to read what stands, then "
+                "run the command again"
             ) from None
         return _settle(store, key, account, stored, remaining, ended, say, error)
     _wrote(key, remaining, say)
@@ -584,10 +619,18 @@ def _settle(
             f"{account.name}` to read what stands, then run the command again"
         ) from None
     if found is None:
-        say(f"deleted the kill switch at {key}, which a read after a write with no answer shows")
+        if remaining:
+            say(
+                f"the kill switch at {key} is gone, which a read after a rewrite with no answer "
+                "shows, since another clear deleted it, so this run writes nothing"
+            )
+        else:
+            say(
+                f"deleted the kill switch at {key}, which a read after a write with no answer shows"
+            )
         return True
     if found.stored.etag == stored.etag:
-        return _write(store, key, account, stored, remaining, ended, say)
+        return _write(store, key, account, stored, remaining, ended, say, again=True)
     if found.entries is not None and not ended & set(found.entries):
         say(f"the clear's write to {key} landed, which a read after a write with no answer shows")
         return True
@@ -1027,6 +1070,7 @@ def _served(
     pull: StoredBlob,
     say: Say,
     failed: Refused | Unreachable | None = None,
+    name: str | None = None,
 ) -> None:
     """Read the journal once for the `switch_done` of this pull, at the cancels' deadline.
 
@@ -1036,7 +1080,7 @@ def _served(
     entry is not found, it raises `Unserved`, and where the pull's own entry
     was not journaled, it raises that failure after saying what the read found.
     """
-    console = _console(account)
+    console = _console(account, name=name)
     if account.mode in _NO_BROKER:
         say(
             f"{account.environment} builds no broker yet, so no order rests there. Execution's "
@@ -1155,7 +1199,7 @@ def _meanwhile(account: Account, strategy: str | None, *, refused: bool = False)
     return f"Meanwhile, {stop}{rest}"
 
 
-def _console(account: Account, stands: bool = True) -> str:
+def _console(account: Account, stands: bool = True, name: str | None = None) -> str:
     """A person's step where a pull's cancels are not confirmed, as `account`'s broker has it.
 
     Shadow's simulated broker has no console. Where a pull `stands`, its step
@@ -1165,7 +1209,8 @@ def _console(account: Account, stands: bool = True) -> str:
     step is to write the switch by hand under the owner's role, the one
     person's credential the bucket admits, and to tell the owner. On an account
     with a broker that step comes first and the console after it, since
-    cancelling at the console stops no new order.
+    cancelling at the console stops no new order. A pull again names `name`,
+    the entry of the pull it repeats, so its step's clear ends it.
     """
     if account.mode is not Mode.SHADOW:
         if stands:
@@ -1182,9 +1227,10 @@ def _console(account: Account, stands: bool = True) -> str:
             "shadow's bucket admits, as docs/what-a-person-runs.md's steps under `ithildin "
             f"switch pull` for when the tool cannot run say, and tell the owner, since {NO_SITE}"
         )
+    again = f" --name {name}" if name else ""
     return (
-        f"pull the switch again with `ithildin switch pull --account {account.name}`, and tell "
-        f"the owner if it fails the same way, since {NO_SITE}"
+        f"pull the switch again with `ithildin switch pull --account {account.name}{again}`, "
+        f"and tell the owner if it fails the same way, since {NO_SITE}"
     )
 
 

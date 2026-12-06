@@ -2544,6 +2544,11 @@ def test_some_strategy_halts_stored_in_place_name_what_is_not_held(world: World)
     assert f"a halt holds {CHAN}" in alarm and f"no halt of {OTHER} could be stored" in alarm
     assert "so it is not held" in alarm and "Pull the account's kill switch" in alarm
     assert f"--account {ACCOUNT} --name run-halt-unstored`" in alarm
+    assert (
+        "keep that entry pulled until each position is confirmed at the broker, then clear it "
+        f"with `ithildin switch clear --account {ACCOUNT} --name run-halt-unstored --reason "
+        "<why>`" in alarm
+    )
 
 
 def _stand_in_owed(world: World) -> str:

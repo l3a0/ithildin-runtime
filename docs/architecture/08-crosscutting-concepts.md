@@ -592,7 +592,7 @@ The kill switch is a blob at `accounts/<account>/switch.json`, which the `ithild
 
 1. A body in the codec's canonical form, with `format` 1, the account and at least one entry, reads as its entries. Each entry holds a name of 1 to 64 lower-case letters, digits and hyphens, and 1 to 8 pulls, each with its reason, the tool's UTC time and a random value in hex. A switch holds at most 32 entries.
 2. A JSON object that holds `entries` or `format` and is not case 1 cannot be read. It still stops trading, and only the owner's `ithildin switch clear --all` deletes it.
-3. Any other body, such as the tool's body from before named entries or a body a person wrote by hand, reads as one entry named `unnamed`, with the old body's `reason` where it has one.
+3. Any other body, such as the tool's body from before named entries or a body a person wrote by hand, reads as one entry named `unnamed`, with the first 1,000 characters of the old body's `reason` where it has one, and its `nonce`, or where it has none, the first 32 hex digits of the body's SHA-256. So two bodies written by hand carry different random values, and a clear of `unnamed` refuses a second one that lands after its first read.
 
 The tool writes every entry back with each pull or clear, on the tag it read, so a write by hand that replaces the body drops every named entry. The switch stays pulled, and [`ithildin switch clear`](../what-a-person-runs.md#ithildin-switch-clear---account-a---name-n---reason-why) says how a later clear refuses to delete over the dropped entries.
 

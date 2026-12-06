@@ -30,6 +30,7 @@ from ithildinruntime.core import (
     kill_switch_key,
     off_switch_key,
     read_body,
+    sha256_of,
     strategy_halt_key,
 )
 from ithildinruntime.core.accounts import Account
@@ -181,6 +182,9 @@ def test_a_second_pull_under_a_name_keeps_both_reasons_and_journals_a_pull_of_it
     assert [p.reason for p in pulls] == ["first", "2"]
     assert pulls[0].switch == first != pulls[1].switch == store.head(SWITCH).etag
     assert [p.nonce for p in pulls] == nonces(store, "a")
+    newest = nonces(store, "a")[-1]
+    assert clear(store, "a")[0] == ithildin.DONE
+    assert persons(store)[-1].nonce == newest
 
 
 def test_a_pull_the_release_check_refuses_stands_unjournaled_and_a_rerun_pulls_again() -> None:
@@ -192,6 +196,8 @@ def test_a_pull_the_release_check_refuses_stands_unjournaled_and_a_rerun_pulls_a
     assert "the kill switch is pulled and stays pulled, but it is not journaled" in err
     assert "does not read switch_pull_named" in err
     assert "this version stays unjournaled" in err
+    _, shown, _ = run(store, "status", "--account", NAME)
+    assert f"{NAME} kill switch entry a: {STOP_REASON} (not journaled, the tool's time " in shown
     first = store.head(SWITCH).etag
     code, _, _ = run(store, *argv)
     assert code == ithildin.DONE and [p.switch for p in persons(store)] == [store.head(SWITCH).etag]
@@ -290,10 +296,33 @@ def test_a_pull_journals_the_version_another_cause_rewrote_first_and_not_as_crea
     assert sorted(body(store)) == ["a", "other"]
 
 
-def test_a_pull_whose_entry_a_clear_took_before_its_read_back_journals_nothing() -> None:
+def test_two_pulls_under_one_name_read_back_on_one_version_each_journal_their_own() -> None:
+    """Another pull under `a` lands and journals on the version this run then reads back."""
+
+    def then(s: Memory) -> None:
+        another(s, "a", nonce="cd" * 16)
+        stored = s.head(SWITCH)
+        named(
+            s, SwitchPullNamedEntry(stored.etag, stored.stored_at, "a", "cd" * 16, False, "b", BY)
+        )
+
+    store = Rewritten(ready().blobs)
+    store.then = then
+    code, _, _ = run(store, "switch", "pull", "--account", NAME, "--name", "a")
+    assert code == ithildin.DONE
+    assert sorted(p.nonce for p in persons(store)) == sorted(nonces(store, "a"))
+    assert len({(p.switch, p.name) for p in persons(store)}) == 1
+
+
+@pytest.mark.parametrize("left", ["other", "a"])
+def test_a_pull_whose_entry_a_clear_took_before_its_read_back_journals_nothing(left) -> None:
+    """A clear took this run's pull first, and the version read back holds `left` alone.
+
+    Under `a`, a pull under the same name landed after that clear, with another random value.
+    """
     store = Rewritten(ready().blobs)
     store.then = lambda s: s.blobs.__setitem__(
-        SWITCH, body_bytes(NAME, {"other": SwitchEntry((SwitchPull("x", NOW, "cd"),))})
+        SWITCH, body_bytes(NAME, {left: SwitchEntry((SwitchPull("x", NOW, "cd"),))})
     )
     code, _, err = run(store, "switch", "pull", "--account", NAME, "--name", "a")
     assert code == ithildin.REFUSED and persons(store) == []
@@ -308,6 +337,14 @@ def test_a_pull_over_a_body_from_before_named_entries_keeps_it_as_unnamed() -> N
     assert code == ithildin.DONE and "beside the entries unnamed" in out
     assert sorted(body(store)) == ["a", UNNAMED]
     assert body(store)[UNNAMED].pulls == (SwitchPull("old", None, "0f"),)
+    _, shown, _ = run(store, "status", "--account", NAME)
+    assert (
+        f"{NAME} kill switch entry unnamed: old (from before named entries, not journaled by "
+        "name)" in shown
+    )
+
+
+ONE = SwitchEntry((SwitchPull("r", None, "ab"),))
 
 
 @pytest.mark.parametrize(
@@ -315,6 +352,10 @@ def test_a_pull_over_a_body_from_before_named_entries_keeps_it_as_unnamed() -> N
     [
         b'{"account":"shadow1","entries":{},"format":1}',
         b'{"format":2}',
+        body_bytes(NAME, {"a": ONE}).replace(b'"format":1', b'"format":2'),
+        body_bytes("paper1", {"a": ONE}),
+        body_bytes(NAME, {f"e{n}": ONE for n in range(33)}),
+        body_bytes(NAME, {"a": SwitchEntry(ONE.pulls * 9)}),
         b'{"entries":[]}',
         b'{"account":"shadow1","entries":{"Bad":{"pulls":[{"at":null,"nonce":"","reason":""}]}},'
         b'"format":1}',
@@ -368,9 +409,10 @@ def test_a_pull_takes_its_name_or_one_of_its_own(given: str, taken: str | None) 
 
 def test_two_pulls_with_no_name_print_names_of_their_own() -> None:
     store = ready()
-    run(store, "switch", "pull", "--account", NAME)
-    run(store, "switch", "pull", "--account", NAME)
+    outs = [run(store, "switch", "pull", "--account", NAME)[1] for _ in range(2)]
     assert len(body(store)) == 2 and len({p.name for p in persons(store)}) == 2
+    for out, pull in zip(outs, persons(store), strict=True):
+        assert f"this pull takes the name {pull.name}, since none was given" in out
 
 
 def test_a_pull_past_either_cap_writes_nothing_and_says_the_switch_stands(monkeypatch) -> None:
@@ -466,6 +508,23 @@ def test_a_pull_no_entry_serves_by_the_deadline_names_the_console_with_its_own_c
     assert NO_SITE[1:] not in out
 
 
+def test_a_pull_refused_over_a_switch_that_stands_names_the_console_and_no_write_by_hand(
+    broker,
+) -> None:
+    store = ready(PAPER.name)
+    key = kill_switch_key(PAPER.name)
+    put(store, key, b'{"format":2}')
+    out, err = io.StringIO(), io.StringIO()
+    tools = Tools(store, lambda: BY, Hub(), lambda: AT, writer=WRITER, sleep=_no_sleep)
+    argv = ["switch", "pull", "--account", PAPER.name, "--name", "a"]
+    code = _main_on(PAPER, argv, tools, out, err)
+    said = out.getvalue() + err.getvalue()
+    assert code == ithildin.REFUSED and store.blobs[key] == b'{"format":2}'
+    assert "A rerun changes nothing" in said
+    assert "Meanwhile, cancel each order still open at the broker's own console" in said
+    assert "write the switch blob by hand" not in said
+
+
 def test_a_pull_past_its_two_minutes_and_before_the_cutoff_reads_at_once(broker) -> None:
     store = ready(PAPER.name)
     code, out = run_on(store, _no_sleep, now=AT + timedelta(minutes=3))
@@ -550,7 +609,11 @@ def test_a_pull_on_shadow_waits_for_executions_entry(monkeypatch) -> None:
     assert "no entry says this pull's cancels are done" in said
     assert "builds no broker yet" not in said
     # Shadow's simulated broker has no console, so the step left to a person is another pull.
-    again = f"so pull the switch again with `ithildin switch pull --account {NAME}`, and tell"
+    (pull,) = persons(store)
+    again = (
+        f"so pull the switch again with `ithildin switch pull --account {NAME} --name "
+        f"{pull.name}`, and tell"
+    )
     assert again in said and f"fails the same way, since {NO_SITE}" in said
     assert "at the broker's own console" not in said
 
@@ -789,13 +852,15 @@ def test_a_switch_clear_the_release_check_refuses_writes_nothing() -> None:
     ("data", "nonce"),
     [
         (b'{"account": "shadow1", "nonce": "0f", "reason": "r"}', "0f"),
-        (b"6F1C-UUID\n", ""),
-        (b"", ""),
-        (b"[1]", ""),
-        (b'"format"', ""),
+        (b"6F1C-UUID\n", None),
+        (b"", None),
+        (b"[1]", None),
+        (b'"format"', None),
     ],
 )
-def test_a_body_from_before_named_entries_is_cleared_as_unnamed(data: bytes, nonce: str) -> None:
+def test_a_body_from_before_named_entries_is_cleared_as_unnamed(data: bytes, nonce) -> None:
+    """A body with no random value of its own takes one from its bytes' SHA-256."""
+    nonce = sha256_of(data)[:32] if nonce is None else nonce
     store = ready()
     put(store, SWITCH, data)
     pull = store.head(SWITCH)
@@ -896,6 +961,113 @@ def test_a_rerun_of_every_entrys_clear_finds_its_clears_journaled_and_only_delet
     code, out, _ = run(store, *argv)
     assert code == ithildin.DONE and SWITCH not in store.blobs and persons(store) == journaled
     assert out.count("already journals the clear") == 2
+
+
+def test_every_entrys_clear_refuses_a_pull_that_lands_after_its_first_read() -> None:
+    store = RacingClear(ready().blobs, "write")
+    pulled(store, "a")
+    store.armed = True
+    code, _, err = run(store, "switch", "clear", "--account", NAME, "--all", "--reason", "r")
+    assert code == ithildin.REFUSED and not store.armed and sorted(body(store)) == ["a", "c"]
+    assert "now holds pulls that read did not: c" in err and "deletes nothing" in err
+
+
+def test_every_entrys_clear_refuses_an_unreadable_body_that_changed_after_its_first_read() -> None:
+    store = NoDelete(ready().blobs)
+    put(store, SWITCH, b'{"format":2}')
+    store.answer, store.later = None, b'{"format":3}'
+    code, _, err = run(store, "switch", "clear", "--account", NAME, "--all", "--reason", "r")
+    assert code == ithildin.REFUSED and store.blobs[SWITCH] == b'{"format":3}'
+    assert "now holds pulls that read did not: a body that cannot be read" in err
+
+
+def test_a_clear_of_unnamed_refuses_a_second_body_written_by_hand_after_its_first_read() -> None:
+    store = NoDelete(ready().blobs)
+    put(store, SWITCH, b"6F1C-UUID\n")
+    store.answer, store.later = None, b"9A2B-UUID\n"
+    code, _, err = clear(store, UNNAMED)
+    assert code == ithildin.REFUSED and store.blobs[SWITCH] == b"9A2B-UUID\n"
+    assert "a pull under unnamed landed after this run's first read" in err
+
+
+class Unheard(Memory):
+    """A store whose next write of the switch, once armed, gets no answer after `then` lands."""
+
+    then = staticmethod(lambda store: None)
+    armed = False
+
+    def _first(self, key) -> None:
+        if key == SWITCH and self.armed:
+            self.armed = False
+            self.then(self)
+            raise StoreUnavailable(key, "503 Slow Down")
+
+    def delete_if_match(self, key, etag):
+        self._first(key)
+        return super().delete_if_match(key, etag)
+
+    def replace_if_match(self, key, data, sha256, etag):
+        self._first(key)
+        return super().replace_if_match(key, data, sha256, etag)
+
+
+@pytest.mark.parametrize("others", [(), ("x",)])
+def test_a_clear_whose_write_gets_no_answer_and_finds_its_name_on_a_later_version_tries_again(
+    others,
+) -> None:
+    store = Unheard(ready().blobs)
+    for name in ("a", *others):
+        pulled(store, name)
+    store.then, store.armed = (lambda s: another(s, "b")), True
+    code, out, err = clear(store, "a")
+    assert (code, err) == (ithildin.DONE, "") and sorted(body(store)) == sorted(["b", *others])
+    assert "landed, which a read after a write with no answer shows" not in out
+    tries = [p for p in persons(store) if isinstance(p, SwitchClearNamedEntry)]
+    assert [t.name for t in tries] == ["a", "a"] and tries[0].switch != tries[1].switch
+
+
+def test_a_clear_whose_write_gets_no_answer_and_finds_a_later_pull_of_its_name_leaves_it() -> None:
+    store = Unheard(ready().blobs)
+    pulled(store, "a")
+    store.then, store.armed = (lambda s: another(s, "a", nonce="cd" * 16)), True
+    code, _, err = clear(store, "a")
+    assert code == ithildin.REFUSED and "a pull under a landed after this run's first read" in err
+    assert nonces(store, "a")[-1] == "cd" * 16
+
+
+def test_a_clear_whose_write_gets_no_answer_twice_on_its_tag_ends_unreachable() -> None:
+    store = NoWrite(ready().blobs)
+    store.answer = None
+    pulled(store)
+    store.answer = "503 Slow Down"
+    code, _, err = clear(store)
+    assert code == ithildin.UNREACHABLE and SWITCH in store.blobs
+    assert "got no answer twice" in err
+    assert len([p for p in persons(store) if isinstance(p, SwitchClearNamedEntry)]) == 1
+
+
+def test_a_rewrite_with_no_answer_that_finds_the_switch_gone_never_says_it_deleted() -> None:
+    store = Unheard(ready().blobs)
+    pulled(store, "a")
+    pulled(store, "b")
+    store.then, store.armed = (lambda s: s.blobs.pop(SWITCH)), True
+    code, out, err = clear(store, "a")
+    assert (code, err) == (ithildin.DONE, "") and SWITCH not in store.blobs
+    assert "is gone, which a read after a rewrite with no answer shows" in out
+    assert "deleted the kill switch at" not in out
+
+
+def test_status_says_when_the_switch_changed_between_its_tag_and_its_body() -> None:
+    class Moving(Memory):
+        def get(self, key):
+            data = super().get(key)
+            return data + b" " if key == SWITCH else data
+
+    store = ready()
+    pulled(store)
+    code, shown, _ = run(Moving(store.blobs), "status", "--account", NAME)
+    assert code == ithildin.UNREACHABLE
+    assert "kill switch's entries changed while they were read, so the switch reads as" in shown
 
 
 def test_a_reason_holding_a_control_character_prints_escaped() -> None:
@@ -1801,26 +1973,21 @@ class Unanswered(Memory):
         return super().delete_if_match(key, etag)
 
 
-@pytest.mark.parametrize("kind", ["strategy"])
-def test_a_release_whose_delete_gets_no_answer_reads_the_key_before_anything_more(kind) -> None:
-    argv, key = RELEASES[kind]
+def test_a_strategy_on_whose_delete_gets_no_answer_reads_the_key_before_anything_more() -> None:
+    """The kill switch's clear settles a write with no answer by its own read, tested above."""
+    argv, key = RELEASES["strategy"]
     for mode, code, said in (
         ("landed", ithildin.DONE, "a read after a delete with no answer shows is gone"),
         ("lost", ithildin.DONE, "deleted"),
         ("later", ithildin.REFUSED, "now holds a later version"),
     ):
         store = Unanswered(ready().blobs)
-        pulled(store) if kind == "switch" else off(store)
+        off(store)
         store.mode = mode
         got, out, err = run(store, *argv)
         assert got == code and said in out + err
         assert (key in store.blobs) == (mode == "later")
-        if kind == "switch" and mode == "landed":
-            # The guard steps take a clear as made from this phrase.
-            gone = "which a read after a delete with no answer shows is gone"
-            assert f"deleted the kill switch at {SWITCH}, {gone}" in out
-        released = SwitchClearEntry if kind == "switch" else StrategyOnEntry
-        assert sum(isinstance(p, released) for p in persons(store)) == 1
+        assert sum(isinstance(p, StrategyOnEntry) for p in persons(store)) == 1
 
 
 def earlier_pull_served(store: Memory, name: str) -> None:
@@ -2089,24 +2256,23 @@ class Settling(Memory):
         return super().head(key)
 
 
-@pytest.mark.parametrize("kind", ["strategy"])
-def test_a_release_whose_lookup_cannot_settle_its_delete_never_says_it_is_done(kind) -> None:
-    argv, key = RELEASES[kind]
+def test_a_strategy_on_whose_lookup_cannot_settle_its_delete_never_says_it_is_done() -> None:
+    argv, key = RELEASES["strategy"]
     store = Settling(ready().blobs)
-    pulled(store) if kind == "switch" else off(store)
+    off(store)
     store.then = "unread"
     code, _, err = run(store, *argv)
     assert code == ithildin.UNREACHABLE and key in store.blobs
     assert "may not have been deleted" in err and "from the journal entry that names it" in err
     assert "ithildin status" not in err
     store = Settling(ready().blobs)
-    pulled(store) if kind == "switch" else off(store)
+    off(store)
     store.then = "raced"
     code, out, err = run(store, *argv)
     assert code == ithildin.REFUSED and store.blobs[key] == b'{"later":true}'
     assert "now holds a later version" in err
-    # A lookup that finds a later stop never says it deleted the switch, though the delete with
-    # no answer may have landed first, so the guard steps compare the time the clear read.
+    # A lookup that finds a later stop never says it deleted, though the delete with no answer
+    # may have landed first.
     assert "deleted " not in out + err
 
 
@@ -2218,7 +2384,7 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
     another pull.
     """
     monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
-    again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}`"
+    again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}"
     by_hand = "Meanwhile, write the switch blob by hand under the owner's role"
     for answer, code in (
         ("503 no answer", ithildin.UNREACHABLE),
@@ -2238,9 +2404,9 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
         assert again not in said and "console" not in said
     store = Unread(ready().blobs)
     store.key = SWITCH
-    got, out, err = run(store, "switch", "pull", "--account", NAME)
+    got, out, err = run(store, "switch", "pull", "--account", NAME, "--name", "drill-a")
     assert got == ithildin.UNSERVED and "could not be read back" in out + err
-    assert again in out + err and "console" not in out + err
+    assert f"{again} --name drill-a`" in out + err and "console" not in out + err
 
 
 @pytest.mark.parametrize(

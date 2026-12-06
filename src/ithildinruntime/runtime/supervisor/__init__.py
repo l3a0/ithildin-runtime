@@ -959,7 +959,9 @@ class Supervisor:
                     RUN_HALT_IN_PLACE,
                     f"{self._deployment}: the run's halt of {plan.run} could not be stored: "
                     f"{_said(error)}. In its place {said}. Pull the account's kill switch now "
-                    f"with {pull_step(self._account, RUN_HALT_ENTRY)}. {after}",
+                    f"with {pull_step(self._account, RUN_HALT_ENTRY)}, keep that entry pulled "
+                    "until each position is confirmed at the broker, then clear it with "
+                    f"{clear_step(self._account, RUN_HALT_ENTRY)}. {after}",
                 )
                 return Outcome(EXIT_FAILED, f"the run's halt of {plan.run} could not be stored")
             if asked:

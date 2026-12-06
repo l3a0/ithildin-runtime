@@ -107,6 +107,9 @@ DRILLS: Mapping[str, Drill] = MappingProxyType(
             "paper",
             push=True,
         ),
+        "named-pulls": Drill(
+            "Two named pulls on `shadow1`", "Before paper relies on a clear by name", push=False
+        ),
         "switch-cancel-late": Drill(
             "A cancel the kill switch's pass waits on, left pending past its deadline",
             "paper",
