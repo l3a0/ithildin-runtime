@@ -268,7 +268,10 @@ def test_4_a_second_run_refuses_until_the_first_is_released_and_a_release_journa
     assert len(made.view().suites) == 1
     # The release looks the order up, which the broker holds working, and ends the run once.
     assert suite(made).release(run, "the run's order was looked up and is working") == 0
-    assert suite(made).release(run, "again") == 0
+    again = io.StringIO()
+    assert suite(made, out=again).release(run, "again") == 0
+    assert f"run {run} has a record of its end already" in again.getvalue()
+    assert "is released: again" not in again.getvalue()
     view = made.view()
     assert view.orders[ID].state is OrderState.ACKNOWLEDGED
     ends = [r for r in entries(made) if isinstance(r, SuiteEndEntry)]
