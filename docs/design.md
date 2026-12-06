@@ -1127,7 +1127,7 @@ unsent. So execution sends an order only when the journal holds no
 order in doubt, by the broker's order id as `### Orders the platform did not send` says, never by sending again. A request sent just
 before a crash can still reach the broker after the first lookup, so a lookup that finds nothing, or a whole order list that does not show it, leaves the order `InDoubt`, counted by the gate
 at its worst case, until its time in force has run out. Only a whole order list read
-after that gives an order up, and only a closing-auction one, which is then journaled `Lost`, which means the platform stopped waiting and sending is unproved. An order of any other kind stays `InDoubt`, because a broker may hold a day order that came after its close for the next session's open, until a contract test of the broker's, which [#513](https://github.com/l3a0/ithildin-runtime/issues/513) runs, says what it does. The broker client's total request timeout is shorter than the wait before the first read of the order list or lookup. Alpaca's transport bounds its connect and each wait for the next bytes of an answer, and not yet the whole request, which [#527](https://github.com/l3a0/ithildin-runtime/issues/527) adds before paper's first order. Five more rules keep a
+after that gives an order up, and only a closing-auction one, which is then journaled `Lost`, which means the platform stopped waiting and sending is unproved. An order of any other kind stays `InDoubt`, because a broker may hold a day order that came after its close for the next session's open, until a contract test of the broker's, which [#513](https://github.com/l3a0/ithildin-runtime/issues/513) runs, says what it does. The broker client's total request timeout is shorter than the wait before the first read of the order list or lookup, which is 35 seconds after the renewal, the lease's period and its margin. Alpaca's adapter ends each broker call within 20 seconds of its start, across every request and every page the call makes, from name resolution to the answer's last byte. After that it starts no request and writes no more of one, though bytes it handed to the network before may still arrive. So a submit that meets this deadline is in doubt, a cancel that meets it has lost its answer, and neither reads as not sent. Five more rules keep a
 rerun from doubling anything. The first three follow, and the last two each have a section of their own below.
 
 1. Execution journals each fill under the broker's own fill id. A repeat with
@@ -1762,10 +1762,12 @@ describes, and [#237](https://github.com/l3a0/ithildin-runtime/issues/237) build
    renews the plan's lease only for a handler that is still reporting. A
    hung handler reaches no check before a broker call, which is the only
    renewal of the account's lease, so its lease expires into a takeover. Every broker and S3 call
-   therefore carries a timeout shorter than that limit. Alpaca's transport
-   bounds its connect and each wait for the next bytes of an answer, and not
-   yet each whole request or a read of several pages, which [#527](https://github.com/l3a0/ithildin-runtime/issues/527) bounds
-   before paper's first order.
+   therefore carries a timeout shorter than that limit. Alpaca's adapter
+   ends each broker call, a read of several pages included, within 20
+   seconds of its start, which leaves 10 seconds of the limit for the
+   lease's renewal before the call. A read of several pages that meets the
+   deadline after its first page keeps what it read and is not whole, so a
+   kill switch's pass still cancels every order it listed.
 7. **Stopping drains the pool.** When the host stops the container, the loop
    stops receiving and lets each handler finish within the unit's stop
    timeout, beating while every busy handler reports, or whatever they do while the process holds a halt or a capture S3 has not stored. A loop that ends on a failure drains the same way.
