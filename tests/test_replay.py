@@ -259,6 +259,8 @@ def test_3_a_named_pull_standing_explains_and_one_cleared_by_name_does_not(
     pulled = at - timedelta(seconds=1)
     gone = journaled(made, SwitchPullNamedEntry('"p"', pulled, "a", nonce, True, "a", BY), at)
     stands = journaled(made, SwitchPullNamedEntry('"p"', pulled, "b", nonce, False, "b", BY), at)
+    # A second pull under `b`, so a replay that read only a name's last pull names it instead.
+    journaled(made, SwitchPullNamedEntry('"q"', pulled, "b", nonce, False, "b2", BY), at)
     journaled(made, SwitchClearNamedEntry('"p"', pulled, "a", nonce, "a is done", BY), at)
     one = only(made.compare(at, Changed(made.replayer, on_in_the_replay)))
     assert one.end is Compared.EXPLAINED, one.why

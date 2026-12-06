@@ -508,14 +508,41 @@ def test_a_switch_clear_refuses_and_the_blob_stands_where_a_named_pull_stands() 
     nonce = "0f" * 16
     named(store, SwitchPullNamedEntry(pull.etag, pull.stored_at, "drill-b", nonce, False, "b", BY))
     named(store, SwitchPullNamedEntry(pull.etag, pull.stored_at, "drill-a", nonce, False, "a", BY))
+    named(store, SwitchPullNamedEntry(pull.etag, pull.stored_at, "drill-c", nonce, False, "c", BY))
     named(store, SwitchClearNamedEntry(pull.etag, pull.stored_at, "drill-b", nonce, "done", BY))
     before = persons(store)
     code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.REFUSED and out == ""
     assert SWITCH in store.blobs and persons(store) == before
-    assert "standing under the names drill-a, and this checkout's clear would delete" in err
+    assert "under the names drill-a, drill-c, and this checkout's clear would delete" in err
     assert "deleted nothing and the switch stays pulled" in err
     assert "ithildin switch clear --name" in err
+
+
+@pytest.mark.parametrize("field", ["entries", "format"])
+def test_a_switch_clear_refuses_where_the_body_is_533s_named_form_that_no_entry_names(
+    field: str,
+) -> None:
+    """A named pull writes before it journals, so its body can stand with no entry naming it."""
+    store = ready()
+    put(store, SWITCH, json.dumps({"account": NAME, field: {}}).encode())
+    before = persons(store)
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert code == ithildin.REFUSED and out == ""
+    assert SWITCH in store.blobs and persons(store) == before
+    assert f"the kill switch of {NAME} holds entries of #533's tool" in err
+    assert "deleted nothing and the switch stays pulled" in err
+
+
+@pytest.mark.parametrize(
+    "body", [b'{"account": "shadow1", "nonce": "0f", "reason": "r"}', b"6F1C-UUID\n", b"", b"[1]"]
+)
+def test_a_switch_clear_deletes_a_body_todays_tool_or_the_hand_route_writes(body: bytes) -> None:
+    store = ready()
+    put(store, SWITCH, body)
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert (code, err) == (ithildin.DONE, "")
+    assert SWITCH not in store.blobs
 
 
 def test_a_switch_clear_deletes_as_before_where_every_named_pull_is_cleared() -> None:

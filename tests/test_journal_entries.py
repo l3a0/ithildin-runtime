@@ -639,7 +639,7 @@ BIG = b"x" * RAW_LIMIT
             for changes, past in (
                 ({"name": "a" * 64}, None),
                 ({"name": "drill-a-2"}, None),
-                ({"name": "unnamed"}, None),
+                ({"name": "0-a"}, None),
                 ({"nonce": "0123456789abcdef" * 4}, None),
                 ({"name": "a" * 65}, "its name is not 1 to 64 lowercase letters"),
                 ({"name": ""}, "its name is not 1 to 64 lowercase letters"),
@@ -649,6 +649,7 @@ BIG = b"x" * RAW_LIMIT
                 ({"name": "a b"}, "its name is not 1 to 64 lowercase letters"),
                 ({"name": "a_b"}, "its name is not 1 to 64 lowercase letters"),
                 ({"name": "a\n"}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": "-a"}, "its name is not 1 to 64 lowercase letters"),
                 ({"nonce": ""}, "its nonce is not 1 to 64 lower case hex digits"),
                 ({"nonce": "0" * 65}, "its nonce is not 1 to 64 lower case hex digits"),
                 ({"nonce": "0F"}, "its nonce is not 1 to 64 lower case hex digits"),
@@ -658,6 +659,12 @@ BIG = b"x" * RAW_LIMIT
                 ({"reason": ""}, "it gives no reason"),
                 ({"by": "me"}, "it names no caller's ARN"),
             )
+        ),
+        # A person clears the pulls from before named entries by `unnamed`, which no pull takes.
+        (SwitchClearNamedEntry('"t"', AT, "unnamed", "0", "r", BY), None),
+        (
+            SwitchPullNamedEntry('"t"', AT, "unnamed", "0", False, "r", BY),
+            "its name is the one the pulls from before named entries stand under",
         ),
         (HoldEntry("execution-book_differs-20261001T194000Z-1", "r"), None),
         (HoldEntry("1", "r"), "it names no account halt's firing"),

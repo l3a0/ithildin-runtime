@@ -881,9 +881,11 @@ A decision with no difference is `matched`. A difference that a record of shadow
 `journal/switch.py`'s fold says which kill switch pulls stand, and the tool's clear reads the same fold. A pull's entry is journaled after its write, so a pull can reach the journal after the clear that ended it, and each rule compares the stored times of the versions the entries name rather than entry numbers. Four rules decide it.
 
 1. A named pull stands under its name, and a pull from before named entries stands under `unnamed`.
-2. A named pull whose write created the blob ends every pull stored before it.
-3. A clear by name ends each pull under that name stored no later than the version it read, and no other name's.
-4. A clear from before named entries deleted the blob, so it ends each pull stored no later than the version it read, under every name.
+2. A named pull whose own write created the blob ends every pull stored before it.
+3. A clear by name ends each pull under that name stored before the version it read, and no other name's.
+4. A clear from before named entries deleted the blob, so it ends each pull stored before the version it read, under every name.
+
+A stored time counts whole seconds, so the store's order of two versions in one second is unknown. In the second of the version a clear read, the clear ends only the pull it can name: a clear from before named entries the pull whose version it read, and a clear by name a pull of its name whose version or random value it names. Any other pull stored in that second stands until a clear of a later second ends it. A pull read as standing that a clear ended keeps the switch pulled, while a pull read as ended that stands would let the tool's clear delete the switch under a cause that still stands.
 
 A clear journaled whose write never landed ends its pull here while the blob still holds it, so the replay finds a difference it cannot explain and pages, which errs toward a page.
 

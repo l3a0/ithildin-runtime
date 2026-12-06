@@ -187,10 +187,12 @@ def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
     """Journal `switch_clear` naming the pull that stands, then delete it on its tag.
 
     It refuses, and deletes nothing, where the journal's fold of the switch
-    names a pull standing under any name but `unnamed`. Only #533's tool
-    writes such a pull, and a delete here would end it along with every other
-    cause, since this checkout clears the whole switch and #533's clears one
-    name at a time.
+    names a pull standing under any name but `unnamed`, or where the blob's
+    body is #533's named form. Only #533's tool writes either, and a delete
+    here would end it along with every other cause, since this checkout clears
+    the whole switch and #533's clears one name at a time. The body is read
+    as well because a pull writes before it journals, so a named pull can
+    stand that no entry names yet.
     """
     by = _caller(tools)
     key = kill_switch_key(account.name)
@@ -205,6 +207,8 @@ def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
             say(f"nothing to do: the kill switch of {account.name} is not pulled{said}")
             return
         _no_named(view, account)
+        if _named_body(tools.store, key, account):
+            continue
         pull = (stored.etag, stored.stored_at)
         when = stored.stored_at.isoformat()
         done = _newest(view, SwitchClearEntry, lambda e, pull=pull: (e.switch, e.pulled_at) == pull)
@@ -256,6 +260,34 @@ def _no_named(view: View, account: Account) -> None:
             "checkout refuses the same way. Clear each name with `ithildin switch clear --name` "
             "from a checkout that has it, which #533 adds"
         )
+
+
+def _named_body(store: BlobStore, key: str, account: Account) -> bool:
+    """Refuse where the switch's body is #533's named form, and say whether it is gone.
+
+    #533's body is a JSON object holding `entries` or `format`, and no body
+    today's tool or the hand route writes holds either. The body is read after
+    `head`, so it is the version `head` named or a later one. A later one makes
+    the delete on `head`'s tag fail, so nothing is deleted over a body unread.
+    """
+    try:
+        body = store.get(key)
+    except BlobMissing:
+        return True
+    except StoreError as error:
+        raise _store_said(error, f"{key} could not be read") from None
+    try:
+        read = json.loads(body)
+    except ValueError:
+        return False
+    if isinstance(read, dict) and ("entries" in read or "format" in read):
+        raise Refused(
+            f"the kill switch of {account.name} holds entries of #533's tool, which this "
+            "checkout's clear would delete with every other cause, so it deleted nothing and the "
+            "switch stays pulled. A rerun from this checkout refuses the same way. Clear each name "
+            "with `ithildin switch clear --name` from a checkout that has it"
+        )
+    return False
 
 
 def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:

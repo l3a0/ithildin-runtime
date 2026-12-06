@@ -16,14 +16,19 @@ stands.
    under.
 2. A `switch_pull_named` whose `created` is true wrote a blob where none stood,
    so every pull stored before it is gone.
-3. A `switch_clear_named` removes each pull under its own name stored no later
-   than the version it names, and no other name's.
-4. An old `switch_clear` deleted the blob, so it removes each pull stored no
-   later than the version it names, under every name.
+3. A `switch_clear_named` removes each pull under its own name stored before
+   the version it names, and no other name's.
+4. An old `switch_clear` deleted the blob, so it removes each pull stored
+   before the version it names, under every name.
 
-Stored times have a grain of one second, so a pull stored in the same second
-as the version a clear names reads as cleared, as two pulls in one second read
-as one pull.
+Stored times have a grain of one second, so within the second of the version
+a clear names, the store's order of two versions is unknown. There a clear
+removes only the pull it can name: an old clear the pull whose tag it names,
+and a named clear a pull of its own name whose tag or nonce it names. Any other
+pull stored in that second reads as standing, until a clear of a later second
+removes it. A pull read as standing that a clear removed keeps the switch
+pulled. A pull read as removed that stands would let a clear delete the switch
+under a cause that still stands, and so resume trading.
 """
 
 from __future__ import annotations
@@ -52,34 +57,59 @@ def standing_pulls(entries: Iterable[tuple[int, Record]]) -> Mapping[str, tuple[
     `persons`. Records of any other kind are passed over. A name with no pull
     standing is left out, so an empty mapping says no pull stands.
     """
-    pulls: dict[int, tuple[str, datetime]] = {}
+    pulls: dict[int, tuple[str, datetime, str, str | None]] = {}
     created: datetime | None = None
-    cleared: datetime | None = None
-    named: dict[str, datetime] = {}
+    cleared = _Cleared()
+    named: dict[str, _Cleared] = {}
     for seq, record in entries:
         match record:
             case SwitchPullNamedEntry():
-                pulls[seq] = (record.name, record.pulled_at)
+                pulls[seq] = (record.name, record.pulled_at, record.switch, record.nonce)
                 if record.created:
                     created = _later(created, record.pulled_at)
             case SwitchPullEntry():
-                pulls[seq] = (UNNAMED, record.pulled_at)
+                pulls[seq] = (UNNAMED, record.pulled_at, record.switch, None)
             case SwitchClearNamedEntry():
-                named[record.name] = _later(named.get(record.name), record.pulled_at)
+                named.setdefault(record.name, _Cleared()).add(
+                    record.pulled_at, record.switch, record.nonce
+                )
             case SwitchClearEntry():
-                cleared = _later(cleared, record.pulled_at)
+                cleared.add(record.pulled_at, record.switch, None)
             case _:
                 pass
     found: dict[str, list[int]] = {}
-    for seq, (name, at) in pulls.items():
+    for seq, (name, at, tag, nonce) in pulls.items():
         gone = (
             (created is not None and at < created)
-            or (cleared is not None and at <= cleared)
-            or (name in named and at <= named[name])
+            or cleared.removes(at, tag, None)
+            or (name in named and named[name].removes(at, tag, nonce))
         )
         if not gone:
             found.setdefault(name, []).append(seq)
     return MappingProxyType({name: tuple(seqs) for name, seqs in found.items()})
+
+
+class _Cleared:
+    """The clears of one kind, or of one name: the latest version each names, and per second
+    the tags and nonces its clears named in it."""
+
+    def __init__(self) -> None:
+        self.latest: datetime | None = None
+        self.named: dict[datetime, set[str]] = {}
+
+    def add(self, at: datetime, tag: str, nonce: str | None) -> None:
+        self.latest = _later(self.latest, at)
+        self.named.setdefault(at, set()).update(
+            [f"tag:{tag}"] + ([] if nonce is None else [f"nonce:{nonce}"])
+        )
+
+    def removes(self, at: datetime, tag: str, nonce: str | None) -> bool:
+        """Whether a pull stored at `at` under `tag` and `nonce` is gone: stored before a
+        version a clear names, or in its second with a tag or a nonce a clear there named."""
+        if self.latest is not None and at < self.latest:
+            return True
+        here = self.named.get(at, set())
+        return f"tag:{tag}" in here or (nonce is not None and f"nonce:{nonce}" in here)
 
 
 def _later(one: datetime | None, other: datetime) -> datetime:

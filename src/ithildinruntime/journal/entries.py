@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 
 from ithildinruntime.core import (
+    UNNAMED,
     BlobRef,
     BrokerOrder,
     BrokerRecord,
@@ -659,15 +660,19 @@ class SwitchPullNamedEntry:
 
     - `switch` and `pulled_at` name the version the command wrote, as
       `switch_done` names a pull.
-    - `name` is the entry's name, in the form `core.is_switch_name` takes.
+    - `name` is the entry's name, in the form `core.is_switch_name` takes, and
+      never `unnamed`, the name the pulls from before named entries stand under.
     - `nonce` is the pull's random value, in lower case hex, which a retry of
       the same run recognises its entry by.
-    - `created` is true where the command's write created the blob, so nothing
-      stood before it.
+    - `created` is true only where the command's own write created the blob
+      and `switch` names the version that write made, so nothing stood before
+      it. Where the read back finds a version another cause wrote over it,
+      `created` is false, since a pull stored between the two still stands.
     - `reason` is the person's account of why, and `by` the ARN STS gave for
       the login that ran the command.
 
-    A retry recognises its entry by `(switch, pulled_at, name)`.
+    A retry recognises its entry by `(switch, pulled_at, name, nonce)`, since
+    two pulls under one name can read back and journal the same version.
     """
 
     switch: str
@@ -1017,6 +1022,10 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 yield "it names no tag"
             if not is_switch_name(record.name):
                 yield "its name is not 1 to 64 lowercase letters, digits and hyphens"
+            elif isinstance(record, SwitchPullNamedEntry) and record.name == UNNAMED:
+                # `unnamed` holds the pulls from before named entries, which a person clears by
+                # that name. A pull under it would be cleared with them, and by today's clear.
+                yield "its name is the one the pulls from before named entries stand under"
             if _NONCE.fullmatch(record.nonce) is None:
                 yield "its nonce is not 1 to 64 lower case hex digits"
             yield from _person(record.reason, record.by)
