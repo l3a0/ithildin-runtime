@@ -582,6 +582,28 @@ def test_a_switch_clear_deletes_a_body_todays_tool_or_the_hand_route_writes(body
     assert SWITCH not in store.blobs
 
 
+@pytest.mark.parametrize("doubt", ["an old clear", "a creating pull"])
+def test_a_switch_clear_refuses_where_its_only_named_pull_stands_in_doubt(doubt: str) -> None:
+    """A named pull in a second the store cannot order reads as standing for the clear.
+
+    Read as ended, it would let the clear delete the switch while its cause may stand.
+    """
+    store = ready()
+    pull = pulled(store)
+    nonce = "0f" * 16
+    named(store, SwitchPullNamedEntry('"x"', pull.stored_at, "drill-a", nonce, False, "a", BY))
+    if doubt == "an old clear":
+        named(store, SwitchClearEntry('"z"', pull.stored_at, "an old clear", BY))
+    else:
+        named(store, SwitchPullNamedEntry('"z"', pull.stored_at, "drill-b", nonce, True, "b", BY))
+        named(store, SwitchClearNamedEntry('"z"', pull.stored_at, "drill-b", nonce, "done", BY))
+    before = persons(store)
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert code == ithildin.REFUSED and out == ""
+    assert SWITCH in store.blobs and persons(store) == before
+    assert "under the names drill-a, and this checkout's clear would delete" in err
+
+
 def test_a_switch_clear_deletes_as_before_where_every_named_pull_is_cleared() -> None:
     store = ready()
     pull = pulled(store)

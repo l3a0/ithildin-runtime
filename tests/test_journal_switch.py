@@ -144,7 +144,7 @@ def test_two_pulls_that_created_the_blob_start_afresh_from_the_later_in_either_o
 
 
 # The grain: a stored time has one-second grain, so in a clear's second a clear ends only the pull
-# it names, and any other reads as standing until a clear of a later second.
+# it names. Any other is in doubt, and stands where doubt stands, as the clear reads it.
 
 
 def test_in_the_second_of_a_clear_it_ends_the_pull_whose_tag_it_names() -> None:

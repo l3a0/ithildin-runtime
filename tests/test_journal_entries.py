@@ -655,6 +655,7 @@ BIG = b"x" * RAW_LIMIT
                 ({"nonce": "0g"}, "its nonce is not 1 to 64 lower case hex digits"),
                 ({"nonce": "00\n"}, "its nonce is not 1 to 64 lower case hex digits"),
                 ({"switch": ""}, "it names no tag"),
+                ({"pulled_at": AT.replace(microsecond=1)}, "its stored time is not a whole second"),
                 ({"reason": ""}, "it gives no reason"),
                 ({"by": "me"}, "it names no caller's ARN"),
             )
@@ -1272,6 +1273,9 @@ def test_2_only_a_persons_kinds_are_kept_as_a_persons_and_the_readers_name_them(
         "switch_pull_named",
         "switch_clear_named",
     }
+    # PR #538 is the pull request whose merge first reads both named kinds, so #533's writer
+    # waits until every running release and the pin hold it.
+    assert READERS["switch_pull_named"] == READERS["switch_clear_named"] == 538
 
 
 def test_2_the_committed_folder_holds_nothing_else() -> None:

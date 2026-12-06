@@ -1022,6 +1022,10 @@ def _past_bounds(record: Record) -> Iterator[str]:
             # command the tool prints. Neither is shown, since it could be any text.
             if not record.switch:
                 yield "it names no tag"
+            if record.pulled_at.microsecond:
+                # The fold orders versions by stored time to the second, so a time finer than
+                # the store gives would never meet the version a clear names in its second.
+                yield "its stored time is not a whole second"
             if not is_switch_name(record.name):
                 yield "its name is not 1 to 64 lowercase letters, digits and hyphens"
             elif isinstance(record, SwitchPullNamedEntry) and record.name == UNNAMED:
