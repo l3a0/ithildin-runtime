@@ -691,8 +691,11 @@ class SwitchClearNamedEntry:
     #533's `switch clear` writes it before it rewrites the blob without the
     entry or deletes it, and this release reads it first. It moves nothing in
     the book. `nonce` is the newest random value the entry held when the
-    command read it, in lower case hex, and empty where the entry held none,
-    such as a body written by hand. A retry recognises its entry by
+    command read it, in lower case hex. For a body from before named entries
+    that held none of its own, such as one written by hand, that is the first
+    32 hex digits of the body's SHA-256. It is empty only where the clear of
+    every entry names a pull whose random value nothing records. A retry
+    recognises its entry by
     `(switch, pulled_at, name)`.
     """
 
@@ -1033,8 +1036,8 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 # that name. A pull under it would be cleared with them, and by today's clear.
                 yield "its name is the one the pulls from before named entries stand under"
             if isinstance(record, SwitchClearNamedEntry) and not record.nonce:
-                # A clear of an entry that held no random value, such as the hand route's
-                # `uuidgen` body read as `unnamed`, says so rather than journal one it never held.
+                # A clear of every entry that names a pull whose random value nothing records,
+                # such as one only an old `switch_pull` names, says so rather than invent one.
                 pass
             elif _NONCE.fullmatch(record.nonce) is None:
                 yield "its nonce is not 1 to 64 lower case hex digits"

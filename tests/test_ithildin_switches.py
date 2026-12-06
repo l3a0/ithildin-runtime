@@ -45,6 +45,7 @@ from ithildinruntime.journal import (
     SwitchClearNamedEntry,
     SwitchDoneEntry,
     SwitchPullNamedEntry,
+    standing_pulls,
 )
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin import switches
@@ -508,21 +509,41 @@ def test_a_pull_no_entry_serves_by_the_deadline_names_the_console_with_its_own_c
     assert NO_SITE[1:] not in out
 
 
+# Three bodies a pull refuses over, each leaving the switch as it stood: one that cannot be
+# read, one at the entries cap, and one whose entry `a` is at the pulls cap. The caps are
+# lowered to 1, so a body of one entry holding one pull meets either.
+STANDS = {
+    "unreadable": (b'{"format":2}', "A rerun changes nothing"),
+    "entries": ({"b": SwitchEntry((SwitchPull("r", None, "ab"),))}, "holds 1 entries"),
+    "pulls": ({"a": SwitchEntry((SwitchPull("r", None, "ab"),))}, "its entry a holds 1 pulls"),
+}
+
+
+@pytest.mark.parametrize("cause", sorted(STANDS))
+@pytest.mark.parametrize("place", ["paper", "shadow"])
 def test_a_pull_refused_over_a_switch_that_stands_names_the_console_and_no_write_by_hand(
-    broker,
+    broker, monkeypatch, cause: str, place: str
 ) -> None:
-    store = ready(PAPER.name)
-    key = kill_switch_key(PAPER.name)
-    put(store, key, b'{"format":2}')
+    """A write by hand would replace every entry that stands, so no refusal here asks for one."""
+    monkeypatch.setattr(switches, "SWITCH_ENTRIES", 1)
+    monkeypatch.setattr(switches, "SWITCH_PULLS", 1)
+    account = PAPER if place == "paper" else ithildin.account(NAME)
+    store = ready(account.name)
+    key = kill_switch_key(account.name)
+    held, says = STANDS[cause]
+    put(store, key, held if isinstance(held, bytes) else body_bytes(account.name, held))
+    before = store.blobs[key]
     out, err = io.StringIO(), io.StringIO()
     tools = Tools(store, lambda: BY, Hub(), lambda: AT, writer=WRITER, sleep=_no_sleep)
-    argv = ["switch", "pull", "--account", PAPER.name, "--name", "a"]
-    code = _main_on(PAPER, argv, tools, out, err)
+    argv = ["switch", "pull", "--account", account.name, "--name", "a"]
+    code = _main_on(account, argv, tools, out, err)
     said = out.getvalue() + err.getvalue()
-    assert code == ithildin.REFUSED and store.blobs[key] == b'{"format":2}'
-    assert "A rerun changes nothing" in said
-    assert "Meanwhile, cancel each order still open at the broker's own console" in said
+    assert code == ithildin.REFUSED and store.blobs[key] == before and says in said
     assert "write the switch blob by hand" not in said
+    if place == "paper":
+        assert "Meanwhile, cancel each order still open at the broker's own console" in said
+    else:
+        assert "Meanwhile" not in said and "console" not in said
 
 
 def test_a_pull_past_its_two_minutes_and_before_the_cutoff_reads_at_once(broker) -> None:
@@ -700,6 +721,7 @@ class RacingClear(Memory):
         super().__init__(blobs)
         self.at = at
         self.armed = False
+        self.lands: tuple[str, ...] = ("c",)
 
     def get(self, key):
         if key == SWITCH and self.armed and self.at == "get":
@@ -710,13 +732,13 @@ class RacingClear(Memory):
     def replace_if_match(self, key, data, sha256, etag):
         if key == SWITCH and self.armed and self.at == "write":
             self.armed = False
-            another(self, "c")
+            another(self, *self.lands)
         return super().replace_if_match(key, data, sha256, etag)
 
     def delete_if_match(self, key, etag):
         if key == SWITCH and self.armed and self.at == "write":
             self.armed = False
-            another(self, "c")
+            another(self, *self.lands)
         return super().delete_if_match(key, etag)
 
 
@@ -963,13 +985,45 @@ def test_a_rerun_of_every_entrys_clear_finds_its_clears_journaled_and_only_delet
     assert out.count("already journals the clear") == 2
 
 
-def test_every_entrys_clear_refuses_a_pull_that_lands_after_its_first_read() -> None:
+def standing(store) -> list[str]:
+    """The names the journal's fold says still stand, as monitoring's replay reads them."""
+    return sorted(standing_pulls(Journal(store, NAME).view().persons.items()))
+
+
+class JournaledRace(RacingClear):
+    """A store where another pull under `c` lands and is journaled, as its own run would."""
+
+    def delete_if_match(self, key, etag):
+        if key == SWITCH and self.armed:
+            self.armed = False
+            another(self, "c")
+            got = self.head(SWITCH)
+            pull = SwitchPullNamedEntry(got.etag, got.stored_at, "c", "ab" * 16, False, "c", BY)
+            named(self, pull)
+        return super().delete_if_match(key, etag)
+
+
+def test_every_entrys_clear_leaves_a_pull_under_a_new_name_that_lands_after_its_first_read() -> (
+    None
+):
+    store = JournaledRace(ready().blobs, "write")
+    pulled(store, "a")
+    pulled(store, "b")
+    store.armed = True
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--all", "--reason", "r")
+    assert (code, err) == (ithildin.DONE, "") and not store.armed
+    assert sorted(body(store)) == ["c"] == standing(store)
+    assert "pulls under c landed after this run's first read, so it leaves them standing" in out
+    assert "stays pulled by c" in out
+
+
+def test_every_entrys_clear_refuses_a_second_pull_under_a_name_it_read() -> None:
     store = RacingClear(ready().blobs, "write")
     pulled(store, "a")
-    store.armed = True
+    store.lands, store.armed = ("a", "cd" * 16), True
     code, _, err = run(store, "switch", "clear", "--account", NAME, "--all", "--reason", "r")
-    assert code == ithildin.REFUSED and not store.armed and sorted(body(store)) == ["a", "c"]
-    assert "now holds pulls that read did not: c" in err and "deletes nothing" in err
+    assert code == ithildin.REFUSED and not store.armed and nonces(store, "a")[-1] == "cd" * 16
+    assert "now holds pulls that read did not: a" in err and "deletes nothing more" in err
 
 
 def test_every_entrys_clear_refuses_an_unreadable_body_that_changed_after_its_first_read() -> None:
@@ -988,6 +1042,7 @@ def test_a_clear_of_unnamed_refuses_a_second_body_written_by_hand_after_its_firs
     code, _, err = clear(store, UNNAMED)
     assert code == ithildin.REFUSED and store.blobs[SWITCH] == b"9A2B-UUID\n"
     assert "a pull under unnamed landed after this run's first read" in err
+    assert "Read why that pull was made, from the note its writer sent the owner" in err
 
 
 class Unheard(Memory):
@@ -1054,6 +1109,36 @@ def test_a_rewrite_with_no_answer_that_finds_the_switch_gone_never_says_it_delet
     code, out, err = clear(store, "a")
     assert (code, err) == (ithildin.DONE, "") and SWITCH not in store.blobs
     assert "is gone, which a read after a rewrite with no answer shows" in out
+    assert "deleted the kill switch at" not in out
+
+
+def test_a_delete_with_no_answer_that_landed_says_it_deleted_the_switch() -> None:
+    """The guard steps take a clear as made from this phrase."""
+    store = Unheard(ready().blobs)
+    pulled(store, "a")
+    store.then, store.armed = (lambda s: s.blobs.pop(SWITCH)), True
+    code, out, err = clear(store, "a")
+    assert (code, err) == (ithildin.DONE, "") and SWITCH not in store.blobs
+    assert f"deleted the kill switch at {SWITCH}, which a read after a write with no answer" in out
+
+
+def test_a_delete_with_no_answer_that_finds_a_later_pull_names_what_keeps_the_switch_pulled() -> (
+    None
+):
+    store = Unheard(ready().blobs)
+    pulled(store, "a")
+
+    def later(s) -> None:
+        s.blobs.pop(SWITCH)
+        s.blobs[SWITCH] = body_bytes(NAME, {"b": SwitchEntry((SwitchPull("b", NOW, "cd"),))})
+
+    store.then, store.armed = later, True
+    code, out, err = clear(store, "a")
+    assert (code, err) == (ithildin.DONE, "") and sorted(body(store)) == ["b"]
+    assert (
+        "landed, which a read after a write with no answer shows. The switch stays pulled by b"
+        in out
+    )
     assert "deleted the kill switch at" not in out
 
 

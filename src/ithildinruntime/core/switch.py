@@ -25,8 +25,9 @@ cases:
 3. Any other body reads as one entry named `unnamed`: the body today's tool
    wrote before named entries, `{"account","nonce","reason"}`, and one a person
    wrote by hand, such as the `uuidgen` body of the hand route. It keeps the
-   first 1,000 characters of the body's `reason`, and the body's `nonce`, or
-   where it has none, the first 32 hex digits of the body's SHA-256.
+   first 1,000 characters of the body's `reason`, and the body's `nonce` where
+   that is 1 to 64 lower-case hex digits, or otherwise the first 32 hex digits
+   of the body's SHA-256, so two such bodies with different bytes differ.
 """
 
 from __future__ import annotations
@@ -92,8 +93,9 @@ class SwitchPull(_Record):
     `None` for the pull a body from before named entries stands for. `nonce` is
     lower case hex. A body from before named entries that holds none, such as
     one written by hand, takes the first 32 hex digits of its bytes' SHA-256,
-    so two such bodies are told apart. It is empty only where the clear of
-    every entry names a pull that nothing else records.
+    so two such bodies with different bytes are told apart. It is empty only
+    where the clear of every entry names a pull whose random value nothing
+    records.
     """
 
     reason: str

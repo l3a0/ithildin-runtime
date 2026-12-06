@@ -359,8 +359,10 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
     whose entries cannot be read, and where a pull under its name landed after
     its first read. With `name` as `None`, the clear of every entry journals a
     clear of each name the body or the fold holds, then deletes, and is the
-    owner's way out of each refusal. It too refuses where a later read holds a
-    pull its first read did not, so it never ends a cause nobody read.
+    owner's way out of each refusal. Where a later read holds pulls under names
+    its first read did not, it leaves those entries standing and clears only
+    the ones it read. It refuses where a name it read gained a pull, or the
+    body turned unreadable, so it never ends a cause nobody read.
     """
     by = _caller(tools)
     key = kill_switch_key(account.name)
@@ -386,17 +388,34 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
             pulls = {(n, p.nonce) for n, ps in ending.items() for p in ps}
             if found.entries is None:
                 pulls.add(("", stored.etag))
+            remaining: dict[str, SwitchEntry] = {}
             if seen is None:
                 seen = pulls
             elif later := pulls - seen:
-                landed = sorted({n for n, _ in later if n}) or ["a body that cannot be read"]
-                raise Refused(
-                    f"the kill switch of {account.name} changed after this run's first read, and "
-                    f"now holds pulls that read did not: {', '.join(landed)}. So this run deletes "
-                    "nothing and the switch stays pulled. Read why each was made, from `ithildin "
-                    f"status --account {account.name}`, before you clear every entry again"
+                new = {n for n, _ in later}
+                kept = {n: e for n, e in (found.entries or {}).items() if n in new}
+                ending = {n: ps for n, ps in ending.items() if n not in new}
+                if (
+                    found.entries is None
+                    or new & {n for n, _ in seen}
+                    or not ending
+                    or (set(kept) != new)
+                ):
+                    landed = sorted(n for n in new if n) or ["a body that cannot be read"]
+                    raise Refused(
+                        f"the kill switch of {account.name} changed after this run's first read, "
+                        f"and now holds pulls that read did not: {', '.join(landed)}. So this run "
+                        "deletes nothing more and the switch stays pulled. Read why each was "
+                        f"made, from `ithildin status --account {account.name}`, before you "
+                        "clear every entry again"
+                    )
+                # Only new names landed: the run ends what it read and leaves them standing, so
+                # its journaled clears name exactly the pulls its write removes.
+                remaining = kept
+                say(
+                    f"pulls under {', '.join(sorted(new))} landed after this run's first read, "
+                    "so it leaves them standing and clears only the entries it read"
                 )
-            remaining: dict[str, SwitchEntry] = {}
         else:
             if found.entries is None:
                 raise Refused(
@@ -416,10 +435,17 @@ def switch_clear(tools: Tools, account: Account, name: str | None, reason: str, 
             if first is None:
                 first = newest
             elif newest != first:
+                # A body written by hand keeps no reason `status` can show, so its writer's note
+                # to the owner is where its cause is read.
+                source = (
+                    "the note its writer sent the owner"
+                    if name == UNNAMED
+                    else f"`ithildin status --account {account.name}`"
+                )
                 raise Refused(
                     f"a pull under {name} landed after this run's first read, so this run removes "
-                    "nothing more and the switch stays pulled. Read why that pull was made, from "
-                    f"`ithildin status --account {account.name}`, before you clear {name} again"
+                    f"nothing more and the switch stays pulled. Read why that pull was made, from "
+                    f"{source}, before you clear {name} again"
                 )
             ending = {name: entry.pulls}
             remaining = {n: e for n, e in found.entries.items() if n != name}
@@ -602,9 +628,12 @@ def _settle(
 ) -> bool:
     """Settle a clear's write that got no answer by reading the switch, never by a blind rewrite.
 
-    The switch gone, or holding none of the names the clear ends, means the
-    write landed. The same tag means it did not, so the run writes again on
-    that tag. A later version that still holds a name the clear ends gives
+    The switch gone after a delete means the delete landed, and gone after a
+    rewrite means another writer deleted it. A later version holding none of
+    the names the clear ends means the write landed, and where it holds other
+    names, those keep the switch pulled. The same tag means the write did not
+    land, so the run writes again on that tag, once. A later version that
+    still holds a name the clear ends gives
     `False`, so the caller reads again: where that name holds the random value
     the run first read, it journals a try of its own against that version, and
     where it holds another, a pull under it landed after the read, and the
@@ -622,7 +651,8 @@ def _settle(
         if remaining:
             say(
                 f"the kill switch at {key} is gone, which a read after a rewrite with no answer "
-                "shows, since another clear deleted it, so this run writes nothing"
+                "shows, since another writer deleted it, so this run writes nothing and trading "
+                "is no longer stopped by the switch"
             )
         else:
             say(
@@ -632,7 +662,10 @@ def _settle(
     if found.stored.etag == stored.etag:
         return _write(store, key, account, stored, remaining, ended, say, again=True)
     if found.entries is not None and not ended & set(found.entries):
-        say(f"the clear's write to {key} landed, which a read after a write with no answer shows")
+        say(
+            f"the clear's write to {key} landed, which a read after a write with no answer shows. "
+            f"The switch stays pulled by {', '.join(sorted(found.entries))}"
+        )
         return True
     return False
 
