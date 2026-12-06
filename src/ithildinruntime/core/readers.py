@@ -33,7 +33,7 @@ REPOSITORY = "l3a0/ithildin-runtime"
 _TOOL = 363
 # #535's pull request reads the kill switch's two named kinds one release before #533's tool
 # writes them.
-_NAMED = 537
+_NAMED = 538
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
