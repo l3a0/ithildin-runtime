@@ -65,6 +65,7 @@ from tests.support.sim_world import (
     after,
     close_of,
 )
+from tests.support.watched_broker import watch_cancels
 
 # A session before the first-order day, so the day's snapshot holds a bar of each instrument.
 DAYS = [TABLE.before(FULL).day, FULL, after(FULL), after(FULL, 2)]
@@ -489,6 +490,48 @@ def test_a_step_that_raises_after_the_send_cancels_the_buy_and_ends_with_no_end(
     assert view.orders[ID].state in (OrderState.CANCEL_SENT, OrderState.CANCELLED)
     assert not view.suite_ends
     assert "a step raised RuntimeError: the list broke" in out.getvalue()
+    assert f"cancel: {ID} is {view.orders[ID].state} after the error" in out.getvalue()
+
+
+def _raising_listed(run: Suite) -> None:
+    def listed(*args: object) -> bool:
+        raise RuntimeError("the list broke")
+
+    run._listed = listed  # type: ignore[method-assign]
+
+
+def test_a_cancel_that_raises_after_a_step_raised_still_fails_the_run() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    out = io.StringIO()
+    run = suite(made, out=out)
+
+    def unread() -> object:
+        raise RuntimeError("the journal broke")
+
+    def listed(*args: object) -> bool:
+        run._view = unread  # type: ignore[method-assign]
+        raise RuntimeError("the list broke")
+
+    run._listed = listed  # type: ignore[method-assign]
+    assert run.order("buy") == 1
+    said = out.getvalue()
+    assert "cancel: the cancel after the error failed: RuntimeError: the journal broke" in said
+    assert not made.view().suite_ends
+
+
+def test_a_sell_whose_step_raises_sends_no_cancel(monkeypatch) -> None:
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    decided(made, after(FULL))
+    made.clock.at = close_of(after(FULL)) - timedelta(minutes=20, seconds=-4)
+    out = io.StringIO()
+    run = suite(made, out=out)
+    _raising_listed(run)
+    cancels = watch_cancels(monkeypatch)
+    assert run.order("sell") == 1
+    assert cancels == [] and "cancel: " not in out.getvalue()
 
 
 def test_a_send_that_halts_with_its_order_ended_journals_the_runs_end() -> None:
@@ -703,7 +746,7 @@ def test_a_run_started_before_the_open_is_refused_naming_no_session() -> None:
     made.clock.at = TABLE.opened_by(DECIDED).open - timedelta(hours=1)
     out = io.StringIO()
     assert suite(made, out=out).order("buy") == 2
-    assert "no session is open at" in out.getvalue()
+    assert "refused: no session is open at" in out.getvalue()
 
 
 def test_a_step_that_raises_before_the_order_is_journaled_sends_no_cancel() -> None:
