@@ -693,13 +693,23 @@ def _check(name: str = CHECK, last: str | None = "2026-12-03T20:40:05+00:00") ->
     return {"name": name, "unique_key": "a1b2c3", "status": "up", "last_ping": last, "n_pings": 9}
 
 
+def _flips(*flips: dict) -> dict:
+    """healthchecks.io's answer of a check's status changes: an object whose `flips` is the list.
+
+    Its code returns `JsonResponse({"flips": [...]})` from `hc/api/views.py`'s `flips`, and its
+    own `hc/api/tests/test_get_flips.py` pins `{"flips": []}`. Its API docs' example shows a bare
+    list, which the server never sends, and every promotion refused reading for one (#539).
+    """
+    return {"flips": list(flips)}
+
+
 def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
     answers = Answers(
         {"checks": [_check(), _check("ithildin-paper-paper")]},
-        [
+        _flips(
             {"timestamp": "2026-12-03T20:41:00+00:00", "up": 0},
             {"timestamp": "2026-12-03T20:50:00+00:00", "up": 1},
-        ],
+        ),
     )
     api = SCRIPT.Healthchecks("read-only", answers)
     check = api.find(CHECK)
@@ -714,16 +724,37 @@ def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
 @pytest.mark.parametrize(
     "answers",
     [
-        Answers({"checks": []}, []),
-        Answers({"checks": [_check(), _check()]}, []),
-        Answers(OSError("no answer"), []),
-        Answers({"checks": [_check(last="yesterday")]}, []),
-        Answers({"checks": [_check()]}, [{"timestamp": "x", "up": 0}]),
-        Answers({"checks": [_check()]}, {"flips": []}),
-        Answers({"checks": [{**_check(), "unique_key": "../x"}]}, []),
+        Answers({"checks": []}, _flips()),
+        Answers({"checks": [_check(), _check()]}, _flips()),
+        Answers(OSError("no answer"), _flips()),
+        Answers({"checks": [_check(last="yesterday")]}, _flips()),
+        Answers({"checks": [_check()]}, _flips({"timestamp": "x", "up": 0})),
+        Answers({"checks": [_check()]}, _flips({"timestamp": AT.isoformat(), "up": 2})),
+        Answers({"checks": [_check()]}, _flips("down")),
+        Answers({"checks": [_check()]}, []),
+        Answers({"checks": [_check()]}, {}),
+        Answers({"checks": [_check()]}, {"flips": None}),
+        Answers({"checks": [_check()]}, {"flips": {"timestamp": AT.isoformat(), "up": 0}}),
+        Answers({"checks": [_check()]}, "flips"),
+        Answers({"checks": [{**_check(), "unique_key": "../x"}]}, _flips()),
         Answers({"checks": [_check()]}, OSError("401 for key hc-read-123456789012")),
     ],
-    ids=["none", "two", "no-answer", "bad-last-ping", "bad-flip", "not-a-list", "path", "leak"],
+    ids=[
+        "none",
+        "two",
+        "no-answer",
+        "bad-last-ping",
+        "bad-flip",
+        "bad-up",
+        "flip-not-object",
+        "bare-list",
+        "no-flips",
+        "null-flips",
+        "flips-not-list",
+        "not-an-object",
+        "path",
+        "leak",
+    ],
 )
 def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers) -> None:
     api = SCRIPT.Healthchecks("read-only", answers)
@@ -735,7 +766,7 @@ def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers) -> None:
 
 
 def test_a_down_at_the_session_s_first_expected_time_counts() -> None:
-    answers = Answers({"checks": [_check()]}, [{"timestamp": AT.isoformat(), "up": 0}])
+    answers = Answers({"checks": [_check()]}, _flips({"timestamp": AT.isoformat(), "up": 0}))
     api = SCRIPT.Healthchecks("read-only", answers)
     assert api.downs(api.find(CHECK), AT) == [AT]
     assert api.downs(api.find(CHECK), AT + timedelta(seconds=1)) == []
