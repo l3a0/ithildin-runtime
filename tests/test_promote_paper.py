@@ -690,8 +690,20 @@ class Answers:
         return found if isinstance(found, bytes) else json.dumps(found).encode()
 
 
+# A key planted where a refusal could quote healthchecks.io's answer.
+LEAK = "hc-read-123456789012"
+
+
 def _check(name: str = CHECK, last: str | None = "2026-12-03T20:40:05+00:00") -> dict:
-    return {"name": name, "unique_key": "a1b2c3", "status": "up", "last_ping": last, "n_pings": 9}
+    # `desc` is the check's free text, so it carries the planted key too.
+    return {
+        "name": name,
+        "unique_key": "a1b2c3",
+        "status": "up",
+        "last_ping": last,
+        "n_pings": 9,
+        "desc": LEAK,
+    }
 
 
 def _flips(*flips: dict) -> dict:
@@ -722,10 +734,6 @@ def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
     )
 
 
-# A key planted where a refusal could quote healthchecks.io's answer.
-LEAK = "hc-read-123456789012"
-
-
 def _read_write_check() -> dict:
     """A check as healthchecks.io lists it under a key that is not read-only.
 
@@ -749,10 +757,10 @@ NO_CHECKS = "list of checks holds no checks"
         # A check that is not an object reads as no check of that name.
         (Answers({"checks": ["x"]}, _flips()), "holds 0 checks named"),
         (Answers([_check()], _flips()), NO_CHECKS),
-        (Answers({}, _flips()), NO_CHECKS),
-        (Answers({"checks": {"name": CHECK}}, _flips()), NO_CHECKS),
+        (Answers({"error": LEAK}, _flips()), NO_CHECKS),
+        (Answers({"checks": {"name": CHECK, "desc": LEAK}}, _flips()), NO_CHECKS),
         (Answers(OSError("no answer"), _flips()), "did not answer a read of the checks"),
-        (Answers(b"<html>", _flips()), "did not answer a read of the checks"),
+        (Answers(b"<html>" + LEAK.encode(), _flips()), "did not answer a read of the checks"),
         (Answers({"checks": [_check(last=LEAK)]}, _flips()), "a last ping it cannot read"),
         (Answers({"checks": [{**_check(), "unique_key": "../x"}]}, _flips()), "no unique key"),
         # A key that is not read-only lists a check with no unique key and with its ping address.
