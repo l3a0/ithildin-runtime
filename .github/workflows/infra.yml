@@ -411,7 +411,7 @@ jobs:
 
   # Paper's routes. It runs after the owner's merge with no second approval, as shadow's
   # does. Its apply role is refused every change to paper's VM, which `tofu apply (paper VM)`
-  # below makes behind the owner's approval. Paper's session-ready check arrives with #487.
+  # below makes behind the owner's approval. It applies paper's session-ready check too.
   apply-paper:
     name: tofu apply (paper)
     if: >-
@@ -441,9 +441,10 @@ jobs:
         env:
           AWS_PAPER_APPLY_ROLE_ARN: ${{ secrets.AWS_PAPER_APPLY_ROLE_ARN }}
           TF_STATE_BUCKET_PAPER: ${{ secrets.TF_STATE_BUCKET_PAPER }}
+          PAPER_PUSH_DESTINATION_ARN: ${{ secrets.PAPER_PUSH_DESTINATION_ARN }}
         run: |
           missing=0
-          for name in AWS_PAPER_APPLY_ROLE_ARN TF_STATE_BUCKET_PAPER; do
+          for name in AWS_PAPER_APPLY_ROLE_ARN TF_STATE_BUCKET_PAPER PAPER_PUSH_DESTINATION_ARN; do
             if [ -z "${!name}" ]; then
               echo "::error::$name is empty. docs/what-a-person-runs.md says where to set it."
               missing=1
@@ -471,6 +472,8 @@ jobs:
             -backend-config="$RUNNER_TEMP/paper.tfbackend"
 
       - name: Plan
+        env:
+          TF_VAR_push_destination_arn: ${{ secrets.PAPER_PUSH_DESTINATION_ARN }}
         run: |
           tofu -chdir=infra/paper plan -input=false -lock-timeout=5m \
             -out="$RUNNER_TEMP/paper.tfplan" > /dev/null
