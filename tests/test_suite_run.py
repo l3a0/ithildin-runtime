@@ -36,6 +36,7 @@ from ithildinruntime.core import (
     suite_record_key,
     to_utc,
 )
+from ithildinruntime.core.storage import StoreUnavailable
 from ithildinruntime.execution import suite as runs
 from ithildinruntime.execution import switch
 from ithildinruntime.execution.brokers.faults import (
@@ -450,6 +451,35 @@ def test_a_run_whose_order_cannot_be_abandoned_after_a_lost_record_fails() -> No
     assert run.order("buy") == 1 and made.submits() == []
     assert "The order was not abandoned: the journal does not answer" in out.getvalue()
     assert not made.view().suite_ends
+
+
+def test_a_runs_own_entry_whose_answer_was_lost_is_its_own_and_not_a_twins() -> None:
+    # The journal takes a key holding this writer's own bytes as its earlier write.
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    real = made.store.create
+    lost: list[str] = []
+
+    def create(key, data, digest):
+        stored = real(key, data, digest)
+        if not lost and key.startswith("journal/") and b'"kind":"suite"' in data:
+            lost.append(key)
+            raise StoreUnavailable(key, "503 SlowDown")
+        return stored
+
+    made.store.create = create  # type: ignore[method-assign]
+    assert suite(made).order("buy") == 0 and lost
+    assert len(made.view().suites) == 1 and made.submits() == [ID]
+
+
+def test_a_run_whose_end_record_cannot_be_stored_fails() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    run = suite(made)
+    run._storage = _Failing(run._storage, "-end.json")
+    assert run.order("buy") == 1 and made.view().suite_ends
 
 
 def test_a_twin_journaled_between_a_runs_read_and_its_append_is_refused() -> None:

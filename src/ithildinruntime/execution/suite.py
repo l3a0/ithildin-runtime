@@ -450,7 +450,7 @@ class Suite:
             return FAILED
         # A step's record lost before this one already counts as a failed step.
         records("end", reason, code=code)
-        return code
+        return FAILED if records.lost else code
 
     # Paging
 
