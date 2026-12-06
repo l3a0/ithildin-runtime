@@ -77,6 +77,10 @@ ALLOWED: dict[tuple[str, str], frozenset[str] | None] = {
     ("src/ithildinruntime/execution/send.py", "call"): frozenset({"path.cancel"}),
     # The kill switch's cancel, which goes through the path the same way.
     ("src/ithildinruntime/execution/switch.py", "call"): frozenset({"path.cancel"}),
+    # A contract-suite run's cancel, which goes through the path the same way, and the name of
+    # the step whose record says what the cancel did.
+    ("src/ithildinruntime/execution/suite.py", "call"): frozenset({"path.cancel"}),
+    ("src/ithildinruntime/execution/suite.py", "text"): frozenset({"cancel"}),
     # The path's own cancel, which a test wraps to take the lease between two of the pass's and
     # calls as the send stage's pair-keeping cancel would, and the simulated broker's, which a
     # test calls by hand to settle an order out of the pass's sight.

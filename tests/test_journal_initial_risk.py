@@ -20,6 +20,7 @@ from decimal import Decimal
 import pytest
 
 from ithildinruntime.core import (
+    SUITE,
     Halt,
     InstrumentId,
     OrderIntent,
@@ -34,6 +35,7 @@ from ithildinruntime.journal import (
     Journal,
     Record,
     SendingEntry,
+    SuiteEntry,
     VerdictEntry,
     initial_risk,
 )
@@ -490,3 +492,24 @@ def test_an_order_given_up_as_lost_counts_and_then_keeps_no_position_open() -> N
     assert position.closed == given_up
     assert more.client_order_id in [one.client_order_id for one in position.counted]
     assert position.initial_risk == D("600")
+
+
+def test_a_suite_runs_order_sent_and_filled_opens_no_position_and_counts_in_none() -> None:
+    # A contract-suite run's order belongs to no strategy. It is sent and filled while a
+    # strategy's position is open, and neither a position of its own nor that strategy's holds it.
+    written = Written()
+    (gld,) = written.decide(Leg(GLD, 10, "400"))
+    (opened,) = written.send(gld)
+    view = written.journal.view()
+    ((decided, made),) = view.decisions.items()
+    at = made.decision_at + timedelta(seconds=4)
+    order = planned(1, 1, GLD, SUITE, at)
+    run = written.put(SuiteEntry("paper", "2026-10-01", at, decided, (order,), CHAN))
+    written.put(IntentEntry(run, order))
+    written.put(passed(order.client_order_id, "40", True, True))
+    written.send(order)
+    written.fill(order, 1, "200")
+    assert written.journal.view().orders[order.client_order_id].state in ENDED
+    (position,) = positions(written.journal)
+    assert (position.strategy, position.opened, position.closed) == (CHAN, opened, None)
+    assert [one.client_order_id for one in position.counted] == [gld.client_order_id]

@@ -20,6 +20,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Guard each runtime account from the management account](#guard-each-runtime-account-from-the-management-account)
   - [Work on shadow's VM](#work-on-shadows-vm)
   - [Drill shadow before paper's gate](#drill-shadow-before-papers-gate)
+  - [Send paper's first order](#send-papers-first-order)
   - [Publish the runtime's image](#publish-the-runtimes-image)
   - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
 
@@ -385,7 +386,7 @@ The owner or the operator runs it on shadow and paper, and only the owner on liv
 The owner rolls back, or on shadow and paper the operator, in three steps. [A rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says why.
 
 1. Pull the kill switch of every account the environment holds, one `ithildin switch pull --account <a>` per account as `ithildin status` lists them, each started at once in a terminal of its own, since a pull on an account with a broker waits up to two minutes before it returns, or wait until the cancel cutoff has passed, so nothing is left half sent. On shadow and paper, each pull follows [Every kill switch pull in these steps](#every-kill-switch-pull-in-these-steps), with a `--reason` that names the rollback, apart from the order of its first rule: each pull starts at once, the second rule's `status` and its case follow at once, and every record the rule asks for is posted once [#479](https://github.com/l3a0/ithildin-runtime/issues/479) answers, the first rule's first. A [#479](https://github.com/l3a0/ithildin-runtime/issues/479) that does not answer holds back neither a pull nor a pull again. So [#479](https://github.com/l3a0/ithildin-runtime/issues/479) holds the rollback's hold and each pull's time, and the clear in step 3 follows that page's third rule. Where a pull there goes no further, step 2, or on shadow route 1's merge, waits until the cancel cutoff has passed. On live, the owner keeps for step 3 the time after `this run's version was stored`, and any time after `beside a pull already set`, which names a pull already standing for another cause, and records nothing on [#479](https://github.com/l3a0/ithildin-runtime/issues/479).
-2. Run `ithildin pin set --environment <e> --digest <d>` with the earlier digest, never one built before [PR #363](https://github.com/l3a0/ithildin-runtime/pull/363) merged once the journal holds a `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` or `strategy_on` the tool wrote, which includes the pull of step 1, as [Roll shadow back](#roll-shadow-back) says. Never pick one built before [PR #538](https://github.com/l3a0/ithildin-runtime/pull/538) merged once the journal holds a `switch_pull_named` or `switch_clear_named`, which that page says how to list. The session keeps its own digest, and the earlier release takes the next session. On shadow, route 1 of [Roll shadow back](#roll-shadow-back) may merge a revert instead.
+2. Run `ithildin pin set --environment <e> --digest <d>` with the earlier digest, never one built before [PR #363](https://github.com/l3a0/ithildin-runtime/pull/363) merged once the journal holds a `clear`, `stop_cleared`, `switch_pull`, `switch_clear`, `strategy_off` or `strategy_on` the tool wrote, which includes the pull of step 1, as [Roll shadow back](#roll-shadow-back) says. Never pick one built before [PR #538](https://github.com/l3a0/ithildin-runtime/pull/538) merged once the journal holds a `switch_pull_named` or `switch_clear_named`, which that page says how to list. On paper, once its journal holds a contract-suite run, never pick one built before [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544) merged either, because no earlier release reads a run's entries, as [Rolling paper back after a run](#rolling-paper-back-after-a-run) says. The session keeps its own digest, and the earlier release takes the next session. On shadow, route 1 of [Roll shadow back](#roll-shadow-back) may merge a revert instead.
 3. A switch pulled for the rollback stays set, so no session trades until it is cleared. A clear during the rolled-back session restarts trading on the release being rolled back, because that session keeps its digest, and on paper a set switch also keeps the promotion job from moving paper's pin. Leave each switch set until `ithildin status` shows the digest the rollback put in place, an earlier digest or a revert's, as the digest the next session's first run used. Where it shows any other digest, as after a later merge deploys to shadow, leave the switch set, and record on [#479](https://github.com/l3a0/ithildin-runtime/issues/479) for the owner which digest ran and whether its commit holds the revert. Then clear each with `ithildin switch clear --account <a> --reason <why>`, by the owner, or on shadow and paper by the operator, after the checks of [#479](https://github.com/l3a0/ithildin-runtime/issues/479), before and after the clear, that [`ithildin switch clear`](#ithildin-switch-clear---account-a---reason-why) asks for. On live, where step 1 kept a time after `beside a pull already set`, the owner clears only once that pull's cause, read from its `switch_pull` entry, has ended. The owner then compares the time the clear names after `journals the clear of the pull stored at` with the time step 1 kept, reading a time that ends `+00:00` as the same second as one that ends `Z`. Where they differ, the clear read another pull. Where `ithildin status` then shows `kill switch: not pulled`, or cannot read the switch, the clear may have deleted that pull, so the owner pulls again at once, keeps the new pull's time in place of step 1's, and clears that pull only once the other pull's cause has ended.
 
 ###### `ithildin pin unblock --environment <e> --digest <d>`
@@ -1575,7 +1576,7 @@ Two routes roll paper back, the same two [Roll shadow back](#roll-shadow-back) g
 1. **A revert, merged.** Revert the bad pull request. Its merge deploys the revert's digest to shadow, and the promotion job promotes it to paper once shadow is healthy on it, which takes at least one shadow session. Until then paper keeps the bad digest, so take route 2 where that is too slow.
 2. **A block record, then a pin, by hand**, in a tab holding paper's keys. These are shadow's route 2 sub-steps, in paper's bucket, `ithildin-runtime-paper`, with these differences.
    1. Turn the job off with `gh workflow disable promote.yml --repo l3a0/ithildin-runtime`, so no slot starts a run while the pin moves. Then check that no run of [the Promote workflow](https://github.com/l3a0/ithildin-runtime/actions/workflows/promote.yml) has a status other than `completed`, such as `queued`, `pending`, `waiting` or `in_progress`, with `gh run list --workflow promote.yml --repo l3a0/ithildin-runtime --limit 5 --json databaseId,status --jq '.[] | "\(.databaseId) \(.status)"'`, which prints each run's id and status. Wait for any that has to end, or cancel it with `gh run cancel <run id> --repo l3a0/ithildin-runtime` and wait until it shows `completed`, because a write it already sent still lands after the cancel. The job's pin write does not check that the pin is the one it read, so only this wait keeps a run from writing over the pin by hand.
-   2. Paper keeps promotion records, not deploy records. So list the digests paper took with `aws s3 ls s3://ithildin-runtime-paper/release/promotions/`, and pick one, `<earlier>`, that a paper session has run where one did, which `aws s3 ls s3://ithildin-runtime-paper/runs/paper/` and each run's plan show. The VM refuses a digest with no promotion record.
+   2. Paper keeps promotion records, not deploy records. So list the digests paper took with `aws s3 ls s3://ithildin-runtime-paper/release/promotions/`, and pick one, `<earlier>`, that a paper session has run where one did, which `aws s3 ls s3://ithildin-runtime-paper/runs/paper/` and each run's plan show. Once paper's journal holds a contract-suite run, pick none built before [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544) merged. The VM refuses a digest with no promotion record.
    3. Write the block record for `<bad>` in paper's bucket, as shadow's sub-step 6 does, and then the pin. The promotion job reads paper's block record before it writes, so it never promotes `<bad>` to paper again. The block covers paper alone, so where shadow runs `<bad>` too, roll shadow back as well. Until shadow finishes a session on another digest, each night's run refuses `<bad>` under `blocked` where shadow is healthy on it, and that alarm stays set. So it pages no block of any other digest until ten quiet hours after the last such refusal.
    4. Turn the job back on with `gh workflow enable promote.yml --repo l3a0/ithildin-runtime`. A day with the job off pages under `ithildin-paper-promotion-silent`, and the next run clears it.
    5. Record the rollback as a dated line on the issue of the fault, naming both digests and no account.
@@ -2375,6 +2376,92 @@ Record two drills from the `main` checkout on the laptop, as [Record a drill](#r
 2. `--drill clock-near --session <YYYY-MM-DD> --outcome held --push arrived` where both near pages of steps 2 and 3 came before their fault pages. No decision runs between a near page and its fault page, so the drill cannot show that nothing halts on one. `tests/test_clock.py`'s `test_5_each_bound_for_each_server` holds that instead, since a reading short of the bound faults nothing. Record `--outcome failed` otherwise, with `--push arrived` where at least one of cases B and A ran and the near page of each that ran came, and `--push missing` otherwise.
 
 A note cannot name the public server by its host name, because the command refuses a note holding what has the form of an address. Call it the public server, and the other the link's server.
+
+### Send paper's first order
+
+The first paper order measures what Alpaca does with an order the platform sends, cancels and closes, as [#513](https://github.com/l3a0/ithildin-runtime/issues/513) lists. The command that sends it runs inside execution's container on paper's VM, because only that container's user can read the broker key. It sends each order through `OrderPath`, so the risk gate checks it, the journal holds it before it is sent, and the account's lease covers each send and cancel. Its orders belong to no strategy, so they stay out of every strategy's book, and reconciliation still counts them.
+
+The command runs inside paper's session, on a day every paper strategy is off. It refuses to start on any account but paper's, while any paper strategy is on, while an earlier run has no record of its end, before the open, and once close−16 has passed. It reads each strategy's switch again just before its order goes out.
+
+#### What the command does
+
+**Table:** The four steps of `python -m ithildinruntime.runtime.suite`
+
+| Step | When | What it does |
+| --- | --- | --- |
+| `buy` | Started before close−20 | Waits for the session's own decision at close−20, then sends a market-on-close order for one share of GLD at once, before close−16. It looks the order up until Alpaca lists it, cancels it at close−13, looks it up until the cancel settles, and times a full order list five times. Where a step fails after the send, it cancels the order at once |
+| `sell` | A later session, started before close−20 | Sends a market-on-close sale of every share an earlier run's fill left, the same way, and never cancels it |
+| `pages` | After the session's read after the close | Reads the account's orders and activities in pages of one row, and once whole, and compares the rows. `--page <n>` sets another size |
+| `release <run> <reason>` | Once a run's records show it ended with no record of its end, while execution's container runs, as [Release a run that ended without its end](#release-a-run-that-ended-without-its-end) says | Looks up each order the run left unsettled, sends nothing, and journals the run's end once, however often it runs |
+
+Each order is held to the hard caps alone, under the stress record of the paper strategy that trades GLD, because a run has no strategy file of its own. The gate reads the quote and V from the session's decision, which is why `buy` and `sell` wait for it.
+
+#### Run a step
+
+1. **Switch every paper strategy off** before the session's first decision, from a checkout at or after [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), because an older `ithildin` halts on a journal that holds a run, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "the first paper order"` for each, and check with `uv run --locked --extra ithildin ithildin status --account paper1`. Leave them off until the account holds no suite position.
+2. **Open a session on paper's VM**, as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with `--profile ithildin-paper` and the group `ithildin-paper-vm` in place of shadow's. Check that paper runs a release that holds the command, because a step started with `-d` on an older one fails with no line at all. `sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite --help` prints a usage line naming `buy`, `sell`, `pages` and `release`. A line ending `No module named ithildinruntime.runtime.suite` means paper's release predates [PR #544](https://github.com/l3a0/ithildin-runtime/pull/544), so wait for a promotion to bring it, as [Run the promotion job now](#run-the-promotion-job-now) says.
+3. **Start the step detached**, so a Session Manager session that drops after 20 idle minutes does not stop it. Start `buy` or `sell` after the 9:30 open, since a step started before it is refused. On a full day the close is 16:00 New York time, so start it before 15:40. On a half day the close is 13:00, so start it before 12:40.
+
+   ```bash
+   sudo docker exec -d ithildin-execution-1 python -m ithildinruntime.runtime.suite buy
+   ```
+
+   Run `pages` and `release` without `-d`, since each takes seconds and prints its lines. Approve no `tofu apply (paper VM)` job from the start of `buy` or `sell` until its `end` record, since it replaces paper's VM. A step whose container stops ends with no `end` record, so release it.
+
+   ```bash
+   sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite pages
+   ```
+
+4. **Read each step's record** from the laptop once the step has had time to finish, about 15 minutes after close−20 for `buy`. A detached step prints nothing the session can see, so its records are what it found. Each run keeps them under the session's run, in a folder named for the run's UTC start, as `NN-step.json`, numbered in the order the steps ran.
+
+   ```bash
+   aws s3 ls --profile ithildin-paper --region us-east-1 --recursive s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/ | grep /execution/suite/
+   ```
+
+   ```bash
+   aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/<key> - | jq .
+   ```
+
+   The `start` record names the run's journal entry number, which `release` takes. The last record is `end` where the run reached its end. Its `code` is the step's exit code, so read it rather than the wording, and its `said` names each step that failed and what is left where the run ended with an order unsettled.
+
+   Three cases call for more than reading.
+
+   1. **No record of the step by close−5.** The step died before it stored a record, and a detached step's output reaches no log. Start it again in a later session. Where that refuses with code 2, naming a run with no end, release that run first.
+   2. **A `start` record that says the run was not journaled.** Nothing was sent. Release a run only where a later start refuses with code 2 and names it, since the entry can land while its answer is lost.
+   3. **An order the run left unsettled.** Its records say so: the `end` record names an order that "is unsettled", or says the run's end was not journaled, or the last record of a run whose `start` names it is not `end`. The supervisor halts paper's whole session at close−10 on an order in doubt, as [Alarms on the order path](halts-and-drills.md#alarms-on-the-order-path) says. Run `release` as [Release a run that ended without its end](#release-a-run-that-ended-without-its-end) says, and `sell` once a share is held. Where paper's session halted, clear the hold the next session's start places on every strategy, with [`ithildin halt clear`](#ithildin-halt-clear---account-a-haltid---reason-why), before step 6.
+
+   A `settled` record that says a cancel "did not settle by" its deadline belongs to a run that has its end, so `release` changes nothing. The order stays `CancelSent`, and the supervisor halts paper's session at close−11. Nothing clears that until item 2 of [#211](https://github.com/l3a0/ithildin-runtime/issues/211) lands, so paper stays halted until then.
+
+5. **Sell what a fill left.** After every `buy` whose order did not end `Cancelled`, run `sell` in a later session, the same way, before any strategy is switched on. No `ithildin` command shows a run's share. Alpaca's paper dashboard shows the account's GLD, and `sell` itself refuses with code 2, naming no share to sell, where no run holds one.
+6. **Switch the strategies back on** once the account holds no share a run bought. Check that a session after the sale has run its recover with no halt, which `ithildin status --account paper1` shows, since recover halts where the journal's GLD, a run's share included, differs from Alpaca's. Then switch each back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "the first paper order is done"` for each.
+
+#### What each exit code means
+
+A step run without `-d` ends with one of three codes, which its last line explains. A detached step's last record says the same.
+
+**Table:** The exit codes of a contract-suite step
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| 0 | Every step held | Read the records |
+| 1 | A step failed once the run had started, such as an order Alpaca never listed, a cancel that Alpaca refused or that did not settle, a record that could not be stored, a step that raised, or a run's end that was not journaled | Read the records. Where the run left an order unsettled, as step 4's third case lists, run `release` as [Release a run that ended without its end](#release-a-run-that-ended-without-its-end) says |
+| 2 | The run could not start, and journaled nothing, such as on another account, with a strategy on, before the open or past close−16 | Fix what the line names, and start again in a later session where its time has passed |
+
+`pages` ending 1 never calls for a release, since it journals nothing. Its comparison measures something only once paper holds more than one order since its opening. Run it between about close+5 and close+30. Once a clean session's stop is stored, execution's container is gone most of the time until 17:30, and the command prints Docker's own line, such as `No such container`, and exits 1, which is Docker's and not the step's code 1.
+
+#### Release a run that ended without its end
+
+A run that died, that raised, or that ended with an order unsettled leaves no record of its end, and the next run refuses to start until it has one. No session's recover settles a run's order, because recover settles only the orders of a decision's plan. Release the run with the entry number from its `start` record and a reason, as soon as its records show it needs one. Execution's container runs until 17:30 in a session the supervisor halted, and until about close+30 in one that ended clean. Outside that, the command prints Docker's own line, such as `No such container`, and exits 1, which is Docker's and not the step's code 1. Where the container has stopped, release the run in the next session, in the same hours. Where `release` answers that the run has a record of its end already, the journal holds the run's end, so `release` has nothing left to do.
+
+```bash
+sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite release <run> "<what the journal showed>"
+```
+
+Release looks each order still unsettled up at Alpaca first, sends nothing, and journals what it finds. Where one stays unsettled, it journals no end and ends with 1. An order Alpaca never received is given up only after the close, so run `release` again then.
+
+#### Rolling paper back after a run
+
+A release from before the contract-suite run halts every fold of a journal that holds a `suite` or `suite_end` entry, because it cannot read either kind. So once a run is journaled, roll paper back only to a release that contains this command, as [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says.
 
 ### Publish the runtime's image
 

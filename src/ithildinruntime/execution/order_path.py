@@ -92,6 +92,7 @@ from ithildinruntime.core import (
     QUOTE_AGED,
     QUOTE_FAULT,
     STORE_OUTAGE,
+    SUITE,
     Ack,
     Alarm,
     Alerts,
@@ -138,6 +139,7 @@ from ithildinruntime.core import (
     StrategyConfig,
     Verdict,
     account_halt_key,
+    caps_alone,
     caps_key,
     clock_faults,
     encode,
@@ -185,6 +187,7 @@ from ithildinruntime.journal import (
     RowCancelAnswerEntry,
     RowCancelEntry,
     SendingEntry,
+    SuiteEntry,
     TakeoverEntry,
     UnmatchedOrderEntry,
     VerdictEntry,
@@ -210,7 +213,7 @@ from .alarms import (
 )
 from .controls import Controls, Stopping, Where
 from .holds import hold
-from .inputs import Inputs, read_inputs, read_measured
+from .inputs import Inputs, read_held_to_caps, read_inputs, read_measured
 from .latch import Latch
 from .lease import (
     FORMAT,
@@ -825,17 +828,37 @@ class _Cleared(NamedTuple):
 
 
 class _Planned(NamedTuple):
-    """An order as its `decision` entry, number `seq`, plans it."""
+    """An order as its plan entry, number `seq`, plans it: a `decision`, or a suite run's `suite`.
+
+    `decision` is the `decision` entry whose files the gate reads: the plan
+    entry itself, or the one a suite run names.
+    """
 
     seq: int
-    entry: DecisionEntry
+    entry: DecisionEntry | SuiteEntry
     order: OrderIntent
+    decision: DecisionEntry
 
     @property
     def where(self) -> Where:
-        return Where(
-            self.order.strategy, self.entry.deployment, self.entry.run, self.entry.decision_at
-        )
+        """What the order's controls are filed under.
+
+        A suite run's orders are filed under its start, a time no decision's
+        send result is stored at, so the session's own send ending stops none.
+        """
+        entry = self.entry
+        at = entry.started_at if isinstance(entry, SuiteEntry) else entry.decision_at
+        return Where(self.order.strategy, entry.deployment, entry.run, at)
+
+    @property
+    def decided_at(self) -> datetime:
+        """The time of the decision whose snapshot and V the gate reads."""
+        return self.decision.decision_at
+
+    @property
+    def stress_of(self) -> str | None:
+        """The strategy whose stress record holds the caps for a suite run's order, or `None`."""
+        return self.entry.stress if isinstance(self.entry, SuiteEntry) else None
 
 
 class _Approved(NamedTuple):
@@ -1115,8 +1138,8 @@ class OrderPath:
         shared = self._shared
         shared.settle(self._report)
         view = self._view()
-        book = view.book
-        caps, _ = self._caps()
+        book = view.account_book
+        caps, caps_sha256 = self._caps()
         answers: list[Asked] = []
         read: dict[tuple[str, str, datetime], Inputs] = {}
         for name in client_order_ids:
@@ -1128,12 +1151,17 @@ class OrderPath:
                 where = planned.where
                 key = (where.deployment, where.run, where.decision_at)
                 if key not in read:
-                    read[key] = self._inputs(planned)
+                    read[key] = self._inputs(planned, caps, caps_sha256)
                 inputs = read[key]
                 limits = inputs.limits(order.strategy)
                 state, error = shared.latch.state(view, shared.patience.tries(self._report))
                 handed = GateInputs(
-                    caps=caps, valuation=inputs.valuation, stop=state, close_entry=None
+                    caps=caps,
+                    valuation=inputs.valuation,
+                    stop=state,
+                    close_entry=None,
+                    stress_of=planned.stress_of,
+                    loss_book=view.book,
                 )
                 now = shared.judged()
                 verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
@@ -1143,7 +1171,7 @@ class OrderPath:
             except Halt as halt:
                 reason = halt.reason
                 if isinstance(halt, QuoteFault):
-                    at = planned.entry.decision_at
+                    at = planned.decided_at
                     reason += shared.hold(QUOTE_FAULT, at, reason, self._report)
                 answers.append(Asked(name, None, reason))
                 break
@@ -1419,6 +1447,10 @@ class OrderPath:
 
     def fills(self, since: datetime) -> FillsRead:
         return self._called("fills", FillsRead, lambda b: b.fills(since))
+
+    def orders(self, since: datetime) -> OrdersRead:
+        """Every order the broker lists since `since`, working or ended."""
+        return self._called("orders", OrdersRead, lambda b: b.orders(since))
 
     def lookup(self, broker_order_id: str) -> Ack:
         return self._called("lookup", Ack, lambda b: b.lookup(broker_order_id))
@@ -2384,15 +2416,22 @@ class OrderPath:
                 return self._switched_off(name, stopping.reason)
             raise self._ended(name, stopping.reason)
         try:
-            inputs = self._inputs(planned)
+            inputs = self._inputs(planned, caps, caps_sha256)
             limits = inputs.limits(order.strategy)
             last = _last(planned, tighten(limits, caps, inputs.valuation).moc_cutoff)
             view = self._view(last.at)
             state, error = shared.latch.state(view, shared.patience.tries(self._report, last.at))
-            handed = GateInputs(caps=caps, valuation=inputs.valuation, stop=state, close_entry=None)
+            handed = GateInputs(
+                caps=caps,
+                valuation=inputs.valuation,
+                stop=state,
+                close_entry=None,
+                stress_of=planned.stress_of,
+                loss_book=view.book,
+            )
             # One judged reading is both the time the order's last moment is checked at and the
             # gate's `now`, so a fault that flickers between two reads cannot pass both.
-            now, book = self._before(name, last), view.book
+            now, book = self._before(name, last), view.account_book
             verdict = shared.gate.check(order, book, inputs.snapshot, limits, handed, now)
             # The gate read each quote's age once, and the call comes after two appends. The
             # verdict is no send, so its own append is not cut short.
@@ -2406,9 +2445,9 @@ class OrderPath:
             if isinstance(halt, QuoteFault):
                 # The send stage asked the gate about the plan on this snapshot first, so a quote
                 # every one of whose faults is its age passed there and aged since.
-                marked = {*held(view.book), order.instrument}
+                marked = {*held(view.account_book), order.instrument}
                 cause = _fault_cause(inputs.snapshot, marked)
-                reason += shared.hold(cause, planned.entry.decision_at, reason, self._report)
+                reason += shared.hold(cause, planned.decided_at, reason, self._report)
             raise self._ended(name, reason) from None
         except Exception as error:
             self._ended(name, f"the check of {name} raised {type(error).__name__}")
@@ -2438,39 +2477,75 @@ class OrderPath:
             raise Halt(f"the gate refused {name}: {stop}")
         if not verdict.approved:
             return OrderState.REFUSED
-        return _Approved(view, ends, order, caps, planned.entry.decision_at)
+        return _Approved(view, ends, order, caps, planned.decided_at)
 
     def _planned(self, view: View, name: str) -> _Planned:
-        """The order as the journal's `decision` entry holds it, which halts on one in no plan."""
-        _, at, place = read_order_id(name)
-        seq = view.decided.get(at)
+        """The order as the journal's plan entry holds it, which halts on one in no plan.
+
+        A contract-suite order's id names its run's start where a decision's
+        time goes, so its plan is the `suite` entry of that start.
+        """
+        strategy, at, place = read_order_id(name)
+        if strategy == SUITE:
+            seq = next((n for n, e in view.suites.items() if e.started_at == at), None)
+        else:
+            seq = view.decided.get(at)
         if seq is not None:
-            entry = view.decisions[seq]
-            if place <= len(entry.orders) and entry.orders[place - 1].client_order_id == name:
-                return _Planned(seq, entry, entry.orders[place - 1])
-        raise Halt(f"the order {name} is in no decision the journal holds")
+            found = self._plan_of(view, seq, place)
+            if found is not None and found.order.client_order_id == name:
+                return found
+        what = "suite run" if strategy == SUITE else "decision"
+        raise Halt(f"the order {name} is in no {what} the journal holds")
+
+    def _plan_of(self, view: View, seq: int, place: int) -> _Planned | None:
+        """Order `place` of the plan entry `seq`, a decision or a suite run, or `None`."""
+        entry: DecisionEntry | SuiteEntry | None = view.decisions.get(seq) or view.suites.get(seq)
+        if entry is None or not 1 <= place <= len(entry.orders):
+            return None
+        decision = view.decisions[entry.decision] if isinstance(entry, SuiteEntry) else entry
+        return _Planned(seq, entry, entry.orders[place - 1], decision)
 
     def _newest(self, view: View, planned: _Planned) -> None:
-        """Halt on an order of any decision but the newest, since decisions send in order."""
-        at = planned.entry.decision_at
+        """Halt on an order of any decision but the newest, since decisions send in order.
+
+        A suite run's order is of the decision whose files it reads, so a later
+        decision leaves its quote and V another decision's.
+        """
+        at = planned.decided_at
         if later := [other for other in view.decided if other > at]:
             raise Halt(
                 f"the order {planned.order.client_order_id} is of the decision at "
                 f"{at.isoformat()}, and the journal holds a later one at {max(later).isoformat()}"
             )
 
-    def _inputs(self, planned: _Planned) -> Inputs:
-        """The decision's files, each the one the plan was made from."""
-        entry, (_, deployment, run, at) = planned.entry, planned.where
-        for name in ("snapshot", "constraints", "valuation"):
-            if name not in entry.inputs:
-                raise Halt(f"entry {planned.seq}, a decision, names no {name}")
-        inputs = read_inputs(self._shared.storage, deployment, run, at, self._report)
-        for name, ref in inputs.refs.items():
-            named: BlobRef = entry.inputs[name]
+    def _inputs(self, planned: _Planned, caps: HardCaps, caps_sha256: str) -> Inputs:
+        """The decision's files, each the one the plan was made from.
+
+        A suite run's order reads its decision's snapshot and V alone, and is
+        held to the hard caps alone, so the caps blob stands as its constraints.
+        """
+        entry, decision = planned.entry, planned.decision
+        deployment, run, at = decision.deployment, decision.run, decision.decision_at
+        storage = self._shared.storage
+        if isinstance(entry, SuiteEntry):
+            seq, names = entry.decision, ("snapshot", "valuation")
+            caps_ref = BlobRef(caps_key(self._shared.account), caps_sha256)
+            limits = caps_alone(caps, SUITE)
+            inputs = read_held_to_caps(storage, deployment, run, at, self._report, limits, caps_ref)
+        else:
+            seq, names = planned.seq, ("snapshot", "constraints", "valuation")
+            inputs = None
+        for name in names:
+            if name not in decision.inputs:
+                raise Halt(f"entry {seq}, a decision, names no {name}")
+        if inputs is None:
+            inputs = read_inputs(storage, deployment, run, at, self._report)
+        for name in names:
+            named: BlobRef = decision.inputs[name]
+            ref = inputs.refs[name]
             if named != ref:
                 raise Halt(
-                    f"entry {planned.seq} planned on {named.key} with SHA-256 {named.sha256}, and "
+                    f"entry {seq} planned on {named.key} with SHA-256 {named.sha256}, and "
                     f"the {name} stored is {ref.key} with {ref.sha256}"
                 )
         return inputs
@@ -2607,10 +2682,15 @@ class OrderPath:
             if shared.latch.held() or view.stop.fired:
                 raise Halt(shared.latch.said(view, StopState.FIRED, ""))
             order = self._just_sending(view, cleared, tries)
-            planned = _Planned(order.decision, view.decisions[order.decision], order.intent)
+            _, _, place = read_order_id(cleared.name)
+            planned = self._plan_of(view, order.decision, place)
+            if planned is None:
+                raise Halt(f"the order {cleared.name} is in no plan the journal holds")
+            # The order as the journal holds it goes out, so a broker's check of the plan sees it.
+            planned = planned._replace(order=order.intent)
             self._newest(view, planned)
             # A book in dispute halts here.
-            _ = view.book
+            _ = view.account_book
             if self._caps_now(tries) != cleared.caps:
                 raise Halt(f"the hard caps' limits changed since the send of {name} began")
             # The strategy's two are the last blobs read, so a switch hides no other blob's halt.
@@ -2668,7 +2748,7 @@ class OrderPath:
                 # A clock past its bound cannot say the quote aged, so it writes no hold.
                 return Halt(f"{reason}. {fault.reason}")
         if now > last.at:
-            reason += self._shared.hold(QUOTE_AGED, planned.entry.decision_at, reason, self._report)
+            reason += self._shared.hold(QUOTE_AGED, planned.decided_at, reason, self._report)
         return Halt(reason)
 
     def _just_sending(self, view: View, cleared: _Cleared, tries: Tries) -> OrderRecord:
@@ -3036,6 +3116,8 @@ def read_loss(
     deployment, run, decision_at = where
     try:
         view = _viewed(shared, shared.patience.tries(report))
+        # The strategies' book, which V values and the gate's check measures the loss on, so
+        # the two agree. A contract suite's cash and holdings stay out of the day's loss.
         book = view.book
         state, error = shared.latch.state(view, shared.patience.tries(report))
         data = shared.storage.read_blob(caps_key(shared.account))
@@ -3146,7 +3228,7 @@ def _last(planned: _Planned, minutes: int) -> _Last:
     broker may hold one sent after it for the next session's open. A quote the
     gate marked at ends it sooner, as `_aged` says.
     """
-    session = load_sessions().opened_by(planned.entry.decision_at)
+    session = load_sessions().opened_by(planned.decided_at)
     if planned.order.type == OrderType.MARKET_ON_CLOSE:
         return _Last(to_utc(session.day, BeforeClose(minutes)), "its market-on-close cutoff")
     return _Last(session.close, "its session's close")

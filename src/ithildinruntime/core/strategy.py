@@ -51,7 +51,7 @@ from types import MappingProxyType
 
 from .codec import CodecError, from_received
 from .halt import Halt
-from .names import is_name
+from .names import SUITE, is_name
 from .records import InstrumentId
 
 __all__ = ["STRATEGIES", "StrategyConfig", "load_strategies", "parse_strategy"]
@@ -101,6 +101,12 @@ def parse_strategy(name: str, data: bytes, *, source: str | None = None) -> Stra
     where = source or f"{name}.toml"
     if not is_name(name):
         raise Halt(f"strategy name {name!r} in {where} cannot be part of a key")
+    if name == SUITE:
+        # A contract-suite run's orders carry the word in place of a strategy's name, and every
+        # reader keeps them out of each strategy's book by it.
+        raise Halt(
+            f"strategy name {name!r} in {where} is the contract suite's, which no strategy takes"
+        )
 
     def refuse(what: str) -> Halt:
         return Halt(f"strategy {name}'s configuration {where} {what}")

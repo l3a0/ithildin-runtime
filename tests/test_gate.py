@@ -1740,3 +1740,30 @@ def test_7_a_price_wrong_by_100_times_on_both_sides_is_refused_on_a_share_cap(
     one_side = legs(gld=(100, 100 * factor))
     with pytest.raises(Halt, match="further apart|below its bid"):
         world.at(snapshot=one_side).check()
+
+
+def test_the_days_loss_is_measured_on_the_loss_book_by_check_and_by_loss_alike() -> None:
+    # A contract suite's cash sits in the checked book and not in V, so the loss reads the
+    # strategies' book, which V values, and both readings agree on it.
+    world = World().losing(0)
+    whole = replace(world.book, cash=world.book.cash + 1)
+    split = world.at(book=whole).given(loss_book=world.book)
+    assert split.check().loss.loss == split.loss().loss == 0
+    assert world.at(book=whole).loss().loss == -1
+
+
+@pytest.mark.parametrize(
+    ("loss_book", "said"),
+    [
+        ("not a book", "the book the loss is measured on is missing"),
+        (book(positions_by_strategy=()), "the book's positions are (), not a mapping"),
+        (book(cash=Decimal("NaN")), "the book's cash"),
+        (book(replayed_through=8), "read through entry 8, and the checked book through 7"),
+        (book({CHAN: {USO: -1000}}), "holds ['USO'], which nothing marks"),
+    ],
+)
+def test_a_loss_book_the_gate_cannot_measure_halts_the_check(loss_book: object, said: str) -> None:
+    # The checked book holds GLD alone, so USO has no mark.
+    world = World(book=book({CHAN: {GLD: 10}})).losing(0).given(loss_book=loss_book)
+    with pytest.raises(Halt, match=re.escape(said)):
+        world.check()

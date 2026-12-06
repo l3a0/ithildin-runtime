@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 
 from ithildinruntime.core import (
+    SUITE,
     UNNAMED,
     BlobRef,
     BrokerOrder,
@@ -90,6 +91,8 @@ __all__ = [
     "StopStoredEntry",
     "StrategyOffEntry",
     "StrategyOnEntry",
+    "SuiteEndEntry",
+    "SuiteEntry",
     "SwitchClearEntry",
     "SwitchClearNamedEntry",
     "SwitchDoneEntry",
@@ -758,6 +761,52 @@ class HoldEntry:
     reason: str
 
 
+@dataclass(frozen=True)
+class SuiteEntry:
+    """A contract-suite run the owner started by hand, and the orders it plans, in order.
+
+    Its orders belong to no strategy. Each carries `core.SUITE` where a
+    strategy's name goes, and the run's UTC second where a decision's time goes,
+    so the fold keeps them out of every strategy's book. docs/design.md's
+    `### Orders the platform did not send` says why.
+
+    - `deployment` and `run` name the session's run whose stores the run's
+      records go under.
+    - `started_at` is the run's UTC second, which its orders' ids carry.
+    - `decision` is the number of the session's `decision` entry whose
+      snapshot and V the gate reads for each order, since a quote and V exist
+      only as a decision's files.
+    - `stress` names the strategy whose stress record holds the hard caps for
+      its orders, since no record is of a suite.
+    """
+
+    deployment: str
+    run: str
+    started_at: datetime
+    decision: int
+    orders: tuple[OrderIntent, ...]
+    stress: str
+
+
+@dataclass(frozen=True)
+class SuiteEndEntry:
+    """A suite run's clean-shutdown record, as `core.RunStop` is a session's.
+
+    - `run` is the number of the run's `suite` entry.
+    - `released` is false where the run wrote it at its own end, and true where
+      a person released a run that ended without one, once each of its orders
+      had ended.
+    - `reason` says how the run ended, or why a person released it.
+
+    A later run starts only once every earlier one has one. The fold keeps the
+    first of each run by its number, so a release run twice changes nothing.
+    """
+
+    run: int
+    released: bool
+    reason: str
+
+
 Record = (
     OpeningEntry
     | ReadEntry
@@ -797,6 +846,8 @@ Record = (
     | StrategyOnEntry
     | SwitchPullNamedEntry
     | SwitchClearNamedEntry
+    | SuiteEntry
+    | SuiteEndEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -839,6 +890,8 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "strategy_on": StrategyOnEntry,
         "switch_pull_named": SwitchPullNamedEntry,
         "switch_clear_named": SwitchClearNamedEntry,
+        "suite": SuiteEntry,
+        "suite_end": SuiteEndEntry,
     }
 )
 # The kinds only a person writes, through `runtime.ithildin`, and the one list of them. None moves
@@ -968,6 +1021,23 @@ def _past_bounds(record: Record) -> Iterator[str]:
             yield from _blobs(*record.inputs.values())
         case IntentEntry():
             yield from _shares(record.order)
+        case SuiteEntry():
+            yield from _shares(*record.orders)
+            if not record.orders:
+                yield "it plans no order"
+            if not is_name(record.stress) or record.stress == SUITE:
+                yield "it names no strategy whose stress record stands behind its orders"
+            if record.started_at.microsecond:
+                yield "its start carries a fraction of a second, which no order id holds"
+            if record.decision < 1:
+                yield f"it names entry {record.decision}, which no journal holds"
+        case SuiteEndEntry():
+            if record.run < 1:
+                yield f"it names entry {record.run}, which no journal holds"
+            if not record.reason:
+                yield "it gives no reason"
+            elif len(record.reason) > REASON_LIMIT:
+                yield f"its reason has {len(record.reason)} characters, more than {REASON_LIMIT}"
         case PauseEntry():
             if list(record.strategies) != sorted(set(record.strategies)):
                 yield "the strategies held are not sorted, or one is named twice"

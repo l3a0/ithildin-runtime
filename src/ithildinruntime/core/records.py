@@ -1452,13 +1452,20 @@ class GateInputs(_Record):
 
     `caps` are the hard caps as they read as the order's send began, `valuation`
     the session's V or `None` where none was found, and `close_entry` the
-    journal's entry of a close after a broker's trade.
+    journal's entry of a close after a broker's trade. `stress_of` names the
+    strategy whose stress records hold the caps for an order whose limits are no
+    strategy's own, a contract suite's, and is `None` for every other order.
+    `loss_book` is the book the day's loss is measured on, the strategies' alone
+    where the checked book holds a contract suite's orders and cash too, since V
+    is the strategies' alone. `None` measures it on the checked book.
     """
 
     caps: HardCaps
     valuation: Valuation | None
     stop: StopState
     close_entry: JournalEntry | None
+    stress_of: str | None
+    loss_book: Book | None
 
 
 class StrategyEnd(StrEnum):

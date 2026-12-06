@@ -259,6 +259,8 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
     # A person's pull or clear of the switch, and switch-off or on, move none, and
     # tests/test_ithildin.py folds them. A pull or clear of the switch by name moves none, and
     # tests/test_journal_switch.py folds them.
+    # A suite run plans orders as a decision does, and moves none, and its end moves none.
+    # tests/test_suite_run.py folds both.
     assert {names.get(act, act) for act in ACTS} == set(KINDS) - {
         "opening",
         "read",
@@ -275,6 +277,8 @@ def test_3_the_list_names_every_state_and_every_kind_of_an_order() -> None:
         "strategy_on",
         "switch_pull_named",
         "switch_clear_named",
+        "suite",
+        "suite_end",
         *unowned,
         *stop,
     }
