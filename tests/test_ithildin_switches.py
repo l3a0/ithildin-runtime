@@ -553,7 +553,8 @@ def test_a_pull_refused_over_a_switch_that_stands_names_the_console_and_no_write
     code = _main_on(account, argv, tools, out, err)
     said = out.getvalue() + err.getvalue()
     assert code == ithildin.REFUSED and store.blobs[key] == before and says in said
-    assert "blob by hand" not in said
+    # The phrase is the tool's own, so a rename of the step fails here rather than emptying this.
+    assert "blob by hand" in switches._BY_HAND and "blob by hand" not in said
     if place == "paper":
         assert "Meanwhile, cancel each order still open at the broker's own console" in said
     else:
@@ -2063,7 +2064,7 @@ class AlwaysRaced(Memory):
 @pytest.mark.parametrize("kind", sorted(STOPS))
 def test_a_stop_whose_every_write_loses_says_whether_a_version_stands(kind) -> None:
     argv, key, _ = STOPS[kind]
-    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     off = "the switch is not pulled" if kind == "pull" else f"{CHAN} is not off"
     store = AlwaysRaced(ready().blobs)
     store.key = key
@@ -2229,7 +2230,7 @@ class Unsure(Memory):
 @pytest.mark.parametrize("kind", sorted(STOPS))
 def test_a_stop_says_it_is_in_force_only_where_a_read_shows_a_version(kind) -> None:
     argv, key, _ = STOPS[kind]
-    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     off = "the switch is not pulled" if kind == "pull" else f"{CHAN} is not off"
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
     # A release deletes the version this run read while the rewrite gets no answer.
@@ -2428,7 +2429,7 @@ def test_a_strategy_on_whose_lookup_cannot_settle_its_delete_never_says_it_is_do
 @pytest.mark.parametrize("kind", sorted(STOPS))
 def test_a_stop_whose_first_write_gets_no_answer_says_it_may_still_land(kind) -> None:
     argv, key, _ = STOPS[kind]
-    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
     store = Unsure(ready().blobs)
     store.key = key
@@ -2729,7 +2730,7 @@ def test_a_stop_whose_unanswered_write_landed_proves_it_by_its_checksum_and_jour
 @pytest.mark.parametrize("kind", sorted(STOPS))
 def test_a_lost_rewrite_that_finds_the_older_version_never_says_the_stop_is_in_force(kind) -> None:
     argv, key, _ = STOPS[kind]
-    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
     store = Unsure(ready().blobs)
     run(store, *argv)
@@ -2757,7 +2758,7 @@ def test_a_stop_that_cannot_confirm_its_write_never_says_it_is_in_force(kind, st
     # The tag read gets no answer, or the create is refused, after a version from before this
     # run stood. This run wrote nothing, so a release may hold what stands.
     argv, key, _ = STOPS[kind]
-    on = "the switch is pulled" if kind == "pull" else f"{CHAN} is off"
+    on = "the kill switch is pulled" if kind == "pull" else f"{CHAN} is off"
     maybe = "the switch may not be pulled" if kind == "pull" else f"{CHAN} may not be off"
 
     class Unconfirmed(Memory):
