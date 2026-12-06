@@ -751,33 +751,45 @@ def _read_write_check() -> dict:
     return {**check, "uuid": LEAK, "ping_url": LEAK}
 
 
-NO_LIST = "status changes holds no list"
-UNREAD = "status change of ithildin-shadow-shadow cannot be read"
-NO_CHECKS = "list of checks holds no checks"
+# Each refusal's whole line, as docs/what-a-person-runs.md's read-failed row names it. A test
+# compares the whole line, so a line that quotes anything of healthchecks.io's answer fails.
+NO_LIST = f"healthchecks.io's answer of {CHECK}'s status changes holds no list"
+UNREAD = f"a status change of {CHECK} cannot be read"
+NO_CHECKS = "healthchecks.io's list of checks holds no checks"
+NO_KEY = f"healthchecks.io gave {CHECK} no unique key"
+NO_CHECKS_READ = "healthchecks.io did not answer a read of the checks"
+NO_FLIPS_READ = f"healthchecks.io did not answer a read of {CHECK}'s status changes"
+
+
+def _named(count: int) -> str:
+    return f"healthchecks.io holds {count} checks named {CHECK}, not one"
 
 
 @pytest.mark.parametrize(
     ("answers", "said"),
     [
-        (Answers({"checks": [_check("ithildin-paper-paper")]}, _flips()), "holds 0 checks named"),
-        (Answers({"checks": [_check(), _check()]}, _flips()), "holds 2 checks named"),
+        (Answers({"checks": [_check("ithildin-paper-paper")]}, _flips()), _named(0)),
+        (Answers({"checks": [_check(), _check()]}, _flips()), _named(2)),
         # A check that is not an object reads as no check of that name.
-        (Answers({"checks": [LEAK]}, _flips()), "holds 0 checks named"),
+        (Answers({"checks": [LEAK]}, _flips()), _named(0)),
         (Answers([_check()], _flips()), NO_CHECKS),
         (Answers({"error": LEAK}, _flips()), NO_CHECKS),
         (Answers({"checks": {"name": CHECK, "desc": LEAK}}, _flips()), NO_CHECKS),
         (
             Answers(OSError(f"no answer for {LEAK}"), _flips()),
-            "did not answer a read of the checks",
+            NO_CHECKS_READ,
         ),
-        (Answers(b"<html>" + LEAK.encode(), _flips()), "did not answer a read of the checks"),
-        (Answers({"checks": [_check(last=LEAK)]}, _flips()), "a last ping it cannot read"),
+        (Answers(b"<html>" + LEAK.encode(), _flips()), NO_CHECKS_READ),
+        (
+            Answers({"checks": [_check(last=LEAK)]}, _flips()),
+            f"healthchecks.io gave {CHECK} a last ping it cannot read",
+        ),
         (
             Answers({"checks": [{**_check(), "unique_key": "../" + LEAK}]}, _flips()),
-            "no unique key",
+            NO_KEY,
         ),
         # A key that is not read-only lists a check with no unique key and with its ping address.
-        (Answers({"checks": [_read_write_check()]}, _flips()), "no unique key"),
+        (Answers({"checks": [_read_write_check()]}, _flips()), NO_KEY),
         (Answers({"checks": [_check()]}, _flips(_planted(timestamp="x", up=0))), UNREAD),
         (Answers({"checks": [_check()]}, _flips({"timestamp": LEAK, "up": 0})), UNREAD),
         (
@@ -800,7 +812,7 @@ NO_CHECKS = "list of checks holds no checks"
         (Answers({"checks": [_check()]}, LEAK), NO_LIST),
         (
             Answers({"checks": [_check()]}, OSError(f"401 for key {LEAK}")),
-            "did not answer a read of ithildin-shadow-shadow's status changes",
+            NO_FLIPS_READ,
         ),
     ],
     ids=[
@@ -835,8 +847,7 @@ def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers, said: str) 
     with pytest.raises(Refused) as refused:
         api.downs(api.find(CHECK), AT)
     assert refused.value.reason is Reason.READ_FAILED
-    # Each case refuses with the line docs/what-a-person-runs.md's read-failed row names.
-    assert said in str(refused.value)
+    assert refused.value.why == said
     # A refusal names the read, never healthchecks.io's own words or the key. Every case plants
     # the key in the answer the refusal reads, so a line that quotes that answer fails here.
     assert LEAK in answers.last
@@ -848,10 +859,23 @@ def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers, said: str) 
     ("answers", "said"),
     [
         (Answers({}, _flips()), NO_CHECKS),
+        # A project whose checks were all deleted.
+        (Answers({"checks": []}, _flips()), _named(0)),
+        (Answers(None, _flips()), NO_CHECKS),
         (Answers({"checks": [_check()]}, {}), NO_LIST),
         (Answers({"checks": [_check()]}, []), NO_LIST),
+        (Answers({"checks": [_check()]}, None), NO_LIST),
+        (Answers({"checks": [_check()]}, _flips({})), UNREAD),
     ],
-    ids=["empty-checks", "empty-flips", "empty-bare-list"],
+    ids=[
+        "empty-checks",
+        "empty-checks-list",
+        "null-checks",
+        "empty-flips",
+        "empty-bare-list",
+        "null-flips-answer",
+        "empty-flip",
+    ],
 )
 def test_an_empty_answer_from_healthchecks_refuses(answers: Answers, said: str) -> None:
     # An empty answer holds nothing to quote, so it sits apart from the planted-key cases, and
@@ -860,7 +884,7 @@ def test_an_empty_answer_from_healthchecks_refuses(answers: Answers, said: str) 
     with pytest.raises(Refused) as refused:
         api.downs(api.find(CHECK), AT)
     assert refused.value.reason is Reason.READ_FAILED
-    assert said in str(refused.value)
+    assert refused.value.why == said
 
 
 def test_no_status_change_reads_as_no_down() -> None:
