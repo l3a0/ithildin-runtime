@@ -721,48 +721,100 @@ def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
     )
 
 
+# A key planted where a refusal could quote healthchecks.io's answer.
+LEAK = "hc-read-123456789012"
+NO_LIST = "status changes holds no list"
+UNREAD = "status change of ithildin-shadow-shadow cannot be read"
+NO_CHECKS = "list of checks holds no checks"
+
+
 @pytest.mark.parametrize(
-    "answers",
+    ("answers", "said"),
     [
-        Answers({"checks": []}, _flips()),
-        Answers({"checks": [_check(), _check()]}, _flips()),
-        Answers(OSError("no answer"), _flips()),
-        Answers({"checks": [_check(last="yesterday")]}, _flips()),
-        Answers({"checks": [_check()]}, _flips({"timestamp": "x", "up": 0})),
-        Answers({"checks": [_check()]}, _flips({"timestamp": AT.isoformat(), "up": 2})),
-        Answers({"checks": [_check()]}, _flips("down")),
-        Answers({"checks": [_check()]}, []),
-        Answers({"checks": [_check()]}, {}),
-        Answers({"checks": [_check()]}, {"flips": None}),
-        Answers({"checks": [_check()]}, {"flips": {"timestamp": AT.isoformat(), "up": 0}}),
-        Answers({"checks": [_check()]}, "flips"),
-        Answers({"checks": [{**_check(), "unique_key": "../x"}]}, _flips()),
-        Answers({"checks": [_check()]}, OSError("401 for key hc-read-123456789012")),
+        (Answers({"checks": []}, _flips()), "holds 0 checks named"),
+        (Answers({"checks": [_check(), _check()]}, _flips()), "holds 2 checks named"),
+        (Answers({"checks": ["x"]}, _flips()), "holds 0 checks named"),
+        (Answers([_check()], _flips()), NO_CHECKS),
+        (Answers({}, _flips()), NO_CHECKS),
+        (Answers({"checks": {"name": CHECK}}, _flips()), NO_CHECKS),
+        (Answers(OSError("no answer"), _flips()), "did not answer a read of the checks"),
+        (Answers({"checks": [_check(last="yesterday")]}, _flips()), "a last ping it cannot read"),
+        (Answers({"checks": [{**_check(), "unique_key": "../x"}]}, _flips()), "no unique key"),
+        (Answers({"checks": [_check()]}, _flips({"timestamp": "x", "up": 0})), UNREAD),
+        (Answers({"checks": [_check()]}, _flips({"timestamp": LEAK, "up": 0})), UNREAD),
+        (
+            Answers({"checks": [_check()]}, _flips({"timestamp": "2026-12-03T20:41:00", "up": 0})),
+            UNREAD,
+        ),
+        (Answers({"checks": [_check()]}, _flips({"timestamp": AT.isoformat(), "up": 2})), UNREAD),
+        (Answers({"checks": [_check()]}, _flips("down")), UNREAD),
+        (Answers({"checks": [_check()]}, []), NO_LIST),
+        (Answers({"checks": [_check()]}, {}), NO_LIST),
+        (Answers({"checks": [_check()]}, {"flips": None}), NO_LIST),
+        (Answers({"checks": [_check()]}, {"flips": {}}), NO_LIST),
+        (
+            Answers({"checks": [_check()]}, {"flips": {"timestamp": AT.isoformat(), "up": 0}}),
+            NO_LIST,
+        ),
+        (Answers({"checks": [_check()]}, {"flips": LEAK}), NO_LIST),
+        (Answers({"checks": [_check()]}, "flips"), NO_LIST),
+        (Answers({"checks": [_check()]}, OSError(f"401 for key {LEAK}")), "did not answer a read"),
     ],
     ids=[
         "none",
         "two",
+        "check-not-object",
+        "checks-bare-list",
+        "no-checks",
+        "checks-not-list",
         "no-answer",
         "bad-last-ping",
+        "path",
         "bad-flip",
+        "flip-leak",
+        "flip-without-zone",
         "bad-up",
         "flip-not-object",
         "bare-list",
         "no-flips",
         "null-flips",
+        "empty-object-flips",
         "flips-not-list",
+        "flips-leak",
         "not-an-object",
-        "path",
         "leak",
     ],
 )
-def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers) -> None:
+def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers, said: str) -> None:
     api = SCRIPT.Healthchecks("read-only", answers)
     with pytest.raises(Refused) as refused:
         api.downs(api.find(CHECK), AT)
     assert refused.value.reason is Reason.READ_FAILED
-    # A refusal names the read, never healthchecks.io's own words, which can carry a key.
-    assert "123456789012" not in str(refused.value) and "../" not in answers.urls[-1]
+    # Each case refuses with the line docs/what-a-person-runs.md's read-failed row names.
+    assert said in str(refused.value)
+    # A refusal names the read, never healthchecks.io's own words or the key.
+    assert LEAK not in str(refused.value) and "read-only" not in str(refused.value)
+    assert "../" not in answers.urls[-1]
+
+
+def test_no_status_change_reads_as_no_down() -> None:
+    # healthchecks.io answers `{"flips": []}` for a night with no change, as its own tests pin.
+    api = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, _flips()))
+    assert api.downs(api.find(CHECK), AT) == []
+
+
+def test_the_job_promotes_through_healthchecks_io_s_own_answers(world: World) -> None:
+    # The job's own reader, fed the shape healthchecks.io sends, in place of the stand-in.
+    world.checks = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, _flips()))
+    assert world.promote() == 0 and _pin(world) == DIGEST
+
+
+def test_the_job_waits_on_a_down_healthchecks_io_reports(world: World, capsys) -> None:
+    down = _flips({"timestamp": "2026-12-03T20:41:00+00:00", "up": 0})
+    world.checks = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, down))
+    assert world.promote() == 0
+    assert "dead-man check went down at 2026-12-03T20:41:00+00:00" in capsys.readouterr().out
+    assert world.reports == [None] and _pin(world) is None
 
 
 def test_a_down_at_the_session_s_first_expected_time_counts() -> None:
