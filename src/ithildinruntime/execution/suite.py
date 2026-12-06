@@ -519,7 +519,7 @@ class Suite:
         # A release run again finds the run's end and changes nothing.
         if run in view.suite_ends:
             records("released", f"run {run} has a record of its end already")
-            return DONE
+            return FAILED if records.lost else DONE
         left = [o.client_order_id for o in entry.orders if _unsettled(view, o.client_order_id)]
         if left:
             try:

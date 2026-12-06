@@ -942,6 +942,18 @@ def test_a_release_whose_record_cannot_be_stored_fails() -> None:
     assert run in made.view().suite_ends
 
 
+def test_a_release_of_an_ended_run_whose_record_cannot_be_stored_fails() -> None:
+    made = world(Faults(orders={ID: OrderFault.LOSE_ANSWER}))
+    assert bought(made) == 1
+    (run,) = made.view().suites
+    assert suite(made).release(run, "settled") == 0
+    again = suite(made)
+    again._storage = _Failing(again._storage, "-released.json")
+    before = made.kinds()
+    assert again.release(run, "again") == 1
+    assert made.kinds() == before
+
+
 def test_a_release_that_cannot_build_its_broker_fails_and_journals_nothing() -> None:
     made = world(Faults(orders={ID: OrderFault.LOSE_ANSWER}))
     assert bought(made) == 1
