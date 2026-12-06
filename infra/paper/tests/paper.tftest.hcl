@@ -144,3 +144,33 @@ run "another_environments_push_destination_is_refused" {
 
   expect_failures = [var.push_destination_arn]
 }
+
+run "a_push_destination_in_another_region_is_refused" {
+  command = plan
+
+  variables {
+    push_destination_arn = "arn:aws:events:us-west-2:000000000000:api-destination/ithildin-paper-push/11111111-2222-3333-4444-555555555555"
+  }
+
+  expect_failures = [var.push_destination_arn]
+}
+
+run "a_push_destination_with_text_before_it_is_refused" {
+  command = plan
+
+  variables {
+    push_destination_arn = "x arn:aws:events:us-east-1:000000000000:api-destination/ithildin-paper-push/11111111-2222-3333-4444-555555555555"
+  }
+
+  expect_failures = [var.push_destination_arn]
+}
+
+run "a_push_destination_with_text_after_it_is_refused" {
+  command = plan
+
+  variables {
+    push_destination_arn = "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-paper-push/11111111-2222-3333-4444-555555555555/x"
+  }
+
+  expect_failures = [var.push_destination_arn]
+}

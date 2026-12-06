@@ -60,7 +60,7 @@ def test_the_session_ready_check_reads_papers_own_supervisor() -> None:
 def test_papers_group_keeps_the_one_vm_its_module_test_pins() -> None:
     (capacity,) = re.findall(r"^\s*vm_capacity\s*=\s*(\d+)\s*$", VM, re.MULTILINE)
     assert capacity == "1"
-    assert f"condition     = output.vm.capacity == {capacity}" in VM_TEST
+    assert re.search(rf"output\.vm\.capacity\s*==\s*{capacity}\b", VM_TEST)
 
 
 def test_the_paper_apply_refuses_an_empty_push_destination_and_passes_it() -> None:
