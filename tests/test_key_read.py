@@ -1932,23 +1932,35 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "trading, and a write over it replaces every entry it holds, so a later clear by name "
         "refuses to delete over the entries the journal still names. Where the switch stands, the "
         "person writes nothing. Where they cannot tell whether it stands, because a read was "
-        "refused or got no answer, they write, since a switch written twice still stops trading "
-        "and one never written stops nothing.\n",
+        "refused or got no answer, they write, since a switch never written stops nothing, while a "
+        "write over one that stands still stops trading and drops only its entries, which the "
+        "owner then clears.\n",
         "2. Cancel any order still open at the broker's own site, on paper and live. A write that "
         "failed stops nothing, and a write that landed raises no page that says whether it was "
         "served. On shadow, whose simulated broker has no site, tell the owner.\n",
         "The write journals no pull and raises no alarm, so the person tells the owner what they "
-        "wrote and why, or that they wrote nothing because a switch stood. Such a body reads as "
+        "wrote and why, or that they wrote nothing because a switch stood. A pull that wrote "
+        "nothing holds no entry in the switch, so a clear of the entries that stand ends its stop "
+        "too, and the owner keeps the switch pulled until its cause ends. Such a body reads as "
         "one entry named `unnamed`, which only the owner clears.",
-        "That write is owed only where no switch stands or whether one does cannot be told,",
-        "write the switch blob by hand first, where no switch stands or whether one does cannot be "
-        "told, then in every case to cancel what rests at Alpaca's own console,",
+        "under the two rules below, and in every case to tell the owner. "
+        "That write is owed only where no kill switch stands or whether one does cannot be told, "
+        "and the line before it says what the run's own read of the kill switch showed.",
+        "write the kill switch blob by hand first, where no kill switch stands or whether one does "
+        "cannot be told, then in every case to cancel what rests at Alpaca's own console,",
         "[#555](https://github.com/l3a0/ithildin-runtime/issues/555)'s, which the Live step "
         "waits on.",
     ):
         assert said in pull, said
     for gone in ("uuidgen", "head-object", "list-object-versions", "steps below", "steps under"):
         assert gone not in pull, gone
+    off = section("###### `ithildin strategy off --account <a> --strategy <s>`")
+    assert (
+        "the line names reading whether the kill switch stands with `ithildin status`, then "
+        "writing the kill switch blob by hand under the owner's role, where none stands or whether "
+        "one does cannot be told, and the broker's own console after it in every case, since this "
+        "run reads no kill switch, and a pull under the same login meets the same refusal."
+    ) in off
     # The rollback pulls and clears its own entry.
     rollback = section("###### Roll a release back during a session")
     assert "one `ithildin switch pull --account <a> --name rollback` per account" in rollback

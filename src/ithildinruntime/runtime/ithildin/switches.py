@@ -111,12 +111,25 @@ _NO_BROKER: frozenset[Mode] = frozenset()
 # A person's steps at the broker's own console, which shadow's simulated broker has none of.
 _CONSOLE = "cancel each order still open at the broker's own console"
 _RESTING = "cancel what rests at the broker's own console"
-# The runbook's first rule for a pull by hand never writes over a standing switch.
+# The runbook's first rule for a pull by hand never writes over a standing kill switch.
 _BY_HAND = (
-    "where no switch stands, or whether one does cannot be told, write the switch blob by hand "
-    "under the owner's role, the one person's credential {env}'s bucket admits, as the two rules "
-    "docs/what-a-person-runs.md gives under `ithildin switch pull` for when the tool cannot run say"
+    "where no kill switch stands at {key}, or whether one does cannot be told, write the kill "
+    "switch blob by hand under the owner's role, the one person's credential {env}'s bucket "
+    "admits, as the two rules docs/what-a-person-runs.md gives under `ithildin switch pull` for "
+    "when the tool cannot run say"
 )
+
+
+# Where a kill switch stood and nothing was written, the stop holds no entry of its own in it.
+_TELL = (
+    "tell the owner what was written, or, where a kill switch stood and nothing was written, that "
+    "this stop holds no entry in it, so a clear of the entries that stand ends this stop too"
+)
+
+
+def _by_hand(account: Account) -> str:
+    """The write of the kill switch by hand, owed only where none stands or that cannot be told."""
+    return _BY_HAND.format(key=kill_switch_key(account.name), env=account.environment)
 
 
 def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Say) -> None:
@@ -1200,12 +1213,19 @@ def _meanwhile(account: Account, strategy: str | None, *, refused: bool = False)
 
     Where the store `refused` a strategy's switch-off on an account with a
     broker, a pull under the same login meets the same refusal, so the step is
-    the switch written by hand first, where none stands, then the broker's
-    console. Shadow's line keeps the pull, as before #153, and the pull's own
-    refusal names the switch written by hand, where none stands.
+    the kill switch written by hand first, where none stands or whether one
+    does cannot be told, then the broker's console. A switch-off reads no kill
+    switch, so its step first sends the person to read it. Shadow's line keeps
+    the pull, as before #153, and the pull's own refusal names the kill switch
+    written by hand on the same condition.
     """
-    if strategy is None or (refused and account.mode is not Mode.SHADOW):
+    if strategy is None:
         return f"Meanwhile, {_console(account, stands=False)}"
+    if refused and account.mode is not Mode.SHADOW:
+        read = (
+            f"read whether the kill switch stands with `ithildin status --account {account.name}`"
+        )
+        return f"Meanwhile, {read}, and {_console(account, stands=False)}"
     stop = f"stop the whole account with `ithildin switch pull --account {account.name}`"
     rest = (
         f". {NO_SITE[0].upper()}{NO_SITE[1:]}"
@@ -1224,22 +1244,28 @@ def _console(account: Account, stands: bool = True, name: str | None = None) -> 
     was refused or may not have landed, a rerun meets the same store, so its
     step is to write the switch by hand under the owner's role, the one
     person's credential the bucket admits, and to tell the owner. That write is
-    owed only where no switch stands or whether one does cannot be told,
+    owed only where no kill switch stands or whether one does cannot be told,
     because the runbook's first rule for a pull by hand never writes over a
-    standing switch, and the line above it says what this run's read showed.
-    On an account with a broker the console follows in every case, since
-    cancelling at the console stops no new order. A pull again names `name`,
+    standing switch. A pull's line says first what its read of the kill switch
+    showed, and a switch-off's sends the person to read it. The console on an
+    account with a broker, and the word to the owner, follow in every case,
+    since cancelling at the console stops no new order. Where a kill switch
+    stood and nothing was written, the stop holds no entry in it, so the word
+    to the owner says a clear of the entries that stand ends it too. A pull again names `name`,
     the entry of the pull it repeats, so its step's clear ends it.
     """
     if account.mode is not Mode.SHADOW:
         if stands:
             return _CONSOLE
         return (
-            f"{_BY_HAND.format(env=account.environment)}. Then, whether or not a switch stands, "
-            f"{_CONSOLE}, and tell the owner"
+            f"{_by_hand(account)}. Then, whether or not the kill switch stands, {_CONSOLE}, "
+            f"and {_TELL}"
         )
     if not stands:
-        return f"{_BY_HAND.format(env='shadow')}, and tell the owner, since {NO_SITE}"
+        return (
+            f"{_by_hand(account)}. Then, whether or not the kill switch stands, {_TELL}, since "
+            f"{NO_SITE}"
+        )
     again = f" --name {name}" if name else ""
     return (
         f"pull the switch again with `ithildin switch pull --account {account.name}{again}`, "

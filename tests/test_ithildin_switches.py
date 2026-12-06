@@ -2523,6 +2523,12 @@ def test_a_pull_on_an_account_with_a_broker_whose_write_is_unsure_names_the_cons
         got, out = run_on(store, _no_sleep, now=AT)
         assert got == code and got != ithildin.UNSERVED
         assert "cancel each order still open at the broker's own console" in out
+        # The pull's own refusal names the kill switch written by hand, where none stands.
+        assert f"Meanwhile, {switches._console(PAPER, stands=False)}" in out
+        assert (
+            "Meanwhile, where no kill switch stands at accounts/paper1/switch.json, or whether one "
+            "does cannot be told, write the kill switch blob by hand" in out
+        )
 
 
 def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -> None:
@@ -2535,8 +2541,8 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
     monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
     again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}"
     by_hand = (
-        "Meanwhile, where no switch stands, or whether one does cannot be told, write the switch "
-        "blob by hand under the owner's role"
+        f"Meanwhile, where no kill switch stands at {SWITCH}, or whether one does cannot be told, "
+        "write the kill switch blob by hand under the owner's role"
     )
     for answer, code in (
         ("503 no answer", ithildin.UNREACHABLE),
@@ -2550,7 +2556,10 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
         assert (
             f"{by_hand}, the one person's credential shadow's bucket admits, as the two rules "
             "docs/what-a-person-runs.md gives under `ithildin switch pull` for when the tool "
-            f"cannot run say, and tell the owner, since {NO_SITE}"
+            "cannot run say. Then, whether or not the kill switch stands, tell the owner what "
+            "was written, or, where a kill switch stood and nothing was written, that this stop "
+            "holds no entry in it, so a clear of the entries that stand ends this stop too, since "
+            f"{NO_SITE}"
         ) in said
         assert "operator" not in said
         assert again not in said and "console" not in said
@@ -2644,8 +2653,15 @@ def test_a_switch_off_on_paper_whose_write_is_unsure_names_the_console(broker) -
         said = err.getvalue()
         assert NO_SITE[1:] not in said
         if want == ithildin.REFUSED:
-            # A pull under the same login meets the same refusal, so the hand step comes first.
-            by_hand = said.index("write the switch blob by hand under the owner's role")
+            # A pull under the same login meets the same refusal, so the hand step comes first,
+            # after a read of the kill switch, which this run never read.
+            step = (
+                f"Meanwhile, read whether the kill switch stands with `ithildin status --account "
+                f"{PAPER.name}`, and {switches._console(PAPER, stands=False)}"
+            )
+            assert step in said
+            assert "where no kill switch stands at accounts/paper1/switch.json" in said
+            by_hand = said.index("write the kill switch blob by hand under the owner's role")
             assert said.index("the broker's own console") > by_hand
             assert "ithildin switch pull --account" not in said.split("Meanwhile, ")[-1][:80]
         else:
@@ -2860,13 +2876,16 @@ def test_a_refused_pull_on_paper_names_the_hand_written_switch_before_the_consol
     line = switches._console(PAPER, stands=False)
     # The runbook's first rule never writes over a standing switch, and the console follows always.
     assert line.startswith(
-        "where no switch stands, or whether one does cannot be told, write the switch blob by hand "
-        "under the owner's role, the one person's credential paper's bucket admits, as the two "
-        "rules docs/what-a-person-runs.md gives under `ithildin switch pull`"
+        "where no kill switch stands at accounts/paper1/switch.json, or whether one does cannot be "
+        "told, write the kill switch blob by hand under the owner's role, the one person's "
+        "credential paper's bucket admits, as the two rules docs/what-a-person-runs.md gives under "
+        "`ithildin switch pull`"
     )
     assert line.index("docs/what-a-person-runs.md") < line.index(switches._CONSOLE)
     assert line.endswith(
-        f". Then, whether or not a switch stands, {switches._CONSOLE}, and tell the owner"
+        f". Then, whether or not the kill switch stands, {switches._CONSOLE}, and tell the owner "
+        "what was written, or, where a kill switch stood and nothing was written, that this stop "
+        "holds no entry in it, so a clear of the entries that stand ends this stop too"
     )
     assert switches._console(PAPER, stands=True) == switches._CONSOLE
 
