@@ -799,6 +799,7 @@ save-answer = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "cryptography" },
     { name = "flask" },
     { name = "flask-cors" },
     { name = "ithildincore", extra = ["whiteboard"] },
@@ -824,6 +825,7 @@ provides-extras = ["save-answer", "ithildin"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "cryptography", specifier = ">=50.0.2" },
     { name = "flask", specifier = ">=3" },
     { name = "flask-cors", specifier = ">=5" },
     { name = "ithildincore", extras = ["whiteboard"], git = "https://github.com/l3a0/ithildin-core?rev=a4094dbac15b4b605d83cb1859a02d705b4cf469" },

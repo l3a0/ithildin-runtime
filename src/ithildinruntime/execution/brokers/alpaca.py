@@ -12,7 +12,12 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    from the environment, follows no redirect, gives each request a connect
    and a read timeout, retries nothing at the connection layer, and keeps the
    answer's bytes, since the SDK's own `_one_request` returns only the parsed
-   body. A test hands the adapter another transport at this seam.
+   body. Each public call of `AlpacaBroker` ends within `CALL_DEADLINE`,
+   counted from its start across every request it makes, every page of a
+   paged read included. The deadline covers name resolution, the connect,
+   the TLS handshake, sending, and the whole answer, and a request past it
+   raises `BrokerUnavailable` and sends no byte after it. A test hands the
+   adapter another transport at this seam.
 3. **Only a listed set of calls goes out**, in `_CALLS`. None of them closes a
    position, replaces an order or writes the account's configuration, and
    `_Client` refuses any other before it sends anything.
@@ -43,7 +48,9 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    and is kept as it came, so a cursor that does not move on leaves the list
    in doubt. A page after the first that takes a list past the read limit,
    on its own or with the pages before it, is dropped unread, and the list
-   is not whole. A first page past the limit fails the read. The open orders keep every
+   is not whole. A first page past the limit fails the read. A list whose
+   deadline passes after its first page keeps the pages it read and is not
+   whole, and one whose first page meets the deadline fails the read. The open orders keep every
    row they can read and end as not whole on a row with an id that they
    cannot otherwise read, so the kill switch still cancels the rest. A row
    whose id cannot be read fails the read.
@@ -62,7 +69,9 @@ from __future__ import annotations
 import json
 import re
 import socket
+import threading
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -72,6 +81,8 @@ from urllib.parse import quote
 import requests
 from alpaca.trading.client import TradingClient
 from requests.adapters import HTTPAdapter
+from urllib3.connection import HTTPConnection, HTTPSConnection
+from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
 
 from ithildinruntime.core import (
     READ_LIMIT,
@@ -102,11 +113,13 @@ from ithildinruntime.core import (
 )
 
 __all__ = [
+    "CALL_DEADLINE",
     "CONNECT_TIMEOUT",
     "ORDER_PAGE",
     "READ_TIMEOUT",
     "RECORD_PAGE",
     "AlpacaBroker",
+    "PastDeadline",
     "Reply",
     "RequestsTransport",
     "Transport",
@@ -115,6 +128,13 @@ __all__ = [
 # Seconds a request waits to connect and then for each read of its answer.
 CONNECT_TIMEOUT = 5.0
 READ_TIMEOUT = 10.0
+# Seconds each public call of `AlpacaBroker` may take, counted from its start across every
+# request it makes. `OrderPath` reports to the receive loop after each broker call, and the
+# loop's heartbeat limit is 30 seconds, so 20 leaves 10 for the lease's renewal before the
+# call. It also ends 15 seconds before a takeover can read the order list, which is the
+# lease's 30-second period and 5-second margin after that renewal. design.md's rule on how a
+# rerun never doubles anything carries the reasoning.
+CALL_DEADLINE = 20.0
 # The most rows a page of Alpaca's order list and of its activities holds.
 ORDER_PAGE = 500
 RECORD_PAGE = 100
@@ -192,7 +212,10 @@ class Reply:
 class Transport(Protocol):
     """Sends one request and gives its answer, or raises what the request ended in.
 
-    It never sends a request twice, and never follows a redirect.
+    It never sends a request twice, and never follows a redirect. `left` is
+    the seconds the broker's call has left, in real time. The request ends
+    within them, from name resolution to the answer's last byte, or raises
+    `PastDeadline` and sends no byte after them.
     """
 
     def send(
@@ -202,7 +225,16 @@ class Transport(Protocol):
         headers: Mapping[str, str],
         params: Mapping[str, str] | None,
         body: Mapping[str, str] | None,
+        left: float,
     ) -> Reply: ...
+
+
+class PastDeadline(Exception):
+    """A broker call's deadline passed before its request ended.
+
+    It is none of the failures `_never_left` reads as nothing sent, so a
+    submit or a cancel that meets it is in doubt and never resent.
+    """
 
 
 class AnswerTooLong(Exception):
@@ -233,22 +265,184 @@ class Unreadable(Exception):
     """An answer the adapter cannot read into the platform's values."""
 
 
+class _Request:
+    """The sockets one request has opened or taken from the pool, and whether its deadline passed.
+
+    It keeps its own handle on each socket, a duplicate of its descriptor, so
+    a shutdown reaches the connection after TLS has wrapped the socket it
+    first held, and never reaches a descriptor the request has since closed
+    and the system has handed to another socket.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held: list[socket.socket] = []
+        self._expired = False
+
+    def hold(self, sock: socket.socket) -> bool:
+        """Keeps a handle on `sock`, or answers `False` once the deadline has passed."""
+        with self._lock:
+            if self._expired:
+                return False
+            if sock.fileno() >= 0:
+                self._held.append(socket.fromfd(sock.fileno(), sock.family, sock.type))
+            return True
+
+    def expire(self) -> None:
+        """Marks the deadline passed and shuts down every socket the request holds."""
+        with self._lock:
+            self._expired = True
+            for held in self._held:
+                with suppress(OSError):
+                    held.shutdown(socket.SHUT_RDWR)
+            self._release()
+
+    def release(self) -> None:
+        with self._lock:
+            self._release()
+
+    def _release(self) -> None:
+        for held in self._held:
+            held.close()
+        self._held.clear()
+
+
+class _Expired(Exception):
+    """A request's deadline passed while it resolved a name or connected, before it sent."""
+
+
+class _Running(threading.local):
+    """The request the current thread runs, which only `RequestsTransport.send`'s worker sets."""
+
+    request: _Request | None = None
+
+
+_running = _Running()
+
+
+def _hold(sock: socket.socket | None, close: Callable[[], None]) -> None:
+    """Hands the running request a socket it opened or took, or closes it past the deadline.
+
+    Past the deadline it raises rather than return, so a request that was
+    still resolving a name or connecting sends no byte. `_Expired` is no
+    `OSError`, so urllib3 does not wrap it into a failure to connect.
+    """
+    request = _running.request
+    if request is None or sock is None or request.hold(sock):
+        return
+    close()
+    raise _Expired()
+
+
+class _Connection(HTTPConnection):
+    def _new_conn(self) -> socket.socket:
+        sock = super()._new_conn()
+        _hold(sock, sock.close)
+        return sock
+
+
+class _SecureConnection(HTTPSConnection):
+    def _new_conn(self) -> socket.socket:
+        sock = super()._new_conn()
+        _hold(sock, sock.close)
+        return sock
+
+
+class _Pool(HTTPConnectionPool):
+    """urllib3's pool, which hands the running request each connection it reuses."""
+
+    ConnectionCls = _Connection
+
+    def _get_conn(self, timeout: float | None = None):  # type: ignore[no-untyped-def]
+        conn = super()._get_conn(timeout)
+        _hold(conn.sock, conn.close)
+        return conn
+
+
+class _SecurePool(HTTPSConnectionPool):
+    """The same pool for `https`."""
+
+    ConnectionCls = _SecureConnection
+
+    def _get_conn(self, timeout: float | None = None):  # type: ignore[no-untyped-def]
+        conn = super()._get_conn(timeout)
+        _hold(conn.sock, conn.close)
+        return conn
+
+
+class _Adapter(HTTPAdapter):
+    """requests' adapter, over the pools that hand each socket to the running request."""
+
+    def init_poolmanager(self, *args, **kwargs) -> None:  # type: ignore[no-untyped-def]
+        super().init_poolmanager(*args, **kwargs)
+        self.poolmanager.pool_classes_by_scheme = {"http": _Pool, "https": _SecurePool}
+
+
 class RequestsTransport:
     """The transport paper runs: one request through `requests`, with nothing resent.
 
     The session takes no proxy or certificate setting from the environment, and
     its adapter retries nothing, so a stale connection fails rather than sends
     again. The body is read up to `READ_LIMIT` bytes, past which it raises.
+
+    Each request runs on a thread of its own, which the call waits on for the
+    seconds it has left. The connect and read timeouts bound each wait for
+    bytes, and only the deadline bounds the whole request, its headers and
+    name resolution included. At the deadline the call marks the request
+    expired, shuts down every socket it holds, and raises `PastDeadline`.
+    urllib3 hands each socket over as it opens one, or as its pool reuses a
+    connection an earlier request opened, and a request that hands one over
+    after the mark closes it and sends nothing. A thread left resolving a
+    name ends when the resolver gives up. Each request has its own thread
+    rather than a pool the transport owns, because paper builds a new broker,
+    and so a new transport, for each decision, and nothing closes one.
+
+    Both hooks are urllib3's private methods, `_new_conn` and `_get_conn`. An
+    upgrade that moves them fails the tests that drip an answer past the
+    deadline rather than passing quietly.
     """
 
     def __init__(self) -> None:
         session = requests.Session()
         session.trust_env = False
-        session.mount("https://", HTTPAdapter(max_retries=0))
-        session.mount("http://", HTTPAdapter(max_retries=0))
+        session.mount("https://", _Adapter(max_retries=0))
+        session.mount("http://", _Adapter(max_retries=0))
         self._session = session
 
     def send(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str],
+        params: Mapping[str, str] | None,
+        body: Mapping[str, str] | None,
+        left: float,
+    ) -> Reply:
+        if left <= 0:
+            raise PastDeadline()
+        request = _Request()
+        ended: list[Reply | BaseException] = []
+
+        def run() -> None:
+            _running.request = request
+            try:
+                ended.append(self._exchange(method, url, headers, params, body))
+            except BaseException as error:
+                ended.append(error)
+
+        worker = threading.Thread(target=run, name="alpaca-request", daemon=True)
+        worker.start()
+        worker.join(left)
+        if worker.is_alive():
+            request.expire()
+            raise PastDeadline()
+        request.release()
+        (answer,) = ended
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def _exchange(
         self,
         method: str,
         url: str,
@@ -278,11 +472,24 @@ class RequestsTransport:
 
 
 class _Client(TradingClient):
-    """alpaca-py's trading client, whose every call makes one request through the transport."""
+    """alpaca-py's trading client, whose every call makes one request through the transport.
 
-    def __init__(self, key_id: str, secret: str, base_url: str, transport: Transport) -> None:
+    `left` gives the seconds the broker's call has left. It reaches the
+    transport from here because alpaca-py's `post` and `delete` take only a
+    path and data, so it cannot ride through the SDK's methods as an argument.
+    """
+
+    def __init__(
+        self,
+        key_id: str,
+        secret: str,
+        base_url: str,
+        transport: Transport,
+        left: Callable[[], float],
+    ) -> None:
         super().__init__(api_key=key_id, secret_key=secret, paper=True, url_override=base_url)
         self._transport = transport
+        self._left = left
         # The SDK's own retries are never reached, since `_request` below replaces the loop.
         self._retry = 0
 
@@ -301,7 +508,10 @@ class _Client(TradingClient):
         url = f"{self._base_url}/{self._api_version}{path}"
         params = data if method in ("GET", "DELETE") else None
         body = data if method not in ("GET", "DELETE") else None
-        reply = self._transport.send(method, url, self._get_default_headers(), params, body)
+        left = self._left()
+        if left <= 0:
+            raise PastDeadline()
+        reply = self._transport.send(method, url, self._get_default_headers(), params, body, left)
         # Every transport's answer meets the limit `RequestsTransport` holds it to as it reads.
         if len(reply.body) > READ_LIMIT:
             raise AnswerTooLong()
@@ -311,8 +521,14 @@ class _Client(TradingClient):
 class AlpacaBroker:
     """One Alpaca account, by the platform's alias, through one key.
 
-    `clock` stamps when each answer came. `base_url` is the API's root, which
+    `clock` stamps when each answer came, and its monotonic reading times each
+    call against `CALL_DEADLINE`. `base_url` is the API's root, which
     `runtime/execution_worker.py` fixes for paper.
+
+    Each public call sets its deadline as it starts, and every request it
+    makes, `find_order`'s read of the order list and each page of a paged
+    read included, shares it. The deadline is the broker's own, so one broker
+    serves one call at a time, as paper builds one for each decision.
     """
 
     def __init__(
@@ -326,7 +542,11 @@ class AlpacaBroker:
     ) -> None:
         self._alias = alias
         self._clock = clock
-        self._client = _Client(key_id, secret, base_url, transport or RequestsTransport())
+        # No call has begun, so a request made outside one finds its deadline passed.
+        self._until = float("-inf")
+        self._client = _Client(
+            key_id, secret, base_url, transport or RequestsTransport(), self._left
+        )
 
     @property
     def alias(self) -> str:
@@ -335,6 +555,7 @@ class AlpacaBroker:
     # The calls that move the account
 
     def submit(self, intent: OrderIntent) -> Ack:
+        self._start()
         sent = _SENT.get((intent.type, intent.time_in_force))
         if sent is None:
             # The gate approves no other pair, and nothing was sent.
@@ -363,6 +584,7 @@ class AlpacaBroker:
         return Ack(Outcome.UNKNOWN, None, None, reply.body, now)
 
     def cancel(self, broker_order_id: str) -> Ack:
+        self._start()
         path = f"/orders/{quote(broker_order_id, safe='')}"
         reply = self._send("cancel_order", lambda: self._client.delete(path))
         now = self._now()
@@ -392,6 +614,7 @@ class AlpacaBroker:
         422, and `unknown` on a copy the adapter cannot read. Any other answer,
         a 400 and a 401 included, raises `BrokerUnavailable`.
         """
+        self._start()
         path = f"/orders/{quote(broker_order_id, safe='')}"
         reply = self._read("lookup", lambda: self._client.get(path))
         now = self._now()
@@ -413,9 +636,11 @@ class AlpacaBroker:
         Alpaca keeps the client order id on every order, and takes one id once,
         so the rows pair by it alone, and `mapped` adds nothing. Alpaca's lookup
         by client order id is one request, but it ignores `since` and cannot
-        answer `several`, so the whole list is read instead.
+        answer `several`, so the whole list is read instead, within this
+        call's one deadline.
         """
-        found = self.orders(since)
+        self._start()
+        found = self._orders(since)
         rows = tuple(o for o in found.orders if o.client_order_id == intent.client_order_id)
         answer = (
             Outcome.ACCEPTED if len(rows) == 1 else Outcome.SEVERAL if rows else Outcome.NOT_FOUND
@@ -423,6 +648,10 @@ class AlpacaBroker:
         return FoundOrder(answer, rows, found.whole, _joined(found.received))
 
     def orders(self, since: datetime) -> OrdersRead:
+        self._start()
+        return self._orders(since)
+
+    def _orders(self, since: datetime) -> OrdersRead:
         start = {"status": "all", "after": _after(since)}
         pages, whole = self._order_pages("orders", start)
         rows = [o for o in _order_rows("orders", pages) if o.submitted_at >= since]
@@ -437,6 +666,7 @@ class AlpacaBroker:
         its id. A page kept, or a row of it, whose id cannot be read fails the
         whole read, since `_pages` reads every id of every page it keeps.
         """
+        self._start()
         pages, whole = self._order_pages("open_orders", {"status": "open"})
         rows: list[BrokerOrder] = []
         for page in pages:
@@ -449,6 +679,7 @@ class AlpacaBroker:
         return OrdersRead(tuple(rows), pages, whole)
 
     def positions(self) -> PositionsRead:
+        self._start()
         page = self._page("positions", "/positions", None)
         held: dict[InstrumentId, Decimal] = {}
         try:
@@ -468,6 +699,7 @@ class AlpacaBroker:
         return PositionsRead(held, (page,), True)
 
     def account(self) -> CashRead:
+        self._start()
         page = self._page("account", "/account", None)
         try:
             cash = _decimal(_object(_json(page.body)), "cash")
@@ -476,6 +708,7 @@ class AlpacaBroker:
         return CashRead(cash, (page,), True)
 
     def fills(self, since: datetime) -> FillsRead:
+        self._start()
         pages, whole = self._record_pages(
             "fills", "/account/activities/FILL", {"after": _after(since)}
         )
@@ -497,6 +730,7 @@ class AlpacaBroker:
         before the day it books it, and its cash would otherwise read as a
         difference.
         """
+        self._start()
         params = {"category": "non_trade_activity", "after": _after(since)}
         pages, whole = self._record_pages("activities", "/account/activities", params)
         records: list[BrokerRecord] = []
@@ -508,6 +742,7 @@ class AlpacaBroker:
         return RecordsRead(tuple(records), pages, whole)
 
     def clock(self) -> datetime:
+        self._start()
         page = self._page("clock", "/clock", None)
         try:
             return _time(_text(_object(_json(page.body)), "timestamp"))
@@ -518,6 +753,14 @@ class AlpacaBroker:
 
     def _now(self) -> datetime:
         return self._clock.now()
+
+    def _start(self) -> None:
+        """Sets the deadline of a public call that has just begun."""
+        self._until = self._clock.monotonic() + CALL_DEADLINE
+
+    def _left(self) -> float:
+        """The seconds the call under way has left, read from the clock's monotonic timer."""
+        return self._until - self._clock.monotonic()
 
     def _send(self, name: str, call: Callable[[], Reply]) -> Reply | None:
         """One request of a call that moves the account, or `None` where nothing left.
@@ -587,11 +830,15 @@ class AlpacaBroker:
            every row of the pages before it still reaches the kill switch's
            cancels. A first page past the limit fails the read, since
            `_Client._request` refuses any answer past it.
-        3. A page that repeats an id, its own or an earlier page's, ends the
+        3. A page after the first that the call's deadline cuts short, or
+           that would start after it and so is never sent, is dropped, and
+           the read keeps the pages before it and is not whole, as under
+           item 2. A first page the deadline cuts short fails the read.
+        4. A page that repeats an id, its own or an earlier page's, ends the
            read as not whole, with that page kept as it came, so a cursor that
            does not move on reads as a list in doubt, and every row it listed
            still reaches the kill switch's cancels by the broker's id.
-        4. A page shorter than `size_of_page` ends the read as whole.
+        5. A page shorter than `size_of_page` ends the read as whole.
         """
         pages: list[ReceivedPage] = []
         seen: set[str] = set()
@@ -600,7 +847,7 @@ class AlpacaBroker:
             try:
                 page = self._page(name, path, params)
             except BrokerUnavailable as failed:
-                if pages and failed.error == AnswerTooLong.__name__:
+                if pages and failed.error in _CUT_SHORT:
                     return tuple(pages), False
                 raise
             size += len(page.body)
@@ -619,6 +866,10 @@ class AlpacaBroker:
             if len(rows) < size_of_page or last is None:
                 return tuple(pages), True
             params = after(last)
+
+
+# What a page after the first may fail with and leave the pages before it kept.
+_CUT_SHORT = frozenset({AnswerTooLong.__name__, PastDeadline.__name__})
 
 
 def _never_left(error: BaseException) -> bool:
