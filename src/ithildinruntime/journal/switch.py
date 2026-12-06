@@ -83,7 +83,7 @@ def standing_pulls(
                 pulls[seq] = (UNNAMED, record.pulled_at, record.switch, None)
             case SwitchClearNamedEntry():
                 named.setdefault(record.name, _Cleared()).add(
-                    record.pulled_at, record.switch, record.nonce
+                    record.pulled_at, record.switch, record.nonce or None
                 )
             case SwitchClearEntry():
                 cleared.add(record.pulled_at, record.switch, None)

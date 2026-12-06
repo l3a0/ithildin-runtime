@@ -650,7 +650,6 @@ BIG = b"x" * RAW_LIMIT
                 ({"name": "a_b"}, "its name is not 1 to 64 lowercase letters"),
                 ({"name": "a\n"}, "its name is not 1 to 64 lowercase letters"),
                 ({"name": "-a"}, "its name is not 1 to 64 lowercase letters"),
-                ({"nonce": ""}, "its nonce is not 1 to 64 lower case hex digits"),
                 ({"nonce": "0" * 65}, "its nonce is not 1 to 64 lower case hex digits"),
                 ({"nonce": "0F"}, "its nonce is not 1 to 64 lower case hex digits"),
                 ({"nonce": "0g"}, "its nonce is not 1 to 64 lower case hex digits"),
@@ -662,6 +661,12 @@ BIG = b"x" * RAW_LIMIT
         ),
         # A person clears the pulls from before named entries by `unnamed`, which no pull takes.
         (SwitchClearNamedEntry('"t"', AT, "unnamed", "0", "r", BY), None),
+        # A clear of an entry that held no random value journals none, and a pull always has one.
+        (SwitchClearNamedEntry('"t"', AT, "unnamed", "", "r", BY), None),
+        (
+            SwitchPullNamedEntry('"t"', AT, "a", "", False, "r", BY),
+            "its nonce is not 1 to 64 lower case hex digits",
+        ),
         (
             SwitchPullNamedEntry('"t"', AT, "unnamed", "0", False, "r", BY),
             "its name is the one the pulls from before named entries stand under",

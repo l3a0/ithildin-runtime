@@ -158,6 +158,11 @@ def test_in_the_second_of_a_named_clear_it_ends_its_names_pull_whose_nonce_it_na
     assert fold(pull("a", 3), pull("b", 3), clear("a", 3, tag='"b-3"')) == {"b": (2,)}
 
 
+def test_a_named_clear_of_an_entry_that_held_no_random_value_names_no_pulls_nonce() -> None:
+    assert fold(pull("a", 3), clear("a", 3, nonce="", tag='"b-3"')) == {"a": (1,)}
+    assert fold(old_pull(3), clear(UNNAMED, 3, nonce="", tag='"old-3"')) == {}
+
+
 def test_in_the_second_of_a_clear_a_pull_it_does_not_name_stands() -> None:
     """A clear that lost its delete to a pull in the same second leaves that pull standing."""
     assert fold(old_pull(3), old_clear(3), pull("a", 3, created=False)) == {"a": (3,)}
