@@ -120,12 +120,12 @@ output "data_role_arn" {
 }
 
 output "schedule_boundary_arn" {
-  description = "The boundary the session-ready check's schedule role must take, which #397 hands infra/modules/session_ready."
+  description = "The boundary the session-ready check's schedule role must take, which infra/paper/session_ready.tf hands infra/modules/session_ready."
   value       = module.bootstrap.schedule_boundary_arn
 }
 
 output "route_boundary_arn" {
-  description = "The boundary the session-ready check's route role must take, which #397 hands infra/modules/session_ready."
+  description = "The boundary the session-ready check's route role must take, which infra/paper/session_ready.tf hands infra/modules/session_ready."
   value       = module.bootstrap.route_boundary_arn
 }
 

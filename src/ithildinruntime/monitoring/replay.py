@@ -60,9 +60,9 @@ carries. These explain one.
    explains a verdict one side never gave, where the replay did not stop.
    The send stage journals its plan before either halt and asks the gate
    after, so the halt can leave an order unjudged and changes nothing else.
-2. A `hold` no clear names, a kill switch pull not cleared, a loss stop fired
-   and not cleared, or a strategy switched off from the decision on, explains
-   a difference where shadow stopped.
+2. A `hold` no clear names, a kill switch pull `journal.standing_pulls` holds
+   standing, a loss stop fired and not cleared, or a strategy switched off from
+   the decision on, explains a difference where shadow stopped.
 3. A strategy switched off before the decision and not back on explains a
    difference where shadow stopped in that strategy's orders or verdicts
    alone.
@@ -139,8 +139,6 @@ from ithildinruntime.journal import (
     StopFiredEntry,
     StrategyOffEntry,
     StrategyOnEntry,
-    SwitchClearEntry,
-    SwitchPullEntry,
     TakeoverEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -148,6 +146,7 @@ from ithildinruntime.journal import (
     abandonment,
     gate_answer,
     record_of,
+    standing_pulls,
 )
 
 from .alarms import REPLAY_DIFFERS, REPLAY_FULL, REPLAY_HALT, REPLAY_SLOW, REPLAY_UNCOMPARED
@@ -783,21 +782,19 @@ def _explaining(
     if ours is not None and theirs is not None:
         found.append(_Explaining("the halt shadow's send stage stored", _in_orders))
     held: dict[str, int] = {}
-    pulled: dict[datetime, int] = {}
+    # Every entry under the bound, which the switch's fold reads for its four kinds.
+    read: list[tuple[int, Record]] = []
     off: dict[tuple[str, str], tuple[int, bool]] = {}
     fired: dict[int, int] = {}
     for entry, record in shadow.entries:
         if entry.built_at > bound:
             break
+        read.append((entry.seq, record))
         match record:
             case HoldEntry():
                 held.setdefault(record.firing, entry.seq)
             case ClearEntry():
                 held.pop(record.firing, None)
-            case SwitchPullEntry():
-                pulled[record.pulled_at] = entry.seq
-            case SwitchClearEntry():
-                pulled.pop(record.pulled_at, None)
             case StrategyOffEntry():
                 off[(record.strategy, record.off)] = entry.seq, entry.seq > through
             case StrategyOnEntry():
@@ -816,8 +813,15 @@ def _explaining(
                     said = f"the quote's age that ended {gone[0]}"
                     found.append(_Explaining(said, _touches(gone[0])))
     found += [_Explaining(f"the hold at entry {seq}", stopped) for seq in held.values()]
+    # The journal's one fold of the switch's kinds says which pulls stand, as the tool's clear
+    # reads it. A clear journaled whose write never landed removes its pull here while the blob
+    # still holds it, so the difference reads as unexplained, which pages. A pull stored in the
+    # second of a clear's version that the clear does not name reads as removed here, though the
+    # clear reads it as standing, so the replay pages rather than stays silent.
     found += [
-        _Explaining(f"the kill switch pulled at entry {seq}", stopped) for seq in pulled.values()
+        _Explaining(f"the kill switch pulled at entry {seq}", stopped)
+        for seqs in standing_pulls(read, stand_in_doubt=False).values()
+        for seq in seqs
     ]
     # The replay plans with the strategies the decision read as off, so one switched off from
     # the decision on stops shadow alone, as a hold does, even where its send halts mid-pair.

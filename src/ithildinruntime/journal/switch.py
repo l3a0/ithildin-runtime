@@ -1,0 +1,146 @@
+"""Which of the kill switch's pulls the journal holds standing: the one fold of its four kinds.
+
+Monitoring's replay reads it to explain an order missing from shadow, and the
+`ithildin` tool's clear reads it before it deletes, so the two disagree only
+where a stored time cannot say what stands, as below.
+
+A pull is named by the version of `switch.json` it wrote, its tag and the
+time the store says it stored it. A pull's entry is journaled after its
+write, so a pull can reach the journal after the clear that already removed
+it, and two pulls can reach it in another order than the store kept them. So
+each rule compares stored times, never entry numbers. Four rules decide what
+stands.
+
+1. A `switch_pull_named` adds a pull under its name, and an old `switch_pull`
+   adds one under `unnamed`, the name a pull from before named entries stands
+   under.
+2. A `switch_pull_named` whose `created` is true wrote a blob where none stood,
+   so every pull stored before it is gone.
+3. A `switch_clear_named` removes each pull under its own name stored before
+   the version it names, and no other name's.
+4. An old `switch_clear` deleted the blob, so it removes each pull stored
+   before the version it names, under every name.
+
+Stored times have a grain of one second, so within the second of the version
+a clear or a creating pull names, the store's order of two versions is
+unknown. There a clear removes for certain only the pull it can name: an old
+clear the pull whose tag it names, and a named clear a pull of its own name
+whose tag or nonce it names. A creating pull is certain only of itself. Any
+other pull stored in that second is in doubt, and each reader says which way a
+doubt falls, by the error that costs it less.
+
+- The tool's clear reads a pull in doubt as standing. Read as removed while it
+  stands, it would let the clear delete the switch under a cause that still
+  stands, and so resume trading, while read as standing it keeps the switch
+  pulled until a clear of a later second removes it.
+- Monitoring's replay reads a pull in doubt as removed. Read as standing while
+  it is gone, it would explain every difference where shadow stopped, so the
+  replay would stay silent until a clear of a later second, while read as
+  removed it pages.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from datetime import datetime
+from types import MappingProxyType
+
+from ithildinruntime.core import UNNAMED
+
+from .entries import (
+    Record,
+    SwitchClearEntry,
+    SwitchClearNamedEntry,
+    SwitchPullEntry,
+    SwitchPullNamedEntry,
+)
+
+__all__ = ["standing_pulls"]
+
+
+def standing_pulls(
+    entries: Iterable[tuple[int, Record]], *, stand_in_doubt: bool = True
+) -> Mapping[str, tuple[int, ...]]:
+    """Each name a pull stands under, with the numbers of its standing pulls in journal order.
+
+    `entries` are a journal's records by number, in order, such as a view's
+    `persons`. Records of any other kind are passed over. A name with no pull
+    standing is left out, so an empty mapping says no pull stands.
+    `stand_in_doubt` says whether a pull in doubt, as the module says, reads as
+    standing, as the clear reads it, or as removed, as the replay reads it.
+    """
+    pulls: dict[int, tuple[str, datetime, str, str | None]] = {}
+    created = _Cleared()
+    cleared = _Cleared()
+    named: dict[str, _Cleared] = {}
+    for seq, record in entries:
+        match record:
+            case SwitchPullNamedEntry():
+                pulls[seq] = (record.name, record.pulled_at, record.switch, record.nonce)
+                if record.created:
+                    created.add(record.pulled_at, record.switch, None)
+            case SwitchPullEntry():
+                pulls[seq] = (UNNAMED, record.pulled_at, record.switch, None)
+            case SwitchClearNamedEntry():
+                named.setdefault(record.name, _Cleared()).add(
+                    record.pulled_at, record.switch, record.nonce or None
+                )
+            case SwitchClearEntry():
+                cleared.add(record.pulled_at, record.switch, None)
+            case _:
+                pass
+    found: dict[str, list[int]] = {}
+    for seq, (name, at, tag, nonce) in pulls.items():
+        gone = (
+            created.removes(at, tag, None, stand_in_doubt, keeps_named=True)
+            or cleared.removes(at, tag, None, stand_in_doubt)
+            or (name in named and named[name].removes(at, tag, nonce, stand_in_doubt))
+        )
+        if not gone:
+            found.setdefault(name, []).append(seq)
+    return MappingProxyType({name: tuple(seqs) for name, seqs in found.items()})
+
+
+class _Cleared:
+    """The clears of one kind or one name, or the creating pulls: the latest version they
+    name, and per second the tags and nonces they named in it."""
+
+    def __init__(self) -> None:
+        self.latest: datetime | None = None
+        self.named: dict[datetime, set[str]] = {}
+
+    def add(self, at: datetime, tag: str, nonce: str | None) -> None:
+        self.latest = _later(self.latest, at)
+        self.named.setdefault(at, set()).update(
+            [f"tag:{tag}"] + ([] if nonce is None else [f"nonce:{nonce}"])
+        )
+
+    def removes(
+        self,
+        at: datetime,
+        tag: str,
+        nonce: str | None,
+        stand_in_doubt: bool,
+        *,
+        keeps_named: bool = False,
+    ) -> bool:
+        """Whether a pull stored at `at` under `tag` and `nonce` is gone.
+
+        A pull stored before the latest version is gone. In the second of a
+        version named here, a pull whose tag or nonce is named here is certain:
+        gone after a clear, and standing where `keeps_named` says the version
+        is a creating pull's own. Any other pull in that second is in doubt,
+        and is gone only where `stand_in_doubt` is false.
+        """
+        if self.latest is not None and at < self.latest:
+            return True
+        if at not in self.named:
+            return False
+        here = self.named[at]
+        if f"tag:{tag}" in here or (nonce is not None and f"nonce:{nonce}" in here):
+            return not keeps_named
+        return not stand_in_doubt
+
+
+def _later(one: datetime | None, other: datetime) -> datetime:
+    return other if one is None or other > one else one

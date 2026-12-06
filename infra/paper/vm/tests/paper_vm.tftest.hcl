@@ -96,7 +96,7 @@ variables {
   lake_bucket = "example-lake"
 }
 
-run "papers_vm_is_a_group_of_no_vm_named_for_paper" {
+run "papers_vm_is_a_group_of_one_vm_named_for_paper" {
   command = plan
 
   assert {
@@ -110,10 +110,10 @@ run "papers_vm_is_a_group_of_no_vm_named_for_paper" {
     error_message = "Paper's group is not ithildin-paper-vm with the hook ithildin-paper-launch, on a numbered template version."
   }
 
-  # The group holds no VM until #487 raises it, after the first promotion.
+  # One VM, started once the first promotion wrote paper's pin. 0 is the rollback.
   assert {
-    condition     = output.vm.capacity == 0
-    error_message = "Paper's group keeps a VM, which only #487's start may raise it to."
+    condition     = output.vm.capacity == 1
+    error_message = "Paper's group does not keep one VM."
   }
 
   assert {

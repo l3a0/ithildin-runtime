@@ -178,14 +178,19 @@ class Healthchecks:
         return Check(name, key, _time(last))
 
     def downs(self, check: Check, since: datetime) -> Sequence[datetime]:
-        # `start` returns the changes newer than it, so one second before takes `since` in.
+        # healthchecks.io's docs say `start` returns the changes newer than it, and its code
+        # keeps those at or after it, so one second before takes `since` in under either.
         start = int(since.timestamp()) - 1
-        flips = self._json(
+        found = self._json(
             f"checks/{check.unique_key}/flips/?start={start}", f"{check.name}'s status changes"
         )
+        # The answer is an object whose `flips` holds the list, as healthchecks.io's code and its
+        # own tests return it. The docs' example shows a bare list, which the server never sends.
+        flips = found.get("flips") if isinstance(found, dict) else None
         if not isinstance(flips, list):
             raise Refused(
-                Reason.READ_FAILED, f"healthchecks.io's status changes of {check.name} are no list"
+                Reason.READ_FAILED,
+                f"healthchecks.io's answer of {check.name}'s status changes holds no list",
             )
         downs = []
         for flip in flips:

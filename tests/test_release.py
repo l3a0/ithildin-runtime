@@ -922,6 +922,18 @@ def _builders(names: set[str]) -> dict[tuple[str, str], set[str]]:
     return found
 
 
+def test_only_the_tools_pull_and_clear_build_the_kill_switchs_entries() -> None:
+    """Today's pull and clear are the only builders of a switch entry, and no module builds the
+    named kinds yet. #533's tool builds those, and extends this test to them."""
+    old = {
+        ("runtime/ithildin/switches.py", "switch_pull"),
+        ("runtime/ithildin/switches.py", "switch_clear"),
+    }
+    assert set(_builders({"SwitchPullEntry", "SwitchClearEntry"})) == old
+    assert set(_builders({"SwitchPullEntry"})) == {("runtime/ithildin/switches.py", "switch_pull")}
+    assert _builders({"SwitchPullNamedEntry", "SwitchClearNamedEntry"}) == {}
+
+
 @pytest.mark.parametrize(
     ("names", "known", "through"),
     [(FOLDERS, READERS, "standing"), (KEYS, RAISERS, "proves_held")],

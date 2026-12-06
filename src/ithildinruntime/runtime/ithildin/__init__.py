@@ -5,7 +5,8 @@
     uv run --locked --extra ithildin ithildin halt clear --account <a> <haltid> --reason <why>
     uv run --locked --extra ithildin ithildin stop clear --account <a> --fired <entry> \
         --reason <why>
-    uv run --locked --extra ithildin ithildin switch pull --account <a> [--reason <why>]
+    uv run --locked --extra ithildin ithildin switch pull --account <a> [--name <n>] \
+        [--reason <why>]
     uv run --locked --extra ithildin ithildin switch clear --account <a> --reason <why>
     uv run --locked --extra ithildin ithildin strategy off --account <a> --strategy <s> \
         [--reason <why>]
@@ -153,6 +154,12 @@ def _parser() -> argparse.ArgumentParser:
         command = switch.add_parser(name, allow_abbrev=False)
         command.add_argument("--account", required=True)
         _reason(command, needed)
+        if not needed:
+            # #533's pages tell a person to pull with `--name`, so a pull takes any name it is
+            # given and never refuses on one. A value that starts with a hyphen reads as another
+            # option, which no name's form allows. Here it starts the pull's reason, and #533's
+            # tool stores it as the name of the pull's own entry.
+            command.add_argument("--name", default="")
     opening = groups.add_parser("account").add_subparsers(dest="command", required=True)
     opened = opening.add_parser("open", allow_abbrev=False)
     opened.add_argument("--account", required=True)
@@ -348,7 +355,8 @@ def main(
             case "stop", _:
                 stop_clear(made, place, given.fired, reason, say)
             case "switch", "pull":
-                switch_pull(made, place, reason, say)
+                named = given.name.strip()
+                switch_pull(made, place, f"{named}: {reason}" if named else reason, say)
             case "switch", _:
                 switch_clear(made, place, reason, say)
             case "strategy", "off":

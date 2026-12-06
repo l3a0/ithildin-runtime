@@ -322,8 +322,9 @@ limit_environment_to_main shadow
 # --- The paper environment --------------------------------------------------
 # infra.yml applies infra/paper in this environment. The apply role's trust
 # names it, so only a job on `main` in it reaches the role. It has no reviewer,
-# because the owner's merge is the approval, as on shadow. Its two secrets, the
-# apply role's ARN and the state bucket, are the owner's to set, as
+# because the owner's merge is the approval, as on shadow. Its three secrets, the
+# apply role's ARN, the state bucket and the push destination's ARN, are the
+# owner's to set, as
 # docs/what-a-person-runs.md says, so no tracked file names the paper account.
 limit_environment_to_main paper
 

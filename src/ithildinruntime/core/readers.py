@@ -31,6 +31,9 @@ REPOSITORY = "l3a0/ithildin-runtime"
 # #351's pull request, #363, rewrote `clear` and `stop_cleared` with `by`, and is the first to read
 # the four kinds #352 writes.
 _TOOL = 363
+# #535's pull request reads the kill switch's two named kinds one release before #533's tool
+# writes them.
+_NAMED = 538
 
 READERS: Mapping[str, int] = MappingProxyType(
     {
@@ -40,5 +43,7 @@ READERS: Mapping[str, int] = MappingProxyType(
         "switch_clear": _TOOL,
         "strategy_off": _TOOL,
         "strategy_on": _TOOL,
+        "switch_pull_named": _NAMED,
+        "switch_clear_named": _NAMED,
     }
 )
