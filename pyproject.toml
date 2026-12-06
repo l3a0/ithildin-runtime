@@ -57,6 +57,10 @@ dev = [
     # with flask and flask-cors is what its server needs for S3 alone, where
     # the `server` extra pulls in every service moto imitates.
     "moto[s3]>=5.2.5",
+    # Makes the throwaway certificate tests/test_alpaca.py serves TLS with, so
+    # Alpaca's transport is tested over `https` as paper runs it. uv.lock
+    # already held it through authlib.
+    "cryptography>=50.0.2",
     "flask>=3",
     "flask-cors>=5",
     "pytest>=8",
