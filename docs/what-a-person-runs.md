@@ -1374,7 +1374,7 @@ Run this once, as the first step after the merge that adds `tofu apply (paper VM
 
 #### Start paper's VM after the first promotion
 
-Paper's VM reads its release from paper's pin, `release/pin.json` in `ithildin-runtime-paper`, which only the promotion job writes. A VM that finds no pin fails its launch hook's unit with "release pin missing or unreadable", and pages. Its hook then times out after an hour, Auto Scaling ends the VM and starts another, and that one pages too. So a VM started with no pin pages at least once an hour, day and night, and twice an hour between 09:00 and 17:30 New York time on a weekday, when the failed start of paper's services pages as well, until a capacity of 0 is merged and its run approved. So the pull request that sets `vm_capacity` in `infra/paper/vm/vm.tf` to `1`, [#487](https://github.com/l3a0/ithildin-runtime/issues/487), merges only once the first promotion has written that pin.
+Paper's VM reads its release from paper's pin, `release/pin.json` in `ithildin-runtime-paper`, which only the promotion job writes. A VM that finds no pin fails its launch hook's unit with "release pin missing or unreadable", and pages. Its hook then times out after an hour, Auto Scaling ends the VM and starts another, and that one pages too. So a VM started with no pin pages about once an hour, day and night, and about twice an hour between 09:00 and 17:30 New York time on a weekday, when the failed start of paper's services pages as well, until a capacity of 0 is merged and its run approved. So the pull request that sets `vm_capacity` in `infra/paper/vm/vm.tf` to `1`, [#487](https://github.com/l3a0/ithildin-runtime/issues/487), merges only once the first promotion has written that pin.
 
 The same merge adds paper's session-ready check to `infra/paper`, and `tofu apply (paper)` applies it with no approval, while the VM starts only once the owner approves `tofu apply (paper VM)`. The check is due at 09:30 New York time each weekday, so it pages where that approval has not brought a VM into service by then. This start is also the second half of paper's VM group rollback drill, whose first half [Check paper's VM after the merge that adds its job](#check-papers-vm-after-the-merge-that-adds-its-job) recorded.
 
@@ -1395,7 +1395,7 @@ The same merge adds paper's session-ready check to `infra/paper`, and `tofu appl
    aws cloudwatch describe-alarm-history --profile ithildin-paper --region us-east-1 --alarm-name ithildin-paper-session-ready-paper --history-item-type StateUpdate --start-date <YYYY-MM-DD>T00:00:00Z --query 'AlarmHistoryItems[].[Timestamp,HistorySummary,HistoryData]' --output text
    ```
 
-7. **Read the schedule alarm** two full hours after that weekday's 09:30 New York due time, from the laptop, because CloudWatch evaluates it once an hour at a minute it does not state. Expect `OK`. `ALARM` means the schedule writes nothing and the alarm will not page again, so the runbook row "The session-ready check's schedule stopped writing" applies, and `None` means the name or the region is wrong. A push through the route is step 8's drill, which [Write the session-ready route's address](#write-the-session-ready-routes-address) also asks for.
+7. **Read the schedule alarm** two full hours after that weekday's 09:30 New York due time, from the laptop, because CloudWatch evaluates it once an hour at a minute it does not state. Expect `OK`, and treat any other answer as a failed check. The new alarm may page once after step 3's apply, before the schedule's first pulse, and that page needs no action. `ALARM` means the schedule writes nothing and the alarm will not page again, so the runbook row "The session-ready check's schedule stopped writing" applies, and `None` means the name or the region is wrong. A push through the route is step 8's drill, which [Write the session-ready route's address](#write-the-session-ready-routes-address) also asks for.
 
    ```bash
    aws cloudwatch describe-alarms --profile ithildin-paper --region us-east-1 --alarm-names ithildin-paper-session-ready-paper-schedule --query 'MetricAlarms[0].StateValue' --output text
@@ -2042,7 +2042,7 @@ Expect three lines, each starting `held`: the absent partition, the live listing
 
 #### Drill the push topic
 
-The row sends three pushes, and each must arrive on the phone on shadow's own topic and on no other, such as marketlake's. Keep the phone's subscriptions to both topics open while they run. No command prints the address. On paper, step 8 of [Start paper's VM after the first promotion](#start-papers-vm-after-the-first-promotion) gives paper's names for these steps, and the phone keeps shadow's topic open too, so a push that lands there is seen.
+The row sends three pushes, and each must arrive on the phone on shadow's own topic and on no other, such as marketlake's. Keep the phone's subscriptions to every topic it holds open while they run. No command prints the address. On paper, step 8 of [Start paper's VM after the first promotion](#start-papers-vm-after-the-first-promotion) gives paper's names for these steps.
 
 1. **Through the stored address.** From the laptop, read the address into a variable without printing it, post one line to it, and expect `200`.
 
@@ -2058,7 +2058,7 @@ The row sends three pushes, and each must arrive on the phone on shadow's own to
    ```
 
 3. **Through the dead-man check's integration.** On healthchecks.io, open the check `ithildin-shadow-shadow`, read that its only integrations are email and shadow's ntfy, and send that ntfy integration's test notification.
-4. **On no other topic.** Check that marketlake's topic received none of the three.
+4. **On no other topic.** Check that no other topic the phone holds, marketlake's and the other environment's among them, received any of the three.
 
 Record with `--drill push-topic --push arrived` only where all three arrived on shadow's own topic and none on any other, and with `--outcome failed --push missing` otherwise. The run of 2026-12-02, recorded on [#323](https://github.com/l3a0/ithildin-runtime/issues/323), counts for no gate, because it left no record in the bucket.
 
