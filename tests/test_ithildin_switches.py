@@ -377,6 +377,7 @@ def test_a_body_whose_entries_cannot_be_read_stays_and_no_clear_by_name_deletes_
     code, _, err = run(store, "switch", "pull", "--account", NAME, "--name", "a")
     assert code == ithildin.REFUSED and store.blobs[SWITCH] == unreadable and persons(store) == []
     assert "its entries cannot be read" in err and "A rerun changes nothing" in err
+    assert switches.NO_CLEAR in err
     for name in (UNNAMED, "a"):
         code, _, err = run(
             store, "switch", "clear", "--account", NAME, "--name", name, "--reason", "r"
@@ -386,6 +387,13 @@ def test_a_body_whose_entries_cannot_be_read_stays_and_no_clear_by_name_deletes_
     _, shown, _ = run(store, "status", "--account", NAME)
     assert f"{NAME} kill switch: pulled, entries cannot be read" in shown
     assert switches.NO_CLEAR in shown
+
+
+def test_the_line_with_no_clear_sends_the_person_to_the_owner_and_names_no_command() -> None:
+    assert switches.NO_CLEAR == (
+        "Tell the owner, who reads why. No command clears the switch from here yet, which #554 "
+        "carries"
+    )
 
 
 @pytest.mark.parametrize(
@@ -716,6 +724,7 @@ def test_a_switch_clear_needs_a_name_and_a_reason() -> None:
         ("--name", "a"),
         # A clear of every entry is #554's, so the tool takes no `--all`.
         ("--all", "--reason", "r"),
+        ("--name", "a", "--all", "--reason", "r"),
     ):
         code, _, err = run(ready(), "switch", "clear", "--account", NAME, *argv)
         assert code == ithildin.USAGE, argv
@@ -974,15 +983,21 @@ def test_a_clear_of_the_last_entry_refuses_where_a_lacking_pull_stands_in_doubt(
     assert "names its body lacks: gone" in err
 
 
-def test_a_clear_refused_on_a_later_read_names_the_clear_it_journaled_before() -> None:
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_a_clear_refused_on_a_later_read_names_the_clear_it_journaled_before(
+    unreadable: bool,
+) -> None:
     class Race(Seconds):
         armed = False
 
         def replace_if_match(self, key, data, sha256, etag):
             if key == SWITCH and self.armed:
-                # A write by hand drops y between this run's read and its rewrite.
+                # A write by hand drops y between this run's read and its rewrite, or
+                # leaves a body whose entries cannot be read.
                 self.armed = False
-                self.blobs[SWITCH] = body_bytes(NAME, {"x": body(self)["x"]})
+                self.blobs[SWITCH] = (
+                    b'{"format":2}' if unreadable else body_bytes(NAME, {"x": body(self)["x"]})
+                )
                 self._stamp(self.head(SWITCH).etag)
             return super().replace_if_match(key, data, sha256, etag)
 
@@ -991,10 +1006,41 @@ def test_a_clear_refused_on_a_later_read_names_the_clear_it_journaled_before() -
     pulled(store, "y")
     store.armed = True
     code, _, err = clear(store, "x")
-    assert code == ithildin.REFUSED and not store.armed and sorted(body(store)) == ["x"]
-    assert "journals and deletes nothing" not in err
+    assert code == ithildin.REFUSED and not store.armed
+    if unreadable:
+        assert store.blobs[SWITCH] == b'{"format":2}' and "entries cannot be read" in err
+    else:
+        assert sorted(body(store)) == ["x"]
+    cleared = [p.name for p in persons(store) if isinstance(p, SwitchClearNamedEntry)]
+    assert cleared == ["x"] and "journals and deletes nothing" not in err
     assert "deletes nothing and journals nothing more. Its clear of x on an earlier version" in err
     assert "stays journaled, and the journal reads it as made" in err
+
+
+def test_a_clear_whose_number_another_writer_took_names_no_clear_on_a_later_refusal() -> None:
+    class Taken(Seconds):
+        armed = False
+
+        def create(self, key, data, sha256):
+            if key.startswith(f"journal/{NAME}/") and self.armed:
+                # Another writer takes the clear's number with a pull under ghost, whose
+                # write to the switch an older checkout then dropped.
+                self.armed = False
+                journal = Journal(self, NAME, WRITER)
+                head = self.head(SWITCH)
+                ghost = SwitchPullNamedEntry(
+                    head.etag, head.stored_at, "ghost", "cd" * 16, False, "ghost cause", BY
+                )
+                journal.record(journal.view(), ghost, NOW)
+            return super().create(key, data, sha256)
+
+    store = Taken(ready().blobs)
+    pulled(store, "x")
+    store.armed = True
+    code, _, err = clear(store, "x")
+    assert code == ithildin.REFUSED and not store.armed and sorted(body(store)) == ["x"]
+    assert not [p for p in persons(store) if isinstance(p, SwitchClearNamedEntry)]
+    assert "this run journals and deletes nothing" in err and "Its clear of" not in err
 
 
 def test_a_clear_of_unnamed_refuses_a_second_body_written_by_hand_after_its_first_read() -> None:

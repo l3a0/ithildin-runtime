@@ -402,9 +402,11 @@ def switch_clear(tools: Tools, account: Account, name: str, reason: str, say: Sa
         remaining = {n: e for n, e in found.entries.items() if n != name}
         if not remaining:
             _dropped(standing_pulls(view.persons.items()), found.entries, account, journaled)
-        journaled.add(name)
         if not _cleared(tools, journal, view, stored, ending, reason, by, say):
             continue
+        # Only a clear the journal holds is named on a later refusal, never one whose
+        # number another writer took.
+        journaled.add(name)
         if not remaining:
             say(_cancels(view, account, (stored.etag, stored.stored_at)))
         if _write(tools.store, key, account, stored, remaining, frozenset(ending), say):

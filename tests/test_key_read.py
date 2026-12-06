@@ -32,6 +32,7 @@ from ithildinruntime.adapters import (
     SsmAnswers,
     clients,
 )
+from ithildinruntime.core.drills import DRILLS
 from ithildinruntime.core.keys import drill_faults_key
 from ithildinruntime.runtime import drill, key_read
 from ithildinruntime.runtime.drill import Line
@@ -1993,6 +1994,26 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
     assert (
         'ithildin switch pull --account shadow1 --name late-cancel-drill --reason "late-cancel '
         "drill, step 5; ends at step 5's last clear\"" in late
+    )
+
+
+def test_no_page_runs_a_clear_of_every_entry_and_papers_gate_reads_the_drills_own_record() -> None:
+    """#554 carries the clear of every entry, and the `named-pulls` drill sends no page.
+
+    Kills the mutant that puts `--all` back on a page outside the dated decisions, and the
+    mutant that asks the drill's record for a push it never holds.
+    """
+    root = Path(__file__).parents[1] / "docs"
+    for path in sorted(root.rglob("*.md")):
+        text = path.read_text()
+        if path.name == "design.md":
+            text = text[: text.index("\n## Decisions")]
+        assert "--all`" not in text and "switch clear --all" not in text, path
+    page = (root / "what-a-person-runs.md").read_text()
+    assert DRILLS["named-pulls"].push is False
+    assert (
+        "where `held` prints `true`. Its `push` prints `null`, because the drill sends no page"
+        in (page)
     )
 
 

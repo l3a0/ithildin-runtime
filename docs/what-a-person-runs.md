@@ -256,10 +256,11 @@ Where the tool cannot run, a person pulls the switch by hand, with their own cre
    aws s3api put-object --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --key accounts/<account>/switch.json --body "$f"
    ```
 
-2. Check that the write landed. Run `aws s3api head-object --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --key accounts/<account>/switch.json`, because a switch already pulled answers `head-object` even when the new write was refused. Its answer is one of three.
-   1. The `VersionId` it prints is the one `put-object` printed. The write landed and stands.
-   2. It prints another `VersionId`. The write landed and a later write followed it. Leave the switch as it stands, since writing again would drop that later write.
+2. Check that the write landed. Run `aws s3api head-object --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --key accounts/<account>/switch.json`, because a switch already pulled answers `head-object` even when the new write was refused. The two answers together are one of four.
+   1. `put-object` printed a `VersionId`, and `head-object` prints the same one. The write landed and stands.
+   2. `put-object` printed a `VersionId`, and `head-object` prints another. The write landed and a later write followed it. Leave the switch as it stands, since writing again would drop that later write.
    3. `put-object` printed no `VersionId`, or `head-object` finds no switch. Run step 1 once more with a new body. Where that fails the same way, go on to step 3, and tell the owner the switch is not pulled.
+   4. `head-object` is refused or gets no answer. Go on to step 3, and tell the owner that whether the switch is pulled cannot be told.
 3. On paper and live, cancel any order still open at the broker's own site, because no page says whether the pull was served.
 4. Tell the owner that the switch was written by hand, why, and every `VersionId` that `put-object` and `head-object` printed. The write journals no pull and raises no alarm, so this note is the only record of its cause.
 
@@ -273,7 +274,7 @@ Why each step reads as it does:
   aws s3api list-object-versions --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --prefix accounts/<account>/switch.json --query 'sort_by([Versions || `[]`, DeleteMarkers || `[]`][], &LastModified)[].[LastModified,VersionId,Size]' --output text
   ```
 
-  The line just above the hand write's `VersionId` is the version it dropped, which `aws s3api get-object --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --key accounts/<account>/switch.json --version-id <that version> <file>` reads. Where that line is a delete marker, no switch stood, and the write dropped nothing. `LastModified` counts whole seconds, so two lines stored in the same second may be listed in either order, and the owner reads both.
+  The line just above the oldest `VersionId` that step 4's note names is the version the hand route dropped, which `aws s3api get-object --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --key accounts/<account>/switch.json --version-id <that version> <file>` reads. Where that line is a delete marker, no switch stood, and the write dropped nothing. `LastModified` counts whole seconds, so two lines stored in the same second may be listed in either order, and the owner reads both.
 - The switch stays pulled, but each later clear by name then refuses to delete it where the journal still names an entry the write dropped. No command clears the switch out of that yet, which [#554](https://github.com/l3a0/ithildin-runtime/issues/554) carries.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
@@ -378,14 +379,14 @@ This journals the clear of a fired loss stop, then deletes its blob, so the gate
 
 ###### `ithildin switch clear --account <a> --name <n> --reason <why>`
 
-This ends the pulls under one name, and no other cause's pull. On paper, a clear by name waits until the owner has read a passing record of the `named-pulls` drill from shadow, read as step 1 of [Drill shadow before paper's gate](#drill-shadow-before-papers-gate) says, where `held` and `push` both print `true`. Until then the pull stands, and the person tells the owner, who runs the drill on shadow. It journals a `switch_clear_named` naming the version it read, by its tag and stored time, and the name, then writes on that tag with `If-Match`.
+This ends the pulls under one name, and no other cause's pull. On paper, a clear by name waits until the owner has read a passing record of the `named-pulls` drill from shadow, read as step 1 of [Drill shadow before paper's gate](#drill-shadow-before-papers-gate) says, where `held` prints `true`. Its `push` prints `null`, because the drill sends no page. Until then the pull stands, and the person tells the owner, who runs the drill on shadow. It journals a `switch_clear_named` naming the version it read, by its tag and stored time, and the name, then writes on that tag with `If-Match`.
 
 1. Where other entries stand, the write is the switch without this entry, so the switch stays pulled, and the line says `rewrote the kill switch at` and names the entries that keep it pulled.
 2. Where this entry is the only one, the write deletes the switch, which is the one write that resumes trading, and the line says `deleted the kill switch at`.
 
 A pull that lands after the read makes the write fail, so the clear reads again and writes on the new version. A pull under the same name that lands after the clear's first read makes it refuse instead, since that pull may be for a new cause, and the line says to read why. Where that name is `unnamed`, `ithildin status` has no reason to show for a body written by hand, so the line says to read the note its writer sent the owner. A clear of a name that does not stand changes nothing, names the entries that do, and exits with code 0. A run that finds a `switch_clear_named` already naming the entry only writes. A write that gets no answer is settled by reading the switch. A switch gone after a delete means the delete landed. Gone after a rewrite means another writer deleted it, so the clear ends with code 1, names the entries it meant to leave standing, and says to tell the owner, because trading is no longer stopped by the switch. A later version that no longer holds the name means the write landed, and the line names any entries that keep the switch pulled. The same version means the run writes again, once, and a later version that still holds the name means it reads again. A second write on the same version that also gets no answer ends with code 3.
 
-The clear writes nothing and exits with code 1 in two cases. In each the switch stays pulled, a rerun changes nothing, and the line says to tell the owner.
+The clear deletes nothing and exits with code 1 in two cases. In each the switch stays pulled, a rerun changes nothing, and the line says to tell the owner. A clear that an earlier pass of the same run journaled stays journaled, and the line names it.
 
 1. The switch's entries cannot be read.
 2. This entry is the last in the switch, but the journal names a pull standing under a name the switch lacks, because a write by hand or a checkout from before named entries dropped that entry, so a delete would end that pull's cause too.
