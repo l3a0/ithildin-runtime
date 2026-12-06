@@ -203,7 +203,7 @@ class Suite:
         )
         entry = SuiteEntry(decision.deployment, decision.run, started, seq, (intent,), stress)
         try:
-            run = self._started(entry, side)
+            run = self._started(entry)
         except _Refused as refused:
             records("refused", _reason(refused))
             return UNRUN
@@ -602,7 +602,7 @@ class Suite:
         if on := [s.name for s in self._strategies if path.off(s.name) is None]:
             raise _Refused(f"strategy {', '.join(on)} is on, so the run sends nothing")
 
-    def _started(self, entry: SuiteEntry, side: str) -> int:
+    def _started(self, entry: SuiteEntry) -> int:
         """Journal the run, once the view it goes on still lets it start.
 
         Two runs started seconds apart each pass their checks before either is
@@ -613,10 +613,9 @@ class Suite:
         def decide(view: View) -> SuiteEntry | None:
             if _run_of(view, entry) is not None:
                 return None
+            # A run journaled since holds no end or an order working until the close, since
+            # every run's order goes out before close−16, so what the run holds is unchanged.
             self._may_start(view)
-            (order,) = entry.orders
-            if self._qty(view, side) != order.qty:
-                raise _Refused("an earlier run changed what the run holds, so it sends nothing")
             return entry
 
         view = recorded(self._account, self._view(), decide, _quiet)

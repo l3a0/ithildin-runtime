@@ -225,7 +225,7 @@ The security master is the table that maps each ticker to the platform's own ins
 
 An order sent from anywhere else would escape the gate. So only execution talks to the broker. Several execution instances run, and any of them may send, but only while it holds the account's lease, so one sends at a time. The broker's acks, fills, positions, open orders and cash come back the same way. Monitoring reconciles against the account file execution wrote rather than asking the broker itself.
 
-Every order carries the platform's stamp, a client order id naming its strategy and decision, or for a close its close entry. The journal maps the broker's order id to it on each ack, as design.md's `### Orders the platform did not send` says.
+Every order carries the platform's stamp, a client order id naming its strategy and decision, for a close its close entry, or for a contract-suite run's order the run's start. The journal maps the broker's order id to it on each ack, as design.md's `### Orders the platform did not send` says.
 
 The figure below is a component-level flowchart of execution's check on each fill or order the broker reports.
 

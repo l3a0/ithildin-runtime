@@ -20,6 +20,8 @@ stops it nor loses what it found:
    at once, before close−16. It looks the order up until the broker lists it,
    cancels it at close−13, looks it up until the cancel settles or
    `CANCEL_LIMIT` and a minute pass, and times a full order list five times.
+   Where a step raises after the send, it cancels the order at once and ends
+   with no record of its end, so the owner releases it.
 2. **`sell`** sends a market-on-close sale of every share an earlier run's
    fill left, the same way, and never cancels it.
 3. **`pages`**, after the session's read after the close, reads the
@@ -45,7 +47,8 @@ start>/execution/suite/`, where execution's role may already create blobs, and
 the run writes it as it goes. A line names the step and the time, and never a
 word of the broker's or the key, since the broker's answers stay in the stored
 records. It ends 0 where every step held, 1 where one failed once the run had
-started, and 2 where it could not start, as `runtime/drill.py` does.
+started, a record could not be stored or the broker refused the cancel, and
+2 where it could not start, as `runtime/drill.py` does.
 """
 
 from __future__ import annotations

@@ -452,6 +452,19 @@ def test_a_step_that_raises_after_the_send_cancels_the_buy_and_ends_with_no_end(
     assert "a step raised RuntimeError: the list broke" in out.getvalue()
 
 
+def test_a_send_that_halts_with_its_order_ended_journals_the_runs_end() -> None:
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    made.keeper.planted[ID] = [Halt("the gate could not read its inputs")]
+    out = io.StringIO()
+    assert suite(made, out=out).order("buy") == 1
+    view = made.view()
+    assert view.orders[ID].state is OrderState.ABANDONED and made.submits() == []
+    assert len(view.suite_ends) == 1
+    assert "the send halted: " in out.getvalue()
+
+
 # Its loss and its limits
 
 
@@ -471,19 +484,49 @@ def test_a_suite_round_trip_leaves_the_day_loss_the_strategies_alone() -> None:
     ]
     assert sold.verdict.approved and not sold.verdict.adding
     assert sold.verdict.loss.loss == 0
-    # Once it is sold at a gain, the next sessions read no loss from it either.
+    # Once it is sold at a gain, the next session reads no loss from it either: not the loss
+    # stop's reading, nor either check of a strategy's order, the send stage's and the send's.
     readings: list[Decimal] = []
-    real = made.keeper.loss_against
+    real, check = made.keeper.loss_against, made.keeper._gate.check
 
-    def spy(book, snapshot, stop, valuation, state, now):
+    def read(book, snapshot, stop, valuation, state, now):
         reading = real(book, snapshot, stop, valuation, state, now)
         readings.append(reading.loss)
         return reading
 
-    made.keeper.loss_against = spy  # type: ignore[method-assign]
-    decided(made, after(FULL, 2))
+    def checked(*args):
+        verdict = check(*args)
+        readings.append(verdict.loss.loss)
+        return verdict
+
+    made.keeper.loss_against = read  # type: ignore[method-assign]
+    made.keeper._gate.check = checked  # type: ignore[method-assign]
+    del made.store.blobs[off_switch_key(ACCOUNT, CHAN)]
+    made.ready(close_of(after(FULL, 2)) - timedelta(minutes=20), targets={CHAN: {GLD: 3, USO: 0}})
+    result = made.send_stage()
+    assert result.halt is None, result.halt.reason
     assert made.view().account_book.cash != made.view().book.cash
-    assert readings and set(readings) == {Decimal(0)}
+    assert len(readings) > 2 and set(readings) == {Decimal(0)}
+
+
+def test_the_gate_checks_a_strategys_order_against_the_whole_accounts_book() -> None:
+    # The run's share stays held, and the next session's strategy plans with it switched on.
+    made = world(Faults(cancels={ID: CancelFault.REFUSE}))
+    assert bought(made) == 1
+    books: list[object] = []
+    check = made.keeper._gate.check
+
+    def checked(intent, book, *args):
+        books.append(book.positions_by_strategy.get(SUITE))
+        return check(intent, book, *args)
+
+    made.keeper._gate.check = checked  # type: ignore[method-assign]
+    del made.store.blobs[off_switch_key(ACCOUNT, CHAN)]
+    made.ready(close_of(after(FULL)) - timedelta(minutes=20), targets={CHAN: {GLD: 3, USO: 0}})
+    result = made.send_stage()
+    assert result.halt is None, result.halt.reason
+    # The send stage asks the gate about the plan first, and the send asks again.
+    assert len(books) == 2 and books == [{GLD: Decimal(1)}] * 2
 
 
 # The run's checks
@@ -578,6 +621,27 @@ def test_the_pages_step_compares_each_read_after_the_close() -> None:
     assert "orders: 2 rows in pages of 1000 and 2 read whole, the same, and" in whole.getvalue()
     said = out.getvalue()
     assert "after now" in said and "not shadow's" in said
+    run = suite(made, out=out)
+    run._paged = None
+    assert run.pages(1) == 2 and "the run builds no broker with smaller pages" in out.getvalue()
+
+
+def test_no_strategy_takes_the_suites_name() -> None:
+    with pytest.raises(Halt, match="is the contract suite's, which no strategy takes"):
+        parse_strategy(SUITE, b'instruments = ["GLD"]\n')
+
+
+def test_the_runs_stress_record_is_the_first_strategy_by_name_that_trades_gld() -> None:
+    made = world()
+    run = suite(made)
+    uso = parse_strategy("aaa", b'instruments = ["USO"]\n')
+    later = parse_strategy("zzz", b'instruments = ["GLD"]\n')
+    earlier = parse_strategy("mmm", b'instruments = ["USO", "GLD"]\n')
+    run._strategies = (later, uso, earlier)
+    assert run._stress() == "mmm"
+    run._strategies = (uso,)
+    with pytest.raises(_Refused, match="no strategy of the deployment trades GLD"):
+        run._stress()
 
 
 # What the journal's fold refuses of a suite run
