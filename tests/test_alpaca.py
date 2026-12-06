@@ -16,12 +16,12 @@ from __future__ import annotations
 import inspect
 import ipaddress
 import json
-import select
 import socket
 import ssl
 import threading
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from urllib.parse import urlsplit
@@ -1241,6 +1241,9 @@ def full_page(call: str, start: int = 0) -> list[dict[str, object]]:
     return [a_record(n, "DIV", "1") for n in range(start, start + RECORD_PAGE)]
 
 
+PAGED = ("orders", "find_order", "open_orders", "fills", "activities")
+
+
 def read(made: AlpacaBroker, call: str):
     since = AT - timedelta(days=1)
     if call == "open_orders":
@@ -1260,14 +1263,19 @@ def kept(found) -> list[bytes]:
 
 
 def test_the_deadline_sits_under_the_heartbeat_limit_and_the_lease_s_period() -> None:
-    """One broker call ends inside the heartbeat limit and before a takeover can read the list."""
+    """One broker call ends inside the heartbeat limit and before a takeover can read the list.
+
+    design.md quotes the 20 seconds and the 10 seconds it leaves for the
+    lease's renewal before the call.
+    """
     limit = inspect.signature(ReceiveLoop.__init__).parameters["heartbeat_limit"].default
-    assert CALL_DEADLINE < limit
+    assert CALL_DEADLINE == 20.0
+    assert CALL_DEADLINE + 10 <= limit
     assert CALL_DEADLINE < lease.PERIOD.total_seconds()
-    assert CALL_DEADLINE < (lease.PERIOD + lease.MARGIN).total_seconds()
+    assert CALL_DEADLINE + 15 <= (lease.PERIOD + lease.MARGIN).total_seconds()
 
 
-@pytest.mark.parametrize("call", ["orders", "find_order", "open_orders", "fills", "activities"])
+@pytest.mark.parametrize("call", PAGED)
 def test_every_request_of_a_call_shares_the_call_s_one_deadline(call) -> None:
     clock = Clock(AT)
     first, second = full_page(call), full_page(call, 1000)[:1]
@@ -1281,7 +1289,20 @@ def test_every_request_of_a_call_shares_the_call_s_one_deadline(call) -> None:
 
 
 @pytest.mark.parametrize(
-    "call", ["submit", "cancel", "lookup", "positions", "account", "clock", "orders"]
+    "call",
+    [
+        "submit",
+        "cancel",
+        "lookup",
+        "positions",
+        "account",
+        "clock",
+        "orders",
+        "find_order",
+        "open_orders",
+        "fills",
+        "activities",
+    ],
 )
 def test_each_call_starts_a_deadline_of_its_own(call) -> None:
     clock = Clock(AT)
@@ -1293,6 +1314,10 @@ def test_each_call_starts_a_deadline_of_its_own(call) -> None:
         "account": Reply(200, body(_made("account", {"cash": "1"}))),
         "clock": Reply(200, body(_made("clock", {"timestamp": "2026-12-03T15:40:00-05:00"}))),
         "orders": Reply(200, b"[]"),
+        "find_order": Reply(200, b"[]"),
+        "open_orders": Reply(200, b"[]"),
+        "fills": Reply(200, b"[]"),
+        "activities": Reply(200, b"[]"),
     }
     made, script = broker(
         stepping(clock, CALL_DEADLINE + 1, answers[call]), answers[call], clock=clock
@@ -1301,14 +1326,13 @@ def test_each_call_starts_a_deadline_of_its_own(call) -> None:
         "submit": lambda: made.submit(intent()),
         "cancel": lambda: made.cancel(uuid(1)),
         "lookup": lambda: made.lookup(uuid(1)),
-        "orders": lambda: made.orders(AT),
-    }.get(call) or getattr(made, call)
+    }.get(call) or (lambda: read(made, call) if call in PAGED else getattr(made, call)())
     run()
     run()
     assert script.left == [CALL_DEADLINE, CALL_DEADLINE]
 
 
-@pytest.mark.parametrize("call", ["orders", "find_order", "open_orders", "fills", "activities"])
+@pytest.mark.parametrize("call", PAGED)
 def test_a_paged_read_asks_for_no_page_once_its_deadline_has_passed(call) -> None:
     """The pages read before the deadline are kept, and the read is not whole."""
     clock = Clock(AT)
@@ -1321,7 +1345,7 @@ def test_a_paged_read_asks_for_no_page_once_its_deadline_has_passed(call) -> Non
         assert len(found.orders) == ORDER_PAGE
 
 
-@pytest.mark.parametrize("call", ["orders", "find_order", "open_orders", "fills", "activities"])
+@pytest.mark.parametrize("call", PAGED)
 def test_a_later_page_the_deadline_cuts_short_is_dropped_and_a_first_fails_the_read(call) -> None:
     first = full_page(call)
     made, script = broker(Reply(200, body(first)), PastDeadline())
@@ -1332,6 +1356,15 @@ def test_a_later_page_the_deadline_cuts_short_is_dropped_and_a_first_fails_the_r
         assert len(found.orders) == ORDER_PAGE
     made, _ = broker(PastDeadline())
     with pytest.raises(BrokerUnavailable, match="PastDeadline"):
+        read(made, call)
+
+
+@pytest.mark.parametrize("failure", [Reply(500, b""), reset()], ids=["500", "reset"])
+@pytest.mark.parametrize("call", ["open_orders", "fills"])
+def test_a_later_page_that_fails_another_way_fails_the_read(call, failure) -> None:
+    """Only the deadline and the read limit leave a read with the pages before them."""
+    made, _ = broker(Reply(200, body(full_page(call))), failure)
+    with pytest.raises(BrokerUnavailable):
         read(made, call)
 
 
@@ -1366,6 +1399,18 @@ def test_the_transport_sends_nothing_with_no_time_left() -> None:
     assert adapter.sent == []
 
 
+def test_the_transport_waits_the_seconds_left_and_no_longer(monkeypatch) -> None:
+    released = threading.Event()
+    monkeypatch.setattr(RequestsTransport, "_exchange", lambda self, *args: released.wait(10))
+    transport = RequestsTransport()
+    start = time.monotonic()
+    with pytest.raises(PastDeadline):
+        transport.send("GET", f"{BASE}/v2/positions", {}, None, None, 1.0)
+    took = time.monotonic() - start
+    released.set()
+    assert 1.0 <= took < 1.15
+
+
 # The deadline through the real transport, against a server on the loopback address
 
 # Seconds between the bytes a dripping answer sends, under the scaled read timeout below.
@@ -1394,13 +1439,15 @@ def padded(value: object, length: int = 200) -> bytes:
 class Served:
     """An HTTP/1.1 server on 127.0.0.1 that answers each request from a script.
 
-    Each answer is its bytes and where it starts to drip, one byte every
-    `DRIP` seconds, or `None` to send it whole. The server keeps each request
-    line with the connection it came on and when, and `ended` is set when a
-    dripping answer finds its connection shut by the client.
+    Each answer is its bytes, where it starts to drip, one byte every `DRIP`
+    seconds, or `None` to send it whole, and optionally the seconds to wait
+    before it starts. The server keeps each request line with the connection
+    it came on and when. A dripping answer goes on dripping whatever the
+    client half-closes, and `ended` is set once a byte can no longer be sent,
+    which is once the client has stopped reading and closed its socket.
     """
 
-    def __init__(self, *answers: tuple[bytes, int | None], tls: ssl.SSLContext | None = None):
+    def __init__(self, *answers: tuple, tls: ssl.SSLContext | None = None):
         self.answers = list(answers)
         self.tls = tls
         self.requests: list[tuple[float, int, bytes]] = []
@@ -1412,6 +1459,8 @@ class Served:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self) -> None:
+        with suppress(OSError):
+            self._listener.shutdown(socket.SHUT_RDWR)
         self._listener.close()
 
     def _accept(self) -> None:
@@ -1448,7 +1497,8 @@ class Served:
                     pending += conn.recv(65_536)
                 pending = pending[length:]
                 self.requests.append((time.monotonic(), number, lines[0]))
-                message, drip = self.answers.pop(0)
+                message, drip, *wait = self.answers.pop(0)
+                time.sleep(wait[0] if wait else 0.0)
                 if not self._answer(conn, message, drip):
                     return
         except OSError:
@@ -1461,13 +1511,8 @@ class Served:
         for at in range(len(message) if drip is None else drip, len(message)):
             time.sleep(DRIP)
             try:
-                readable, _, _ = select.select([conn], [], [], 0)
-                shut = bool(readable) and not conn.recv(1024)
-                if not shut:
-                    conn.sendall(message[at : at + 1])
+                conn.sendall(message[at : at + 1])
             except OSError:
-                shut = True
-            if shut:
                 self.ended_at = time.monotonic()
                 self.ended.set()
                 return False
@@ -1552,20 +1597,78 @@ def test_a_request_held_in_name_resolution_never_reaches_the_server(scaled, monk
     made = on(served, host="localhost")
     took, raised, _ = timed(lambda: made.submit(intent()))
     ends_at_the_deadline(took, raised)
+    # The request left behind holds up no stop of the process.
+    behind = [t for t in threading.enumerate() if t.name == "alpaca-request"]
+    assert behind and all(t.daemon for t in behind)
     assert resolved.wait(5.0)
     # The abandoned request connects once the name resolves, and closes before it sends.
-    time.sleep(0.5)
+    connected(served, 1)
     assert served.requests == []
 
 
-def test_an_answer_dripped_on_a_reused_connection_ends_at_the_deadline(scaled) -> None:
-    """Then the next call to the host succeeds, on a fresh connection."""
+def connected(served: Served, count: int) -> None:
+    """Waits until the server has taken `count` connections, then a moment for a request on them."""
+    until = time.monotonic() + 2.0
+    while served.connections < count and time.monotonic() < until:
+        time.sleep(0.02)
+    assert served.connections >= count
+    time.sleep(0.3)
+
+
+def test_a_late_connection_is_judged_by_its_own_request_never_by_another_thread_s(
+    scaled, monkeypatch
+) -> None:
+    """A submit held in name resolution past its deadline sends nothing.
+
+    It sends nothing even while another call's request, still inside its own
+    deadline, runs on another thread, because each thread holds its own request.
+    """
+    resolve = socket.getaddrinfo
+    resolved = threading.Event()
+
+    def slow(host, *args, **kwargs):
+        if host == "localhost":
+            time.sleep(alpaca.CALL_DEADLINE + 0.5)
+            resolved.set()
+        return resolve(host, *args, **kwargs)
+
+    served = scaled((http(200, padded([])), 0), (http(200, body(an_order())), None))
+    monkeypatch.setattr(socket, "getaddrinfo", slow)
+    made = on(served, host="localhost")
+    submitting = threading.Thread(target=lambda: timed(lambda: made.submit(intent())), daemon=True)
+    submitting.start()
+    time.sleep(1.0)
+    took, raised, _ = timed(on(served).positions)
+    ends_at_the_deadline(took, raised)
+    assert resolved.is_set()
+    submitting.join(5.0)
+    connected(served, 2)
+    assert [line for _, _, line in served.requests] == [b"GET /v2/positions HTTP/1.1"]
+
+
+@pytest.fixture(params=["http", "https"])
+def scheme(request, tmp_path):
+    """No TLS, or a server's TLS context and a transport that trusts its certificate."""
+    if request.param == "http":
+        return None, RequestsTransport()
+    cert, context = certificate(tmp_path)
+    transport = RequestsTransport()
+    transport._session.verify = cert
+    return context, transport
+
+
+def test_an_answer_dripped_on_a_reused_connection_ends_at_the_deadline(scaled, scheme) -> None:
+    """Then the next call to the host succeeds, on a fresh connection.
+
+    Paper sends every call after a broker's first on a reused `https` connection.
+    """
+    tls, transport = scheme
     served = scaled(
         (http(200, b"[]"), None),
         (http(200, padded([])), 0),
         (http(200, b"[]"), None),
+        tls=tls,
     )
-    transport = RequestsTransport()
     made = on(served, transport=transport)
     made.positions()
     took, raised, returned = timed(made.positions)
@@ -1580,10 +1683,15 @@ def test_an_answer_dripped_on_a_reused_connection_ends_at_the_deadline(scaled) -
 def test_a_paged_read_on_the_reused_connection_keeps_its_first_page_at_the_deadline(
     scaled, call
 ) -> None:
+    """The first page drips its last bytes for over half the deadline, so the second has less."""
     first = full_page(call)
-    served = scaled((http(200, body(first)), None), (http(200, padded([])), 0))
+    page = http(200, body(first))
+    served = scaled((page, len(page) - 6), (http(200, padded([])), 0))
     made = on(served)
-    found = read(made, call)
+    found: list = []
+    took, _, _ = timed(lambda: found.append(read(made, call)))
+    assert alpaca.CALL_DEADLINE - 0.05 <= took <= alpaca.CALL_DEADLINE + SLACK
+    (found,) = found
     assert found.whole is False and [page.body for page in found.received] == [body(first)]
     if call == "open_orders":
         assert len(found.orders) == ORDER_PAGE
@@ -1594,10 +1702,35 @@ def test_a_paged_read_on_the_reused_connection_keeps_its_first_page_at_the_deadl
     ends_at_the_deadline(took, raised)
 
 
-def certificate(folder) -> tuple[str, ssl.SSLContext]:
-    """A throwaway certificate for 127.0.0.1, and a server's context that presents it."""
+def test_a_request_paused_on_a_reused_connection_sends_nothing_after_the_deadline(
+    scaled, scheme, monkeypatch
+) -> None:
+    """A submit held between taking its connection and writing writes nothing once shut down."""
+    tls, transport = scheme
+    served = scaled((http(200, b"[]"), None), (http(200, body(an_order())), None), tls=tls)
+    made = on(served, transport=transport)
+    made.positions()
+    held = alpaca._SecureConnection if tls else alpaca._Connection
+    request = held.request
+    woke = threading.Event()
+
+    def paused(self, *args, **kwargs):
+        time.sleep(alpaca.CALL_DEADLINE + 0.5)
+        woke.set()
+        return request(self, *args, **kwargs)
+
+    monkeypatch.setattr(held, "request", paused)
+    took, raised, _ = timed(lambda: made.submit(intent()))
+    ends_at_the_deadline(took, raised)
+    assert woke.wait(5.0)
+    time.sleep(0.5)
+    assert [line for _, _, line in served.requests] == [b"GET /v2/positions HTTP/1.1"]
+
+
+def certificate(folder, host: str = "127.0.0.1") -> tuple[str, ssl.SSLContext]:
+    """A throwaway certificate for `host`, and a server's context that presents it."""
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "127.0.0.1")])
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, host)])
     now = datetime.now(UTC)
     made = (
         x509.CertificateBuilder()
@@ -1608,7 +1741,11 @@ def certificate(folder) -> tuple[str, ssl.SSLContext]:
         .not_valid_before(now - timedelta(minutes=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(
-            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1"))]),
+            x509.SubjectAlternativeName(
+                [x509.IPAddress(ipaddress.ip_address(host))]
+                if host[0].isdigit()
+                else [x509.DNSName(host)]
+            ),
             critical=False,
         )
         .sign(key, hashes.SHA256())
@@ -1644,6 +1781,26 @@ def test_the_transport_sends_over_tls_as_paper_does(scaled, tmp_path) -> None:
     connection_ends(served, returned)
     assert made.positions().positions == {}
     assert [number for _, number, _ in served.requests] == [1, 2]
+
+
+@pytest.mark.parametrize("refused", ["untrusted", "another name"])
+def test_the_transport_refuses_a_server_whose_certificate_it_cannot_check(
+    scaled, tmp_path, refused
+) -> None:
+    """The key goes only to a server whose certificate names the host and is trusted.
+
+    The transport paper builds trusts only its own bundle, so a self-signed
+    certificate is refused. One trusted but issued to another name is refused too.
+    """
+    cert, context = certificate(tmp_path, "127.0.0.1" if refused == "untrusted" else "other.test")
+    served = scaled((http(200, b"[]"), None), tls=context)
+    transport = RequestsTransport()
+    if refused == "another name":
+        transport._session.verify = cert
+    with pytest.raises(BrokerUnavailable) as raised:
+        on(served, transport=transport).positions()
+    assert raised.value.error == "SSLError"
+    assert served.requests == []
 
 
 # Through the order path, gate and journal included

@@ -129,6 +129,11 @@ LIBRARIES: dict[str, str] = {
     "rfc8785": "core",
 }
 
+# The boxes beside its owner that may import a library. Alpaca's adapter hands
+# each socket urllib3's pools open or reuse to the call's deadline, so it
+# subclasses those pools under `requests`.
+ALSO: dict[str, frozenset[str]] = {"urllib3": frozenset({"brokers"})}
+
 # The submodules of `lake` that `data` may import, and nothing else of it:
 # the reader and its errors, the reader of a day before its seal, the
 # reader-file rule, the manifest, and the two modules whose errors the reader
@@ -297,7 +302,7 @@ class _Checker:
                     f"{', '.join(f'`{m}`' for m in sorted(LAKE_SUBMODULES))} of marketlake"
                 )
             return None
-        if owner is not None and importer != owner:
+        if owner is not None and importer != owner and importer not in ALSO.get(library, ()):
             return f"imports `{library}`, which only `{owner}` may import"
         if importer == "core" and owner is None:
             if library not in sys.stdlib_module_names and library not in CORE_LIBRARIES:

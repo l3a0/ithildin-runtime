@@ -15,9 +15,10 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    body. Each public call of `AlpacaBroker` ends within `CALL_DEADLINE`,
    counted from its start across every request it makes, every page of a
    paged read included. The deadline covers name resolution, the connect,
-   the TLS handshake, sending, and the whole answer, and a request past it
-   raises `BrokerUnavailable` and sends no byte after it. A test hands the
-   adapter another transport at this seam.
+   the TLS handshake, sending, and the whole answer. A request past it
+   raises `BrokerUnavailable` and writes no more of itself, though bytes
+   already handed to the network may still arrive. A test hands the adapter
+   another transport at this seam.
 3. **Only a listed set of calls goes out**, in `_CALLS`. None of them closes a
    position, replaces an order or writes the account's configuration, and
    `_Client` refuses any other before it sends anything.
@@ -215,7 +216,8 @@ class Transport(Protocol):
     It never sends a request twice, and never follows a redirect. `left` is
     the seconds the broker's call has left, in real time. The request ends
     within them, from name resolution to the answer's last byte, or raises
-    `PastDeadline` and sends no byte after them.
+    `PastDeadline` and writes no more of itself after them. Bytes it handed
+    to the network before may still arrive.
     """
 
     def send(
@@ -233,7 +235,8 @@ class PastDeadline(Exception):
     """A broker call's deadline passed before its request ended.
 
     It is none of the failures `_never_left` reads as nothing sent, so a
-    submit or a cancel that meets it is in doubt and never resent.
+    submit that meets it is in doubt, and a cancel that meets it has lost
+    its answer.
     """
 
 

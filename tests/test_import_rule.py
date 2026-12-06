@@ -19,6 +19,7 @@ import pytest
 
 from tests.support.import_rule import (
     ALLOWED,
+    ALSO,
     LAKE_SUBMODULES,
     LIBRARIES,
     NARROW,
@@ -334,7 +335,10 @@ def test_an_outside_library_elsewhere_fails(
     assert f"imports `{library}`, which only `{owner}` may import" in reason
 
 
-@pytest.mark.parametrize(("library", "owner"), sorted(LIBRARIES.items()))
+@pytest.mark.parametrize(
+    ("library", "owner"),
+    sorted([*LIBRARIES.items(), *((lib, box) for lib, boxes in ALSO.items() for box in boxes)]),
+)
 def test_an_outside_library_in_its_box_passes(tmp_path: Path, library: str, owner: str) -> None:
     root = _tree(tmp_path)
     module = NODES[owner].removeprefix(f"{PACKAGE}.") + ".client"
