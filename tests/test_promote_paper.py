@@ -869,8 +869,10 @@ def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers, said: str) 
     # the key in the answer the refusal reads, so a line that quotes that answer fails here.
     assert LEAK in answers.last
     assert LEAK not in str(refused.value) and "read-only" not in str(refused.value)
-    # Nor does a printed traceback of it show the failed read's own error.
-    assert LEAK not in "".join(traceback.format_exception(refused.value))
+    # Nor does a printed traceback of it show the failed read's own error. Python's two lines
+    # that join a chained error both say "above exception".
+    printed = "".join(traceback.format_exception(refused.value))
+    assert LEAK not in printed and "above exception" not in printed
     assert "../" not in answers.urls[-1]
 
 
