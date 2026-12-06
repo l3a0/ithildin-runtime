@@ -553,7 +553,7 @@ def test_a_pull_refused_over_a_switch_that_stands_names_the_console_and_no_write
     code = _main_on(account, argv, tools, out, err)
     said = out.getvalue() + err.getvalue()
     assert code == ithildin.REFUSED and store.blobs[key] == before and says in said
-    assert "write the switch blob by hand" not in said
+    assert "blob by hand" not in said
     if place == "paper":
         assert "Meanwhile, cancel each order still open at the broker's own console" in said
     else:
