@@ -20,6 +20,7 @@ import pytest
 from ithildinruntime.core import (
     CANCEL_LIMIT,
     SUITE,
+    BeforeClose,
     Halt,
     Mode,
     OrderIntent,
@@ -36,12 +37,20 @@ from ithildinruntime.core import (
 from ithildinruntime.execution import switch
 from ithildinruntime.execution.brokers.faults import (
     CancelFault,
+    CancelUntil,
     Faults,
     OrderFault,
     ReadFault,
 )
 from ithildinruntime.execution.suite import _Refused
-from ithildinruntime.journal import Journal, SuiteEndEntry, SuiteEntry, VerdictEntry, record_of
+from ithildinruntime.journal import (
+    REASON_LIMIT,
+    Journal,
+    SuiteEndEntry,
+    SuiteEntry,
+    VerdictEntry,
+    record_of,
+)
 from ithildinruntime.runtime import suite as command
 from ithildinruntime.runtime.suite import CANCEL_AT, SEND_BY, Suite
 from tests.support.send_world import CHAN, SendWorld
@@ -231,6 +240,8 @@ def test_3_a_suite_cancel_left_pending_reaches_the_kill_switchs_page_past_its_de
     deadline = cancel_deadline(held.cancel_at, DECIDED)
     assert deadline == to_utc(FULL, CANCEL_AT) + CANCEL_LIMIT
     assert switch._late(view, deadline, str) == ()
+    (settled,) = [r for r in records(made) if r["step"] == "settled"]
+    assert settled["said"].startswith(f"the cancel of {ID} did not settle by")
     ((name, page),) = switch._late(view, deadline + timedelta(microseconds=1), str)
     assert name == ID and f"past its deadline of {deadline:%Y-%m-%d %H:%M:%S} UTC" in page
 
@@ -529,6 +540,90 @@ def test_the_gate_checks_a_strategys_order_against_the_whole_accounts_book() -> 
     assert len(books) == 2 and books == [{GLD: Decimal(1)}] * 2
 
 
+# What the run measures of the broker
+
+
+def _measured(fault=None, **faults: object) -> tuple[int, list[dict]]:
+    """A `buy` whose broker fails as given, its exit code and its records.
+
+    `fault(n)` gives the reads to fail, where `n` counts the order lists read
+    before the run, so the run's own first list is `n + 1`.
+    """
+    made = world()
+    decided(made)
+    made.clock.at = STARTED
+    reads = {} if fault is None else fault(made.log.reads.get("orders", 0))
+    made.faults = Faults(reads=reads, **faults)  # type: ignore[arg-type]
+    code = suite(made).order("buy")
+    return code, records(made)
+
+
+def test_the_send_and_cancel_times_are_the_ones_542_names() -> None:
+    # #542's build audit: the order goes out by close−16 and is cancelled at close−13.
+    assert (SEND_BY, CANCEL_AT) == (BeforeClose(16), BeforeClose(13))
+    code, found = _measured()
+    assert code == 0
+    (cancel,) = [r for r in found if r["step"] == "cancel"]
+    at = datetime.fromisoformat(cancel["at"])
+    cutoff = close_of(FULL) - timedelta(minutes=13)
+    assert cutoff <= at <= cutoff + timedelta(seconds=5)
+    (lists,) = [r for r in found if r["step"] == "lists"]
+    assert len(lists["seconds"]) == 5 and lists["whole"] == [True] * 5
+
+
+def test_an_order_list_that_fails_while_the_order_lists_fails_the_run() -> None:
+    code, found = _measured(lambda n: {("orders", n + 1): LOOKUP})
+    assert code == 1
+    said = {r["step"]: r["said"] for r in found}
+    assert said["listed"].startswith("a read of the order list failed")
+    assert said["lists"].startswith("the longest of 5") and said["end"] == "the run took every step"
+
+
+def test_an_order_the_broker_never_lists_fails_the_run_and_is_still_cancelled() -> None:
+    # A short list leaves out its last row, which is the run's one order.
+    code, found = _measured(lambda n: {("orders", n + k): ReadFault.SHORT for k in range(1, 62)})
+    assert code == 1
+    said = {r["step"]: r["said"] for r in found}
+    assert said["listed"] == f"{ID} was not listed within 0:01:00"
+    assert said["settled"].startswith(f"{ID} is Cancelled")
+
+
+@pytest.mark.parametrize(
+    ("fault", "said"), [(LOOKUP, "a full order list failed"), (ReadFault.SHORT, "the longest of 5")]
+)
+def test_a_full_order_list_that_fails_or_comes_short_fails_the_run(fault, said) -> None:
+    code, found = _measured(lambda n: {("orders", n + 2): fault})
+    assert code == 1
+    (lists,) = [r for r in found if r["step"] == "lists"]
+    assert lists["said"].startswith(said)
+    assert fault is LOOKUP or lists["whole"] == [False, True, True, True, True]
+
+
+def test_an_order_the_broker_rejects_ends_the_run_at_once() -> None:
+    code, found = _measured(orders={ID: OrderFault.REJECT})
+    assert code == 1
+    assert [(r["step"], r["said"]) for r in found][1:] == [
+        ("send", f"{ID} is Rejected"),
+        ("end", "its order is Rejected"),
+    ]
+
+
+def test_a_cancel_that_halts_ends_the_run_with_no_end() -> None:
+    code, found = _measured(orders={ID: OrderFault.REJECT_LATER})
+    assert code == 1
+    assert [r["step"] for r in found][-1] == "cancel"
+    assert found[-1]["said"].startswith("the cancel halted")
+
+
+def test_a_cancel_confirmed_after_a_wait_is_looked_up_until_it_settles() -> None:
+    until = to_utc(FULL, CANCEL_AT) + timedelta(seconds=30)
+    fault = CancelUntil(CancelFault.LOSE_CONFIRMATION, until)
+    code, found = _measured(cancels={ID: fault})
+    said = {r["step"]: r["said"] for r in found}
+    assert said["cancel"] == f"{ID} is CancelSent"
+    assert said["settled"] == f"{ID} is Cancelled, 30 s after its cancel"
+
+
 # The run's checks
 
 
@@ -584,7 +679,7 @@ def test_a_run_past_its_send_time_once_journaled_abandons_its_order() -> None:
     [
         (Mode.SHADOW, 0, "done", "the paper account's, not shadow's"),
         (Mode.PAPER, 0, "", "a reason of 1 to"),
-        (Mode.PAPER, 0, "x" * 10_000, "a reason of 1 to"),
+        (Mode.PAPER, 0, "x" * (REASON_LIMIT + 1), "a reason of 1 to"),
         (Mode.PAPER, 1, "done", "is no contract-suite run"),
     ],
 )
@@ -596,6 +691,14 @@ def test_a_release_refuses_and_journals_nothing(mode, run, reason, said) -> None
     out = io.StringIO()
     assert suite(made, mode, out).release(run or suite_run, reason) == 2
     assert said in out.getvalue() and made.kinds() == before
+
+
+def test_a_release_takes_a_reason_of_the_longest_length() -> None:
+    made = world(Faults(orders={ID: OrderFault.LOSE_ANSWER}))
+    assert bought(made) == 1
+    (run,) = made.view().suites
+    assert suite(made).release(run, "x" * REASON_LIMIT) == 0
+    assert run in made.view().suite_ends
 
 
 def test_the_pages_step_compares_each_read_after_the_close() -> None:

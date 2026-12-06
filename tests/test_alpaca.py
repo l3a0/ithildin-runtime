@@ -717,6 +717,17 @@ def test_a_smaller_page_asks_for_that_many_rows_and_reads_every_page() -> None:
 
 
 @pytest.mark.parametrize(
+    "pages", [(1, 1), (ORDER_PAGE, RECORD_PAGE)], ids=["one row", "the most Alpaca serves"]
+)
+def test_a_page_at_either_end_of_what_alpaca_serves_is_taken(pages) -> None:
+    # One row a page is what the contract suite's `pages` step asks for unless told otherwise.
+    order_page, record_page = pages
+    AlpacaBroker(
+        ACCOUNT, KEY_ID, SECRET, BASE, Clock(AT), order_page=order_page, record_page=record_page
+    )
+
+
+@pytest.mark.parametrize(
     "pages",
     [(0, RECORD_PAGE), (ORDER_PAGE + 1, RECORD_PAGE), (ORDER_PAGE, 0), (1, RECORD_PAGE + 1)],
 )
