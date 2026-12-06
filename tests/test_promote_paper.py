@@ -16,6 +16,7 @@ import json
 import re
 import subprocess
 import sys
+import traceback
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
@@ -679,27 +680,52 @@ class Answers:
     def __init__(self, checks: object, flips: object) -> None:
         self.checks, self.flips = checks, flips
         self.urls: list[str] = []
+        self.last = ""
 
     def __call__(self, url: str, key: str) -> bytes:
         assert key == "read-only"
         self.urls.append(url)
         found = self.flips if "/flips/" in url else self.checks
+        self.last = str(found) if isinstance(found, Exception) else repr(found)
         if isinstance(found, Exception):
             raise found
-        return json.dumps(found).encode()
+        # Bytes go out as they are, for an answer that is not JSON.
+        return found if isinstance(found, bytes) else json.dumps(found).encode()
+
+
+# A key planted where a refusal could quote healthchecks.io's answer.
+LEAK = "hc-read-123456789012"
 
 
 def _check(name: str = CHECK, last: str | None = "2026-12-03T20:40:05+00:00") -> dict:
-    return {"name": name, "unique_key": "a1b2c3", "status": "up", "last_ping": last, "n_pings": 9}
+    # `desc` is the check's free text, so it carries the planted key too.
+    return {
+        "name": name,
+        "unique_key": "a1b2c3",
+        "status": "up",
+        "last_ping": last,
+        "n_pings": 9,
+        "desc": LEAK,
+    }
+
+
+def _flips(*flips: dict) -> dict:
+    """healthchecks.io's answer of a check's status changes: an object whose `flips` is the list.
+
+    Its code returns `JsonResponse({"flips": [...]})` from `hc/api/views.py`'s `flips`, and its
+    own `hc/api/tests/test_get_flips.py` pins `{"flips": []}`. Its API docs' example shows a bare
+    list, which the server never sends, and every promotion refused reading for one (#539).
+    """
+    return {"flips": list(flips)}
 
 
 def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
     answers = Answers(
         {"checks": [_check(), _check("ithildin-paper-paper")]},
-        [
+        _flips(
             {"timestamp": "2026-12-03T20:41:00+00:00", "up": 0},
             {"timestamp": "2026-12-03T20:50:00+00:00", "up": 1},
-        ],
+        ),
     )
     api = SCRIPT.Healthchecks("read-only", answers)
     check = api.find(CHECK)
@@ -711,31 +737,206 @@ def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
     )
 
 
+def _planted(**flip: object) -> dict:
+    """A status change carrying the planted key in a field the reader does not read."""
+    return {**flip, "planted": LEAK}
+
+
+def _read_write_check() -> dict:
+    """A check as healthchecks.io lists it under a key that is not read-only.
+
+    Its `Check.to_dict` gives `unique_key` only under a read-only key, and `uuid` and
+    `ping_url` otherwise.
+    """
+    check = {k: v for k, v in _check().items() if k != "unique_key"}
+    return {**check, "uuid": LEAK, "ping_url": LEAK}
+
+
+# Each refusal's whole line, as scripts/promote_paper.py writes it and the read-failed row of
+# docs/what-a-person-runs.md describes it. A test compares the whole line, so a line that
+# quotes anything of healthchecks.io's answer fails.
+NO_LIST = f"healthchecks.io's answer of {CHECK}'s status changes holds no list"
+UNREAD = f"a status change of {CHECK} cannot be read"
+NO_CHECKS = "healthchecks.io's list of checks holds no checks"
+NO_KEY = f"healthchecks.io gave {CHECK} no unique key"
+NO_CHECKS_READ = "healthchecks.io did not answer a read of the checks"
+NO_FLIPS_READ = f"healthchecks.io did not answer a read of {CHECK}'s status changes"
+
+
+def _named(count: int) -> str:
+    return f"healthchecks.io holds {count} checks named {CHECK}, not one"
+
+
 @pytest.mark.parametrize(
-    "answers",
+    ("answers", "said"),
     [
-        Answers({"checks": []}, []),
-        Answers({"checks": [_check(), _check()]}, []),
-        Answers(OSError("no answer"), []),
-        Answers({"checks": [_check(last="yesterday")]}, []),
-        Answers({"checks": [_check()]}, [{"timestamp": "x", "up": 0}]),
-        Answers({"checks": [_check()]}, {"flips": []}),
-        Answers({"checks": [{**_check(), "unique_key": "../x"}]}, []),
-        Answers({"checks": [_check()]}, OSError("401 for key hc-read-123456789012")),
+        (Answers({"checks": [_check("ithildin-paper-paper")]}, _flips()), _named(0)),
+        (Answers({"checks": [_check(), _check()]}, _flips()), _named(2)),
+        # A check that is not an object reads as no check of that name.
+        (Answers({"checks": [LEAK]}, _flips()), _named(0)),
+        (Answers([_check()], _flips()), NO_CHECKS),
+        (Answers({"error": LEAK}, _flips()), NO_CHECKS),
+        (Answers({"checks": {"name": CHECK, "desc": LEAK}}, _flips()), NO_CHECKS),
+        (
+            Answers(OSError(f"no answer for {LEAK}"), _flips()),
+            NO_CHECKS_READ,
+        ),
+        (Answers(b"<html>" + LEAK.encode(), _flips()), NO_CHECKS_READ),
+        (
+            Answers({"checks": [_check(last=LEAK)]}, _flips()),
+            f"healthchecks.io gave {CHECK} a last ping it cannot read",
+        ),
+        (
+            Answers({"checks": [{**_check(), "unique_key": "../" + LEAK}]}, _flips()),
+            NO_KEY,
+        ),
+        # A key that is not read-only lists a check with no unique key and with its ping address.
+        (Answers({"checks": [_read_write_check()]}, _flips()), NO_KEY),
+        (Answers({"checks": [{**_check(), "unique_key": ""}]}, _flips()), NO_KEY),
+        (
+            Answers({"checks": [{**_check(), "last_ping": 0}]}, _flips()),
+            f"healthchecks.io gave {CHECK} a last ping it cannot read",
+        ),
+        (Answers({"checks": [_check()]}, _flips(_planted(timestamp="x", up=0))), UNREAD),
+        (Answers({"checks": [_check()]}, _flips({"timestamp": LEAK, "up": 0})), UNREAD),
+        (
+            Answers(
+                {"checks": [_check()]}, _flips(_planted(timestamp="2026-12-03T20:41:00", up=0))
+            ),
+            UNREAD,
+        ),
+        (Answers({"checks": [_check()]}, _flips(_planted(timestamp=AT.isoformat(), up=2))), UNREAD),
+        (Answers({"checks": [_check()]}, _flips(LEAK)), UNREAD),
+        # A change with a time and no direction, or a null one, is no reading of up or down.
+        (Answers({"checks": [_check()]}, _flips(_planted(timestamp=AT.isoformat()))), UNREAD),
+        (
+            Answers({"checks": [_check()]}, _flips(_planted(timestamp=AT.isoformat(), up=None))),
+            UNREAD,
+        ),
+        (Answers({"checks": [_check()]}, [_planted(timestamp=AT.isoformat(), up=0)]), NO_LIST),
+        (Answers({"checks": [_check()]}, {"error": LEAK}), NO_LIST),
+        (Answers({"checks": [_check()]}, {"flips": None, "error": LEAK}), NO_LIST),
+        (Answers({"checks": [_check()]}, {"flips": {}, "error": LEAK}), NO_LIST),
+        (
+            Answers({"checks": [_check()]}, {"flips": _planted(timestamp=AT.isoformat(), up=0)}),
+            NO_LIST,
+        ),
+        (Answers({"checks": [_check()]}, {"flips": LEAK}), NO_LIST),
+        (Answers({"checks": [_check()]}, LEAK), NO_LIST),
+        (
+            Answers({"checks": [_check()]}, OSError(f"401 for key {LEAK}")),
+            NO_FLIPS_READ,
+        ),
     ],
-    ids=["none", "two", "no-answer", "bad-last-ping", "bad-flip", "not-a-list", "path", "leak"],
+    ids=[
+        "none",
+        "two",
+        "check-not-object",
+        "checks-bare-list",
+        "no-checks",
+        "checks-not-list",
+        "no-answer",
+        "not-json",
+        "bad-last-ping",
+        "path",
+        "no-unique-key",
+        "empty-unique-key",
+        "last-ping-not-text",
+        "bad-flip",
+        "flip-leak",
+        "flip-without-zone",
+        "bad-up",
+        "flip-not-object",
+        "flip-without-up",
+        "flip-null-up",
+        "bare-list",
+        "no-flips",
+        "null-flips",
+        "empty-object-flips",
+        "flips-not-list",
+        "flips-leak",
+        "not-an-object",
+        "leak",
+    ],
 )
-def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers) -> None:
+def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers, said: str) -> None:
     api = SCRIPT.Healthchecks("read-only", answers)
     with pytest.raises(Refused) as refused:
         api.downs(api.find(CHECK), AT)
     assert refused.value.reason is Reason.READ_FAILED
-    # A refusal names the read, never healthchecks.io's own words, which can carry a key.
-    assert "123456789012" not in str(refused.value) and "../" not in answers.urls[-1]
+    assert refused.value.why == said
+    # A refusal names the read, never healthchecks.io's own words or the key. Every case plants
+    # the key in the answer the refusal reads, so a line that quotes that answer fails here.
+    assert LEAK in answers.last
+    assert LEAK not in str(refused.value) and "read-only" not in str(refused.value)
+    # Nor does a printed traceback of it show the failed read's own error. Python's two lines
+    # that join a chained error both say "above exception".
+    printed = "".join(traceback.format_exception(refused.value))
+    assert LEAK not in printed and "above exception" not in printed
+    assert "../" not in answers.urls[-1]
+
+
+@pytest.mark.parametrize(
+    ("answers", "said"),
+    [
+        (Answers({}, _flips()), NO_CHECKS),
+        # A project whose checks were all deleted.
+        (Answers({"checks": []}, _flips()), _named(0)),
+        (Answers(None, _flips()), NO_CHECKS),
+        (Answers({"checks": [_check()]}, {}), NO_LIST),
+        (Answers({"checks": [_check()]}, []), NO_LIST),
+        (Answers({"checks": [_check()]}, None), NO_LIST),
+        (Answers({"checks": [_check()]}, _flips({})), UNREAD),
+    ],
+    ids=[
+        "empty-checks",
+        "empty-checks-list",
+        "null-checks",
+        "empty-flips",
+        "empty-bare-list",
+        "null-flips-answer",
+        "empty-flip",
+    ],
+)
+def test_an_empty_answer_from_healthchecks_refuses(answers: Answers, said: str) -> None:
+    # An empty answer holds nothing to quote, so it sits apart from the planted-key cases, and
+    # still refuses rather than reading as no checks or no status changes.
+    api = SCRIPT.Healthchecks("read-only", answers)
+    with pytest.raises(Refused) as refused:
+        api.downs(api.find(CHECK), AT)
+    assert refused.value.reason is Reason.READ_FAILED
+    assert refused.value.why == said
+
+
+def test_no_status_change_reads_as_no_down() -> None:
+    # healthchecks.io answers `{"flips": []}` for a night with no change, as its own tests pin.
+    api = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, _flips()))
+    assert api.downs(api.find(CHECK), AT) == []
+
+
+def test_the_job_promotes_through_healthchecks_io_s_own_answers(world: World) -> None:
+    # The job's own reader, fed the shape healthchecks.io sends, in place of the stand-in.
+    world.checks = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, _flips()))
+    assert world.promote() == 0 and _pin(world) == DIGEST
+
+
+def test_the_job_refuses_an_answer_healthchecks_io_never_sends(world: World) -> None:
+    # The docs' bare list, through the job's own reader, writes nothing and reports read-failed.
+    world.checks = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, []))
+    assert world.promote() == 1
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
+
+
+def test_the_job_waits_on_a_down_healthchecks_io_reports(world: World, capsys) -> None:
+    down = _flips({"timestamp": "2026-12-03T20:41:00+00:00", "up": 0})
+    world.checks = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, down))
+    assert world.promote() == 0
+    assert "dead-man check went down at 2026-12-03T20:41:00+00:00" in capsys.readouterr().out
+    assert world.reports == [None] and _pin(world) is None
 
 
 def test_a_down_at_the_session_s_first_expected_time_counts() -> None:
-    answers = Answers({"checks": [_check()]}, [{"timestamp": AT.isoformat(), "up": 0}])
+    answers = Answers({"checks": [_check()]}, _flips({"timestamp": AT.isoformat(), "up": 0}))
     api = SCRIPT.Healthchecks("read-only", answers)
     assert api.downs(api.find(CHECK), AT) == [AT]
     assert api.downs(api.find(CHECK), AT + timedelta(seconds=1)) == []
