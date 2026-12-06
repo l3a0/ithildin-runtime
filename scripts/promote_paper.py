@@ -41,8 +41,8 @@ makes, and step 7's reads of GitHub and `git`. It takes these in this order.
 12. **Paper's pin names the digest.**
 
 Runs take turns in promote.yml's `promote-paper` concurrency group, which cancels none
-halfway. Each run reports to the promotion check: a 1 to `Ran`, and for a refusal a 1 to
-`Refused` with the reason as its dimension, so the page's first line names it.
+halfway. Each run that reaches the steps reports to the promotion check: a 1 to `Ran`, and for
+a refusal a 1 to `Refused` with the reason as its dimension, so the page's first line names it.
 
 A public repository's logs are readable by anyone, so it prints only a pass for each step,
 or one line naming the step that refused and why in words of its own, and never what the

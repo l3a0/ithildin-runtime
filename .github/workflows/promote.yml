@@ -19,7 +19,7 @@
 # stop, 17:30 New York time, under either clock, and 12:45 UTC precedes the next session's
 # timer, 09:00 New York time, under either clock. A run is safe to repeat: once paper has
 # taken a digest, every later run writes nothing. The promotion check pages a day with no
-# run. GitHub also turns a public repository's schedules off after 60 days with no activity,
+# report, which a night whose every slot GitHub started inside paper's session hours can be. GitHub also turns a public repository's schedules off after 60 days with no activity,
 # which the same check pages.
 
 name: Promote
