@@ -42,6 +42,7 @@ from ithildinruntime.journal import (
     KINDS,
     PERSON_KINDS,
     RAW_LIMIT,
+    REASON_LIMIT,
     AbandonedEntry,
     AckEntry,
     CancelAnswerEntry,
@@ -210,6 +211,7 @@ SAMPLES: tuple[Record, ...] = (
 )
 
 TAKEOVER = SAMPLES[-12]
+SUITE_RUN, SUITE_END = SAMPLES[-2], SAMPLES[-1]
 
 
 def test_every_kind_has_a_sample() -> None:
@@ -665,6 +667,42 @@ BIG = b"x" * RAW_LIMIT
                 ({"holder": None}, "it names a holder and no expiry, or an expiry and no holder"),
                 ({"holder": None, "expired": None}, None),
                 ({"orders": BlobRef("k", "a" * 63)}, "the key 'k' and SHA-256 .* name no blob"),
+            )
+        ),
+        # A suite run's bounds, each one step inside where it has one: a run with no orders, a
+        # stress strategy that is no strategy's name or is the suite's own, a start with a
+        # fraction of a second no order id holds, a decision no journal holds, and an order for
+        # zero shares.
+        *(
+            (dataclasses.replace(SUITE_RUN, **changes), past)
+            for changes, past in (
+                ({"orders": ()}, "it plans no order"),
+                ({"stress": SUITE}, "it names no strategy whose stress record stands behind"),
+                ({"stress": "a b"}, "it names no strategy whose stress record stands behind"),
+                ({"stress": OTHER}, None),
+                (
+                    {"started_at": AT + timedelta(microseconds=1)},
+                    "its start carries a fraction of a second, which no order id holds",
+                ),
+                ({"decision": 1}, None),
+                ({"decision": 0}, "it names entry 0, which no journal holds"),
+                ({"orders": (planned(1, 0, GLD, SUITE, at=AT),)}, "is for zero shares"),
+                ({"orders": (planned(1, "-0.0", GLD, SUITE, at=AT),)}, "is for zero shares"),
+            )
+        ),
+        # A suite run's end: a run no journal holds, no reason, and a reason one character past
+        # the limit, each beside the value one step inside.
+        *(
+            (dataclasses.replace(SUITE_END, **changes), past)
+            for changes, past in (
+                ({"run": 1}, None),
+                ({"run": 0}, "it names entry 0, which no journal holds"),
+                ({"reason": ""}, "it gives no reason"),
+                ({"reason": "r" * REASON_LIMIT}, None),
+                (
+                    {"reason": "r" * (REASON_LIMIT + 1)},
+                    f"its reason has {REASON_LIMIT + 1} characters, more than {REASON_LIMIT}",
+                ),
             )
         ),
     ],
