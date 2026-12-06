@@ -1,12 +1,12 @@
 """Paper's promotion job, for #398: a promotion, each refusal, a re-run, and the job.
 
-scripts/promote_paper.py runs only on promote.yml's schedule, with the promotion role, so no
-pull request runs it. These drive it over two folder stores standing in for shadow's and
-paper's buckets, a stand-in for healthchecks.io's read-only API, and one for gh, and write
-every record shadow's runtime writes with the runtime's own types and encoder, so a renamed
-field fails here. One records every call a promotion makes to either store, and holds each
-against the promotion role's policy file and shadow's bucket's grant, so a step that starts a
-new read fails here rather than on paper's first night.
+scripts/promote_paper.py runs only on promote.yml's schedule or the owner's dispatch on `main`,
+with the promotion role, so no pull request runs it. These drive it over two folder stores
+standing in for shadow's and paper's buckets, a stand-in for healthchecks.io's read-only API,
+and one for gh, and write every record shadow's runtime writes with the runtime's own types and
+encoder, so a renamed field fails here. One records every call a promotion makes to either
+store, and holds each against the promotion role's policy file and shadow's bucket's grant, so a
+step that starts a new read fails here rather than on paper's first night.
 """
 
 from __future__ import annotations
@@ -968,10 +968,11 @@ def test_the_workflow_masks_the_account_id() -> None:
     assert login["with"]["mask-aws-account-id"] is True
 
 
-def test_the_workflow_runs_the_script_on_its_schedule_alone() -> None:
+def test_the_workflow_runs_the_script_on_its_schedule_and_an_input_free_dispatch() -> None:
     loaded = _promote_job()
     # PyYAML reads the key `on` as True.
-    assert set(loaded[True]) == {"schedule"}
+    assert set(loaded[True]) == {"schedule", "workflow_dispatch"}
+    assert loaded[True]["workflow_dispatch"] is None
     (job,) = loaded["jobs"].values()
     assert job["environment"] == "paper-promotion"
     assert job["concurrency"] == {"group": "promote-paper", "cancel-in-progress": False}
@@ -1472,11 +1473,86 @@ def test_a_run_whose_commit_is_not_main_s_head_reaches_no_store(monkeypatch, cap
 
     monkeypatch.setattr(SCRIPT, "runs_main_head", head)
     monkeypatch.setattr(SCRIPT, "_client", no_client)
-    assert SCRIPT.main([REPO]) == 1
+    # A Sunday, so the session-hours check passes whenever the suite runs.
+    sunday = datetime(2026, 12, 6, 19, 40, tzinfo=UTC)
+    assert SCRIPT.main([REPO], now=lambda: sunday) == 1
     assert asked == [(REPO, COMMIT)]
     assert "not main's head" in capsys.readouterr().out
     monkeypatch.delenv("COMMIT")
-    assert SCRIPT.main([REPO]) == 1 and asked == [(REPO, COMMIT)]
+    assert SCRIPT.main([REPO], now=lambda: sunday) == 1 and asked == [(REPO, COMMIT)]
+
+
+@pytest.mark.parametrize(
+    ("at", "inside"),
+    [
+        # Monday 2026-12-07, New York on standard time, UTC−5.
+        (datetime(2026, 12, 7, 13, 59, 59, tzinfo=UTC), False),
+        (datetime(2026, 12, 7, 14, 0, tzinfo=UTC), True),
+        (datetime(2026, 12, 7, 22, 29, 59, tzinfo=UTC), True),
+        (datetime(2026, 12, 7, 22, 30, tzinfo=UTC), False),
+        # Friday 2026-07-03, a market holiday on daylight time, UTC−4: the timers still run.
+        (datetime(2026, 7, 3, 13, 0, tzinfo=UTC), True),
+        (datetime(2026, 7, 3, 21, 30, tzinfo=UTC), False),
+        # Saturday and Sunday run no session.
+        (datetime(2026, 12, 5, 15, 0, tzinfo=UTC), False),
+        (datetime(2026, 12, 6, 19, 40, tzinfo=UTC), False),
+        # 23:00 UTC on a Friday is 18:00 in New York, after the stop.
+        (datetime(2026, 12, 4, 23, 0, tzinfo=UTC), False),
+    ],
+    ids=["before-timer", "at-timer", "before-stop", "at-stop", "holiday", "holiday-after",
+         "saturday", "sunday", "first-slot"],
+)  # fmt: skip
+def test_no_run_promotes_inside_paper_s_session_hours(at: datetime, inside: bool) -> None:
+    assert SCRIPT.in_session_hours(at) is inside
+
+
+def test_every_scheduled_slot_falls_outside_paper_s_session_hours() -> None:
+    # A whole year of slots, under both of New York's clocks, at their cron times.
+    slots = [
+        datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=d, hours=h, minutes=m)
+        for d in range(365) for h in (23, *range(13)) for m in (0, 15, 30, 45)
+    ]  # fmt: skip
+    crons = [entry["cron"] for entry in _promote_job()[True]["schedule"]]
+    assert crons == ["*/15 23 * * *", "*/15 0-12 * * *"]
+    assert not [at for at in slots if SCRIPT.in_session_hours(at)]
+
+
+def test_a_clock_with_no_zone_is_refused() -> None:
+    with pytest.raises(ValueError, match="zone"):
+        SCRIPT.in_session_hours(datetime(2026, 12, 7, 15, 0))
+
+
+def test_a_run_inside_paper_s_session_hours_reaches_nothing(monkeypatch, capsys) -> None:
+    for name, value in (("RUN", "1-1"), ("COMMIT", COMMIT), ("HEALTHCHECKS_READ_KEY", "k")):
+        monkeypatch.setenv(name, value)
+
+    def no_head(repo: str, commit: str) -> bool:
+        raise AssertionError("a run inside session hours asked GitHub for main's head")
+
+    def no_client(name: str) -> None:
+        raise AssertionError(f"a run inside session hours made a {name} client")
+
+    monkeypatch.setattr(SCRIPT, "runs_main_head", no_head)
+    monkeypatch.setattr(SCRIPT, "_client", no_client)
+    monday_noon = datetime(2026, 12, 7, 17, 0, tzinfo=UTC)
+    assert SCRIPT.main([REPO], now=lambda: monday_noon) == 1
+    out = capsys.readouterr().out
+    assert "inside paper's session hours, 09:00 to 17:30 New York time" in out
+
+
+def test_a_run_outside_paper_s_session_hours_goes_on_to_the_head_check(monkeypatch) -> None:
+    for name, value in (("RUN", "1-1"), ("COMMIT", COMMIT), ("HEALTHCHECKS_READ_KEY", "k")):
+        monkeypatch.setenv(name, value)
+    asked: list[tuple[str, str]] = []
+
+    def head(repo: str, commit: str) -> bool:
+        asked.append((repo, commit))
+        return False
+
+    monkeypatch.setattr(SCRIPT, "runs_main_head", head)
+    sunday = datetime(2026, 12, 6, 19, 40, tzinfo=UTC)
+    assert SCRIPT.main([REPO], now=lambda: sunday) == 1
+    assert asked == [(REPO, COMMIT)]
 
 
 def test_the_apply_check_names_each_job_it_requires(world: World) -> None:

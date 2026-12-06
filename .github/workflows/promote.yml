@@ -1,11 +1,13 @@
-# The promotion job: on a schedule each night, promote shadow's healthy release to paper, or
-# refuse to, through scripts/promote_paper.py, whose docstring lists its steps.
+# The promotion job: on a schedule each night, or when the owner dispatches it, promote
+# shadow's healthy release to paper, or refuse to, through scripts/promote_paper.py, whose
+# docstring lists its steps.
 #
-# It runs on a schedule alone, with no manual dispatch and no input naming a digest, so a
-# digest reaches paper only through an owner's merge, as docs/architecture/07-deployment.md's
-# environment rule 1 says. It never runs on `pull_request_target`, `workflow_run`, `issues`
-# or `issue_comment`, checks out only `main`'s head, which a scheduled run starts from, and
-# reads no event payload.
+# It takes no input, so it can name no digest, and a digest reaches paper only through an
+# owner's merge, as docs/architecture/07-deployment.md's environment rule 1 says. The script
+# refuses any run inside paper's session hours, so a dispatch cannot pick a time the schedule
+# avoids. It never runs on `pull_request_target`, `workflow_run`, `issues` or
+# `issue_comment`, checks out only `main`'s head, which a scheduled run and a dispatch on
+# `main` both start from, and reads no event payload.
 #
 # The promotion role trusts this file on main in the `paper-promotion` GitHub environment
 # alone, and `promote` is the one job here that runs there. That environment also holds
@@ -26,13 +28,15 @@ on:
   schedule:
     - cron: "*/15 23 * * *"
     - cron: "*/15 0-12 * * *"
+  # No inputs, so a dispatch runs the same steps on the same digest a scheduled slot would.
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
   promote:
-    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 30
     environment: paper-promotion
