@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from types import MappingProxyType
 
 from ithildinruntime.core import (
+    UNNAMED,
     BlobRef,
     BrokerOrder,
     BrokerRecord,
@@ -48,6 +49,7 @@ from ithildinruntime.core import (
     is_halt_firing,
     is_name,
     is_sha256,
+    is_switch_name,
     shows_instrument,
 )
 
@@ -89,8 +91,10 @@ __all__ = [
     "StrategyOffEntry",
     "StrategyOnEntry",
     "SwitchClearEntry",
+    "SwitchClearNamedEntry",
     "SwitchDoneEntry",
     "SwitchPullEntry",
+    "SwitchPullNamedEntry",
     "TakeoverEntry",
     "UnmatchedFillEntry",
     "UnmatchedOrderEntry",
@@ -114,6 +118,8 @@ _FIRING = re.compile(r"[0-9a-f]{32}")
 # The most characters a person's reason keeps, and the form of the ARN STS gives a caller.
 REASON_LIMIT = 1_000
 _ARN = re.compile(r"arn:aws[a-z-]*:(iam|sts)::[0-9]{12}:[A-Za-z0-9+=,.@_/:-]{1,1900}")
+# A pull's random value, as a named kill switch entry keeps it: lower case hex, 1 to 64 digits.
+_NONCE = re.compile(r"[0-9a-f]{1,64}")
 # How much of a value from outside a halt shows, since its reason is stored and sent.
 _SHOWN = 80
 # What an answer to a `row_cancel` comes to. Only `open` leaves the cancel pending.
@@ -645,6 +651,60 @@ class SwitchClearEntry:
 
 
 @dataclass(frozen=True)
+class SwitchPullNamedEntry:
+    """A person pulled the account's kill switch under a name, as one entry among others.
+
+    #533's `switch pull` writes it, and this release reads it first. It moves
+    nothing in the book, because the blob is what stops trading.
+    `journal/switch.py`'s fold reads it to say which entries stand.
+
+    - `switch` and `pulled_at` name the version the command wrote, as
+      `switch_done` names a pull.
+    - `name` is the entry's name, in the form `core.is_switch_name` takes, and
+      never `unnamed`, the name the pulls from before named entries stand under.
+    - `nonce` is the pull's random value, in lower case hex, which a retry of
+      the same run recognises its entry by.
+    - `created` is true only where the command's own write created the blob
+      and `switch` names the version that write made, so nothing stood before
+      it. Where the read back finds a version another cause wrote over it,
+      `created` is false, since a pull stored between the two still stands.
+    - `reason` is the person's account of why, and `by` the ARN STS gave for
+      the login that ran the command.
+
+    A retry recognises its entry by `(switch, pulled_at, name, nonce)`, since
+    two pulls under one name can read back and journal the same version.
+    """
+
+    switch: str
+    pulled_at: datetime
+    name: str
+    nonce: str
+    created: bool
+    reason: str
+    by: str
+
+
+@dataclass(frozen=True)
+class SwitchClearNamedEntry:
+    """A person cleared the switch's entry `name`, on the version `switch` and `pulled_at` name.
+
+    #533's `switch clear` writes it before it rewrites the blob without the
+    entry or deletes it, and this release reads it first. It moves nothing in
+    the book. `nonce` is the newest random value the entry held when the
+    command read it, in lower case hex, and empty where the entry held none,
+    such as a body written by hand. A retry recognises its entry by
+    `(switch, pulled_at, name)`.
+    """
+
+    switch: str
+    pulled_at: datetime
+    name: str
+    nonce: str
+    reason: str
+    by: str
+
+
+@dataclass(frozen=True)
 class StrategyOffEntry:
     """A person switched one strategy off, by the `off.json` its tag and stored time name.
 
@@ -735,6 +795,8 @@ Record = (
     | SwitchClearEntry
     | StrategyOffEntry
     | StrategyOnEntry
+    | SwitchPullNamedEntry
+    | SwitchClearNamedEntry
 )
 
 KINDS: Mapping[str, type] = MappingProxyType(
@@ -775,6 +837,8 @@ KINDS: Mapping[str, type] = MappingProxyType(
         "switch_clear": SwitchClearEntry,
         "strategy_off": StrategyOffEntry,
         "strategy_on": StrategyOnEntry,
+        "switch_pull_named": SwitchPullNamedEntry,
+        "switch_clear_named": SwitchClearNamedEntry,
     }
 )
 # The kinds only a person writes, through `runtime.ithildin`, and the one list of them. None moves
@@ -787,6 +851,8 @@ PERSON_KINDS: tuple[type, ...] = (
     SwitchClearEntry,
     StrategyOffEntry,
     StrategyOnEntry,
+    SwitchPullNamedEntry,
+    SwitchClearNamedEntry,
 )
 _NAMES: Mapping[type, str] = MappingProxyType({kind: name for name, kind in KINDS.items()})
 
@@ -949,6 +1015,29 @@ def _past_bounds(record: Record) -> Iterator[str]:
         case SwitchPullEntry() | SwitchClearEntry():
             if not record.switch:
                 yield "it names no tag"
+            yield from _person(record.reason, record.by)
+        case SwitchPullNamedEntry() | SwitchClearNamedEntry():
+            # A runtime role may create any kind under the account's journal, so a name or a
+            # nonce holding a newline or a shell character could otherwise reach `status` and a
+            # command the tool prints. Neither is shown, since it could be any text.
+            if not record.switch:
+                yield "it names no tag"
+            if record.pulled_at.microsecond:
+                # The fold orders versions by stored time to the second, so a time finer than
+                # the store gives would never meet the version a clear names in its second.
+                yield "its stored time is not a whole second"
+            if not is_switch_name(record.name):
+                yield "its name is not 1 to 64 lowercase letters, digits and hyphens"
+            elif isinstance(record, SwitchPullNamedEntry) and record.name == UNNAMED:
+                # `unnamed` holds the pulls from before named entries, which a person clears by
+                # that name. A pull under it would be cleared with them, and by today's clear.
+                yield "its name is the one the pulls from before named entries stand under"
+            if isinstance(record, SwitchClearNamedEntry) and not record.nonce:
+                # A clear of an entry that held no random value, such as the hand route's
+                # `uuidgen` body read as `unnamed`, says so rather than journal one it never held.
+                pass
+            elif _NONCE.fullmatch(record.nonce) is None:
+                yield "its nonce is not 1 to 64 lower case hex digits"
             yield from _person(record.reason, record.by)
         case StrategyOffEntry() | StrategyOnEntry():
             if not is_name(record.strategy):

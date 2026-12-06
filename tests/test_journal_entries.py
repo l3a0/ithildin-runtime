@@ -72,8 +72,10 @@ from ithildinruntime.journal import (
     StrategyOffEntry,
     StrategyOnEntry,
     SwitchClearEntry,
+    SwitchClearNamedEntry,
     SwitchDoneEntry,
     SwitchPullEntry,
+    SwitchPullNamedEntry,
     TakeoverEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -83,6 +85,7 @@ from ithildinruntime.journal import (
     is_writer,
     kind_of,
     record_of,
+    standing_pulls,
 )
 from tests.support.journals import (
     ACCOUNT,
@@ -202,14 +205,16 @@ SAMPLES: tuple[Record, ...] = (
     SwitchClearEntry('"switch-2"', AT, "the drill is done", BY),
     StrategyOffEntry(CHAN, '"off-1"', AT, "a fault in its data", BY),
     StrategyOnEntry(CHAN, '"off-1"', AT, "its data is mended", BY),
+    SwitchPullNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, True, "a drill", BY),
+    SwitchClearNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, "the drill is done", BY),
 )
 
-TAKEOVER = SAMPLES[-10]
+TAKEOVER = next(record for record in SAMPLES if isinstance(record, TakeoverEntry))
 
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 36
+    assert len(KINDS) == 38
 
 
 # Acceptance 1: each kind there and back.
@@ -276,6 +281,8 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         SwitchClearEntry('"switch-2"', AT, "the drill is done", BY),
         StrategyOffEntry(CHAN, '"off-1"', AT, "a fault in its data", BY),
         StrategyOnEntry(CHAN, '"off-1"', AT, "its data is mended", BY),
+        SwitchPullNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, True, "a drill", BY),
+        SwitchClearNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, "the drill is done", BY),
     ]
     # A cancel by the broker's id of the unmatched order "x1", and the answer that settles it.
     row = len(given) + 1
@@ -623,6 +630,48 @@ BIG = b"x" * RAW_LIMIT
         (ClearEntry("1", "a" * 63, "r", BY), "its release blob's SHA-256 is none"),
         (ClearEntry("1", "A" * 64, "r", BY), "its release blob's SHA-256 is none"),
         (ClearEntry("1", None, "", BY), "it gives no reason"),
+        *(
+            (dataclasses.replace(named, **changes), past)
+            for named in (
+                SwitchPullNamedEntry('"t"', AT, "a", "0", False, "r", BY),
+                SwitchClearNamedEntry('"t"', AT, "a", "0", "r", BY),
+            )
+            for changes, past in (
+                ({"name": "a" * 64}, None),
+                ({"name": "drill-a-2"}, None),
+                ({"name": "0-a"}, None),
+                ({"nonce": "0123456789abcdef" * 4}, None),
+                ({"name": "a" * 65}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": ""}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": "Drill"}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": "a\nb"}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": "a;b"}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": "a b"}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": "a_b"}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": "a\n"}, "its name is not 1 to 64 lowercase letters"),
+                ({"name": "-a"}, "its name is not 1 to 64 lowercase letters"),
+                ({"nonce": "0" * 65}, "its nonce is not 1 to 64 lower case hex digits"),
+                ({"nonce": "0F"}, "its nonce is not 1 to 64 lower case hex digits"),
+                ({"nonce": "0g"}, "its nonce is not 1 to 64 lower case hex digits"),
+                ({"nonce": "00\n"}, "its nonce is not 1 to 64 lower case hex digits"),
+                ({"switch": ""}, "it names no tag"),
+                ({"pulled_at": AT.replace(microsecond=1)}, "its stored time is not a whole second"),
+                ({"reason": ""}, "it gives no reason"),
+                ({"by": "me"}, "it names no caller's ARN"),
+            )
+        ),
+        # A person clears the pulls from before named entries by `unnamed`, which no pull takes.
+        (SwitchClearNamedEntry('"t"', AT, "unnamed", "0", "r", BY), None),
+        # A clear of an entry that held no random value journals none, and a pull always has one.
+        (SwitchClearNamedEntry('"t"', AT, "unnamed", "", "r", BY), None),
+        (
+            SwitchPullNamedEntry('"t"', AT, "a", "", False, "r", BY),
+            "its nonce is not 1 to 64 lower case hex digits",
+        ),
+        (
+            SwitchPullNamedEntry('"t"', AT, "unnamed", "0", False, "r", BY),
+            "its name is the one the pulls from before named entries stand under",
+        ),
         (HoldEntry("execution-book_differs-20261001T194000Z-1", "r"), None),
         (HoldEntry("1", "r"), "it names no account halt's firing"),
         (HoldEntry("chan/a-b-20261001T194000Z-1", "r"), "it names no account halt's firing"),
@@ -1011,6 +1060,26 @@ def _committed() -> list[tuple[Record, datetime]]:
             "its data is mended",
             BY,
         ),
+        # A person's pull of the kill switch under a name, on a blob it created, and the clear of
+        # that name, appended after entry 80 so no earlier entry is written again. #533 writes
+        # these, and this release reads them first. Neither moves an order or the book.
+        SwitchPullNamedEntry(
+            '"7b2e0c9d4f3a5b6c8d7e6f5a4b3c2d1e"',
+            t(81) - timedelta(seconds=1),
+            "drill-a",
+            "3c9a5e7f1b2d4c6e8a0b2c4d6e8f0a1b",
+            True,
+            "a drill",
+            BY,
+        ),
+        SwitchClearNamedEntry(
+            '"7b2e0c9d4f3a5b6c8d7e6f5a4b3c2d1e"',
+            t(81) - timedelta(seconds=1),
+            "drill-a",
+            "3c9a5e7f1b2d4c6e8a0b2c4d6e8f0a1b",
+            "the drill is done, and no order rests",
+            BY,
+        ),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -1097,9 +1166,11 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # next: an answer that settles nothing, a refusal, and a second cancel the broker confirms.
     # A kill switch's cancels journaled done come next, and move nothing. Two clears come next
     # and move nothing either, a hold comes next and moves nothing, and a cancel by the
-    # broker's id of the unmatched order at entry 53 comes last, settled by its answer, and
-    # ends no hold. The clear of the unmatched record at entry 51 releases nothing, because
-    # the fixture holds no hard caps, so the book still halts on it and says why.
+    # broker's id of the unmatched order at entry 53 comes next, settled by its answer, and
+    # ends no hold. A person's pull and clear of the kill switch, a strategy switched off and on,
+    # and a person's pull and clear of the switch by name come last, and leave no pull standing.
+    # The clear of the unmatched record at entry 51 releases nothing, because the fixture holds
+    # no hard caps, so the book still halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
     assert {
         "through": whole.through.seq,
@@ -1110,6 +1181,7 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
             for seq, row in whole.row_cancels.items()
         ],
         "holds": dict(whole.holds),
+        "pulls": {name: list(seqs) for name, seqs in standing_pulls(whole.persons.items()).items()},
         "cash": format(whole._cash, "f"),
         "records": list(whole.records),
         "unmatched": [[one.seq, one.kind, one.name] for one in whole.unmatched],
@@ -1198,7 +1270,12 @@ def test_2_only_a_persons_kinds_are_kept_as_a_persons_and_the_readers_name_them(
         "switch_clear",
         "strategy_off",
         "strategy_on",
+        "switch_pull_named",
+        "switch_clear_named",
     }
+    # PR #538 is the pull request whose merge first reads both named kinds, so #533's writer
+    # waits until every running release and the pin hold it.
+    assert READERS["switch_pull_named"] == READERS["switch_clear_named"] == 538
 
 
 def test_2_the_committed_folder_holds_nothing_else() -> None:

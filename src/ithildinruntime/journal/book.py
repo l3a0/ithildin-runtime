@@ -79,8 +79,10 @@ from .entries import (
     StrategyOffEntry,
     StrategyOnEntry,
     SwitchClearEntry,
+    SwitchClearNamedEntry,
     SwitchDoneEntry,
     SwitchPullEntry,
+    SwitchPullNamedEntry,
     TakeoverEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -376,7 +378,8 @@ class View:
         """Each entry a person wrote through the `ithildin` tool, by its number.
 
         Those are `clear`, `stop_cleared`, `switch_pull`, `switch_clear`,
-        `strategy_off` and `strategy_on`. None moves a book recover stored.
+        `strategy_off`, `strategy_on`, `switch_pull_named` and
+        `switch_clear_named`. None moves a book recover stored.
         """
         return _Upto(self._shared.persons, self.through.seq)
 
@@ -774,6 +777,11 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             # off.json are what stop trading, and the send reads both before each order, so
             # these only record a person's act, and every one is kept under its own number.
             # #352 writes them, and this release reads them first.
+            pass
+        case SwitchPullNamedEntry() | SwitchClearNamedEntry():
+            # Neither moves an order or the book, for the same reason. `journal/switch.py`'s fold
+            # reads them from `persons` to say which of the switch's entries stand. #533 writes
+            # them, and this release reads them first.
             pass
         case HoldEntry():
             # It moves no order. The blob in the account's halts folder is what holds, and a
