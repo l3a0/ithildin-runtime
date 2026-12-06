@@ -19,6 +19,7 @@ import pytest
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
     READERS,
+    SUITE,
     BlobRef,
     BrokerState,
     FillBasis,
@@ -71,6 +72,8 @@ from ithildinruntime.journal import (
     StopStoredEntry,
     StrategyOffEntry,
     StrategyOnEntry,
+    SuiteEndEntry,
+    SuiteEntry,
     SwitchClearEntry,
     SwitchDoneEntry,
     SwitchPullEntry,
@@ -202,14 +205,16 @@ SAMPLES: tuple[Record, ...] = (
     SwitchClearEntry('"switch-2"', AT, "the drill is done", BY),
     StrategyOffEntry(CHAN, '"off-1"', AT, "a fault in its data", BY),
     StrategyOnEntry(CHAN, '"off-1"', AT, "its data is mended", BY),
+    SuiteEntry("paper", "2026-10-01", AT, 3, (planned(1, 1, GLD, SUITE, at=AT),), CHAN),
+    SuiteEndEntry(4, True, "every order of the run ended, read at the broker"),
 )
 
-TAKEOVER = SAMPLES[-10]
+TAKEOVER = SAMPLES[-12]
 
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 36
+    assert len(KINDS) == 38
 
 
 # Acceptance 1: each kind there and back.
@@ -261,6 +266,11 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         unmatched_order(foreign()),
     ]
     given += [read(AT + timedelta(days=1)), decision(at=AT + timedelta(days=1))]
+    # A suite run on that decision, which sends nothing, and its end.
+    started, plan = AT + timedelta(days=1, minutes=4), len(given)
+    suite = planned(1, 1, GLD, SUITE, at=started)
+    given += [SuiteEntry("paper", "2026-10-02", started, plan, (suite,), CHAN)]
+    given += [SuiteEndEntry(len(given), False, "the run sent nothing")]
     fired = len(given) + 1
     given += [
         StopFiredEntry("c" * 32, "d-1", "r-1", AT, PAST, "the day's loss read past its stop"),
@@ -733,6 +743,7 @@ def _committed() -> list[tuple[Record, datetime]]:
 
     next_day = at + timedelta(days=1)
     day_after = at + timedelta(days=2)
+    suite_at = next_day + timedelta(minutes=4)
     late = dataclasses.replace(planned(1, 2, GLD, at=next_day), **on_close)
     sending_ended = "its send stage ended with no answer journaled"
 
@@ -1011,6 +1022,18 @@ def _committed() -> list[tuple[Record, datetime]]:
             "its data is mended",
             BY,
         ),
+        # A contract-suite run on the next day's decision at entry 57, which plans one
+        # closing-auction order and sends none, and its end, appended after entry 80 so no
+        # earlier entry is written again. Neither moves an order or the book.
+        SuiteEntry(
+            "fixture",
+            "2026-10-02",
+            suite_at,
+            57,
+            (dataclasses.replace(planned(1, 1, GLD, SUITE, at=suite_at), **on_close),),
+            CHAN,
+        ),
+        SuiteEndEntry(81, False, "the run sent nothing"),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -1098,7 +1121,8 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # A kill switch's cancels journaled done come next, and move nothing. Two clears come next
     # and move nothing either, a hold comes next and moves nothing, and a cancel by the
     # broker's id of the unmatched order at entry 53 comes last, settled by its answer, and
-    # ends no hold. The clear of the unmatched record at entry 51 releases nothing, because
+    # ends no hold. A person's entries, a suite run that sends nothing and its end come after it
+    # and move nothing. The clear of the unmatched record at entry 51 releases nothing, because
     # the fixture holds no hard caps, so the book still halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]
     assert {

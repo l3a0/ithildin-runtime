@@ -312,7 +312,9 @@ class AlpacaBroker:
     """One Alpaca account, by the platform's alias, through one key.
 
     `clock` stamps when each answer came. `base_url` is the API's root, which
-    `runtime/execution_worker.py` fixes for paper.
+    `runtime/execution_worker.py` fixes for paper. `order_page` and `record_page`
+    are the most rows a page of the order list and of the activities asks for,
+    smaller only where a contract-suite run measures Alpaca's paging.
     """
 
     def __init__(
@@ -323,7 +325,16 @@ class AlpacaBroker:
         base_url: str,
         clock: Clock,
         transport: Transport | None = None,
+        order_page: int = ORDER_PAGE,
+        record_page: int = RECORD_PAGE,
     ) -> None:
+        if not 1 <= order_page <= ORDER_PAGE or not 1 <= record_page <= RECORD_PAGE:
+            raise ValueError(
+                f"a page holds 1 to {ORDER_PAGE} orders and 1 to {RECORD_PAGE} activities, "
+                f"not {order_page} and {record_page}"
+            )
+        self._order_page = order_page
+        self._record_page = record_page
         self._alias = alias
         self._clock = clock
         self._client = _Client(key_id, secret, base_url, transport or RequestsTransport())
@@ -552,21 +563,21 @@ class AlpacaBroker:
         self, name: str, first: dict[str, str]
     ) -> tuple[tuple[ReceivedPage, ...], bool]:
         """Every page of the order list, oldest first: by `after`, then by `after_order_id`."""
-        base = {"direction": "asc", "limit": str(ORDER_PAGE), "nested": "false"}
+        base = {"direction": "asc", "limit": str(self._order_page), "nested": "false"}
 
         def after(last: str) -> dict[str, str]:
             # Alpaca refuses `after_order_id` beside `after`.
             return {**base, "status": first["status"], "after_order_id": last}
 
-        return self._pages(name, "/orders", {**base, **first}, ORDER_PAGE, after)
+        return self._pages(name, "/orders", {**base, **first}, self._order_page, after)
 
     def _record_pages(
         self, name: str, path: str, first: dict[str, str]
     ) -> tuple[tuple[ReceivedPage, ...], bool]:
         """Every page of an activities read, oldest first, each from the last one's id."""
-        params = {**first, "direction": "asc", "page_size": str(RECORD_PAGE)}
+        params = {**first, "direction": "asc", "page_size": str(self._record_page)}
         return self._pages(
-            name, path, params, RECORD_PAGE, lambda last: {**params, "page_token": last}
+            name, path, params, self._record_page, lambda last: {**params, "page_token": last}
         )
 
     def _pages(

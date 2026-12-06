@@ -243,7 +243,8 @@ def checked_read(
         report=report,
     )
     view = account.view(report)
-    if found := reconcile(view.book, view.live.values(), read, view.late):
+    # The account's book, a contract-suite run's orders and fills with it, as the broker holds them.
+    if found := reconcile(view.account_book, view.live.values(), read, view.late):
         said = "; ".join(str(difference) for difference in found)
         reason = f"{when}the book and the broker differ, as {capture.ref.key} holds it: {said}"
         held = account.hold(BOOK_DIFFERS, at, reason, report) if holds else ""

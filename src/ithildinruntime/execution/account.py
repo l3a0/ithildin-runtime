@@ -11,8 +11,8 @@ decision that has halted through `loss`, with no broker. It reads the clock's
 time for a quote's judge through `judged`, so every judged read in execution
 follows one rule and `measured` is held in one place. It adds what the
 broker said of an order, the send stage its plan, a record the broker booked or
-what the platform did not send through `record`, which takes the eleven kinds a
-stage may write and no entry of the path's own.
+what the platform did not send through `record`, which takes the thirteen kinds a
+stage or a contract-suite run may write and no entry of the path's own.
 
 Nothing here raises while it is built. A worker whose start raises is restarted
 by the host and read by no person, so an account that cannot be used halts each
@@ -52,6 +52,8 @@ from ithildinruntime.journal import (
     OutsideRecordEntry,
     ReadEntry,
     RejectedEntry,
+    SuiteEndEntry,
+    SuiteEntry,
     SwitchDoneEntry,
     UnmatchedFillEntry,
     UnmatchedOrderEntry,
@@ -115,6 +117,8 @@ StageRecord = (
     | UnmatchedFillEntry
     | UnmatchedOrderEntry
     | SwitchDoneEntry
+    | SuiteEntry
+    | SuiteEndEntry
 )
 
 

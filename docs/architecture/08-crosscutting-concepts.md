@@ -665,7 +665,7 @@ The `body` holds a `kind`, the `writer` that built the entry, and that kind's fi
 | `opening` | `account`, `cash` | Execution for a backtest, by [#146](https://github.com/l3a0/ithildin-runtime/issues/146). A person on shadow and paper | The account's opening cash, flat. An account's entry 1 and no other |
 | `read` | `stage`, `decision_at`, `ref`, `at` | Execution | The stored file that holds a broker read, named before any value in it is used, and when the read was made |
 | `decision` | `deployment`, `run`, `decision_at`, `targets`, `orders`, `off`, `inputs`, `read`, `synced` | Execution | Every strategy's whole target, the planned orders in order, each strategy that was off, each input by name, and the entries it was planned on and synced through |
-| `intent` | `decision`, `order` | Execution's order path | One planned order, under its `decision` entry's number |
+| `intent` | `decision`, `order` | Execution's order path | One planned order, under the number of the `decision` or `suite` entry that plans it |
 | `verdict` | `client_order_id`, `verdict`, `now`, `stop`, `close_entry`, `book`, `caps`, `caps_sha256`, `snapshot`, `constraints`, `valuation` | Execution's order path | The gate's answer, with the stress move it used, and all it was handed but the order, which the `intent` holds, and the stress records |
 | `abandoned` | `client_order_id`, `reason` | Execution's order path, and for an order that is `Sending` only the writer of its `sending` | Nothing was sent, and why |
 | `sending` | `client_order_id` | Execution's order path | The order may leave now |
@@ -698,6 +698,8 @@ The `body` holds a `kind`, the `writer` that built the entry, and that kind's fi
 | `switch_clear` | `switch`, `pulled_at`, `reason`, `by` | `ithildin switch clear`, by [#352](https://github.com/l3a0/ithildin-runtime/issues/352). Read from the release of [#351](https://github.com/l3a0/ithildin-runtime/issues/351) | A person cleared the pull it names, journaled before the delete on that tag. It moves nothing |
 | `strategy_off` | `strategy`, `off`, `stored_at`, `reason`, `by` | `ithildin strategy off`, by [#352](https://github.com/l3a0/ithildin-runtime/issues/352). Read from the release of [#351](https://github.com/l3a0/ithildin-runtime/issues/351) | A person switched one strategy off, by the tag and stored time of the `off.json` version it wrote, since the storage port names no S3 version. It moves nothing, because the send reads the blob before each order |
 | `strategy_on` | `strategy`, `off`, `stored_at`, `reason`, `by` | `ithildin strategy on`, by [#352](https://github.com/l3a0/ithildin-runtime/issues/352). Read from the release of [#351](https://github.com/l3a0/ithildin-runtime/issues/351) | A person switched one strategy back on, naming the `off.json` it then deletes on that tag. It moves nothing |
+| `suite` | `deployment`, `run`, `started_at`, `decision`, `orders`, `stress` | A contract-suite run the owner starts in execution's container, through `python -m ithildinruntime.runtime.suite` | A run's planned orders, which belong to no strategy and carry `suite` where a strategy's name goes. `decision` names the session's `decision` entry whose quote and V the gate reads, and `stress` the strategy whose stress record holds the caps. The fold refuses one whose orders' ids do not carry its start, or whose decision is not before it in the same session |
+| `suite_end` | `run`, `released`, `reason` | The run at its own end, or `release` once a run that ended without one has its orders settled | A run ended, as a session's clean-shutdown record does. `released` is true for a release. The first one of a run counts, and the next run starts only once every earlier run has one |
 
 A `verdict` keeps the caps as the canonical bytes of the parsed `HardCaps`, with the SHA-256 of the blob they came from, because the owner rewrites that blob. The fold never decodes them, so a cap added later leaves old entries readable, and the blob's other sections stay out of entries nobody can delete.
 
@@ -741,6 +743,8 @@ A writer builds an entry once and resends the same bytes on a retry, so a live p
 | `sort` and `sort_done` | The off switch's or halt's id |
 | `override` | The override blob's SHA-256 |
 | `clear` | The halt's id with the release hash, counting only a valid release as already done |
+| `suite` | The run's start, since the fold refuses a second run of one start. A restarted run starts afresh, and refuses while the earlier one has no `suite_end` |
+| `suite_end` | `run`, the number of the `suite` entry it ends. A repeat changes nothing the fold holds |
 | A halt's own entry, such as `hold` | The firing's id, so a firing the view's `holds` names is not journaled again |
 
 A switch already pulled makes `switch_pull` say so rather than journal it twice.
@@ -775,6 +779,8 @@ A create-only write that S3 refuses, whose stored SHA-256 differs from the write
 | A lookup the send stage makes, of a partner in doubt it settles, of an order whose cancel is unsettled, or, in its sync, of an order the broker no longer lists or of a broker's id whose `row_cancel` is pending, an `OrderLookup` stored afresh before it is judged and named by a `read` entry | `runs/<deployment>/<run>/<decision>/execution/send/lookup-<n>.json` |
 | The kill switch pass's read of the broker's open orders, an `OrdersRead` of format 1 stored on each pass under the decision its broker is built for, and named by a `read` entry | `runs/<deployment>/<run>/<decision>/execution/switch/<pull>/<pass time>-orders-<n>.json`, where the pull is its stored time and a short hash of its tag, so each pass of each pull has keys of its own, outside a backtest, whose clock reads one time for a decision |
 | A lookup the kill switch's pass makes, of an order whose cancel is unsettled or of a broker's id whose `row_cancel` is pending, an `OrderLookup` stored afresh before it is judged and named by a `read` entry | `runs/<deployment>/<run>/<decision>/execution/switch/<pull>/<pass time>-lookup-<n>.json` |
+| A step's record of a contract-suite run: what the step found, as JSON with `step`, `at` and `said` | `runs/<deployment>/<run>/<run start>/execution/suite/<nn>-<step>.json`, under the session's run, numbered from `01` in the order the run took its steps |
+| A lookup a contract-suite run makes of its own order, an `OrderLookup` stored as it came | `runs/<deployment>/<run>/<run start>/execution/suite/lookup-<n>.json` |
 | A send stage's claim, naming its process's writer and a token of the call that wrote it | `runs/<deployment>/<run>/<decision>/execution/send/claim.json` |
 | A journal entry | `journal/<account>/<seq>.json`, with `seq` padded to twelve digits |
 | A journal checkpoint | `journal/<account>/checkpoints/<seq>.json`, with `seq` padded to twelve digits |

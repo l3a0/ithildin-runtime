@@ -669,6 +669,33 @@ def test_the_order_list_pages_by_after_and_then_by_the_last_orders_id() -> None:
     assert found.received[1].body == body(second)
 
 
+def test_a_smaller_page_asks_for_that_many_rows_and_reads_every_page() -> None:
+    """A contract-suite run reads with small pages, so the paging is measured on few rows."""
+    orders = [an_order(1, "o-1"), an_order(2, "o-2")], [an_order(3, "o-3")]
+    records = [a_record(1, "DIV", "1"), a_record(2, "FEE", "-1")], [a_record(3, "INT", "1")]
+    script = Script(*(Reply(200, body(page)) for page in (*orders, *records)))
+    made = AlpacaBroker(
+        ACCOUNT, KEY_ID, SECRET, BASE, Clock(AT), transport=script, order_page=2, record_page=2
+    )
+    assert [o.client_order_id for o in made.orders(AT).orders] == ["o-1", "o-2", "o-3"]
+    assert len(made.activities(AT).records) == 3
+    asked = [a["params"] for a in script.asked]
+    assert [one.get("limit") for one in asked[:2]] == ["2", "2"]
+    assert [one.get("page_size") for one in asked[2:]] == ["2", "2"]
+
+
+@pytest.mark.parametrize(
+    "pages",
+    [(0, RECORD_PAGE), (ORDER_PAGE + 1, RECORD_PAGE), (ORDER_PAGE, 0), (1, RECORD_PAGE + 1)],
+)
+def test_a_page_outside_what_alpaca_serves_is_refused(pages) -> None:
+    order_page, record_page = pages
+    with pytest.raises(ValueError, match="a page holds"):
+        AlpacaBroker(
+            ACCOUNT, KEY_ID, SECRET, BASE, Clock(AT), order_page=order_page, record_page=record_page
+        )
+
+
 @pytest.mark.parametrize("readable", [True, False])
 @pytest.mark.parametrize("call", ["open_orders", "orders", "fills", "activities", "positions"])
 def test_an_answer_past_the_read_limit_fails_the_read_whatever_the_transport(

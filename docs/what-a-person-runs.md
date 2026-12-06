@@ -20,6 +20,7 @@ This page is for the owner and the operator. It is reference and how-to: the one
   - [Guard each runtime account from the management account](#guard-each-runtime-account-from-the-management-account)
   - [Work on shadow's VM](#work-on-shadows-vm)
   - [Drill shadow before paper's gate](#drill-shadow-before-papers-gate)
+  - [Send paper's first order](#send-papers-first-order)
   - [Publish the runtime's image](#publish-the-runtimes-image)
   - [Deploy each merge to shadow](#deploy-each-merge-to-shadow)
 
@@ -2322,6 +2323,82 @@ Record two drills from the `main` checkout on the laptop, as [Record a drill](#r
 2. `--drill clock-near --session <YYYY-MM-DD> --outcome held --push arrived` where both near pages of steps 2 and 3 came before their fault pages. No decision runs between a near page and its fault page, so the drill cannot show that nothing halts on one. `tests/test_clock.py`'s `test_5_each_bound_for_each_server` holds that instead, since a reading short of the bound faults nothing. Record `--outcome failed` otherwise, with `--push arrived` where at least one of cases B and A ran and the near page of each that ran came, and `--push missing` otherwise.
 
 A note cannot name the public server by its host name, because the command refuses a note holding what has the form of an address. Call it the public server, and the other the link's server.
+
+### Send paper's first order
+
+The first paper order measures what Alpaca does with an order the platform sends, cancels and closes, as [#513](https://github.com/l3a0/ithildin-runtime/issues/513) lists. The command that sends it runs inside execution's container on paper's VM, because only that container's user can read the broker key. It sends each order through `OrderPath`, so the risk gate checks it, the journal holds it before it is sent, and the account's lease covers each send and cancel. Its orders belong to no strategy, so they stay out of every strategy's book, and reconciliation still counts them.
+
+The command runs inside paper's session, on a day every paper strategy is off. It refuses to start on any account but paper's, while any paper strategy is on, while an earlier run has no record of its end, and once close−16 has passed. It reads each strategy's switch again just before its order goes out.
+
+#### What the command does
+
+**Table:** The four steps of `python -m ithildinruntime.runtime.suite`
+
+| Step | When | What it does |
+| --- | --- | --- |
+| `buy` | Started before close−20 | Waits for the session's own decision at close−20, then sends a market-on-close order for one share of GLD at once, before close−16. It looks the order up until Alpaca lists it, cancels it at close−13, looks it up until the cancel settles, and times a full order list five times |
+| `sell` | A later session, started before close−20 | Sends a market-on-close sale of every share an earlier run's fill left, the same way, and never cancels it |
+| `pages` | After the session's read after the close | Reads the account's orders and activities in pages of one row, and once whole, and compares the rows. `--page <n>` sets another size |
+| `release <run> <reason>` | Once a run ended with no record of its end | Looks up each order the run left unsettled, sends nothing, and journals the run's end once, however often it runs |
+
+Each order is held to the hard caps alone, under the stress record of the paper strategy that trades GLD, because a run has no strategy file of its own. The gate reads the quote and V from the session's decision, which is why `buy` and `sell` wait for it.
+
+#### Run a step
+
+1. **Switch every paper strategy off** before the session's first decision, with `uv run --locked --extra ithildin ithildin strategy off --account paper1 --strategy <strategy> --reason "the first paper order"` for each, and check with `uv run --locked --extra ithildin ithildin status --account paper1`. Leave them off until the account holds no suite position.
+2. **Open a session on paper's VM**, as [Open a session on shadow's VM](#open-a-session-on-shadows-vm) says, with `--profile ithildin-paper` and the group `ithildin-paper-vm` in place of shadow's.
+3. **Start the step detached**, so a Session Manager session that drops after 20 idle minutes does not stop it. On a full day the close is 16:00 New York time, so start `buy` or `sell` before 15:40. On a half day the close is 13:00, so start it before 12:40.
+
+   ```bash
+   sudo docker exec -d ithildin-execution-1 python -m ithildinruntime.runtime.suite buy
+   ```
+
+   Run `pages` and `release` without `-d`, since each takes seconds and prints its lines.
+
+   ```bash
+   sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite pages
+   ```
+
+4. **Read each step's record** from the laptop once the step has had time to finish, about 15 minutes after close−20 for `buy`. A detached step prints nothing the session can see, so its records are what it found. Each run keeps them under the session's run, in a folder named for the run's UTC start, as `NN-step.json`, numbered in the order the steps ran.
+
+   ```bash
+   aws s3 ls --profile ithildin-paper --region us-east-1 --recursive s3://ithildin-runtime-paper/runs/paper/<YYYY-MM-DD>/ | grep /execution/suite/
+   ```
+
+   ```bash
+   aws s3 cp --profile ithildin-paper --region us-east-1 s3://ithildin-runtime-paper/<key> - | jq .
+   ```
+
+   The `start` record names the run's journal entry number, which `release` takes. The last record is `end` where the run reached its end. Its `said` names what is left where the run ended with an order unsettled.
+
+5. **Sell what a fill left.** Where Alpaca filled the bought share before the cancel landed, run `sell` in a later session, the same way, before any strategy is switched on.
+6. **Switch the strategies back on** once the account holds no share a run bought. Check that a session after the sale has run its recover with no halt, which `ithildin status --account paper1` shows, since recover halts where the journal's GLD, a run's share included, differs from Alpaca's. Then switch each back on with `uv run --locked --extra ithildin ithildin strategy on --account paper1 --strategy <strategy> --reason "the first paper order is done"` for each.
+
+#### What each exit code means
+
+A step run without `-d` ends with one of three codes, which its last line explains. A detached step's last record says the same.
+
+**Table:** The exit codes of a contract-suite step
+
+| Code | Meaning | What to do |
+| --- | --- | --- |
+| 0 | Every step held | Read the records |
+| 1 | A step failed once the run had started, such as an order Alpaca never listed, a cancel that did not settle or a run's end that was not journaled | Read the records. Where the run left an order unsettled, wait until the session's own recover or the supervisor has settled it, then run `release` |
+| 2 | The run could not start, and journaled nothing, such as on another account, with a strategy on or past close−16 | Fix what the line names, and start again in a later session where its time has passed |
+
+#### Release a run that ended without its end
+
+A run that died, or that ended with an order in doubt, leaves no record of its end, and the next run refuses to start until it has one. The session's recover settles an order in doubt by looking it up, as it does any order. Once a later recover has run with no halt on the run's orders, which `ithildin status --account paper1` shows, release it, with the entry number from its `start` record and a reason.
+
+```bash
+sudo docker exec ithildin-execution-1 python -m ithildinruntime.runtime.suite release <run> "<what the journal showed>"
+```
+
+Release looks each order still unsettled up first and sends nothing. Where one stays unsettled, it journals nothing and ends with 1.
+
+#### Rolling paper back after a run
+
+A release from before the contract-suite run halts every fold of a journal that holds a `suite` or `suite_end` entry, because it cannot read either kind. So once a run is journaled, roll paper back only to a release that contains this command, as [Rule 6: a rollback is a pin to an earlier digest](architecture/07-deployment.md#rule-6-a-rollback-is-a-pin-to-an-earlier-digest) says.
 
 ### Publish the runtime's image
 

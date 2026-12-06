@@ -220,7 +220,7 @@ def _read(
     )
     _mappings(book, snapshot)
     valuation = _valued(inputs.valuation)
-    caps = hold_to_record(constraints, inputs.caps, records)
+    caps = hold_to_record(constraints, inputs.caps, records, inputs.stress_of)
     limits = tighten(constraints, caps, valuation)
     _state(inputs.stop)
     session, prior = _window(snapshot, now)

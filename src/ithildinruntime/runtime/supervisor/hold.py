@@ -66,6 +66,7 @@ from datetime import UTC, date, datetime, time, timedelta
 
 from ithildinruntime.core import (
     RUN_RECORD_FORMAT,
+    SUITE,
     Alarm,
     CodecError,
     Halt,
@@ -264,8 +265,9 @@ def _hold(
     book = view.book
     held = set(strategies)
     held |= {s for s, positions in book.positions_by_strategy.items() if any(positions.values())}
-    # Every order that has not ended, an open one or one in doubt among them.
-    held |= {o.intent.strategy for o in view.live.values()}
+    # Every order that has not ended, an open one or one in doubt among them. A contract-suite
+    # run's order is no strategy's, and its run's own record says whether it ended clean.
+    held |= {o.intent.strategy for o in view.live.values() if o.intent.strategy != SUITE}
     names = sorted(held)
     # Every halt lands before any pause, and the pauses go oldest first, because a pause
     # of a run's end covers every run before it.
@@ -538,7 +540,8 @@ def _alarm(
     today: date,
     sessions: SessionTable,
 ) -> str:
-    book = view.book
+    # The whole account's, so a contract-suite run's position is named under `suite`.
+    book = view.account_book
     positions = [
         f"{strategy} {instrument} {qty:+f}"
         for strategy, held in sorted(book.positions_by_strategy.items())

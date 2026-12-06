@@ -30,7 +30,7 @@ from ithildinruntime.core import (
     result_key,
 )
 
-__all__ = ["Inputs", "read_inputs", "read_measured"]
+__all__ = ["Inputs", "read_held_to_caps", "read_inputs", "read_measured"]
 
 
 class Inputs(NamedTuple):
@@ -63,6 +63,27 @@ def read_inputs(
         raise Halt(f"{read.refs[CONSTRAINTS_OUTPUT].key} holds no constraints")
     valuation = read.one(RECOVER_STAGE, VALUATION_OUTPUT, Valuation)
     return Inputs(snapshot, constraints, valuation, read.refs)
+
+
+def read_held_to_caps(
+    storage: Storage,
+    deployment: str,
+    run: str,
+    at: datetime,
+    report: Callable[[], None],
+    limits: Constraints,
+    caps: BlobRef,
+) -> Inputs:
+    """A decision's snapshot and V, with `limits` read from the hard caps blob `caps`.
+
+    A contract-suite run's order is held to the caps alone, so the caps blob
+    stands where the risk stage's constraints file would, and the risk stage's
+    file is not read.
+    """
+    read = _Reader(storage, deployment, run, at, report)
+    snapshot = read.snapshot()
+    valuation = read.one(RECOVER_STAGE, VALUATION_OUTPUT, Valuation)
+    return Inputs(snapshot, (limits,), valuation, {**read.refs, CONSTRAINTS_OUTPUT: caps})
 
 
 def read_measured(

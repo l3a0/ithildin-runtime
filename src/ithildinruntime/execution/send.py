@@ -1075,23 +1075,26 @@ def _synced(view: View, recovered: int, seq: int, ref: BlobRef, read: AccountRea
     reads, the loss stop's entries and a person's entries alone, since anything
     else moved the book after recover stored it. Another thread's firing may land
     there, and so may a person's `clear`, switch or switch-off through the
-    `ithildin` tool. None of a person's kinds moves a book recover stored: a
-    `clear` releases only an unmatched entry or a dispute, and recover's book
+    `ithildin` tool, and a contract-suite run's `suite_end`, which a person's
+    release may write and which moves no book. None of a person's kinds moves a
+    book recover stored: a `clear` releases only an unmatched entry or a dispute, and recover's book
     halts while either stands, and the send reads the kill switch and each
     strategy's off switch before each order. So a strategy switched off in this
     window leaves the other strategies sending.
     """
-    latch, persons = view.stop.entries, view.persons
+    latch, persons, ended = view.stop.entries, view.persons, set(view.suite_ends.values())
     if moved := [
         n
         for n in range(recovered + 1, seq)
-        if n not in view.reads and n not in latch and n not in persons
+        if n not in view.reads and n not in latch and n not in persons and n not in ended
     ]:
         raise Halt(
             f"entries {', '.join(map(str, moved))} came after the book recover stored, and before "
             "this stage's read, so another writer moved the book"
         )
-    book = view.book
+    # The account's book, so an order in doubt halts and the broker reconciles whoever's it is,
+    # a contract-suite run's included.
+    book = view.account_book
     # Recover halts on any order in doubt, and the check above on any entry but a read before
     # this sync's own. So only another writer's entries after it reach this, such as a
     # handler's whose lease was taken over before its answer was journaled.

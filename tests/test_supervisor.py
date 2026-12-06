@@ -28,6 +28,7 @@ from ithildinruntime.adapters import FolderStore, LogAlerts, SystemTimer
 from ithildinruntime.core import (
     PLAN_FORMAT,
     RUN_RECORD_FORMAT,
+    SUITE,
     Alarm,
     BeforeClose,
     Clears,
@@ -36,6 +37,7 @@ from ithildinruntime.core import (
     MatchRecord,
     Mode,
     OrderIntent,
+    OrderType,
     Plan,
     PlanDecision,
     Retry,
@@ -46,6 +48,7 @@ from ithildinruntime.core import (
     StrategyHalt,
     SupervisorStart,
     TargetPortfolio,
+    TimeInForce,
     caps_key,
     decode,
     encode,
@@ -55,6 +58,7 @@ from ithildinruntime.core import (
     load_sessions,
     match_key,
     match_prefix,
+    order_id,
     ping_entry_key,
     plan_key,
     result_key,
@@ -77,6 +81,7 @@ from ithildinruntime.journal import (
     PauseEntry,
     RowCancelAnswerEntry,
     RowCancelEntry,
+    SuiteEntry,
     record_of,
 )
 from ithildinruntime.runtime.deployment import Deployment, deployment_table
@@ -608,6 +613,62 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     # Nothing a person runs settles the cancel yet, so the page sends no one to clear the hold.
     assert "Clearing this alarm settles nothing" in alarm
     assert alarm.endswith("so the owner rules on the account until then")
+
+
+def _suite_order(world: World, state: str, sent_at: datetime) -> str:
+    """A contract-suite run's order after today's decision, brought to `state` at `sent_at`."""
+    add(world.journal, decision(at=DECIDED[TODAY], read=2))
+    started = DECIDED[TODAY] + timedelta(seconds=4)
+    name = order_id(SUITE, started, 1)
+    order = OrderIntent(name, SUITE, GLD, Decimal(1), OrderType.MARKET_ON_CLOSE, TimeInForce.CLS)
+    planned_by = world.journal.head().seq
+    run = SuiteEntry(DEPLOYMENT, TODAY.isoformat(), started, planned_by, (order,), CHAN)
+    world.journal.record(world.journal.view(), run, started)
+    for record in route(state, order, decided=world.journal.head().seq):
+        world.journal.record(world.journal.view(), placed(world.journal, record), sent_at)
+    return name
+
+
+@pytest.mark.parametrize("step", [0, 1])
+def test_a_suite_runs_order_in_doubt_halts_the_run_past_its_deadline(
+    world: World, step: int
+) -> None:
+    # #542: an order whose decision is a contract-suite run's entry reaches the deadline too.
+    world.opened()
+    world.ran()
+    sent = DECIDED[TODAY] + timedelta(seconds=5)
+    held = _suite_order(world, "InDoubt", sent)
+    deadline = _deadline(sent)
+    world.timer.at = deadline + timedelta(microseconds=step)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    halt = world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat()))
+    if not step:
+        assert halt is None and outcome.code == EXIT_ASKED, outcome.line
+        return
+    assert outcome.code == EXIT_HALTED, outcome.line
+    record = decode(halt, RunHalt)
+    assert held in record.reason and f"{deadline:%H:%M:%S}" in record.reason
+
+
+def test_a_suite_runs_cancel_left_pending_halts_the_run_and_names_no_pair(world: World) -> None:
+    world.opened()
+    world.ran()
+    held = _suite_order(world, "Acknowledged", DECIDED[TODAY] + timedelta(seconds=5))
+    asked = CLOSE - timedelta(minutes=13)
+    run = max(world.journal.view().suites)
+    world.journal.record(world.journal.view(), cancel(held, "b1", 1, run), asked)
+    deadline = asked + CANCEL_LIMIT
+    world.timer.at = deadline + timedelta(microseconds=1)
+    world.most_ticks = 1
+    outcome = world.supervisor().run(TODAY)
+    assert outcome.code == EXIT_HALTED, outcome.line
+    record = decode(world.blob(run_halt_key(DEPLOYMENT, TODAY.isoformat())), RunHalt)
+    assert f"the cancel of {held}, the broker's b1" in record.reason
+    assert f"{deadline:%Y-%m-%d %H:%M:%S}" in record.reason
+    # The run's one order is no leg of a pair, so the page sends no one to a pair's other leg.
+    (alarm,) = world.alarms()
+    assert pair_step(["b1 to buy 1 GLD"], ["b1"]) in alarm
 
 
 @pytest.mark.parametrize("step", [-1, 0, 1])
