@@ -19,6 +19,8 @@ comes from the journal alone` says how this module reads it. In short:
   loss its verdict journaled, whatever came after its sending. Initial risk is
   the largest of those figures, and missing where any one is not finite and
   positive.
+- A contract-suite run's orders belong to no strategy, so none opens or
+  counts in a position.
 - A position's result before cost is the cash its counted orders' fills moved,
   each fill's shares at its price, a sale adding. Fees are left out, since the
   journal carries no fee on a fill, and the daily report reads the result over
@@ -31,7 +33,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import NamedTuple
 
-from ithildinruntime.core import Halt, exact_product, exact_total
+from ithildinruntime.core import SUITE, Halt, exact_product, exact_total
 
 from .book import View, after
 from .chain import Journal
@@ -105,7 +107,9 @@ def positions(journal: Journal) -> tuple[Position, ...]:
             # An approval always names a strategy, so it always carries a finite worst loss.
             assert record.verdict.worst_loss is not None
             figures[record.client_order_id] = record.verdict.worst_loss
-        elif isinstance(record, SendingEntry):
+        elif isinstance(record, SendingEntry) and (
+            view.orders[record.client_order_id].intent.strategy != SUITE
+        ):
             name = record.client_order_id
             strategy = view.orders[name].intent.strategy
             one = Counted(name, entry.seq, figures[name])

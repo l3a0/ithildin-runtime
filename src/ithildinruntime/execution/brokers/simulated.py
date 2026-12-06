@@ -23,6 +23,10 @@ fill rule by order type and no branch on a mode or a test.
   price, so it leaves one of its own decision that arrives before its close on
   its way, as the last item says.
 - **Any other order is rejected.**
+- **A contract-suite run's order trades on the prices of the decision it read.**
+  Its id carries the run's start where a decision's time goes, so an order is
+  of these prices where that time is the decision's, or, for a suite order, a
+  time in the decision's session at or after it.
 - **It moves only forward.** A call whose clock reads before the log's newest
   call, or before the decision its prices are of, halts.
 - **No clock and no price stops a cancel, or a read of the orders**, as the
@@ -50,6 +54,7 @@ from decimal import Decimal
 
 from ithildinruntime.core import (
     READ_LIMIT,
+    SUITE,
     Ack,
     BlobStore,
     BrokerOrder,
@@ -215,7 +220,7 @@ class SimulatedBroker:
         if fault is OrderFault.LOSE_REQUEST:
             raise BrokerUnavailable("request", TimeoutError)
         _, sent_at, _ = read_order_id(intent.client_order_id)
-        if sent_at != self._prices.decision_at:
+        if not self._of_these_prices(intent.client_order_id):
             raise Halt(
                 f"the order {intent.client_order_id} is of the decision at {_time(sent_at)}, and "
                 f"the prices of account {self.alias} are of {_time(self._prices.decision_at)}"
@@ -473,8 +478,7 @@ class SimulatedBroker:
                 events = replace(events, missed=(*events.missed, name))
                 continue
             if order.type is OrderType.MARKET:
-                _, decided, _ = read_order_id(name)
-                if decided != self._prices.decision_at:
+                if not self._of_these_prices(name):
                     events = replace(events, missed=(*events.missed, name))
                     continue
                 if of_orders:
@@ -613,6 +617,19 @@ class SimulatedBroker:
         state = BrokerState.FILLED if qty == order.qty else BrokerState.EXPIRED
         close = SimClose(order.id or "", state, now, fill, self._prices.snapshot())
         return replace(events, closed=(*events.closed, close))
+
+    def _of_these_prices(self, name: str) -> bool:
+        """Whether the order `name` is of the decision these prices are for.
+
+        A contract-suite run's order is, where its run started in the decision's
+        session at or after the decision, since the run reads that decision's files.
+        """
+        strategy, at, _ = read_order_id(name)
+        decided = self._prices.decision_at
+        if strategy != SUITE:
+            return at == decided
+        sessions = load_sessions()
+        return at >= decided and sessions.opened_by(at).day == sessions.opened_by(decided).day
 
     @property
     def _session(self) -> Session:

@@ -26,6 +26,7 @@ from types import MappingProxyType
 from typing import NamedTuple
 
 from ithildinruntime.core import (
+    SUITE,
     SWITCH_STAGE,
     Book,
     BrokerOrder,
@@ -44,6 +45,7 @@ from ithildinruntime.core import (
     exact_product,
     exact_total,
     from_received,
+    load_sessions,
     read_order_id,
 )
 
@@ -78,6 +80,8 @@ from .entries import (
     StopStoredEntry,
     StrategyOffEntry,
     StrategyOnEntry,
+    SuiteEndEntry,
+    SuiteEntry,
     SwitchClearEntry,
     SwitchClearNamedEntry,
     SwitchDoneEntry,
@@ -254,6 +258,11 @@ class _Shared:
         # Each entry a person wrote through the `ithildin` tool, by its number. None moves a
         # book, and the tool reads each command's retry key here.
         self.persons: _Kept[int, Record] = _Kept()
+        # Each contract-suite run by its `suite` entry's number, the number by the run's start,
+        # and the number of each run's first `suite_end` by the run's number.
+        self.suites: _Kept[int, SuiteEntry] = _Kept()
+        self.suite_started: _Kept[datetime, int] = _Kept()
+        self.suite_ends: _Kept[int, int] = _Kept()
 
 
 @dataclass(frozen=True, eq=False)
@@ -284,6 +293,11 @@ class View:
       since either may have reached the broker.
     - `late` holds each order a `takeover` entry named as late that has not
       ended or been answered, by its client order id, with that entry's number.
+    - `suites` holds each contract-suite run's `suite` entry by its number, and
+      `suite_ends` the number of each run's first `suite_end` by the run's.
+
+    A suite run's orders, fills and cash stay out of `book`, which recover
+    stores and every strategy's stage reads, and `account_book` adds them.
     """
 
     account: str
@@ -299,6 +313,9 @@ class View:
     _owner: object = field(repr=False)
     _cash: Decimal = field(repr=False)
     _positions: Mapping[str, Mapping[InstrumentId, Decimal]] = field(repr=False)
+    # What the fills of contract-suite orders hold and moved, kept out of every strategy's book.
+    _suite: Mapping[InstrumentId, Decimal] = field(repr=False)
+    _suite_cash: Decimal = field(repr=False)
     # Who wrote the `sending` entry of each order that is still `Sending`.
     _senders: Mapping[str, object] = field(repr=False)
     _shared: _Shared = field(repr=False)
@@ -318,6 +335,38 @@ class View:
     @property
     def reads(self) -> Mapping[int, ReadEntry]:
         return _Upto(self._shared.reads, self.through.seq)
+
+    @property
+    def suites(self) -> Mapping[int, SuiteEntry]:
+        """Each contract-suite run's `suite` entry, by its number."""
+        return _Upto(self._shared.suites, self.through.seq)
+
+    @property
+    def suite_ends(self) -> Mapping[int, int]:
+        """The number of each suite run's first `suite_end`, by the run's own number."""
+        return _Upto(self._shared.suite_ends, self.through.seq)
+
+    def planned_at(self, seq: int) -> datetime:
+        """The time of the plan entry `seq` is: a decision's time, or a suite run's start.
+
+        An order's `decision` names one of the two, and its session's cancel
+        cutoff and the deadlines of an order in doubt count from this time. It
+        raises `KeyError` where entry `seq` is neither.
+        """
+        decision = self.decisions.get(seq)
+        if decision is not None:
+            return decision.decision_at
+        return self.suites[seq].started_at
+
+    def planned(self, seq: int) -> tuple[OrderIntent, ...]:
+        """The orders the plan entry `seq` plans, a decision's or a suite run's, in order.
+
+        It raises `KeyError` where entry `seq` is neither.
+        """
+        decision = self.decisions.get(seq)
+        if decision is not None:
+            return decision.orders
+        return self.suites[seq].orders
 
     @property
     def causes(self) -> Mapping[int, int]:
@@ -500,8 +549,13 @@ class View:
 
         An empty journal reads the same as a wrong account or a lost store, so
         it never reads as a flat book. An unmatched entry holds the account
-        until `releases` says the release test released it.
+        until `releases` says the release test released it. A contract-suite
+        run's orders, fills and cash are left out, as `account_book` says.
         """
+        return self._booked(suite=False)
+
+    def _readable(self) -> None:
+        """Halt where no book can be read, as `book` says, and do nothing otherwise."""
         if self.through.seq == 0:
             raise Halt(
                 f"journal {self.account}: it holds no entry, so there is no book. An account's "
@@ -515,17 +569,43 @@ class View:
                 *(_held(one, self.releases.get(one.seq)) for one in held),
             ]
             raise Halt(f"journal {self.account}: {'; '.join(said)}")
+
+    @property
+    def account_book(self) -> Book:
+        """The whole account's book: `book` with each contract-suite order, fill and cash added.
+
+        The suite's positions and open orders are filed under `core.SUITE`, as
+        a strategy's are under its name, so a sum over the account counts them
+        and a reader by strategy can tell them apart. Reconciliation with the
+        broker, the gate's limits and the halt on an order in doubt read this
+        one, and halt as `book` halts. The day's loss is measured on `book`,
+        since V values the strategies' book alone.
+        """
+        return self._booked(suite=True)
+
+    def _booked(self, *, suite: bool) -> Book:
+        self._readable()
         filed: dict[str, tuple[OrderIntent, ...]] = {}
+        doubtful: set[InstrumentId] = set()
         for order in self.live.values():
+            if order.intent.strategy == SUITE and not suite:
+                continue
             if order.state in OPEN:
                 strategy = order.intent.strategy
                 rest = replace(order.intent, qty=_left(order.intent, order.filled))
                 filed[strategy] = (*filed.get(strategy, ()), rest)
-        doubtful = {o.intent.instrument for o in self.live.values() if o.state in DOUBTFUL}
+            if order.state in DOUBTFUL:
+                doubtful.add(order.intent.instrument)
+        positions = self._positions
+        cash = self._cash
+        if suite:
+            if self._suite:
+                positions = MappingProxyType({**positions, SUITE: self._suite})
+            cash = exact_total("the account's cash", (cash, self._suite_cash))
         return Book(
-            positions_by_strategy=self._positions,
+            positions_by_strategy=positions,
             open_orders_by_strategy=filed,
-            cash=self._cash,
+            cash=cash,
             replayed_through=self.through.seq,
             in_doubt=tuple(sorted(doubtful)),
             corrections=(),
@@ -555,6 +635,8 @@ def empty(account: str, owner: object, entry_hash: str) -> View:
         _owner=owner,
         _cash=_ZERO,
         _positions=MappingProxyType({}),
+        _suite=MappingProxyType({}),
+        _suite_cash=_ZERO,
         _senders=MappingProxyType({}),
         _shared=_Shared(),
     )
@@ -642,6 +724,10 @@ def _worked_out(view: View, entry: JournalEntry) -> Step:
             step.add(view._shared.reads, seq, record)
         case DecisionEntry():
             _decision(step, record)
+        case SuiteEntry():
+            _suite(step, record)
+        case SuiteEndEntry():
+            _suite_end(step, record)
         case IntentEntry():
             _intent(step, record)
         case VerdictEntry():
@@ -824,6 +910,11 @@ def _decision(step: Step, record: DecisionEntry) -> None:
     if not 1 <= record.synced < seq:
         raise Halt(f"entry {seq} was synced through entry {record.synced}, no entry before it")
     for place, order in enumerate(record.orders, start=1):
+        if order.strategy == SUITE:
+            raise Halt(
+                f"entry {seq} plans {order.client_order_id} as a contract suite's order, which "
+                "only a suite entry plans"
+            )
         if order.strategy in record.off:
             raise Halt(
                 f"entry {seq} plans {order.client_order_id}, an order of {order.strategy!r}, "
@@ -842,14 +933,58 @@ def _decision(step: Step, record: DecisionEntry) -> None:
     step.add(step.view._shared.decided, at, seq)
 
 
+def _suite(step: Step, record: SuiteEntry) -> None:
+    """A contract-suite run, which plans orders of no strategy's, read on a decision's files."""
+    seq, view, at = step.seq, step.view, record.started_at
+    if (other := _Upto(view._shared.suite_started, view.through.seq).get(at)) is not None:
+        raise Halt(
+            f"entry {seq} is a second suite run started at {at.isoformat()}, after entry {other}"
+        )
+    decision = view.decisions.get(record.decision)
+    if decision is None:
+        raise Halt(f"entry {seq} names entry {record.decision}, which is no decision before it")
+    sessions = load_sessions()
+    if at <= decision.decision_at or (
+        sessions.opened_by(at).day != sessions.opened_by(decision.decision_at).day
+    ):
+        raise Halt(
+            f"entry {seq} starts a suite run at {at.isoformat()}, not after the decision at "
+            f"{decision.decision_at.isoformat()} in its session"
+        )
+    for place, order in enumerate(record.orders, start=1):
+        try:
+            said = read_order_id(order.client_order_id)
+        except Halt as halt:
+            raise Halt(f"entry {seq} plans an order whose id is no stamp: {halt.reason}") from None
+        if order.strategy != SUITE or said != (SUITE, at, place):
+            raise Halt(
+                f"entry {seq} plans {order.client_order_id} as order {place} of the suite run "
+                f"started at {at.isoformat()}, which is not what the order or its id says"
+            )
+    step.add(view._shared.suites, seq, record)
+    step.add(view._shared.suite_started, at, seq)
+
+
+def _suite_end(step: Step, record: SuiteEndEntry) -> None:
+    """A suite run's end. The first of each run counts, and a repeat changes nothing."""
+    view = step.view
+    if record.run not in view.suites:
+        raise Halt(f"entry {step.seq} ends entry {record.run}, which is no suite run before it")
+    if record.run not in view.suite_ends:
+        step.add(view._shared.suite_ends, record.run, step.seq)
+
+
 def _intent(step: Step, record: IntentEntry) -> None:
     seq, order = step.seq, record.order
     name = order.client_order_id
     known = step.view.orders.get(name)
     state = moved(seq, name, Move.INTENT, None if known is None else known.state)
-    planned = step.view.decisions.get(record.decision)
+    planned = step.view.decisions.get(record.decision) or step.view.suites.get(record.decision)
     if planned is None:
-        raise Halt(f"entry {seq} names entry {record.decision}, which is no decision before it")
+        raise Halt(
+            f"entry {seq} names entry {record.decision}, which is no decision or suite run "
+            "before it"
+        )
     if order not in planned.orders:
         raise Halt(f"entry {seq}'s order {name} is not one entry {record.decision} plans")
     step.order(
@@ -1099,8 +1234,11 @@ def _fill(step: Step, record: FillEntry) -> None:
     move = Move.LAST_FILL if filled == intent.qty else Move.PART_FILL
     state = moved(seq, name, move, order.state)
     paid = exact_product(f"the cost of the fill {fill.fill_id}", fill.qty, fill.price)
-    cash = exact_total("the cash", (view._cash, paid.copy_negate()))
-    held = dict(view._positions.get(intent.strategy, {}))
+    suite = intent.strategy == SUITE
+    # A suite order's fill moves the suite's own cash and position, which no strategy's book holds.
+    was = view._suite_cash if suite else view._cash
+    cash = exact_total("the cash", (was, paid.copy_negate()))
+    held = dict(view._suite if suite else view._positions.get(intent.strategy, {}))
     shares = exact_total(
         f"the position in {intent.instrument}", (held.get(intent.instrument, _ZERO), fill.qty)
     )
@@ -1117,10 +1255,13 @@ def _fill(step: Step, record: FillEntry) -> None:
         held.pop(intent.instrument, None)
     else:
         held[intent.instrument] = shares
-    positions = {**view._positions, intent.strategy: MappingProxyType(held)}
-    if not held:
-        del positions[intent.strategy]
-    step.change(_cash=cash, _positions=MappingProxyType(positions))
+    if suite:
+        step.change(_suite_cash=cash, _suite=MappingProxyType(held))
+    else:
+        positions = {**view._positions, intent.strategy: MappingProxyType(held)}
+        if not held:
+            del positions[intent.strategy]
+        step.change(_cash=cash, _positions=MappingProxyType(positions))
     step.add(view._shared.fills, fill.fill_id, fill)
     step.order("fill", order, state, filled=filled)
 

@@ -804,7 +804,7 @@ class Supervisor:
         try:
             view = journal.view()
             doubtful = [
-                (order, view.decisions[order.decision].decision_at)
+                (order, view.planned_at(order.decision))
                 for order in view.live.values()
                 if order.state in DOUBTFUL or order.state is OrderState.CANCEL_SENT
             ]
@@ -1099,9 +1099,14 @@ def _said(error: BaseException) -> str:
 
 
 def _partners(view: View, order: OrderRecord) -> list[str]:
-    """Each other leg of `order`'s strategy in its decision, as the unsettled cancel names it."""
+    """Each other leg of `order`'s strategy in its decision, as the unsettled cancel names it.
+
+    A contract-suite run's orders are no strategy's legs, so one has none.
+    """
     legs = []
-    for intent in view.decisions[order.decision].orders:
+    if order.decision in view.suites:
+        return legs
+    for intent in view.planned(order.decision):
         name = intent.client_order_id
         if intent.strategy != order.intent.strategy or name == order.intent.client_order_id:
             continue

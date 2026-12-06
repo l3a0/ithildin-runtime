@@ -19,6 +19,7 @@ import pytest
 from ithildinruntime.adapters import FolderStore
 from ithildinruntime.core import (
     READERS,
+    SUITE,
     BlobRef,
     BrokerState,
     FillBasis,
@@ -41,6 +42,7 @@ from ithildinruntime.journal import (
     KINDS,
     PERSON_KINDS,
     RAW_LIMIT,
+    REASON_LIMIT,
     AbandonedEntry,
     AckEntry,
     CancelAnswerEntry,
@@ -71,6 +73,8 @@ from ithildinruntime.journal import (
     StopStoredEntry,
     StrategyOffEntry,
     StrategyOnEntry,
+    SuiteEndEntry,
+    SuiteEntry,
     SwitchClearEntry,
     SwitchClearNamedEntry,
     SwitchDoneEntry,
@@ -207,14 +211,17 @@ SAMPLES: tuple[Record, ...] = (
     StrategyOnEntry(CHAN, '"off-1"', AT, "its data is mended", BY),
     SwitchPullNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, True, "a drill", BY),
     SwitchClearNamedEntry('"switch-3"', AT, "drill-a", "0f" * 16, "the drill is done", BY),
+    SuiteEntry("paper", "2026-10-01", AT, 3, (planned(1, 1, GLD, SUITE, at=AT),), CHAN),
+    SuiteEndEntry(4, True, "every order of the run ended, read at the broker"),
 )
 
 TAKEOVER = next(record for record in SAMPLES if isinstance(record, TakeoverEntry))
+SUITE_RUN, SUITE_END = SAMPLES[-2], SAMPLES[-1]
 
 
 def test_every_kind_has_a_sample() -> None:
     assert {kind_of(record) for record in SAMPLES} == set(KINDS)
-    assert len(KINDS) == 38
+    assert len(KINDS) == 40
 
 
 # Acceptance 1: each kind there and back.
@@ -266,6 +273,11 @@ def test_1_each_kind_goes_in_through_record_and_comes_back() -> None:
         unmatched_order(foreign()),
     ]
     given += [read(AT + timedelta(days=1)), decision(at=AT + timedelta(days=1))]
+    # A suite run on that decision, which sends nothing, and its end.
+    started, plan = AT + timedelta(days=1, minutes=4), len(given)
+    suite = planned(1, 1, GLD, SUITE, at=started)
+    given += [SuiteEntry("paper", "2026-10-02", started, plan, (suite,), CHAN)]
+    given += [SuiteEndEntry(len(given), False, "the run sent nothing")]
     fired = len(given) + 1
     given += [
         StopFiredEntry("c" * 32, "d-1", "r-1", AT, PAST, "the day's loss read past its stop"),
@@ -706,6 +718,42 @@ BIG = b"x" * RAW_LIMIT
                 ({"orders": BlobRef("k", "a" * 63)}, "the key 'k' and SHA-256 .* name no blob"),
             )
         ),
+        # A suite run's bounds, each one step inside where it has one: a run with no orders, a
+        # stress strategy that is no strategy's name or is the suite's own, a start with a
+        # fraction of a second no order id holds, a decision no journal holds, and an order for
+        # zero shares.
+        *(
+            (dataclasses.replace(SUITE_RUN, **changes), past)
+            for changes, past in (
+                ({"orders": ()}, "it plans no order"),
+                ({"stress": SUITE}, "it names no strategy whose stress record stands behind"),
+                ({"stress": "a b"}, "it names no strategy whose stress record stands behind"),
+                ({"stress": OTHER}, None),
+                (
+                    {"started_at": AT + timedelta(microseconds=1)},
+                    "its start carries a fraction of a second, which no order id holds",
+                ),
+                ({"decision": 1}, None),
+                ({"decision": 0}, "it names entry 0, which no journal holds"),
+                ({"orders": (planned(1, 0, GLD, SUITE, at=AT),)}, "is for zero shares"),
+                ({"orders": (planned(1, "-0.0", GLD, SUITE, at=AT),)}, "is for zero shares"),
+            )
+        ),
+        # A suite run's end: a run no journal holds, no reason, and a reason one character past
+        # the limit, each beside the value one step inside.
+        *(
+            (dataclasses.replace(SUITE_END, **changes), past)
+            for changes, past in (
+                ({"run": 1}, None),
+                ({"run": 0}, "it names entry 0, which no journal holds"),
+                ({"reason": ""}, "it gives no reason"),
+                ({"reason": "r" * REASON_LIMIT}, None),
+                (
+                    {"reason": "r" * (REASON_LIMIT + 1)},
+                    f"its reason has {REASON_LIMIT + 1} characters, more than {REASON_LIMIT}",
+                ),
+            )
+        ),
     ],
 )
 def test_1_each_bound_is_held_one_step_inside_and_outside(record: Record, past: str | None) -> None:
@@ -782,6 +830,7 @@ def _committed() -> list[tuple[Record, datetime]]:
 
     next_day = at + timedelta(days=1)
     day_after = at + timedelta(days=2)
+    suite_at = next_day + timedelta(minutes=4)
     late = dataclasses.replace(planned(1, 2, GLD, at=next_day), **on_close)
     sending_ended = "its send stage ended with no answer journaled"
 
@@ -1080,6 +1129,18 @@ def _committed() -> list[tuple[Record, datetime]]:
             "the drill is done, and no order rests",
             BY,
         ),
+        # A contract-suite run on the next day's decision at entry 57, which plans one
+        # closing-auction order and sends none, and its end, appended after entry 82 so no
+        # earlier entry is written again. Neither moves an order or the book.
+        SuiteEntry(
+            "fixture",
+            "2026-10-02",
+            suite_at,
+            57,
+            (dataclasses.replace(planned(1, 1, GLD, SUITE, at=suite_at), **on_close),),
+            CHAN,
+        ),
+        SuiteEndEntry(83, False, "the run sent nothing"),
     ]
     return [(record, t(n)) for n, record in enumerate(records, start=1)]
 
@@ -1168,7 +1229,8 @@ def test_2_the_committed_journal_replays_to_what_was_written_out_by_hand(tmp_pat
     # and move nothing either, a hold comes next and moves nothing, and a cancel by the
     # broker's id of the unmatched order at entry 53 comes next, settled by its answer, and
     # ends no hold. A person's pull and clear of the kill switch, a strategy switched off and on,
-    # and a person's pull and clear of the switch by name come last, and leave no pull standing.
+    # a person's pull and clear of the switch by name, and a suite run that sends nothing and
+    # its end come last, and leave no pull standing and move nothing.
     # The clear of the unmatched record at entry 51 releases nothing, because the fixture holds
     # no hard caps, so the book still halts on it and says why.
     late, stood = afterwards["lost"]["order"], afterwards["cancelled"]["order"]

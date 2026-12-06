@@ -527,19 +527,23 @@ _RECORD = {*_PLAIN, "series", "left_out", "flagged"}
 # The hold
 
 
-def hold_to_record(constraints: Constraints, caps: HardCaps, records: StressRecords) -> HardCaps:
+def hold_to_record(
+    constraints: Constraints, caps: HardCaps, records: StressRecords, of: str | None = None
+) -> HardCaps:
     """The caps held to the stress records, or a halt naming the field that is not.
 
     The stress move is the largest of the caps' own and of every record of the
     strategy that is not withdrawn and that one of these legs set, so a record
-    can only tighten. Applied twice it changes nothing.
+    can only tighten. Applied twice it changes nothing. `of` names the strategy
+    whose records count, for limits of no strategy's own such as a contract
+    suite's, and defaults to the constraints' strategy.
     """
     check_pair(constraints, caps)
     if isinstance(records, Halt):
         raise Halt(records.reason)
     if not isinstance(records, tuple) or not records:
         raise Halt("there is no stress record, so none holds the hard caps' stress_vintage")
-    strategy = constraints.strategy
+    strategy = constraints.strategy if of is None else of
     legs = tuple(sorted(constraints.max_position))
     vintage = caps.stress_vintage
     record = next((r for r in records if r.strategy == strategy and r.vintage == vintage), None)

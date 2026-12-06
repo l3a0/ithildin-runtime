@@ -542,3 +542,16 @@ def test_each_of_the_ten_steps_is_read(n: int) -> None:
 def test_the_stored_caps_read_back_from_their_bytes() -> None:
     read = parse_caps(blob(), "paper")
     assert core.decode(core.encode(read), HardCaps) == read
+
+
+def test_the_caps_alone_are_every_cap_with_the_gross_cap_as_the_net() -> None:
+    held = caps()
+    alone = core.caps_alone(held, "suite")
+    assert alone.strategy == "suite"
+    assert alone.max_order_qty == held.max_order_qty
+    assert alone.max_position == held.max_position
+    assert alone.max_gross == held.max_gross == alone.max_net
+    assert alone.max_open_orders == held.max_open_orders
+    assert alone.loss_stop == held.loss_stop and alone.moc_cutoff == held.moc_cutoff
+    with pytest.raises(Halt, match="the hard caps are missing"):
+        core.caps_alone(None, "suite")  # type: ignore[arg-type]

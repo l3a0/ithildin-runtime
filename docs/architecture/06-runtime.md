@@ -225,7 +225,7 @@ The security master is the table that maps each ticker to the platform's own ins
 
 An order sent from anywhere else would escape the gate. So only execution talks to the broker. Several execution instances run, and any of them may send, but only while it holds the account's lease, so one sends at a time. The broker's acks, fills, positions, open orders and cash come back the same way. Monitoring reconciles against the account file execution wrote rather than asking the broker itself.
 
-Every order carries the platform's stamp, a client order id naming its strategy and decision, or for a close its close entry. The journal maps the broker's order id to it on each ack, as design.md's `### Orders the platform did not send` says.
+Every order carries the platform's stamp, a client order id naming its strategy and decision, for a close its close entry, or for a contract-suite run's order the run's start. The journal maps the broker's order id to it on each ack, as design.md's `### Orders the platform did not send` says.
 
 The figure below is a component-level flowchart of execution's check on each fill or order the broker reports.
 
@@ -1198,7 +1198,7 @@ A day's loss past a set limit has to end new trading for the account, and a pric
 
 #### How the day's loss is measured
 
-The day's loss is the account's valuation at the prior session's official closes, V, less the book's cash and each position at its mark. A fee counts as a loss. So does a fall on an ex-dividend date, and the payment, journaled on a later session, then hides that session's loss by its size. That gap stays open. Massive's dividend records, at its `/stocks/v1/dividends` endpoint, read on 2026-11-24, held none for GLD or USO and some for SPY, which the shadow run on [#16](https://github.com/l3a0/ithildin-runtime/issues/16) reads.
+The day's loss is the account's valuation at the prior session's official closes, V, less the book's cash and each position at its mark. V and the book are the strategies' own, so the day's loss leaves out a contract-suite run's share and cash. The run's own bounds hold it instead: it holds one share, the gate checked its order against the hard caps and recorded its worst loss, and the runbook has the share sold before any strategy is switched on again. A fee counts as a loss. So does a fall on an ex-dividend date, and the payment, journaled on a later session, then hides that session's loss by its size. That gap stays open. Massive's dividend records, at its `/stocks/v1/dividends` endpoint, read on 2026-11-24, held none for GLD or USO and some for SPY, which the shadow run on [#16](https://github.com/l3a0/ithildin-runtime/issues/16) reads.
 
 The mark is the midpoint of the instrument's quote, or its newest daily bar's close where the snapshot holds no quote of it, through `core.mark`, which the alpha model's signal reads and portfolio construction sizes with too. A split on the decision's own day leaves V and the bars before it and the quote after it, and the signal, the size and the day's loss read that step. The flag on a midpoint that moved is the only check on the prices that sees it. It halts nothing and misses a step within the written multiple, which [#46](https://github.com/l3a0/ithildin-runtime/issues/46) holds. Six gaps halt rather than read as no loss.
 
@@ -1341,7 +1341,7 @@ Execution trades the difference between a target and the book, so a book the bro
 
 #### Who compares the book with the broker
 
-Execution's recover stage compares the broker with the sum of the strategies' books before a decision trades, through `core.reconcile`, which [One function lists the differences from the broker](05-building-blocks.md#one-function-lists-the-differences-from-the-broker) describes. A monitoring stage that compares them again, through the same function, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and not built yet.
+Execution's recover stage compares the broker with the whole account's book before a decision trades, the sum of the strategies' books with a contract-suite run's orders, fills and cash added, through `core.reconcile`, which [One function lists the differences from the broker](05-building-blocks.md#one-function-lists-the-differences-from-the-broker) describes. A monitoring stage that compares them again, through the same function, is [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s and not built yet.
 
 The comparison covers positions, open orders and cash, exactly and with no tolerance. So an order the broker holds and the journal marks lost or abandoned halts the day it appears, not the day it fills.
 

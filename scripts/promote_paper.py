@@ -1,11 +1,11 @@
 """Promote shadow's healthy release to paper, or refuse to, for #398.
 
-promote.yml's `promote` job runs this on a schedule, in the `paper-promotion` GitHub
-environment, with the promotion role in paper's account, which reads shadow's records across
-accounts. docs/architecture/07-deployment.md's environment rule 1 lists the steps, and
-`ithildinruntime.runtime.promotion` holds each that reads or writes a bucket, except step 9's
-read of paper's controls, which `runtime.ithildin.clearance.hold` makes, and step 7's reads of
-GitHub and `git`. It takes these in this order.
+promote.yml's `promote` job runs this on a schedule, or when the owner dispatches it with no
+input, in the `paper-promotion` GitHub environment, with the promotion role in paper's account,
+which reads shadow's records across accounts. docs/architecture/07-deployment.md's environment
+rule 1 lists the steps, and `ithildinruntime.runtime.promotion` holds each that reads or writes
+a bucket, except step 9's read of paper's controls, which `runtime.ithildin.clearance.hold`
+makes, and step 7's reads of GitHub and `git`. It takes these in this order.
 
 1. **Shadow's newest finished session names a digest.** One digest a run.
 2. **Paper has not taken it yet.** The run ends with nothing written where paper's pin names
@@ -41,19 +41,30 @@ GitHub and `git`. It takes these in this order.
 12. **Paper's pin names the digest.**
 
 Runs take turns in promote.yml's `promote-paper` concurrency group, which cancels none
-halfway. Each run reports to the promotion check: a 1 to `Ran`, and for a refusal a 1 to
-`Refused` with the reason as its dimension, so the page's first line names it.
+halfway. Each run that reaches the steps reports to the promotion check: a 1 to `Ran`, and for
+a refusal a 1 to `Refused` with the reason as its dimension, so the page's first line names it.
 
 A public repository's logs are readable by anyone, so it prints only a pass for each step,
 or one line naming the step that refused and why in words of its own, and never what the
 AWS CLI, boto3, gh or healthchecks.io printed, which can name an account.
 
-Before the first step, a run whose own commit is not `main`'s head promotes nothing and
-reports nothing, so a re-run of an older night's run never judges with older code.
+Before the first step, two checks end a run that promotes nothing and reports nothing.
+
+1. A run that starts inside paper's session hours, from the host's session timer to its stop
+   timer on a weekday in New York, promotes nothing. A dispatch there fails, so the owner sees
+   why. A scheduled run there, which GitHub delayed or a person re-ran, ends with a notice and
+   passes, since the night's other slots run as usual.
+2. A run whose own commit is not `main`'s head refuses, so a re-run of an older night's run
+   never judges with older code.
+
+Steps 11 and 12 read the clock again just before they write, and a run that reaches either
+inside session hours waits, writes nothing more, and pages nothing. So no promotion starts a
+write of paper's record or pin inside session hours, however long its reads took.
 
 Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, from a checkout of
 `main` with its whole history, with the run's id and attempt in `RUN`, the run's commit in
-`COMMIT` and healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`.
+`COMMIT`, healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`, and the event that started
+the run, `schedule` or `workflow_dispatch`, in `EVENT`.
 """
 
 from __future__ import annotations
@@ -68,13 +79,14 @@ import urllib.request
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import NamedTuple
+from zoneinfo import ZoneInfo
 
 import wait_for_checks
 from deploy_shadow import APPLY_WORKFLOW, SIGNER, starts_the_apply
 
 from ithildinruntime.core import ACCOUNTS, BlobStore, release_pin_key
 from ithildinruntime.runtime import promotion
-from ithildinruntime.runtime.deployment import ENVIRONMENTS
+from ithildinruntime.runtime.deployment import ENVIRONMENTS, SESSION_STOP, SESSION_TIMER
 from ithildinruntime.runtime.ithildin import clearance
 from ithildinruntime.runtime.promotion import Check, NotYet, Reason, Refused
 
@@ -113,6 +125,8 @@ HEALTHCHECKS = "https://healthchecks.io/api/v3"
 
 SHADOW = ENVIRONMENTS["shadow"]
 PAPER = ENVIRONMENTS["paper"]
+# The zone of the host's session timer and stop timer, which runtime.deployment's calendars name.
+NEW_YORK = ZoneInfo("America/New_York")
 
 Run = Callable[[list[str]], subprocess.CompletedProcess]
 
@@ -538,7 +552,16 @@ class Promote:
         if hold is not None:
             raise Refused(Reason.READ_FAILED if hold.unread else Reason.NOT_CLEAR, hold.why)
 
+    def outside_session(self) -> None:
+        """Wait, writing nothing, where paper's session hours began while the run read."""
+        if in_session_hours(self.now()):
+            raise NotYet(
+                "paper's session hours began while the run read, so it writes nothing until "
+                "they end"
+            )
+
     def record(self) -> None:
+        self.outside_session()
         assert self.health is not None
         if not promotion.promotion_record(
             self.paper, self.health, self.commit, self.run_id, self.now()
@@ -546,6 +569,7 @@ class Promote:
             print("pass: the promotion record a run before created names this digest")
 
     def pin(self) -> None:
+        self.outside_session()
         try:
             self.put_pin((json.dumps({"digest": self.digest}) + "\n").encode())
         except Exception:
@@ -635,6 +659,22 @@ def _client(service: str):
     return boto3.client(service, config=config)
 
 
+def in_session_hours(now: datetime) -> bool:
+    """Whether `now` falls inside paper's session hours, where no promotion runs.
+
+    The host's session timer starts paper's run at `SESSION_TIMER` on every weekday, a market
+    holiday included, and its stop timer stops it at `SESSION_STOP`, both in New York time, as
+    runtime.deployment's `timer_calendar` and `stop_calendar` say. The schedule's slots all fall
+    outside that span. A run that starts inside it promotes nothing, and steps 11 and 12 ask
+    again before they write, so neither the owner's dispatch nor a slot GitHub delays writes
+    paper's record or pin while a session runs.
+    """
+    if now.tzinfo is None:
+        raise ValueError("the promotion's clock must carry a zone")
+    local = now.astimezone(NEW_YORK)
+    return local.weekday() < 5 and SESSION_TIMER.local <= local.time() < SESSION_STOP.local
+
+
 def runs_main_head(repo: str, commit: str, run: Run = _run) -> bool:
     """Whether the run's own commit is `main`'s head, read from GitHub.
 
@@ -657,7 +697,7 @@ def metric_data(reason: Reason | None) -> list[dict]:
     return data
 
 
-def main(argv: list[str]) -> int:
+def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC)) -> int:
     if len(argv) != 1:
         print("::error::Usage: promote_paper.py <owner/repo>")
         return 1
@@ -668,6 +708,21 @@ def main(argv: list[str]) -> int:
         print(
             "::error::RUN, the run's id and attempt, COMMIT, the run's commit, or "
             "HEALTHCHECKS_READ_KEY is empty."
+        )
+        return 1
+    if in_session_hours(now()):
+        # Nothing is reported, so neither ending pages, and the night's slots run as usual.
+        hours = f"{SESSION_TIMER.local:%H:%M} to {SESSION_STOP.local:%H:%M} New York time"
+        if os.environ.get("EVENT") == "schedule":
+            print(
+                f"::notice::this scheduled run started inside paper's session hours, {hours} on "
+                "a weekday, because GitHub delayed its slot or a person re-ran it, so it "
+                "promotes nothing. The next night's slots run as usual."
+            )
+            return 0
+        print(
+            f"::error::the run falls inside paper's session hours, {hours} on a weekday, so it "
+            f"promotes nothing. Dispatch it again after {SESSION_STOP.local:%H:%M}."
         )
         return 1
     if not runs_main_head(argv[0], commit):
@@ -691,7 +746,7 @@ def main(argv: list[str]) -> int:
 
     return Promote(
         argv[0], run_id, S3Store(s3, SHADOW.bucket), S3Store(s3, PAPER.bucket),
-        Healthchecks(key), put_pin, report, head=commit,
+        Healthchecks(key), put_pin, report, now=now, head=commit,
     )()  # fmt: skip
 
 

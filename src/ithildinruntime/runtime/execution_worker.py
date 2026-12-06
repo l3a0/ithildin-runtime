@@ -131,6 +131,7 @@ __all__ = [
     "ExecutionWorker",
     "StoredAnswers",
     "StoredBrokers",
+    "paper_brokers",
 ]
 
 # Recover follows the read after the close too, so a session's first read of the broker
@@ -546,6 +547,8 @@ class _Paper:
     `secret_key`. A read that fails, or a value of another form, pages under
     `KEY_UNREADABLE` and halts the decision, naming the error's code or the
     form's fault alone, so no part of the value reaches a halt or a page.
+    `page`, where given, is the most rows each page of a list asks for, which only
+    a contract-suite run's measurement of Alpaca's paging sets.
     """
 
     def __init__(
@@ -554,11 +557,13 @@ class _Paper:
         clock: Clock,
         key: Callable[[], str],
         alarm: Callable[[Alarm], object],
+        page: int | None = None,
     ) -> None:
         self._account = account
         self._clock = clock
         self._key = key
         self._alarm = alarm
+        self._page = page
 
     def __call__(self, at: datetime) -> Broker:
         try:
@@ -571,13 +576,37 @@ class _Paper:
             code = error_name(error)
         else:
             # A fault building the adapter is no fault of the key, so it is not paged as one.
-            return AlpacaBroker(self._account, key_id, secret, PAPER_URL, self._clock)
+            if self._page is None:
+                return AlpacaBroker(self._account, key_id, secret, PAPER_URL, self._clock)
+            return AlpacaBroker(
+                self._account,
+                key_id,
+                secret,
+                PAPER_URL,
+                self._clock,
+                order_page=self._page,
+                record_page=self._page,
+            )
         reason = (
             f"the broker key cannot be read ({code}), so no broker is built for the decision "
             f"at {at.isoformat()}"
         )
         self._alarm(KEY_UNREADABLE(reason))
         raise Halt(reason)
+
+
+def paper_brokers(
+    account: str,
+    clock: Clock,
+    key: Callable[[], str],
+    alarm: Callable[[Alarm], object],
+    page: int | None = None,
+) -> Callable[[datetime], Broker]:
+    """Paper's builder of its broker, as the worker builds it, for a contract-suite run.
+
+    `page` sets the most rows a page of each list asks for, as `_Paper` says.
+    """
+    return _Paper(account, clock, key, alarm, page)
 
 
 class _KeyForm(Exception):

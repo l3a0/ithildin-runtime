@@ -430,6 +430,21 @@ def test_9_paper_builds_alpacas_adapter_at_its_fixed_url_reading_the_key_each_ti
     assert case.alarms.reasons == []
 
 
+def test_9_a_suite_runs_paper_broker_asks_for_the_page_it_is_given(monkeypatch) -> None:
+    """A contract-suite run measures Alpaca's paging with pages smaller than the account holds."""
+    built: list[dict[str, object]] = []
+
+    def adapter(*args: object, **pages: object) -> object:
+        built.append(pages)
+        return object()
+
+    monkeypatch.setattr(execution_worker, "AlpacaBroker", adapter)
+    clock = HistoryClock(readings=None)
+    for page in (None, 2):
+        execution_worker.paper_brokers(ACCOUNT, clock, lambda: KEY, lambda alarm: None, page)(AT[0])
+    assert built == [{}, {"order_page": 2, "record_page": 2}]
+
+
 @pytest.mark.parametrize(
     ("read", "code"),
     [

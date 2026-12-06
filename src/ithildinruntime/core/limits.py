@@ -31,6 +31,7 @@ from .strategy import StrategyConfig
 
 __all__ = [
     "RISK_SECTION",
+    "caps_alone",
     "check_constraints",
     "parse_caps",
     "parse_holding_causes",
@@ -230,6 +231,28 @@ def tighten(constraints: Constraints, caps: HardCaps, valuation: Valuation | Non
         max_net=min(constraints.max_net, net),
         loss_stop=smaller_stop(constraints.loss_stop, caps.loss_stop),
         moc_cutoff=max(constraints.moc_cutoff, caps.moc_cutoff),
+    )
+
+
+def caps_alone(caps: HardCaps, strategy: str) -> Constraints:
+    """The hard caps as the limits of `strategy`, for orders no strategy's own limits tighten.
+
+    A contract-suite run's orders are held to the caps alone, since a strategy's
+    limits only tighten them. The caps write no net cap of their own, so the
+    constraints' `max_net` is the caps' `max_gross`, which bounds net exposure
+    too, and `tighten` then takes the smaller of it and the caps' net cap.
+    """
+    if not isinstance(caps, HardCaps):
+        raise Halt("the hard caps are missing")
+    return Constraints(
+        strategy=strategy,
+        max_order_qty=caps.max_order_qty,
+        max_position=caps.max_position,
+        max_gross=caps.max_gross,
+        max_open_orders=caps.max_open_orders,
+        max_net=caps.max_gross,
+        loss_stop=caps.loss_stop,
+        moc_cutoff=caps.moc_cutoff,
     )
 
 

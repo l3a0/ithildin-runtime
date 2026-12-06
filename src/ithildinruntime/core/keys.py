@@ -15,7 +15,15 @@ import re
 from datetime import UTC, date, datetime, timedelta
 
 from .halt import Halt
-from .names import RECOVER_STAGE, SEND_STAGE, SWITCH_STAGE, VALUATION_OUTPUT, is_name, is_sha256
+from .names import (
+    RECOVER_STAGE,
+    SEND_STAGE,
+    SUITE_STAGE,
+    SWITCH_STAGE,
+    VALUATION_OUTPUT,
+    is_name,
+    is_sha256,
+)
 from .records import Mode
 
 __all__ = [
@@ -71,6 +79,8 @@ __all__ = [
     "release_key",
     "release_pin_key",
     "strategies_prefix",
+    "suite_lookup_key",
+    "suite_record_key",
     "restart_key",
     "result_key",
     "run_halt_key",
@@ -190,8 +200,8 @@ def decision_part(at: datetime) -> str:
 def order_id(strategy: str, decision_at: datetime, place: int) -> str:
     """The platform's stamp: an order's strategy, its decision and its place in the plan.
 
-    docs/design.md's `### Each account has its own journal, and the broker sees
-    which strategy sent an order` says what it is for.
+    docs/design.md's `### Orders the platform did not send` says what it is
+    for.
     """
     if not is_name(strategy):
         raise Halt(f"strategy {strategy!r} cannot be part of an order id")
@@ -369,6 +379,21 @@ def lookup_key(deployment: str, run: str, decision_at: datetime, stage: str, att
     """A stored answer about one order, of a list read to find it or of a lookup by its id."""
     n = _count(attempt, "attempt")
     return f"{_stage_prefix(deployment, run, decision_at, stage)}/lookup-{n}.json"
+
+
+def suite_record_key(deployment: str, run: str, started_at: datetime, count: int, step: str) -> str:
+    """One step's record of a contract-suite run, numbered in the order the run took its steps.
+
+    It sits under the session's run, in a folder of the run's own start, where
+    execution's role may already create blobs.
+    """
+    n = _padded(count, 2, "a suite run's step")
+    return f"{_stage_prefix(deployment, run, started_at, SUITE_STAGE)}/{n}-{_output(step)}.json"
+
+
+def suite_lookup_key(deployment: str, run: str, started_at: datetime, attempt: int) -> str:
+    """A broker's answer about one order of a contract-suite run, kept as it came."""
+    return lookup_key(deployment, run, started_at, SUITE_STAGE, attempt)
 
 
 def attempt_key(

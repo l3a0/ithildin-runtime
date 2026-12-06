@@ -780,7 +780,8 @@ def _late(view: View, now: datetime, site: Callable[[str], str]) -> tuple[tuple[
     for name, order in _live_in_order(view):
         if order.state is not OrderState.CANCEL_SENT or order.cancel_at is None:
             continue
-        decision_at = view.decisions[order.decision].decision_at
+        # A decision's time, or a contract-suite run's start, whose session's cutoff bounds it.
+        decision_at = view.planned_at(order.decision)
         deadline = cancel_deadline(order.cancel_at, decision_at)
         if now <= deadline:
             continue

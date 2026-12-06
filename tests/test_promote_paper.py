@@ -1,12 +1,12 @@
 """Paper's promotion job, for #398: a promotion, each refusal, a re-run, and the job.
 
-scripts/promote_paper.py runs only on promote.yml's schedule, with the promotion role, so no
-pull request runs it. These drive it over two folder stores standing in for shadow's and
-paper's buckets, a stand-in for healthchecks.io's read-only API, and one for gh, and write
-every record shadow's runtime writes with the runtime's own types and encoder, so a renamed
-field fails here. One records every call a promotion makes to either store, and holds each
-against the promotion role's policy file and shadow's bucket's grant, so a step that starts a
-new read fails here rather than on paper's first night.
+scripts/promote_paper.py runs only on promote.yml's schedule or the owner's dispatch on `main`,
+with the promotion role, so no pull request runs it. These drive it over two folder stores
+standing in for shadow's and paper's buckets, a stand-in for healthchecks.io's read-only API,
+and one for gh, and write every record shadow's runtime writes with the runtime's own types and
+encoder, so a renamed field fails here. One records every call a promotion makes to either
+store, and holds each against the promotion role's policy file and shadow's bucket's grant, so a
+step that starts a new read fails here rather than on paper's first night.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import re
 import subprocess
 import sys
 import traceback
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from types import ModuleType
 
@@ -32,6 +32,7 @@ from ithildinruntime.core import (
     BlobMissing,
     BlobRef,
     DecisionResult,
+    ExchangeTime,
     HaltRecord,
     KeyExists,
     Lease,
@@ -62,6 +63,7 @@ from ithildinruntime.core import (
 )
 from ithildinruntime.monitoring.replay import Compared, DecisionCompared, ReplayResult
 from ithildinruntime.runtime import promotion
+from ithildinruntime.runtime.deployment import stop_calendar, timer_calendar
 from ithildinruntime.runtime.promotion import Check, Reason, Refused
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -960,6 +962,7 @@ def test_the_workflow_passes_the_run_s_own_commit() -> None:
     (job,) = _promote_job()["jobs"].values()
     (step,) = [s for s in job["steps"] if "promote_paper.py" in s.get("run", "")]
     assert step["env"]["COMMIT"] == "${{ github.sha }}"
+    assert step["env"]["EVENT"] == "${{ github.event_name }}"
 
 
 def test_the_workflow_masks_the_account_id() -> None:
@@ -968,10 +971,11 @@ def test_the_workflow_masks_the_account_id() -> None:
     assert login["with"]["mask-aws-account-id"] is True
 
 
-def test_the_workflow_runs_the_script_on_its_schedule_alone() -> None:
+def test_the_workflow_runs_the_script_on_its_schedule_and_an_input_free_dispatch() -> None:
     loaded = _promote_job()
     # PyYAML reads the key `on` as True.
-    assert set(loaded[True]) == {"schedule"}
+    assert set(loaded[True]) == {"schedule", "workflow_dispatch"}
+    assert loaded[True]["workflow_dispatch"] is None
     (job,) = loaded["jobs"].values()
     assert job["environment"] == "paper-promotion"
     assert job["concurrency"] == {"group": "promote-paper", "cancel-in-progress": False}
@@ -1472,11 +1476,159 @@ def test_a_run_whose_commit_is_not_main_s_head_reaches_no_store(monkeypatch, cap
 
     monkeypatch.setattr(SCRIPT, "runs_main_head", head)
     monkeypatch.setattr(SCRIPT, "_client", no_client)
-    assert SCRIPT.main([REPO]) == 1
+    # A Sunday, so the session-hours check passes whenever the suite runs.
+    sunday = datetime(2026, 12, 6, 19, 40, tzinfo=UTC)
+    assert SCRIPT.main([REPO], now=lambda: sunday) == 1
     assert asked == [(REPO, COMMIT)]
     assert "not main's head" in capsys.readouterr().out
     monkeypatch.delenv("COMMIT")
-    assert SCRIPT.main([REPO]) == 1 and asked == [(REPO, COMMIT)]
+    assert SCRIPT.main([REPO], now=lambda: sunday) == 1 and asked == [(REPO, COMMIT)]
+
+
+@pytest.mark.parametrize(
+    ("at", "inside"),
+    [
+        # Monday 2026-12-07, New York on standard time, UTC−5.
+        (datetime(2026, 12, 7, 13, 59, 59, tzinfo=UTC), False),
+        (datetime(2026, 12, 7, 14, 0, tzinfo=UTC), True),
+        (datetime(2026, 12, 7, 22, 29, 59, tzinfo=UTC), True),
+        (datetime(2026, 12, 7, 22, 30, tzinfo=UTC), False),
+        # Friday 2026-07-03, a market holiday on daylight time, UTC−4: the timers still run.
+        (datetime(2026, 7, 3, 13, 0, tzinfo=UTC), True),
+        (datetime(2026, 7, 3, 21, 30, tzinfo=UTC), False),
+        # Saturday and Sunday run no session.
+        (datetime(2026, 12, 5, 15, 0, tzinfo=UTC), False),
+        (datetime(2026, 12, 6, 19, 40, tzinfo=UTC), False),
+        # 23:00 UTC on a Friday is 18:00 in New York, after the stop.
+        (datetime(2026, 12, 4, 23, 0, tzinfo=UTC), False),
+    ],
+    ids=["before-timer", "at-timer", "before-stop", "at-stop", "holiday", "holiday-after",
+         "saturday", "sunday", "first-slot"],
+)  # fmt: skip
+def test_no_run_promotes_inside_paper_s_session_hours(at: datetime, inside: bool) -> None:
+    assert SCRIPT.in_session_hours(at) is inside
+
+
+def test_every_scheduled_slot_falls_outside_paper_s_session_hours() -> None:
+    # A whole year of slots, under both of New York's clocks, at their cron times. The slots are
+    # written out by hand, so the assertion on the crons below changes with them.
+    slots = [
+        datetime(2026, 1, 1, tzinfo=UTC) + timedelta(days=d, hours=h, minutes=m)
+        for d in range(365) for h in (23, *range(13)) for m in (0, 15, 30, 45)
+    ]  # fmt: skip
+    crons = [entry["cron"] for entry in _promote_job()[True]["schedule"]]
+    assert crons == ["*/15 23 * * *", "*/15 0-12 * * *"]
+    assert not [at for at in slots if SCRIPT.in_session_hours(at)]
+
+
+def test_the_session_hours_follow_the_host_s_timers() -> None:
+    # The host's timers start and stop the run on these days, in this zone, at these times.
+    assert SCRIPT.SESSION_TIMER == ExchangeTime(time(9, 0))
+    assert SCRIPT.SESSION_STOP == ExchangeTime(time(17, 30))
+    zone = str(SCRIPT.NEW_YORK)
+    assert timer_calendar() == f"Mon..Fri *-*-* 09:00:00 {zone}"
+    assert stop_calendar() == f"Mon..Fri *-*-* 17:30:00 {zone}"
+
+
+def test_a_clock_with_no_zone_is_refused() -> None:
+    with pytest.raises(ValueError, match="zone"):
+        SCRIPT.in_session_hours(datetime(2026, 12, 7, 15, 0))
+
+
+def test_a_run_inside_paper_s_session_hours_reaches_nothing(monkeypatch, capsys) -> None:
+    for name, value in (("RUN", "1-1"), ("COMMIT", COMMIT), ("HEALTHCHECKS_READ_KEY", "k")):
+        monkeypatch.setenv(name, value)
+
+    def no_head(repo: str, commit: str) -> bool:
+        raise AssertionError("a run inside session hours asked GitHub for main's head")
+
+    def no_client(name: str) -> None:
+        raise AssertionError(f"a run inside session hours made a {name} client")
+
+    monkeypatch.setattr(SCRIPT, "runs_main_head", no_head)
+    monkeypatch.setattr(SCRIPT, "_client", no_client)
+    monday_noon = datetime(2026, 12, 7, 17, 0, tzinfo=UTC)
+    # A dispatch fails, so the owner sees why.
+    for event in ("workflow_dispatch", None):
+        if event is None:
+            monkeypatch.delenv("EVENT", raising=False)
+        else:
+            monkeypatch.setenv("EVENT", event)
+        assert SCRIPT.main([REPO], now=lambda: monday_noon) == 1
+        out = capsys.readouterr().out
+        assert "::error::the run falls inside paper's session hours, 09:00 to 17:30" in out
+        assert "Dispatch it again after 17:30." in out
+    # A scheduled run there, delayed or re-run, passes with a notice, since the night's other
+    # slots run.
+    monkeypatch.setenv("EVENT", "schedule")
+    assert SCRIPT.main([REPO], now=lambda: monday_noon) == 0
+    out = capsys.readouterr().out
+    assert "::notice::this scheduled run started inside paper's session hours" in out
+
+
+class _Monday(datetime):
+    """A clock that reads Monday noon in New York, and naive noon where asked for no zone."""
+
+    @classmethod
+    def now(cls, tz=None):  # type: ignore[override]
+        if tz is None:
+            return datetime(2026, 12, 7, 12, 0)
+        return datetime(2026, 12, 7, 17, 0, tzinfo=UTC).astimezone(tz)
+
+
+def test_main_reads_the_real_clock_by_default(monkeypatch, capsys) -> None:
+    for name, value in (("RUN", "1-1"), ("COMMIT", COMMIT), ("HEALTHCHECKS_READ_KEY", "k")):
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("EVENT", "workflow_dispatch")
+
+    def no_head(repo: str, commit: str) -> bool:
+        raise AssertionError("a run inside session hours asked GitHub for main's head")
+
+    monkeypatch.setattr(SCRIPT, "runs_main_head", no_head)
+    monkeypatch.setattr(SCRIPT, "datetime", _Monday)
+    assert SCRIPT.main([REPO]) == 1
+    assert "inside paper's session hours" in capsys.readouterr().out
+
+
+def test_a_run_that_reaches_its_writes_inside_session_hours_waits(world: World, capsys) -> None:
+    monday_nine = datetime(2026, 12, 7, 14, 0, tzinfo=UTC)
+    job = world.job()
+    job.now = lambda: monday_nine
+    assert job() == 0
+    out = capsys.readouterr().out
+    assert "step 11 of 12 waits" in out and "session hours began while the run read" in out
+    with pytest.raises(BlobMissing):
+        world.paper.get(promotion_record_key(DIGEST))
+    assert _pin(world) is None and world.pins == [] and world.reports == [None]
+
+
+def test_a_run_whose_pin_write_falls_inside_session_hours_waits(world: World, capsys) -> None:
+    # The record is written at 08:59:59 and the pin is due at 09:00, so only the record lands,
+    # and the next run outside the session goes on from it.
+    clock = iter([NOW, datetime(2026, 12, 7, 13, 59, 59, tzinfo=UTC)])
+    job = world.job()
+    job.now = lambda: next(clock, datetime(2026, 12, 7, 14, 0, tzinfo=UTC))
+    assert job() == 0
+    assert "step 12 of 12 waits" in capsys.readouterr().out
+    assert json.loads(world.paper.get(promotion_record_key(DIGEST)))["digest"] == DIGEST
+    assert _pin(world) is None and world.reports == [None]
+    assert world.promote() == 0
+    assert _pin(world) == DIGEST
+
+
+def test_a_run_outside_paper_s_session_hours_goes_on_to_the_head_check(monkeypatch) -> None:
+    for name, value in (("RUN", "1-1"), ("COMMIT", COMMIT), ("HEALTHCHECKS_READ_KEY", "k")):
+        monkeypatch.setenv(name, value)
+    asked: list[tuple[str, str]] = []
+
+    def head(repo: str, commit: str) -> bool:
+        asked.append((repo, commit))
+        return False
+
+    monkeypatch.setattr(SCRIPT, "runs_main_head", head)
+    sunday = datetime(2026, 12, 6, 19, 40, tzinfo=UTC)
+    assert SCRIPT.main([REPO], now=lambda: sunday) == 1
+    assert asked == [(REPO, COMMIT)]
 
 
 def test_the_apply_check_names_each_job_it_requires(world: World) -> None:

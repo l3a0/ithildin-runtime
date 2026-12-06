@@ -51,6 +51,8 @@ __all__ = [
     "SIGNALS_OUTPUT",
     "SIZING_OUTPUT",
     "SNAPSHOT_OUTPUT",
+    "SUITE",
+    "SUITE_STAGE",
     "TARGET_OUTPUT",
     "UNSTATED",
     "VALUATION_OUTPUT",
@@ -77,6 +79,11 @@ CLOSE_STAGE = "execution/close"
 AFTER_CLOSE_OUTPUT = "after_close"
 # What the kill switch's pass stores its broker reads under. It is no stage of the table.
 SWITCH_STAGE = "execution/switch"
+# A contract-suite run's orders carry this word where a strategy's name goes, so no strategy may
+# take it, and its records are stored under this stage of the session's run, where execution's
+# role may write. docs/design.md's `### Orders the platform did not send` says why.
+SUITE = "suite"
+SUITE_STAGE = "execution/suite"
 ACCOUNT_OUTPUT = "account"
 BOOK_OUTPUT = "book"
 VALUATION_OUTPUT = "valuation"

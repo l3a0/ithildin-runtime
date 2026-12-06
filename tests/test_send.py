@@ -1381,9 +1381,9 @@ def test_an_outage_reading_a_plans_inputs_at_the_ask_pages_once_and_asks_nothing
         if inputs or (whole and key.startswith("journal/")):
             raise StoreUnavailable(key, "AccessDenied: the store's own text")
 
-    def inputs(self, planned):
+    def inputs(self, planned, *more):
         made.store.before = down
-        return real(self, planned)
+        return real(self, planned, *more)
 
     held: list[str] = []
     monkeypatch.setattr(OrderPath, "_inputs", inputs)
