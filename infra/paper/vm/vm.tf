@@ -2,11 +2,12 @@
 # its launch hook and the image build. That module's vm.tf says what each piece is for.
 
 locals {
-  # How many VMs the group keeps. 0 holds the group, its template and its image with no VM,
-  # until #487 starts paper's VM after its first promotion. 0 is also the rollback the VM
-  # change role can carry out, since it deletes nothing, as
-  # docs/what-a-person-runs.md's "Roll back a bad apply on paper" says.
-  vm_capacity = 0
+  # How many VMs the group keeps. One VM runs paper's release, which it reads from the pin
+  # the promotion job writes, so this stays 1 only once the first promotion has written it,
+  # as docs/what-a-person-runs.md's "Start paper's VM after the first promotion" says. 0 is
+  # the rollback the VM change role can carry out, since it deletes nothing, as that page's
+  # "Roll back a bad apply on paper" says.
+  vm_capacity = 1
 
   # The host's files, each with its SHA-256 from this checkout, which is main's head. The
   # commit that last changed these files holds the same files, and the VM fetches them from

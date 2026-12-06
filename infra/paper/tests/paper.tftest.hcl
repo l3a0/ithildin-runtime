@@ -1,6 +1,7 @@
 # Plan-mode checks on what the merge's apply makes in paper's account, against literals.
 # The routes module's own tests check that each rule targets its reader's queue and that
-# each queue admits only its reader's rules.
+# each queue admits only its reader's rules. infra/modules/session_ready's own tests check
+# the session-ready check's resources, and these read paper's call of it.
 
 mock_provider "aws" {
   mock_resource "aws_sqs_queue" {
@@ -27,6 +28,28 @@ mock_provider "aws" {
       region = "us-east-1"
     }
   }
+
+  mock_resource "aws_scheduler_schedule_group" {
+    defaults = {
+      arn = "arn:aws:scheduler:us-east-1:000000000000:schedule-group/ithildin-paper-session-ready-paper"
+    }
+  }
+
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::000000000000:role/mock"
+    }
+  }
+
+  mock_resource "aws_cloudwatch_metric_alarm" {
+    defaults = {
+      arn = "arn:aws:cloudwatch:us-east-1:000000000000:alarm:mock"
+    }
+  }
+}
+
+variables {
+  push_destination_arn = "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-paper-push/11111111-2222-3333-4444-555555555555"
 }
 
 run "each_worker_has_its_queues_named_as_the_release_names_them" {
@@ -86,4 +109,38 @@ run "each_rule_carries_its_entry_s_pattern_on_paper_s_bucket" {
     condition     = alltrue([for r in local.routes_file.rules : can(r.pattern.detail.object.key[0].suffix)])
     error_message = "A paper rule matches its key other than by suffix."
   }
+}
+
+run "the_session_ready_check_is_papers_with_papers_boundaries" {
+  command = plan
+
+  assert {
+    condition = module.session_ready.check.boundaries == {
+      scheduler = "arn:aws:iam::000000000000:policy/ithildin-paper-session-ready-schedule-boundary"
+      route     = "arn:aws:iam::000000000000:policy/ithildin-paper-session-ready-route-boundary"
+    }
+    error_message = "A session-ready role is not created with the boundary infra/paper/bootstrap holds."
+  }
+
+  # The names infra/modules/bootstrap/roles.tf grants paper's apply role, and the one
+  # dimension paper's supervisor reports under.
+  assert {
+    condition = (
+      module.session_ready.check.alarm == "ithildin-paper-session-ready-paper"
+      && module.session_ready.check.dimensions == tomap({ Deployment = "paper" })
+      && length(module.session_ready.check.targets) > 0
+      && alltrue([for arn in values(module.session_ready.check.targets) : arn == var.push_destination_arn])
+    )
+    error_message = "Paper's session-ready check is not named for paper, does not read paper's supervisor, or does not page paper's push destination."
+  }
+}
+
+run "another_environments_push_destination_is_refused" {
+  command = plan
+
+  variables {
+    push_destination_arn = "arn:aws:events:us-east-1:000000000000:api-destination/ithildin-shadow-push/0f1e2d3c-4b5a-6978-8a9b-0c1d2e3f4a5b"
+  }
+
+  expect_failures = [var.push_destination_arn]
 }
