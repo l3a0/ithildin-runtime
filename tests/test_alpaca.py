@@ -310,12 +310,13 @@ def refused_connect() -> requests.exceptions.ConnectionError:
         return requests.exceptions.ConnectionError(error)
 
 
-def reset() -> requests.exceptions.ConnectionError:
+def reset(cause: OSError | None = None) -> requests.exceptions.ConnectionError:
+    """A connection that broke after the request went out, by default reset by the peer."""
     try:
         try:
-            raise ConnectionResetError(54, "reset by peer")
-        except ConnectionResetError as cause:
-            raise OSError("connection aborted") from cause
+            raise cause or ConnectionResetError(54, "reset by peer")
+        except OSError as raised:
+            raise OSError("connection aborted") from raised
     except OSError as error:
         return requests.exceptions.ConnectionError(error)
 
@@ -485,8 +486,16 @@ def test_only_a_failure_at_the_connect_step_is_not_sent(error) -> None:
 
 @pytest.mark.parametrize(
     "error",
-    [requests.exceptions.ReadTimeout(), reset(), alpaca.AnswerTooLong(), RuntimeError("x")],
-    ids=["read-timeout", "reset", "too-long", "other"],
+    [
+        requests.exceptions.ReadTimeout(),
+        reset(),
+        # What a request's own thread meets once the deadline has shut its socket.
+        reset(BrokenPipeError(32, "broken pipe")),
+        reset(ConnectionAbortedError(53, "aborted")),
+        alpaca.AnswerTooLong(),
+        RuntimeError("x"),
+    ],
+    ids=["read-timeout", "reset", "broken-pipe", "aborted", "too-long", "other"],
 )
 def test_any_other_failure_of_a_submit_raises_and_holds_no_word_of_its(error) -> None:
     made, script = broker(error)
@@ -1359,7 +1368,18 @@ def test_a_later_page_the_deadline_cuts_short_is_dropped_and_a_first_fails_the_r
         read(made, call)
 
 
-@pytest.mark.parametrize("failure", [Reply(500, b""), reset()], ids=["500", "reset"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        Reply(500, b""),
+        Reply(401, body(an_error(40110000, "request is not authorized"))),
+        Reply(302, b""),
+        reset(),
+        requests.exceptions.ReadTimeout(),
+        requests.exceptions.ConnectTimeout(),
+    ],
+    ids=["500", "401", "302", "reset", "read-timeout", "connect-timeout"],
+)
 @pytest.mark.parametrize("call", ["open_orders", "fills"])
 def test_a_later_page_that_fails_another_way_fails_the_read(call, failure) -> None:
     """Only the deadline and the read limit leave a read with the pages before them."""
@@ -1369,7 +1389,7 @@ def test_a_later_page_that_fails_another_way_fails_the_read(call, failure) -> No
 
 
 @pytest.mark.parametrize("call", ["submit", "cancel"])
-def test_a_submit_or_a_cancel_past_its_deadline_is_in_doubt_never_not_sent(call) -> None:
+def test_a_submit_or_a_cancel_past_its_deadline_is_never_read_as_not_sent(call) -> None:
     made, _ = broker(PastDeadline())
     with pytest.raises(BrokerUnavailable, match="PastDeadline"):
         made.submit(intent()) if call == "submit" else made.cancel(uuid(1))
@@ -1400,15 +1420,16 @@ def test_the_transport_sends_nothing_with_no_time_left() -> None:
 
 
 def test_the_transport_waits_the_seconds_left_and_no_longer(monkeypatch) -> None:
+    """Three seconds left, and a quarter second for a busy runner, so a wait 10% long fails."""
     released = threading.Event()
     monkeypatch.setattr(RequestsTransport, "_exchange", lambda self, *args: released.wait(10))
     transport = RequestsTransport()
     start = time.monotonic()
     with pytest.raises(PastDeadline):
-        transport.send("GET", f"{BASE}/v2/positions", {}, None, None, 1.0)
+        transport.send("GET", f"{BASE}/v2/positions", {}, None, None, 3.0)
     took = time.monotonic() - start
     released.set()
-    assert 1.0 <= took < 1.15
+    assert 3.0 <= took < 3.25
 
 
 # The deadline through the real transport, against a server on the loopback address
@@ -1648,13 +1669,17 @@ def test_a_late_connection_is_judged_by_its_own_request_never_by_another_thread_
 
 @pytest.fixture(params=["http", "https"])
 def scheme(request, tmp_path):
-    """No TLS, or a server's TLS context and a transport that trusts its certificate."""
-    if request.param == "http":
-        return None, RequestsTransport()
-    cert, context = certificate(tmp_path)
+    """No TLS, or a server's TLS context and a transport that trusts its certificate.
+
+    The transport's pooled connections close when the test ends, so no server thread outlives it.
+    """
     transport = RequestsTransport()
-    transport._session.verify = cert
-    return context, transport
+    context = None
+    if request.param == "https":
+        cert, context = certificate(tmp_path)
+        transport._session.verify = cert
+    yield context, transport
+    transport._session.close()
 
 
 def test_an_answer_dripped_on_a_reused_connection_ends_at_the_deadline(scaled, scheme) -> None:

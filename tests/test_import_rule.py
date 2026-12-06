@@ -312,27 +312,35 @@ def test_a_worker_from_the_loop_or_the_supervisor_fails(tmp_path: Path, importer
     assert "to `data`, which the diagram does not draw" in reason
 
 
-# Case 10: an outside library outside the one box that may import it.
+# Case 10: an outside library outside the box that owns it and the boxes `ALSO` adds.
 @pytest.mark.parametrize(
-    ("statement", "owner", "importer"),
+    ("statement", "boxes", "importer"),
     [
-        ("import boto3\n", "adapters", "data.reader"),
-        ("from botocore.exceptions import ClientError\n", "adapters", "runtime.workers"),
-        ("from urllib3.exceptions import HTTPError\n", "adapters", "data.reader"),
-        ("import lake.read\n", "data", "alpha.model"),
-        ("from alpaca.trading.client import TradingClient\n", "brokers", "execution.order_path"),
-        ("import alpaca_trade_api\n", "brokers", "runtime.ithildin.main"),
-        ("import rfc8785\n", "core", "alpha.model"),
+        ("import boto3\n", "`adapters`", "data.reader"),
+        ("from botocore.exceptions import ClientError\n", "`adapters`", "runtime.workers"),
+        ("from urllib3.exceptions import HTTPError\n", "`adapters` and `brokers`", "data.reader"),
+        # `ALSO` lets `brokers` import urllib3 alone, and no other box beside it.
+        ("import boto3\n", "`adapters`", "execution.brokers.alpaca"),
+        ("import pyarrow\n", "`data`", "execution.brokers.alpaca"),
+        (
+            "from urllib3.connection import HTTPConnection\n",
+            "`adapters` and `brokers`",
+            "execution.order_path",
+        ),
+        ("import lake.read\n", "`data`", "alpha.model"),
+        ("from alpaca.trading.client import TradingClient\n", "`brokers`", "execution.order_path"),
+        ("import alpaca_trade_api\n", "`brokers`", "runtime.ithildin.main"),
+        ("import rfc8785\n", "`core`", "alpha.model"),
     ],
 )
 def test_an_outside_library_elsewhere_fails(
-    tmp_path: Path, statement: str, owner: str, importer: str
+    tmp_path: Path, statement: str, boxes: str, importer: str
 ) -> None:
     root = _tree(tmp_path)
     _plant(root, importer, statement)
     (reason,) = _reasons(root)
     library = statement.split()[1].split(".")[0]
-    assert f"imports `{library}`, which only `{owner}` may import" in reason
+    assert f"imports `{library}`, which only {boxes} may import" in reason
 
 
 @pytest.mark.parametrize(

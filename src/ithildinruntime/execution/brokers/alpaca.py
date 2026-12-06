@@ -30,8 +30,9 @@ sees the SDK's types, and a test hands `OrderPath` a fake instead.
    except a cancel answered 404, which is `not_found`.
    Only a connect that timed out, a refused connection and a name that does
    not resolve are `not_sent`, since nothing of the request left. A reset, a
-   read timeout and every other failure of the transport raise
-   `BrokerUnavailable`, which the order path reads as an order in doubt. A
+   read timeout, the call's deadline and every other failure of the transport
+   raise `BrokerUnavailable`, which the order path reads as a submit in doubt,
+   or as a cancel that has lost its answer. A
    cancel answered 204 with no body is pending, `accepted` with the id the
    cancel asked for and no copy.
 5. **A read that fails raises `BrokerUnavailable`**, naming the call and the
