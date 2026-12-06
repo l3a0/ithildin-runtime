@@ -2534,7 +2534,10 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
     """
     monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
     again = f"Meanwhile, pull the switch again with `ithildin switch pull --account {NAME}"
-    by_hand = "Meanwhile, write the switch blob by hand under the owner's role"
+    by_hand = (
+        "Meanwhile, where no switch stands, or whether one does cannot be told, write the switch "
+        "blob by hand under the owner's role"
+    )
     for answer, code in (
         ("503 no answer", ithildin.UNREACHABLE),
         ("403 AccessDenied", ithildin.REFUSED),
@@ -2545,8 +2548,8 @@ def test_a_pull_on_shadow_that_is_unsure_or_unread_names_its_step(monkeypatch) -
         said = out + err
         assert got == code and by_hand in said and "tell the owner" in said
         assert (
-            f"{by_hand}, the one person's credential shadow's bucket admits, as "
-            "docs/what-a-person-runs.md's steps under `ithildin switch pull` for when the tool "
+            f"{by_hand}, the one person's credential shadow's bucket admits, as the two rules "
+            "docs/what-a-person-runs.md gives under `ithildin switch pull` for when the tool "
             f"cannot run say, and tell the owner, since {NO_SITE}"
         ) in said
         assert "operator" not in said
@@ -2855,9 +2858,16 @@ def test_a_stop_on_paper_whose_session_does_not_open_names_alpacas_console(
 def test_a_refused_pull_on_paper_names_the_hand_written_switch_before_the_console() -> None:
     """Cancelling at the console stops no new order, so the switch written by hand comes first."""
     line = switches._console(PAPER, stands=False)
-    assert line.startswith("write the switch blob by hand under the owner's role")
+    # The runbook's first rule never writes over a standing switch, and the console follows always.
+    assert line.startswith(
+        "where no switch stands, or whether one does cannot be told, write the switch blob by hand "
+        "under the owner's role, the one person's credential paper's bucket admits, as the two "
+        "rules docs/what-a-person-runs.md gives under `ithildin switch pull`"
+    )
     assert line.index("docs/what-a-person-runs.md") < line.index(switches._CONSOLE)
-    assert line.endswith(f"then {switches._CONSOLE}, and tell the owner")
+    assert line.endswith(
+        f". Then, whether or not a switch stands, {switches._CONSOLE}, and tell the owner"
+    )
     assert switches._console(PAPER, stands=True) == switches._CONSOLE
 
 

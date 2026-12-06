@@ -111,6 +111,12 @@ _NO_BROKER: frozenset[Mode] = frozenset()
 # A person's steps at the broker's own console, which shadow's simulated broker has none of.
 _CONSOLE = "cancel each order still open at the broker's own console"
 _RESTING = "cancel what rests at the broker's own console"
+# The runbook's first rule for a pull by hand never writes over a standing switch.
+_BY_HAND = (
+    "where no switch stands, or whether one does cannot be told, write the switch blob by hand "
+    "under the owner's role, the one person's credential {env}'s bucket admits, as the two rules "
+    "docs/what-a-person-runs.md gives under `ithildin switch pull` for when the tool cannot run say"
+)
 
 
 def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Say) -> None:
@@ -1194,9 +1200,9 @@ def _meanwhile(account: Account, strategy: str | None, *, refused: bool = False)
 
     Where the store `refused` a strategy's switch-off on an account with a
     broker, a pull under the same login meets the same refusal, so the step is
-    the switch written by hand first, then the broker's console. Shadow's line
-    keeps the pull, as before #153, and the pull's own refusal names the
-    switch written by hand.
+    the switch written by hand first, where none stands, then the broker's
+    console. Shadow's line keeps the pull, as before #153, and the pull's own
+    refusal names the switch written by hand, where none stands.
     """
     if strategy is None or (refused and account.mode is not Mode.SHADOW):
         return f"Meanwhile, {_console(account, stands=False)}"
@@ -1217,8 +1223,11 @@ def _console(account: Account, stands: bool = True, name: str | None = None) -> 
     to tell the owner where that fails the same way. Where the pull's own write
     was refused or may not have landed, a rerun meets the same store, so its
     step is to write the switch by hand under the owner's role, the one
-    person's credential the bucket admits, and to tell the owner. On an account
-    with a broker that step comes first and the console after it, since
+    person's credential the bucket admits, and to tell the owner. That write is
+    owed only where no switch stands or whether one does cannot be told,
+    because the runbook's first rule for a pull by hand never writes over a
+    standing switch, and the line above it says what this run's read showed.
+    On an account with a broker the console follows in every case, since
     cancelling at the console stops no new order. A pull again names `name`,
     the entry of the pull it repeats, so its step's clear ends it.
     """
@@ -1226,17 +1235,11 @@ def _console(account: Account, stands: bool = True, name: str | None = None) -> 
         if stands:
             return _CONSOLE
         return (
-            "write the switch blob by hand under the owner's role, the one person's credential "
-            f"{account.environment}'s bucket admits, as docs/what-a-person-runs.md's steps under "
-            f"`ithildin switch pull` for when the tool cannot run say, then {_CONSOLE}, and tell "
-            "the owner"
+            f"{_BY_HAND.format(env=account.environment)}. Then, whether or not a switch stands, "
+            f"{_CONSOLE}, and tell the owner"
         )
     if not stands:
-        return (
-            "write the switch blob by hand under the owner's role, the one person's credential "
-            "shadow's bucket admits, as docs/what-a-person-runs.md's steps under `ithildin "
-            f"switch pull` for when the tool cannot run say, and tell the owner, since {NO_SITE}"
-        )
+        return f"{_BY_HAND.format(env='shadow')}, and tell the owner, since {NO_SITE}"
     again = f" --name {name}" if name else ""
     return (
         f"pull the switch again with `ithildin switch pull --account {account.name}{again}`, "

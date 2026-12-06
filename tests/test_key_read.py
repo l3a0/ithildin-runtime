@@ -1910,8 +1910,13 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "name the switch lacks,",
         "Only the owner clears `unnamed`, the entry that a switch written by hand,",
         "The clear deletes nothing and exits with code 1 in two cases.",
-        "A clear that an earlier pass of the same run journaled, or that an earlier run journaled "
-        "on the same version, stays journaled, and the line names it.",
+        "A clear that an earlier pass of the same run journaled, or found an earlier run had "
+        "journaled on the version that pass read, stays journaled, and the line names it.",
+        "which the owner lists with `aws s3 ls --profile ithildin-shadow --region us-east-1 "
+        "s3://ithildin-runtime-shadow/drills/named-pulls/` and prints the newest one the listing "
+        "shows with `aws s3 cp --profile ithildin-shadow --region us-east-1 "
+        "s3://ithildin-runtime-shadow/drills/named-pulls/<UTC time>.json - | jq -r '.session, "
+        ".digest, .held, .push'`.",
         "A passing record prints `true` for `held`. Its `push` prints `null`, because the drill "
         "sends no page.",
         'that pass halts with "the run\'s plan holds no decision" and pages until the switch '
@@ -1923,16 +1928,26 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "A name outside that form, or no name, takes a name of the run's own, `pull-` and 12 hex "
         "digits,",
         "or a version stored after it, since another cause's pull or clear writes a later version",
-        "1. Never overwrite a switch that already stands. A standing switch already stops trading,",
-        "2. Cancel any order still open at the broker's own site, on paper and live. A write "
-        "that failed stops nothing,",
-        "The write journals no pull and raises no alarm, so the person tells the owner why they "
-        "wrote it. Such a body reads as one entry named `unnamed`, which only the owner clears.",
+        "1. Never overwrite a switch that already stands. A standing switch already stops "
+        "trading, and a write over it replaces every entry it holds, so a later clear by name "
+        "refuses to delete over the entries the journal still names. Where the switch stands, the "
+        "person writes nothing. Where they cannot tell whether it stands, because a read was "
+        "refused or got no answer, they write, since a switch written twice still stops trading "
+        "and one never written stops nothing.\n",
+        "2. Cancel any order still open at the broker's own site, on paper and live. A write that "
+        "failed stops nothing, and a write that landed raises no page that says whether it was "
+        "served. On shadow, whose simulated broker has no site, tell the owner.\n",
+        "The write journals no pull and raises no alarm, so the person tells the owner what they "
+        "wrote and why, or that they wrote nothing because a switch stood. Such a body reads as "
+        "one entry named `unnamed`, which only the owner clears.",
+        "That write is owed only where no switch stands or whether one does cannot be told,",
+        "write the switch blob by hand first, where no switch stands or whether one does cannot be "
+        "told, then in every case to cancel what rests at Alpaca's own console,",
         "[#555](https://github.com/l3a0/ithildin-runtime/issues/555)'s, which the Live step "
         "waits on.",
     ):
         assert said in pull, said
-    for gone in ("uuidgen", "head-object", "list-object-versions"):
+    for gone in ("uuidgen", "head-object", "list-object-versions", "steps below", "steps under"):
         assert gone not in pull, gone
     # The rollback pulls and clears its own entry.
     rollback = section("###### Roll a release back during a session")
@@ -2022,6 +2037,7 @@ def test_no_page_runs_a_clear_of_every_entry_and_papers_gate_reads_the_drills_ow
             start = text.index("\n## Decisions")
             text = text[:start] + text[text.index("\n## ", start + 1) :]
         assert not every.search(text), path
+        assert "`--all`" not in text and "switch clear --all" not in text, path
     deployment = (root / "docs" / "architecture" / "07-deployment.md").read_text()
     assert (
         "so a later clear by name refuses to delete over a dropped entry. No command clears the "
