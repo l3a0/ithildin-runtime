@@ -751,8 +751,9 @@ def _read_write_check() -> dict:
     return {**check, "uuid": LEAK, "ping_url": LEAK}
 
 
-# Each refusal's whole line, as docs/what-a-person-runs.md's read-failed row names it. A test
-# compares the whole line, so a line that quotes anything of healthchecks.io's answer fails.
+# Each refusal's whole line, as scripts/promote_paper.py writes it and the read-failed row of
+# docs/what-a-person-runs.md describes it. A test compares the whole line, so a line that
+# quotes anything of healthchecks.io's answer fails.
 NO_LIST = f"healthchecks.io's answer of {CHECK}'s status changes holds no list"
 UNREAD = f"a status change of {CHECK} cannot be read"
 NO_CHECKS = "healthchecks.io's list of checks holds no checks"
@@ -790,6 +791,11 @@ def _named(count: int) -> str:
         ),
         # A key that is not read-only lists a check with no unique key and with its ping address.
         (Answers({"checks": [_read_write_check()]}, _flips()), NO_KEY),
+        (Answers({"checks": [{**_check(), "unique_key": ""}]}, _flips()), NO_KEY),
+        (
+            Answers({"checks": [{**_check(), "last_ping": 0}]}, _flips()),
+            f"healthchecks.io gave {CHECK} a last ping it cannot read",
+        ),
         (Answers({"checks": [_check()]}, _flips(_planted(timestamp="x", up=0))), UNREAD),
         (Answers({"checks": [_check()]}, _flips({"timestamp": LEAK, "up": 0})), UNREAD),
         (
@@ -800,6 +806,12 @@ def _named(count: int) -> str:
         ),
         (Answers({"checks": [_check()]}, _flips(_planted(timestamp=AT.isoformat(), up=2))), UNREAD),
         (Answers({"checks": [_check()]}, _flips(LEAK)), UNREAD),
+        # A change with a time and no direction, or a null one, is no reading of up or down.
+        (Answers({"checks": [_check()]}, _flips(_planted(timestamp=AT.isoformat()))), UNREAD),
+        (
+            Answers({"checks": [_check()]}, _flips(_planted(timestamp=AT.isoformat(), up=None))),
+            UNREAD,
+        ),
         (Answers({"checks": [_check()]}, [_planted(timestamp=AT.isoformat(), up=0)]), NO_LIST),
         (Answers({"checks": [_check()]}, {"error": LEAK}), NO_LIST),
         (Answers({"checks": [_check()]}, {"flips": None, "error": LEAK}), NO_LIST),
@@ -827,11 +839,15 @@ def _named(count: int) -> str:
         "bad-last-ping",
         "path",
         "no-unique-key",
+        "empty-unique-key",
+        "last-ping-not-text",
         "bad-flip",
         "flip-leak",
         "flip-without-zone",
         "bad-up",
         "flip-not-object",
+        "flip-without-up",
+        "flip-null-up",
         "bare-list",
         "no-flips",
         "null-flips",
@@ -852,6 +868,8 @@ def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers, said: str) 
     # the key in the answer the refusal reads, so a line that quotes that answer fails here.
     assert LEAK in answers.last
     assert LEAK not in str(refused.value) and "read-only" not in str(refused.value)
+    # Nor does it carry the failed read's own error, which a printed traceback would show.
+    assert refused.value.__context__ is None or refused.value.__suppress_context__
     assert "../" not in answers.urls[-1]
 
 
