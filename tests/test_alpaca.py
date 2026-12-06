@@ -1412,28 +1412,54 @@ def test_a_request_made_outside_any_call_finds_its_deadline_passed() -> None:
     assert script.asked == []
 
 
-def test_a_request_refuses_a_time_left_no_deadline_bounds() -> None:
-    """A time left above the deadline or not a number, which only a faulty clock gives."""
-    made, script = broker(Reply(200, b"[]"), Reply(200, b"[]"))
-    for left in (float("nan"), float("inf"), CALL_DEADLINE + 1, 1e12):
-        made._client._left = lambda left=left: left
-        with pytest.raises(PastDeadline):
-            made._client._request("GET", "/positions")
+def test_a_request_waits_no_longer_than_the_deadline_whatever_the_clock_says() -> None:
+    """A time left above the deadline is cut to it, and NaN reads as no time left.
+
+    Rounding gives a time left a hair above the deadline on a clock that has not
+    moved since the call began, and a faulty clock gives one of any size.
+    """
+    made, script = broker(*[Reply(200, b"[]")] * 4)
+    made._client._left = lambda: float("nan")
+    with pytest.raises(PastDeadline):
+        made._client._request("GET", "/positions")
     assert script.asked == []
-    # The least time left and the whole deadline each still send.
-    for left in (1e-6, CALL_DEADLINE):
+    for left in (1e-6, CALL_DEADLINE + 1e-12, float("inf"), 1e12):
         made._client._left = lambda left=left: left
         made._client._request("GET", "/positions")
-    assert len(script.asked) == 2
+    assert script.left == [1e-6, CALL_DEADLINE, CALL_DEADLINE, CALL_DEADLINE]
+
+
+def test_a_call_on_a_clock_that_has_not_moved_still_sends() -> None:
+    clock = Clock(AT)
+    clock.elapsed = 123.456
+    made, script = broker(Reply(200, b"[]"), clock=clock)
+    made.positions()
+    assert script.left == [CALL_DEADLINE]
 
 
 def test_the_transport_sends_nothing_with_no_time_left() -> None:
-    """Nor with a time left above the deadline or not a number, which no wait can bound."""
+    """Nor with a time left that is not a number."""
     made, adapter, transport = real(response(200, b"[]"))
-    for left in (0.0, -1.0, float("nan"), float("inf"), CALL_DEADLINE + 1, 1e12):
+    for left in (0.0, -1.0, float("nan")):
         with pytest.raises(PastDeadline):
             transport.send("GET", f"{BASE}/v2/positions", {}, None, None, left)
     assert adapter.sent == []
+
+
+@pytest.mark.parametrize("left", [float("inf"), 1e12])
+def test_the_transport_waits_no_longer_than_the_deadline_however_long_it_is_told(
+    monkeypatch, left
+) -> None:
+    """Even a wait `join` could not bound, which a faulty clock would ask for."""
+    monkeypatch.setattr(alpaca, "CALL_DEADLINE", 1.0)
+    released = threading.Event()
+    monkeypatch.setattr(RequestsTransport, "_exchange", lambda self, *args: released.wait(10))
+    start = time.monotonic()
+    with pytest.raises(PastDeadline):
+        RequestsTransport().send("GET", f"{BASE}/v2/positions", {}, None, None, left)
+    took = time.monotonic() - start
+    released.set()
+    assert 1.0 <= took < 1.25
 
 
 def test_the_transport_waits_the_seconds_left_and_no_longer(monkeypatch) -> None:
@@ -1621,12 +1647,12 @@ def test_a_request_lets_go_of_every_socket_it_held_once_answered_or_past_its_dea
     class Recorded(alpaca._Request):
         def __init__(self) -> None:
             super().__init__()
-            self.most = 0
+            self.handles: list[socket.socket] = []
             made.append(self)
 
         def hold(self, sock: socket.socket) -> bool:
             kept = super().hold(sock)
-            self.most = max(self.most, len(self._held))
+            self.handles.extend(h for h in self._held if h not in self.handles)
             return kept
 
     monkeypatch.setattr(alpaca, "_Request", Recorded)
@@ -1635,8 +1661,9 @@ def test_a_request_lets_go_of_every_socket_it_held_once_answered_or_past_its_dea
     broker_on.positions()
     took, raised, _ = timed(broker_on.positions)
     ends_at_the_deadline(took, raised)
-    assert [r.most for r in made] == [1, 1]
+    assert [len(r.handles) for r in made] == [1, 1]
     assert [r._held for r in made] == [[], []]
+    assert all(h.fileno() == -1 for r in made for h in r.handles)
 
 
 def test_a_submit_whose_answer_drips_its_body_past_the_deadline_is_in_doubt(scaled) -> None:

@@ -422,11 +422,13 @@ class RequestsTransport:
         body: Mapping[str, str] | None,
         left: float,
     ) -> Reply:
-        # A time left above the deadline, or not a number at all, comes only from a
-        # faulty clock, and a wait past what `join` can bound would start a request
-        # no deadline stops. Each comparison with NaN is false, so NaN is refused too.
-        if not 0 < left <= CALL_DEADLINE:
+        # A comparison with NaN is false, so NaN is refused with no time left. A time
+        # left above the deadline, which rounding gives on a clock that has not moved
+        # and a faulty clock gives at any size, waits the deadline and no longer, so
+        # every request ends, and `join` never meets a wait it cannot bound.
+        if not left > 0:
             raise PastDeadline()
+        left = min(left, CALL_DEADLINE)
         request = _Request()
         ended: list[Reply | BaseException] = []
 
@@ -516,8 +518,9 @@ class _Client(TradingClient):
         params = data if method in ("GET", "DELETE") else None
         body = data if method not in ("GET", "DELETE") else None
         left = self._left()
-        if not 0 < left <= CALL_DEADLINE:
+        if not left > 0:
             raise PastDeadline()
+        left = min(left, CALL_DEADLINE)
         reply = self._transport.send(method, url, self._get_default_headers(), params, body, left)
         # Every transport's answer meets the limit `RequestsTransport` holds it to as it reads.
         if len(reply.body) > READ_LIMIT:
