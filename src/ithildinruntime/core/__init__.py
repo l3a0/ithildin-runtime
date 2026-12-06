@@ -105,6 +105,7 @@ from .strategy import STRATEGIES, StrategyConfig, load_strategies, parse_strateg
 from .stress import *  # noqa: F403
 from .stress import __all__ as _stress
 from .switch import (
+    NO_CLEAR,
     SWITCH_ENTRIES,
     SWITCH_FORMAT,
     SWITCH_PULLS,
@@ -207,6 +208,7 @@ __all__ = [
     "read_body",
     "pull_part",
     "pull_step",
+    "NO_CLEAR",
     "clear_step",
     "read_kill_switch",
     "require_utc",

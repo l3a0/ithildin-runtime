@@ -1883,8 +1883,7 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "--account <a>` for what else stands. Where the clear says the switch stays pulled, it "
         "stays pulled for the entries the line names, and those are not this step's to clear.\n"
         "3. Where a session that made a pull has ended, the owner clears its entry, or on shadow "
-        "and paper the operator does. Only the owner clears `unnamed`, and only the owner runs "
-        "`--all`.\n"
+        "and paper the operator does. Only the owner clears `unnamed`.\n"
     )
     # No kill switch passage waits on a record on the closed #479 or compares stored times.
     for heading in (
@@ -1908,7 +1907,7 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "exits with code 0.",
         "2. This entry is the last in the switch, but the journal names a pull standing under a "
         "name the switch lacks,",
-        "Only the owner runs `--all`, and only the owner clears `unnamed`,",
+        "Only the owner clears `unnamed`, the entry that a switch written by hand,",
         'that pass halts with "the run\'s plan holds no decision" and pages until the switch '
         "clears.",
     ):

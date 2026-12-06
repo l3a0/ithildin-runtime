@@ -43,6 +43,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from ithildinruntime.core import (
+    NO_CLEAR,
     Account,
     BlobMissing,
     BlobStore,
@@ -361,7 +362,7 @@ def _switch(read: _Reader, account: Account, view: View | None, now: datetime) -
         read.code = max(read.code, _REFUSED)
         read.say(
             f"kill switch: pulled, entries cannot be read ({error}). The switch stays pulled, and "
-            "only the owner's `ithildin switch clear --all` clears it. Tell the owner"
+            f"no clear by name ends it. {NO_CLEAR}"
         )
         return
     journaled: dict[tuple[str, str], tuple[int, datetime]] = {}
@@ -397,8 +398,7 @@ def _switch(read: _Reader, account: Account, view: View | None, now: datetime) -
         read.say(
             f"kill switch: the journal says pulls stand under names the body lacks: {named}. An "
             "older checkout or a write by hand dropped them, so a clear of the last entry refuses. "
-            "Tell the owner, who reads why and clears every entry with `ithildin switch clear "
-            "--all`"
+            f"{NO_CLEAR}"
         )
 
 

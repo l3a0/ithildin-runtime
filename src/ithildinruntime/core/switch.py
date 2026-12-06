@@ -21,8 +21,8 @@ cases:
    the form `is_switch_name` takes, every pull's random value 1 to 64 lower
    case hex digits, and within the caps, reads as its entries.
 2. A JSON object holding `entries` or `format` that is not case 1 reads as
-   unreadable, so the switch stays pulled and only a clear of every entry
-   deletes it.
+   unreadable, so the switch stays pulled and no clear by name deletes it,
+   which #554 carries.
 3. Any other body reads as one entry named `unnamed`: the body today's tool
    wrote before named entries, `{"account","nonce","reason"}`, and one a person
    wrote by hand, such as the `uuidgen` body of the hand route. It keeps the
@@ -60,6 +60,7 @@ __all__ = [
     "is_switch_name",
     "pull_part",
     "pull_step",
+    "NO_CLEAR",
     "clear_step",
     "read_body",
     "read_kill_switch",
@@ -95,10 +96,8 @@ class SwitchPull(_Record):
     `None` for the pull a body from before named entries stands for. `nonce` is
     lower case hex. A body from before named entries that holds no lower case
     hex value of its own, such as one written by hand, takes the first 32 hex
-    digits of its bytes' SHA-256,
-    so two such bodies with different bytes are told apart. It is empty only
-    where the clear of every entry names a pull whose random value nothing
-    records.
+    digits of its bytes' SHA-256, so two such bodies with different bytes are
+    told apart.
     """
 
     reason: str
@@ -177,6 +176,12 @@ def pull_step(account: str, name: str) -> str:
     that cause ends its pull and no other.
     """
     return f"`ithildin switch pull --account {account} --name {name}`"
+
+
+# What a refusal that no clear by name gets out of tells the person.
+NO_CLEAR = (
+    "Tell the owner, who reads why. No command clears the switch from here yet, which #554 carries"
+)
 
 
 def clear_step(account: str, name: str) -> str:

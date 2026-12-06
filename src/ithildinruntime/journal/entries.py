@@ -693,9 +693,10 @@ class SwitchClearNamedEntry:
     the book. `nonce` is the newest random value the entry held when the
     command read it, in lower case hex. For a body from before named entries
     that held no lower case hex value of its own, such as one written by
-    hand, that is the first 32 hex digits of the body's SHA-256. It is empty
-    only where the clear of every entry names a pull whose random value
-    nothing records. A retry recognises its entry by `(switch, pulled_at,
+    hand, that is the first 32 hex digits of the body's SHA-256. The format
+    admits an empty one, for #554's clear of every entry to name a pull whose
+    random value nothing records, and no clear this release writes holds one.
+    A retry recognises its entry by `(switch, pulled_at,
     name)`.
     """
 
@@ -1036,8 +1037,9 @@ def _past_bounds(record: Record) -> Iterator[str]:
                 # that name. A pull under it would be cleared with them, and by today's clear.
                 yield "its name is the one the pulls from before named entries stand under"
             if isinstance(record, SwitchClearNamedEntry) and not record.nonce:
-                # A clear of every entry that names a pull whose random value nothing records,
-                # such as one only an old `switch_pull` names, says so rather than invent one.
+                # #554's clear of every entry may name a pull whose random value nothing
+                # records, such as one only an old `switch_pull` names, and says so rather than
+                # invent one. No clear this release writes is empty.
                 pass
             elif _NONCE.fullmatch(record.nonce) is None:
                 yield "its nonce is not 1 to 64 lower case hex digits"

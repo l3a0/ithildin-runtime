@@ -9,7 +9,6 @@
         [--reason <why>]
     uv run --locked --extra ithildin ithildin switch clear --account <a> --name <n> \
         --reason <why>
-    uv run --locked --extra ithildin ithildin switch clear --account <a> --all --reason <why>
     uv run --locked --extra ithildin ithildin strategy off --account <a> --strategy <s> \
         [--reason <why>]
     uv run --locked --extra ithildin ithildin strategy on --account <a> --strategy <s> \
@@ -163,11 +162,8 @@ def _parser() -> argparse.ArgumentParser:
             # form allows.
             command.add_argument("--name", default="")
         else:
-            # A clear removes one entry by its name, or with `--all` every entry, which is the
-            # owner's way out of each refusal. Exactly one of the two.
-            which = command.add_mutually_exclusive_group(required=True)
-            which.add_argument("--name")
-            which.add_argument("--all", action="store_true")
+            # A clear removes one entry, by its name.
+            command.add_argument("--name", required=True)
     opening = groups.add_parser("account").add_subparsers(dest="command", required=True)
     opened = opening.add_parser("open", allow_abbrev=False)
     opened.add_argument("--account", required=True)
@@ -365,7 +361,7 @@ def main(
             case "switch", "pull":
                 switch_pull(made, place, given.name.strip(), reason, say)
             case "switch", _:
-                switch_clear(made, place, None if given.all else given.name.strip(), reason, say)
+                switch_clear(made, place, given.name.strip(), reason, say)
             case "strategy", "off":
                 strategy_off(made, place, given.strategy, reason, say)
             case _:
