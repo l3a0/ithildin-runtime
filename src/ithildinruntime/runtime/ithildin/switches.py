@@ -41,6 +41,7 @@ from typing import NoReturn
 
 from ithildinruntime.core import (
     CANCEL_LIMIT,
+    UNNAMED,
     Account,
     BlobMissing,
     BlobStore,
@@ -68,6 +69,7 @@ from ithildinruntime.journal import (
     SwitchClearEntry,
     SwitchPullEntry,
     View,
+    standing_pulls,
 )
 
 from .clears import Say, Tools, _bounds, _caller, _open, _store_said, _view, _who
@@ -182,7 +184,14 @@ def switch_pull(tools: Tools, account: Account, reason: str, say: Say) -> None:
 
 
 def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
-    """Journal `switch_clear` naming the pull that stands, then delete it on its tag."""
+    """Journal `switch_clear` naming the pull that stands, then delete it on its tag.
+
+    It refuses, and deletes nothing, where the journal's fold of the switch
+    names a pull standing under any name but `unnamed`. Only #533's tool
+    writes such a pull, and a delete here would end it along with every other
+    cause, since this checkout clears the whole switch and #533's clears one
+    name at a time.
+    """
     by = _caller(tools)
     key = kill_switch_key(account.name)
     check(tools.store, account, ["switch_clear"], tools.github, tools.now())
@@ -195,6 +204,7 @@ def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
             said = f", and entry {last[0]} cleared the last, by {_who(last[1].by)}" if last else ""
             say(f"nothing to do: the kill switch of {account.name} is not pulled{said}")
             return
+        _no_named(view, account)
         pull = (stored.etag, stored.stored_at)
         when = stored.stored_at.isoformat()
         done = _newest(view, SwitchClearEntry, lambda e, pull=pull: (e.switch, e.pulled_at) == pull)
@@ -233,6 +243,19 @@ def switch_clear(tools: Tools, account: Account, reason: str, say: Say) -> None:
         )
         return
     raise Unreachable(f"other writers took the clear's number {_VIEWS} times in a row")
+
+
+def _no_named(view: View, account: Account) -> None:
+    """Refuse a clear of the whole switch while a pull stands under a name of #533's tool."""
+    named = [name for name in standing_pulls(view.persons.items()) if name != UNNAMED]
+    if named:
+        raise Refused(
+            f"the journal holds pulls of the kill switch of {account.name} standing under the "
+            f"names {', '.join(named)}, and this checkout's clear would delete them with every "
+            "other cause, so it deleted nothing and the switch stays pulled. A rerun from this "
+            "checkout refuses the same way. Clear each name with `ithildin switch clear --name` "
+            "from a checkout that has it, which #533 adds"
+        )
 
 
 def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say: Say) -> None:

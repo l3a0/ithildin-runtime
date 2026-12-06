@@ -15,6 +15,7 @@ a bucket that does not exist.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from datetime import datetime
 
@@ -22,7 +23,15 @@ from .keys import kill_switch_key, utc_time_part
 from .records import StoredBlob
 from .storage import BlobMissing, sha256_of
 
-__all__ = ["SwitchUnreadable", "pull_part", "read_kill_switch"]
+__all__ = ["UNNAMED", "SwitchUnreadable", "is_switch_name", "pull_part", "read_kill_switch"]
+
+# The form of a kill switch entry's name: lowercase letters, digits and hyphens, 1 to 64 of them.
+# It holds no newline, space or shell character, so a name read from the journal can be printed
+# in a line or a command the tool gives a person as it stands.
+_SWITCH_NAME = re.compile(r"[a-z0-9-]{1,64}")
+# The name under which a pull from before named entries stands, as #533's body reads a blob
+# written before them. No pull of #533's tool takes it.
+UNNAMED = "unnamed"
 
 
 class SwitchUnreadable(Exception):
@@ -54,6 +63,11 @@ def read_kill_switch(
         return None
     except Exception as error:
         raise SwitchUnreadable(error) from None
+
+
+def is_switch_name(value: object) -> bool:
+    """Whether `value` is a kill switch entry's name: 1 to 64 lowercase letters, digits or `-`."""
+    return isinstance(value, str) and _SWITCH_NAME.fullmatch(value) is not None
 
 
 def pull_part(tag: str, stored_at: datetime) -> str:

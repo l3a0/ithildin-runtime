@@ -23,6 +23,7 @@ from .entries import __all__ as _entries
 from .lone_legs import lone_legs, planned_orders
 from .orders import DOUBTFUL, ENDED, NOT_SENT, OPEN, lost_from, may_be_lost
 from .stop import Owed, orphan_firing, owed, read_stop, stop_blob, verdict_firing
+from .switch import standing_pulls
 
 __all__ = [
     "DOUBTFUL",
@@ -47,6 +48,7 @@ __all__ = [
     "owed",
     "planned_orders",
     "read_stop",
+    "standing_pulls",
     "stop_blob",
     "verdict_firing",
     *_entries,

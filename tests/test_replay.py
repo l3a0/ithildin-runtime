@@ -18,7 +18,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 
@@ -43,7 +43,10 @@ from ithildinruntime.journal import (
     HoldEntry,
     Journal,
     Record,
+    SwitchClearEntry,
+    SwitchClearNamedEntry,
     SwitchPullEntry,
+    SwitchPullNamedEntry,
     record_of,
 )
 from ithildinruntime.monitoring import (
@@ -228,6 +231,39 @@ def test_3_a_switch_pull_standing_at_the_decision_explains_where_shadow_stopped(
     assert f"the kill switch pulled at entry {seq}" in one.why
     assert "shadow planned 0 orders and the replay 2" in one.why
     assert result.matched and pages(made) == []
+
+
+def test_3_a_pull_replaced_by_a_later_pull_then_cleared_explains_nothing(made: Replaying) -> None:
+    """A clear deleted the blob, so the pull the later one replaced ended with it.
+
+    The replay once kept a pull by its stored time until a clear named that time, so the
+    first pull here stood for good and explained every later order missing from shadow.
+    """
+    at = stopped_on_shadow(made)
+    first, second = at - timedelta(seconds=2), at - timedelta(seconds=1)
+    journaled(made, SwitchPullEntry('"p1"', first, "a drill", BY), at)
+    journaled(made, SwitchPullEntry('"p2"', second, "another cause", BY), at)
+    journaled(made, SwitchClearEntry('"p2"', second, "both causes are done", BY), at)
+    result = made.compare(at, Changed(made.replayer, on_in_the_replay))
+    one = only(result)
+    assert one.end is Compared.DIFFERS, one.why
+    assert "the kill switch pulled" not in one.why
+    assert pages(made) == [REPLAY_DIFFERS.row]
+
+
+def test_3_a_named_pull_standing_explains_and_one_cleared_by_name_does_not(
+    made: Replaying,
+) -> None:
+    at = stopped_on_shadow(made)
+    nonce = "0f" * 16
+    pulled = at - timedelta(seconds=1)
+    gone = journaled(made, SwitchPullNamedEntry('"p"', pulled, "a", nonce, True, "a", BY), at)
+    stands = journaled(made, SwitchPullNamedEntry('"p"', pulled, "b", nonce, False, "b", BY), at)
+    journaled(made, SwitchClearNamedEntry('"p"', pulled, "a", nonce, "a is done", BY), at)
+    one = only(made.compare(at, Changed(made.replayer, on_in_the_replay)))
+    assert one.end is Compared.EXPLAINED, one.why
+    assert f"the kill switch pulled at entry {stands}" in one.why
+    assert f"the kill switch pulled at entry {gone}" not in one.why
 
 
 def test_3_a_hold_standing_at_the_decision_explains_where_shadow_stopped(made: Replaying) -> None:

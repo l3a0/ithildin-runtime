@@ -36,8 +36,10 @@ from ithildinruntime.journal import (
     StrategyOffEntry,
     StrategyOnEntry,
     SwitchClearEntry,
+    SwitchClearNamedEntry,
     SwitchDoneEntry,
     SwitchPullEntry,
+    SwitchPullNamedEntry,
 )
 from ithildinruntime.runtime import ithildin
 from ithildinruntime.runtime.ithildin import switches
@@ -492,6 +494,78 @@ def test_a_switch_written_by_hand_is_cleared_by_its_version() -> None:
     code, _, _ = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
     assert code == ithildin.DONE and SWITCH not in store.blobs
     assert persons(store) == [SwitchClearEntry(pull.etag, pull.stored_at, "r", BY)]
+
+
+def named(store, record) -> None:
+    """Journal a record of #533's tool on the account, as its pull or clear by name would."""
+    journal = Journal(store, NAME, "f" * 32)
+    journal.record(journal.view(), record, NOW)
+
+
+def test_a_switch_clear_refuses_and_the_blob_stands_where_a_named_pull_stands() -> None:
+    store = ready()
+    pull = pulled(store)
+    nonce = "0f" * 16
+    named(store, SwitchPullNamedEntry(pull.etag, pull.stored_at, "drill-b", nonce, False, "b", BY))
+    named(store, SwitchPullNamedEntry(pull.etag, pull.stored_at, "drill-a", nonce, False, "a", BY))
+    named(store, SwitchClearNamedEntry(pull.etag, pull.stored_at, "drill-b", nonce, "done", BY))
+    before = persons(store)
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert code == ithildin.REFUSED and out == ""
+    assert SWITCH in store.blobs and persons(store) == before
+    assert "standing under the names drill-a, and this checkout's clear would delete" in err
+    assert "deleted nothing and the switch stays pulled" in err
+    assert "ithildin switch clear --name" in err
+
+
+def test_a_switch_clear_deletes_as_before_where_every_named_pull_is_cleared() -> None:
+    store = ready()
+    pull = pulled(store)
+    nonce = "0f" * 16
+    named(store, SwitchPullNamedEntry(pull.etag, pull.stored_at, "drill-a", nonce, False, "a", BY))
+    named(store, SwitchClearNamedEntry(pull.etag, pull.stored_at, "drill-a", nonce, "done", BY))
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert (code, err) == (ithildin.DONE, "")
+    assert SWITCH not in store.blobs and f"deleted the kill switch at {SWITCH}" in out
+    assert persons(store)[-1] == SwitchClearEntry(pull.etag, pull.stored_at, "r", BY)
+
+
+def test_a_switch_clear_of_an_absent_switch_says_nothing_to_do_where_a_named_pull_stands() -> None:
+    store = ready()
+    pull = pulled(store)
+    store.delete_if_match(SWITCH, pull.etag)
+    nonce = "0f" * 16
+    named(store, SwitchPullNamedEntry(pull.etag, pull.stored_at, "drill-a", nonce, False, "a", BY))
+    code, out, _ = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert code == ithildin.DONE and f"nothing to do: the kill switch of {NAME}" in out
+
+
+@pytest.mark.parametrize(
+    ("given", "reason"),
+    [
+        (("--name", "drill-a", "--reason", "a drill"), "drill-a: a drill"),
+        (("--name", "drill-a"), f"drill-a: {STOP_REASON}"),
+        (("--name", "  ", "--reason", "a drill"), "a drill"),
+        (("--name", "Not A Name!", "--reason", "x"), "Not A Name!: x"),
+    ],
+)
+def test_a_pull_takes_a_name_and_journals_it_at_the_start_of_its_reason(given, reason) -> None:
+    """#533's pages tell a person to pull with `--name`, so this checkout runs their command."""
+    store = ready()
+    code, out, err = run(store, "switch", "pull", "--account", NAME, *given)
+    assert (code, err) == (ithildin.DONE, "")
+    stored = store.head(SWITCH)
+    assert persons(store) == [SwitchPullEntry(stored.etag, stored.stored_at, reason, BY)]
+    body = json.loads(store.blobs[SWITCH])
+    assert set(body) == {"account", "nonce", "reason"}
+    assert (body["account"], body["reason"]) == (NAME, reason)
+
+
+def test_only_a_pull_takes_a_name() -> None:
+    code, _, err = run(
+        ready(), "switch", "clear", "--account", NAME, "--name", "a", "--reason", "r"
+    )
+    assert code == ithildin.USAGE and "--name" in err
 
 
 # strategy off
