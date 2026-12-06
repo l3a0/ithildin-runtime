@@ -171,6 +171,39 @@ def test_in_the_second_of_a_pull_that_created_the_blob_another_pull_stands() -> 
     assert fold(pull("a", 3), pull("b", 3, created=True)) == {"a": (1,), "b": (2,)}
 
 
+# A pull in doubt: the replay reads it as removed, and only a pull in doubt reads differently.
+
+
+def doubted(*records: Record) -> dict[str, tuple[int, ...]]:
+    return dict(standing_pulls(enumerate(records, start=1), stand_in_doubt=False))
+
+
+def test_a_pull_in_doubt_after_a_clear_reads_as_removed_where_doubt_does_not_stand() -> None:
+    records = (pull("a", 3), pull("b", 3), old_clear(3, tag='"b-3"'))
+    assert (fold(*records), doubted(*records)) == ({"a": (1,)}, {})
+    records = (pull("a", 3), pull("a", 3), clear("a", 3, nonce="1f" * 16, tag='"x-3"'))
+    assert (fold(*records), doubted(*records)) == ({"a": (1, 2)}, {})
+
+
+def test_a_pull_in_doubt_beside_a_creating_pull_reads_as_removed_where_doubt_does_not_stand() -> (
+    None
+):
+    records = (pull("a", 3), pull("b", 3, created=True))
+    assert (fold(*records), doubted(*records)) == ({"a": (1,), "b": (2,)}, {"b": (2,)})
+    records = (pull("a", 3, created=True), pull("b", 3, created=True))
+    assert (fold(*records), doubted(*records)) == ({"a": (1,), "b": (2,)}, {"a": (1,), "b": (2,)})
+
+
+def test_a_pull_no_second_puts_in_doubt_reads_the_same_either_way() -> None:
+    for records in (
+        (old_pull(1), pull("a", 2), old_clear(3)),
+        (pull("a", 1), pull("b", 3), clear("a", 3)),
+        (pull("a", 3), old_clear(3, tag='"a-3"'), pull("b", 4)),
+        (pull("a", 1), pull("b", 2, created=True), pull("c", 3)),
+    ):
+        assert fold(*records) == doubted(*records), records
+
+
 def test_a_journal_view_is_read_through_its_persons() -> None:
     journal = Journal(Memory(), ACCOUNT, "a" * 32)
     view = journal.view()

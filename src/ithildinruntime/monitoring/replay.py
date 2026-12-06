@@ -815,10 +815,12 @@ def _explaining(
     found += [_Explaining(f"the hold at entry {seq}", stopped) for seq in held.values()]
     # The journal's one fold of the switch's kinds says which pulls stand, as the tool's clear
     # reads it. A clear journaled whose write never landed removes its pull here while the blob
-    # still holds it, so the difference reads as unexplained, which pages.
+    # still holds it, so the difference reads as unexplained, which pages. A pull stored in the
+    # second of a clear's version that the clear does not name reads as removed here, though the
+    # clear reads it as standing, so the replay pages rather than stays silent.
     found += [
         _Explaining(f"the kill switch pulled at entry {seq}", stopped)
-        for seqs in standing_pulls(read).values()
+        for seqs in standing_pulls(read, stand_in_doubt=False).values()
         for seq in seqs
     ]
     # The replay plans with the strategies the decision read as off, so one switched off from

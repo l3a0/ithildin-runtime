@@ -534,6 +534,36 @@ def test_a_switch_clear_refuses_where_the_body_is_533s_named_form_that_no_entry_
     assert "deleted nothing and the switch stays pulled" in err
 
 
+def test_a_switch_clear_whose_read_of_the_body_fails_journals_and_deletes_nothing() -> None:
+    class Unread(Memory):
+        def get(self, key):
+            if key == SWITCH:
+                raise StoreUnavailable(key, "503 SlowDown")
+            return super().get(key)
+
+    store = Unread(ready().blobs)
+    pulled(store)
+    before = persons(store)
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert code != ithildin.DONE and SWITCH in store.blobs and persons(store) == before
+    assert f"{SWITCH} could not be read" in err
+
+
+def test_a_switch_clear_whose_switch_goes_between_its_reads_says_nothing_to_do() -> None:
+    class Gone(Memory):
+        def get(self, key):
+            if key == SWITCH:
+                self.delete_if_match(key, self.head(key).etag)
+            return super().get(key)
+
+    store = Gone(ready().blobs)
+    pulled(store)
+    before = persons(store)
+    code, out, err = run(store, "switch", "clear", "--account", NAME, "--reason", "r")
+    assert (code, err) == (ithildin.DONE, "") and persons(store) == before
+    assert f"nothing to do: the kill switch of {NAME} is not pulled" in out
+
+
 @pytest.mark.parametrize(
     "body", [b'{"account": "shadow1", "nonce": "0f", "reason": "r"}', b"6F1C-UUID\n", b"", b"[1]"]
 )

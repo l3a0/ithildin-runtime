@@ -251,6 +251,26 @@ def test_3_a_pull_replaced_by_a_later_pull_then_cleared_explains_nothing(made: R
     assert pages(made) == [REPLAY_DIFFERS.row]
 
 
+def test_3_a_pull_in_the_second_of_a_clear_it_does_not_name_explains_nothing(
+    made: Replaying,
+) -> None:
+    """The store cannot order two pulls in one second, so the clear may have deleted both.
+
+    The tool's clear reads the first pull as standing and refuses nothing on it, while the
+    replay reads it as removed, since read as standing it would explain every difference
+    where shadow stopped until a clear of a later second.
+    """
+    at = stopped_on_shadow(made)
+    second = at - timedelta(seconds=1)
+    journaled(made, SwitchPullEntry('"p1"', second, "a drill", BY), at)
+    journaled(made, SwitchPullEntry('"p2"', second, "another cause", BY), at)
+    journaled(made, SwitchClearEntry('"p2"', second, "both causes are done", BY), at)
+    result = made.compare(at, Changed(made.replayer, on_in_the_replay))
+    one = only(result)
+    assert one.end is Compared.DIFFERS, one.why
+    assert pages(made) == [REPLAY_DIFFERS.row]
+
+
 def test_3_a_named_pull_standing_explains_and_one_cleared_by_name_does_not(
     made: Replaying,
 ) -> None:

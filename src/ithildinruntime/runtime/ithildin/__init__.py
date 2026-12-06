@@ -155,9 +155,10 @@ def _parser() -> argparse.ArgumentParser:
         command.add_argument("--account", required=True)
         _reason(command, needed)
         if not needed:
-            # #533's pages tell a person to pull with `--name`, so a pull takes any name and
-            # never refuses on one. Here it starts the pull's reason, and #533's tool stores it
-            # as the name of the pull's own entry.
+            # #533's pages tell a person to pull with `--name`, so a pull takes any name it is
+            # given and never refuses on one. A value that starts with a hyphen reads as another
+            # option, which no name's form allows. Here it starts the pull's reason, and #533's
+            # tool stores it as the name of the pull's own entry.
             command.add_argument("--name", default="")
     opening = groups.add_parser("account").add_subparsers(dest="command", required=True)
     opened = opening.add_parser("open", allow_abbrev=False)
