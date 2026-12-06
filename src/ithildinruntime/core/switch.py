@@ -25,7 +25,7 @@ cases:
    which #554 carries.
 3. Any other body reads as one entry named `unnamed`: the body today's tool
    wrote before named entries, `{"account","nonce","reason"}`, and one a person
-   wrote by hand, such as the `uuidgen` body of the hand route. It keeps the
+   wrote by hand, which the runbook's two rules for a pull by hand allow. It keeps the
    first 1,000 characters of the body's `reason`, and the body's `nonce` where
    that is 1 to 64 lower-case hex digits, or otherwise the first 32 hex digits
    of the body's SHA-256, so two bodies with no such `nonce` and different

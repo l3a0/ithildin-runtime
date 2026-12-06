@@ -247,35 +247,12 @@ A pull stored past the cutoff names the console at once, and one the run reaches
 
 The tool runs off the VM and raises no alarm itself. A page on a pull waits on monitoring's reader of `switch_pull_named`, and on its alarm on a late `switch_done`, both [#11](https://github.com/l3a0/ithildin-runtime/issues/11)'s. Until then, only the person who ran the command learns whether the pull was served.
 
-Where the tool cannot run, a person pulls the switch by hand, with their own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. `<environment>` is the account's environment, `<bucket>` is its bucket and `<account>` is the account's alias, never the broker's number, all as `ACCOUNTS` in `src/ithildinruntime/core/accounts.py` names them, such as `shadow`, `ithildin-runtime-shadow` and `shadow1`, or `paper`, `ithildin-runtime-paper` and `paper1`. The write comes first and waits on no read, since a store that hangs would hold the stop back.
+Where the tool cannot run, a person pulls the switch by hand, by writing a body to the account's key `accounts/<account>/switch.json` in its environment's bucket with their own credential, which [Who pulls and clears the kill switch](architecture/07-deployment.md#who-pulls-and-clears-the-kill-switch) allows. Two rules hold.
 
-1. Write a body of its own for this pull, which the command prints, then write it to the switch's key.
+1. Never overwrite a switch that already stands. A standing switch already stops trading, and a write over it replaces every entry it holds, so a later clear by name refuses to delete over the entries the journal still names. Where the switch stands, the person writes nothing.
+2. Cancel any order still open at the broker's own site, on paper and live. A write that failed stops nothing, and a write that landed raises no page that says whether it was served. On shadow, whose simulated broker has no site, tell the owner.
 
-   ```bash
-   f=$(mktemp); uuidgen | tee "$f"
-   aws s3api put-object --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --key accounts/<account>/switch.json --body "$f"
-   ```
-
-2. Check that the write landed. Run `aws s3api head-object --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --key accounts/<account>/switch.json`, because a switch already pulled answers `head-object` even when the new write was refused. Take the first of these four answers that fits.
-   1. `head-object` finds no switch. Run step 1 once more with a new body, and check again. Where it again finds none, go on to step 3, and tell the owner the switch is not pulled.
-   2. `put-object` printed no `VersionId`. Run step 1 once more with a new body, and check again. Where `put-object` again prints none, go on to step 3, and tell the owner the hand write may not have landed, with what `head-object` printed.
-   3. `head-object` prints the `VersionId` that `put-object` printed. The write landed and stands.
-   4. `head-object` prints another `VersionId`, or is refused or gets no answer. The write landed. Leave the switch as it stands, since writing again could drop a later write.
-3. On paper and live, cancel any order still open at the broker's own site, because no page says whether the pull was served. Where step 2 told the owner the switch is not pulled or the write may not have landed, a cancel at the console stops no new order, so trading goes on until the owner stops it.
-4. Tell the owner that the switch was written by hand, why, each body step 1 printed, and every `VersionId` that `put-object` and `head-object` printed. The write journals no pull and raises no alarm, so this note is the only record of its cause.
-
-Why each step reads as it does:
-
-- Any body pulls the switch, but two pulls with the same bytes share a tag, and a clear deletes on the tag alone, so a clear meant for the first could delete the second. A write to another bucket or key pulls nothing, and nothing says so.
-- Execution reads any blob there as pulled, stops sending, and runs its pass on the blob's event. It journals each cancel, journals `switch_done` once its cancels are done, naming the pull by the blob's tag and stored time, and pages any fault it meets.
-- Such a body reads as one entry named `unnamed`, and it replaces every entry the switch held. The journal does not know a pull its own run never journaled, so nothing else names a dropped entry. What the write dropped is the newest version stored before it. This command lists every version and delete marker of the switch, oldest first, one per line, and a delete marker shows `None` for its size.
-
-  ```bash
-  aws s3api list-object-versions --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --prefix accounts/<account>/switch.json --query 'sort_by([Versions || `[]`, DeleteMarkers || `[]`][], &LastModified)[].[LastModified,VersionId,Size]' --output text
-  ```
-
-  The hand route's own versions are those whose body is one that step 4's note gives. A body `uuidgen` writes is 37 bytes, so the owner reads each line of size 37 with `get-object` to find them. The line just above the oldest of them is the version the hand route dropped, which `aws s3api get-object --profile ithildin-<environment> --region us-east-1 --bucket <bucket> --key accounts/<account>/switch.json --version-id <that version> <file>` reads. Where that line is a delete marker, no switch stood, and the write dropped nothing. `LastModified` counts whole seconds, so two lines stored in the same second may be listed in either order, and the owner reads both.
-- The switch stays pulled, but each later clear by name then refuses to delete it where the journal still names an entry the write dropped. No command clears the switch out of that yet, which [#554](https://github.com/l3a0/ithildin-runtime/issues/554) carries.
+The write journals no pull and raises no alarm, so the person tells the owner why they wrote it. Such a body reads as one entry named `unnamed`, which only the owner clears. The exact commands, and how to tell whether the write landed, are [#555](https://github.com/l3a0/ithildin-runtime/issues/555)'s, which the Live step waits on.
 
 ###### `ithildin strategy off --account <a> --strategy <s>`
 

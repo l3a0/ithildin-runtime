@@ -1923,30 +1923,17 @@ def test_every_kill_switch_pull_in_the_runbook_names_its_entry_and_clears_only_i
         "A name outside that form, or no name, takes a name of the run's own, `pull-` and 12 hex "
         "digits,",
         "or a version stored after it, since another cause's pull or clear writes a later version",
-        "Such a body reads as one entry named `unnamed`, and it replaces every entry the switch "
-        "held.",
-        "Tell the owner that the switch was written by hand, why, each body step 1 printed, and "
-        "every `VersionId` that `put-object` and `head-object` printed.",
-        'f=$(mktemp); uuidgen | tee "$f"',
-        "Take the first of these four answers that fits.\n"
-        "   1. `head-object` finds no switch. Run step 1 once more with a new body, and check "
-        "again. Where it again finds none, go on to step 3, and tell the owner the switch is not "
-        "pulled.\n"
-        "   2. `put-object` printed no `VersionId`. Run step 1 once more with a new body, and "
-        "check again. Where `put-object` again prints none, go on to step 3, and tell the owner "
-        "the hand write may not have landed, with what `head-object` printed.\n"
-        "   3. `head-object` prints the `VersionId` that `put-object` printed. The write landed "
-        "and stands.\n"
-        "   4. `head-object` prints another `VersionId`, or is refused or gets no answer. The "
-        "write landed. Leave the switch as it stands, since writing again could drop a later "
-        "write.",
-        "a cancel at the console stops no new order, so trading goes on until the owner stops it.",
-        "The hand route's own versions are those whose body is one that step 4's note gives. A "
-        "body `uuidgen` writes is 37 bytes, so the owner reads each line of size 37 with "
-        "`get-object` to find them. The line just above the oldest of them is the version the "
-        "hand route dropped,",
+        "1. Never overwrite a switch that already stands. A standing switch already stops trading,",
+        "2. Cancel any order still open at the broker's own site, on paper and live. A write "
+        "that failed stops nothing,",
+        "The write journals no pull and raises no alarm, so the person tells the owner why they "
+        "wrote it. Such a body reads as one entry named `unnamed`, which only the owner clears.",
+        "[#555](https://github.com/l3a0/ithildin-runtime/issues/555)'s, which the Live step "
+        "waits on.",
     ):
         assert said in pull, said
+    for gone in ("uuidgen", "head-object", "list-object-versions"):
+        assert gone not in pull, gone
     # The rollback pulls and clears its own entry.
     rollback = section("###### Roll a release back during a session")
     assert "one `ithildin switch pull --account <a> --name rollback` per account" in rollback
