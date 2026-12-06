@@ -7,7 +7,7 @@
 # refuses any run inside paper's session hours, so a dispatch cannot pick a time the schedule
 # avoids. It never runs on `pull_request_target`, `workflow_run`, `issues` or
 # `issue_comment`, checks out only `main`'s head, which a scheduled run and a dispatch on
-# `main` both start from, and reads no event payload.
+# `main` both start from, and reads no event payload, only the event's name.
 #
 # The promotion role trusts this file on main in the `paper-promotion` GitHub environment
 # alone, and `promote` is the one job here that runs there. That environment also holds
@@ -102,6 +102,7 @@ jobs:
           REPO: ${{ github.repository }}
           RUN: ${{ github.run_id }}-${{ github.run_attempt }}
           COMMIT: ${{ github.sha }}
+          EVENT: ${{ github.event_name }}
           HEALTHCHECKS_READ_KEY: ${{ secrets.HEALTHCHECKS_READ_KEY }}
         run: |
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin > /dev/null

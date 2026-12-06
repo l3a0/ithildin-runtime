@@ -50,15 +50,21 @@ AWS CLI, boto3, gh or healthchecks.io printed, which can name an account.
 
 Before the first step, two checks end a run that promotes nothing and reports nothing.
 
-1. A run inside paper's session hours, from the host's session timer to its stop timer on a
-   weekday in New York, refuses, so a promotion never moves paper's pin while a session runs.
-   This holds for a scheduled run that GitHub delays as well as for a dispatch.
+1. A run that starts inside paper's session hours, from the host's session timer to its stop
+   timer on a weekday in New York, promotes nothing. A dispatch there fails, so the owner sees
+   why. A slot GitHub delayed there ends with a notice and passes, since the night's other
+   slots run as usual.
 2. A run whose own commit is not `main`'s head refuses, so a re-run of an older night's run
    never judges with older code.
 
+Steps 11 and 12 read the clock again before they write, and a run that reaches either inside
+session hours waits, writes nothing more, and pages nothing. So no promotion writes paper's
+record or pin inside session hours, however long its reads took.
+
 Usage: `uv run --locked python scripts/promote_paper.py <owner/repo>`, from a checkout of
 `main` with its whole history, with the run's id and attempt in `RUN`, the run's commit in
-`COMMIT` and healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`.
+`COMMIT`, healthchecks.io's read-only key in `HEALTHCHECKS_READ_KEY`, and the event that started
+the run, `schedule` or `workflow_dispatch`, in `EVENT`.
 """
 
 from __future__ import annotations
@@ -546,7 +552,16 @@ class Promote:
         if hold is not None:
             raise Refused(Reason.READ_FAILED if hold.unread else Reason.NOT_CLEAR, hold.why)
 
+    def outside_session(self) -> None:
+        """Wait, writing nothing, where paper's session hours began while the run read."""
+        if in_session_hours(self.now()):
+            raise NotYet(
+                "paper's session hours began while the run read, so it writes nothing until "
+                "they end"
+            )
+
     def record(self) -> None:
+        self.outside_session()
         assert self.health is not None
         if not promotion.promotion_record(
             self.paper, self.health, self.commit, self.run_id, self.now()
@@ -554,6 +569,7 @@ class Promote:
             print("pass: the promotion record a run before created names this digest")
 
     def pin(self) -> None:
+        self.outside_session()
         try:
             self.put_pin((json.dumps({"digest": self.digest}) + "\n").encode())
         except Exception:
@@ -649,8 +665,9 @@ def in_session_hours(now: datetime) -> bool:
     The host's session timer starts paper's run at `SESSION_TIMER` on every weekday, a market
     holiday included, and its stop timer stops it at `SESSION_STOP`, both in New York time, as
     runtime.deployment's `timer_calendar` and `stop_calendar` say. The schedule's slots all fall
-    outside that span, and every run refuses inside it, so neither the owner's dispatch nor a
-    slot GitHub delays moves paper's pin while a session runs.
+    outside that span. A run that starts inside it promotes nothing, and steps 11 and 12 ask
+    again before they write, so neither the owner's dispatch nor a slot GitHub delays writes
+    paper's record or pin while a session runs.
     """
     if now.tzinfo is None:
         raise ValueError("the promotion's clock must carry a zone")
@@ -694,11 +711,17 @@ def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC
         )
         return 1
     if in_session_hours(now()):
-        # Nothing is reported, so a refused dispatch pages nothing, and the night's slots run.
+        # Nothing is reported, so neither ending pages, and the night's slots run as usual.
+        hours = f"{SESSION_TIMER.local:%H:%M} to {SESSION_STOP.local:%H:%M} New York time"
+        if os.environ.get("EVENT") == "schedule":
+            print(
+                f"::notice::GitHub delayed this slot into paper's session hours, {hours} on a "
+                "weekday, so it promotes nothing. The next night's slots run as usual."
+            )
+            return 0
         print(
-            f"::error::the run falls inside paper's session hours, {SESSION_TIMER.local:%H:%M} to "
-            f"{SESSION_STOP.local:%H:%M} New York time on a weekday, so it promotes nothing. "
-            f"Dispatch it again after {SESSION_STOP.local:%H:%M}."
+            f"::error::the run falls inside paper's session hours, {hours} on a weekday, so it "
+            f"promotes nothing. Dispatch it again after {SESSION_STOP.local:%H:%M}."
         )
         return 1
     if not runs_main_head(argv[0], commit):
@@ -722,7 +745,7 @@ def main(argv: list[str], now: Callable[[], datetime] = lambda: datetime.now(UTC
 
     return Promote(
         argv[0], run_id, S3Store(s3, SHADOW.bucket), S3Store(s3, PAPER.bucket),
-        Healthchecks(key), put_pin, report, head=commit,
+        Healthchecks(key), put_pin, report, now=now, head=commit,
     )()  # fmt: skip
 
 

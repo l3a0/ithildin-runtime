@@ -67,7 +67,9 @@ MAIN_CONDITIONS = {
 }
 # The workflows whose job holding a token runs on a schedule or a dispatch with no inputs, and
 # the one condition that keeps it to main. GitHub runs a schedule on the default branch's head,
-# and the condition says so for a reader, and keeps a dispatch from another branch out.
+# and the condition says so for a reader. A branch's dispatch runs the branch's own copy of the
+# file, which can drop the condition, so what keeps it out is the environment's rule that
+# admits main alone and the role's trust, which names the file on main.
 # 07-deployment.md's environment rule 6 adds the promotion job to these lists.
 SCHEDULED = {"promote.yml"}
 SCHEDULE_CONDITION = (
@@ -451,6 +453,7 @@ def test_the_promotion_job_runs_on_its_schedule_and_a_dispatch_alone() -> None:
     ]
     for condition in (
         "github.event_name == 'schedule'",
+        "(github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')",
         "github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main'",
     ):
         promote = copy.deepcopy(_workflows()["promote.yml"])
