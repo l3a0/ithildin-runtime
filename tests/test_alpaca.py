@@ -1412,18 +1412,25 @@ def test_a_request_made_outside_any_call_finds_its_deadline_passed() -> None:
     assert script.asked == []
 
 
-def test_a_request_finds_no_deadline_in_a_time_left_that_is_not_a_number() -> None:
-    made, script = broker(Reply(200, b"[]"))
-    for left in (float("nan"), float("inf")):
+def test_a_request_refuses_a_time_left_no_deadline_bounds() -> None:
+    """A time left above the deadline or not a number, which only a faulty clock gives."""
+    made, script = broker(Reply(200, b"[]"), Reply(200, b"[]"))
+    for left in (float("nan"), float("inf"), CALL_DEADLINE + 1, 1e12):
         made._client._left = lambda left=left: left
         with pytest.raises(PastDeadline):
             made._client._request("GET", "/positions")
     assert script.asked == []
+    # The least time left and the whole deadline each still send.
+    for left in (1e-6, CALL_DEADLINE):
+        made._client._left = lambda left=left: left
+        made._client._request("GET", "/positions")
+    assert len(script.asked) == 2
 
 
 def test_the_transport_sends_nothing_with_no_time_left() -> None:
+    """Nor with a time left above the deadline or not a number, which no wait can bound."""
     made, adapter, transport = real(response(200, b"[]"))
-    for left in (0.0, -1.0, float("nan"), float("inf")):
+    for left in (0.0, -1.0, float("nan"), float("inf"), CALL_DEADLINE + 1, 1e12):
         with pytest.raises(PastDeadline):
             transport.send("GET", f"{BASE}/v2/positions", {}, None, None, left)
     assert adapter.sent == []
@@ -1491,11 +1498,13 @@ class Served:
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self) -> None:
-        """Stops accepting, and ends every connection, so no thread of the server outlives it."""
-        for one in (self._listener, *self._accepted):
+        """Stops accepting, then ends every connection it has accepted, TLS ones included."""
+        with suppress(OSError):
+            self._listener.shutdown(socket.SHUT_RDWR)
+        self._listener.close()
+        for one in list(self._accepted):
             with suppress(OSError):
                 one.shutdown(socket.SHUT_RDWR)
-        self._listener.close()
 
     def _accept(self) -> None:
         while True:
@@ -1530,7 +1539,10 @@ class Served:
                     0,
                 )
                 while len(pending) < length:
-                    pending += conn.recv(65_536)
+                    data = conn.recv(65_536)
+                    if not data:
+                        return
+                    pending += data
                 pending = pending[length:]
                 self.requests.append((time.monotonic(), number, lines[0]))
                 message, drip, *wait = self.answers.pop(0)
@@ -1598,6 +1610,33 @@ def connection_ends(served: Served, returned: float) -> None:
     """
     assert served.ended.wait(1.0 + SLACK)
     assert served.ended_at - returned <= 1.0
+
+
+def test_a_request_lets_go_of_every_socket_it_held_once_answered_or_past_its_deadline(
+    scaled, monkeypatch
+) -> None:
+    """Its own handles close at once, rather than whenever the collector frees them."""
+    made: list[alpaca._Request] = []
+
+    class Recorded(alpaca._Request):
+        def __init__(self) -> None:
+            super().__init__()
+            self.most = 0
+            made.append(self)
+
+        def hold(self, sock: socket.socket) -> bool:
+            kept = super().hold(sock)
+            self.most = max(self.most, len(self._held))
+            return kept
+
+    monkeypatch.setattr(alpaca, "_Request", Recorded)
+    served = scaled((http(200, b"[]"), None), (http(200, padded([])), 0))
+    broker_on = on(served)
+    broker_on.positions()
+    took, raised, _ = timed(broker_on.positions)
+    ends_at_the_deadline(took, raised)
+    assert [r.most for r in made] == [1, 1]
+    assert [r._held for r in made] == [[], []]
 
 
 def test_a_submit_whose_answer_drips_its_body_past_the_deadline_is_in_doubt(scaled) -> None:
@@ -1676,7 +1715,7 @@ def test_a_late_connection_is_judged_by_its_own_request_never_by_another_thread_
     time.sleep(1.0)
     took, raised, _ = timed(on(served).positions)
     ends_at_the_deadline(took, raised)
-    assert resolved.is_set()
+    assert resolved.wait(2.0)
     submitting.join(5.0)
     connected(served, 2)
     assert [line for _, _, line in served.requests] == [b"GET /v2/positions HTTP/1.1"]
