@@ -686,7 +686,8 @@ class Answers:
         found = self.flips if "/flips/" in url else self.checks
         if isinstance(found, Exception):
             raise found
-        return json.dumps(found).encode()
+        # Bytes go out as they are, for an answer that is not JSON.
+        return found if isinstance(found, bytes) else json.dumps(found).encode()
 
 
 def _check(name: str = CHECK, last: str | None = "2026-12-03T20:40:05+00:00") -> dict:
@@ -723,6 +724,18 @@ def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
 
 # A key planted where a refusal could quote healthchecks.io's answer.
 LEAK = "hc-read-123456789012"
+
+
+def _read_write_check() -> dict:
+    """A check as healthchecks.io lists it under a key that is not read-only.
+
+    Its `Check.to_dict` gives `unique_key` only under a read-only key, and `uuid` and
+    `ping_url` otherwise.
+    """
+    check = {k: v for k, v in _check().items() if k != "unique_key"}
+    return {**check, "uuid": LEAK, "ping_url": LEAK}
+
+
 NO_LIST = "status changes holds no list"
 UNREAD = "status change of ithildin-shadow-shadow cannot be read"
 NO_CHECKS = "list of checks holds no checks"
@@ -733,13 +746,17 @@ NO_CHECKS = "list of checks holds no checks"
     [
         (Answers({"checks": []}, _flips()), "holds 0 checks named"),
         (Answers({"checks": [_check(), _check()]}, _flips()), "holds 2 checks named"),
+        # A check that is not an object reads as no check of that name.
         (Answers({"checks": ["x"]}, _flips()), "holds 0 checks named"),
         (Answers([_check()], _flips()), NO_CHECKS),
         (Answers({}, _flips()), NO_CHECKS),
         (Answers({"checks": {"name": CHECK}}, _flips()), NO_CHECKS),
         (Answers(OSError("no answer"), _flips()), "did not answer a read of the checks"),
-        (Answers({"checks": [_check(last="yesterday")]}, _flips()), "a last ping it cannot read"),
+        (Answers(b"<html>", _flips()), "did not answer a read of the checks"),
+        (Answers({"checks": [_check(last=LEAK)]}, _flips()), "a last ping it cannot read"),
         (Answers({"checks": [{**_check(), "unique_key": "../x"}]}, _flips()), "no unique key"),
+        # A key that is not read-only lists a check with no unique key and with its ping address.
+        (Answers({"checks": [_read_write_check()]}, _flips()), "no unique key"),
         (Answers({"checks": [_check()]}, _flips({"timestamp": "x", "up": 0})), UNREAD),
         (Answers({"checks": [_check()]}, _flips({"timestamp": LEAK, "up": 0})), UNREAD),
         (
@@ -758,7 +775,10 @@ NO_CHECKS = "list of checks holds no checks"
         ),
         (Answers({"checks": [_check()]}, {"flips": LEAK}), NO_LIST),
         (Answers({"checks": [_check()]}, "flips"), NO_LIST),
-        (Answers({"checks": [_check()]}, OSError(f"401 for key {LEAK}")), "did not answer a read"),
+        (
+            Answers({"checks": [_check()]}, OSError(f"401 for key {LEAK}")),
+            "did not answer a read of ithildin-shadow-shadow's status changes",
+        ),
     ],
     ids=[
         "none",
@@ -768,8 +788,10 @@ NO_CHECKS = "list of checks holds no checks"
         "no-checks",
         "checks-not-list",
         "no-answer",
+        "not-json",
         "bad-last-ping",
         "path",
+        "no-unique-key",
         "bad-flip",
         "flip-leak",
         "flip-without-zone",
@@ -807,6 +829,13 @@ def test_the_job_promotes_through_healthchecks_io_s_own_answers(world: World) ->
     # The job's own reader, fed the shape healthchecks.io sends, in place of the stand-in.
     world.checks = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, _flips()))
     assert world.promote() == 0 and _pin(world) == DIGEST
+
+
+def test_the_job_refuses_an_answer_healthchecks_io_never_sends(world: World) -> None:
+    # The docs' bare list, through the job's own reader, writes nothing and reports read-failed.
+    world.checks = SCRIPT.Healthchecks("read-only", Answers({"checks": [_check()]}, []))
+    assert world.promote() == 1
+    assert world.reports == [Reason.READ_FAILED] and _pin(world) is None
 
 
 def test_the_job_waits_on_a_down_healthchecks_io_reports(world: World, capsys) -> None:
