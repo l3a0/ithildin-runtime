@@ -565,7 +565,14 @@ def test_a_switch_clear_whose_switch_goes_between_its_reads_says_nothing_to_do()
 
 
 @pytest.mark.parametrize(
-    "body", [b'{"account": "shadow1", "nonce": "0f", "reason": "r"}', b"6F1C-UUID\n", b"", b"[1]"]
+    "body",
+    [
+        b'{"account": "shadow1", "nonce": "0f", "reason": "r"}',
+        b"6F1C-UUID\n",
+        b"",
+        b"[1]",
+        b'"format"',
+    ],
 )
 def test_a_switch_clear_deletes_a_body_todays_tool_or_the_hand_route_writes(body: bytes) -> None:
     store = ready()
