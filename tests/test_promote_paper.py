@@ -679,11 +679,13 @@ class Answers:
     def __init__(self, checks: object, flips: object) -> None:
         self.checks, self.flips = checks, flips
         self.urls: list[str] = []
+        self.last = ""
 
     def __call__(self, url: str, key: str) -> bytes:
         assert key == "read-only"
         self.urls.append(url)
         found = self.flips if "/flips/" in url else self.checks
+        self.last = str(found) if isinstance(found, Exception) else repr(found)
         if isinstance(found, Exception):
             raise found
         # Bytes go out as they are, for an answer that is not JSON.
@@ -734,6 +736,11 @@ def test_healthchecks_reads_one_check_by_name_and_its_downs() -> None:
     )
 
 
+def _planted(**flip: object) -> dict:
+    """A status change carrying the planted key in a field the reader does not read."""
+    return {**flip, "planted": LEAK}
+
+
 def _read_write_check() -> dict:
     """A check as healthchecks.io lists it under a key that is not read-only.
 
@@ -752,37 +759,45 @@ NO_CHECKS = "list of checks holds no checks"
 @pytest.mark.parametrize(
     ("answers", "said"),
     [
-        (Answers({"checks": []}, _flips()), "holds 0 checks named"),
+        (Answers({"checks": [_check("ithildin-paper-paper")]}, _flips()), "holds 0 checks named"),
         (Answers({"checks": [_check(), _check()]}, _flips()), "holds 2 checks named"),
         # A check that is not an object reads as no check of that name.
-        (Answers({"checks": ["x"]}, _flips()), "holds 0 checks named"),
+        (Answers({"checks": [LEAK]}, _flips()), "holds 0 checks named"),
         (Answers([_check()], _flips()), NO_CHECKS),
         (Answers({"error": LEAK}, _flips()), NO_CHECKS),
         (Answers({"checks": {"name": CHECK, "desc": LEAK}}, _flips()), NO_CHECKS),
-        (Answers(OSError("no answer"), _flips()), "did not answer a read of the checks"),
+        (
+            Answers(OSError(f"no answer for {LEAK}"), _flips()),
+            "did not answer a read of the checks",
+        ),
         (Answers(b"<html>" + LEAK.encode(), _flips()), "did not answer a read of the checks"),
         (Answers({"checks": [_check(last=LEAK)]}, _flips()), "a last ping it cannot read"),
-        (Answers({"checks": [{**_check(), "unique_key": "../x"}]}, _flips()), "no unique key"),
+        (
+            Answers({"checks": [{**_check(), "unique_key": "../" + LEAK}]}, _flips()),
+            "no unique key",
+        ),
         # A key that is not read-only lists a check with no unique key and with its ping address.
         (Answers({"checks": [_read_write_check()]}, _flips()), "no unique key"),
-        (Answers({"checks": [_check()]}, _flips({"timestamp": "x", "up": 0})), UNREAD),
+        (Answers({"checks": [_check()]}, _flips(_planted(timestamp="x", up=0))), UNREAD),
         (Answers({"checks": [_check()]}, _flips({"timestamp": LEAK, "up": 0})), UNREAD),
         (
-            Answers({"checks": [_check()]}, _flips({"timestamp": "2026-12-03T20:41:00", "up": 0})),
+            Answers(
+                {"checks": [_check()]}, _flips(_planted(timestamp="2026-12-03T20:41:00", up=0))
+            ),
             UNREAD,
         ),
-        (Answers({"checks": [_check()]}, _flips({"timestamp": AT.isoformat(), "up": 2})), UNREAD),
-        (Answers({"checks": [_check()]}, _flips("down")), UNREAD),
-        (Answers({"checks": [_check()]}, []), NO_LIST),
-        (Answers({"checks": [_check()]}, {}), NO_LIST),
-        (Answers({"checks": [_check()]}, {"flips": None}), NO_LIST),
-        (Answers({"checks": [_check()]}, {"flips": {}}), NO_LIST),
+        (Answers({"checks": [_check()]}, _flips(_planted(timestamp=AT.isoformat(), up=2))), UNREAD),
+        (Answers({"checks": [_check()]}, _flips(LEAK)), UNREAD),
+        (Answers({"checks": [_check()]}, [_planted(timestamp=AT.isoformat(), up=0)]), NO_LIST),
+        (Answers({"checks": [_check()]}, {"error": LEAK}), NO_LIST),
+        (Answers({"checks": [_check()]}, {"flips": None, "error": LEAK}), NO_LIST),
+        (Answers({"checks": [_check()]}, {"flips": {}, "error": LEAK}), NO_LIST),
         (
-            Answers({"checks": [_check()]}, {"flips": {"timestamp": AT.isoformat(), "up": 0}}),
+            Answers({"checks": [_check()]}, {"flips": _planted(timestamp=AT.isoformat(), up=0)}),
             NO_LIST,
         ),
         (Answers({"checks": [_check()]}, {"flips": LEAK}), NO_LIST),
-        (Answers({"checks": [_check()]}, "flips"), NO_LIST),
+        (Answers({"checks": [_check()]}, LEAK), NO_LIST),
         (
             Answers({"checks": [_check()]}, OSError(f"401 for key {LEAK}")),
             "did not answer a read of ithildin-shadow-shadow's status changes",
@@ -822,9 +837,30 @@ def test_a_read_of_healthchecks_that_fails_refuses(answers: Answers, said: str) 
     assert refused.value.reason is Reason.READ_FAILED
     # Each case refuses with the line docs/what-a-person-runs.md's read-failed row names.
     assert said in str(refused.value)
-    # A refusal names the read, never healthchecks.io's own words or the key.
+    # A refusal names the read, never healthchecks.io's own words or the key. Every case plants
+    # the key in the answer the refusal reads, so a line that quotes that answer fails here.
+    assert LEAK in answers.last
     assert LEAK not in str(refused.value) and "read-only" not in str(refused.value)
     assert "../" not in answers.urls[-1]
+
+
+@pytest.mark.parametrize(
+    ("answers", "said"),
+    [
+        (Answers({}, _flips()), NO_CHECKS),
+        (Answers({"checks": [_check()]}, {}), NO_LIST),
+        (Answers({"checks": [_check()]}, []), NO_LIST),
+    ],
+    ids=["empty-checks", "empty-flips", "empty-bare-list"],
+)
+def test_an_empty_answer_from_healthchecks_refuses(answers: Answers, said: str) -> None:
+    # An empty answer holds nothing to quote, so it sits apart from the planted-key cases, and
+    # still refuses rather than reading as no checks or no status changes.
+    api = SCRIPT.Healthchecks("read-only", answers)
+    with pytest.raises(Refused) as refused:
+        api.downs(api.find(CHECK), AT)
+    assert refused.value.reason is Reason.READ_FAILED
+    assert said in str(refused.value)
 
 
 def test_no_status_change_reads_as_no_down() -> None:
