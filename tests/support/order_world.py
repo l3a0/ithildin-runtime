@@ -552,6 +552,7 @@ class World:
                 valuation=valuation,
                 stop=StopState(verdict.stop),
                 close_entry=None,
+                stress_of=None,
             )
             again = answer(
                 order_,

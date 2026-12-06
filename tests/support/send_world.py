@@ -352,6 +352,7 @@ class SendWorld(RecoverWorld):
                 valuation=valuation,
                 stop=StopState(entry.stop),
                 close_entry=entry.close_entry,
+                stress_of=None,
             )
             again = self.gate.check(order, book, snapshot, limits, handed, entry.now)
             assert again == entry.verdict, name

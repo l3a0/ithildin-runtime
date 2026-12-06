@@ -1461,7 +1461,7 @@ class GateInputs(_Record):
     valuation: Valuation | None
     stop: StopState
     close_entry: JournalEntry | None
-    stress_of: str | None = None
+    stress_of: str | None
 
 
 class StrategyEnd(StrEnum):

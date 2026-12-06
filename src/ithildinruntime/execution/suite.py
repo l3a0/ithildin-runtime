@@ -579,7 +579,9 @@ def _quiet() -> None:
 
 
 def _reason(error: BaseException) -> str:
-    return getattr(error, "reason", None) or type(error).__name__
+    if isinstance(error, (Halt, _Refused)) and error.reason:
+        return error.reason
+    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 
 def _minutes(at: BeforeClose) -> str:

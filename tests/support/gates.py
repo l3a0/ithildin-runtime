@@ -289,6 +289,7 @@ def inputs(**changes: object) -> GateInputs:
         "valuation": valuation(),
         "stop": StopState.ABSENT,
         "close_entry": None,
+        "stress_of": None,
     }
     return GateInputs(**fields | changes)  # type: ignore[arg-type]
 
