@@ -489,13 +489,14 @@ def test_only_a_failure_at_the_connect_step_is_not_sent(error) -> None:
     [
         requests.exceptions.ReadTimeout(),
         reset(),
-        # What a request's own thread meets once the deadline has shut its socket.
+        # A pipe broken, a connection aborted or a write timed out, after the request left.
         reset(BrokenPipeError(32, "broken pipe")),
         reset(ConnectionAbortedError(53, "aborted")),
+        reset(TimeoutError("timed out")),
         alpaca.AnswerTooLong(),
         RuntimeError("x"),
     ],
-    ids=["read-timeout", "reset", "broken-pipe", "aborted", "too-long", "other"],
+    ids=["read-timeout", "reset", "broken-pipe", "aborted", "write-timeout", "too-long", "other"],
 )
 def test_any_other_failure_of_a_submit_raises_and_holds_no_word_of_its(error) -> None:
     made, script = broker(error)
@@ -1411,9 +1412,18 @@ def test_a_request_made_outside_any_call_finds_its_deadline_passed() -> None:
     assert script.asked == []
 
 
+def test_a_request_finds_no_deadline_in_a_time_left_that_is_not_a_number() -> None:
+    made, script = broker(Reply(200, b"[]"))
+    for left in (float("nan"), float("inf")):
+        made._client._left = lambda left=left: left
+        with pytest.raises(PastDeadline):
+            made._client._request("GET", "/positions")
+    assert script.asked == []
+
+
 def test_the_transport_sends_nothing_with_no_time_left() -> None:
     made, adapter, transport = real(response(200, b"[]"))
-    for left in (0.0, -1.0):
+    for left in (0.0, -1.0, float("nan"), float("inf")):
         with pytest.raises(PastDeadline):
             transport.send("GET", f"{BASE}/v2/positions", {}, None, None, left)
     assert adapter.sent == []
@@ -1475,13 +1485,16 @@ class Served:
         self.connections = 0
         self.ended = threading.Event()
         self.ended_at = float("nan")
+        self._accepted: list[socket.socket] = []
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.port = self._listener.getsockname()[1]
         threading.Thread(target=self._accept, daemon=True).start()
 
     def close(self) -> None:
-        with suppress(OSError):
-            self._listener.shutdown(socket.SHUT_RDWR)
+        """Stops accepting, and ends every connection, so no thread of the server outlives it."""
+        for one in (self._listener, *self._accepted):
+            with suppress(OSError):
+                one.shutdown(socket.SHUT_RDWR)
         self._listener.close()
 
     def _accept(self) -> None:
@@ -1490,6 +1503,7 @@ class Served:
                 conn, _ = self._listener.accept()
             except OSError:
                 return
+            self._accepted.append(conn)
             self.connections += 1
             threading.Thread(target=self._serve, args=(conn, self.connections), daemon=True).start()
 
@@ -1497,6 +1511,7 @@ class Served:
         try:
             if self.tls is not None:
                 conn = self.tls.wrap_socket(conn, server_side=True)
+                self._accepted.append(conn)
             pending = b""
             while True:
                 while b"\r\n\r\n" not in pending:
@@ -1669,17 +1684,13 @@ def test_a_late_connection_is_judged_by_its_own_request_never_by_another_thread_
 
 @pytest.fixture(params=["http", "https"])
 def scheme(request, tmp_path):
-    """No TLS, or a server's TLS context and a transport that trusts its certificate.
-
-    The transport's pooled connections close when the test ends, so no server thread outlives it.
-    """
+    """No TLS, or a server's TLS context and a transport that trusts its certificate."""
     transport = RequestsTransport()
     context = None
     if request.param == "https":
         cert, context = certificate(tmp_path)
         transport._session.verify = cert
-    yield context, transport
-    transport._session.close()
+    return context, transport
 
 
 def test_an_answer_dripped_on_a_reused_connection_ends_at_the_deadline(scaled, scheme) -> None:

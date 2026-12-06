@@ -69,6 +69,7 @@ recordings from the paper account replace them.
 from __future__ import annotations
 
 import json
+import math
 import re
 import socket
 import threading
@@ -422,7 +423,9 @@ class RequestsTransport:
         body: Mapping[str, str] | None,
         left: float,
     ) -> Reply:
-        if left <= 0:
+        # A time left that is not a finite number, which only a faulty clock gives,
+        # would start a request no deadline stops.
+        if not (math.isfinite(left) and left > 0):
             raise PastDeadline()
         request = _Request()
         ended: list[Reply | BaseException] = []
@@ -513,7 +516,7 @@ class _Client(TradingClient):
         params = data if method in ("GET", "DELETE") else None
         body = data if method not in ("GET", "DELETE") else None
         left = self._left()
-        if left <= 0:
+        if not (math.isfinite(left) and left > 0):
             raise PastDeadline()
         reply = self._transport.send(method, url, self._get_default_headers(), params, body, left)
         # Every transport's answer meets the limit `RequestsTransport` holds it to as it reads.
