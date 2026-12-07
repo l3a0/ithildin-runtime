@@ -935,5 +935,5 @@ def test_13_a_record_names_the_files_sha256_and_each_split_row_its_legs_hold(
 def test_13_chan_bollingers_record_measured_before_the_file_existed_still_reads() -> None:
     from ithildinruntime.core import STRESS_MOVES
 
-    (tracked,) = load_records(STRESS_MOVES)
+    (tracked,) = (r for r in load_records(STRESS_MOVES) if r.strategy == "chan_bollinger")
     assert (tracked.splits, tracked.split_rows) == (None, ())

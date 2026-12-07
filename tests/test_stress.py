@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from ithildinruntime.core import (
+    STRATEGIES,
     STRESS_MOVES,
     Bar,
     FlaggedBar,
@@ -38,10 +39,12 @@ from ithildinruntime.core import (
     largest_move,
     leg_series,
     load_records,
+    load_strategies,
     moves,
     read_records,
     stress_vintage,
 )
+from ithildinruntime.data.settings import data_settings
 from tests.support.gates import (
     GLD,
     LOOSE,
@@ -861,11 +864,30 @@ PINNED: list[StressRecord] = [
         manifest="d6b1bc2dab67329a4963fab86b4ce94b14c79c4b763a18b37c50b251b4e2d77b",
         measured_on=date(2026, 11, 26),
     ),
+    # #559's drill strategy, which lists chan_bollinger's legs and first sessions. No run
+    # produced it: it is chan_bollinger's record with the strategy's name changed, so its
+    # measured_on and manifest are that run's. The test below holds the premise.
 ]
+PINNED.append(replace(PINNED[0], strategy="drill_rest"))
 
 
 def test_4_the_tracked_file_reads_and_holds_every_record_pinned_here() -> None:
     assert list(load_records(STRESS_MOVES)) == PINNED
+
+
+def test_4_every_record_measures_its_own_strategys_legs_from_their_first_sessions() -> None:
+    """A record names the bars its strategy reads, so a copied record cannot drift from them.
+
+    A measurement starts each leg at the strategy's `[data.first_sessions]` and reads its
+    instruments, so a record whose legs or starts differ measured some other strategy.
+    """
+    for record in load_records(STRESS_MOVES):
+        (strategy,) = load_strategies(STRATEGIES, [record.strategy])
+        starts = data_settings([strategy]).first_sessions
+        assert sorted(record.instruments) == sorted(strategy.instruments), record.strategy
+        for leg in strategy.instruments:
+            first = min(s.first for s in record.series if s.instrument == leg)
+            assert first == starts[InstrumentId(leg)], (record.strategy, leg)
 
 
 # 5. The hold.

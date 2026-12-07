@@ -6,8 +6,9 @@ The tool may import only `core`, `adapters`, `journal` and `runtime.opening`, as
 docs/architecture/05-building-blocks.md's import rule draws, so the table lives
 here, where both can read the one copy.
 
-Three rules hold. tests/test_ithildin.py holds the first and the third, and the
-second is a rule for whoever edits the table.
+Four rules hold. tests/test_ithildin.py holds the first and the third,
+tests/test_drill_strategy.py the fourth, and the second is a rule for whoever
+edits the table.
 
 1. **No live account.** The tool reaches only an account this table names, so
    it cannot reach live, and the operator's limit on live holds by the tool
@@ -20,6 +21,16 @@ second is a rule for whoever edits the table.
    strategies equal the account's. A row that names `OnOneMachine`, as `ci`
    does, runs with no AWS and names an alias, `ci1`, that this table holds no
    row for, so the tool cannot reach it.
+4. **No drill strategy on a live account.** A strategy in `DRILL_STRATEGIES` trades no
+   edge and exists to send an order at every decision, so an account of live
+   mode that lists one is refused by name, and so is a live environment in
+   `runtime/deployment.py` that runs one, since a row there needs no account.
+   The refusal is checked before the first rule's, so it still holds once #11
+   admits a live account.
+
+Shadow1 and paper1 each run `drill_rest` alone until #11 lifts the risk stage's
+halt on two strategies, which pauses chan_bollinger on both. design.md's
+`## Decisions` records why, under 2026-12-07.
 """
 
 from __future__ import annotations
@@ -30,7 +41,10 @@ from types import MappingProxyType
 
 from .records import Mode
 
-__all__ = ["ACCOUNTS", "Account", "account"]
+__all__ = ["ACCOUNTS", "DRILL_STRATEGIES", "Account", "account"]
+
+# Each strategy that trades no edge and exists for drills, which no live account may run.
+DRILL_STRATEGIES = frozenset({"drill_rest"})
 
 
 @dataclass(frozen=True)
@@ -46,6 +60,10 @@ class Account:
     strategies: tuple[str, ...]
 
     def __post_init__(self) -> None:
+        if self.mode == Mode.LIVE and (drills := sorted(DRILL_STRATEGIES & set(self.strategies))):
+            raise ValueError(
+                f"account {self.name} is live and lists the drill strategy {drills[0]}"
+            )
         if self.mode in (Mode.LIVE, Mode.BACKTEST):
             raise ValueError(f"the account table names no {self.mode} account, as {self.name} is")
         if not self.strategies or list(self.strategies) != sorted(set(self.strategies)):
@@ -61,7 +79,7 @@ ACCOUNTS: Mapping[str, Account] = MappingProxyType(
             deployment="shadow",
             region="us-east-1",
             bucket="ithildin-runtime-shadow",
-            strategies=("chan_bollinger",),
+            strategies=("drill_rest",),
         ),
         # Paper trades the strategies shadow trades. Its bucket and deployment follow from the
         # environment's name, as infra/modules/bootstrap/main.tf derives them, so paper's roles
@@ -73,7 +91,7 @@ ACCOUNTS: Mapping[str, Account] = MappingProxyType(
             deployment="paper",
             region="us-east-1",
             bucket="ithildin-runtime-paper",
-            strategies=("chan_bollinger",),
+            strategies=("drill_rest",),
         ),
     }
 )

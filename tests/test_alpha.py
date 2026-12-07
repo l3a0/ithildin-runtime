@@ -561,10 +561,13 @@ def test_no_z_score_passes_the_bound_the_section_is_held_to(spreads) -> None:
 SECTION_OF = "strategy chan's configuration chan.toml has an [alpha] section that "
 NOT_A_COUNT = "which is not a whole number of"
 BAD_SECTIONS = {
-    "no-model": ({"model": None}, "states no model, and the models are bollinger_spread"),
+    "no-model": (
+        {"model": None},
+        "states no model, and the models are alternate, bollinger_spread",
+    ),
     "an-unknown-model": (
         {"model": '"reversal"'},
-        "names the model 'reversal', and the models are bollinger_spread",
+        "names the model 'reversal', and the models are alternate, bollinger_spread",
     ),
     "a-model-that-is-no-text": ({"model": "7"}, "names the model 7, and the models are"),
     "a-model-that-is-a-list": ({"model": '["bollinger_spread"]'}, "names the model ("),

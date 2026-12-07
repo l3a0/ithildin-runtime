@@ -69,6 +69,7 @@ from types import MappingProxyType
 from ithildinruntime.adapters.time_servers import TimeServer
 from ithildinruntime.core import (
     ACCOUNTS,
+    DRILL_STRATEGIES,
     STRATEGIES,
     BeforeClose,
     EventKind,
@@ -210,6 +211,15 @@ class Environment:
     # Set only for the row that runs on one machine with no AWS.
     machine: OnOneMachine | None = None
 
+    def __post_init__(self) -> None:
+        # A live run takes its strategies from here, and a row needs no account, so the
+        # account table's refusal of a drill strategy on live is checked here as well.
+        drills = sorted(DRILL_STRATEGIES & set(self.deployment.strategies))
+        if self.mode == Mode.LIVE and drills:
+            raise ValueError(
+                f"environment {self.name} is live and runs the drill strategy {', '.join(drills)}"
+            )
+
     @property
     def image(self) -> str:
         """The repository the host pulls this environment's image from, by digest."""
@@ -230,8 +240,9 @@ class Environment:
 _SHADOW = ACCOUNTS["shadow1"]
 _PAPER = ACCOUNTS["paper1"]
 # Paper runs shadow's strategies on shadow's schedules, to confirm the release shadow ran, so
-# both rows read these two values and cannot drift apart.
-_SHADOWS_SCHEDULES = {"chan_bollinger": (BeforeClose(20),)}
+# both rows read these two values and cannot drift apart. Both run the drill strategy alone
+# until #11 lifts the risk stage's halt on two strategies, as `core.accounts` says.
+_SHADOWS_SCHEDULES = {"drill_rest": (BeforeClose(20),)}
 _SHADOWS_CHECK_CRON = "40 15 * * 1-5"
 
 ENVIRONMENTS: Mapping[str, Environment] = MappingProxyType(
