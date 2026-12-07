@@ -165,11 +165,13 @@
     {
       "Action": [
         "cloudwatch:PutMetricAlarm",
+        "cloudwatch:DescribeAlarms",
         "cloudwatch:ListTagsForResource"
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-session-ready-shadow*"
+        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-session-ready-shadow",
+        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-shadow-session-ready-shadow-schedule"
       ],
       "Sid": "ManageTheSessionReadyAlarms"
     },

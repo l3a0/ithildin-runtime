@@ -720,10 +720,19 @@ resource "aws_iam_role_policy" "apply" {
         Resource = ["arn:aws:scheduler:us-east-1:${local.account_id}:schedule/${local.session_ready}/*"]
       },
       {
-        Sid      = "ManageTheSessionReadyAlarms"
-        Effect   = "Allow"
-        Action   = ["cloudwatch:PutMetricAlarm", "cloudwatch:ListTagsForResource"]
-        Resource = ["arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}*"]
+        # OpenTofu reads each alarm back after it writes it. Shadow's apply role also reads
+        # every alarm through the VM's managed grants, which paper's apply role lacks.
+        Sid    = "ManageTheSessionReadyAlarms"
+        Effect = "Allow"
+        Action = [
+          "cloudwatch:PutMetricAlarm",
+          "cloudwatch:DescribeAlarms",
+          "cloudwatch:ListTagsForResource",
+        ]
+        Resource = [
+          "arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}",
+          "arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}-schedule",
+        ]
       },
       {
         # No write or removal of a boundary, no managed policy attached, and no edit of the
