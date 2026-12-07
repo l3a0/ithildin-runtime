@@ -132,18 +132,24 @@ def _by_hand(account: Account) -> str:
     return _BY_HAND.format(key=kill_switch_key(account.name), env=account.environment)
 
 
-def in_force(account: str, strategy: str | None = None) -> tuple[str, str]:
+def in_force(account: str, strategy: str | None = None) -> tuple[str, str, str]:
     """The words with which a line says a stop of `account` is in force.
 
-    The first says this run's own write landed, and the second that a stop
-    stands. A pull, where `strategy` is None, says them of the kill switch, and
-    a switch-off of `strategy`. Every line below that says a stop is in force
-    builds its words here, so a line about a write the run could not confirm
-    can be checked for both.
+    The first says this run's own write landed, the second that a stop stands,
+    and the third that it goes on standing. A pull, where `strategy` is None,
+    says them of the kill switch, and a switch-off of `strategy`. Every line of
+    `switch pull` and `strategy off` that says a stop is in force builds its
+    words here, so a line about a write the run could not confirm can be checked
+    for all three. `switch clear` and `strategy on` keep words of their own,
+    since each of their lines follows a read that shows the stop standing.
     """
     if strategy is None:
-        return (f"the kill switch of {account} is pulled", "the kill switch is pulled")
-    return (f"{strategy} is switched off on {account}", f"{strategy} is off")
+        return (
+            f"the kill switch of {account} is pulled",
+            "the kill switch is pulled",
+            "stays pulled",
+        )
+    return (f"{strategy} is switched off on {account}", f"{strategy} is off", "stays off")
 
 
 def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Say) -> None:
@@ -167,8 +173,8 @@ def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Sa
     if why:
         say(why)
     pull = SwitchPull(reason[:REASON_LIMIT], tools.now(), secrets.token_hex(16))
-    landed, standing = in_force(account.name)
-    stands = f"{standing} and stays pulled"
+    landed, standing, staying = in_force(account.name)
+    stands = f"{standing} and {staying}"
     try:
         written, replaced = _add(tools.store, key, account, name, pull)
     except (Refused, Unreachable) as error:
@@ -209,7 +215,7 @@ def switch_pull(tools: Tools, account: Account, given: str, reason: str, say: Sa
         raise Refused(
             f"the version of {key} stored {_at(stored.stored_at)} no longer holds this run's pull "
             f"under {name}, which a clear or a write by hand took first, so this pull is not "
-            "journaled. The switch stays pulled only while another entry stands, which "
+            f"journaled. The switch {staying} only while another entry stands, which "
             f"`ithildin status --account {account.name}` lists. Pull again if this cause still "
             "stands"
         )
@@ -310,7 +316,8 @@ def _add(
     an unreadable body, or past a cap, writes nothing and refuses, since the
     switch stands either way.
     """
-    pulled = f"{key} stands, so {in_force(account.name)[1]}"
+    _, standing, staying = in_force(account.name)
+    pulled = f"{key} stands, so {standing}"
     status = f"`ithildin status --account {account.name}`"
     for _ in range(_VIEWS):
         body = body_bytes(account.name, {name: SwitchEntry((pull,))})
@@ -344,7 +351,7 @@ def _add(
             continue
         if found.entries is None:
             raise _Stands(
-                f"{pulled} and stays pulled, but its entries cannot be read ({found.why}), so "
+                f"{pulled} and {staying}, but its entries cannot be read ({found.why}), so "
                 "this run wrote nothing and journals nothing. A rerun changes nothing. "
                 f"{NO_CLEAR}"
             )
@@ -691,8 +698,8 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     """
     _named(account, strategy, stopping=True)
     key = off_switch_key(account.name, strategy)
-    landed, standing = in_force(account.name, strategy)
-    stays = f"{standing} and stays off"
+    landed, standing, staying = in_force(account.name, strategy)
+    stays = f"{standing} and {staying}"
     try:
         written, replaced = _stop(
             tools.store,
@@ -728,7 +735,7 @@ def strategy_off(tools: Tools, account: Account, strategy: str, reason: str, say
     if stored.etag != written:
         say(
             "a later switch-off replaced this run's version before it was read back, so this run "
-            f"journals nothing, and {strategy} stays off by that later version"
+            f"journals nothing, and {strategy} {staying} by that later version"
         )
         return
     version = (strategy, stored.etag, stored.stored_at)

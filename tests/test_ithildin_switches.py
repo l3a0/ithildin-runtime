@@ -109,8 +109,9 @@ def persons(store, name: str = NAME) -> list:
 def never_in_force(kind: str, account: str, said: str) -> None:
     """A stop whose write the run could not confirm: no line says, in the tool's words, it stands.
 
-    The words come from `switches.in_force`, which every line that says a stop is in
-    force builds its words from, so a rename of them cannot leave this checking nothing.
+    The words come from `switches.in_force`, which every line of the pull and the switch-off
+    that says a stop is in force, landed, standing or staying, builds its words from, so a
+    rename of them cannot leave this checking nothing.
     """
     # A line may open a sentence with them, so case does not count.
     for words in switches.in_force(account, None if kind == "pull" else CHAN):
@@ -2814,8 +2815,9 @@ def test_no_stop_whose_write_is_unconfirmed_says_it_is_in_force(
     """Each unconfirmed write, on shadow and on paper, whose line adds the broker's console."""
     account = PAPER if place == "paper" else None
     name = PAPER.name if account else NAME
-    if account:
-        monkeypatch.setattr(switches, "_NO_BROKER", frozenset())
+    # Both run as released, so shadow's step for a person is the one checked, not the
+    # bare line of a mode with no broker, which no account takes.
+    monkeypatch.setattr(switches, "_NO_BROKER", REAL_NO_BROKER)
     if kind == "pull":
         argv, key = ("switch", "pull", "--account", name), kill_switch_key(name)
     else:
@@ -2833,6 +2835,7 @@ def test_no_stop_whose_write_is_unconfirmed_says_it_is_in_force(
             setattr(store, attribute, value)
     code, out, err = run_at(account, store, *argv)
     assert code in (ithildin.UNREACHABLE, ithildin.REFUSED), (code, out, err)
+    assert "Meanwhile, " in err, err
     assert ("broker's own console" in out + err) is (account is not None)
     never_in_force(kind, name, out + err)
 
