@@ -115,10 +115,11 @@ IN_DOUBT_LIMIT = timedelta(minutes=30)
 # It sits below `HEARTBEAT_GRACE`, as every deadline inside a session does. A decision that runs
 # inside it halts before it sends on most of what is left unsettled. An order of a decision halts
 # recover's lookup, a contract-suite run's order in doubt halts the send stage's check of the
-# account's book and the gate, and a cancel halts recover's comparison with the broker or the
-# send stage's check for a pending cancel. A closing-auction order given up as lost pages and
-# halts nothing, and neither does a cancel by the broker's id whose order the broker no longer
-# lists, as docs/architecture/06-runtime.md's `### A restart before the data is ready` says.
+# account's book while the gate refuses its instrument, and a cancel halts recover's comparison with
+# the broker or the send stage's check for a pending cancel. A closing-auction order given up as
+# lost pages and halts nothing, and neither does a cancel by the broker's id whose order the broker
+# no longer lists, as docs/architecture/06-runtime.md's `### A restart before the data is ready`
+# says.
 START_SETTLE_LIMIT = timedelta(minutes=15)
 # How long past its session's close a market-on-close order's request stays in flight, or past the
 # next session's close for one the broker still holds working, which the outcome match reads and

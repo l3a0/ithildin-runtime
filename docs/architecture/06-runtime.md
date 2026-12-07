@@ -1176,9 +1176,9 @@ The restart runs the same first phase as any trading day.
      instrument.
    - A closing-auction order that the broker's whole list omits once its
      time in force has run out is given up as `Lost` and pages, by the
-     start's lookup or by recover's, and halts nothing. The sync's
-     comparison of positions with the broker then holds the account if
-     the order had in fact filled.
+     start's lookup or by recover's, and halts nothing. If the order had
+     in fact filled, its fill halts as unmatched, as [What halts as
+     unmatched](#what-halts-as-unmatched) says.
    - A cancel left `CancelSent` halts recover's comparison with the broker
      where the broker no longer lists the order, and the send stage's check
      for a cancel still pending where it does.

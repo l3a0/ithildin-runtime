@@ -632,7 +632,8 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     # The orders of a pair share the start of their client order id, written out by hand.
     assert "client order id starting ith-chan_bollinger-" in alarm
     assert f"starting {held[: -len('-01')]}-." in alarm
-    # The next session's start looks the cancel up, so the page says what a clear then does.
+    # Execution's start in the next trading session looks the cancel up, so the page says what a
+    # clear then does.
     assert "Clearing this alarm settles nothing" in alarm
     assert "Execution's start in the next trading session looks each cancel up" in alarm
     assert alarm.endswith(
