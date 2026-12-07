@@ -389,8 +389,9 @@ def start_lookup_key(
     """A lookup execution's start makes, under the decision its broker is built for.
 
     `started_at` is the start's own time, so two instances that start together
-    store under keys of their own, and neither finds the other's answer at the
-    key it read as free.
+    store under keys of their own, unless their clocks read the same
+    microsecond, and neither finds the other's answer at the key it read as
+    free. #557 covers that last case.
     """
     n = _count(attempt, "attempt")
     prefix = _stage_prefix(deployment, run, decision_at, START_STAGE)

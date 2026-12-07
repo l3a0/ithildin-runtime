@@ -625,10 +625,10 @@ def test_an_unsettled_cancel_halts_the_run_only_past_its_deadline(
     assert f"starting {held[: -len('-01')]}-." in alarm
     # The next session's start looks the cancel up, so the page says what a clear then does.
     assert "Clearing this alarm settles nothing" in alarm
-    assert "Execution's start in a later session looks up each cancel" in alarm
-    # It names when the start makes no lookup, so the page claims none it cannot know of.
-    assert "unless that session's plan has no decision, as on a market holiday" in alarm
-    assert alarm.endswith("the cancel is still unsettled, the owner rules on the account")
+    assert "Execution's start in the next trading session looks each cancel up" in alarm
+    assert alarm.endswith(
+        "Where a later session halts on the cancel too, the owner rules on the account"
+    )
 
 
 def _suite_order(world: World, state: str, sent_at: datetime) -> str:
@@ -864,7 +864,9 @@ def test_an_order_planned_at_the_days_start_is_the_runs_own(
         assert outcome.code == EXIT_ASKED, outcome.line
 
 
-def test_start_records_that_cannot_be_read_give_no_bound(world: World) -> None:
+def test_start_records_that_cannot_be_read_give_no_bound(
+    world: World, capfd: pytest.CaptureFixture[str]
+) -> None:
     # With no bound, an earlier session's order halts at once, as before the start settled it.
     name = _left(world)
     world.first_start(OPEN)
@@ -881,6 +883,11 @@ def test_start_records_that_cannot_be_read_give_no_bound(world: World) -> None:
     world.most_ticks = 1
     outcome = world.supervisor().run(TODAY)
     assert outcome.code == EXIT_HALTED and name in outcome.line
+    # The host's journal says why the halt did not wait.
+    assert (
+        "ithildin-supervisor: the run's start records could not be read, so an earlier session's "
+        "unsettled order, if any, halts at once"
+    ) in capfd.readouterr().err
 
 
 def test_a_journal_that_cannot_be_read_inside_the_bound_still_halts(world: World) -> None:
@@ -1416,6 +1423,8 @@ def test_a_halted_runs_alarm_says_what_to_do_and_who_clears_it(world: World) -> 
     assert "Settle at the broker each order this names" in alarm
     assert "confirm the account's positions there" in alarm
     assert "Once the halt is stored, the next session's start holds every strategy" in alarm
+    # Execution's start in a later session looks each order up, and the page says when it does not.
+    assert "execution's start in the next trading session looks each order up." in alarm
     assert "The operator clears it" in alarm
     (raised,) = world.raised()
     assert (raised.cause, raised.clears) == (f"supervisor.run-halted:{DEPLOYMENT}", Clears.OPERATOR)
@@ -3453,7 +3462,9 @@ def test_a_pending_cancel_by_the_brokers_id_halts_the_run_only_past_its_deadline
         "looks it up" in alarm.reason
     )
     assert "While the switch cannot be read, no pass looks it up until it can" in alarm.reason
-    assert alarm.reason.endswith("the cancel is still unsettled, the owner rules on the account")
+    assert alarm.reason.endswith(
+        "Where a later session halts on the cancel too, the owner rules on the account"
+    )
 
 
 def test_a_pending_cancel_by_the_brokers_id_of_an_order_in_doubt_says_so(world: World) -> None:

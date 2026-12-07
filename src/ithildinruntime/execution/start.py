@@ -24,9 +24,10 @@ One start runs in five steps.
    decision of the plan at or before the clock's time, or the first, and stores
    each answer under `START_STAGE` at that decision, in a file named by the
    start's own time to the microsecond, as `core.start_lookup_key` builds it.
-   Two instances that start together therefore never store at one key, where
-   the second's answer would find the first's in the place it read as free and
-   be held unstored until the process is killed. A plan with no decision, or a
+   Two instances that start together therefore store at keys of their own,
+   unless their clocks read the same microsecond. At one key the second's
+   answer would find the first's in the place it read as free and be held
+   unstored until the process is killed, which #557 covers. A plan with no decision, or a
    run with no broker, settles nothing.
 4. **It looks each one up through the order path, and sends nothing.**
    `OrderPath.settle` takes an order left `Sending` or `InDoubt`, and journals
@@ -69,6 +70,7 @@ from ithildinruntime.core import (
     error_name,
     start_lookup_key,
 )
+from ithildinruntime.journal import RowCancel
 
 from .account import Account, broker_at
 from .sync import keep_at
@@ -173,19 +175,28 @@ class StartSettle:
             if ending():
                 return tuple(faults)
             if state is OrderState.CANCEL_SENT:
-                look = lambda n=name: path.cancel_lookup(n, keep, START_STAGE, at)  # noqa: E731
+
+                def look(n: str = name) -> str | None:
+                    left, said = path.cancel_lookup(n, keep, START_STAGE, at)
+                    return said if left is OrderState.CANCEL_SENT else None
+
             else:
-                look = lambda n=name: path.settle(n, keep, START_STAGE, at)  # noqa: E731
+
+                def look(n: str = name) -> str | None:
+                    path.settle(n, keep, START_STAGE, at)
+                    return None
+
             _looked(look, f"the lookup of {name}", faults)
         for row in rows:
             if ending():
                 return tuple(faults)
             broker = row.entry.broker_order_id
-            _looked(
-                lambda r=row: path.row_lookup(r, keep, START_STAGE, at),
-                f"the lookup of the broker's {broker}",
-                faults,
-            )
+
+            def asked(r: RowCancel = row) -> str | None:
+                settled, said = path.row_lookup(r, keep, START_STAGE, at)
+                return None if settled else said
+
+            _looked(asked, f"the lookup of the broker's {broker}", faults)
         return tuple(faults)
 
     def _at(self) -> datetime:
@@ -195,21 +206,25 @@ class StartSettle:
         return before[-1] if before else self._decisions[0]
 
 
-def _looked(look: Callable[[], object], what: str, faults: list[str]) -> None:
+def _looked(look: Callable[[], str | None], what: str, faults: list[str]) -> None:
     """Run one lookup, adding to `faults` what it raised other than a halt of its order.
 
-    A halt that is no `Outage` leaves the order unsettled, which the supervisor
-    pages at its bound, so it is no fault here. Its reason goes to standard
-    error, so the host's journal says why the lookup settled nothing.
+    `look` gives the reason it left its order unsettled, or `None`. That reason,
+    or a halt that is no `Outage`, leaves the order for the supervisor's page at
+    its bound, so it is no fault here. It goes to standard error, so the host's
+    journal says why the lookup settled nothing.
     """
     try:
-        look()
+        said = look()
     except Outage as outage:
         faults.append(outage.reason)
     except Halt as halt:
         print(f"ithildin-execution: {what} left it unsettled: {halt.reason}", file=sys.stderr)
     except Exception as error:
         faults.append(f"{what} raised {error_name(error)}")
+    else:
+        if said:
+            print(f"ithildin-execution: {what} left it unsettled: {said}", file=sys.stderr)
 
 
 def _quiet() -> None:

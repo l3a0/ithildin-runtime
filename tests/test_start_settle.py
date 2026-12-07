@@ -544,7 +544,7 @@ def test_the_start_leaves_todays_orders_alone(world: World) -> None:
 
 
 def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages_nothing(
-    world: World,
+    world: World, capfd: pytest.CaptureFixture[str]
 ) -> None:
     world.left()
     broker = world.broker
@@ -569,6 +569,12 @@ def test_a_lookup_that_fails_or_settles_nothing_journals_only_its_read_and_pages
     assert broker.sent() == []
     # The supervisor's page at its bound names each, so the start pages none of its own.
     assert world.faults() == []
+    # Each one left unsettled says why on standard error, which reaches the host's journal.
+    told = capfd.readouterr().err
+    for name in (IN_DOUBT, SENDING, CANCELLED, SUITE_ORDER):
+        assert f"ithildin-execution: the lookup of {name.client_order_id} left it unsettled" in told
+    assert f"ithildin-execution: the lookup of the broker's {ROW} left it unsettled" in told
+    assert LISTED.client_order_id not in told
 
 
 # The start's page opens and ends with these words, so the owner reads its cause and their step.
@@ -701,7 +707,9 @@ ONE_EACH = sorted([*ENDS, "row"])
 
 def test_two_instances_starting_together_journal_one_end_each(world: World) -> None:
     world.left()
-    first, second = world.worker(), world.worker()
+    # Two instances' clocks never read the same microsecond, so each stores under its own keys.
+    first = world.worker()
+    second = world.worker(clock=Fixed(NOW + timedelta(microseconds=1)))
     done: list[tuple[str, ...]] = []
 
     def other() -> None:
@@ -713,6 +721,7 @@ def test_two_instances_starting_together_journal_one_end_each(world: World) -> N
     start.start()
     start.join(30)
     assert done == [(), ()]
+    assert first.storage.unstored() == () and second.storage.unstored() == ()
     assert ends(world) == ONE_EACH
     assert world.broker.sent() == []
 
@@ -779,7 +788,8 @@ def test_a_restart_after_an_answer_is_stored_and_before_its_end_is_journaled(
         world.worker().start()
     world.store.before = lambda n, op, key: None
     assert len(world.starts()) == 1 and ends(world) == []
-    assert world.worker().start() == ()
+    # The restarted process starts later, so it stores under its own time.
+    assert world.worker(clock=Fixed(NOW + timedelta(minutes=1))).start() == ()
     assert ends(world) == ONE_EACH
     assert world.broker.sent() == []
 

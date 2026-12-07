@@ -867,7 +867,7 @@ class Supervisor:
             # The halt that follows names the order, and this line says why it did not wait.
             print(
                 f"ithildin-supervisor: the run's start records could not be read, so an earlier "
-                f"session's unsettled order halts at once: {_said(error)}",
+                f"session's unsettled order, if any, halts at once: {_said(error)}",
                 file=sys.stderr,
             )
             return None
@@ -905,8 +905,8 @@ class Supervisor:
                 "and a lookup of its id finds the order ended, which a pulled kill switch's pass "
                 "makes on its own while the switch is pulled, so where it was released, pulling it "
                 "again looks it up. While the switch cannot be read, no pass looks it up until it "
-                "can. Execution's start in the next session looks it up once, whether or not the "
-                "broker lists it. A lookup that never finds it ended leaves it to the owner."
+                "can. Execution's start looks it up as it does any cancel, whether or not the "
+                "broker lists it."
                 if rows
                 else ""
             )
@@ -915,12 +915,9 @@ class Supervisor:
                 f"{'; '.join(cancels)}. {self._deployment}: the supervisor halts {plan.run}, and "
                 "the run ends with no stop. Once the halt is stored, the next session's start "
                 f"holds every strategy.{by_id} Clearing this alarm settles nothing. Execution's "
-                "start in a later session looks up each cancel an earlier session left, unless "
-                "that session's plan has no decision, as on a market holiday, or the start pages "
-                "a fault of its own, and where that settles it, `ithildin halt clear` resumes "
-                "each strategy with no step at the broker. Where the journal holds a read of the "
-                "start's for a cancel this names and the cancel is still unsettled, the owner "
-                "rules on the account",
+                "start in the next trading session looks each cancel up, and where that settles "
+                "it, `ithildin halt clear` resumes each strategy with no step at the broker. "
+                "Where a later session halts on the cancel too, the owner rules on the account",
             )
         if doubts:
             self._raise(
@@ -928,9 +925,8 @@ class Supervisor:
                 f"{self._deployment}: the supervisor halts {plan.run}, and the run ends with no "
                 f"stop: {'; '.join(doubts)}. Settle at the broker each order this names, and "
                 "confirm the account's positions there. Once the halt is stored, the next "
-                "session's start holds every strategy, and execution's start in a later session "
-                "looks up each order an earlier session left in doubt and journals the broker's "
-                f"answer. {who(self._mode)}",
+                "session's start holds every strategy, and execution's start in the next trading "
+                f"session looks each order up. {who(self._mode)}",
             )
         record = RunHalt(
             format=RUN_RECORD_FORMAT,
