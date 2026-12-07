@@ -1665,7 +1665,7 @@ A lookup that finds nothing, or a whole order list that does not show the order,
 
 ### What halts as unmatched
 
-An open order or a fill on an order the journal holds as `Lost` or `Abandoned` is journaled as received as unmatched and halts. A late order under an older lease halts too, named as late, at the sync's read of the broker: its stored read is journaled and no unmatched entry is, as `test_4_the_brokers_read_that_lists_a_late_order_halts_naming_it` holds.
+An open order or a fill on an order the journal holds as `Lost` or `Abandoned` is journaled as received as unmatched and halts, as `test_a_fill_on_an_order_given_up_as_lost_is_kept_as_unmatched_and_halts` holds for a `Lost` one. A late order under an older lease halts too, named as late, at the sync's read of the broker: its stored read is journaled and no unmatched entry is, as `test_4_the_brokers_read_that_lists_a_late_order_halts_naming_it` holds.
 
 ### What becomes of an order after its cancel
 
