@@ -135,6 +135,11 @@ run "the_alarm_fires_on_a_due_period_with_no_report_and_rests_on_no_data" {
     condition     = output.check.dimensions["Deployment"] == "shadow" && length(output.check.dimensions) == 1
     error_message = "The alarm reads its own deployment's metric."
   }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.ready.alarm_name == "example-session-ready-shadow" && aws_cloudwatch_metric_alarm.pulse.alarm_name == "example-session-ready-shadow-schedule"
+    error_message = "The bootstrap's apply grant, ManageTheSessionReadyAlarms, names both alarms exactly, so a renamed alarm is refused at apply."
+  }
 }
 
 run "a_schedule_that_stops_writing_pages_after_about_four_days" {
