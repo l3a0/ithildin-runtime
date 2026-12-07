@@ -698,24 +698,71 @@ def test_each_paper_role_may_make_only_the_calls_rule_5_gives_it(role, action, r
         assert not allowed(role, action, resource, even_if_conditional=True, folder=PAPER_POLICIES)
 
 
-# OpenTofu reads back each session-ready resource the apply role writes, and a refused read
-# fails the apply after the write has landed. Shadow's apply role reads every alarm through
-# the VM's managed grants, which paper's apply role lacks, so the rows paper takes from
-# shadow's cannot ask this, and it is asked of paper's role here.
+# OpenTofu reads back each resource the apply role writes, and a refused read fails the apply
+# after the write has landed. Shadow's apply role reads every alarm through the VM's managed
+# grants, which paper's apply role lacks, and the rows paper takes from shadow's hold no read,
+# so they cannot ask this. Each read below is one the AWS provider makes after it writes that
+# kind of resource, asked of paper's role here.
+def _role(name: str) -> str:
+    return f"arn:aws:iam::000000000000:role/{name}"
+
+
+_RULE_READS = ("events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource")
+_WRITTEN_BY_ROUTES = (SHADOW.queue_name("data"), f"{SHADOW.queue_name('data')}-dlq")
+_READ_BACK = [
+    # The session-ready module's two alarms, its schedule and group, its two page rules, its
+    # two roles and its dead-letter queue.
+    *(
+        (action, alarm(name), True)
+        for name in (READY, f"{READY}-schedule")
+        for action in ("cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource")
+    ),
+    ("scheduler:GetScheduleGroup", schedule(f"schedule-group/{READY}"), True),
+    ("scheduler:ListTagsForResource", schedule(f"schedule-group/{READY}"), True),
+    ("scheduler:GetSchedule", schedule(f"schedule/{READY}/{READY}-due"), True),
+    *(
+        (action, rule(name), True)
+        for name in (READY, f"{READY}-schedule")
+        for action in _RULE_READS
+    ),
+    *(
+        (action, _role(name), True)
+        for name in (f"{READY}-route", f"{READY}-due")
+        for action in (
+            "iam:GetRole",
+            "iam:GetRolePolicy",
+            "iam:ListRolePolicies",
+            "iam:ListAttachedRolePolicies",
+        )
+    ),
+    *(
+        (action, queue(f"session-ready-{DEPLOYMENT}-dead"), True)
+        for action in ("sqs:GetQueueAttributes", "sqs:ListQueueTags", "sqs:GetQueueUrl")
+    ),
+    # The routes module's queues, dead-letter queues and rules, shown by the data stage's.
+    *(
+        (action, f"arn:aws:sqs:{REGION_ACCOUNT}:{name}", True)
+        for name in _WRITTEN_BY_ROUTES
+        for action in (
+            "sqs:GetQueueAttributes",
+            "sqs:ListQueueTags",
+            "sqs:GetQueueUrl",
+            "sqs:ListDeadLetterSourceQueues",
+        )
+    ),
+    *((action, rule(SHADOW.queue_name("data")), True) for action in _RULE_READS),
+    # No other alarm, including one whose name starts with the session-ready check's.
+    ("cloudwatch:DescribeAlarms", alarm("ithildin-shadow-other"), False),
+    ("cloudwatch:DescribeAlarms", alarm(f"{READY}-other"), False),
+    ("cloudwatch:PutMetricAlarm", alarm(f"{READY}-other"), False),
+]
+
+
 @pytest.mark.parametrize(
     ("action", "resource", "expected"),
-    [
-        ("cloudwatch:DescribeAlarms", alarm(READY), True),
-        ("cloudwatch:DescribeAlarms", alarm(f"{READY}-schedule"), True),
-        ("scheduler:GetSchedule", schedule(f"schedule/{READY}/{READY}-due"), True),
-        ("scheduler:GetScheduleGroup", schedule(f"schedule-group/{READY}"), True),
-        ("cloudwatch:DescribeAlarms", alarm("ithildin-shadow-other"), False),
-    ],
+    [(action, as_paper(resource), expected) for action, resource, expected in _READ_BACK],
 )
-def test_papers_apply_role_reads_back_each_session_ready_resource_it_writes(
-    action, resource, expected
-) -> None:
-    resource = as_paper(resource)
+def test_papers_apply_role_reads_back_each_resource_it_writes(action, resource, expected) -> None:
     if expected:
         assert allowed("apply", action, resource, folder=PAPER_POLICIES)
     else:

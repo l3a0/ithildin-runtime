@@ -729,7 +729,10 @@ resource "aws_iam_role_policy" "apply" {
           "cloudwatch:DescribeAlarms",
           "cloudwatch:ListTagsForResource",
         ]
-        Resource = ["arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}*"]
+        Resource = [
+          "arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}",
+          "arn:aws:cloudwatch:us-east-1:${local.account_id}:alarm:${local.session_ready}-schedule",
+        ]
       },
       {
         # No write or removal of a boundary, no managed policy attached, and no edit of the

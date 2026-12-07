@@ -170,7 +170,8 @@
       ],
       "Effect": "Allow",
       "Resource": [
-        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-session-ready-paper*"
+        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-session-ready-paper",
+        "arn:aws:cloudwatch:us-east-1:000000000000:alarm:ithildin-paper-session-ready-paper-schedule"
       ],
       "Sid": "ManageTheSessionReadyAlarms"
     },
