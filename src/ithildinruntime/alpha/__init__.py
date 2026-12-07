@@ -4,7 +4,8 @@
 reasoning lives in docs/design.md. It imports only `core`.
 
 - `alternate` holds a drill's model, which holds one share of one instrument
-  on every second session and none between, so every decision sends an order.
+  on every second session and none between, so each decision sends one order
+  unless the session before sent none or its order did not fill.
 - `bollinger` holds Chan's Bollinger band on the price spread between two
   instruments.
 - `models` maps the name a strategy's `[alpha]` section writes to its model.

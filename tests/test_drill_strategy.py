@@ -1,4 +1,6 @@
-"""The drill strategy: one share of GLD on every second session, so every decision sends one order.
+"""The drill strategy: one share of GLD on every second session, so each decision sends one order.
+
+A session after one whose order was cancelled, refused or never sent finds nothing to change.
 
 `alpha/alternate.py` holds the model, `strategies/drill_rest.toml` the tracked
 file, and `core/accounts.py` the rule that no live account lists it.
@@ -215,6 +217,8 @@ def test_the_risk_model_reads_the_files_limits_of_one_share_two_orders_and_200_d
     v = valuation(session=TABLE.before(HELD_ON).day)
     read = LimitRisk(DRILL, RECORDS).constraints(book(), marked, owners, v)
     assert (dict(read.max_order_qty), dict(read.max_position)) == ({GLD: 1, USO: 0},) * 2
+    # G, the gross the target is sized to, is max_gross and max_net, as the comment says.
+    assert Decimal(DRILL.section("portfolio")["gross"]) == read.max_gross == read.max_net
     assert (read.max_gross, read.max_net, read.max_open_orders, read.loss_stop) == (
         2000,
         2000,

@@ -86,8 +86,9 @@ gross = 2000
 #   at the m of 0.34703196 that the record holds, which
 #   `tests/test_drill_strategy.py` derives and tests a cent either side of.
 # - max_open_orders is 2, a resting order and the one that replaces it.
-# - loss_stop is a tenth of G, 200 dollars, the loss of one share of GLD only
-#   if it fell by half in a day. The account's caps can lower it and never raise it.
+# - loss_stop is a tenth of G, 200 dollars, which one share of GLD loses only
+#   if it falls by half in a day at 400 dollars, or by about 13 percent at the
+#   1,484 dollars above. The account's caps can lower it and never raise it.
 # - moc_cutoff is 0, and an account's caps set its own.
 [risk]
 max_gross = 2000
